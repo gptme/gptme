@@ -749,6 +749,7 @@ def api_conversation_step(conversation_id: str):
         session.interrupted = False
         session.step_seq += 1
         step_seq = session.step_seq
+        SessionManager.clear_pending_continuations(conversation_id, branch=branch)
         if superseded:
             _publish_tool_state(conversation_id)
 
@@ -1108,6 +1109,10 @@ def api_conversation_tool_confirm(conversation_id: str):
                 # makes the advance safe here but not before.
                 session.step_seq += 1
                 skip_step_seq = session.step_seq
+                # This reply supersedes one still queued for the same branch.
+                SessionManager.clear_pending_continuations(
+                    conversation_id, branch=current_tool.branch
+                )
                 # The skip is a user decision to continue this turn, so it
                 # clears a previous interrupt exactly like a new user turn
                 # (/step, A2A, /rerun). Without this, step() returns at its
@@ -1676,6 +1681,7 @@ def api_conversation_interrupt(conversation_id: str):
     interrupted = False
     with SessionManager.conversation_lock(conversation_id):
         has_elicitation = bool(list_pending_elicitations(conversation_id))
+        SessionManager.clear_pending_continuations(conversation_id)
         for sess in SessionManager.get_sessions_for_conversation(conversation_id):
             with sess.step_lock:
                 active = bool(
