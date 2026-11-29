@@ -234,8 +234,29 @@ def test_shared_directory_budget(
             return entry
 
     monkeypatch.setattr(_secret_reach.os, "scandir", CountingScan)
-    assert _find_secret_path_in_cmd("cat config/nomatch*") is None
+    # The budget still bounds scanning. An unmatched glob left unresolved by
+    # budget exhaustion now fails closed (lexical refusal) rather than passing.
+    assert _find_secret_path_in_cmd("cat config/nomatch*") is not None
     assert len(visited) <= 10
+
+
+def test_exhausted_budget_does_not_hide_a_pending_reader_glob(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from gptme.hooks import _secret_reach
+
+    # A large directory whose glob consumes the entry budget without matching,
+    # followed by a reader glob that does match a link to a secret.
+    (secret_tree / "big").mkdir()
+    for index in range(40):
+        (secret_tree / "big" / f"junk{index}.txt").touch()
+    os.symlink(secret_tree / ".env", secret_tree / "notes")
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 8)
+    # Old behaviour: the second glob expands to nothing and the scan returns
+    # None. The unresolved glob must instead fail closed.
+    assert _find_secret_path_in_cmd("cat big/zzz* notes*") is not None
 
 
 def test_backtracking_pattern_is_not_executed(

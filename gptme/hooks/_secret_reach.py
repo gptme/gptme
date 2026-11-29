@@ -905,15 +905,19 @@ def find_secret_reach(
             if expanded_patterns:
                 patterns.setdefault(word, []).extend(expanded_patterns)
         for operand in files:
-            expanded = (
-                (
+            if operand in patterns:
+                expanded = [
                     path
                     for pattern in patterns[operand]
                     for path in _expand(pattern, budget, workspace=workspace)
-                )
-                if operand in patterns
-                else [anchor(normalize(operand))]
-            )
+                ]
+                # An empty expansion caused by budget exhaustion is not
+                # evidence that the operand is harmless. Fall back to a lexical
+                # refusal instead of concluding "no reach".
+                if not expanded and budget.remaining <= 0:
+                    return anchor(normalize(operand))
+            else:
+                expanded = [anchor(normalize(operand))]
             for path in expanded:
                 # Set for glob matches and literal reader arguments alike. These
                 # are concrete names, so their link targets count too.
