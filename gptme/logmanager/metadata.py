@@ -92,30 +92,31 @@ def validate_metadata_patch(patch: dict[str, Any]) -> str | None:
         return f"Unknown metadata field(s): {', '.join(unknown)}"
     if "starred" in patch and not isinstance(patch["starred"], bool | type(None)):
         return "starred must be a boolean or null"
-    if "description" in patch and not isinstance(
-        patch["description"], str | type(None)
-    ):
+    # Bind the validated values once so the size checks below cannot see an
+    # unvalidated type (a numeric description or a non-string tag would raise
+    # TypeError in len() instead of returning the 400 message).
+    description = patch.get("description")
+    if description is not None and not isinstance(description, str):
         return "description must be a string or null"
-    if "tags" in patch:
-        tags = patch["tags"]
-        if tags is not None and (
-            not isinstance(tags, list) or not all(isinstance(t, str) for t in tags)
-        ):
-            return "tags must be a list of strings or null"
+    tags = patch.get("tags")
+    if tags is not None and (
+        not isinstance(tags, list) or not all(isinstance(t, str) for t in tags)
+    ):
+        return "tags must be a list of strings or null"
     if "pinned_order" in patch:
         pinned = patch["pinned_order"]
         if pinned is not None and (
             not isinstance(pinned, int) or isinstance(pinned, bool)
         ):
             return "pinned_order must be an integer or null"
-    if len(patch.get("description") or "") > MAX_DESCRIPTION_LENGTH:
+    if description is not None and len(description) > MAX_DESCRIPTION_LENGTH:
         return f"description must be at most {MAX_DESCRIPTION_LENGTH} characters"
-    tags = patch.get("tags") or []
+    tags = tags or []
     if len(tags) > MAX_TAGS:
         return f"tags must be a list of at most {MAX_TAGS} items"
     if any(len(tag) > MAX_TAG_LENGTH for tag in tags):
         return f"each tag must be at most {MAX_TAG_LENGTH} characters"
-    texts = [patch.get("description")] + list(patch.get("tags") or [])
+    texts = [description, *tags]
     for text in texts:
         if isinstance(text, str):
             try:

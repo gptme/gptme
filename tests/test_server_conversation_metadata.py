@@ -374,6 +374,11 @@ class TestMetadata:
             {"tags": ["work", 2]},
             {"pinned_order": "1"},
             {"pinned_order": True},
+            # A non-string value must be rejected by the type check, not crash
+            # the size check in len(), even when an oversized sibling field is
+            # present.
+            {"description": 42, "tags": ["x" * 101]},
+            {"description": "ok", "tags": [5, "x" * 101]},
         ],
     )
     def test_invalid_patch_is_rejected(self, tmp_path, patch):
