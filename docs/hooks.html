@@ -736,6 +736,10 @@ multiple times inside one turn if the assistant keeps calling tools.</p>
 <li><p><code class="docutils literal notranslate"><span class="pre">TOOL_TRANSFORM</span></code>: <em>Deprecated, never fired</em> (see <a class="reference internal" href="#unfired-hook-types"><span class="std std-ref">Declared But Unfired Hook Types</span></a>)</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">TOOL_CONFIRM</span></code>: Blocking confirmation/deny decision before execution
 (see <a class="reference internal" href="#confirmation-hooks-and-deny-decisions"><span class="std std-ref">Confirmation Hooks and Deny Decisions</span></a>)</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">TURN_BLOCKED</span></code>: Observation event fired just <em>before</em> the agent blocks on
+human input (a tool confirmation or an elicitation). Hooks must not answer
+the prompt; use it to raise attention out of band, e.g. a phone notification.
+Register with <code class="docutils literal notranslate"><span class="pre">async_mode=True</span></code> so a slow sink never delays the prompt.</p></li>
 </ul>
 </section>
 <section id="file-operation-hooks">
