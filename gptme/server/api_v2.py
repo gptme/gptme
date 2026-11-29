@@ -17,6 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from base64 import b64encode
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
 from dataclasses import asdict, replace
@@ -88,8 +89,12 @@ from ..util.content import is_message_command
 from ..util.uri import URI, FilePath, is_uri, parse_file_reference
 from .api_v2_agents import agents_api
 from .api_v2_common import (
+    _MCP_SECRET_KEY_RE,
+    _REDACT_SENTINEL,
     _abs_to_rel_workspace,
     _default_conversation_tools,
+    _redact_conversation_config,
+    _redact_mcp_secret_values,
     _resolve_requested_tools,
     _tools_unset,
     _validate_branch,
@@ -152,8 +157,9 @@ _ALLOWED_AVATAR_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".ico"}
 # Commands that must not run in server mode:
 # - exit/restart: terminate or restart the server process
 # - edit: launches an interactive $EDITOR subprocess, blocking the worker thread
-# - delete (without --force): calls input() waiting for stdin that never arrives
-_SERVER_BLOCKED_COMMANDS = {"exit", "restart", "edit", "delete"}
+# - delete/rm (without --force): calls input() waiting for stdin that never arrives
+# - export: writes a local HTML file as a CLI operation, not a server download
+_SERVER_BLOCKED_COMMANDS = {"exit", "restart", "edit", "delete", "rm", "export"}
 
 
 def _parse_conversation_cursor(raw: str) -> tuple[float, str | None]:
@@ -522,9 +528,6 @@ def _validate_api_key_input(api_key: str) -> str:
     return trimmed
 
 
-# Sentinel substituted for secret values in GET /config-file responses.
-_REDACT_SENTINEL = "***"
-
 # Matches TOML section headers: [section] or [section.subsection]
 _SECTION_HEADER_RE = re.compile(r"^\s*\[([^\]]+)\]")
 
@@ -641,21 +644,13 @@ def _read_user_config_file_text() -> str:
     return config_file.read_text()
 
 
-# env/header keys whose values are secrets in the structured MCP endpoint.
-_MCP_SECRET_KEY_RE = re.compile(r"(?i)(api[_-]?key|secret|password|token|auth)")
-
 # Serialises atomic read-modify-write of the user config file.
 _config_write_lock = threading.Lock()
 
 
 def _mcp_config_response(mcp: MCPConfig) -> dict:
     """Serialize ``[mcp]`` for the API, redacting secret env/header values."""
-
-    def _redact(values: dict) -> dict:
-        return {
-            k: _REDACT_SENTINEL if _MCP_SECRET_KEY_RE.search(str(k)) else v
-            for k, v in values.items()
-        }
+    _redact = _redact_mcp_secret_values
 
     return {
         "enabled": mcp.enabled,
@@ -666,6 +661,184 @@ def _mcp_config_response(mcp: MCPConfig) -> dict:
         ],
         "path": get_user_config_runtime_info()["config_path"],
     }
+
+
+def _mcp_server_signature(server: dict | object) -> tuple:
+    """Content identity of an MCP server, ignoring enabled and secret values.
+
+    Secret key names are retained, but not their values. The enabled flag is
+    mutable without changing the credential destination, so it must not select
+    a different saved server. Otherwise-identical entries keep relative order.
+    """
+
+    def get(field_name: str, default):
+        if isinstance(server, dict):
+            return server.get(field_name, default)
+        return getattr(server, field_name, default)
+
+    def public_values(values) -> tuple:
+        if not isinstance(values, dict):
+            return ()
+        return tuple(
+            sorted(
+                (
+                    str(key),
+                    _REDACT_SENTINEL
+                    if _MCP_SECRET_KEY_RE.search(str(key))
+                    else str(value),
+                )
+                for key, value in values.items()
+            )
+        )
+
+    args = get("args", [])
+    return (
+        get("command", "") or "",
+        tuple(args) if isinstance(args, list) else (),
+        get("url", "") or "",
+        get("transport", "") or "",
+        public_values(get("env", {})),
+        public_values(get("headers", {})),
+    )
+
+
+def _has_redacted_mcp_secret(server: dict) -> bool:
+    """Whether a body server still relies on ``***`` values for secret keys."""
+
+    for field_name in ("env", "headers"):
+        values = server.get(field_name)
+        if not isinstance(values, dict):
+            continue
+        for key, value in values.items():
+            if value == _REDACT_SENTINEL and _MCP_SECRET_KEY_RE.search(str(key)):
+                return True
+    return False
+
+
+def _match_saved_mcp_server(
+    body_server: dict,
+    matches: list,
+    body_group: list[dict],
+    masked_ids: set[int],
+):
+    """Pair duplicate-name entries one-to-one using their public settings.
+
+    Only rows relying on ``***`` need a saved entry, and each public signature
+    must have exactly as many of those rows as saved entries. Rows sharing a
+    signature then keep their relative order, as in an unchanged redacted echo.
+    Anything else is ambiguous and rejected rather than guessed, including an
+    identical row that supplies its own secret: it may have rotated or replaced
+    any of the saved entries.
+    """
+    if len(matches) <= 1:
+        return matches[0] if matches else None
+    signature = _mcp_server_signature(body_server)
+    same = [srv for srv in matches if _mcp_server_signature(srv) == signature]
+    peers = [
+        srv
+        for srv in body_group
+        if id(srv) in masked_ids and _mcp_server_signature(srv) == signature
+    ]
+    if len(same) != len(peers):
+        raise ValueError(
+            f"{body_server.get('name', '')}: redacted secrets cannot be matched "
+            "unambiguously after editing duplicate-name MCP servers; send the real value"
+        )
+    for peer, saved in zip(peers, same):
+        if peer is body_server:
+            return saved
+    return None
+
+
+def _changes_mcp_secret(body_server: dict, saved) -> bool:
+    """Whether a body server sends a new value for any secret-looking key.
+
+    ``_mcp_server_signature`` ignores these values, but a key such as
+    ``AUTH_URL`` looks secret while configuring the destination.
+    """
+    for field_name in ("env", "headers"):
+        values = body_server.get(field_name)
+        if not isinstance(values, dict):
+            continue
+        original = getattr(saved, field_name) or {}
+        for key, value in values.items():
+            if _MCP_SECRET_KEY_RE.search(str(key)) and value not in (
+                _REDACT_SENTINEL,
+                original.get(key),
+            ):
+                return True
+    return False
+
+
+def _restore_conversation_mcp_secrets(
+    body: dict, load_stored: Callable[[], MCPConfig | None]
+) -> None:
+    """Swap redacted ``***`` MCP secrets in a config PATCH body for stored values.
+
+    Clients echo the redacted config back on save; writing the sentinel would
+    replace the real secret. A body server matches the saved server with the
+    same name; several saved servers sharing a name are paired as described in
+    ``_match_saved_mcp_server``. A secret is only kept when command, args, url,
+    transport, env/header keys and every other env/header value (secret-looking
+    ones included) are unchanged, since any of them can configure the
+    destination. Toggling enabled is allowed. ``load_stored`` is called at most
+    once, and only when a redacted value needs restoring. Raises ValueError when
+    a redacted secret has no unambiguous stored value to keep.
+    """
+    mcp = body.get("mcp")
+    if not isinstance(mcp, dict) or not isinstance(mcp.get("servers"), list):
+        return
+    body_servers = [srv for srv in mcp["servers"] if isinstance(srv, dict)]
+    # Snapshot before restoring, so already-restored rows still count as masked.
+    masked_ids = {id(srv) for srv in body_servers if _has_redacted_mcp_secret(srv)}
+    body_name_counts: dict[str, int] = {}
+    for srv in body_servers:
+        name = str(srv.get("name", ""))
+        body_name_counts[name] = body_name_counts.get(name, 0) + 1
+    stored_servers: list | None = None
+    for srv in body_servers:
+        name = str(srv.get("name", ""))
+        for field_name in ("env", "headers"):
+            values = srv.get(field_name)
+            if not isinstance(values, dict):
+                continue
+            for key, value in values.items():
+                if value != _REDACT_SENTINEL or not _MCP_SECRET_KEY_RE.search(str(key)):
+                    continue
+                if stored_servers is None:
+                    stored = load_stored()
+                    stored_servers = list(stored.servers) if stored else []
+                matches = [s for s in stored_servers if s.name == name]
+                if len(matches) > 1 and len(matches) != body_name_counts[name]:
+                    raise ValueError(
+                        f"{name}: {field_name}.{key} is redacted but several saved "
+                        "MCP servers share this name and the request changes how "
+                        "many there are; send the real value"
+                    )
+                args = srv.get("args", [])
+                if not isinstance(args, list) or not all(
+                    isinstance(a, str) for a in args
+                ):
+                    raise ValueError(f"{name}: args must be a list of strings")
+                body_group = [s for s in body_servers if str(s.get("name", "")) == name]
+                saved = _match_saved_mcp_server(srv, matches, body_group, masked_ids)
+                original = getattr(saved, field_name, None) if saved else None
+                if saved is None or not original or key not in original:
+                    raise ValueError(
+                        f"{name}: {field_name}.{key} is redacted but has no "
+                        "saved value to keep; send the real value"
+                    )
+                # Env/header settings can redirect a stdio server just as
+                # changing an HTTP URL can.
+                if _mcp_server_signature(srv) != _mcp_server_signature(
+                    saved
+                ) or _changes_mcp_secret(srv, saved):
+                    raise ValueError(
+                        f"{name}: {field_name}.{key} is redacted but the server's "
+                        "command, args, url, transport or env/headers (other "
+                        "secrets included) changed; send every real value"
+                    )
+                values[key] = original[key]
 
 
 def _parse_mcp_request(body: dict, current: MCPConfig) -> MCPConfig:
@@ -1455,7 +1628,9 @@ def api_conversations():
     global \
         _conversations_cache, \
         _conversations_cache_logs_dir, \
-        _conversations_cache_time
+        _conversations_cache_time, \
+        _conversations_cache_complete
+    fill_generation = 0
     logs_dir = conversations_module.get_logs_dir()
 
     # Cursor pagination path — returns {conversations: [...], next_cursor: string|null}
@@ -1463,20 +1638,31 @@ def api_conversations():
         # Load full list (use cache when possible for the common non-search, non-detail case)
         full_list: list[ConversationMeta]
         if not search and not detail:
-            _cached = _conversations_cache
+            # Snapshot list and flag together: a concurrent capped legacy fill
+            # must never pair its list with an earlier fill's complete flag.
+            with _conversations_cache_lock:
+                _cached = _conversations_cache
+                _cached_complete = _conversations_cache_complete
+                _cached_logs_dir = _conversations_cache_logs_dir
+                _cached_time = _conversations_cache_time
             if (
                 _cached is not None
-                and _conversations_cache_logs_dir == logs_dir
-                and (time.monotonic() - _conversations_cache_time)
-                < _CONVERSATIONS_CACHE_TTL
+                and _cached_complete
+                and _cached_logs_dir == logs_dir
+                and (time.monotonic() - _cached_time) < _CONVERSATIONS_CACHE_TTL
             ):
                 full_list = _cached
                 record_cache_result(hit=True)
             else:
+                with _conversations_cache_lock:
+                    fill_generation = _conversations_cache_generation
                 full_list = list(get_user_conversations(detail=False))
-                _conversations_cache = full_list
-                _conversations_cache_logs_dir = logs_dir
-                _conversations_cache_time = time.monotonic()
+                with _conversations_cache_lock:
+                    if _conversations_cache_generation == fill_generation:
+                        _conversations_cache = full_list
+                        _conversations_cache_logs_dir = logs_dir
+                        _conversations_cache_time = time.monotonic()
+                        _conversations_cache_complete = True
                 record_cache_result(hit=False)
                 n_msgs = sum(c.messages for c in full_list)
                 update_conversation_metrics(len(full_list), n_msgs)
@@ -1533,15 +1719,13 @@ def api_conversations():
     # Use cached list for the common case (no search, no detail).
     # Cache is invalidated on conversation create/update/delete and scoped to
     # the current logs dir so test/workspace swaps do not reuse stale results.
-    if (
-        not search
-        and not detail
-        and _conversations_cache is not None
-        and _conversations_cache_logs_dir == logs_dir
-    ):
-        elapsed = time.monotonic() - _conversations_cache_time
+    with _conversations_cache_lock:
+        cached = _conversations_cache
+        cached_logs_dir = _conversations_cache_logs_dir
+        cached_time = _conversations_cache_time
+    if not search and not detail and cached is not None and cached_logs_dir == logs_dir:
+        elapsed = time.monotonic() - cached_time
         if elapsed < _CONVERSATIONS_CACHE_TTL:
-            cached = _conversations_cache
             record_cache_result(hit=True)
             etag = _etag_conversations(cached[:limit])
             if request.if_none_match.contains_weak(etag):
@@ -1575,6 +1759,8 @@ def api_conversations():
     else:
         # The API limit is capped at 1000, so a cold-cache fill does not need
         # to scan beyond that bound.
+        with _conversations_cache_lock:
+            fill_generation = _conversations_cache_generation
         all_conversations = list(islice(get_user_conversations(detail=detail), 1000))
         conversations = all_conversations[:limit]
     response_items = []
@@ -1589,9 +1775,13 @@ def api_conversations():
         response_items.append(item)
 
     if not search and not detail:
-        _conversations_cache = all_conversations
-        _conversations_cache_logs_dir = logs_dir
-        _conversations_cache_time = time.monotonic()
+        with _conversations_cache_lock:
+            # A save or invalidation after the scan began makes it stale.
+            if _conversations_cache_generation == fill_generation:
+                _conversations_cache = all_conversations
+                _conversations_cache_logs_dir = logs_dir
+                _conversations_cache_time = time.monotonic()
+                _conversations_cache_complete = len(all_conversations) < 1000
         record_cache_result(hit=False)
         n_msgs = sum(c.messages for c in all_conversations)
         update_conversation_metrics(len(all_conversations), n_msgs)
@@ -2992,14 +3182,23 @@ def api_commands():
     """
     from ..commands import get_user_commands
 
-    return flask.jsonify({"commands": get_user_commands()})
+    commands = [
+        command
+        for command in get_user_commands()
+        if command.lstrip("/") not in _SERVER_BLOCKED_COMMANDS
+    ]
+    return flask.jsonify({"commands": commands})
 
 
 @v2_api.route("/api/v2/conversations/<string:conversation_id>/config", methods=["GET"])
 @require_auth
 @api_doc(
     summary="Get conversation config",
-    description="Return the stored chat config for a conversation.",
+    description=(
+        "Return the stored chat config for a conversation. Secret-looking MCP "
+        "env/header values are redacted as `***`; sending `***` back in a PATCH "
+        "keeps the stored value."
+    ),
     responses={200: ConversationConfigResponse, 404: ErrorResponse},
     tags=["conversations"],
 )
@@ -3013,7 +3212,7 @@ def api_conversation_config(conversation_id: str):
     chat_config_path = logdir / "config.toml"
     if chat_config_path.exists():
         chat_config = ChatConfig.from_logdir(logdir)
-        return flask.jsonify(chat_config.to_dict())
+        return flask.jsonify(_redact_conversation_config(chat_config.to_dict()))
     return (
         flask.jsonify({"error": f"Chat config not found: {conversation_id}"}),
         404,
@@ -3138,6 +3337,14 @@ def api_conversation_config_patch(conversation_id: str):
         # `elif _logdir and (_logdir / "workspace").exists()` branch).
         workspace_in_patch = isinstance(chat_patch, dict) and "workspace" in chat_patch
 
+        try:
+            _restore_conversation_mcp_secrets(
+                req_json,
+                lambda: ChatConfig.from_logdir(logdir, create_workspace=False).mcp,
+            )
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
+
         # Create and set config
         req_json["_logdir"] = logdir  # Pass logdir for "@log" workspace resolution
         try:
@@ -3222,7 +3429,7 @@ def api_conversation_config_patch(conversation_id: str):
             {
                 "status": "ok",
                 "message": "Chat config updated",
-                "config": chat_config.to_dict(),
+                "config": _redact_conversation_config(chat_config.to_dict()),
                 "tools": [t.name for t in tools],
             }
         )
@@ -4321,6 +4528,15 @@ _CONVERSATIONS_CACHE_TTL = (
 _conversations_cache: list[ConversationMeta] | None = None
 _conversations_cache_logs_dir: Path | None = None
 _conversations_cache_time: float = 0.0
+# False when the cached list was capped (legacy bare-list fill stops at 1000),
+# so cursor pagination must not treat it as the full list.
+_conversations_cache_complete: bool = False
+# Guards the cache fields above so readers never see a torn (list, flag) pair
+# and in-place updates never write back over a newer fill.
+_conversations_cache_lock = threading.Lock()
+# Bumped by every invalidation and in-place update. A fill stores its scan only
+# if no save happened since the scan began, so it cannot publish stale entries.
+_conversations_cache_generation: int = 0
 
 
 def _invalidate_conversations_cache() -> None:
@@ -4328,10 +4544,15 @@ def _invalidate_conversations_cache() -> None:
     global \
         _conversations_cache, \
         _conversations_cache_logs_dir, \
-        _conversations_cache_time
-    _conversations_cache = None
-    _conversations_cache_logs_dir = None
-    _conversations_cache_time = 0.0
+        _conversations_cache_time, \
+        _conversations_cache_complete, \
+        _conversations_cache_generation
+    with _conversations_cache_lock:
+        _conversations_cache_generation += 1
+        _conversations_cache = None
+        _conversations_cache_complete = False
+        _conversations_cache_logs_dir = None
+        _conversations_cache_time = 0.0
 
 
 def _update_conversation_in_cache(conv_id: str) -> None:
@@ -4346,7 +4567,10 @@ def _update_conversation_in_cache(conv_id: str) -> None:
     - The cache is already stale (TTL expired) — next GET will rebuild anyway.
     - The conversation no longer exists on disk (e.g., concurrent deletion).
     """
-    global _conversations_cache
+    global _conversations_cache, _conversations_cache_generation
+    # A fill that scanned before this save must not publish its list.
+    with _conversations_cache_lock:
+        _conversations_cache_generation += 1
     # Snapshot once to avoid TOCTOU: a concurrent _invalidate_conversations_cache()
     # can set the global to None between our is-None guard and the any()/comprehension
     # reads, which would raise TypeError on iteration.
@@ -4362,9 +4586,19 @@ def _update_conversation_in_cache(conv_id: str) -> None:
         # stale entry is removed on the next list request.
         _invalidate_conversations_cache()
         return
-    if not any(c.id == conv_id for c in cache):
+    stale_entry = next((c for c in cache if c.id == conv_id), None)
+    if stale_entry is None:
         # Entry not in cached list (e.g., concurrent external filesystem write).
         # Fall back to full invalidation so the list gets rebuilt correctly.
         _invalidate_conversations_cache()
         return
-    _conversations_cache = [updated if c.id == conv_id else c for c in cache]
+    with _conversations_cache_lock:
+        # Apply the update only where the entry it replaces is still cached.
+        # Another conversation's in-place update may have swapped the list but
+        # keeps this entry by identity, so the refresh still lands there. A
+        # fill that landed meanwhile holds fresh entries: it began its scan
+        # after the generation bump above, so it already has this save and
+        # its complete flag wins. An invalidation leaves no list to update.
+        current = _conversations_cache
+        if current is not None and any(c is stale_entry for c in current):
+            _conversations_cache = [updated if c is stale_entry else c for c in current]

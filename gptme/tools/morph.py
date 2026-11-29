@@ -191,17 +191,15 @@ def execute_morph(
 def _normalize_response(response: str, source: str) -> str:
     """Normalize provider line endings and retain trailing CRs on unchanged lines.
 
-    When the source contains a trailing content CR, treat the response as
-    CRLF-encoded only if every terminated line ends in CRLF. Align the lines
-    ignoring trailing CRs to recover unchanged lines verbatim from the source.
+    Normalize provider CRLF boundaries before aligning the lines. Recover
+    unchanged source lines verbatim, even when the provider omits the final LF.
     """
-    if "\r\n" not in source:
-        return response.replace("\r\n", "\n")
+    normalized = response.replace("\r\n", "\n")
+    if "\r" not in source:
+        return normalized
 
-    source_lines = source.split("\n")[:-1]
-    *lines, tail = response.split("\n")
-    if all(line.endswith("\r") for line in lines):
-        lines = [line[:-1] for line in lines]
+    source_lines = source.split("\n")
+    lines = normalized.split("\n")
     matcher = difflib.SequenceMatcher(
         None,
         [line.rstrip("\r") for line in source_lines],
@@ -212,7 +210,7 @@ def _normalize_response(response: str, source: str) -> str:
         lines[response_start : response_start + size] = source_lines[
             source_start : source_start + size
         ]
-    return "\n".join([*lines, tail])
+    return "\n".join(lines)
 
 
 def execute_morph_impl(

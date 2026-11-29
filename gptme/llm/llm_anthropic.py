@@ -3,10 +3,13 @@ import logging
 import os
 import threading
 import time
+import zlib
+from bisect import bisect_right
 from collections.abc import Callable, Generator, Iterable
 from dataclasses import replace
 from functools import wraps
 from pathlib import Path
+from types import SimpleNamespace
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -23,7 +26,7 @@ from pydantic import BaseModel  # fmt: skip
 
 from ..message import Message, MessageMetadata, UsageData, msgs2dicts
 from ..telemetry import record_llm_request
-from ..tools.base import ToolSpec, truncate_tool_description
+from ..tools.base import ToolSpec, find_json_end, toolcall_re, truncate_tool_description
 from ..tools.native_names import canonical_tool_name, native_tool_name
 from .constants import _MIN_RESPONSE_TOKENS
 from .models import ModelMeta, get_model
@@ -69,7 +72,7 @@ _EffortLevel = Literal["low", "medium", "high", "xhigh", "max"]
 # ("Manual extended thinking is no longer supported on Claude Opus 4.7 or
 # later models and returns a 400 error.")
 _ALWAYS_THINKING_MODELS: frozenset[str] = frozenset(
-    {"claude-opus-5-5", "claude-fable-5", "claude-fable-5-1"}
+    {"claude-opus-5-5", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2"}
 )
 _ADAPTIVE_THINKING_MODELS: frozenset[str] = _ALWAYS_THINKING_MODELS | frozenset(
     {"claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5-5"}
@@ -183,7 +186,53 @@ class _UsageMetrics(Protocol):
     def cache_read_input_tokens(self) -> int | None: ...
 
 
-def _record_usage(usage: _UsageMetrics, model: str) -> MessageMetadata | None:
+_USAGE_FIELDS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+)
+
+
+def _merge_stream_usage(
+    start: _UsageMetrics | None, delta: _UsageMetrics
+) -> _UsageMetrics:
+    """Combine ``message_start`` usage with the ``message_delta`` usage.
+
+    Anthropic's ``message_delta`` usage is cumulative but may omit fields
+    (typically it carries only ``output_tokens``); omitted fields keep the
+    ``message_start`` value, as the Anthropic SDK's own stream accumulator does.
+    """
+    if start is None:
+        return delta
+    merged = {}
+    for field in _USAGE_FIELDS:
+        value = getattr(delta, field, None)
+        merged[field] = value if value is not None else getattr(start, field, None)
+    return cast(_UsageMetrics, SimpleNamespace(**merged))
+
+
+# Stop reasons where the output ran out of room mid-reply. Everything up to the
+# cut is usable; only a tool call still being written at the cut is not.
+_TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "model_context_window_exceeded"})
+
+
+def _is_complete_tool_json(streamed: str) -> bool:
+    """Whether the streamed argument fragments form a complete JSON object.
+
+    Anthropic stops a tool_use block even when the token cap cut it off
+    mid-arguments, so only the fragments themselves show whether the call can
+    run. An empty fragment string is the no-argument call, which is complete.
+    """
+    try:
+        return isinstance(json.loads(streamed or "{}"), dict)
+    except (json.JSONDecodeError, TypeError):
+        return False
+
+
+def _record_usage(
+    usage: _UsageMetrics, model: str, success: bool = True
+) -> MessageMetadata | None:
     """Record usage metrics as telemetry and return MessageMetadata."""
     if not usage:
         return None
@@ -205,7 +254,7 @@ def _record_usage(usage: _UsageMetrics, model: str) -> MessageMetadata | None:
     record_llm_request(
         provider="anthropic",
         model=model,
-        success=True,
+        success=success,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         cache_creation_tokens=cache_creation_tokens,
@@ -505,6 +554,10 @@ def _build_thinking_param(
     return {"type": "enabled", "budget_tokens": thinking_budget}
 
 
+# Anthropic rejects ``budget_tokens`` below this with HTTP 400.
+_MIN_THINKING_BUDGET = 1024
+
+
 def _adjust_thinking_budget(
     max_tokens: int, thinking_budget: int, use_thinking: bool, model: str = ""
 ) -> tuple[int, bool]:
@@ -522,11 +575,22 @@ def _adjust_thinking_budget(
     """
     if not use_thinking or _requires_adaptive_thinking(model):
         return thinking_budget, use_thinking
+    if thinking_budget < _MIN_THINKING_BUDGET:
+        logger.warning(
+            "thinking_budget=%d is below Anthropic's minimum of %d; "
+            "disabling extended thinking. Increase %s or unset it.",
+            thinking_budget,
+            _MIN_THINKING_BUDGET,
+            ENV_REASONING_BUDGET,
+        )
+        return thinking_budget, False
     if max_tokens >= thinking_budget + _MIN_RESPONSE_TOKENS:
         return thinking_budget, use_thinking
     new_budget = max_tokens - _MIN_RESPONSE_TOKENS
-    if new_budget <= 0:
-        # Not enough room for thinking AND a useful response — disable thinking.
+    if new_budget < _MIN_THINKING_BUDGET:
+        # Not enough room for the API's minimum thinking budget AND a useful
+        # response — disable thinking rather than send a budget Anthropic
+        # rejects with HTTP 400.
         logger.warning(
             "max_tokens=%d is too small to accommodate thinking tokens "
             "and a useful response (min %d tokens); "
@@ -1077,9 +1141,8 @@ def chat(
         elif block.type == "thinking":
             # Embed signature so it survives serialisation and can be passed
             # back on the next API call (Anthropic requires it for multi-turn).
-            parsed_block.append(
-                f"<think>\n{block.thinking}\n<!-- think-sig: {block.signature} -->\n</think>"
-            )
+            footer = _thinking_footer(block.signature, block.thinking)
+            parsed_block.append(f"<think>\n{block.thinking}\n{footer}\n</think>")
         elif block.type == "tool_use":
             parsed_block.append(
                 f"\n@{canonical_tool_name(block.name)}({block.id}): "
@@ -1147,9 +1210,12 @@ def _stream_with_client(
     captured_metadata: MessageMetadata | None = None
     # Model id Anthropic reports on message_start (message.model).
     served_model: str | None = None
+    # Usage reported on message_start; message_delta may omit these fields.
+    start_usage: _UsageMetrics | None = None
     # Track the signature for the current thinking block so it can be embedded
     # in the output before </think> for round-trip preservation.
     _current_block_signature: str | None = None
+    _current_thinking: list[str] = []
 
     messages_dicts, system_messages, tools_dict = _prepare_messages_for_api(
         messages, tools, model=model
@@ -1196,11 +1262,22 @@ def _stream_with_client(
     from .recovery import reserve_recovery_request  # fmt: skip
 
     saw_message_stop = False
+    stop_reason: str | None = None
     native_pending: list[str] | None = None
+    # Whether the current tool_use block streamed any argument JSON; a
+    # no-argument call (e.g. ``complete``) may stream none at all.
+    tool_json_emitted = False
+    # Argument JSON streamed so far for the current tool_use block. A block
+    # also stops when the token cap cut it off mid-arguments, so this is what
+    # tells a finished call from a truncated one.
+    tool_json_parts: list[str] = []
+    # (index into native_pending, tool name) of a tool_use block that no later
+    # block has followed, so a truncated reply may have cut it off.
+    last_tool_call: tuple[int, str] | None = None
 
     def _emit(text: str) -> Generator[str, None, None]:
         # Preserve order after the first native call, withholding executable
-        # syntax until message_stop confirms the message was not truncated.
+        # syntax until message_stop and stop_reason show which calls completed.
         if native_pending is not None:
             native_pending.append(text)
         else:
@@ -1223,14 +1300,20 @@ def _stream_with_client(
                 case "content_block_start":
                     chunk = cast(anthropic.types.RawContentBlockStartEvent, chunk)
                     block = chunk.content_block
+                    # Blocks are streamed one at a time: a new one means the
+                    # previous tool call was written out in full.
+                    last_tool_call = None
                     if isinstance(block, anthropic.types.ToolUseBlock):
                         tool_use = block
                         if native_pending is None:
                             native_pending = []
-                        yield from _emit(
-                            f"\n@{canonical_tool_name(tool_use.name)}({tool_use.id}): "
-                        )
+                        tool_json_emitted = False
+                        tool_json_parts = []
+                        tool_name = canonical_tool_name(tool_use.name)
+                        last_tool_call = (len(native_pending), tool_name)
+                        yield from _emit(f"\n@{tool_name}({tool_use.id}): ")
                     elif isinstance(block, anthropic.types.ThinkingBlock):
+                        _current_thinking = []
                         yield from _emit("<think>\n")
                     elif isinstance(block, anthropic.types.RedactedThinkingBlock):
                         yield from _emit("<think redacted>\n")
@@ -1249,9 +1332,12 @@ def _stream_with_client(
                             yield from _emit(delta.text)
                     elif isinstance(delta, anthropic.types.ThinkingDelta):
                         if delta.thinking is not None:
+                            _current_thinking.append(delta.thinking)
                             yield from _emit(delta.thinking)
                     elif isinstance(delta, anthropic.types.InputJSONDelta):
-                        if delta.partial_json is not None:
+                        if delta.partial_json:
+                            tool_json_emitted = True
+                            tool_json_parts.append(delta.partial_json)
                             yield from _emit(delta.partial_json)
                     elif isinstance(delta, anthropic.types.SignatureDelta):
                         # Capture signature for embedding in the closing </think> tag.
@@ -1272,14 +1358,35 @@ def _stream_with_client(
                     if isinstance(stop_block, anthropic.types.TextBlock):
                         pass
                     elif isinstance(stop_block, anthropic.types.ToolUseBlock):
-                        pass
+                        if not tool_json_emitted:
+                            # Without an argument object the call header is
+                            # not parsed as a tool call; match chat()'s
+                            # json.dumps(block.input).
+                            yield from _emit(json.dumps(stop_block.input or {}))
+                            tool_json_emitted = True
+                        # A block stops even when the token cap cut it off
+                        # mid-arguments, so the stop alone does not prove the
+                        # call finished. Only a parseable argument object does;
+                        # otherwise keep it marked as the possibly-cut call.
+                        # An empty fragment set is deliberately left marked:
+                        # it is the no-argument call, but it is also what a cap
+                        # landing right after ``content_block_start`` leaves, so
+                        # only the truncation branch can decide, and it withholds
+                        # a call it cannot prove finished.
+                        if (
+                            tool_json_parts
+                            and last_tool_call is not None
+                            and _is_complete_tool_json("".join(tool_json_parts))
+                        ):
+                            last_tool_call = None
                     elif isinstance(stop_block, anthropic.types.ThinkingBlock):
                         # Embed the signature so it's preserved in message history
                         # and can be passed back to the API on subsequent turns.
                         if _current_block_signature:
-                            yield from _emit(
-                                f"\n<!-- think-sig: {_current_block_signature} -->"
+                            footer = _thinking_footer(
+                                _current_block_signature, "".join(_current_thinking)
                             )
+                            yield from _emit(f"\n{footer}")
                             _current_block_signature = None
                         yield from _emit("\n</think>\n\n")
                     elif isinstance(stop_block, anthropic.types.RedactedThinkingBlock):
@@ -1297,6 +1404,7 @@ def _stream_with_client(
                         chunk,
                     )
                     served_model = _served_model_of(chunk.message) or served_model
+                    start_usage = chunk.message.usage
                     # Capture input/cache token counts (and the request's
                     # reasoning effort) as a fallback for callers that break
                     # the stream before message_delta arrives (e.g.
@@ -1311,9 +1419,18 @@ def _stream_with_client(
                         )
                 case "message_delta":
                     chunk = cast(anthropic.types.MessageDeltaEvent, chunk)
+                    stop_reason = chunk.delta.stop_reason
                     # Record usage from message_delta which contains the final/cumulative usage
                     # and capture metadata for message attachment
-                    captured_metadata = _record_usage(chunk.usage, model)
+                    # A reply whose tool calls are rejected below still
+                    # costs tokens, but is not a successful request.
+                    captured_metadata = _record_usage(
+                        _merge_stream_usage(start_usage, chunk.usage),
+                        model,
+                        success=native_pending is None
+                        or stop_reason == "tool_use"
+                        or stop_reason in _TRUNCATED_STOP_REASONS,
+                    )
                 case "message_stop":
                     saw_message_stop = True
                 case _:
@@ -1326,6 +1443,41 @@ def _stream_with_client(
             "Anthropic stream ended without terminal message_stop"
         )
     if native_pending:
+        if stop_reason in _TRUNCATED_STOP_REASONS:
+            # Keep the calls that finished, so the turn makes progress, and
+            # tell the model about the one that did not. Raising here would
+            # discard the whole reply, and asking again hits the same limit.
+            if last_tool_call is not None:
+                start, name = last_tool_call
+                logger.warning(
+                    "Anthropic reply hit %s; not running the unfinished %s call",
+                    stop_reason,
+                    name,
+                )
+                notice = (
+                    f"\n[The last `{name}` tool call in this reply was cut off "
+                    f"({stop_reason}) and was not run. Retry with less output, "
+                    "e.g. split a large write into several calls.]\n"
+                )
+                # Ahead of the finished calls: break_on_tooluse stops reading
+                # at the first one, and history conversion drops text that
+                # follows the last.
+                del native_pending[start:]
+                native_pending.insert(0, notice)
+        elif stop_reason != "tool_use":
+            # Another known terminal reason (e.g. refusal) is not a
+            # transport failure: replaying with the same cap can charge for
+            # the same unfinished call repeatedly. Missing reasons remain
+            # protocol errors, eligible for the normal transport retry policy.
+            message = (
+                f"Anthropic tool stream ended with stop_reason={stop_reason!r}; "
+                "withholding unfinished tool calls"
+            )
+            if stop_reason is None:
+                raise RemoteProtocolError(message)
+            from anthropic import APIError  # fmt: skip
+
+            raise APIError(message, request=stream.response.request, body=None)
         yield "".join(native_pending)
 
     # Return the captured metadata (accessible via StopIteration.value)
@@ -1337,6 +1489,23 @@ def _stream_with_client(
         ),
         model,
         served_model,
+    )
+
+
+def _thinking_checksum(thinking: str) -> str:
+    return f"{zlib.crc32(thinking.encode(errors='surrogatepass')):08x}"
+
+
+def _thinking_footer(signature: str, thinking: str) -> str:
+    """Comments persisted inside a thinking block, just before its closing tag.
+
+    The length and checksum go in a second ``think-sig`` comment: older releases
+    read the signature from the first one and strip both, and display code hides
+    both. The checksum keeps a stale length from framing some other span.
+    """
+    return (
+        f"<!-- think-sig: {signature} -->\n<!-- think-sig: "
+        f"chars={len(thinking)} crc32={_thinking_checksum(thinking)} -->"
     )
 
 
@@ -1373,32 +1542,162 @@ def _extract_thinking_content(
     if not text_content:
         return [], ""
 
-    # Extract content from <think>...</think> and <thinking>...</thinking> blocks
-    think_matches = re.findall(r"<think>(.*?)</think>", text_content, flags=re.DOTALL)
-    thinking_matches = re.findall(
-        r"<thinking>(.*?)</thinking>", text_content, flags=re.DOTALL
+    # Only blocks gptme itself produced are thinking: a block carrying the
+    # embedded signature comment (interleaved or not), or a leading block with
+    # nothing but whitespace or other thinking before it. A literal
+    # ``<think>`` later in prose or inside tool-call arguments is message
+    # content and must survive; stripping it altered tool arguments and, when
+    # the span crossed a tool call, dropped a tool_use whose tool_result was
+    # still sent (gptme/gptme#5218 item 11).
+    # Length-framed blocks preserve arbitrary reasoning, including complete
+    # examples of this very syntax. Compute their exact opening position from
+    # the footer rather than interpreting anything inside the signed body.
+    framed_blocks: dict[int, tuple[int, str, str]] = {}
+    # A signature may be line-wrapped, but never contains a comment delimiter.
+    signature_comment = r"<!-- think-sig: ((?:(?!<!--|-->).)*?) -->"
+    footer_pattern = re.compile(
+        rf"\n{signature_comment}\n"
+        r"<!-- think-sig: chars=([0-9]{1,12}) crc32=([0-9a-f]{8}) -->\n"
+        r"</(think|thinking)>",
+        re.DOTALL,
     )
-    all_thinking = think_matches + thinking_matches
+    for footer in footer_pattern.finditer(text_content):
+        body_start = footer.start() - int(footer.group(2))
+        opening = f"<{footer.group(4)}>\n"
+        start = body_start - len(opening)
+        if start >= 0 and text_content[start:body_start] == opening:
+            body = text_content[body_start : footer.start()]
+            if _thinking_checksum(body) == footer.group(3):
+                framed_blocks[start] = (footer.end(), body, footer.group(1))
+    framed_starts = sorted(framed_blocks)
 
-    # Extract the embedded signature comment and strip it from each block.
-    # Each block gets its own signature to support multiple thinking blocks.
-    sig_pattern = re.compile(r"\n<!-- think-sig: (.*?) -->", re.DOTALL)
+    # Legacy signed blocks lack a length (and an edited block no longer matches
+    # its length and checksum); accept inline quoted tags and calls, but a
+    # whole-line opener remains ambiguous with a subsequent real block. The first
+    # signature comment must be the footer: neither it, a whole-line opener, nor a
+    # length-framed opener can be crossed, so legacy/literal openers cannot
+    # consume the signature belonging to a later block.
+    signed_pattern = re.compile(
+        r"<(think|thinking)>\n"
+        r"(?:((?:(?!<!-- think-sig: |\n<(?:think|thinking)>\n).)*?)\n)?"
+        rf"{signature_comment}"
+        r"(?:\n<!-- think-sig: chars=[0-9]+ crc32=[0-9a-f]{8} -->)?\n</\1>\s*",
+        re.DOTALL,
+    )
+    # Leading unsigned reasoning may mention tags and quote calls. After a block
+    # opener it ends at the first closer that ends its line, which cannot sit
+    # inside tool-call JSON, unless a call follows an earlier closer. Any other
+    # form stops at the next tag or tool call.
+    unsigned_block_pattern = re.compile(
+        r"<(think|thinking)>\n((?:(?!<(?:think|thinking)>\n).)*?)"
+        r"</\1>(?=[^\S\n]*(?:\n|\Z))\s*",
+        re.DOTALL,
+    )
+    unsigned_inline_pattern = re.compile(
+        r"<(think|thinking)>((?:(?!<(?:think|thinking)>).)*?)</\1>\s*",
+        re.DOTALL,
+    )
+    first_closer_pattern = re.compile(r"<(think|thinking)>(.*?)</\1>\s*", re.DOTALL)
+    opener_pattern = re.compile(r"<(?:think|thinking)>")
+    last_signature = text_content.rfind("<!-- think-sig: ")
     thinking_blocks: list[tuple[str, str]] = []
-    for block in all_thinking:
-        sig_match = sig_pattern.search(block)
-        signature = sig_match.group(1).strip() if sig_match else ""
-        cleaned_block = sig_pattern.sub("", block).strip()
-        if cleaned_block or signature:
-            thinking_blocks.append((cleaned_block, signature))
+    kept: list[str] = []
+    pos = 0
+    search_from = 0
+    leading = True
 
-    # Remove <think> and <thinking> tags from content
-    cleaned_content = re.sub(
-        r"<think>.*?</think>\s*", "", text_content, flags=re.DOTALL
-    )
-    cleaned_content = re.sub(
-        r"<thinking>.*?</thinking>\s*", "", cleaned_content, flags=re.DOTALL
-    )
-    cleaned_content = cleaned_content.strip()
+    # Calls are searched for once each, not once per opener, so a reply full of
+    # literal tags is not rescanned for every one of them.
+    def next_call(start: int) -> tuple[int, int | None]:
+        """Start and JSON end of the next tool call, past the end if none."""
+        match = toolcall_re.search(text_content, start)
+        if not match:
+            return len(text_content), None
+        return match.start(), find_json_end(text_content, match.start(3))
+
+    def has_complete_call(start: int, end: int) -> bool:
+        while found := toolcall_re.search(text_content, start, end):
+            start = found.start(3)
+            json_end = find_json_end(text_content, start)
+            if json_end is not None and json_end <= end:
+                return True
+        return False
+
+    def unsigned_block(start: int) -> re.Match[str] | None:
+        """The leading unsigned reasoning block opening at ``start``, if any."""
+        block = unsigned_block_pattern.match(text_content, start)
+        if not block:
+            return unsigned_inline_pattern.match(text_content, start, call_start)
+        first = first_closer_pattern.match(text_content, start)
+        # A call after an earlier closer may be real. Dropping it would orphan its
+        # tool_result, so end the reasoning at that closer instead.
+        # An unfinished example is never executed, so it has no result to orphan.
+        if first and has_complete_call(first.end(2), block.end(2)):
+            return first
+        return block
+
+    def after_block(start: int, end: int) -> int:
+        """Where to resume after removing the block spanning ``start:end``.
+
+        Trailing whitespace goes with the block unless the kept text before it
+        does not end its line. A tool call after interleaved thinking would
+        otherwise join the previous call's JSON line and stop being parsed.
+        """
+        before = next((part for part in reversed(kept) if part), "")
+        if not before or before.endswith("\n"):
+            return end
+        return start + len(text_content[start:end].rstrip())
+
+    call_start, call_end = next_call(0)
+    while search_from < len(text_content):
+        opener = opener_pattern.search(text_content, search_from)
+        if call_start < search_from:
+            call_start, call_end = next_call(search_from)
+        if call_end is not None and (opener is None or call_start < opener.start()):
+            # Outside reasoning, complete JSON is opaque too, including
+            # literal tags and signature-looking strings in tool arguments.
+            search_from = call_end
+            leading = False
+            continue
+        if opener is None:
+            break
+        if leading and text_content[search_from : opener.start()].strip():
+            leading = False
+        framed = framed_blocks.get(opener.start())
+        if framed:
+            end, block, signature = framed
+            while end < len(text_content) and text_content[end].isspace():
+                end += 1
+            kept.append(text_content[pos : opener.start()])
+            pos = search_from = after_block(opener.start(), end)
+            thinking_blocks.append((block, signature))
+            continue
+        next_framed = bisect_right(framed_starts, opener.start())
+        limit = (
+            framed_starts[next_framed]
+            if next_framed < len(framed_starts)
+            else len(text_content)
+        )
+        # Without a signature further on, don't scan ahead looking for one.
+        match = (
+            signed_pattern.match(text_content, opener.start(), limit)
+            if opener.start() < last_signature
+            else None
+        )
+        if match:
+            # Remove only the framing newline, never strip signed whitespace.
+            block, signature = match.group(2) or "", match.group(3).strip()
+        elif leading and (match := unsigned_block(opener.start())):
+            block, signature = match.group(2).strip(), ""
+        else:
+            search_from = opener.end()
+            continue
+        kept.append(text_content[pos : match.start()])
+        pos = search_from = after_block(match.start(), match.end())
+        if block or signature:
+            thinking_blocks.append((block, signature))
+    kept.append(text_content[pos:])
+    cleaned_content = "".join(kept).strip()
 
     return thinking_blocks, cleaned_content
 
@@ -1426,17 +1725,55 @@ def _handle_tools(message_dicts: Iterable[dict]) -> Generator[dict, None, None]:
             modified_message = dict(message)
             original_content = message["content"]
 
-            # Extract thinking content from <think> tags for proper Anthropic format
-            thinking_blocks, cleaned_content = _extract_thinking_content(
-                original_content
-            )
+            # Extract thinking within each text block, keeping attachment labels
+            # and images in their original order instead of flattening the list.
+            cleaned_content: str | list = original_content
+            thinking_blocks: list[tuple[str, str]] = []
+            if isinstance(original_content, list):
+                cleaned_content = []
+                for part in original_content:
+                    if part.get("type") == "text":
+                        blocks, text = _extract_thinking_content(part["text"])
+                        thinking_blocks.extend(blocks)
+                        if text:
+                            cleaned_content.append({**part, "text": text})
+                    else:
+                        cleaned_content.append(part)
+            else:
+                thinking_blocks, cleaned_content = _extract_thinking_content(
+                    original_content
+                )
 
             # Parse tool uses from the cleaned content (without thinking tags)
             content_parts, tool_uses = extract_tool_uses_from_assistant_message(
-                cleaned_content, tool_format_override="tool"
+                cleaned_content,
+                tool_format_override="tool",
+                tool_use_to_content=lambda tooluse: {
+                    "type": "tool_use",
+                    "id": tooluse.call_id or "",
+                    "name": native_tool_name(tooluse.tool),
+                    "input": tooluse.kwargs or {},
+                },
             )
 
-            # Build content array in proper order: thinking first, then text, then tools
+            # Unsigned thinking is dropped below, so with no signed block and
+            # no tool call there is nothing to convert: keep the original
+            # blocks, visible <think> text and images included.
+            if not any(sig for _, sig in thinking_blocks) and not tool_uses:
+                pending_call_ids = set()
+                yield modified_message
+                continue
+
+            # No tool call: the helper returns no parts, so keep the reply text.
+            # Otherwise a signed thinking block would replace the whole answer.
+            if not content_parts and not tool_uses and cleaned_content:
+                content_parts = (
+                    cleaned_content
+                    if isinstance(cleaned_content, list)
+                    else [{"type": "text", "text": cleaned_content}]
+                )
+
+            # Thinking comes first; text, images and tool calls retain their order.
             final_content: list[dict] = []
 
             # Add thinking blocks (must come first in Anthropic format).
@@ -1461,23 +1798,12 @@ def _handle_tools(message_dicts: Iterable[dict]) -> Generator[dict, None, None]:
                         "Skipping thinking block in history: no signature available"
                     )
 
-            # Add text content parts
+            # Add content parts, including tool uses in Anthropic format.
             for part in content_parts:
                 if isinstance(part, str) and part.strip():
                     final_content.append({"type": "text", "text": part})
                 elif isinstance(part, dict):
                     final_content.append(part)
-
-            # Add tool uses in Anthropic format
-            final_content.extend(
-                {
-                    "type": "tool_use",
-                    "id": tooluse.call_id or "",
-                    "name": native_tool_name(tooluse.tool),
-                    "input": tooluse.kwargs or {},
-                }
-                for tooluse in tool_uses
-            )
 
             if final_content:
                 modified_message["content"] = final_content
@@ -1676,14 +2002,23 @@ def _spec2tool(
 ) -> "anthropic.types.ToolParam":
     name = native_tool_name(spec.name)
 
+    # MCP-generated ToolSpecs carry their human-readable text in `desc`, with no
+    # `instructions` or `instructions_format`, so get_instructions() is empty.
+    # Fall back to `desc` like the OpenAI conversion, otherwise Anthropic sends
+    # an empty tool description.
+    description = (
+        spec.instructions_format.get("tool")
+        or spec.get_instructions("tool")
+        or spec.desc
+        or ""
+    )
+
     # TODO: are input_schema and parameters the same? (both JSON Schema?)
     return cast(
         "anthropic.types.ToolParam",
         {
             "name": name,
-            "description": truncate_tool_description(
-                spec.get_instructions("tool"), spec.name
-            ),
+            "description": truncate_tool_description(description, spec.name),
             "input_schema": parameters2dict(spec.parameters),
         },
     )

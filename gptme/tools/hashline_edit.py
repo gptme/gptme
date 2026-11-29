@@ -1106,9 +1106,24 @@ def execute_hashline_edit(
         and confirm_result.edited_content is not None
     ):
         edited = confirm_result.edited_content
-        # A preview without trailing content CRs lets us identify CRLF as
-        # coming from the editor. Otherwise the edited text is ambiguous.
-        updated = edited if "\r\n" in updated else edited.replace("\r\n", "\n")
+        if "\r\n" in updated:
+            # A CRLF-only edit of a mixed preview is ambiguous: its CRs could
+            # be editor separators rather than file content. Do not double them.
+            edited_lines = edited.split("\n")[:-1]
+            if (
+                edited != updated
+                and edited_lines
+                and all(line.endswith("\r") for line in edited_lines)
+            ):
+                yield Message(
+                    "system",
+                    "hashline_edit: edited preview uses ambiguous CRLF line endings; "
+                    "no changes written. Retry with the preview's original line endings.",
+                )
+                return
+            updated = edited
+        else:
+            updated = edited.replace("\r\n", "\n")
 
     # Re-read before every write: ordinary and merge-recovered targets can both
     # change while confirmation is open, including when the user edits the preview.

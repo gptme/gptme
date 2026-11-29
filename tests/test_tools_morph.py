@@ -638,3 +638,18 @@ def test_execute_morph_preserves_trailing_content_cr(
 
     assert "Edit successfully applied" in messages[0].content
     assert target.read_bytes() == b"first\r\r\nnew\r\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "response", "expected"),
+    [
+        ("old\nlast\r\n", "new\nlast", "new\nlast\r"),
+        ("first\r\nold\n", "first\r\nnew\r\nextra\n", "first\r\nnew\nextra\n"),
+    ],
+)
+def test_normalize_response_preserves_content_not_separators(
+    source: str, response: str, expected: str
+) -> None:
+    from gptme.tools.morph import _normalize_response
+
+    assert _normalize_response(response, source) == expected

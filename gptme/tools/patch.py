@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..config import get_config
+from ..hooks import HookType, trigger_hook
 from ..message import Message
 from ..util import path_with_tilde
 from ..util.ask_execute import execute_with_confirmation
@@ -105,12 +106,11 @@ class Patch:
     updated: str
 
     def apply(self, content: str) -> str:
-        # Normalize only the replacement. If ORIGINAL includes a trailing
-        # content CR, UPDATED uses the same LF representation as the file.
+        # ORIGINAL with a trailing content CR identifies a literal replacement.
+        # Otherwise the closing marker can leave the CR from its preceding CRLF.
         updated = self.updated
         if "\r\n" not in self.original and not self.original.endswith("\r"):
-            updated = updated.replace("\r\n", "\n")
-
+            updated = normalize_patch_text(updated.removesuffix("\r"))
         # Fast path: try exact match first (backward compatible)
         first_match = content.find(self.original)
         if first_match != -1:
@@ -322,6 +322,15 @@ def apply(codeblock: str, content: str) -> str:
     return new_content
 
 
+def normalize_patch_text(text: str) -> str:
+    """Normalize model-emitted CRLF and lone CR in patch text to LF.
+
+    Only the patch is normalized. The file's own lone ``"\\r"`` characters are
+    content and must survive an edit elsewhere (see ``read_text_lf``).
+    """
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def preview_patch(content: str, path: Path | None) -> str | None:
     """Prepare preview content for patch operation."""
     try:
@@ -379,10 +388,34 @@ def execute_patch_impl(
         # Re-check before the write: the read above is fast but not atomic with this write.
         if path.exists() and not path.is_file():
             raise ValueError(f"Cannot patch non-regular file `{path}`")
-        # Expand LF to the target ending once, preserving any content CR.
+        # The replacement was normalized to LF in Patch.apply(); the file's own
+        # lone CRs stay as content. Python's newline= then applies the target
+        # ending exactly once (\n→\r\n for CRLF files, no-op for LF).
+        text = patched_content
         # Validate UTF-8 before staging the replacement.
-        patched_content.encode("utf-8")
-        write_text_preserving_original(path, patched_content, newline=newline)
+        text.encode("utf-8")
+
+        # file.patch.pre: same arguments as file.save.pre, so one hook function
+        # can serve both. ``content`` is the full patched file text.
+        yield from trigger_hook(
+            HookType.FILE_PATCH_PRE,
+            log=None,
+            workspace=None,
+            path=path,
+            content=text,
+        )
+
+        write_text_preserving_original(path, text, newline=newline)
+
+        # file.patch.post: only after a successful write (as for file.save.post).
+        yield from trigger_hook(
+            HookType.FILE_PATCH_POST,
+            log=None,
+            workspace=None,
+            path=path,
+            content=text,
+            created=False,
+        )
 
         # Return success message with any warnings
         warnings_str = "\n".join(warnings)

@@ -1809,16 +1809,20 @@ def test_3way_merge_keeps_lone_carriage_returns_in_untouched_text():
     assert merged == "zero\na\rb\nc\nd\ne\n"
 
 
-@pytest.mark.parametrize("edit_preview", [False, True], ids=["confirm", "edit"])
+@pytest.mark.parametrize("mode", ["confirm", "edit", "rewrite-crlf"])
 def test_hashline_edit_preserves_trailing_content_cr(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit_preview: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
     from gptme.hooks import ConfirmationResult
 
     def confirm(*, preview: str, default_confirm: bool) -> ConfirmationResult:
         assert default_confirm
         assert preview == "first\r\nnew\nlast\n"
-        if edit_preview:
+        if mode == "rewrite-crlf":
+            return ConfirmationResult.edit(
+                preview.replace("\r\n", "\n").replace("\n", "\r\n")
+            )
+        if mode == "edit":
             return ConfirmationResult.edit(preview.replace("last", "LAST"))
         return ConfirmationResult.confirm()
 
@@ -1836,6 +1840,10 @@ def test_hashline_edit_preserves_trailing_content_cr(
     block = f"[{target.resolve()}#{tag}]\nPUT 2.=2:\n+new\n"
     messages = _msgs(execute_hashline_edit(block, [str(target)], None))
 
+    if mode == "rewrite-crlf":
+        assert "ambiguous CRLF" in messages[0]
+        assert target.read_bytes() == b"first\r\r\nold\r\nlast\r\n"
+        return
     assert "applied" in messages[0].lower()
-    last = b"LAST" if edit_preview else b"last"
+    last = b"LAST" if mode == "edit" else b"last"
     assert target.read_bytes() == b"first\r\r\nnew\r\n" + last + b"\r\n"

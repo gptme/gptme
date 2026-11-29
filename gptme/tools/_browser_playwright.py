@@ -11,6 +11,7 @@ import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic as _monotonic
 from typing import TypeVar
 
 from playwright.sync_api import (
@@ -35,7 +36,14 @@ from ._computer_gate import sensitive_action_gate
 from ._url_safety import _validate_entry_url, _validate_page_url
 
 _browser: BrowserThread | None = None
-_last_logs: dict = {"logs": [], "errors": [], "url": None}
+# Console logs from each conversation's most recent page load, keyed by
+# conversation. A single process-wide slot let one conversation's load replace
+# another's between the ownership check and the response read in read_logs(),
+# so a caller could receive another conversation's private logs.
+_last_logs: dict[str | None, dict] = {}
+# Bound the per-conversation map: a long-lived server would otherwise keep one
+# entry per conversation it ever served.
+_MAX_LOG_ENTRIES = 8
 # Persistent page state for interactive browsing (open_page/click/fill/scroll)
 _current_page: Page | None = None
 _current_context: BrowserContext | None = None
@@ -84,6 +92,9 @@ NETWORK_IDLE_TIMEOUT_MS = 3_000
 # Interactive navigation is followed only by the ARIA snapshot, so it may use
 # more of the budget. It is set at the shared goto() so replacement tabs get it.
 INTERACTIVE_NAVIGATION_TIMEOUT_MS = 16_000
+# A navigation that timed out has used most of the budget; bound the fallback
+# snapshot to what is left.
+TIMED_OUT_SNAPSHOT_TIMEOUT_MS = 3_000
 
 
 def _create_page(browser: Browser, **context_kwargs) -> _ManagedPage:
@@ -133,6 +144,8 @@ def _restart_browser() -> None:
     _current_page = None
     _current_context = None
     _session_owner = None
+    # Captured console logs belong to pages the restart closes.
+    _last_logs.clear()
 
     if _browser is not None:
         try:
@@ -240,9 +253,6 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
     content_type = nav_response.headers.get("content-type", "") if nav_response else ""
     is_markdown = content_type.partition(";")[0].strip().lower() == "text/markdown"
 
-    # Store logs globally
-    _last_logs = {"logs": logs, "errors": page_errors, "url": url}
-
     try:
         # A server redirect, meta-refresh, or JS navigation can land on a host
         # outside the allowlist; re-check the live document URL (page.url, not
@@ -252,7 +262,24 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
         # page.url on the redirected host with nav_response still None.
         # Raises ValueError if blocked. Runs inside this try so the finally
         # below still closes the managed page.
-        _validate_page_url(page.url)
+        owner = _conversation_key()
+        try:
+            _validate_page_url(page.url)
+        except ValueError:
+            # Keep nothing from a blocked landing page: its console output and
+            # page errors can both carry internal host names or token-bearing
+            # text. Drop the caller's previous entry too, so a read_logs() after
+            # the failed load cannot return an older page's logs either.
+            _last_logs.pop(owner, None)
+            raise
+
+        # Re-assign through a pop so the key moves to the end of the insertion
+        # order: eviction below is FIFO, and a hot conversation must not be
+        # retired just because it has held a key for a long time.
+        _last_logs.pop(owner, None)
+        _last_logs[owner] = {"logs": logs, "errors": page_errors, "url": url}
+        while len(_last_logs) > _MAX_LOG_ENTRIES:
+            _last_logs.pop(next(iter(_last_logs)))
 
         # Server returned markdown directly — preserve source whitespace and skip HTML extraction
         if is_markdown:
@@ -386,26 +413,29 @@ def read_url(url: str) -> str:
 
 
 def read_logs() -> str:
-    """Read browser console logs from the last read URL."""
-    global _last_logs
+    """Read browser console logs from this conversation's last read URL."""
+    # Read the caller's entry once: another conversation's page load replaces
+    # only its own slot, and a single local snapshot keeps the ownership check
+    # and the response consistent.
+    entry = _last_logs.get(_conversation_key())
 
-    if not _last_logs["url"]:
+    if entry is None or not entry["url"]:
         return "No URL has been read yet."
 
-    result = [f"=== Logs for {_last_logs['url']} ==="]
+    result = [f"=== Logs for {entry['url']} ==="]
 
-    if _last_logs["logs"]:
+    if entry["logs"]:
         result.append("\n=== Console Logs ===")
         result.extend(
             f"[{log['type'].upper()}] {log['text']} ({log['location']})"
-            for log in _last_logs["logs"]
+            for log in entry["logs"]
         )
 
-    if _last_logs["errors"]:
+    if entry["errors"]:
         result.append("\n=== Page Errors ===")
-        result.extend(_last_logs["errors"])
+        result.extend(entry["errors"])
 
-    if not _last_logs["logs"] and not _last_logs["errors"]:
+    if not entry["logs"] and not entry["errors"]:
         result.append("\nNo logs or errors captured.")
 
     return "\n".join(result)
@@ -699,12 +729,47 @@ def _drop_current_page_handle() -> None:
 
 def _goto_and_snapshot(url: str) -> str:
     """Navigate the current interactive page and return its ARIA snapshot."""
-    if _current_page is None:
+    page = _current_page
+    if page is None:
         raise RuntimeError("No page is currently open")
+    committed = False
+    deadline = _monotonic() + INTERACTIVE_NAVIGATION_TIMEOUT_MS / 1000
     try:
-        _current_page.goto(url, timeout=INTERACTIVE_NAVIGATION_TIMEOUT_MS)
+        # Unlike framenavigated, goto's commit wait cannot be satisfied by a
+        # same-document URL update in the old page while the request is pending.
+        page.goto(url, wait_until="commit", timeout=INTERACTIVE_NAVIGATION_TIMEOUT_MS)
+        committed = True
+        # Share one budget between the commit and load waits. A zero timeout
+        # disables Playwright's deadline, so keep the remaining wait positive.
+        remaining_ms = max(1, (deadline - _monotonic()) * 1000)
+        page.wait_for_load_state("load", timeout=remaining_ms)
         # A redirect may land outside the allowlist; reject the final URL.
-        _validate_page_url(_current_page.url)
+        _validate_page_url(page.url)
+    except PlaywrightTimeoutError as e:
+        # A slow resource can hold the load event past the budget after the
+        # document has committed. Closing the session here would log the user
+        # out, so keep it: read the committed page (_page_snapshot enforces the
+        # allowlist on the live URL), or report the timeout if nothing loaded.
+        if not committed:
+            # Playwright stopped waiting, but the browser may still commit this
+            # navigation later. Leaving that tab live would let the next
+            # click_element()/fill_element() act on an ambiguous page, so drop
+            # the tab while keeping the session context (and its login).
+            _drop_current_page_handle()
+            raise RuntimeError(f"Timed out navigating to {url}: {e}") from e
+        logger.info(f"Load event for '{url}' timed out; reading committed page")
+        try:
+            return _page_snapshot(timeout_ms=TIMED_OUT_SNAPSHOT_TIMEOUT_MS)
+        except ValueError:
+            # Allowlist enforcement already closed the page; keep its signal.
+            raise
+        except Exception as snapshot_error:
+            # Say the navigation committed and the session survived, so the
+            # agent calls snapshot_page() instead of retrying the navigation.
+            raise RuntimeError(
+                f"Navigated to {url} but the load event timed out and the "
+                f"snapshot failed: {snapshot_error}"
+            ) from snapshot_error
     except Exception as e:
         _close_current_page()
         if isinstance(e, ValueError):
@@ -713,13 +778,18 @@ def _goto_and_snapshot(url: str) -> str:
     return _page_snapshot()
 
 
-def _page_snapshot() -> str:
+def _page_snapshot(timeout_ms: float | None = None) -> str:
     """Get ARIA snapshot of the current persistent page."""
     if _current_page is None:
         raise RuntimeError("No page is currently open")
     # Never surface content from a page that has left the allowlist.
     _enforce_current_page_allowlist()
-    snapshot = _current_page.locator("body").aria_snapshot()
+    body = _current_page.locator("body")
+    snapshot = (
+        body.aria_snapshot()
+        if timeout_ms is None
+        else body.aria_snapshot(timeout=timeout_ms)
+    )
     if not snapshot:
         raise RuntimeError("Could not get accessibility snapshot.")
     return _format_snapshot(snapshot, _current_page.url, _current_page.title())
@@ -818,10 +888,19 @@ def _enforce_current_page_allowlist() -> None:
 
 def close_page() -> str:
     """Close the current interactive browsing page."""
-    if _current_page is None and not (
-        _is_cdp_connection()
-        and _browser is not None
-        and _browser._session_context is not None
+    # A timed-out navigation drops the tab but keeps the session context, so
+    # the context (not only the page) decides whether there is anything to close.
+    # Only its owner may treat it as open; another conversation keeps getting the
+    # friendly message instead of an ownership error from _do_close_page().
+    owned_context = _current_context if _session_belongs_to_caller() else None
+    if (
+        _current_page is None
+        and owned_context is None
+        and not (
+            _is_cdp_connection()
+            and _browser is not None
+            and _browser._session_context is not None
+        )
     ):
         return "No page is currently open."
     return _execute_with_retry(_do_close_page)
