@@ -587,7 +587,11 @@ def _paths_from_rag_index_call(code: str) -> list[str] | None:
 
 
 def _rag_index_paths(tool_use: "ToolUse", preview: str | None = None) -> list[str]:
-    """Collect path arguments a ``rag_index`` call would index."""
+    """Collect path arguments a ``rag_index`` call would index.
+
+    ``rag_index()`` with no paths indexes ``"."`` (see ``tools.rag.rag_index``).
+    Apply that default only for an actual index call, not ``rag_search`` etc.
+    """
     paths: list[str] = []
     code = (getattr(tool_use, "content", None) or preview or "").strip()
     parsed = _paths_from_rag_index_call(code)
@@ -599,9 +603,12 @@ def _rag_index_paths(tool_use: "ToolUse", preview: str | None = None) -> list[st
         if value:
             paths.append(str(value))
     # Native rag.rag_index puts the indexed paths in args.
-    if getattr(tool_use, "tool", None) == "rag.rag_index":
+    native = getattr(tool_use, "tool", None) == "rag.rag_index"
+    if native:
         args = getattr(tool_use, "args", None) or []
         paths.extend(str(a) for a in args if a and str(a).strip())
+    if not paths and (parsed is not None or native):
+        paths.append(".")
     return paths
 
 

@@ -9,6 +9,8 @@ Covers:
 - Allowlisted commands pass through in all modes
 """
 
+from pathlib import Path
+
 import pytest
 
 from ..confirm import ConfirmAction, ConfirmationResult
@@ -709,6 +711,23 @@ class TestRagIndexSecretPaths:
         for cell in ('rag_index(".")', "rag_index()", 'rag_index("src", glob="*.md")'):
             result = guardrail_hook(_make_tool_use("rag", cell))
             assert result is None, cell
+
+    def test_enforce_denies_default_rag_index_when_cwd_is_secret(self, monkeypatch):
+        """rag_index() indexes '.' — same as rag_index('.') when CWD is secret."""
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        from ...util.workspace import workspace_scope
+
+        with workspace_scope(Path.home() / ".ssh"):
+            for cell in ("rag_index()", 'rag_index(".")'):
+                result = guardrail_hook(_make_tool_use("rag", cell))
+                assert isinstance(result, ConfirmationResult), cell
+                assert result.action == ConfirmAction.SKIP, cell
+            native = guardrail_hook(_make_tool_use("rag.rag_index", "", args=[]))
+            assert isinstance(native, ConfirmationResult)
+            assert native.action == ConfirmAction.SKIP
+            # Other RAG helpers must not inherit the index default.
+            search = guardrail_hook(_make_tool_use("rag", 'rag_search("foo")'))
+            assert search is None
 
     def test_rag_search_is_not_this_check(self, monkeypatch):
         monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
