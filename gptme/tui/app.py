@@ -110,7 +110,7 @@ from ..tools.restart import (
     parse_restart_target,
     prepare_web_switch,
 )
-from ..util.content import is_message_command
+from ..util.content import is_message_command, normalize_prompt_text
 from ..util.context import extract_urls, include_paths
 from ..util.context_measurement import format_context_status, last_provider_input_tokens
 from ..util.cost_display import inline_cost_text
@@ -4551,7 +4551,7 @@ class GptmeApp(App):
     async def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
         if self._child_view is not None:
             return  # ChildView owns its composer; never route it to parent.
-        text = event.value.strip()
+        text = normalize_prompt_text(event.value)
         chat_input = self.query_one("#input", ChatInput)
         self._hold_input_height()
         chat_input.text = ""

@@ -251,6 +251,26 @@ async def test_slash_command_help(tmp_path):
         assert infos, "expected /help output to be shown"
 
 
+@pytest.mark.asyncio
+async def test_slash_delete_preserves_trailing_whitespace(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+    target = tmp_path / "draft"
+    LogManager.load(target, create=True).write()
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one("#input", ChatInput).text = "/rm --force draft "
+        await pilot.press("enter")
+        await pilot.pause()
+        assert target.is_dir(), "The composer trimmed the ID and deleted 'draft'"
+        assert any(
+            "Conversation not found" in str(info.content)
+            for info in app.query(InfoMessage)
+        )
+
+
 def _write_skill(root, name: str, description: str, body: str) -> None:
     skill_dir = root / name
     skill_dir.mkdir(parents=True)

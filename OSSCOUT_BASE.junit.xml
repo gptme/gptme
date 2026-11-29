@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="1.632" timestamp="2026-11-29T18:47:32.738331+00:00" hostname="runnervm3lb7s"><testcase classname="tests.test_commands.TestBuiltinCommands" name="test_delete_trailing_flags_only_delete_exact_id_after_confirmation" time="1.214"><failure message="AssertionError: Deleted 'draft' instead of the literal ID&#10;assert False&#10; +  where False = is_dir()&#10; +    where is_dir = (PosixPath('/tmp/pytest-of-runner/pytest-2/test_delete_trailing_flags_onl0') / 'draft').is_dir">self = &lt;test_commands.TestBuiltinCommands object at 0x711540fe5a90&gt;
+tmp_path = PosixPath('/tmp/pytest-of-runner/pytest-2/test_delete_trailing_flags_onl0')
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7115411876f0&gt;
+
+    def test_delete_trailing_flags_only_delete_exact_id_after_confirmation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -&gt; None:
+        from gptme.logmanager import LogManager
+    
+        monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+        literal_id = "draft -f --force"
+        for conv_id in ("draft", "draft -f", literal_id):
+            LogManager.load(tmp_path / conv_id, create=True).write()
+    
+        manager = LogManager.load(tmp_path / "current", create=True)
+        msg = Message("user", f"/delete {literal_id}")
+        manager.append(msg)
+        with patch("builtins.input", return_value="yes") as confirm:
+            assert execute_cmd(msg, manager)
+    
+&gt;       assert (tmp_path / "draft").is_dir(), "Deleted 'draft' instead of the literal ID"
+E       AssertionError: Deleted 'draft' instead of the literal ID
+E       assert False
+E        +  where False = is_dir()
+E        +    where is_dir = (PosixPath('/tmp/pytest-of-runner/pytest-2/test_delete_trailing_flags_onl0') / 'draft').is_dir
+
+tests/test_commands.py:662: AssertionError</failure></testcase></testsuite></testsuites>

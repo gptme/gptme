@@ -92,7 +92,13 @@ Delete a conversation by ID.
 
    /delete              # List recent conversations with IDs
    /delete abc123       # Delete conversation with ID abc123
-   /delete --force xyz  # Delete without confirmation
+   /delete --force xyz  # Delete without confirmation (-f also works)
+   /delete -- --force notes  # Confirm deletion of the literal ID "--force notes"
+
+Only a leading ``--force`` or ``-f`` skips confirmation. After the command
+and optional flag or ``--`` terminator, the ID is taken verbatim, including
+spaces. For example, ``/delete draft --force`` asks to delete the ID
+``draft --force``.
 
 .. note::
    Cannot delete the currently active conversation. Start a new conversation first.

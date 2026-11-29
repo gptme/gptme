@@ -1,5 +1,9 @@
 """Tests for command argument completion."""
 
+from pathlib import Path
+
+import pytest
+
 from gptme.commands import (
     _complete_delete,
     _complete_log,
@@ -10,6 +14,7 @@ from gptme.commands import (
     _complete_tools,
     get_command_completer,
 )
+from gptme.logmanager import LogManager
 from gptme.tools import clear_tools, init_tools
 
 
@@ -65,6 +70,20 @@ def test_delete_completer_flags():
     completions = _complete_delete("-", [])
     flags = [c[0] for c in completions]
     assert "--force" in flags or "-f" in flags
+    assert "--" in flags
+
+
+def test_delete_completes_literal_ids_after_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+    LogManager.load(tmp_path / "--force-chat", create=True).write()
+
+    for prefix in ("--", "-f", "--force"):
+        assert [name for name, _ in _complete_delete("--fo", [prefix])] == [
+            "--force-chat"
+        ]
+    assert _complete_delete("--fo", ["draft"]) == []
 
 
 def test_plugin_completer_subcommands():
