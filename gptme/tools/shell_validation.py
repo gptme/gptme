@@ -245,7 +245,14 @@ def _starts_shell_comment(cmd: str, i: int) -> bool:
                 backslashes += 1
                 k -= 1
             if backslashes % 2 == 1:
-                j = k
+                # Only the final backslash-newline pair is deleted before
+                # tokenizing. Any remaining backslashes become literal
+                # characters in the word, so the ``#`` is mid-word and its
+                # substitutions still run: ``echo \\\<newline>#$(id)`` prints
+                # ``\#...`` from a real substitution. Step back over just the
+                # deleted pair and let the loop classify the character that now
+                # precedes the ``#`` (a literal backslash ⇒ not a comment).
+                j -= 2
                 continue
             return True
         char = cmd[j]

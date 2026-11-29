@@ -2339,6 +2339,24 @@ class TestTransparentWrappers:
         starts a comment; the command stays allowlisted."""
         assert is_allowlisted("ls foo\\\\\n# don't\n")
 
+    def test_three_backslashes_keep_hash_mid_word(self):
+        """An odd run of backslashes >= 3 deletes only the final
+        ``\\<newline>`` pair; the remaining literal backslash keeps ``#``
+        inside the word, so ``$(printf PROOF)`` runs and must not be
+        auto-confirmed.
+
+        Bash prints ``\\#PROOF`` for ``echo \\\\\\<newline>#$(printf PROOF)``.
+        Discarding the whole backslash run would treat ``#`` as a comment and
+        hide the substitution.
+        """
+        bs = "\\"
+        # 1 and 2 backslashes leave a real comment; the command stays safe.
+        assert is_allowlisted("echo " + bs * 1 + "\n#$(printf PROOF)\n")
+        assert is_allowlisted("echo " + bs * 2 + "\n#$(printf PROOF)\n")
+        # Odd runs >= 3 keep ``#`` mid-word: the substitution is executable.
+        for n in (3, 5, 7):
+            assert not is_allowlisted("echo " + bs * n + "\n#$(printf PROOF)\n")
+
 
 needs_shellcheck = pytest.mark.skipif(
     not shutil.which("shellcheck"), reason="shellcheck not installed"
