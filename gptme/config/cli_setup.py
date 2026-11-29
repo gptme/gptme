@@ -74,12 +74,14 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
     assert allowlist is not None
     normalized: list[str] = []
     seen: set[str] = set()
-    # Resolve availability at most once, and only when a named item needs it:
-    # the deferral branch below and get_toolchain() both consult it, and two
-    # reads during one startup could disagree. Deferring the call keeps an
-    # empty or file-path-only allowlist (e.g. a child sent `--tools none`) from
-    # paying for discovery, which may attempt MCP connections, when no item
-    # reads the result.
+    # Resolve availability at most once for this function's own filter, and only
+    # when a named item needs it. Deferring the call keeps an empty or
+    # file-path-only allowlist (e.g. a child sent `--tools none`) from paying
+    # for discovery, which may attempt MCP connections, when no item reads the
+    # result. Note that get_toolchain() below resolves availability again per
+    # item, so this filter and that expansion can still disagree if a plugin's
+    # availability changes between the two reads; the hoist only removes the
+    # duplicate reads *within* this function.
     available: list[ToolSpec] | None = None
     availability_resolved = False
 
