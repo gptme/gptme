@@ -557,6 +557,30 @@ describe('useConversation', () => {
     expect(log.at(-1)?.content).toBe('Hello world');
   });
 
+  it('does not append to a completed row that shares the tracked timestamp (#5158)', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onMessageStart!());
+    const conversation = conversations$.get('chat-placeholder')!;
+    const prompt = conversation.data.log.get()[0];
+    const placeholder = conversation.data.log.get().at(-1)!;
+    // The server finished the partial during the outage (a complete saved row
+    // now carries the same timestamp) and started a new generation whose
+    // generation_started was lost. The tracked timestamp still matches, but the
+    // row is complete, so tokens must not be appended to it.
+    const saved: Message = {
+      role: 'assistant',
+      content: 'Hel',
+      timestamp: String(placeholder.timestamp),
+    };
+    act(() => replaceLog('chat-placeholder', [prompt, saved]));
+
+    act(() => eventHandlers!.onToken!('Next'));
+    const rows = conversation.data.log.get();
+    expect(rows[1].content).toBe('Hel');
+    expect(rows.at(-1)?.content).toBe('Next');
+  });
+
   it.each([true, false])(
     'recovers a stream row with a prior start event=%s (#5158)',
     async (sawStart) => {

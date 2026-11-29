@@ -382,10 +382,17 @@ export function useConversation(conversationId: string, serverId?: string) {
         let streamingTimestamp: string | undefined;
         const streamingMessage = () => {
           const messages = conversation$?.data.log.get() ?? [];
+          // Only an incomplete row can still be receiving tokens. A row with a
+          // matching timestamp that is already complete belongs to a finished
+          // generation whose successor's generation_started was lost; appending
+          // to it would corrupt the saved reply (see the rebind fallback below).
           const index = streamingTimestamp
             ? messages.findIndex(
                 (message) =>
-                  message.role === 'assistant' && message.timestamp === streamingTimestamp
+                  message.role === 'assistant' &&
+                  message.timestamp === streamingTimestamp &&
+                  'isComplete' in message &&
+                  !message.isComplete
               )
             : -1;
           if (index >= 0) return conversation$?.data.log[index];
