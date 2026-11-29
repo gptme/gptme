@@ -492,6 +492,21 @@ describe('isSystemSuccessContent', () => {
       );
     });
 
+    it('shows only the first line of a multi-line persisted error', () => {
+      const dump: Message = {
+        ...refusal,
+        content:
+          'Error: Payment required — no credits left.\nTraceback (most recent call last):\n  File "x.py", line 1',
+      };
+      expect(persistedPromptError(prompt, dump)).toBe('Payment required — no credits left.');
+      // A blank line before the first non-empty line is skipped
+      const blankFirst: Message = {
+        ...refusal,
+        content: 'Error:\n\n  Provider returned 402',
+      };
+      expect(persistedPromptError(prompt, blankFirst)).toBe('Provider returned 402');
+    });
+
     it('ignores tool failures, replies and non-error system messages', () => {
       expect(persistedPromptError(prompt, { ...refusal, call_id: 'call_1' })).toBeUndefined();
       expect(persistedPromptError(prompt, { ...refusal, content: 'Saved file' })).toBeUndefined();

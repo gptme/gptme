@@ -164,6 +164,11 @@ export function isSystemErrorContent(content: string | undefined): boolean {
  * `after` is the log message following `next`. Retry keeps the saved error in
  * history and appends the reply after it, so an assistant message there means
  * the turn was answered and the old refusal is stale, not a current failure.
+ *
+ * Only the first non-empty line is returned: the persisted message can be a
+ * multi-line provider dump or traceback, and the inline indicator is a compact
+ * single-line row (the full text stays in the collapsed step). Whitespace in
+ * HTML collapses, so the whole dump would render as one run of text.
  */
 export function persistedPromptError(
   message: Message | StreamingMessage,
@@ -173,7 +178,9 @@ export function persistedPromptError(
   if (message.role !== 'user' || !next || next.role !== 'system' || next.call_id) {
     return undefined;
   }
-  const match = /^Error:\s*([\s\S]+)/.exec(next.content ?? '');
+  // `\s*` skips blank lines, `\S` requires a first non-space char, and the
+  // negated newline class stops at the end of that line.
+  const match = /^Error:\s*(\S[^\r\n]*)/.exec(next.content ?? '');
   const error = match?.[1].trim();
   if (!error) return undefined;
   if (after?.role === 'assistant') return undefined;
