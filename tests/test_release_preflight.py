@@ -59,16 +59,24 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
         ("nightly_stale", "false", "not under 48h old"),
         # A re-run does not make an old commit's nightly fresh again.
         ("nightly_stale_rerun", "false", "not under 48h old"),
+        # jq renders a JSON null as the literal string "null", which
+        # fromdateiso8601 rejects: that is the unreadable-timestamp path.
         ("nightly_unreadable_date", "false", "not under 48h old"),
         # An empty timestamp is the same clean stale skip as an unreadable one,
         # including under `set -u` or an expansion outside a command
         # substitution, where an unset-variable error would abort the step.
         ("nightly_empty_date", "false", "not under 48h old"),
+        # Exactly 48h is stale ("under 48h" is the requirement, and the fixture
+        # timestamp is truncated to whole seconds, so it can only be older).
+        ("nightly_exactly_stale", "false", "not under 48h old"),
         # A fresh nightly anywhere proves the schedule is alive. A stable cut
         # pins source_ref to an older queue-tested commit, whose nightly is
         # legitimately old while newer nightlies run on descendants; refusing
         # it would block the documented stable-cut path.
         ("nightly_old_ancestor_fresh_newer", "true", ""),
+        # The max is order-independent: a fresh nightly returned after an old
+        # one still proves the schedule is alive.
+        ("nightly_fresh_after_old", "true", ""),
         # The way out of a stale nightly: a manual run on the release commit,
         # which has no age limit — and says so in the log, so the bypass is
         # auditable rather than silent.
@@ -172,6 +180,11 @@ def test_release_ci_gate(
         "                {**green, 'created_at': ''}],\n"
         "            'nightly_old_ancestor_fresh_newer': [\n"
         "                run(700, side, age=5), run(100, parent, age=100)],\n"
+        "            # Newest-first is a property of the API response, not of the\n"
+        "            # gate: an out-of-order page must still yield the max.\n"
+        "            'nightly_fresh_after_old': [\n"
+        "                run(100, parent, age=100), run(700, side, age=5)],\n"
+        "            'nightly_exactly_stale': [run(100, parent, age=48)],\n"
         "            'manual_full_run_with_stale_nightly': [\n"
         "                run(100, parent, age=100)],\n"
         "        }.get(scenario, [green])\n"

@@ -290,20 +290,22 @@ jobs:
             exit 0
           fi
 
+          # The newest nightly anywhere, taken as a max over every scheduled run
+          # rather than "the first one seen": the schedule query is paginated and
+          # the loop below also walks the dispatch runs, so relying on response
+          # order would silently read an older timestamp. `created_at` values are
+          # fixed-width UTC, so a string max is the chronological max. Age proves
+          # the schedule is alive, independent of whether the run is an ancestor.
+          # Queued first-attempt runs are excluded on purpose: a run that has not
+          # completed is not evidence the schedule produces usable results, and a
+          # nightly that starts but never finishes ages out instead of pinning
+          # liveness forever.
+          NEWEST_SCHED_CREATED=$(printf '%s\n' "$FULL_RUNS" |
+            awk '$3 == "schedule" && $4 > newest { newest = $4 } END { print newest }')
+
           FULL_RUN=""
           FULL_EVENT=""
-          NEWEST_SCHED_CREATED=""
           while read -r run_id run_sha run_event run_created; do
-            # Each query returns runs newest-first, so the first scheduled run
-            # seen is the newest nightly anywhere. Its age proves the schedule
-            # is alive, independent of whether it is on an ancestor.
-            # Queued first-attempt runs are excluded on purpose: a run that has
-            # not completed is not evidence the schedule produces usable
-            # results, and a nightly that starts but never finishes ages out
-            # instead of pinning liveness forever.
-            if [ "$run_event" = "schedule" ] && [ -z "$NEWEST_SCHED_CREATED" ]; then
-              NEWEST_SCHED_CREATED=$run_created
-            fi
             if [ -n "$run_id" ] && git merge-base --is-ancestor "$run_sha" "$HEAD_SHA"; then
               FULL_RUN=$run_id
               FULL_EVENT=$run_event
