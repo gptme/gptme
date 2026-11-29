@@ -2294,6 +2294,18 @@ class TestTransparentWrappers:
         parse failure can hide a denied command from it."""
         assert is_denylisted(cmd)[0]
 
+    def test_comment_after_line_continuation_does_not_hide_pipeline(self):
+        """A ``#`` after a ``\\<newline>`` starts a comment, so the heredoc is
+        empty and the following ``| sh`` is executable, not heredoc data.
+
+        Bash deletes ``\\<newline>`` before tokenizing, so the ``#`` follows the
+        space in ``<<echo `` and begins a comment. A scanner that treats the
+        raw newline as a word boundary continuation instead swallows the
+        pipeline as heredoc body and skips the deny check.
+        """
+        cmd = "cat <<echo \\\n# \\\necho\necho echo PROOF | sh\necho\n"
+        assert is_denylisted(cmd)[0]
+
 
 needs_shellcheck = pytest.mark.skipif(
     not shutil.which("shellcheck"), reason="shellcheck not installed"

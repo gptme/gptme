@@ -227,22 +227,33 @@ def _starts_shell_comment(cmd: str, i: int) -> bool:
     Bash starts a comment only at the beginning of a *word*: after unquoted
     whitespace or a control operator. An escaped space (``echo \\ #$(id)``)
     is part of the word, so the ``#`` is literal and what follows still runs.
+
+    A ``\\<newline>`` continuation is deleted before tokenizing, so the word
+    boundary is whatever precedes it: in ``cat <<echo \\`` / ``# ...`` the
+    ``#`` follows a space and *does* start a comment, even though the raw
+    character before it is a newline.
     """
-    if i == 0:
-        return True
-    prev = cmd[i - 1]
-    if prev in ";&|":
-        return True
-    if not prev.isspace():
-        return False
-    # Count the backslashes before the whitespace: an odd count escapes it, so
-    # the whitespace joins the word instead of separating it.
-    backslashes = 0
-    j = i - 2
-    while j >= 0 and cmd[j] == "\\":
-        backslashes += 1
-        j -= 1
-    return backslashes % 2 == 0
+    j = i - 1
+    while j >= 0:
+        if cmd[j] == "\n" and j >= 1 and cmd[j - 1] == "\\":
+            # Backslash-newline continuation: removed before tokenizing.
+            j -= 2
+            continue
+        char = cmd[j]
+        if char in ";&|":
+            return True
+        if not char.isspace():
+            # A normal word character: the ``#`` is mid-word and literal.
+            return False
+        # Whitespace separates words unless a backslash escapes it, in which
+        # case it joins the word and the ``#`` is literal.
+        backslashes = 0
+        k = j - 1
+        while k >= 0 and cmd[k] == "\\":
+            backslashes += 1
+            k -= 1
+        return backslashes % 2 == 0
+    return True
 
 
 def _shell_context(cmd: str) -> list[int]:
@@ -494,7 +505,7 @@ def _scan_nesting(
         if c == "\\":
             i += 2
             continue
-        if c == "#" and (i == 0 or cmd[i - 1].isspace() or cmd[i - 1] in ";&|()"):
+        if c == "#" and (i == 0 or _starts_shell_comment(cmd, i) or cmd[i - 1] in "()"):
             newline = cmd.find("\n", i)
             i = newline + 1 if newline != -1 else end
             continue
