@@ -23,6 +23,10 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
         ("suites_partial_error", "false", "API rate limit exceeded"),
         ("checks_partial_error", "false", "API rate limit exceeded"),
         ("empty", "false", "unavailable"),
+        # A commit pushed straight to master (deploy-key version bump, admin
+        # bypass, revert) has no merge_group run and no push-triggered Test run
+        # any more: only Lint/Docs are green, so the gate must not release it.
+        ("no_test_run", "false", "No Test run on HEAD"),
     ],
 )
 def test_release_ci_gate(
@@ -45,17 +49,25 @@ def test_release_ci_gate(
         "    print('gh: API rate limit exceeded', file=sys.stderr)\n"
         "    sys.exit(1)\n"
         "if suites:\n"
-        "    event = sys.argv[2].split('event=', 1)[1].split('&', 1)[0]\n"
-        "    assert event in ('push', 'merge_group', 'schedule'), event\n"
-        "    runs = {\n"
-        "        'push': [{'check_suite_id': 1, 'name': 'Lint'}],\n"
-        "        'merge_group': [{'check_suite_id': 2, 'name': 'Test'}],\n"
-        "        'schedule': [{'check_suite_id': 3, 'name': 'Model Freshness'}],\n"
-        "    }[event]\n"
-        "    if event == 'merge_group' and scenario != 'merge_group_failure':\n"
-        "        runs = [{'check_suite_id': 1, 'name': 'Test'}]\n"
-        "    if scenario == 'second_page_failure' and '--paginate' in sys.argv:\n"
-        "        runs = runs + [{'check_suite_id': 2, 'name': 'Test'}]\n"
+        "    if 'event=' in sys.argv[2]:\n"
+        "        event = sys.argv[2].split('event=', 1)[1].split('&', 1)[0]\n"
+        "        assert event in ('push', 'merge_group', 'schedule'), event\n"
+        "        runs = {\n"
+        "            'push': [{'check_suite_id': 1, 'name': 'Lint'}],\n"
+        "            'merge_group': [{'check_suite_id': 2, 'name': 'Test'}],\n"
+        "            'schedule': [{'check_suite_id': 3, 'name': 'Model Freshness'}],\n"
+        "        }[event]\n"
+        "        if event == 'merge_group' and scenario != 'merge_group_failure':\n"
+        "            runs = [{'check_suite_id': 1, 'name': 'Test'}]\n"
+        "        if scenario == 'no_test_run' and event != 'push':\n"
+        "            runs = []\n"
+        "        if scenario == 'second_page_failure' and '--paginate' in sys.argv:\n"
+        "            runs = runs + [{'check_suite_id': 2, 'name': 'Test'}]\n"
+        "    else:\n"
+        "        # All-events query: does HEAD have a Test run at all?\n"
+        "        runs = ([{'check_suite_id': 1, 'name': 'Lint'}]\n"
+        "                if scenario == 'no_test_run'\n"
+        "                else [{'check_suite_id': 2, 'name': 'Test'}])\n"
         "    query = sys.argv[sys.argv.index('--jq') + 1]\n"
         "    if 'select(' in query:\n"
         "        runs = [run for run in runs if run['name'] == 'Test']\n"

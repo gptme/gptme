@@ -209,6 +209,25 @@ jobs:
             exit 0
           fi
 
+          # Fail closed: the source commit must have a Test run behind it. A
+          # commit that reached master outside the merge queue (a deploy-key
+          # version bump, an admin-bypass push, a direct revert) has no
+          # merge_group run, and test.yml no longer runs on push — so a
+          # "some check succeeded" verdict would release it with only Lint and
+          # Docs behind it. Any event counts here; it just has to exist.
+          if ! TEST_RUNS=$(
+            gh api "repos/${{ github.repository }}/actions/runs?head_sha=${HEAD_SHA}&per_page=100" \
+              --paginate --jq '.workflow_runs[] | select(.name == "Test") | .id' \
+              | wc -l
+          ); then
+            TEST_RUNS=0
+          fi
+          if [ "${TEST_RUNS:-0}" -eq 0 ]; then
+            echo "No Test run on HEAD — skipping release (commit never ran test.yml)."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           echo "should_release=true" >> "$GITHUB_OUTPUT"
 
   # ── Prepare ───────────────────────────────────────────────────────────
