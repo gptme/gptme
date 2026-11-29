@@ -171,11 +171,47 @@ def test_private_email_resolves_through_commit_author(tmp_path, monkeypatch):
     monkeypatch.setattr(build_changelog.requests, "get", fake_get)
     monkeypatch.setattr(build_changelog, "contributor_emails", {email})
     monkeypatch.setattr(
-        build_changelog, "contributor_commits", {email: ("gptme", "gptme", FULL)}
+        build_changelog, "contributor_commits", {email: [("gptme", "gptme", FULL)]}
     )
 
     assert "monkey0108" in build_changelog.get_all_contributors()
     assert requested == [f"https://api.github.com/repos/gptme/gptme/commits/{FULL}"]
+    assert (
+        "monkey0108\t2530622629@qq.com"
+        in (tmp_path / "changelog_contributors.csv").read_text()
+    )
+
+
+def test_unpublished_commit_falls_back_to_older_published_commit(tmp_path, monkeypatch):
+    # Local release commands create a version-bump commit before generating the
+    # notes. That commit is not on GitHub, so its lookup 404s; an older
+    # published commit by the same author must still resolve the login.
+    email = "2530622629@qq.com"
+    bump_sha = "0" * 40
+    requested = []
+
+    def fake_get(url, **kwargs):
+        requested.append(url)
+        if "/search/users" in url:
+            return _Resp({"total_count": 0, "items": []})
+        if bump_sha in url:
+            raise build_changelog.requests.exceptions.HTTPError("404 Not Found")
+        return _Resp({"author": {"login": "monkey0108"}})
+
+    monkeypatch.setattr(build_changelog, "script_dir", tmp_path)
+    monkeypatch.setattr(build_changelog.requests, "get", fake_get)
+    monkeypatch.setattr(build_changelog, "contributor_emails", {email})
+    monkeypatch.setattr(
+        build_changelog,
+        "contributor_commits",
+        {email: [("gptme", "gptme", bump_sha), ("gptme", "gptme", FULL)]},
+    )
+
+    assert "monkey0108" in build_changelog.get_all_contributors()
+    assert requested == [
+        f"https://api.github.com/repos/gptme/gptme/commits/{bump_sha}",
+        f"https://api.github.com/repos/gptme/gptme/commits/{FULL}",
+    ]
     assert (
         "monkey0108\t2530622629@qq.com"
         in (tmp_path / "changelog_contributors.csv").read_text()

@@ -234,9 +234,12 @@ def wrap_details(title, body, wraplines=5):
 
 
 contributor_emails = set()
-# One (org, repo, sha) per author email, to resolve the email through the
-# commit author when GitHub user search cannot (non-public emails).
-contributor_commits: dict[str, tuple[str, str, str]] = {}
+# Candidate (org, repo, sha) commits per author email, to resolve the email
+# through the commit author when GitHub user search cannot (non-public emails).
+# Several are kept because a local, unpublished commit (such as the release
+# version bump) has no GitHub record and 404s, while an older published commit
+# by the same author still resolves.
+contributor_commits: dict[str, list[tuple[str, str, str]]] = {}
 
 
 def summary_repo(
@@ -278,7 +281,10 @@ def summary_repo(
             # will add author email to contributor list
             # the `contributor_emails` is global and collected later
             contributor_emails.add(email)
-            contributor_commits.setdefault(email, (org, repo, _id))
+            candidates = contributor_commits.setdefault(email, [])
+            candidate = (org, repo, _id)
+            if candidate not in candidates:
+                candidates.append(candidate)
             commit = Commit(
                 id=_id,
                 msg=msg,
@@ -615,8 +621,14 @@ def get_all_contributors() -> set[str]:
     unresolved_emails = contributor_emails - resolved_emails
     for email in unresolved_emails:
         username_opt = None
-        if "users.noreply.github.com" not in email and email in contributor_commits:
-            username_opt = _resolve_commit_author(*contributor_commits[email])
+        if "users.noreply.github.com" not in email:
+            # Try each known commit: an unpublished one (e.g. the local release
+            # version bump) 404s on the commit API, but an older published
+            # commit by the same author still resolves the login.
+            for org, repo, sha in contributor_commits.get(email, []):
+                username_opt = _resolve_commit_author(org, repo, sha)
+                if username_opt:
+                    break
         if not username_opt:
             username_opt = _resolve_email(email)
         if username_opt:
