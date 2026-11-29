@@ -203,19 +203,28 @@ def _shell_options(args: list[str]) -> tuple[bool, str | None, bool]:
             continue
         letters = arg[1:]
         # `-o NAME` may sit inside a cluster (`set -eo xtrace`); each `o`/`O`
-        # takes the next word, in order.
+        # takes the next word, in order. An attached rest (`-Oe`) may be the
+        # value instead (`-O e`), so check both readings; the union is
+        # conservative and never misses a tracing option.
         consumed = 0
-        for letter in letters:
-            if letter in "oO":
+        for pos, letter in enumerate(letters):
+            if letter not in "oO":
+                continue
+            attached = letters[pos + 1 :]
+            candidates = [attached] if attached else []
+            next_index = i + consumed + 1
+            if next_index < len(args):
+                candidates.append(args[next_index])
+            if not attached:
                 consumed += 1
-                value = args[i + consumed : i + consumed + 1]
-                if (
-                    letter == "o"
-                    and arg.startswith("-")
-                    and value
-                    and _is_xtrace_name(value[0])
-                ):
-                    return True, None, False
+            if (
+                letter == "o"
+                and arg.startswith("-")
+                and any(_is_xtrace_name(value) for value in candidates if value)
+            ):
+                return True, None, False
+            if attached:
+                break
         if arg.startswith("-"):
             if "x" in letters:
                 return True, None, False
@@ -353,16 +362,27 @@ def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None
     if not words or PurePosixPath(words[0]).name not in _SHELLS:
         return None
     shell = PurePosixPath(words[0]).name
-    # Read argv from argument fields: node.text also carries the redirect.
-    args: list[str] = []
-    for child in node.children_by_field_name("argument"):
+    # Rebuild argv from the name and argument fields (node.text also carries
+    # the redirect), then unwrap wrappers so `sudo bash -s <<< env` is read as
+    # bash's own options rather than sudo's.
+    raw: list[str] = []
+    name = node.child_by_field_name("name")
+    if name is not None:
         try:
-            args.extend(shlex.split((child.text or b"").decode()))
+            raw.extend(shlex.split((name.text or b"").decode()))
         except ValueError:
             return None
+    for child in node.children_by_field_name("argument"):
+        try:
+            raw.extend(shlex.split((child.text or b"").decode()))
+        except ValueError:
+            return None
+    unwrapped = _unwrap(raw)
+    if not unwrapped or PurePosixPath(unwrapped[0]).name != shell:
+        return None
     # A here-string is shell code only when stdin supplies the code. With `-c`
     # or a script operand it is ordinary stdin data, like a heredoc there.
-    if not _shell_options(args)[2]:
+    if not _shell_options(unwrapped[1:])[2]:
         return None
     for child in node.named_children:
         if child.type != "herestring_redirect":
