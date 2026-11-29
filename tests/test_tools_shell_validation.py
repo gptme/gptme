@@ -2294,6 +2294,14 @@ class TestTransparentWrappers:
         parse failure can hide a denied command from it."""
         assert is_denylisted(cmd)[0]
 
+    def test_escaped_control_operator_before_hash_is_not_a_comment(self):
+        """``\\;`` joins the word, so ``#`` there is literal and ``$(id)`` runs."""
+        assert not is_allowlisted(r"echo \;#$(id)")
+
+    def test_apostrophe_in_heredoc_body_does_not_open_a_string(self):
+        """Body quotes are literal data; they must not hide a later ``$(id)``."""
+        assert not is_allowlisted("cat <<EOF\n'\nEOF\necho $(id) # '\n")
+
     def test_comment_after_line_continuation_does_not_hide_pipeline(self):
         """A ``#`` after a ``\\<newline>`` starts a comment, so the heredoc is
         empty and the following ``| sh`` is executable, not heredoc data.

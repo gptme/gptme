@@ -240,13 +240,12 @@ def _starts_shell_comment(cmd: str, i: int) -> bool:
             j -= 2
             continue
         char = cmd[j]
-        if char in ";&|":
-            return True
-        if not char.isspace():
+        if not char.isspace() and char not in ";&|":
             # A normal word character: the ``#`` is mid-word and literal.
             return False
-        # Whitespace separates words unless a backslash escapes it, in which
-        # case it joins the word and the ``#`` is literal.
+        # Whitespace and control operators separate words unless a backslash
+        # escapes them, in which case they join the word and the ``#`` is
+        # literal (``echo \;#$(id)`` keeps ``#`` inside the word).
         backslashes = 0
         k = j - 1
         while k >= 0 and cmd[k] == "\\":
@@ -1372,17 +1371,27 @@ def _has_command_substitution(cmd: str) -> bool:
     Returns True if executable backtick, ``$(...)`` or ``<(...)``/``>(...)``
     process-substitution syntax is found.
     """
-    # Reuse the shared, ANSI-C-aware quote classifier so this scanner cannot
-    # disagree with ``_find_quotes`` about where a string starts or ends.
-    ctx = _shell_context(cmd)
     # A heredoc body is not shell syntax: ``#`` does not start a comment and
     # quotes are literal, but an *unquoted* heredoc still expands ``$(...)``
-    # and backticks. Treat body positions as unquoted so a substitution there
-    # is never mistaken for comment or string data. (Conservative for quoted
-    # delimiters: it forces a confirmation prompt instead of auto-approving.)
+    # and backticks. Two things are needed:
+    #   1. classify the body positions as unquoted so a substitution there is
+    #      never mistaken for comment or string data, and
+    #   2. blank the body *before* computing the shared quote state, so an
+    #      apostrophe in the body cannot open a string that swallows the
+    #      commands after the terminator.
+    # (Conservative for quoted delimiters: it forces a confirmation prompt
+    # instead of auto-approving.)
     heredoc_body = bytearray(len(cmd))
-    for start, end in _find_heredoc_regions(cmd):
+    heredoc_regions = _find_heredoc_regions(cmd)
+    masked = list(cmd)
+    for start, end in heredoc_regions:
         heredoc_body[start:end] = b"\x01" * (end - start)
+        for k in range(start, end):
+            if masked[k] != "\n":
+                masked[k] = " "
+    # Reuse the shared, ANSI-C-aware quote classifier so this scanner cannot
+    # disagree with ``_find_quotes`` about where a string starts or ends.
+    ctx = _shell_context("".join(masked))
     i = 0
     n = len(cmd)
     while i < n:
