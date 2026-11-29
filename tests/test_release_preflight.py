@@ -60,6 +60,11 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
         # A re-run does not make an old commit's nightly fresh again.
         ("nightly_stale_rerun", "false", "not under 48h old"),
         ("nightly_unreadable_date", "false", "not under 48h old"),
+        # A fresh nightly anywhere proves the schedule is alive. A stable cut
+        # pins source_ref to an older queue-tested commit, whose nightly is
+        # legitimately old while newer nightlies run on descendants; refusing
+        # it would block the documented stable-cut path.
+        ("nightly_old_ancestor_fresh_newer", "true", ""),
         # The way out of a stale nightly: a manual run on the release commit,
         # which has no age limit.
         ("manual_full_run_with_stale_nightly", "true", ""),
@@ -149,6 +154,8 @@ def test_release_ci_gate(
         "                run(100, parent, attempt=2, age=100)],\n"
         "            'nightly_unreadable_date': [\n"
         "                {**green, 'created_at': None}],\n"
+        "            'nightly_old_ancestor_fresh_newer': [\n"
+        "                run(700, side, age=5), run(100, parent, age=100)],\n"
         "            'manual_full_run_with_stale_nightly': [\n"
         "                run(100, parent, age=100)],\n"
         "        }.get(scenario, [green])\n"
