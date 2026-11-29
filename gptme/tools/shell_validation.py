@@ -235,10 +235,19 @@ def _starts_shell_comment(cmd: str, i: int) -> bool:
     """
     j = i - 1
     while j >= 0:
-        if cmd[j] == "\n" and j >= 1 and cmd[j - 1] == "\\":
-            # Backslash-newline continuation: removed before tokenizing.
-            j -= 2
-            continue
+        if cmd[j] == "\n":
+            # A newline is deleted before tokenizing only when preceded by an
+            # odd run of backslashes. An escaped backslash (``\\\\``) leaves a
+            # real newline, so the ``#`` still starts a comment.
+            k = j - 1
+            backslashes = 0
+            while k >= 0 and cmd[k] == "\\":
+                backslashes += 1
+                k -= 1
+            if backslashes % 2 == 1:
+                j = k
+                continue
+            return True
         char = cmd[j]
         if not char.isspace() and char not in ";&|":
             # A normal word character: the ``#`` is mid-word and literal.
@@ -558,47 +567,25 @@ def _position_in_shell_comment(
     """Return True when ``pos`` lies inside an unquoted shell comment.
 
     Comments run to the end of the line, so a backslash there is data: bash
-    does not treat the newline as a continuation. Mirrors the lexical rules in
-    ``_blank_shell_comments``.
+    does not treat the newline as a continuation.
 
     ``skip`` lists regions already known to be heredoc bodies. Their contents
     are data: an apostrophe there does not open a shell string, so counting it
-    would leave ``in_single`` set and hide a later comment marker.
+    would leave a string open and hide a later comment marker. Those regions
+    are blanked (preserving newlines) before classification.
+
+    Classification uses the shared ANSI-C-aware ``_shell_context`` state
+    machine, so an escaped quote inside ``$'...'`` is not mistaken for a plain
+    single quote.
     """
-    in_single = in_double = in_comment = False
-    regions = sorted(skip or [])
-    region_idx = 0
-    i = 0
-    while i < pos:
-        while region_idx < len(regions) and regions[region_idx][1] <= i:
-            region_idx += 1
-        if region_idx < len(regions):
-            start, end = regions[region_idx]
-            if start <= i < end:
-                i = min(end, pos)
-                continue
-        char = cmd[i]
-        if in_comment:
-            if char == "\n":
-                in_comment = False
-            i += 1
-            continue
-        if char == "\\" and not in_single:
-            i += 2
-            continue
-        if char == "'" and not in_double:
-            in_single = not in_single
-        elif char == '"' and not in_single:
-            in_double = not in_double
-        elif (
-            char == "#"
-            and not in_single
-            and not in_double
-            and _starts_shell_comment(cmd, i)
-        ):
-            in_comment = True
-        i += 1
-    return in_comment
+    if pos < 0 or pos >= len(cmd):
+        return False
+    masked = list(cmd)
+    for start, end in skip or []:
+        for k in range(max(0, start), min(len(masked), end)):
+            if masked[k] != "\n":
+                masked[k] = " "
+    return _shell_context("".join(masked))[pos] == _COMMENT
 
 
 def _find_heredoc_regions(cmd: str) -> list[tuple[int, int]]:
@@ -628,17 +615,11 @@ def _find_heredoc_regions(cmd: str) -> list[tuple[int, int]]:
     nesting: list[str] = []
     scanned = 0
 
-    # Nesting is not modelled past an ANSI-C string with an escaped quote.
-    # Stopping there only makes validation stricter.
-    ansi_c = re.search(r"\$'(?:[^'\\]|\\[^'])*\\'", cmd)
-
     for match in heredoc_pattern.finditer(cmd):
         # ``<<`` text inside an earlier heredoc body is data. Treating it as an
         # opener would start a region that runs past that body's terminator.
         if _is_in_quoted_region(match.start(), heredoc_regions):
             continue
-        if ansi_c and match.start() > ansi_c.start():
-            break
         # Quoted or escaped ``<<`` text is inert to the shell and must not hide
         # later lines from command validation.
         if _is_in_quoted_region(match.start(), quoted_regions):
