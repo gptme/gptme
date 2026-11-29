@@ -137,29 +137,84 @@ jobs:
           HEAD_SHA=$(git rev-parse HEAD)
           echo "Checking CI status for $HEAD_SHA..."
 
-          # Only count check runs from push-triggered workflow runs. On a quiet
-          # master, HEAD also collects scheduled and Dependabot runs (Model
-          # Freshness, the Dependabot updater); their failures or timeouts are
-          # not a verdict on this commit and must not block the release.
-          # Collect scalar IDs across pages into one JSON array. Discard partial
-          # results on API failure; stderr preserves the reason for the skip.
-          if ! PUSH_SUITES=$(gh api "repos/${{ github.repository }}/actions/runs?head_sha=${HEAD_SHA}&event=push&per_page=100" \
-            --paginate --jq '.workflow_runs[].check_suite_id' | jq -s '.'); then
-            PUSH_SUITES="[]"
+          # Collect the workflow runs that validate this commit, as
+          # "<check_suite_id> <workflow name>" lines:
+          #   push       — Lint/Docs and any other push-triggered workflow
+          #   merge_group — test.yml no longer runs on push; the merge-queue run
+          #                is on the exact commit master fast-forwards to, and
+          #                it runs the slow suites too. Without it a release
+          #                could ship a commit whose Test run failed.
+          #   schedule   — a nightly Test run that happens to be on this commit.
+          #                (Nightlies on ancestors are judged further down.)
+          #   workflow_dispatch — a manual Test re-run is a real Test run, so
+          #                its result has to be judged too. Counting it as "a
+          #                Test run exists" while ignoring its conclusion is how
+          #                a failing manual run would let a release through.
+          #                Only Test is taken from schedule/workflow_dispatch: on
+          #                a quiet master, HEAD also collects other scheduled
+          #                runs (Model Freshness, the Dependabot updater) whose
+          #                failures are not a verdict on this commit.
+          # One collection feeds both the suite list and the Test-run count, so
+          # the two can never disagree about which runs were considered.
+          # Discard partial results on API failure; stderr preserves the reason.
+          if ! RUNS=$(
+            {
+              # `&&`: a failed query must fail the whole collection (pipefail
+              # alone only sees the group's last command) so the gate stays
+              # fail-closed instead of judging on a partial suite list.
+              gh api "repos/${{ github.repository }}/actions/runs?head_sha=${HEAD_SHA}&event=push&per_page=100" \
+                --paginate --jq '.workflow_runs[] | "\(.check_suite_id) \(.name)"' &&
+              gh api "repos/${{ github.repository }}/actions/runs?head_sha=${HEAD_SHA}&event=merge_group&per_page=100" \
+                --paginate --jq '.workflow_runs[] | "\(.check_suite_id) \(.name)"' &&
+              for event in schedule workflow_dispatch; do
+                gh api "repos/${{ github.repository }}/actions/runs?head_sha=${HEAD_SHA}&event=${event}&per_page=100" \
+                  --paginate --jq '.workflow_runs[] | select(.name == "Test") | "\(.check_suite_id) \(.name)"' || exit 1
+              done
+            }
+          ); then
+            RUNS=""
           fi
+
+          CI_SUITES=$(printf '%s\n' "$RUNS" | awk 'NF {print $1}' | sort -u | jq -s '.')
+          TEST_SUITES=$(printf '%s\n' "$RUNS" | awk '$2 == "Test" {print $1}' | sort -u | jq -s '.')
+          echo "Validating runs (suite id, name):"; printf '%s\n' "$RUNS" | awk 'NF'
 
           # Check individual check runs (not suites) to avoid blocking on
           # flaky/optional checks like external API tests.
           # Exclude: API tests (external, flaky), the report-only Dependency
           # Advisory Scan (continue-on-error; a coalesced/cancelled run of it
           # must not block a release), and this workflow's own runs.
-          CONCLUSIONS=$(gh api "repos/${{ github.repository }}/commits/${HEAD_SHA}/check-runs?per_page=100" \
-            --paginate \
-            | jq -r --argjson suites "$PUSH_SUITES" '[.check_runs[] | select(
+          # A run that was just dispatched has a suite id but no check run yet,
+          # so a failed page must not be judged either: fall through to
+          # "unavailable" instead of deciding on a partial payload.
+          if CHECKS_JSON=$(gh api "repos/${{ github.repository }}/commits/${HEAD_SHA}/check-runs?per_page=100" \
+            --paginate); then
+            CHECKS_JSON=${CHECKS_JSON:-'{"check_runs":[]}'}
+            CHECKS_FAILED=""
+          else
+            CHECKS_JSON='{"check_runs":[]}'
+            CHECKS_FAILED=1
+          fi
+
+          # `--paginate` emits one JSON document per page, so slurp (`-s`)
+          # before aggregating: a per-document count would become "0\n0" on a
+          # multi-page commit, and the numeric test below would then error and
+          # take the release branch without any Test result having been read.
+          CONCLUSIONS=$(printf '%s\n' "$CHECKS_JSON" | jq -sr --argjson suites "$CI_SUITES" '[.[].check_runs[] | select(
               .app.slug == "github-actions" and
               (.check_suite.id as $s | $suites | index($s)) and
               (.name | test("API tests|^Dependency Advisory Scan$|^Pre-flight checks$|^Create release$|^Publish release$") | not)
-            )] | map(.conclusion) | unique | .[]' || echo "unknown")
+            )] | map(.conclusion) | unique | .[]')
+          if [ -n "$CHECKS_FAILED" ]; then
+            CONCLUSIONS=$(printf '%s\nunknown\n' "$CONCLUSIONS")
+          fi
+
+          # A Test run only counts once its check runs exist: a run that is
+          # queued (or whose jobs never started) has a suite id but nothing to
+          # judge, and counting it would satisfy the "a Test run exists"
+          # requirement below while its result is never read.
+          TEST_RUNS=$(printf '%s\n' "$CHECKS_JSON" | jq -sr --argjson test_suites "$TEST_SUITES" \
+            '[.[].check_runs[] | select(.check_suite.id as $s | $test_suites | index($s))] | length')
 
           echo "CI conclusions (excluding API tests): $CONCLUSIONS"
 
@@ -191,6 +246,74 @@ jobs:
             exit 0
           fi
 
+          # Fail closed: the source commit must have a Test run behind it. A
+          # commit that reached master outside the merge queue (a deploy-key
+          # version bump, an admin-bypass push, a direct revert) has no
+          # merge_group run, and test.yml no longer runs on push — so a
+          # "some check succeeded" verdict would release it with only Lint and
+          # Docs behind it. TEST_RUNS counts Test check runs from the suites
+          # judged above, so a run can never be counted without its result
+          # being read — including a manual run that is queued or still pending.
+          if [ "${TEST_RUNS:-0}" -eq 0 ]; then
+            echo "No Test run on HEAD — skipping release (no judged Test check run)."
+            echo "The release workflow's own version-bump commit reaches master outside"
+            echo "the merge queue, so it carries no Test run: pass source_ref at the"
+            echo "queue-tested commit behind the dev tag to cut a stable release from it."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # py3.15 and Windows run nightly and on dispatch, not in the merge
+          # queue, so everything above can be green on a commit that sits on
+          # top of a regression the nightly already reported. Also judge one
+          # full Test run: a manual one on this commit if there is one (how to
+          # release a fix before the next nightly), else the latest completed
+          # nightly on an ancestor. A re-run in progress stays selected, so its
+          # unfinished jobs block instead of an older nightly standing in.
+          RUNS_URL="repos/${{ github.repository }}/actions/workflows/test.yml/runs"
+          FULL_QUERY='.workflow_runs[] | select(.status == "completed" or .run_attempt > 1) | "\(.id) \(.head_sha)"'
+          if ! FULL_RUNS=$(
+            gh api "${RUNS_URL}?head_sha=${HEAD_SHA}&event=workflow_dispatch&per_page=100" \
+              --paginate --jq "$FULL_QUERY" &&
+              gh api "${RUNS_URL}?event=schedule&per_page=100" --paginate --jq "$FULL_QUERY"
+          ); then
+            echo "CI status unavailable (full Test runs) — skipping release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          FULL_RUN=""
+          while read -r run_id run_sha; do
+            if [ -n "$run_id" ] && git merge-base --is-ancestor "$run_sha" "$HEAD_SHA"; then
+              FULL_RUN=$run_id
+              break
+            fi
+          done <<< "$FULL_RUNS"
+
+          if [ -z "$FULL_RUN" ]; then
+            echo "No completed nightly Test run on HEAD or an ancestor — skipping release."
+            echo "Run the Test workflow on this commit, then run the release again."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # The jobs listing defaults to each job's latest attempt.
+          if ! FULL_PASSED=$(gh api "repos/${{ github.repository }}/actions/runs/${FULL_RUN}/jobs?per_page=100" \
+            --paginate | jq -s '[.[].jobs[]
+              | select(.name | startswith("API tests") | not) | .conclusion]
+              | any(. == "success") and all(. == "success" or . == "skipped")'); then
+            echo "CI status unavailable (jobs of Test run ${FULL_RUN}) — skipping release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$FULL_PASSED" != "true" ]; then
+            echo "Full Test run ${FULL_RUN} has failed or unfinished non-API jobs — skipping release."
+            echo "https://github.com/${{ github.repository }}/actions/runs/${FULL_RUN}"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Full Test run ${FULL_RUN} passed."
+
           echo "should_release=true" >> "$GITHUB_OUTPUT"
 
   # ── Prepare ───────────────────────────────────────────────────────────
@@ -201,8 +324,9 @@ jobs:
   # key) for git pushes, so the version-bump commit and tag can bypass the
   # branch ruleset that blocks direct pushes to master (deploy keys are a
   # bypass actor on the ruleset; GITHUB_TOKEN is not). Note: unlike
-  # GITHUB_TOKEN pushes, deploy-key pushes trigger `push` workflows, so CI
-  # runs on the version-bump commit.
+  # GITHUB_TOKEN pushes, deploy-key pushes trigger `push` workflows (Lint,
+  # Docs) on the version-bump commit. Test has no push trigger, so that commit
+  # carries no Test run and the pre-flight check refuses it as a release source.
   prepare:
     name: Create release
     needs: check
