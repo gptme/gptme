@@ -307,6 +307,7 @@ def _copy_skill_md_link(tmp: Path, source_dir: Path, skill_md: Path) -> bool:
                     GIT_CMD,
                     "sparse-checkout",
                     "add",
+                    "--",
                     target.parent.relative_to(root).as_posix(),
                 ],
                 cwd=tmp,
