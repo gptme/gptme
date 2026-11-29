@@ -81,7 +81,12 @@ class _Grep:
 
     @property
     def searches_hidden(self) -> bool:
-        """rg descends into hidden files with --hidden/-. or -uu."""
+        """rg descends into hidden files with --hidden/-. or -uu.
+
+        ``--no-hidden`` only cancels an explicit ``--hidden``/``-.``; the
+        unrestricted count stays because ripgrep 13 still searches hidden
+        files under ``-uu --no-hidden`` (verified with 13.0.0).
+        """
         return self.ripgrep and ("." in self.flags or self.flags.count("u") >= 2)
 
 
@@ -182,6 +187,9 @@ def _parse_grep(
                 "--case-sensitive": "s",
                 "--hidden": ".",
                 "--unrestricted": "u",
+                # Filename-only listing: no contents are printed, so it cannot
+                # expose a value the way a content search can.
+                "--files": "l",
             }
         )
     else:
@@ -267,8 +275,13 @@ def _parse_grep(
                 result.passthru = True
                 continue
             if ripgrep and name == "--no-hidden":
-                # --no-hidden overrides an earlier -uu as well as --hidden/-. .
-                result.flags = result.flags.replace(".", "").replace("u", "")
+                # Clear the explicit --hidden/-. request, but keep the
+                # unrestricted count: ripgrep 13 (Ubuntu 22.04) still searches
+                # hidden files under `rg -uu --no-hidden` and `rg -u -u
+                # --no-hidden`, and only ripgrep 14 makes --no-hidden last-win.
+                # The guard runs against whatever rg the user has, so the union
+                # (block) is the safe reading.
+                result.flags = result.flags.replace(".", "")
                 continue
             if name in value_flags:
                 if eq:
@@ -776,6 +789,18 @@ def _selected(grep: _Grep, path: str, root: str) -> bool:
     return not any(fnmatch.fnmatchcase(d, p) for d in dirs for p in grep.exclude_dirs)
 
 
+def _stdin_from_pipeline(node: object) -> bool:
+    """True when the command's stdin is the pipe from a preceding command.
+
+    ripgrep reads standard input when it gets no path operand and stdin is not
+    a terminal, so `printf TOKEN | rg TOKEN` never scans the cwd.
+    """
+    parent = getattr(node, "parent", None)
+    if parent is None or parent.type != "pipeline":
+        return False
+    return getattr(node, "prev_named_sibling", None) is not None
+
+
 def _reader_operands(args: list[str]) -> list[str]:
     """Non-flag words, plus every word after a literal ``--`` separator.
 
@@ -834,7 +859,13 @@ def find_secret_reach(
         # It skips hidden entries unless --hidden/-. / -uu is given, so visible
         # secret files such as `prod.env` are reached by an ordinary search.
         recursive = bool(grep and (name == "rg" or set(grep.flags) & {"r", "R"}))
-        if recursive and not files:
+        # Only rg falls back to the cwd with no path operand: with piped stdin
+        # it searches the pipe instead. GNU grep -r still walks the cwd.
+        if (
+            recursive
+            and not files
+            and not (name == "rg" and _stdin_from_pipeline(node))
+        ):
             files = ["."]
         if grep:
             # Pattern files are read too, but do not replace an implicit search root.

@@ -181,10 +181,14 @@ from gptme.tools.base import ToolUse
         "set -eo xtrace",
         "bash -eo xtrace -c true",
         "bash -O extglob -eo xtrace script.sh",
-        # An attached cluster value (`-Oe` is `-O e`) does not consume the
-        # following `-o` word.
-        "bash -Oe -o xtrace -c true",
-        "bash -Oe -o xtrace script.sh",
+        # `-o` inside a cluster takes the NEXT word as its value even when the
+        # cluster carries an attached remainder: `bash -oc pipefail printenv`
+        # sets both pipefail and -c, then runs printenv.
+        "bash -oc pipefail printenv",
+        "bash -oc pipefail 'printenv'",
+        "bash -oce pipefail printenv",
+        "bash -eco pipefail printenv",
+        "bash -oc pipefail env",
         # Here-strings feed shell code like heredocs do, also behind wrappers.
         "bash <<< 'env'",
         "bash <<< printenv",
@@ -318,7 +322,9 @@ def test_credential_output_is_blocked(command, monkeypatch):
         "readonly FOO=bar",
         "readonly -f",
         "set -eo pipefail",
+        # bash consumes `-o` as the -O value and rejects it, so nothing runs.
         "bash -Oe -o pipefail -c true",
+        "bash -Oe -o xtrace -c true",
         "bash -O extglob -c true",
         "set +o xtrace",
         "set +x",

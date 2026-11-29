@@ -202,10 +202,12 @@ def _shell_options(args: list[str]) -> tuple[bool, str | None, bool]:
             i += 1
             continue
         letters = arg[1:]
-        # `-o NAME` may sit inside a cluster (`set -eo xtrace`); each `o`/`O`
-        # takes the next word, in order. An attached rest (`-Oe`) may be the
-        # value instead (`-O e`), so check both readings; the union is
-        # conservative and never misses a tracing option.
+        # `-o NAME` may sit inside a cluster (`set -eo xtrace`, `bash -oc NAME`).
+        # bash takes the *next word* as the option name even when the cluster
+        # has an attached remainder: `bash -oc pipefail 'printenv'` sets both
+        # pipefail and -c, with `printenv` as the script. So always consume the
+        # next word, and keep the attached remainder as an extra candidate only
+        # for the conservative tracing check.
         consumed = 0
         for pos, letter in enumerate(letters):
             if letter not in "oO":
@@ -215,16 +217,13 @@ def _shell_options(args: list[str]) -> tuple[bool, str | None, bool]:
             next_index = i + consumed + 1
             if next_index < len(args):
                 candidates.append(args[next_index])
-            if not attached:
-                consumed += 1
+            consumed += 1
             if (
                 letter == "o"
                 and arg.startswith("-")
                 and any(_is_xtrace_name(value) for value in candidates if value)
             ):
                 return True, None, False
-            if attached:
-                break
         if arg.startswith("-"):
             if "x" in letters:
                 return True, None, False

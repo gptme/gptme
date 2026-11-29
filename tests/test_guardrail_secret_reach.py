@@ -49,6 +49,11 @@ def secret_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "rg -uu OPENROUTER",
         "rg -u -u OPENROUTER",
         "rg --unrestricted --unrestricted OPENROUTER",
+        # ripgrep 13 (Ubuntu 22.04) still searches hidden files here; only
+        # ripgrep 14 makes --no-hidden win, so the guard takes the union.
+        "rg -uu --no-hidden OPENROUTER",
+        "rg -u -u --no-hidden OPENROUTER",
+        "rg --no-hidden -uu OPENROUTER",
     ],
 )
 def test_secret_reach_is_detected(secret_tree: Path, command: str) -> None:
@@ -90,9 +95,14 @@ def test_ordinary_rg_reaches_visible_secret_files(
         "rg OPENROUTER .",
         # One -u lifts .gitignore only; hidden files stay skipped.
         "rg -u OPENROUTER",
+        # --no-hidden cancels an explicit --hidden (ripgrep 13 and 14).
         "rg --hidden --no-hidden OPENROUTER",
-        # --no-hidden also overrides an earlier -uu.
-        "rg -uu --no-hidden OPENROUTER",
+        # Filename-only listing prints no file contents.
+        "rg --files",
+        "rg --files prod.env",
+        # Piped stdin supplies rg's input; the cwd is never searched.
+        "printf TOKEN | rg TOKEN",
+        "printf TOKEN | rg -u TOKEN",
         "rg --hidden 'def foo'",
         "base64 config/*.txt",
         "sort notes*",
