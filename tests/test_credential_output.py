@@ -166,6 +166,11 @@ from gptme.tools.base import ToolUse
         "zsh -c 'setopt XTRACE'",
         "zsh -c 'setopt x_trace'",
         "zsh -c 'unsetopt noxtrace'",
+        # zsh accepts a `no` prefix in `set -o`/`set +o` too: `set +o noxtrace`
+        # unsets NO_XTRACE and enables tracing.
+        "zsh -c 'set +o noxtrace'",
+        "zsh -c 'set +o no_xtrace'",
+        "set +o noxtrace",
         "zsh -c 'set -o x_trace'",
         "set -o XTRACE",
         "zsh --xtrace -c true",
@@ -207,6 +212,8 @@ from gptme.tools.base import ToolUse
         "sudo -k env",
         "sudo -K env",
         "sudo --chdir /tmp env",
+        "sudo --chroot / env",
+        "xargs --process-slot-var X env",
         "time env",
         "time -p env",
         "time -f %e env",
@@ -340,6 +347,7 @@ def test_credential_output_is_blocked(command, monkeypatch):
         "bash -Oe -o xtrace -c true",
         "bash -O extglob -c true",
         "set +o xtrace",
+        "set -o noxtrace",
         "set +x",
         "zsh -c 'setopt extendedglob'",
         "zsh -c 'unsetopt xtrace'",

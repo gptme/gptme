@@ -72,6 +72,7 @@ _WRAPPER_LONG_VALUE = {
     "--user",
     "--group",
     "--chdir",
+    "--chroot",
     "--prompt",
     "--close-from",
     "--role",
@@ -94,6 +95,7 @@ _WRAPPER_LONG_VALUE = {
     "--max-procs",
     "--max-chars",
     "--max-lines",
+    "--process-slot-var",
 }
 
 
@@ -184,6 +186,18 @@ def _is_xtrace_name(option: str) -> bool:
     return option.replace("_", "").replace("-", "").lower() == "xtrace"
 
 
+def _enables_xtrace(option: str, sign: str) -> bool:
+    """True when ``set <sign>o <option>`` turns tracing on.
+
+    ``set -o xtrace`` enables it directly. zsh also accepts a ``no`` prefix on
+    any option name, so ``set +o noxtrace`` unsets NO_XTRACE and enables
+    tracing, mirroring ``unsetopt noxtrace``. bash rejects ``noxtrace``, so
+    treating that spelling as xtrace refuses nothing bash would run.
+    """
+    normalized = option.replace("_", "").replace("-", "").lower()
+    return normalized == ("xtrace" if sign == "-" else "noxtrace")
+
+
 def _shell_options(args: list[str]) -> tuple[bool, str | None, bool]:
     """Return xtrace enabled, -c script, and whether stdin supplies shell code."""
     i = 0
@@ -225,10 +239,8 @@ def _shell_options(args: list[str]) -> tuple[bool, str | None, bool]:
             if next_index < len(args):
                 candidates.append(args[next_index])
             consumed += 1
-            if (
-                letter == "o"
-                and arg.startswith("-")
-                and any(_is_xtrace_name(value) for value in candidates if value)
+            if letter == "o" and any(
+                _enables_xtrace(value, arg[0]) for value in candidates if value
             ):
                 return True, None, False
         if arg.startswith("-"):
