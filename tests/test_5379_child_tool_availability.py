@@ -1,10 +1,12 @@
 """Subprocess subagents decide optional-tool availability in the child (#5379)."""
 
+import os
 from unittest.mock import patch
 
 import pytest
 
 from gptme.config.cli_setup import _normalize_tool_allowlist
+from gptme.tools import _allowlist
 from gptme.tools.base import ToolSpec
 from gptme.tools.subagent.execution import _subprocess_tools_arg
 
@@ -18,6 +20,25 @@ def _discover(tools):
         return list(tools)
 
     return discover
+
+
+@pytest.fixture(autouse=True)
+def _reset_deferral(monkeypatch):
+    """Each test starts with the one-shot deferral flag unconsumed."""
+    monkeypatch.setattr(_allowlist, "_deferral", None)
+    monkeypatch.delenv("GPTME_SUBAGENT_TOOL_DEFERRAL", raising=False)
+
+
+def _strict_toolchain(*available: str):
+    """Mimic a strict ``get_toolchain``: raise for anything it cannot resolve."""
+
+    def strict(items, **_):
+        name = items[0]
+        if name in available:
+            return [SHELL]
+        raise ValueError(f"Tool '{name}' is not available")
+
+    return strict
 
 
 def test_parent_sends_a_permitted_tool_it_cannot_run_itself():
@@ -53,25 +74,33 @@ def child_tools():
 
 
 def test_managed_child_skips_an_unavailable_permitted_tool(child_tools, monkeypatch):
-    monkeypatch.setenv("GPTME_SUBAGENT_AGENT_ID", "abc")
+    monkeypatch.setenv("GPTME_SUBAGENT_TOOL_DEFERRAL", "1")
+    # A strict init raises on 'morph' (discovered but unavailable), which is the
+    # failure #5379 is about. If the skip branch were removed, this test fails.
     with patch(
         "gptme.config.cli_setup.get_toolchain",
-        side_effect=lambda items, **_: [SHELL] if items == ["shell"] else [],
+        side_effect=_strict_toolchain("shell"),
     ):
         assert _normalize_tool_allowlist(["shell", "morph"]) == ["shell"]
 
 
 def test_managed_child_skips_a_tool_it_cannot_discover(child_tools, monkeypatch):
     """A parent-only plugin is unknown here, not merely unavailable (#5379)."""
-    monkeypatch.setenv("GPTME_SUBAGENT_AGENT_ID", "abc")
+    monkeypatch.setenv("GPTME_SUBAGENT_TOOL_DEFERRAL", "1")
 
-    def strict(items, **_):
-        if items == ["shell"]:
-            return [SHELL]
-        raise ValueError(f"Tool '{items[0]}' not found")
-
-    with patch("gptme.config.cli_setup.get_toolchain", side_effect=strict):
+    with patch(
+        "gptme.config.cli_setup.get_toolchain",
+        side_effect=_strict_toolchain("shell"),
+    ):
         assert _normalize_tool_allowlist(["shell", "parent_only_plugin"]) == ["shell"]
+
+
+def test_deferral_is_consumed_so_nested_processes_stay_strict(monkeypatch):
+    """A gptme launched by the child must not inherit the relaxed contract."""
+    monkeypatch.setenv("GPTME_SUBAGENT_TOOL_DEFERRAL", "1")
+    assert _allowlist.tool_allowlist_deferral() is True
+    assert "GPTME_SUBAGENT_TOOL_DEFERRAL" not in os.environ
+    assert _allowlist.tool_allowlist_deferral() is True  # same process, cached
 
 
 def _tools_command():
@@ -102,7 +131,7 @@ def test_managed_child_parses_a_name_it_cannot_discover(monkeypatch):
     """Parse-time choices must not reject a parent-sent unknown name (#5379)."""
     from click.testing import CliRunner
 
-    monkeypatch.setenv("GPTME_SUBAGENT_AGENT_ID", "abc")
+    monkeypatch.setenv("GPTME_SUBAGENT_TOOL_DEFERRAL", "1")
     result = CliRunner().invoke(_tools_command(), ["-t", "parent_only_plugin"])
     assert result.exit_code == 0, result.output
     assert result.output.strip() == "parent_only_plugin"
@@ -111,24 +140,17 @@ def test_managed_child_parses_a_name_it_cannot_discover(monkeypatch):
 def test_interactive_session_still_rejects_an_unknown_named_tool(monkeypatch):
     from click.testing import CliRunner
 
-    monkeypatch.delenv("GPTME_SUBAGENT_AGENT_ID", raising=False)
     result = CliRunner().invoke(_tools_command(), ["-t", "parent_only_plugin"])
     assert result.exit_code == 2
     assert "invalid choice" in result.output
 
 
-def test_interactive_session_still_rejects_an_unavailable_named_tool(
-    child_tools, monkeypatch
-):
-    monkeypatch.delenv("GPTME_SUBAGENT_AGENT_ID", raising=False)
-
-    def strict(items, **_):
-        if items == ["morph"]:
-            raise ValueError("Tool 'morph' is not available")
-        return [SHELL]
-
+def test_interactive_session_still_rejects_an_unavailable_named_tool(child_tools):
     with (
-        patch("gptme.config.cli_setup.get_toolchain", side_effect=strict),
+        patch(
+            "gptme.config.cli_setup.get_toolchain",
+            side_effect=_strict_toolchain("shell"),
+        ),
         pytest.raises(ValueError, match="morph"),
     ):
         _normalize_tool_allowlist(["shell", "morph"])

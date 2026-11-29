@@ -5,7 +5,6 @@ resolving precedence between CLI args, saved configs, env vars, and defaults.
 """
 
 import logging
-import os
 from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
@@ -18,6 +17,7 @@ from ..tools._allowlist import (
     expand_tool_allowlist_presets,
     is_hint_pattern,
     matching_allowlist_tools,
+    tool_allowlist_deferral,
 )
 from ..tools._allowlist import is_tool_file_path as _is_tool_file_path
 from .chat import ChatConfig
@@ -95,7 +95,7 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
         # permitted tool that this workspace does not discover, or discovers but
         # cannot run, is skipped, not a startup failure. Skipping only narrows
         # the allowlist; it never adds a tool.
-        if os.environ.get("GPTME_SUBAGENT_AGENT_ID"):
+        if tool_allowlist_deferral():
             matched = matching_allowlist_tools(item, get_available_tools())
             if not matched and not is_hint_pattern(item):
                 logger.warning(

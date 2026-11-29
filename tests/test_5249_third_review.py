@@ -54,7 +54,8 @@ def test_subprocess_glob_leaves_optional_tool_availability_to_the_child(
     # startup instead of failing.
     assert "shell" in names
     assert "tts" in names
-    monkeypatch.setenv("GPTME_SUBAGENT_AGENT_ID", "abc")
+    monkeypatch.setattr("gptme.tools._allowlist._deferral", None)
+    monkeypatch.setenv("GPTME_SUBAGENT_TOOL_DEFERRAL", "1")
     with patch("gptme.config.cli_setup.get_available_tools", return_value=tools):
         assert "tts" not in (_normalize_tool_allowlist(["shell", "tts"]) or [])
 

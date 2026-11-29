@@ -1214,6 +1214,9 @@ def _run_subagent_subprocess(
     # Environment for the subprocess: convey agent identity and progress channel.
     env = os.environ.copy()
     env["GPTME_SUBAGENT_AGENT_ID"] = logdir.name.removeprefix("subagent-")
+    # The child decides which of the parent-sent tool names it can run (#5379).
+    # Consumed once by the child and not inherited by anything it launches.
+    env["GPTME_SUBAGENT_TOOL_DEFERRAL"] = "1"
     env["GPTME_PROGRESS_FILE"] = str(progress_file)
     env["GPTME_SHELL_PGID_FILE"] = str(logdir / _SHELL_PGIDS_FILENAME)
     if reasoning_effort:

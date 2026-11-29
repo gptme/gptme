@@ -372,11 +372,13 @@ class CommaSeparatedChoice(click.ParamType):
                 # own toolchain init, which skips tools it cannot find. Only
                 # the replacement list the parent sends is affected; an
                 # interactive `--tools` stays strict.
+                from ..tools._allowlist import tool_allowlist_deferral
+
                 if (
                     matched_prefix is None
                     and param is not None
                     and param.name == "tool_allowlist"
-                    and os.environ.get("GPTME_SUBAGENT_AGENT_ID")
+                    and tool_allowlist_deferral()
                 ):
                     continue
                 self.fail(
