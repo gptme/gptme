@@ -182,6 +182,10 @@ def cli_elicit(request: ElicitationRequest) -> ElicitationResponse:
     Returns:
         ElicitationResponse with the user's input, or cancelled on interrupt.
     """
+    # This path blocks on terminal input; notify out-of-band sinks first.
+    from .types import emit_turn_blocked
+
+    emit_turn_blocked("elicitation", request.prompt)
     try:
         if request.type == "secret":
             return _cli_secret(request)

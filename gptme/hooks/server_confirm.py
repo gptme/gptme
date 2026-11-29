@@ -186,6 +186,15 @@ def server_confirm_hook(
 
         logger.debug(f"Server confirmation hook: emitted SSE event for tool {tool_id}")
 
+        # Notify out-of-band sinks that the agent is about to block on the human.
+        from .types import emit_turn_blocked
+
+        emit_turn_blocked(
+            "confirmation",
+            f"Approve {tool_use.tool} execution",
+            tool=tool_use.tool,
+        )
+
         # Wait for resolution (with timeout to prevent infinite blocking)
         if not pending.event.wait(timeout=3600):  # 1 hour timeout
             logger.warning(f"Server confirmation timed out for tool {tool_id}")
