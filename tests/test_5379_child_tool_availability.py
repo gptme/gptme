@@ -119,12 +119,52 @@ def _tools_command():
             lambda: _known_tool_names() + ["none"],
             allow_prefixes=["+", "-", "hint:"],
             lenient_prefixes=["+"],
+            tool_allowlist_semantics=True,
         ),
     )
     def cmd(tool_allowlist):
         click.echo(",".join(tool_allowlist))
 
     return cmd
+
+
+def _same_type_other_option_command():
+    """A different option of the same type, without the --tools flag."""
+    import click
+
+    from gptme.cli.main import CommaSeparatedChoice, _known_tool_names
+
+    @click.command()
+    @click.option(
+        "--other",
+        "other",
+        multiple=True,
+        type=CommaSeparatedChoice(
+            lambda: _known_tool_names() + ["none"],
+            allow_prefixes=["+", "-", "hint:"],
+            lenient_prefixes=["+"],
+        ),
+    )
+    def cmd(other):
+        click.echo(",".join(other))
+
+    return cmd
+
+
+def test_deferral_is_keyed_on_the_option_flag_not_its_name(monkeypatch):
+    """Only `--tools` gets the relaxed contract, even with the env flag set.
+
+    Pins the fix for the option-name keying: a sibling option of the same type
+    must stay strict regardless of what it is called.
+    """
+    from click.testing import CliRunner
+
+    monkeypatch.setenv("GPTME_SUBAGENT_TOOL_DEFERRAL", "1")
+    result = CliRunner().invoke(
+        _same_type_other_option_command(), ["--other", "parent_only_plugin"]
+    )
+    assert result.exit_code == 2
+    assert "invalid choice" in result.output
 
 
 def test_managed_child_parses_a_name_it_cannot_discover(monkeypatch):
@@ -154,3 +194,25 @@ def test_interactive_session_still_rejects_an_unavailable_named_tool(child_tools
         pytest.raises(ValueError, match="morph"),
     ):
         _normalize_tool_allowlist(["shell", "morph"])
+
+
+def test_managed_child_resolves_availability_once(monkeypatch):
+    """One availability read per normalization, not one per allowlist item."""
+    monkeypatch.setenv("GPTME_SUBAGENT_TOOL_DEFERRAL", "1")
+    calls: list[bool] = []
+
+    def discover(include_mcp: bool = True):
+        calls.append(include_mcp)
+        return [SHELL, MORPH_UNAVAILABLE]
+
+    with (
+        patch("gptme.config.cli_setup.get_available_tools", side_effect=discover),
+        patch(
+            "gptme.config.cli_setup.get_toolchain",
+            side_effect=_strict_toolchain("shell"),
+        ),
+    ):
+        assert _normalize_tool_allowlist(["shell", "morph", "parent_only_plugin"]) == [
+            "shell"
+        ]
+    assert len(calls) == 1

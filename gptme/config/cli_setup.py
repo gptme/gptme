@@ -74,6 +74,9 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
     assert allowlist is not None
     normalized: list[str] = []
     seen: set[str] = set()
+    # Resolve availability once: the deferral branch below and get_toolchain()
+    # both consult it, and two reads during one startup could disagree.
+    available = get_available_tools() if tool_allowlist_deferral() else None
 
     for item in allowlist:
         if _is_tool_file_path(item):
@@ -95,8 +98,8 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
         # permitted tool that this workspace does not discover, or discovers but
         # cannot run, is skipped, not a startup failure. Skipping only narrows
         # the allowlist; it never adds a tool.
-        if tool_allowlist_deferral():
-            matched = matching_allowlist_tools(item, get_available_tools())
+        if available is not None:
+            matched = matching_allowlist_tools(item, available)
             if not matched and not is_hint_pattern(item):
                 logger.warning(
                     "Tool '%s' is not available in this workspace, skipping", item
