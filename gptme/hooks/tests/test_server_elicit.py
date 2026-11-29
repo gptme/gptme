@@ -412,9 +412,18 @@ class TestTurnBlockedOrdering:
 
         register_hook("order", HookType.TURN_BLOCKED, record)
         try:
-            with patch.dict(
-                "sys.modules",
-                {"gptme.server.api_v2_sessions": MagicMock(SessionManager=MagicMock())},
+            with (
+                # Emission runs on a daemon thread; a short wait makes a
+                # delivery failure fail promptly instead of hanging an hour.
+                patch("gptme.hooks.server_elicit.PENDING_WAIT_TIMEOUT_S", 5.0),
+                patch.dict(
+                    "sys.modules",
+                    {
+                        "gptme.server.api_v2_sessions": MagicMock(
+                            SessionManager=MagicMock()
+                        )
+                    },
+                ),
             ):
                 result = server_elicit_hook(_make_request(prompt="Pick a color:"))
         finally:

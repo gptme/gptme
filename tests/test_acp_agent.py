@@ -588,39 +588,53 @@ class TestTurnBlockedEmission:
             unregister_hook(hook.name, HookType.TURN_BLOCKED)
 
     @staticmethod
-    def _record() -> list[TurnBlockedData]:
+    def _record() -> tuple[list[TurnBlockedData], threading.Event]:
+        """Record TURN_BLOCKED events, exposing an event for delivery sync.
+
+        Emission runs on a daemon thread, so tests must wait on ``emitted``
+        instead of checking ``seen`` right after the call returns.
+        """
         from gptme.hooks import HookType, register_hook
 
         seen: list[TurnBlockedData] = []
-        register_hook("record", HookType.TURN_BLOCKED, lambda data: seen.append(data))
-        return seen
+        emitted = threading.Event()
+
+        def record(data: TurnBlockedData) -> None:
+            seen.append(data)
+            emitted.set()
+
+        register_hook("record", HookType.TURN_BLOCKED, record)
+        return seen, emitted
 
     def test_no_connection_does_not_emit(self):
         agent = GptmeAgent()
-        seen = self._record()
+        seen, emitted = self._record()
         tc = ToolCall(tool_call_id="c1", title="Test", kind=ToolKind.EXECUTE)
 
         assert _run(agent._request_tool_permission("s1", tc)) is True
+        assert not emitted.wait(timeout=0.2), "TURN_BLOCKED emitted unexpectedly"
         assert seen == []
 
     def test_auto_mode_does_not_emit(self):
         agent = GptmeAgent()
         agent._conn = MagicMock()
         agent._session_modes["s1"] = "auto"
-        seen = self._record()
+        seen, emitted = self._record()
         tc = ToolCall(tool_call_id="c1", title="Test", kind=ToolKind.EXECUTE)
 
         assert _run(agent._request_tool_permission("s1", tc)) is True
+        assert not emitted.wait(timeout=0.2), "TURN_BLOCKED emitted unexpectedly"
         assert seen == []
 
     def test_cached_policy_does_not_emit(self):
         agent = GptmeAgent()
         agent._conn = MagicMock()
         agent._permission_policies["s1"] = {"execute": "allow"}
-        seen = self._record()
+        seen, emitted = self._record()
         tc = ToolCall(tool_call_id="c1", title="Test", kind=ToolKind.EXECUTE)
 
         assert _run(agent._request_tool_permission("s1", tc)) is True
+        assert not emitted.wait(timeout=0.2), "TURN_BLOCKED emitted unexpectedly"
         assert seen == []
 
     def test_prompting_emits_once_with_tool(self):
@@ -631,7 +645,7 @@ class TestTurnBlockedEmission:
         response.outcome.option_id = "allow-once"
         conn.request_permission = AsyncMock(return_value=response)
         agent._conn = conn
-        seen = self._record()
+        seen, emitted = self._record()
         tc = ToolCall(
             tool_call_id="c1",
             title="Run",
@@ -640,6 +654,7 @@ class TestTurnBlockedEmission:
         )
 
         assert _run(agent._request_tool_permission("s1", tc)) is True
+        assert emitted.wait(timeout=5), "TURN_BLOCKED was not delivered"
         assert len(seen) == 1
         assert seen[0].kind == "confirmation"
         assert seen[0].tool == "shell"

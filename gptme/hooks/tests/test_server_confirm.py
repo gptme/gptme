@@ -291,6 +291,9 @@ class TestTurnBlockedOrdering:
                     "gptme.hooks.server_confirm.check_auto_confirm",
                     return_value=(False, None),
                 ),
+                # Emission runs on a daemon thread; a short wait makes a
+                # delivery failure fail promptly instead of hanging an hour.
+                patch("gptme.hooks.server_confirm.PENDING_WAIT_TIMEOUT_S", 5.0),
                 patch.dict(
                     "sys.modules",
                     {
