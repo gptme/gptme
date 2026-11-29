@@ -32,6 +32,13 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
         # would let a release through when there is no merge-queue/nightly run.
         ("manual_test_failure", "false", "failures or cancelled"),
         ("manual_test_pending", "false", "still running"),
+        # A dispatched run has a suite id before its check runs exist. Until
+        # they do, there is no Test result to judge and the gate must not
+        # treat the run as satisfying the requirement.
+        ("manual_test_not_started", "false", "No Test run on HEAD"),
+        # A green merge-queue run must not mask a failing manual/nightly Test
+        # run on the same commit.
+        ("merge_group_ok_manual_failure", "false", "failures or cancelled"),
     ],
 )
 def test_release_ci_gate(
@@ -67,11 +74,13 @@ def test_release_ci_gate(
         "        runs = [{'check_suite_id': 1, 'name': 'Test'}]\n"
         "    if scenario == 'no_test_run' and event != 'push':\n"
         "        runs = []\n"
-        "    # Manual Test re-run with no merge-queue or nightly run behind it.\n"
-        "    if scenario.startswith('manual_test_'):\n"
+        "    # Manual Test re-run with no merge-queue or nightly run behind it,\n"
+        "    # or alongside a green merge-queue run.\n"
+        "    if scenario.startswith('manual_test_') or scenario == (\n"
+        "            'merge_group_ok_manual_failure'):\n"
         "        if event == 'workflow_dispatch':\n"
         "            runs = [{'check_suite_id': 4, 'name': 'Test'}]\n"
-        "        elif event != 'push':\n"
+        "        elif scenario.startswith('manual_test_') and event != 'push':\n"
         "            runs = []\n"
         "    if scenario == 'second_page_failure' and '--paginate' in sys.argv:\n"
         "        runs = runs + [{'check_suite_id': 2, 'name': 'Test'}]\n"
@@ -93,10 +102,15 @@ def test_release_ci_gate(
         "         'name': 'model freshness', 'conclusion': 'failure'},\n"
         "        {'app': {'slug': 'github-actions'}, 'check_suite': {'id': 1},\n"
         "         'name': 'API tests external', 'conclusion': 'failure'},\n"
-        "        {'app': {'slug': 'github-actions'}, 'check_suite': {'id': 4},\n"
-        "         'name': 'test',\n"
-        "         'conclusion': 'failure' if scenario == 'manual_test_failure' else None},\n"
         "    ]\n"
+        "    # A dispatched run's check runs only exist once its jobs start.\n"
+        "    if scenario in ('manual_test_failure', 'manual_test_pending',\n"
+        "                    'merge_group_ok_manual_failure'):\n"
+        "        checks.append({\n"
+        "            'app': {'slug': 'github-actions'},\n"
+        "            'check_suite': {'id': 4}, 'name': 'test',\n"
+        "            'conclusion': ('failure' if scenario != 'manual_test_pending'\n"
+        "                           else None)})\n"
         "    print(json.dumps({'check_runs': checks}))\n"
         "if scenario == ('suites_partial_error' if suites else 'checks_partial_error'):\n"
         "    print('gh: API rate limit exceeded', file=sys.stderr)\n"

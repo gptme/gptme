@@ -175,7 +175,7 @@ jobs:
           fi
 
           CI_SUITES=$(printf '%s\n' "$RUNS" | awk 'NF {print $1}' | sort -u | jq -s '.')
-          TEST_RUNS=$(printf '%s\n' "$RUNS" | awk '$2 == "Test"' | wc -l | tr -d ' ')
+          TEST_SUITES=$(printf '%s\n' "$RUNS" | awk '$2 == "Test" {print $1}' | sort -u | jq -s '.')
           echo "Validating runs (suite id, name):"; printf '%s\n' "$RUNS" | awk 'NF'
 
           # Check individual check runs (not suites) to avoid blocking on
@@ -183,13 +183,33 @@ jobs:
           # Exclude: API tests (external, flaky), the report-only Dependency
           # Advisory Scan (continue-on-error; a coalesced/cancelled run of it
           # must not block a release), and this workflow's own runs.
-          CONCLUSIONS=$(gh api "repos/${{ github.repository }}/commits/${HEAD_SHA}/check-runs?per_page=100" \
-            --paginate \
-            | jq -r --argjson suites "$CI_SUITES" '[.check_runs[] | select(
+          # A run that was just dispatched has a suite id but no check run yet,
+          # so a failed page must not be judged either: fall through to
+          # "unavailable" instead of deciding on a partial payload.
+          if CHECKS_JSON=$(gh api "repos/${{ github.repository }}/commits/${HEAD_SHA}/check-runs?per_page=100" \
+            --paginate); then
+            CHECKS_JSON=${CHECKS_JSON:-'{"check_runs":[]}'}
+            CHECKS_FAILED=""
+          else
+            CHECKS_JSON='{"check_runs":[]}'
+            CHECKS_FAILED=1
+          fi
+
+          CONCLUSIONS=$(printf '%s\n' "$CHECKS_JSON" | jq -r --argjson suites "$CI_SUITES" '[.check_runs[] | select(
               .app.slug == "github-actions" and
               (.check_suite.id as $s | $suites | index($s)) and
               (.name | test("API tests|^Dependency Advisory Scan$|^Pre-flight checks$|^Create release$|^Publish release$") | not)
-            )] | map(.conclusion) | unique | .[]' || echo "unknown")
+            )] | map(.conclusion) | unique | .[]')
+          if [ -n "$CHECKS_FAILED" ]; then
+            CONCLUSIONS=$(printf '%s\nunknown\n' "$CONCLUSIONS")
+          fi
+
+          # A Test run only counts once its check runs exist: a run that is
+          # queued (or whose jobs never started) has a suite id but nothing to
+          # judge, and counting it would satisfy the "a Test run exists"
+          # requirement below while its result is never read.
+          TEST_RUNS=$(printf '%s\n' "$CHECKS_JSON" | jq -r --argjson test_suites "$TEST_SUITES" \
+            '[.check_runs[] | select(.check_suite.id as $s | $test_suites | index($s))] | length')
 
           echo "CI conclusions (excluding API tests): $CONCLUSIONS"
 
@@ -226,11 +246,11 @@ jobs:
           # version bump, an admin-bypass push, a direct revert) has no
           # merge_group run, and test.yml no longer runs on push — so a
           # "some check succeeded" verdict would release it with only Lint and
-          # Docs behind it. TEST_RUNS is counted from the same collection whose
-          # conclusions are checked above, so an existing run can never be
-          # counted without its result being read.
+          # Docs behind it. TEST_RUNS counts Test check runs from the suites
+          # judged above, so a run can never be counted without its result
+          # being read — including a manual run that is queued or still pending.
           if [ "${TEST_RUNS:-0}" -eq 0 ]; then
-            echo "No Test run on HEAD — skipping release (commit never ran test.yml)."
+            echo "No Test run on HEAD — skipping release (no judged Test check run)."
             echo "should_release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
