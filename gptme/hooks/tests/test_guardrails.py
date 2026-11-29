@@ -729,6 +729,44 @@ class TestRagIndexSecretPaths:
             search = guardrail_hook(_make_tool_use("rag", 'rag_search("foo")'))
             assert search is None
 
+    def test_enforce_denies_starred_literal_paths(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        for cell in ('rag_index(*["~/.ssh"])', 'rag_index(*("~/.ssh",))'):
+            result = guardrail_hook(_make_tool_use("rag", cell))
+            assert isinstance(result, ConfirmationResult), cell
+            assert result.action == ConfirmAction.SKIP, cell
+
+    def test_enforce_denies_non_literal_path_arguments(self, monkeypatch):
+        """A dynamic target cannot be verified, so enforce refuses it."""
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        for cell in (
+            'rag_index(f"{home}/.ssh")',
+            'rag_index("~" + "/.ssh")',
+            'rag_index(os.path.expanduser("~/.ssh"))',
+            "rag_index(target)",
+            "rag_index(*extra)",
+        ):
+            result = guardrail_hook(_make_tool_use("rag", cell))
+            assert isinstance(result, ConfirmationResult), cell
+            assert result.action == ConfirmAction.SKIP, cell
+            assert result.message is not None
+            assert "not a literal path" in result.message, cell
+
+    def test_enforce_denies_native_list_paths(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        tool_use = _make_tool_use(
+            "rag.rag_index", "", kwargs={"paths": ["src", "~/.ssh"]}
+        )
+        result = guardrail_hook(tool_use)
+        assert isinstance(result, ConfirmationResult)
+        assert result.action == ConfirmAction.SKIP
+
+    def test_non_literal_glob_does_not_block(self, monkeypatch):
+        """``glob`` is a pattern, not an indexed path."""
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        result = guardrail_hook(_make_tool_use("rag", 'rag_index("src", glob=pat)'))
+        assert result is None
+
     def test_rag_search_is_not_this_check(self, monkeypatch):
         monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
         tool_use = _make_tool_use("rag", 'rag_search("~/.ssh")')

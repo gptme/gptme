@@ -552,12 +552,14 @@ def _file_tool_secret_path_reason(tool_use: "ToolUse") -> str | None:
     return None
 
 
-def _paths_from_rag_index_call(code: str) -> list[str] | None:
-    """Return string path args if *code* is a ``rag_index`` call, else None.
+def _rag_index_call_paths(code: str) -> tuple[list[str], bool] | None:
+    """Return ``(literal_paths, has_non_literal)`` if *code* is a rag_index call.
 
-    Matches the confirmation payload ipython builds for a registered helper:
-    a single call whose positional arguments are constants. Non-literals are
-    ignored (this is a literal-input policy, not a sandbox).
+    Matches the confirmation payload ipython builds for a registered helper: a
+    single call statement. Every path argument is classified rather than
+    filtered, so a call shape the parser does not understand cannot silently
+    skip the check — callers must treat ``has_non_literal`` as unverifiable
+    rather than as "no paths to check".
     """
     if not code.strip():
         return None
@@ -579,37 +581,72 @@ def _paths_from_rag_index_call(code: str) -> list[str] | None:
         return None
     if name != "rag_index":
         return None
-    return [
-        arg.value
-        for arg in call.args
-        if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+    literals: list[str] = []
+    non_literal = False
+    # ``*paths`` is the only path parameter; ``path``/``paths`` keywords are
+    # accepted defensively so a signature change cannot reopen the gap.
+    values = list(call.args) + [
+        kw.value for kw in call.keywords if kw.arg in ("path", "paths")
     ]
+    for arg in values:
+        elements: list[ast.expr] = [arg]
+        if isinstance(arg, ast.Starred):
+            inner = arg.value
+            if isinstance(inner, (ast.List, ast.Tuple)):
+                elements = list(inner.elts)
+            else:
+                non_literal = True
+                continue
+        for element in elements:
+            if isinstance(element, ast.Constant) and isinstance(element.value, str):
+                literals.append(element.value)
+            else:
+                non_literal = True
+    return literals, non_literal
 
 
-def _rag_index_paths(tool_use: "ToolUse", preview: str | None = None) -> list[str]:
-    """Collect path arguments a ``rag_index`` call would index.
+def _rag_index_paths(
+    tool_use: "ToolUse", preview: str | None = None
+) -> tuple[list[str], bool]:
+    """Collect the paths a ``rag_index`` call would index.
 
-    ``rag_index()`` with no paths indexes ``"."`` (see ``tools.rag.rag_index``).
-    Apply that default only for an actual index call, not ``rag_search`` etc.
+    Returns ``(paths, unverifiable)``. ``rag_index()`` with no paths indexes
+    ``"."`` (see ``tools.rag.rag_index``); that default applies only to an
+    actual index call, never to ``rag_search`` and friends.
     """
     paths: list[str] = []
+    unverifiable = False
     code = (getattr(tool_use, "content", None) or preview or "").strip()
-    parsed = _paths_from_rag_index_call(code)
+    parsed = _rag_index_call_paths(code)
     if parsed is not None:
-        paths.extend(parsed)
+        literals, unverifiable = parsed
+        paths.extend(literals)
     kwargs = getattr(tool_use, "kwargs", None) or {}
     for key in ("path", "paths"):
         value = kwargs.get(key)
-        if value:
-            paths.append(str(value))
+        if not value:
+            continue
+        if isinstance(value, str):
+            paths.append(value)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                if isinstance(item, str):
+                    paths.append(item)
+                else:
+                    unverifiable = True
+        else:
+            unverifiable = True
     # Native rag.rag_index puts the indexed paths in args.
     native = getattr(tool_use, "tool", None) == "rag.rag_index"
     if native:
-        args = getattr(tool_use, "args", None) or []
-        paths.extend(str(a) for a in args if a and str(a).strip())
-    if not paths and (parsed is not None or native):
+        for arg in getattr(tool_use, "args", None) or []:
+            if isinstance(arg, str) and arg.strip():
+                paths.append(arg)
+            elif arg:
+                unverifiable = True
+    if not paths and not unverifiable and (parsed is not None or native):
         paths.append(".")
-    return paths
+    return paths, unverifiable
 
 
 def _rag_index_secret_path_reason(
@@ -621,10 +658,20 @@ def _rag_index_secret_path_reason(
     with the cell as content, so --no-confirm + enforce still sees the call.
     ``rag_search`` / ``rag_status`` / ``rag_index_conversations`` are not
     this check; they do not take source paths to index.
+
+    A path argument that is not a literal cannot be verified, so enforce mode
+    refuses it instead of letting a dynamic expression (f-string, concatenation,
+    starred variable) index an unchecked directory.
     """
     from ..util.workspace import current_workspace
 
-    for path_arg in _rag_index_paths(tool_use, preview):
+    paths, unverifiable = _rag_index_paths(tool_use, preview)
+    if unverifiable:
+        return (
+            "rag_index target is not a literal path, so guardrails cannot "
+            "verify it in enforce mode. Pass an explicit path or get user approval."
+        )
+    for path_arg in paths:
         literal = os.path.expanduser(path_arg)
         base: Path | None = None
         try:
