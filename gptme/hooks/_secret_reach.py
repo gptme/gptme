@@ -676,17 +676,27 @@ def _expand(
 
 
 def _shallow_files(
-    directory: str, budget: _Budget, *, follow_file_symlinks: bool = False
+    directory: str,
+    budget: _Budget,
+    *,
+    follow_file_symlinks: bool = False,
+    include_hidden: bool = True,
 ) -> Iterator[str]:
     # Prioritize the root before spending the shared budget on child entries.
-    children = list(budget.entries(directory))
+    children = [
+        entry
+        for entry in budget.entries(directory)
+        if include_hidden or not entry.name.startswith(".")
+    ]
     for entry in children:
         if entry.is_file(follow_symlinks=follow_file_symlinks):
             yield entry.path
     for entry in children:
         if entry.is_dir(follow_symlinks=False):
             for child in budget.entries(entry.path):
-                if child.is_file(follow_symlinks=follow_file_symlinks):
+                if (include_hidden or not child.name.startswith(".")) and child.is_file(
+                    follow_symlinks=follow_file_symlinks
+                ):
                     yield child.path
 
 
@@ -819,12 +829,10 @@ def find_secret_reach(
             grep.flags += "F"
         extra_files = _expand_grep_patterns(grep) if grep else []
         files = list(grep.files) if grep else _reader_operands(words[1:])
-        # Plain rg skips hidden files (where the .env family lives) and is
-        # treated as non-recursive; with hidden files enabled it reaches them.
-        recursive = bool(
-            grep
-            and (grep.searches_hidden if name == "rg" else set(grep.flags) & {"r", "R"})
-        )
+        # rg always descends into directory operands (and the cwd with none).
+        # It skips hidden entries unless --hidden/-. / -uu is given, so visible
+        # secret files such as `prod.env` are reached by an ordinary search.
+        recursive = bool(grep and (name == "rg" or set(grep.flags) & {"r", "R"}))
         if recursive and not files:
             files = ["."]
         if grep:
@@ -894,7 +902,10 @@ def find_secret_reach(
                     ):
                         continue
                     for reached in _shallow_files(
-                        path, budget, follow_file_symlinks=grep.dereference
+                        path,
+                        budget,
+                        follow_file_symlinks=grep.dereference,
+                        include_hidden=name != "rg" or grep.searches_hidden,
                     ):
                         if (
                             (

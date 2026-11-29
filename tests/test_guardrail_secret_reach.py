@@ -58,6 +58,25 @@ def test_secret_reach_is_detected(secret_tree: Path, command: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
+        # Ordinary rg descends into directories and reaches visible secret
+        # files; only hidden entries need --hidden/-. / -uu.
+        "rg TOKEN .",
+        "rg TOKEN",
+        "rg -u TOKEN .",
+        "rg TOKEN nested",
+    ],
+)
+def test_ordinary_rg_reaches_visible_secret_files(
+    secret_tree: Path, command: str
+) -> None:
+    (secret_tree / "prod.env").write_text("TOKEN=synthetic\n")
+    (secret_tree / "nested" / "staging.env").write_text("TOKEN=synthetic\n")
+    assert _find_secret_path_in_cmd(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "grep -rn 'def foo' .",
         "grep -rF 'def foo' .",
         "grep -rn OPENROUTER config",

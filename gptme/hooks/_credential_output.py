@@ -46,24 +46,44 @@ _WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
     "builtin": set(),
     "exec": {"-a"},
     "sudo": {"-C", "-D", "-g", "-h", "-p", "-R", "-r", "-T", "-t", "-U", "-u"},
-    "time": set(),
+    # GNU time: -f/--format and -o/--output take a value.
+    "time": {"-f", "-o"},
     "nohup": set(),
     "nice": {"-n"},
     "timeout": {"-s", "-k"},
     "xargs": {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"},
 }
+# `sudo -k`/`-K` only clear cached credentials; they still run a following
+# command, so they are flags rather than no-run options. With no command the
+# unwrap yields nothing and `sudo -k` stays allowed.
 _WRAPPER_NO_RUN_FLAGS: dict[str, set[str]] = {
     "command": {"v", "V"},
-    "sudo": {"e", "l", "v", "k", "K", "V"},
+    "sudo": {"e", "l", "v", "V"},
 }
 # Long options taking a separate value word; `--opt=value` is always one word
-# and any other long option is a flag.
+# and any other long option is a flag. Missing a value-taking option makes its
+# value look like the command, so a bypass hides behind the value word.
 _WRAPPER_LONG_VALUE = {
+    # sudo
     "--user",
     "--group",
+    "--chdir",
+    "--prompt",
+    "--close-from",
+    "--role",
+    "--type",
+    "--host",
+    "--other-user",
+    "--command-timeout",
+    # nice
     "--adjustment",
+    # timeout
     "--signal",
     "--kill-after",
+    # time
+    "--format",
+    "--output",
+    # xargs
     "--arg-file",
     "--delimiter",
     "--max-args",
@@ -232,10 +252,11 @@ def _command_reason(words: list[str], depth: int, shell: str) -> str | None:
         )
     if name == "set" and not args:
         return _REASON
-    if name == "typeset" and depth == 0:
+    if name in {"typeset", "declare"} and depth == 0:
         # Top-level text (a tmux pane, a user's shell) may run under zsh,
-        # where `typeset NAME` prints the value and `-F` lists floating-point
-        # parameters. Inside an explicit `bash -c` the shell is known.
+        # where `typeset`/`declare` are the same builtin: `NAME` prints the
+        # value and `-F` lists floating-point parameters. Inside an explicit
+        # `bash -c` the shell is known.
         shell = "zsh"
     if name in {"export", "declare", "typeset", "readonly"}:
         # `-p` prints values; bash also prints for `+p` (`declare +p NAME`
@@ -332,6 +353,17 @@ def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None
     if not words or PurePosixPath(words[0]).name not in _SHELLS:
         return None
     shell = PurePosixPath(words[0]).name
+    # Read argv from argument fields: node.text also carries the redirect.
+    args: list[str] = []
+    for child in node.children_by_field_name("argument"):
+        try:
+            args.extend(shlex.split((child.text or b"").decode()))
+        except ValueError:
+            return None
+    # A here-string is shell code only when stdin supplies the code. With `-c`
+    # or a script operand it is ordinary stdin data, like a heredoc there.
+    if not _shell_options(args)[2]:
+        return None
     for child in node.named_children:
         if child.type != "herestring_redirect":
             continue

@@ -169,10 +169,14 @@ from gptme.tools.base import ToolUse
         "zsh -c 'set -o x_trace'",
         "set -o XTRACE",
         "zsh --xtrace -c true",
-        # Top-level text may run under zsh, where typeset prints values.
+        # Top-level text may run under zsh, where typeset/declare are the same
+        # builtin and print values.
         "typeset GITHUB_TOKEN",
         "typeset -F",
         "typeset -F -x",
+        "declare GITHUB_TOKEN",
+        "declare -F",
+        "declare -Fx",
         # `-o NAME` inside an option cluster.
         "set -eo xtrace",
         "bash -eo xtrace -c true",
@@ -188,8 +192,14 @@ from gptme.tools.base import ToolUse
         "sudo -u root env",
         "sudo -uroot env",
         "sudo -Eu root printenv",
+        # -k/-K clear cached credentials but still run the operand.
+        "sudo -k env",
+        "sudo -K env",
+        "sudo --chdir /tmp env",
         "time env",
         "time -p env",
+        "time -f %e env",
+        "time --format %e env",
         "nohup env",
         "nice env",
         "nice -n 5 env",
@@ -249,8 +259,6 @@ def test_credential_output_is_blocked(command, monkeypatch):
         'printf "%s" "${API_KEY:+present}"',
         "python3 script.py --api-key $API_KEY",
         "compgen -e",
-        "declare -F",
-        "declare -Fx",
         # Function listings and name operands print no other variable's value.
         "declare -f",
         "export -f",
@@ -309,9 +317,15 @@ def test_credential_output_is_blocked(command, monkeypatch):
         "zsh -c 'unsetopt xtrace'",
         "bash <<< 'echo hi'",
         "cat <<< 'env'",
+        # With -c or a script operand the here-string is stdin data, not code.
+        "bash -c 'cat' <<< 'printenv'",
+        "bash script.sh <<< env",
         "command -v env",
         "command -V printenv",
         "sudo -l",
+        # -k/-K alone run no command.
+        "sudo -k",
+        "sudo -K",
         "sudo -E make install",
         "time make test",
         "nohup python3 server.py",
