@@ -259,6 +259,23 @@ def test_exhausted_budget_does_not_hide_a_pending_reader_glob(
     assert _find_secret_path_in_cmd("cat big/zzz* notes*") is not None
 
 
+def test_ordinary_search_is_not_refused_by_a_drained_budget(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # A literal directory operand spends the shared budget in its shallow scan.
+    # Globs are resolved first, so the later docs/*.md still expands and an
+    # ordinary search over a medium-sized repo is not mistaken for a secret.
+    (secret_tree / "src").mkdir()
+    for index in range(40):
+        (secret_tree / "src" / f"module{index}.py").touch()
+    (secret_tree / "docs").mkdir()
+    (secret_tree / "docs" / "guide.md").write_text("TODO nothing synthetic\n")
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 8)
+    assert _find_secret_path_in_cmd("rg TODO src docs/*.md") is None
+
+
 def test_later_value_glob_after_a_drained_budget_fails_closed(
     secret_tree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

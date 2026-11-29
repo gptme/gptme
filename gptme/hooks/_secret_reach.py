@@ -985,6 +985,20 @@ def find_secret_reach(
             is_secret=is_secret,
             links_to_secret=links_to_secret,
         )
+        # Resolve glob operands before literal ones. A literal directory operand
+        # spends the shared budget in its shallow scan, and a glob that then had
+        # nothing left to scan would look like an unresolved operand and refuse
+        # an ordinary search (`rg TODO src docs/*.md`). Expanding the globs first
+        # spends the budget where it is needed to decide reach.
+        glob_operands = [
+            operand
+            for operand in files
+            if operand in patterns
+            and any(glob.has_magic(pattern) for pattern in patterns[operand])
+        ]
+        files = glob_operands + [
+            operand for operand in files if operand not in glob_operands
+        ]
         for operand in files:
             if operand in patterns:
                 # Deduplicate: one raw word can be both the grep pattern and a
@@ -993,7 +1007,6 @@ def find_secret_reach(
                 # produced so a matched directory is descended before later
                 # expansions spend the budget that descent needs.
                 patterns_for_operand = list(dict.fromkeys(patterns[operand]))
-                has_magic = any(glob.has_magic(p) for p in patterns_for_operand)
                 seen: set[str] = set()
                 for pattern in patterns_for_operand:
                     for path in _expand(pattern, budget, workspace=workspace):
@@ -1004,24 +1017,12 @@ def find_secret_reach(
                         if found is not None:
                             return found
                 # A glob cut short by the budget is not evidence that the
-                # operand is harmless. The same holds when the budget ran out
-                # before a matched directory could be descended (a magic glob
-                # that scans exactly the remaining budget leaves nothing for
-                # the recursion). Refuse rather than conclude "no reach", but
-                # only when the search could print a value: -l/-L/-q/-c cannot
-                # leak one, so a harmless search is never refused.
-                # Once any expansion has been cut short, the shared budget can
-                # no longer be trusted for a later operand either: it may have
-                # nothing left to resolve this glob. Refuse rather than miss.
-                descent_starved = (
-                    has_magic
-                    and recursive
-                    and grep is not None
-                    and budget.remaining <= 0
-                )
-                if _grep_may_print_values(grep) and (
-                    budget.expansion_truncated or descent_starved
-                ):
+                # operand is harmless, and once the budget has been spent it
+                # cannot resolve a later glob either. Refuse rather than
+                # conclude "no reach", but only when the search could print a
+                # value: -l/-L/-q/-c cannot leak one, so a harmless search is
+                # never refused.
+                if _grep_may_print_values(grep) and budget.expansion_truncated:
                     return anchor(normalize(operand))
             else:
                 found = check_path(
