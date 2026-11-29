@@ -815,8 +815,11 @@ def _acp_answered_indices(messages: list[Message]) -> set[int]:
     ACP replies record the ID (see ``_acp_prompt_ids``) of the prompt they
     answer. An untagged assistant reply (a normal step, or an ACP reply from an
     older log) answers every prompt before it. Voice-call replies answer none.
-    A prompt still marked ``acp_prompt_sent`` was interrupted mid-run and counts
-    as done: the agent may already have executed it.
+    A prompt still marked ``acp_prompt_sent`` counts as done: the agent may
+    already have executed it, so it is never sent twice. While its step runs,
+    the mark clears when the reply is saved, even if the step was interrupted
+    meanwhile. It survives without a reply only if ``prompt()`` failed after
+    its step was interrupted, or the server stopped before the reply was saved.
     """
     position = {
         prompt_id: i
@@ -1111,24 +1114,38 @@ async def _acp_step(
                 # take these locks too, so revocation cannot slip between the
                 # ownership check and the durable answered marker. Reload to
                 # preserve other writers' turns saved while prompt() awaited.
+                #
+                # A revoked step still saves the reply it got. The agent has
+                # already acted on the prompt, and the replacement step skips a
+                # prompt marked sent, so dropping the reply would lose the turn
+                # silently, and re-sending it would run its tools twice. The
+                # revoked step starts nothing else and leaves the reservation
+                # and completion events to the step that owns them.
                 with (
                     SessionManager.conversation_lock(conversation_id),
                     session.step_lock,
                 ):
-                    if session.step_seq != my_step_seq:
-                        return
+                    revoked = session.step_seq != my_step_seq
                     manager = LogManager.load(conversation_id, lock=False)
-                    final_text = "".join(stream_tokens) if stream_tokens else text
+                    if revoked:
+                        # The streaming callback may belong to the replacement
+                        # by now, so the collected tokens can be a prefix.
+                        final_text = text
+                        metadata: MessageMetadata = {
+                            "acp_answered_user_id": prompt_id,
+                            "acp_interrupted": True,
+                        }
+                    else:
+                        final_text = "".join(stream_tokens) if stream_tokens else text
+                        metadata = {"acp_answered_user_id": prompt_id}
                     stream_tokens.clear()
                     # The tagged reply now records that this prompt is done.
                     _set_acp_prompt_sent(manager, prompt_id, False)
-                    msg = Message(
-                        "assistant",
-                        final_text,
-                        metadata={"acp_answered_user_id": prompt_id},
-                    )
+                    msg = Message("assistant", final_text, metadata=metadata)
                     _append_and_notify(manager, session, msg)
                     manager.write()
+                    if revoked:
+                        return
                     session.acp_last_user_msg_index = _acp_answered_cursor(
                         manager.log.messages
                     )

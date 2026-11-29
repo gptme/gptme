@@ -3382,11 +3382,11 @@ def test_acp_step_retries_gap_before_answered_prompt(
         _drop_acp_session(conversation_id, sid)
 
 
-def test_acp_step_interrupted_reply_is_not_saved_or_followed_by_next_prompt(
+def test_acp_step_interrupted_reply_is_saved_but_not_followed_by_next_prompt(
     monkeypatch, client: FlaskClient, tmp_path
 ):
-    """A revoked prompt result is not saved and starts nothing, and the next step
-    does not run the interrupted prompt a second time."""
+    """A revoked step keeps the reply its prompt produced, starts nothing else,
+    and the next step neither re-runs that prompt nor skips the unsent one."""
     import gptme.server.session_step as sessions_mod
     from gptme.logmanager import LogManager
 
@@ -3411,13 +3411,26 @@ def test_acp_step_interrupted_reply_is_not_saved_or_followed_by_next_prompt(
     try:
         _run(sessions_mod._acp_step(conversation_id, session, tmp_path))
         messages = LogManager.load(conversation_id, lock=False).log.messages
-        assert not any((m.metadata or {}).get("acp_answered_user_id") for m in messages)
+        q0_id = next(
+            (m.metadata or {}).get("acp_prompt_id")
+            for m in messages
+            if m.role == "user" and m.content == "q0"
+        )
+        replies = [
+            m for m in messages if (m.metadata or {}).get("acp_answered_user_id")
+        ]
+        assert len(replies) == 1
+        assert (replies[0].metadata or {}).get("acp_answered_user_id") == q0_id
+        assert (replies[0].metadata or {}).get("acp_interrupted") is True
+        assert not any((m.metadata or {}).get("acp_prompt_sent") for m in messages)
         assert _questions_prompted(created, {"q0", "q1"}) == ["q0"]
+        # The replacement owns the reservation and the completion events.
         assert session.generating
         assert not any(
             e["type"] in {"generation_complete", "step_complete"}
             for e in session.events
         )
+        assert any(e["type"] == "message_added" for e in session.events)
         assert session.acp_runtime._on_update is None
         # A subsequent owner runs only the prompt that was never sent.
         monkeypatch.setattr(_DummyClient, "prompt", original_prompt)
@@ -3425,6 +3438,26 @@ def test_acp_step_interrupted_reply_is_not_saved_or_followed_by_next_prompt(
         assert _questions_prompted(created, {"q0", "q1"}) == ["q0", "q1"]
     finally:
         _drop_acp_session(conversation_id, sid)
+
+
+def test_acp_answered_indices_mixed_tagged_and_untagged_replies():
+    """An untagged reply (a normal step) answers every earlier prompt, including
+    one before a tagged ACP reply; a later prompt stays pending."""
+    from gptme.message import Message
+    from gptme.server.session_step import _acp_answered_indices
+
+    messages = [
+        Message("user", "q0", metadata={"acp_prompt_id": "p0"}),
+        Message("user", "q1", metadata={"acp_prompt_id": "p1"}),
+        Message("assistant", "a1", metadata={"acp_answered_user_id": "p1"}),
+        Message("user", "q2", metadata={"acp_prompt_id": "p2"}),
+    ]
+    # q0 is a real gap before the tagged answer to q1.
+    assert _acp_answered_indices(messages) == {1}
+    mixed = [*messages, Message("assistant", "non-ACP reply")]
+    assert _acp_answered_indices(mixed) == {0, 1, 2}
+    pending = [*mixed, Message("user", "q3", metadata={"acp_prompt_id": "p3"})]
+    assert _acp_answered_indices(pending) == {0, 1, 2}
 
 
 @pytest.mark.parametrize("fails", [False, True])
