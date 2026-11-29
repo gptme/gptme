@@ -234,6 +234,9 @@ def wrap_details(title, body, wraplines=5):
 
 
 contributor_emails = set()
+# One (org, repo, sha) per author email, to resolve the email through the
+# commit author when GitHub user search cannot (non-public emails).
+contributor_commits: dict[str, tuple[str, str, str]] = {}
 
 
 def summary_repo(
@@ -275,6 +278,7 @@ def summary_repo(
             # will add author email to contributor list
             # the `contributor_emails` is global and collected later
             contributor_emails.add(email)
+            contributor_commits.setdefault(email, (org, repo, _id))
             commit = Commit(
                 id=_id,
                 msg=msg,
@@ -501,6 +505,31 @@ See the [getting started guide in the documentation](https://docs.activitywatch.
     print(f"Wrote {len(output.splitlines())} lines to {output_path}")
 
 
+def _resolve_commit_author(org: str, repo: str, sha: str) -> str | None:
+    """Return the GitHub login GitHub linked to a commit's author, if any.
+
+    Works for emails that are verified on an account but not public, which the
+    user search in ``_resolve_email`` cannot find.
+    """
+    headers = {"Accept": "application/vnd.github+json"}
+    if token := os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"):
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        resp = requests.get(
+            f"https://api.github.com/repos/{org}/{repo}/commits/{sha}",
+            headers=headers,
+            timeout=30,
+        )
+        resp.raise_for_status()
+    except requests.exceptions.RequestException as e:
+        logger.warning(f"Could not look up author of {org}/{repo}@{sha}: {e}")
+        return None
+    login = (resp.json().get("author") or {}).get("login")
+    if login:
+        logger.info(f"Contributor: @{login}  (by commit: {sha})")
+    return login
+
+
 def _resolve_email(email: str) -> str | None:
     if "users.noreply.github.com" in email:
         username = email.split("@")[0]
@@ -585,7 +614,11 @@ def get_all_contributors() -> set[str]:
     resolved_emails = {email for email_set in usernames.values() for email in email_set}
     unresolved_emails = contributor_emails - resolved_emails
     for email in unresolved_emails:
-        username_opt = _resolve_email(email)
+        username_opt = None
+        if "users.noreply.github.com" not in email and email in contributor_commits:
+            username_opt = _resolve_commit_author(*contributor_commits[email])
+        if not username_opt:
+            username_opt = _resolve_email(email)
         if username_opt:
             usernames[username_opt].add(email)
 

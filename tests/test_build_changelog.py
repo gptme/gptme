@@ -142,3 +142,41 @@ def test_summary_repo_tag_link_survives_amend(tmp_path: Path, monkeypatch):
     # the tag moved to the new commit and the link text is unchanged.
     assert _git(tmp_path, "rev-parse", "v0.2.0^{commit}") == bump_sha_after
     assert tag_link in out  # the already-generated changelog still has a live link
+
+
+class _Resp:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._payload
+
+
+def test_private_email_resolves_through_commit_author(tmp_path, monkeypatch):
+    # gptme#5051's author has a non-public commit email: user search finds
+    # nothing, but the commit API knows the login.
+    email = "2530622629@qq.com"
+    requested = []
+
+    def fake_get(url, **kwargs):
+        requested.append(url)
+        if "/search/users" in url:
+            return _Resp({"total_count": 0, "items": []})
+        return _Resp({"author": {"login": "monkey0108"}})
+
+    monkeypatch.setattr(build_changelog, "script_dir", tmp_path)
+    monkeypatch.setattr(build_changelog.requests, "get", fake_get)
+    monkeypatch.setattr(build_changelog, "contributor_emails", {email})
+    monkeypatch.setattr(
+        build_changelog, "contributor_commits", {email: ("gptme", "gptme", FULL)}
+    )
+
+    assert "monkey0108" in build_changelog.get_all_contributors()
+    assert requested == [f"https://api.github.com/repos/gptme/gptme/commits/{FULL}"]
+    assert (
+        "monkey0108\t2530622629@qq.com"
+        in (tmp_path / "changelog_contributors.csv").read_text()
+    )
