@@ -574,3 +574,36 @@ it('does not overwrite a newer Settings default with a delayed save response', a
   });
   expect(composer.result.current.defaultModel).toBe('settings/model');
 });
+
+it('serializes default-model saves from separate consumers', async () => {
+  const { wrapper } = setup();
+  const composer = renderHook(() => useModels(), { wrapper });
+  const settings = renderHook(() => useModels(), { wrapper });
+  await waitFor(() => expect(composer.result.current.defaultModel).toBe('initial/model'));
+  let finishFirst!: (value: unknown) => void;
+  mockFetch.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishFirst = resolve;
+    })
+  );
+  let first!: ReturnType<typeof composer.result.current.saveDefaultModel>;
+  let second!: ReturnType<typeof settings.result.current.saveDefaultModel>;
+  act(() => {
+    first = composer.result.current.saveDefaultModel('model/A');
+    second = settings.result.current.saveDefaultModel('model/B');
+  });
+  await waitFor(() =>
+    expect(mockFetch).toHaveBeenCalledWith(
+      'http://models.test/api/v2/user/default-model',
+      expect.objectContaining({ body: JSON.stringify({ model: 'model/A' }) })
+    )
+  );
+  // A restart-required save publishes its own model without a confirming read,
+  // so a late first save would overwrite the second one in every consumer.
+  await act(async () => {
+    finishFirst({ ok: true, json: async () => ({ restart_required: true }) });
+    await Promise.all([first, second]);
+  });
+  await waitFor(() => expect(composer.result.current.defaultModel).toBe('model/B'));
+  expect(settings.result.current.defaultModel).toBe('model/B');
+});
