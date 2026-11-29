@@ -275,6 +275,12 @@ class AcpSessionRuntime:
         # returns only ``stop_reason`` (the reply itself arrives as streaming
         # updates), so a step-owned buffer would be truncated or empty.
         self._stream_buffers: list[list[str]] = []
+        # Serializes prompts on the runtime loop. ACP session updates carry no
+        # prompt id, so chunks can only be attributed correctly while a single
+        # prompt is actually in flight; without this, an interrupt's
+        # replacement step can send its prompt while the interrupted one still
+        # runs, finish first, and save another prompt's text as its own.
+        self._prompt_lock = asyncio.Lock()
 
         # Starts are serialized on the runtime loop. ``_starts_entering``
         # counts callers inside a start on that loop (including ones waiting for
@@ -743,11 +749,14 @@ class AcpSessionRuntime:
 
         client = self._client
         buffer: list[str] = []
-        with self._callback_lock:
-            self._stream_buffers.append(buffer)
-            client.set_on_update(self._dispatch_update)
         try:
-            resp = await client.prompt(self._session_id, message, max_tokens=max_tokens)
+            async with self._prompt_lock:
+                with self._callback_lock:
+                    self._stream_buffers.append(buffer)
+                    client.set_on_update(self._dispatch_update)
+                resp = await client.prompt(
+                    self._session_id, message, max_tokens=max_tokens
+                )
         finally:
             with self._callback_lock:
                 # Drop this prompt's buffer by identity; an earlier turn may

@@ -228,6 +228,63 @@ def test_runtime_prompt_text_survives_callback_replacement(monkeypatch, tmp_path
     assert replacement_calls == [" world"]
 
 
+class _OverlappedClient(_DummyClient):
+    """An agent still answering an interrupted prompt while the replacement
+    step sends its own: q0 streams, blocks, then streams its tail."""
+
+    def __init__(self, workspace: Path, **kwargs: Any) -> None:
+        super().__init__(workspace, **kwargs)
+        self.release_q0 = threading.Event()
+
+    async def prompt(
+        self, session_id: str, message: str, max_tokens: int | None = None
+    ):
+        self.prompt_calls.append((session_id, message))
+        assert self._on_update is not None
+        if message == "q0":
+            await self._on_update(session_id, {"text": "head "})
+            assert self.release_q0.wait(timeout=5)
+            await self._on_update(session_id, {"text": "tail"})
+        else:
+            await self._on_update(session_id, {"text": "one"})
+        return SimpleNamespace(stop_reason="end_turn")
+
+
+def test_runtime_serializes_concurrent_prompts(monkeypatch, tmp_path):
+    """A replacement step can call prompt() while the interrupted prompt is
+    still awaiting. ACP session updates carry no prompt id, so the runtime
+    must serialize prompts: the replacement's reply may never contain the
+    interrupted prompt's tail, and the interrupted prompt keeps its own."""
+    import gptme.server.acp_session_runtime as mod
+
+    created: list[_OverlappedClient] = []
+
+    def _factory(*args, **kwargs):
+        c = _OverlappedClient(*args, **kwargs)
+        created.append(c)
+        return c
+
+    monkeypatch.setattr(mod, "GptmeAcpClient", _factory)
+    runtime = mod.AcpSessionRuntime(workspace=tmp_path)
+    _run(runtime.start())
+
+    loop = runtime._ensure_loop()
+    f0 = asyncio.run_coroutine_threadsafe(runtime.prompt("q0"), loop)
+    f1 = asyncio.run_coroutine_threadsafe(runtime.prompt("q1"), loop)
+    deadline = time.monotonic() + 5
+    while not f1.done() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not f1.done(), "replacement prompt returned while q0 still in flight"
+
+    created[0].release_q0.set()
+    text0, _raw0 = f0.result(timeout=5)
+    text1, _raw1 = f1.result(timeout=5)
+    assert text0 == "head tail"
+    assert text1 == "one"
+    # The replacement was not even sent until the interrupted prompt returned.
+    assert [m for _, m in created[0].prompt_calls] == ["q0", "q1"]
+
+
 def test_runtime_lazy_start_on_prompt(monkeypatch, tmp_path):
     import gptme.server.acp_session_runtime as mod
 
