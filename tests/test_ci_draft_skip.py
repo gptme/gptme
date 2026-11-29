@@ -216,11 +216,12 @@ def test_test_yml_keeps_its_triggers() -> None:
     )
     # A dispatch restricted to some other branch could not re-run Test on
     # master, which is the whole point of the manual trigger (re-run the
-    # nightly-only suites on a release candidate).
-    dispatch = triggers.split("  workflow_dispatch:", 1)[1].split("\n  ", 1)[0]
-    assert not re.search(r"^    \w+:", dispatch, re.MULTILINE), (
-        "test.yml restricts workflow_dispatch; it must be startable on master"
-    )
+    # nightly-only suites on a release candidate). Assert the trigger has no
+    # nested block at all, rather than parsing one out: `workflow_dispatch:`
+    # with no body is the only form that is unrestricted.
+    assert re.search(
+        r"^  workflow_dispatch:[ \t]*\n(?!    )", triggers, re.MULTILINE
+    ), "test.yml restricts workflow_dispatch; it must be startable on master"
 
 
 def test_master_push_trigger_is_gone_and_slow_runs_outside_prs() -> None:

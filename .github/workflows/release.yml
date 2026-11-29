@@ -251,6 +251,9 @@ jobs:
           # being read — including a manual run that is queued or still pending.
           if [ "${TEST_RUNS:-0}" -eq 0 ]; then
             echo "No Test run on HEAD — skipping release (no judged Test check run)."
+            echo "The release workflow's own version-bump commit reaches master outside"
+            echo "the merge queue, so it carries no Test run: pass source_ref at the"
+            echo "queue-tested commit behind the dev tag to cut a stable release from it."
             echo "should_release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
