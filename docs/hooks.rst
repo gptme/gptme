@@ -37,7 +37,9 @@ Tool Lifecycle Hooks
 - ``TURN_BLOCKED``: Observation event fired just *before* the agent blocks on
   human input (a tool confirmation or an elicitation). Hooks must not answer
   the prompt; use it to raise attention out of band, e.g. a phone notification.
-  Register with ``async_mode=True`` so a slow sink never delays the prompt.
+  Emission always runs in a background thread, so a slow sink never delays the
+  prompt. The elicitation event's ``summary`` is the model-written
+  ``request.prompt`` and is forwarded to sinks as-is.
 
 File Operation Hooks
 ~~~~~~~~~~~~~~~~~~~~~

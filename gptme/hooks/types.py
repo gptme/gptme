@@ -4,7 +4,9 @@ Contains Protocol classes, enums, dataclasses, and type aliases used
 throughout the hook infrastructure.
 """
 
+import contextvars
 import logging
+import threading
 from collections.abc import Generator
 from dataclasses import dataclass, field
 from enum import Enum
@@ -467,20 +469,31 @@ def emit_turn_blocked(
 ) -> None:
     """Fire TURN_BLOCKED observation hooks just before the agent blocks.
 
-    Best-effort: a failing hook must never prevent the agent from showing the
-    human prompt, so exceptions are logged and swallowed. Hooks that yield
+    Observation-only and never blocking: the emission runs in a daemon thread
+    under a copied context, regardless of each hook's ``async_mode``. A slow
+    sink must not delay the human prompt, and the ACP handler emits from the
+    event loop — a synchronous hook there would stall every session until the
+    permission timeout. Exceptions are logged and swallowed. Hooks that yield
     messages are ignored — this is an observation event, not a message source.
     """
     from .registry import trigger_hook
 
-    try:
-        for _ in trigger_hook(
-            HookType.TURN_BLOCKED,
-            TurnBlockedData(kind=kind, summary=summary, tool=tool),
-        ):
-            pass
-    except Exception:
-        logger.exception("Error emitting TURN_BLOCKED hooks")
+    data = TurnBlockedData(kind=kind, summary=summary, tool=tool)
+    ctx = contextvars.copy_context()
+
+    def _run() -> None:
+        try:
+            for _ in trigger_hook(HookType.TURN_BLOCKED, data):
+                pass
+        except Exception:
+            logger.exception("Error emitting TURN_BLOCKED hooks")
+
+    threading.Thread(
+        target=ctx.run,
+        args=(_run,),
+        daemon=True,
+        name=f"turn-blocked-{kind}",
+    ).start()
 
 
 @dataclass
