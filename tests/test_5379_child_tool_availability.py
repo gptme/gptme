@@ -252,3 +252,29 @@ def test_managed_child_reads_availability_once_per_normalization(monkeypatch):
     assert len(own_calls) == 1
     # get_toolchain really ran (it consults availability at least once).
     assert tool_calls
+
+
+def test_empty_allowlist_does_not_discover_tools(monkeypatch):
+    """`--tools none` reaches normalization as `[]`: no discovery should run.
+
+    Discovery may attempt MCP connections, and no item reads its result, so a
+    child that asked for no tools must not pay for it.
+    """
+    monkeypatch.setenv("GPTME_SUBAGENT_TOOL_DEFERRAL", "1")
+    with patch(
+        "gptme.config.cli_setup.get_available_tools",
+        side_effect=AssertionError("discovery ran for an empty allowlist"),
+    ):
+        assert _normalize_tool_allowlist([]) == []
+
+
+def test_file_path_only_allowlist_does_not_discover_tools(monkeypatch, tmp_path):
+    """A child sent only custom tool files reads no availability either."""
+    monkeypatch.setenv("GPTME_SUBAGENT_TOOL_DEFERRAL", "1")
+    tool_file = tmp_path / "custom.py"
+    tool_file.write_text("")
+    with patch(
+        "gptme.config.cli_setup.get_available_tools",
+        side_effect=AssertionError("discovery ran for a file-path-only allowlist"),
+    ):
+        assert _normalize_tool_allowlist([str(tool_file)]) == [str(tool_file.resolve())]

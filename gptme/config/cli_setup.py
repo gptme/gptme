@@ -30,7 +30,7 @@ from .core import (
 )
 
 if TYPE_CHECKING:
-    from ..tools.base import ToolFormat
+    from ..tools.base import ToolFormat, ToolSpec
 
 logger = logging.getLogger(__name__)
 
@@ -74,9 +74,14 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
     assert allowlist is not None
     normalized: list[str] = []
     seen: set[str] = set()
-    # Resolve availability once: the deferral branch below and get_toolchain()
-    # both consult it, and two reads during one startup could disagree.
-    available = get_available_tools() if tool_allowlist_deferral() else None
+    # Resolve availability at most once, and only when a named item needs it:
+    # the deferral branch below and get_toolchain() both consult it, and two
+    # reads during one startup could disagree. Deferring the call keeps an
+    # empty or file-path-only allowlist (e.g. a child sent `--tools none`) from
+    # paying for discovery, which may attempt MCP connections, when no item
+    # reads the result.
+    available: list[ToolSpec] | None = None
+    availability_resolved = False
 
     for item in allowlist:
         if _is_tool_file_path(item):
@@ -98,6 +103,10 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
         # permitted tool that this workspace does not discover, or discovers but
         # cannot run, is skipped, not a startup failure. Skipping only narrows
         # the allowlist; it never adds a tool.
+        if not availability_resolved:
+            available = get_available_tools() if tool_allowlist_deferral() else None
+            availability_resolved = True
+
         if available is not None:
             matched = matching_allowlist_tools(item, available)
             if not matched and not is_hint_pattern(item):
