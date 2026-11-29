@@ -28,6 +28,7 @@ from gptme.acp.types import (
 )
 from gptme.constants import INTERRUPT_CONTENT
 from gptme.hooks.confirm import ConfirmAction
+from gptme.hooks.types import TurnBlockedData
 from gptme.tools import ToolUse
 
 
@@ -573,6 +574,75 @@ class TestRequestToolPermission:
         tc = ToolCall(tool_call_id="call_1", title="Test", kind=ToolKind.EXECUTE)
         result = _run(agent._request_tool_permission("session_1", tc))
         assert result is False  # Fail-closed: deny on error for safety
+
+
+class TestTurnBlockedEmission:
+    """TURN_BLOCKED fires only when the client is actually asked to decide."""
+
+    @pytest.fixture(autouse=True)
+    def _cleanup_hooks(self):
+        from gptme.hooks import HookType, get_hooks, unregister_hook
+
+        yield
+        for hook in get_hooks(HookType.TURN_BLOCKED):
+            unregister_hook(hook.name, HookType.TURN_BLOCKED)
+
+    @staticmethod
+    def _record() -> list[TurnBlockedData]:
+        from gptme.hooks import HookType, register_hook
+
+        seen: list[TurnBlockedData] = []
+        register_hook("record", HookType.TURN_BLOCKED, lambda data: seen.append(data))
+        return seen
+
+    def test_no_connection_does_not_emit(self):
+        agent = GptmeAgent()
+        seen = self._record()
+        tc = ToolCall(tool_call_id="c1", title="Test", kind=ToolKind.EXECUTE)
+
+        assert _run(agent._request_tool_permission("s1", tc)) is True
+        assert seen == []
+
+    def test_auto_mode_does_not_emit(self):
+        agent = GptmeAgent()
+        agent._conn = MagicMock()
+        agent._session_modes["s1"] = "auto"
+        seen = self._record()
+        tc = ToolCall(tool_call_id="c1", title="Test", kind=ToolKind.EXECUTE)
+
+        assert _run(agent._request_tool_permission("s1", tc)) is True
+        assert seen == []
+
+    def test_cached_policy_does_not_emit(self):
+        agent = GptmeAgent()
+        agent._conn = MagicMock()
+        agent._permission_policies["s1"] = {"execute": "allow"}
+        seen = self._record()
+        tc = ToolCall(tool_call_id="c1", title="Test", kind=ToolKind.EXECUTE)
+
+        assert _run(agent._request_tool_permission("s1", tc)) is True
+        assert seen == []
+
+    def test_prompting_emits_once_with_tool(self):
+        agent = GptmeAgent()
+        conn = MagicMock()
+        response = MagicMock()
+        response.outcome.outcome = "selected"
+        response.outcome.option_id = "allow-once"
+        conn.request_permission = AsyncMock(return_value=response)
+        agent._conn = conn
+        seen = self._record()
+        tc = ToolCall(
+            tool_call_id="c1",
+            title="Run",
+            kind=ToolKind.EXECUTE,
+            raw_input={"tool": "shell"},
+        )
+
+        assert _run(agent._request_tool_permission("s1", tc)) is True
+        assert len(seen) == 1
+        assert seen[0].kind == "confirmation"
+        assert seen[0].tool == "shell"
 
 
 class TestCreateConfirmWithTools:

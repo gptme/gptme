@@ -536,6 +536,19 @@ class GptmeAgent:
         # Capture the turn before awaiting: cancel() may remove its registry
         # entry while a ready permission answer is still queued on the loop.
         turn = self._active_turns.get(session_id)
+
+        # Only now do we know the client will actually be asked: auto mode and
+        # cached policies returned above without prompting. Notify out-of-band
+        # sinks that the agent is about to block on the human.
+        tool_name = (
+            tool_call.raw_input.get("tool") if tool_call.raw_input else None
+        ) or tool_call.kind.value
+        emit_turn_blocked(
+            "confirmation",
+            f"Approve {tool_name} execution",
+            tool=str(tool_name),
+        )
+
         # Request permission from client
         try:
             options = [
@@ -672,13 +685,6 @@ class GptmeAgent:
                 send(partial(self._report_tool_call, session_id, tool_call), 5.0)
             except Exception:
                 logger.debug("Failed to report tool call", exc_info=True)
-
-        # Notify out-of-band sinks that the agent is about to block on the human.
-        emit_turn_blocked(
-            "confirmation",
-            f"Approve {tool_use.tool} execution",
-            tool=tool_use.tool,
-        )
 
         try:
             allowed = send(
