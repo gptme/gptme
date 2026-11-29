@@ -144,7 +144,8 @@ jobs:
           #                is on the exact commit master fast-forwards to, and
           #                it runs the slow suites too. Without it a release
           #                could ship a commit whose Test run failed.
-          #   schedule   — the nightly Test run adds py3.15/Windows/API results.
+          #   schedule   — a nightly Test run that happens to be on this commit.
+          #                (Nightlies on ancestors are judged further down.)
           #   workflow_dispatch — a manual Test re-run is a real Test run, so
           #                its result has to be judged too. Counting it as "a
           #                Test run exists" while ignoring its conclusion is how
@@ -262,6 +263,57 @@ jobs:
             exit 0
           fi
 
+          # py3.15 and Windows run nightly and on dispatch, not in the merge
+          # queue, so everything above can be green on a commit that sits on
+          # top of a regression the nightly already reported. Also judge one
+          # full Test run: a manual one on this commit if there is one (how to
+          # release a fix before the next nightly), else the latest completed
+          # nightly on an ancestor. A re-run in progress stays selected, so its
+          # unfinished jobs block instead of an older nightly standing in.
+          RUNS_URL="repos/${{ github.repository }}/actions/workflows/test.yml/runs"
+          FULL_QUERY='.workflow_runs[] | select(.status == "completed" or .run_attempt > 1) | "\(.id) \(.head_sha)"'
+          if ! FULL_RUNS=$(
+            gh api "${RUNS_URL}?head_sha=${HEAD_SHA}&event=workflow_dispatch&per_page=100" \
+              --paginate --jq "$FULL_QUERY" &&
+              gh api "${RUNS_URL}?event=schedule&per_page=100" --paginate --jq "$FULL_QUERY"
+          ); then
+            echo "CI status unavailable (full Test runs) — skipping release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          FULL_RUN=""
+          while read -r run_id run_sha; do
+            if [ -n "$run_id" ] && git merge-base --is-ancestor "$run_sha" "$HEAD_SHA"; then
+              FULL_RUN=$run_id
+              break
+            fi
+          done <<< "$FULL_RUNS"
+
+          if [ -z "$FULL_RUN" ]; then
+            echo "No completed nightly Test run on HEAD or an ancestor — skipping release."
+            echo "Run the Test workflow on this commit, then run the release again."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # The jobs listing defaults to each job's latest attempt.
+          if ! FULL_PASSED=$(gh api "repos/${{ github.repository }}/actions/runs/${FULL_RUN}/jobs?per_page=100" \
+            --paginate | jq -s '[.[].jobs[]
+              | select(.name | startswith("API tests") | not) | .conclusion]
+              | any(. == "success") and all(. == "success" or . == "skipped")'); then
+            echo "CI status unavailable (jobs of Test run ${FULL_RUN}) — skipping release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$FULL_PASSED" != "true" ]; then
+            echo "Full Test run ${FULL_RUN} has failed or unfinished non-API jobs — skipping release."
+            echo "https://github.com/${{ github.repository }}/actions/runs/${FULL_RUN}"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Full Test run ${FULL_RUN} passed."
+
           echo "should_release=true" >> "$GITHUB_OUTPUT"
 
   # ── Prepare ───────────────────────────────────────────────────────────
@@ -272,8 +324,9 @@ jobs:
   # key) for git pushes, so the version-bump commit and tag can bypass the
   # branch ruleset that blocks direct pushes to master (deploy keys are a
   # bypass actor on the ruleset; GITHUB_TOKEN is not). Note: unlike
-  # GITHUB_TOKEN pushes, deploy-key pushes trigger `push` workflows, so CI
-  # runs on the version-bump commit.
+  # GITHUB_TOKEN pushes, deploy-key pushes trigger `push` workflows (Lint,
+  # Docs) on the version-bump commit. Test has no push trigger, so that commit
+  # carries no Test run and the pre-flight check refuses it as a release source.
   prepare:
     name: Create release
     needs: check

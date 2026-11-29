@@ -43,6 +43,21 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
         # A green merge-queue run must not mask a failing manual/nightly Test
         # run on the same commit.
         ("merge_group_ok_manual_failure", "false", "failures or cancelled"),
+        # The nightly failed Windows on the parent; a docs commit then passed
+        # the merge queue, which has no Windows or py3.15 jobs.
+        ("nightly_failure_on_ancestor", "false", "failed or unfinished non-API"),
+        ("nightly_api_failure", "true", ""),
+        # Only the latest completed nightly on an ancestor counts.
+        ("nightly_recovered", "true", ""),
+        ("nightly_newer_off_branch", "false", "failed or unfinished non-API"),
+        ("nightly_newer_in_progress", "false", "failed or unfinished non-API"),
+        ("nightly_rerun_in_progress", "false", "failed or unfinished non-API"),
+        ("nightly_missing", "false", "No completed nightly Test run"),
+        ("nightly_no_jobs", "false", "failed or unfinished non-API"),
+        # A green full run on the release commit itself unblocks a fixed head.
+        ("manual_full_run_after_nightly_failure", "true", ""),
+        ("full_runs_error", "false", "API rate limit exceeded"),
+        ("jobs_error", "false", "API rate limit exceeded"),
     ],
 )
 def test_release_ci_gate(
@@ -54,12 +69,89 @@ def test_release_ci_gate(
     snippet = snippet.split("\n  # ── Prepare", 1)[0]
     snippet = "\n".join(line[10:] for line in snippet.splitlines())
     snippet = snippet.replace("${{ github.repository }}", "gptme/gptme")
+
+    # A private history (CI checkouts are shallow): root - parent - HEAD, plus
+    # a commit on a side branch that is not an ancestor of HEAD.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        return subprocess.check_output(
+            ["git", *identity, "-c", "commit.gpgsign=false", *args],
+            cwd=repo,
+            text=True,
+        ).strip()
+
+    def commit(message: str) -> str:
+        git("commit", "-q", "--allow-empty", "--no-verify", "-m", message)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    root = commit("root")
+    parent = commit("parent")
+    git("checkout", "-q", "-b", "side")
+    side = commit("side")
+    git("checkout", "-q", "--detach", parent)
+    head = commit("head")
+
     fake_gh = tmp_path / "gh"
     fake_gh.write_text(
         "#!/usr/bin/env python3\n"
-        "import json, os, sys\n"
+        "import json, os, subprocess, sys\n"
         "scenario = os.environ['SCENARIO']\n"
-        "assert os.environ['EXPECTED_SHA'] in sys.argv[2], sys.argv\n"
+        f"root, parent, side, head = {(root, parent, side, head)!r}\n"
+        "url = sys.argv[2]\n"
+        "def fail():\n"
+        "    print('gh: API rate limit exceeded', file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+        "def run(id, sha, status='completed', attempt=1):\n"
+        "    return {'id': id, 'head_sha': sha, 'status': status,\n"
+        "            'run_attempt': attempt}\n"
+        "if 'actions/workflows/test.yml/runs?' in url:\n"
+        "    if scenario == 'full_runs_error':\n"
+        "        fail()\n"
+        "    if 'event=workflow_dispatch' in url:\n"
+        "        assert head in url, url\n"
+        "        runs = ([run(300, head)] if scenario ==\n"
+        "                'manual_full_run_after_nightly_failure' else [])\n"
+        "    else:\n"
+        "        assert 'event=schedule' in url and 'head_sha' not in url, url\n"
+        "        green, red = run(100, parent), run(200, parent)\n"
+        "        runs = {\n"
+        "            'nightly_failure_on_ancestor': [red],\n"
+        "            'manual_full_run_after_nightly_failure': [red],\n"
+        "            'nightly_api_failure': [run(400, parent)],\n"
+        "            'nightly_recovered': [green, run(200, root)],\n"
+        "            'nightly_newer_off_branch': [run(100, side), red],\n"
+        "            'nightly_newer_in_progress': [\n"
+        "                run(100, parent, 'in_progress'), red],\n"
+        "            'nightly_rerun_in_progress': [\n"
+        "                run(500, parent, 'in_progress', 2), run(100, root)],\n"
+        "            'nightly_missing': [run(100, side)],\n"
+        "            'nightly_no_jobs': [run(600, parent)],\n"
+        "        }.get(scenario, [green])\n"
+        "    query = sys.argv[sys.argv.index('--jq') + 1]\n"
+        "    subprocess.run(['jq', '-r', query], check=True, text=True,\n"
+        "                   input=json.dumps({'workflow_runs': runs}))\n"
+        "    sys.exit(0)\n"
+        "if url.endswith('/jobs?per_page=100'):\n"
+        "    if scenario == 'jobs_error':\n"
+        "        fail()\n"
+        "    run_id = int(url.split('actions/runs/', 1)[1].split('/', 1)[0])\n"
+        "    windows = {200: 'failure', 500: None}.get(run_id, 'success')\n"
+        "    api = 'failure' if run_id == 400 else 'success'\n"
+        "    jobs = [] if run_id == 600 else [\n"
+        "        {'name': 'Test without API keys', 'conclusion': 'success'},\n"
+        "        {'name': 'API tests with some/model', 'conclusion': api}]\n"
+        "    print(json.dumps({'jobs': jobs}))\n"
+        "    # Windows arrives on a second page.\n"
+        "    if jobs and '--paginate' in sys.argv:\n"
+        "        print(json.dumps({'jobs': [\n"
+        "            {'name': 'Test Windows path/config slice',\n"
+        "             'conclusion': windows}]}))\n"
+        "    sys.exit(0)\n"
+        "assert head in url, sys.argv\n"
         "suites = 'actions/runs?' in sys.argv[2]\n"
         "if scenario == ('suites_error' if suites else 'checks_error'):\n"
         "    print('gh: API rate limit exceeded', file=sys.stderr)\n"
@@ -78,6 +170,9 @@ def test_release_ci_gate(
         "        runs = [{'check_suite_id': 1, 'name': 'Test'}]\n"
         "    if scenario == 'no_test_run' and event != 'push':\n"
         "        runs = []\n"
+        "    if (scenario == 'manual_full_run_after_nightly_failure'\n"
+        "            and event == 'workflow_dispatch'):\n"
+        "        runs = [{'check_suite_id': 4, 'name': 'Test'}]\n"
         "    # Manual Test re-run with no merge-queue or nightly run behind it,\n"
         "    # or alongside a green merge-queue run.\n"
         "    if scenario.startswith('manual_test_') or scenario == (\n"
@@ -86,7 +181,8 @@ def test_release_ci_gate(
         "            runs = [{'check_suite_id': 4, 'name': 'Test'}]\n"
         "        elif scenario.startswith('manual_test_') and event != 'push':\n"
         "            runs = []\n"
-        "    if scenario == 'second_page_failure' and '--paginate' in sys.argv:\n"
+        "    if (scenario == 'second_page_failure' and event == 'merge_group'\n"
+        "            and '--paginate' in sys.argv):\n"
         "        runs = runs + [{'check_suite_id': 2, 'name': 'Test'}]\n"
         "    # The Test suite exists but no check run has started in it yet.\n"
         "    if (scenario == 'checks_second_page_no_test'\n"
@@ -113,12 +209,14 @@ def test_release_ci_gate(
         "    ]\n"
         "    # A dispatched run's check runs only exist once its jobs start.\n"
         "    if scenario in ('manual_test_failure', 'manual_test_pending',\n"
-        "                    'merge_group_ok_manual_failure'):\n"
+        "                    'merge_group_ok_manual_failure',\n"
+        "                    'manual_full_run_after_nightly_failure'):\n"
         "        checks.append({\n"
         "            'app': {'slug': 'github-actions'},\n"
         "            'check_suite': {'id': 4}, 'name': 'test',\n"
-        "            'conclusion': ('failure' if scenario != 'manual_test_pending'\n"
-        "                           else None)})\n"
+        "            'conclusion': {'manual_test_pending': None,\n"
+        "                'manual_full_run_after_nightly_failure': 'success',\n"
+        "            }.get(scenario, 'failure')})\n"
         "    # Two pages of check runs, none in the Test suite: the count must be\n"
         "    # aggregated across pages, not emitted once per page.\n"
         "    if scenario == 'checks_second_page_no_test':\n"
@@ -146,14 +244,11 @@ def test_release_ci_gate(
         **os.environ,
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
         "SCENARIO": scenario,
-        "EXPECTED_SHA": subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=WORKFLOW.parents[2], text=True
-        ).strip(),
         "GITHUB_OUTPUT": str(output),
     }
     result = subprocess.run(
         ["bash", "-e", "-c", snippet],
-        cwd=WORKFLOW.parents[2],
+        cwd=repo,
         env=env,
         capture_output=True,
         text=True,

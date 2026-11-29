@@ -235,10 +235,11 @@ jobs:
         report_type: test_results
 
   # Newest supported Python: the minimal install on 3.15, without coverage uploads.
-  # Runs on every master push. On PRs it runs only when dependencies or the
+  # Runs nightly and on dispatch. On PRs it runs only when dependencies or the
   # interpreter setup change: for a code-only PR it repeats test-minimal's
   # suite (3.11) at ~18 runner-minutes, the second-largest job in this workflow.
-  # A 3.15-only regression from a code PR surfaces on the master push instead.
+  # A 3.15-only regression from a code PR surfaces on the nightly instead, and
+  # release.yml's pre-flight check reads that result before releasing.
   test-py315:
     needs: changes
     # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
