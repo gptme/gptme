@@ -13,6 +13,9 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
     ("scenario", "expected", "diagnostic"),
     [
         ("scheduled_failure", "true", ""),
+        # test.yml runs in the merge queue, not on push: a failed Test run
+        # there must still block a release.
+        ("merge_group_failure", "false", "failures or cancelled"),
         ("second_page_failure", "false", "failures or cancelled"),
         ("pending", "false", "still running"),
         ("suites_error", "false", "API rate limit exceeded"),
@@ -42,11 +45,21 @@ def test_release_ci_gate(
         "    print('gh: API rate limit exceeded', file=sys.stderr)\n"
         "    sys.exit(1)\n"
         "if suites:\n"
-        "    assert 'event=push' in sys.argv[2]\n"
-        "    ids = [1]\n"
+        "    event = sys.argv[2].split('event=', 1)[1].split('&', 1)[0]\n"
+        "    assert event in ('push', 'merge_group', 'schedule'), event\n"
+        "    runs = {\n"
+        "        'push': [{'check_suite_id': 1, 'name': 'Lint'}],\n"
+        "        'merge_group': [{'check_suite_id': 2, 'name': 'Test'}],\n"
+        "        'schedule': [{'check_suite_id': 3, 'name': 'Model Freshness'}],\n"
+        "    }[event]\n"
+        "    if event == 'merge_group' and scenario != 'merge_group_failure':\n"
+        "        runs = [{'check_suite_id': 1, 'name': 'Test'}]\n"
         "    if scenario == 'second_page_failure' and '--paginate' in sys.argv:\n"
-        "        ids += [2]\n"
+        "        runs = runs + [{'check_suite_id': 2, 'name': 'Test'}]\n"
         "    query = sys.argv[sys.argv.index('--jq') + 1]\n"
+        "    if 'select(' in query:\n"
+        "        runs = [run for run in runs if run['name'] == 'Test']\n"
+        "    ids = [run['check_suite_id'] for run in runs]\n"
         "    if query.startswith('['):\n"
         "        print(json.dumps(ids))\n"
         "    else:\n"
@@ -57,6 +70,8 @@ def test_release_ci_gate(
         "         'name': 'test', 'conclusion': None if scenario == 'pending' else 'success'},\n"
         "        {'app': {'slug': 'github-actions'}, 'check_suite': {'id': 2},\n"
         "         'name': 'test', 'conclusion': 'failure'},\n"
+        "        {'app': {'slug': 'github-actions'}, 'check_suite': {'id': 3},\n"
+        "         'name': 'model freshness', 'conclusion': 'failure'},\n"
         "        {'app': {'slug': 'github-actions'}, 'check_suite': {'id': 1},\n"
         "         'name': 'API tests external', 'conclusion': 'failure'},\n"
         "    ]\n"

@@ -137,15 +137,33 @@ jobs:
           HEAD_SHA=$(git rev-parse HEAD)
           echo "Checking CI status for $HEAD_SHA..."
 
-          # Only count check runs from push-triggered workflow runs. On a quiet
-          # master, HEAD also collects scheduled and Dependabot runs (Model
-          # Freshness, the Dependabot updater); their failures or timeouts are
-          # not a verdict on this commit and must not block the release.
+          # Count check runs from the workflow runs that validate this commit:
+          #   push       — Lint/Docs and any other push-triggered workflow
+          #   merge_group — test.yml no longer runs on push; the merge-queue run
+          #                is on the exact commit master fast-forwards to, and
+          #                it runs the slow suites too. Without it a release
+          #                could ship a commit whose Test run failed.
+          #   schedule   — the nightly Test run adds py3.15/Windows/API results.
+          #                Only Test is taken from schedule: on a quiet master,
+          #                HEAD also collects other scheduled runs (Model
+          #                Freshness, the Dependabot updater) whose failures are
+          #                not a verdict on this commit.
           # Collect scalar IDs across pages into one JSON array. Discard partial
           # results on API failure; stderr preserves the reason for the skip.
-          if ! PUSH_SUITES=$(gh api "repos/${{ github.repository }}/actions/runs?head_sha=${HEAD_SHA}&event=push&per_page=100" \
-            --paginate --jq '.workflow_runs[].check_suite_id' | jq -s '.'); then
-            PUSH_SUITES="[]"
+          if ! CI_SUITES=$(
+            {
+              # `&&`: a failed query must fail the whole collection (pipefail
+              # alone only sees the group's last command) so the gate stays
+              # fail-closed instead of judging on a partial suite list.
+              gh api "repos/${{ github.repository }}/actions/runs?head_sha=${HEAD_SHA}&event=push&per_page=100" \
+                --paginate --jq '.workflow_runs[].check_suite_id' &&
+              gh api "repos/${{ github.repository }}/actions/runs?head_sha=${HEAD_SHA}&event=merge_group&per_page=100" \
+                --paginate --jq '.workflow_runs[].check_suite_id' &&
+              gh api "repos/${{ github.repository }}/actions/runs?head_sha=${HEAD_SHA}&event=schedule&per_page=100" \
+                --paginate --jq '.workflow_runs[] | select(.name == "Test") | .check_suite_id'
+            } | jq -s '.'
+          ); then
+            CI_SUITES="[]"
           fi
 
           # Check individual check runs (not suites) to avoid blocking on
@@ -155,7 +173,7 @@ jobs:
           # must not block a release), and this workflow's own runs.
           CONCLUSIONS=$(gh api "repos/${{ github.repository }}/commits/${HEAD_SHA}/check-runs?per_page=100" \
             --paginate \
-            | jq -r --argjson suites "$PUSH_SUITES" '[.check_runs[] | select(
+            | jq -r --argjson suites "$CI_SUITES" '[.check_runs[] | select(
               .app.slug == "github-actions" and
               (.check_suite.id as $s | $suites | index($s)) and
               (.name | test("API tests|^Dependency Advisory Scan$|^Pre-flight checks$|^Create release$|^Publish release$") | not)
