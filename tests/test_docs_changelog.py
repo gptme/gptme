@@ -37,13 +37,13 @@ def test_stable_release_notes_in_published_changelog(tmp_path: Path) -> None:
     changelog = (output / "changelog.html").read_text(encoding="utf-8")
     release_links = [
         f'href="releases/{version}.html"'
-        for version in ("v0.37.0", "v0.36.0", "v0.35.1")
+        for version in ("v0.38.0", "v0.37.0", "v0.36.0", "v0.35.1")
     ]
     for version, link in zip(
-        ("v0.37.0", "v0.36.0", "v0.35.1"), release_links, strict=True
+        ("v0.38.0", "v0.37.0", "v0.36.0", "v0.35.1"), release_links, strict=True
     ):
         assert link in changelog, f"{version} is missing from the rendered changelog"
         page = (output / "releases" / f"{version}.html").read_text(encoding="utf-8")
         assert f"These are the release notes for gptme version {version}." in page
-    newest, previous, existing = map(changelog.index, release_links)
-    assert newest < previous < existing
+    positions = [changelog.index(link) for link in release_links]
+    assert positions == sorted(positions)
