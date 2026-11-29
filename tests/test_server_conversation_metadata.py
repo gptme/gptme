@@ -374,6 +374,11 @@ class TestMetadata:
             {"tags": ["work", 2]},
             {"pinned_order": "1"},
             {"pinned_order": True},
+            # A non-string value must be rejected by the type check, not crash
+            # the size check in len(), even when an oversized sibling field is
+            # present.
+            {"description": 42, "tags": ["x" * 101]},
+            {"description": "ok", "tags": [5, "x" * 101]},
         ],
     )
     def test_invalid_patch_is_rejected(self, tmp_path, patch):
@@ -382,6 +387,29 @@ class TestMetadata:
         with pytest.raises(ValueError, match="must be"):
             update_metadata(tmp_path, patch)
         assert not list(tmp_path.glob(".metadata-*"))
+
+    @pytest.mark.parametrize(
+        "patch",
+        [
+            {"description": "x" * 10_001},
+            {"tags": ["t"] * 101},
+            {"tags": ["x" * 101]},
+        ],
+    )
+    def test_oversized_patch_is_rejected(self, client: FlaskClient, patch):
+        cid = _create_conv(client)
+        url = f"/api/v2/conversations/{cid}/metadata"
+        resp = client.patch(url, json=patch)
+        assert resp.status_code == 400
+        assert "at most" in resp.get_json()["error"]
+        assert client.get(url).get_json()["description"] is None
+        assert client.get(url).get_json()["tags"] == []
+
+    def test_patch_at_the_size_limits_is_accepted(self, client: FlaskClient):
+        cid = _create_conv(client)
+        patch = {"description": "x" * 10_000, "tags": ["x" * 100] * 100}
+        resp = client.patch(f"/api/v2/conversations/{cid}/metadata", json=patch)
+        assert resp.status_code == 200, resp.get_json()
 
     def test_strict_read_reraises_an_unreadable_sidecar(self, tmp_path):
         import tomlkit
