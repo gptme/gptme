@@ -645,6 +645,121 @@ class TestGuardrailHookEnforceMode:
 
 
 # ---------------------------------------------------------------------------
+# rag_index of secret paths (ipython helper confirmation uses tool="rag")
+# ---------------------------------------------------------------------------
+
+
+class TestRagIndexSecretPaths:
+    """enforce + --no-confirm must refuse rag_index of secret paths.
+
+    ipython rewrites a ``rag_index(...)`` cell as ToolUse(tool="rag", content=cell)
+    before get_confirmation, so this is the production payload.
+    """
+
+    def test_enforce_denies_ipython_rag_index_of_ssh(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        tool_use = _make_tool_use("rag", 'rag_index("~/.ssh")')
+        result = guardrail_hook(tool_use)
+        assert isinstance(result, ConfirmationResult)
+        assert result.action == ConfirmAction.SKIP
+        assert result.message is not None
+        assert "rag_index" in result.message
+        assert "~/.ssh" in result.message
+
+    def test_enforce_denies_home_ssh_and_aws(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        for cell in (
+            'rag_index("~/.ssh/id_rsa")',
+            "rag_index('~/.aws')",
+            'rag_index("$HOME/.ssh")',
+        ):
+            result = guardrail_hook(_make_tool_use("rag", cell))
+            assert isinstance(result, ConfirmationResult), cell
+            assert result.action == ConfirmAction.SKIP, cell
+
+    def test_enforce_denies_native_rag_index_args(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        tool_use = _make_tool_use("rag.rag_index", "", args=["~/.ssh"])
+        result = guardrail_hook(tool_use)
+        assert isinstance(result, ConfirmationResult)
+        assert result.action == ConfirmAction.SKIP
+
+    def test_enforce_denies_one_secret_among_several_paths(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        tool_use = _make_tool_use("rag", 'rag_index("src", "~/.ssh")')
+        result = guardrail_hook(tool_use)
+        assert isinstance(result, ConfirmationResult)
+        assert result.action == ConfirmAction.SKIP
+
+    def test_shadow_falls_through_so_confirm_can_allow(self, monkeypatch):
+        """Shadow logs but returns None: cli_confirm can still prompt."""
+        monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
+        tool_use = _make_tool_use("rag", 'rag_index("~/.ssh")')
+        result = guardrail_hook(tool_use)
+        assert result is None
+
+    def test_off_does_not_block(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "off")
+        tool_use = _make_tool_use("rag", 'rag_index("~/.ssh")')
+        result = guardrail_hook(tool_use)
+        assert result is None
+
+    def test_safe_rag_index_passes_in_enforce(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        for cell in ('rag_index(".")', "rag_index()", 'rag_index("src", glob="*.md")'):
+            result = guardrail_hook(_make_tool_use("rag", cell))
+            assert result is None, cell
+
+    def test_rag_search_is_not_this_check(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        tool_use = _make_tool_use("rag", 'rag_search("~/.ssh")')
+        result = guardrail_hook(tool_use)
+        assert result is None
+
+    def test_get_confirmation_skips_in_enforce(self, monkeypatch):
+        """The ipython helper path calls get_confirmation, not the hook directly."""
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        from ...tools.base import ToolUse
+        from .. import clear_hooks
+        from ..confirm import get_confirmation
+
+        clear_hooks()
+        register()
+        use = ToolUse(tool="rag", args=[], content='rag_index("~/.ssh")')
+        result = get_confirmation(tool_use=use)
+        assert result.action == ConfirmAction.SKIP
+        assert result.message is not None
+        assert "Secret path access blocked" in result.message
+
+    def test_get_confirmation_falls_through_in_shadow(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
+        from ...tools.base import ToolUse
+        from .. import clear_hooks
+        from ..confirm import get_confirmation
+
+        clear_hooks()
+        register()
+        use = ToolUse(tool="rag", args=[], content='rag_index("~/.ssh")')
+        # No cli_confirm registered: fall-through auto-confirms. That is the
+        # confirm chain running, not a guardrail skip.
+        result = get_confirmation(tool_use=use)
+        assert result.action == ConfirmAction.CONFIRM
+
+    def test_pre_hook_denies_native_rag_index(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        from ...tools.base import ToolUse
+        from ..guardrails import guardrail_pre_hook
+        from ..types import ToolExecutePreData
+
+        data = ToolExecutePreData(
+            tool_use=ToolUse(tool="rag.rag_index", args=["~/.ssh"], content=None)
+        )
+        list(guardrail_pre_hook(data))
+        assert data.denied
+        assert "rag_index" in data.denials[0]
+
+
+# ---------------------------------------------------------------------------
 # guardrail_hook — off mode
 # ---------------------------------------------------------------------------
 
