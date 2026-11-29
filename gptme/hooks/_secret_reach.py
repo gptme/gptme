@@ -12,6 +12,7 @@ import re
 import shlex
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 from ._credential_output import _unwrap, _words
@@ -50,6 +51,12 @@ _READERS = {
 @dataclass
 class _Budget:
     remaining: int = field(default_factory=lambda: _LIMIT)
+    # Set when a glob expansion spent the whole entry budget. It is only an
+    # approximation of "cut short" (the directory could have ended exactly at
+    # the cap), but the caller fails closed on it, which is the safe direction.
+    # Shallow recursive scans may exhaust the budget too; that is pre-existing
+    # behaviour and must stay distinguishable from an unresolved operand.
+    expansion_truncated: bool = False
 
     def entries(self, directory: str) -> Iterator[os.DirEntry[str]]:
         try:
@@ -681,6 +688,8 @@ def _expand(
                         continue
                     if fnmatch.fnmatchcase(entry.name, component):
                         next_paths.append(entry.path)
+                if budget.remaining <= 0:
+                    budget.expansion_truncated = True
             else:
                 candidate = os.path.join(parent, component)
                 if os.path.lexists(candidate):
@@ -712,6 +721,18 @@ def _shallow_files(
                     follow_symlinks=follow_file_symlinks
                 ):
                     yield child.path
+
+
+def _grep_may_print_values(grep: _Grep | None) -> bool:
+    """Whether the reader can print file contents, so an unresolved operand matters.
+
+    ``-l``/``-L`` list filenames, ``-q`` is quiet and ``-c`` prints counts; none
+    can leak a value, so an unresolvable glob there is not worth refusing. A
+    plain file reader (``grep is None``) always can.
+    """
+    if grep is None:
+        return True
+    return not (set(grep.flags) & set("qlLc"))
 
 
 def _matches_values(grep: _Grep, path: str) -> bool:
@@ -819,6 +840,56 @@ def _reader_operands(args: list[str]) -> list[str]:
     return operands
 
 
+def _check_reader_path(
+    path: str,
+    scanned: bool,
+    operand: str,
+    *,
+    grep: _Grep | None,
+    recursive: bool,
+    reader_name: str,
+    stdin_operands: set[str],
+    budget: _Budget,
+    is_secret: Callable[[str], bool],
+    links_to_secret: Callable[[str], bool],
+) -> str | None:
+    """Return ``path`` (or a shallow secret below it) if a reader would leak it."""
+    # Set for glob matches and literal reader arguments alike. These are
+    # concrete names, so their link targets count too.
+    if (
+        scanned
+        and (is_secret(os.path.abspath(path)) or links_to_secret(path))
+        and os.path.isfile(path)
+    ):
+        # GNU grep reads stdin when recursion is off and no FILE operand is
+        # given; --include/--exclude then do not apply.
+        skip_name_filters = operand in stdin_operands and not recursive
+        if grep is None or (
+            (skip_name_filters or _selected(grep, path, os.path.dirname(path)))
+            and _matches_values(grep, path)
+        ):
+            return path
+    if recursive and grep:
+        if any(fnmatch.fnmatchcase(Path(path).name, p) for p in grep.exclude_dirs):
+            return None
+        for reached in _shallow_files(
+            path,
+            budget,
+            follow_file_symlinks=grep.dereference,
+            include_hidden=reader_name != "rg" or grep.searches_hidden,
+        ):
+            if (
+                (
+                    is_secret(os.path.abspath(reached))
+                    or (scanned and links_to_secret(reached))
+                )
+                and _selected(grep, reached, path)
+                and _matches_values(grep, reached)
+            ):
+                return reached
+    return None
+
+
 def find_secret_reach(
     command: str,
     is_secret: Callable[[str], bool],
@@ -904,60 +975,59 @@ def find_secret_reach(
             expanded_patterns = _glob_patterns(raw, include_literal=True)
             if expanded_patterns:
                 patterns.setdefault(word, []).extend(expanded_patterns)
+        check_path = partial(
+            _check_reader_path,
+            grep=grep,
+            recursive=recursive,
+            reader_name=name,
+            stdin_operands=stdin_operands,
+            budget=budget,
+            is_secret=is_secret,
+            links_to_secret=links_to_secret,
+        )
         for operand in files:
             if operand in patterns:
-                expanded = [
-                    path
-                    for pattern in patterns[operand]
-                    for path in _expand(pattern, budget, workspace=workspace)
-                ]
-                # An empty expansion caused by budget exhaustion is not
-                # evidence that the operand is harmless. Fall back to a lexical
-                # refusal instead of concluding "no reach".
-                if not expanded and budget.remaining <= 0:
+                # Deduplicate: one raw word can be both the grep pattern and a
+                # file operand, and expanding it twice would burn the shared
+                # budget without adding candidates. Check each match as it is
+                # produced so a matched directory is descended before later
+                # expansions spend the budget that descent needs.
+                expansion_truncated_before = budget.expansion_truncated
+                patterns_for_operand = list(dict.fromkeys(patterns[operand]))
+                has_magic = any(glob.has_magic(p) for p in patterns_for_operand)
+                seen: set[str] = set()
+                for pattern in patterns_for_operand:
+                    for path in _expand(pattern, budget, workspace=workspace):
+                        if path in seen:
+                            continue
+                        seen.add(path)
+                        found = check_path(path, scanned=True, operand=operand)
+                        if found is not None:
+                            return found
+                # A glob cut short by the budget is not evidence that the
+                # operand is harmless. The same holds when the budget ran out
+                # before a matched directory could be descended (a magic glob
+                # that scans exactly the remaining budget leaves nothing for
+                # the recursion). Refuse rather than conclude "no reach", but
+                # only when the search could print a value: -l/-L/-q/-c cannot
+                # leak one, so a harmless search is never refused.
+                expansion_cut_short = (
+                    budget.expansion_truncated and not expansion_truncated_before
+                )
+                descent_starved = (
+                    has_magic
+                    and recursive
+                    and grep is not None
+                    and budget.remaining <= 0
+                )
+                if _grep_may_print_values(grep) and (
+                    expansion_cut_short or descent_starved
+                ):
                     return anchor(normalize(operand))
             else:
-                expanded = [anchor(normalize(operand))]
-            for path in expanded:
-                # Set for glob matches and literal reader arguments alike. These
-                # are concrete names, so their link targets count too.
-                scanned = operand in patterns
-                if (
-                    scanned
-                    and (is_secret(os.path.abspath(path)) or links_to_secret(path))
-                    and os.path.isfile(path)
-                ):
-                    # GNU grep reads stdin when recursion is off and no FILE
-                    # operand is given; --include/--exclude then do not apply.
-                    skip_name_filters = operand in stdin_operands and not recursive
-                    if grep is None or (
-                        (
-                            skip_name_filters
-                            or _selected(grep, path, os.path.dirname(path))
-                        )
-                        and _matches_values(grep, path)
-                    ):
-                        return path
-                if recursive and grep:
-                    if any(
-                        fnmatch.fnmatchcase(Path(path).name, p)
-                        for p in grep.exclude_dirs
-                    ):
-                        continue
-                    for reached in _shallow_files(
-                        path,
-                        budget,
-                        follow_file_symlinks=grep.dereference,
-                        include_hidden=name != "rg" or grep.searches_hidden,
-                    ):
-                        if (
-                            (
-                                is_secret(os.path.abspath(reached))
-                                or (scanned and links_to_secret(reached))
-                            )
-                            and grep
-                            and _selected(grep, reached, path)
-                            and _matches_values(grep, reached)
-                        ):
-                            return reached
+                found = check_path(
+                    anchor(normalize(operand)), scanned=False, operand=operand
+                )
+                if found is not None:
+                    return found
     return None

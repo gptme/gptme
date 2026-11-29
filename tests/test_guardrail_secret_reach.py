@@ -259,6 +259,41 @@ def test_exhausted_budget_does_not_hide_a_pending_reader_glob(
     assert _find_secret_path_in_cmd("cat big/zzz* notes*") is not None
 
 
+def test_glob_expansion_does_not_starve_the_directory_check(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # The pattern and the file operand share the raw word "n*", so a naive
+    # implementation expands it twice. Two full directory scans spend the whole
+    # shared budget before the matched directory can be descended, hiding the
+    # secret inside it.
+    (secret_tree / "nested" / ".env").write_text("nested=synthetic\n")
+    for index in range(129):
+        (secret_tree / f"x{index:03d}").touch()
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 256)
+    assert _find_secret_path_in_cmd("grep -r n* n*") is not None
+
+
+@pytest.mark.parametrize("flag", ["-l", "-c", "-q", "--files-with-matches"])
+def test_filename_only_glob_search_is_not_refused(secret_tree: Path, flag: str) -> None:
+    # -l/-L list filenames, -c prints counts and -q is quiet; none can print a
+    # value, so an unresolvable glob there is not worth refusing.
+    (secret_tree / "big").mkdir()
+    for index in range(300):
+        (secret_tree / "big" / f"junk{index:03d}.txt").touch()
+    assert _find_secret_path_in_cmd(f"grep {flag} TOKEN big/nomatch*") is None
+
+
+def test_value_printing_glob_search_still_fails_closed(secret_tree: Path) -> None:
+    # The positive control for the filename-only exception: a plain search that
+    # cannot resolve its glob is still refused.
+    (secret_tree / "big").mkdir()
+    for index in range(300):
+        (secret_tree / "big" / f"junk{index:03d}.txt").touch()
+    assert _find_secret_path_in_cmd("grep TOKEN big/nomatch*") is not None
+
+
 def test_backtracking_pattern_is_not_executed(
     secret_tree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
