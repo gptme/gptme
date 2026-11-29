@@ -1909,8 +1909,11 @@ def test_cancelled_start_release_cannot_interleave_loop_finally(monkeypatch, tmp
 
     entered = threading.Event()
     release = threading.Event()
+    caller_in_read = threading.Event()
     decremented = threading.Event()
     armed = threading.Event()
+    gate_reached: list[bool] = []
+    decrements: list[tuple[int, int]] = []
     caller_ident = threading.get_ident()
 
     class _StallingCounter:
@@ -1921,15 +1924,21 @@ def test_cancelled_start_release_cannot_interleave_loop_finally(monkeypatch, tmp
                 return self
             value = obj.__dict__["_starts_entering_value"]
             if armed.is_set() and value > 0 and threading.get_ident() == caller_ident:
-                # Give the loop thread its window. With the state lock held it
-                # cannot take it, so this times out and the read stays fresh.
+                # Announce the read so the loop thread is released into its
+                # ``finally`` only now, then give it its window. With the state
+                # lock held it cannot take it, so this times out and the read
+                # stays fresh.
+                caller_in_read.set()
                 decremented.wait(1.0)
             return value
 
         def __set__(self, obj: Any, value: int) -> None:
             previous = obj.__dict__.get("_starts_entering_value", 0)
             obj.__dict__["_starts_entering_value"] = value
-            if armed.is_set() and value < previous:
+            if value < previous:
+                # Recorded unconditionally: the decrement can land after the
+                # test has disarmed the descriptor.
+                decrements.append((previous, value))
                 decremented.set()
 
     class _GatedClient(_DummyClient):
@@ -1937,6 +1946,15 @@ def test_cancelled_start_release_cannot_interleave_loop_finally(monkeypatch, tmp
             entered.set()
             await asyncio.to_thread(release.wait, 10)
             return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            # Hold the loop thread *before* its ``finally`` decrements the
+            # counter until the caller is provably inside its read. Without
+            # this handshake the loop can win the whole race: the caller then
+            # reads zero, skips the stall, and the test would pass without ever
+            # exercising the interleaving it claims to cover.
+            gate_reached.append(await asyncio.to_thread(caller_in_read.wait, 5))
+            await super().__aexit__(exc_type, exc, tb)
 
     monkeypatch.setattr(
         mod.AcpSessionRuntime, "_starts_entering", _StallingCounter(), raising=False
@@ -1960,6 +1978,10 @@ def test_cancelled_start_release_cannot_interleave_loop_finally(monkeypatch, tmp
                 break
             await asyncio.sleep(0.01)
         assert thread is None, "abandoned runtime loop was never stopped"
+        # The handshake actually ran: the caller was inside its read before the
+        # loop-side ``finally`` decremented, so the interleaving was exercised.
+        assert gate_reached == [True], "caller never reached the counter read"
+        assert decrements == [(1, 0)], "loop-side finally never decremented"
         assert runtime._starts_entering == 0
         assert runtime._release_pending is False
         assert runtime._client is None
