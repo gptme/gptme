@@ -1,8 +1,13 @@
 name: Test
 
 on:
-  push:
-    branches: [ master ]
+  # No master push trigger: the merge queue runs the core suites on the exact
+  # commit master fast-forwards to, so a push run repeated them on the same SHA.
+  # The jobs merge_group skips (py3.15, Windows, API) run nightly instead, and
+  # the nightly also re-runs the core suites as a full master signal.
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
   pull_request:
     # Stacked PRs target feature branches before their base lands on master.
     branches: [ master, 'feat/*' ]
@@ -15,7 +20,7 @@ on:
   merge_group:
 
 # Cancel a PR's older runs when it gets a new push (they're superseded).
-# Every other run (master push, release, dispatch, schedule) gets its own
+# Every other run (merge queue, dispatch, schedule) gets its own
 # group, so none of them can cancel or replace another.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
@@ -48,11 +53,11 @@ jobs:
       deps: ${{ steps.filter.outputs.deps }}
     steps:
     - uses: actions/checkout@v7
-      if: github.event_name != 'merge_group'
+      if: github.event_name == 'pull_request'
     - uses: dorny/paths-filter@v4
       id: filter
-      # merge_group runs the core suites unconditionally (see job conditions).
-      if: github.event_name != 'merge_group'
+      # Only PRs are path-filtered; merge_group/schedule/dispatch run unconditionally.
+      if: github.event_name == 'pull_request'
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
         filters: |
@@ -94,9 +99,9 @@ jobs:
   # Also includes slow tests (browser, MCP, integration, etc.) since they don't need API
   test-no-api:
     needs: changes
-    # Always run on push/merge_group; on PRs, only when code changed.
+    # Always run in the merge queue and nightly; on PRs, only when code changed.
     # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'push' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true')
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true')
     name: Test without API keys
     runs-on: ubuntu-latest
     # A hung xdist worker otherwise burns the 6h default (gptme/gptme#4009:
@@ -137,21 +142,21 @@ jobs:
     - name: Install playwright
       run: uv run playwright install chromium
 
-    # Slow tests (browser, MCP, integration) run on master and dispatch only:
-    # they dominate this job's runtime, and PR CI waits on it.
-    - name: Run tests (without API keys; slow tests on master only)
+    # Slow tests (browser, MCP, integration) run in the merge queue, nightly and
+    # on dispatch, not on PRs. Measured 2026-11-29 they add ~0.2 min to this job.
+    - name: Run tests (without API keys; slow tests outside PRs)
       env:
         TERM: xterm
         MODEL: local/test
         # Neither runner's integration cases may silently skip in this job.
         GPTME_TEST_REQUIRE_PRECOMMIT_RUNNERS: '1'
-      run: make test ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' && 'SLOW=true' || '' }}
+      run: make test ${{ github.event_name != 'pull_request' && 'SLOW=true' || '' }}
 
     - name: Run performance tests serially
       env:
         TERM: xterm
         MODEL: local/test
-      run: make test-perf ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' && 'SLOW=true' || '' }}
+      run: make test-perf ${{ github.event_name != 'pull_request' && 'SLOW=true' || '' }}
 
     - name: Upload visual snapshot diffs on failure
       if: failure()
@@ -179,9 +184,9 @@ jobs:
   # Minimal install test: no extras, tests the most common user installation config
   test-minimal:
     needs: changes
-    # Always run on push/merge_group; on PRs, only when code changed.
+    # Always run in the merge queue and nightly; on PRs, only when code changed.
     # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'push' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true')
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true')
     name: Test without API keys or extras
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -237,7 +242,7 @@ jobs:
   test-py315:
     needs: changes
     # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'push' || needs.changes.outputs.deps == 'true')
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.deps == 'true')
     name: Test on Python 3.15 without API keys or extras
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -280,9 +285,9 @@ jobs:
   # not a full matrix — a broad skip-marked suite would only buy fake confidence.
   test-windows:
     needs: changes
-    # Always run on push to master; on PRs, only when code changed.
+    # Always run nightly; on PRs, only when code changed.
     # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'push' || needs.changes.outputs.code == 'true')
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.code == 'true')
     name: Test Windows path/config slice
     runs-on: windows-latest
     # The path-walk bug this job exists to catch manifests as an infinite loop,
@@ -332,7 +337,7 @@ jobs:
   test-uv:
     needs: changes
     # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'push' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true')
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true')
     name: Test with uv (lockfile smoke)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -368,12 +373,12 @@ jobs:
   # Note: Anthropic tests route through OpenRouter (OPENROUTER_API_KEY) for cost controls
   test-api:
     needs: changes
-    # Run on push to master, or on ready (non-draft) PRs when API-related code
+    # Run nightly, or on ready (non-draft) PRs when API-related code
     # changed (and not a fork). Drafts skip so review rounds cost no API or runners.
     if: |
       (github.event_name != 'pull_request' || github.event.pull_request.draft == false) &&
       (
-        (github.event_name == 'push') ||
+        (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') ||
         (needs.changes.outputs.api-related == 'true' &&
          (github.event.pull_request.head.repo.full_name == github.repository || github.event_name != 'pull_request'))
       )
