@@ -128,43 +128,64 @@ def _tools_command():
     return cmd
 
 
-def _same_type_other_option_command():
-    """A different option of the same type, without the --tools flag."""
+def _same_type_option_command(param_name: str, *, tool_allowlist_semantics: bool):
+    """A throwaway command with one option of the allowlist type.
+
+    The option's *parameter name* and the ``tool_allowlist_semantics`` flag are
+    set independently, so a name-keyed implementation and a flag-keyed one
+    produce different results.
+    """
     import click
 
     from gptme.cli.main import CommaSeparatedChoice, _known_tool_names
 
     @click.command()
     @click.option(
-        "--other",
-        "other",
+        f"--{param_name}",
+        param_name,
         multiple=True,
         type=CommaSeparatedChoice(
             lambda: _known_tool_names() + ["none"],
             allow_prefixes=["+", "-", "hint:"],
             lenient_prefixes=["+"],
+            tool_allowlist_semantics=tool_allowlist_semantics,
         ),
     )
-    def cmd(other):
-        click.echo(",".join(other))
+    def cmd(**kwargs):
+        click.echo(",".join(kwargs[param_name]))
 
     return cmd
 
 
 def test_deferral_is_keyed_on_the_option_flag_not_its_name(monkeypatch):
-    """Only `--tools` gets the relaxed contract, even with the env flag set.
+    """Only the explicit flag gets the relaxed contract, whatever it is called.
 
-    Pins the fix for the option-name keying: a sibling option of the same type
-    must stay strict regardless of what it is called.
+    Pins both directions of the option-name keying: an unflagged option that
+    *is* named ``tool_allowlist`` stays strict, and a flagged option with an
+    unrelated name is lenient. Name-based keying fails either assertion.
     """
     from click.testing import CliRunner
 
     monkeypatch.setenv("GPTME_SUBAGENT_TOOL_DEFERRAL", "1")
-    result = CliRunner().invoke(
-        _same_type_other_option_command(), ["--other", "parent_only_plugin"]
+    runner = CliRunner()
+
+    # Same parameter name as `--tools`, but no flag: name-based keying would
+    # wrongly relax this and accept the unknown name.
+    strict = runner.invoke(
+        _same_type_option_command("tool_allowlist", tool_allowlist_semantics=False),
+        ["--tool_allowlist", "parent_only_plugin"],
     )
-    assert result.exit_code == 2
-    assert "invalid choice" in result.output
+    assert strict.exit_code == 2
+    assert "invalid choice" in strict.output
+
+    # A different name, but the explicit flag: name-based keying would wrongly
+    # reject the unknown name.
+    lenient = runner.invoke(
+        _same_type_option_command("custom_tools", tool_allowlist_semantics=True),
+        ["--custom_tools", "parent_only_plugin"],
+    )
+    assert lenient.exit_code == 0, lenient.output
+    assert lenient.output.strip() == "parent_only_plugin"
 
 
 def test_managed_child_parses_a_name_it_cannot_discover(monkeypatch):
@@ -196,23 +217,38 @@ def test_interactive_session_still_rejects_an_unavailable_named_tool(child_tools
         _normalize_tool_allowlist(["shell", "morph"])
 
 
-def test_managed_child_resolves_availability_once(monkeypatch):
-    """One availability read per normalization, not one per allowlist item."""
-    monkeypatch.setenv("GPTME_SUBAGENT_TOOL_DEFERRAL", "1")
-    calls: list[bool] = []
+def test_managed_child_reads_availability_once_per_normalization(monkeypatch):
+    """The deferral branch reads availability once, not once per allowlist item.
 
-    def discover(include_mcp: bool = True):
-        calls.append(include_mcp)
-        return [SHELL, MORPH_UNAVAILABLE]
+    ``get_toolchain`` is left real so the whole normalization path runs, and the
+    two ``get_available_tools`` bindings are counted separately: the read this
+    fix hoisted out of the per-item loop is ``_normalize_tool_allowlist``'s own,
+    while ``get_toolchain`` keeps doing its internal reads. A regression to a
+    per-item read makes ``own_calls`` scale with the three items.
+    """
+    monkeypatch.setenv("GPTME_SUBAGENT_TOOL_DEFERRAL", "1")
+    own_calls: list[bool] = []
+    tool_calls: list[bool] = []
+
+    def _discover(sink: list[bool]):
+        def discover(include_mcp: bool = True):
+            sink.append(include_mcp)
+            return [SHELL, MORPH_UNAVAILABLE]
+
+        return discover
 
     with (
-        patch("gptme.config.cli_setup.get_available_tools", side_effect=discover),
         patch(
-            "gptme.config.cli_setup.get_toolchain",
-            side_effect=_strict_toolchain("shell"),
+            "gptme.config.cli_setup.get_available_tools",
+            side_effect=_discover(own_calls),
         ),
+        patch("gptme.tools.get_available_tools", side_effect=_discover(tool_calls)),
     ):
         assert _normalize_tool_allowlist(["shell", "morph", "parent_only_plugin"]) == [
             "shell"
         ]
-    assert len(calls) == 1
+
+    # One read in _normalize_tool_allowlist, independent of the three items.
+    assert len(own_calls) == 1
+    # get_toolchain really ran (it consults availability at least once).
+    assert tool_calls
