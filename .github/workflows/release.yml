@@ -270,8 +270,16 @@ jobs:
           # release a fix before the next nightly), else the latest completed
           # nightly on an ancestor. A re-run in progress stays selected, so its
           # unfinished jobs block instead of an older nightly standing in.
+          # The nightly schedule must also still be firing: if it silently
+          # stops, the last green result must not stay trusted. Freshness is
+          # judged on the newest nightly anywhere, not on the selected ancestor:
+          # a stable cut pins source_ref to an older queue-tested commit, so
+          # that commit's nightly is legitimately older while the schedule keeps
+          # firing on master. Age counts from `created_at`, which a re-run does
+          # not move: re-running an old nightly still tests the old commit.
+          NIGHTLY_MAX_AGE_HOURS=48
           RUNS_URL="repos/${{ github.repository }}/actions/workflows/test.yml/runs"
-          FULL_QUERY='.workflow_runs[] | select(.status == "completed" or .run_attempt > 1) | "\(.id) \(.head_sha)"'
+          FULL_QUERY='.workflow_runs[] | select(.status == "completed" or .run_attempt > 1) | "\(.id) \(.head_sha) \(.event) \(.created_at)"'
           if ! FULL_RUNS=$(
             gh api "${RUNS_URL}?head_sha=${HEAD_SHA}&event=workflow_dispatch&per_page=100" \
               --paginate --jq "$FULL_QUERY" &&
@@ -282,10 +290,25 @@ jobs:
             exit 0
           fi
 
+          # The newest nightly anywhere, taken as a max over every scheduled run
+          # rather than "the first one seen": the schedule query is paginated and
+          # the loop below also walks the dispatch runs, so relying on response
+          # order would silently read an older timestamp. `created_at` values are
+          # fixed-width UTC, so a string max is the chronological max. Age proves
+          # the schedule is alive, independent of whether the run is an ancestor.
+          # Queued first-attempt runs are excluded on purpose: a run that has not
+          # completed is not evidence the schedule produces usable results, and a
+          # nightly that starts but never finishes ages out instead of pinning
+          # liveness forever.
+          NEWEST_SCHED_CREATED=$(printf '%s\n' "$FULL_RUNS" |
+            awk '$3 == "schedule" && $4 > newest { newest = $4 } END { print newest }')
+
           FULL_RUN=""
-          while read -r run_id run_sha; do
+          FULL_EVENT=""
+          while read -r run_id run_sha run_event run_created; do
             if [ -n "$run_id" ] && git merge-base --is-ancestor "$run_sha" "$HEAD_SHA"; then
               FULL_RUN=$run_id
+              FULL_EVENT=$run_event
               break
             fi
           done <<< "$FULL_RUNS"
@@ -295,6 +318,36 @@ jobs:
             echo "Run the Test workflow on this commit, then run the release again."
             echo "should_release=false" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+
+          # A manual run is on HEAD itself, so only the schedule can go stale.
+          # Judge the newest nightly anywhere: an old ancestor nightly is fine
+          # when the schedule still fires (a stable cut from an older commit).
+          # An unreadable timestamp counts as stale.
+          if [ "$FULL_EVENT" = "schedule" ]; then
+            # Parse with jq, not `date -d`: the preflight test runs this snippet
+            # on the contributor's host, where `date -d` is a GNU extension and
+            # would turn every scheduled scenario into a false failure. An
+            # empty or unreadable timestamp is a clean stale skip, not a step
+            # failure, so the documented behaviour holds on both paths.
+            if ! SCHED_EPOCH=$(jq -rn --arg t "$NEWEST_SCHED_CREATED" \
+                '$t | fromdateiso8601' 2>/dev/null) ||
+              [ -z "$SCHED_EPOCH" ] ||
+              [ $(($(date -u +%s) - SCHED_EPOCH)) -ge $((NIGHTLY_MAX_AGE_HOURS * 3600)) ]; then
+              echo "Newest scheduled Test run (${NEWEST_SCHED_CREATED:-none}) is missing or not under ${NIGHTLY_MAX_AGE_HOURS}h old — the Test schedule may have stopped; skipping release."
+              echo "Check that the Test schedule still fires, or run the Test workflow on this"
+              echo "commit, then run the release again."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          else
+            # Deliberate, and logged rather than silent: a manual dispatch is a
+            # fresh Test run on the exact commit being released, which is
+            # stronger evidence than a nightly on an ancestor, and dispatching
+            # it is itself the explicit human opt-in. It is also the documented
+            # way through when the schedule is down, so it must not be blocked
+            # by the age check it is meant to replace.
+            echo "Selected full Test run ${FULL_RUN} is a manual dispatch on this commit — the schedule age check does not apply."
           fi
 
           # The jobs listing defaults to each job's latest attempt.
