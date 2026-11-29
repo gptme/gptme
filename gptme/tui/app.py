@@ -87,7 +87,7 @@ from ..hooks.elicitation import (
     _cli_form,
     _confirmation_default,
 )
-from ..hooks.types import ToolExecutePreData
+from ..hooks.types import ToolExecutePreData, emit_turn_blocked
 from ..lessons.skill_events import (
     SkillPhase,
     abandon_skill_invocations,
@@ -4295,8 +4295,11 @@ class GptmeApp(App):
         children = await asyncio.to_thread(
             subagent_snapshots, logdir, parent_branch=branch
         )
+        # Textual prunes the DOM on shutdown before on_unmount sets _quitting,
+        # so a tick resuming from the thread may find the indicator gone.
         if (
             self._quitting
+            or not self.is_running
             or self.manager.logdir != logdir
             or self.manager.current_branch != branch
         ):
@@ -5642,6 +5645,13 @@ class GptmeApp(App):
         if self.auto_confirm:
             return ConfirmationResult.confirm()
 
+        # Notify out-of-band sinks that the agent is about to block on the human.
+        emit_turn_blocked(
+            "confirmation",
+            f"Approve {tool_use.tool} execution",
+            tool=tool_use.tool,
+        )
+
         # a previously-executed tool in this step may have left the tty in
         # cooked/echo mode (ICANON line-buffers input, so dialog keys would
         # not respond and typed chars/mouse reports would echo as garbage)
@@ -5698,6 +5708,8 @@ class GptmeApp(App):
         ):
             logger.warning("choice elicitation has a default outside its options")
             return ElicitationResponse.cancel()
+        # Notify out-of-band sinks that the agent is about to block on the human.
+        emit_turn_blocked("elicitation", request.prompt)
         self._restore_terminal()
         result: dict[str, ElicitationResponse] = {}
         done = threading.Event()

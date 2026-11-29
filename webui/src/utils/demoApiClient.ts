@@ -316,6 +316,7 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
       callbacks.onConnectionState?.({ status: 'connected' });
       callbacks.onConnected?.();
     },
+    refreshEventState: async () => {},
     closeEventStream: (conversationId) => {
       eventCallbacks.delete(conversationId);
     },
@@ -487,6 +488,8 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
     // No remote log: sendMessage already appends locally, so retry order is
     // already the demo history.
     reconcileLateUploadOrder: async () => {},
+    // The demo stream never drops, so there is nothing to recover.
+    resyncLogAfterReconnect: async () => {},
     editMessage: async () => notImpl('editMessage'),
     deleteMessage: async () => notImpl('deleteMessage'),
     rerunTools: async () => notImpl('rerunTools'),
@@ -516,13 +519,26 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
       pendingInitialSteps.delete(logfile);
       savePendingInitialSteps(pendingInitialSteps);
     },
-    confirmTool: async () => false,
+    confirmTool: async () => ({
+      alreadyHandled: false,
+      continuationStarted: true,
+      pendingTools: [],
+    }),
     respondToElicitation: async () => {},
     deleteConversation: async () => {},
     patchConversationMetadata: async () => {},
     getConversationMetadata: async () => ({ starred: false }),
     createAgent: async () => notImpl('createAgent'),
     deleteSession: async () => {},
+    // Demo mode has no server-side voice.
+    getVoiceStatus: async () => ({
+      available: false,
+      reason: 'voice is not available in demo mode',
+      providers: [],
+      default_provider: null,
+    }),
+    createVoiceSession: async () => notImpl('createVoiceSession'),
+    voiceWebSocketUrl: () => notImpl('voiceWebSocketUrl'),
     getExternalSession: async () => notImpl('getExternalSession'),
     steerExternalSession: async () => notImpl('steerExternalSession'),
     // Demo conversations are created synchronously in-memory, so there is never

@@ -1002,11 +1002,13 @@ def _chat_timeout() -> float:
 
 def _compaction_betas_kwargs(messages: list[Message]) -> dict[str, Any]:
     """Replay of a provider-native compaction block requires the compaction
-    beta on every request that carries the block."""
+    beta on every request that carries the block. The regular
+    ``messages.create``/``.stream`` endpoints have no ``betas`` parameter, so
+    the flag is sent as an ``anthropic-beta`` request header instead."""
     if any(
         m.metadata and m.metadata.get("anthropic_compaction_block") for m in messages
     ):
-        return {"betas": ["compact-2026-09-04"]}
+        return {"extra_headers": {"anthropic-beta": "compact-2026-09-04"}}
     return {}
 
 
@@ -2002,14 +2004,23 @@ def _spec2tool(
 ) -> "anthropic.types.ToolParam":
     name = native_tool_name(spec.name)
 
+    # MCP-generated ToolSpecs carry their human-readable text in `desc`, with no
+    # `instructions` or `instructions_format`, so get_instructions() is empty.
+    # Fall back to `desc` like the OpenAI conversion, otherwise Anthropic sends
+    # an empty tool description.
+    description = (
+        spec.instructions_format.get("tool")
+        or spec.get_instructions("tool")
+        or spec.desc
+        or ""
+    )
+
     # TODO: are input_schema and parameters the same? (both JSON Schema?)
     return cast(
         "anthropic.types.ToolParam",
         {
             "name": name,
-            "description": truncate_tool_description(
-                spec.get_instructions("tool"), spec.name
-            ),
+            "description": truncate_tool_description(description, spec.name),
             "input_schema": parameters2dict(spec.parameters),
         },
     )

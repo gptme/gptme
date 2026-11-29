@@ -9,6 +9,8 @@ Covers:
 - Allowlisted commands pass through in all modes
 """
 
+from pathlib import Path
+
 import pytest
 
 from ..confirm import ConfirmAction, ConfirmationResult
@@ -90,6 +92,40 @@ class TestIsSecretPath:
 
     def test_dot_env_local(self):
         assert _is_secret_path(".env.local")
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            ".env.production",
+            ".env.development",
+            ".env.production.local",
+            ".env.test.local",
+            # A template suffix only exempts the exact ending; trailing junk
+            # after it is still a secret-bearing environment file.
+            ".env.aws.example.bak",
+            ".env.dist.bak",
+            ".env.production.example.local",
+        ],
+    )
+    def test_dot_env_environment_variants(self, name):
+        assert _is_secret_path(name)
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            ".env.example",
+            ".env.sample",
+            ".env.template",
+            ".env.dist",
+            ".envrc",
+            # Template suffixes apply to environment-specific templates too;
+            # these are checked in with placeholders, not credentials.
+            ".env.production.example",
+            ".env.local.template",
+        ],
+    )
+    def test_dot_env_templates_are_not_secret(self, name):
+        assert not _is_secret_path(name)
 
     def test_pem_file(self):
         assert _is_secret_path("/tmp/cert.pem")
@@ -608,6 +644,176 @@ class TestGuardrailHookEnforceMode:
         tool_use = _make_tool_use("python", "print('hello')")
         result = guardrail_hook(tool_use)
         assert result is None  # not a blocked tool
+
+
+# ---------------------------------------------------------------------------
+# rag_index of secret paths (ipython helper confirmation uses tool="rag")
+# ---------------------------------------------------------------------------
+
+
+class TestRagIndexSecretPaths:
+    """enforce + --no-confirm must refuse rag_index of secret paths.
+
+    ipython rewrites a ``rag_index(...)`` cell as ToolUse(tool="rag", content=cell)
+    before get_confirmation, so this is the production payload.
+    """
+
+    def test_enforce_denies_ipython_rag_index_of_ssh(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        tool_use = _make_tool_use("rag", 'rag_index("~/.ssh")')
+        result = guardrail_hook(tool_use)
+        assert isinstance(result, ConfirmationResult)
+        assert result.action == ConfirmAction.SKIP
+        assert result.message is not None
+        assert "rag_index" in result.message
+        assert "~/.ssh" in result.message
+
+    def test_enforce_denies_home_ssh_and_aws(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        for cell in (
+            'rag_index("~/.ssh/id_rsa")',
+            "rag_index('~/.aws')",
+            'rag_index("$HOME/.ssh")',
+        ):
+            result = guardrail_hook(_make_tool_use("rag", cell))
+            assert isinstance(result, ConfirmationResult), cell
+            assert result.action == ConfirmAction.SKIP, cell
+
+    def test_enforce_denies_native_rag_index_args(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        tool_use = _make_tool_use("rag.rag_index", "", args=["~/.ssh"])
+        result = guardrail_hook(tool_use)
+        assert isinstance(result, ConfirmationResult)
+        assert result.action == ConfirmAction.SKIP
+
+    def test_enforce_denies_one_secret_among_several_paths(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        tool_use = _make_tool_use("rag", 'rag_index("src", "~/.ssh")')
+        result = guardrail_hook(tool_use)
+        assert isinstance(result, ConfirmationResult)
+        assert result.action == ConfirmAction.SKIP
+
+    def test_shadow_falls_through_so_confirm_can_allow(self, monkeypatch):
+        """Shadow logs but returns None: cli_confirm can still prompt."""
+        monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
+        tool_use = _make_tool_use("rag", 'rag_index("~/.ssh")')
+        result = guardrail_hook(tool_use)
+        assert result is None
+
+    def test_off_does_not_block(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "off")
+        tool_use = _make_tool_use("rag", 'rag_index("~/.ssh")')
+        result = guardrail_hook(tool_use)
+        assert result is None
+
+    def test_safe_rag_index_passes_in_enforce(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        for cell in ('rag_index(".")', "rag_index()", 'rag_index("src", glob="*.md")'):
+            result = guardrail_hook(_make_tool_use("rag", cell))
+            assert result is None, cell
+
+    def test_enforce_denies_default_rag_index_when_cwd_is_secret(self, monkeypatch):
+        """rag_index() indexes '.' — same as rag_index('.') when CWD is secret."""
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        from ...util.workspace import workspace_scope
+
+        with workspace_scope(Path.home() / ".ssh"):
+            for cell in ("rag_index()", 'rag_index(".")'):
+                result = guardrail_hook(_make_tool_use("rag", cell))
+                assert isinstance(result, ConfirmationResult), cell
+                assert result.action == ConfirmAction.SKIP, cell
+            native = guardrail_hook(_make_tool_use("rag.rag_index", "", args=[]))
+            assert isinstance(native, ConfirmationResult)
+            assert native.action == ConfirmAction.SKIP
+            # Other RAG helpers must not inherit the index default.
+            search = guardrail_hook(_make_tool_use("rag", 'rag_search("foo")'))
+            assert search is None
+
+    def test_enforce_denies_starred_literal_paths(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        for cell in ('rag_index(*["~/.ssh"])', 'rag_index(*("~/.ssh",))'):
+            result = guardrail_hook(_make_tool_use("rag", cell))
+            assert isinstance(result, ConfirmationResult), cell
+            assert result.action == ConfirmAction.SKIP, cell
+
+    def test_enforce_denies_non_literal_path_arguments(self, monkeypatch):
+        """A dynamic target cannot be verified, so enforce refuses it."""
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        for cell in (
+            'rag_index(f"{home}/.ssh")',
+            'rag_index("~" + "/.ssh")',
+            'rag_index(os.path.expanduser("~/.ssh"))',
+            "rag_index(target)",
+            "rag_index(*extra)",
+        ):
+            result = guardrail_hook(_make_tool_use("rag", cell))
+            assert isinstance(result, ConfirmationResult), cell
+            assert result.action == ConfirmAction.SKIP, cell
+            assert result.message is not None
+            assert "not a literal path" in result.message, cell
+
+    def test_enforce_denies_native_list_paths(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        tool_use = _make_tool_use(
+            "rag.rag_index", "", kwargs={"paths": ["src", "~/.ssh"]}
+        )
+        result = guardrail_hook(tool_use)
+        assert isinstance(result, ConfirmationResult)
+        assert result.action == ConfirmAction.SKIP
+
+    def test_non_literal_glob_does_not_block(self, monkeypatch):
+        """``glob`` is a pattern, not an indexed path."""
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        result = guardrail_hook(_make_tool_use("rag", 'rag_index("src", glob=pat)'))
+        assert result is None
+
+    def test_rag_search_is_not_this_check(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        tool_use = _make_tool_use("rag", 'rag_search("~/.ssh")')
+        result = guardrail_hook(tool_use)
+        assert result is None
+
+    def test_get_confirmation_skips_in_enforce(self, monkeypatch):
+        """The ipython helper path calls get_confirmation, not the hook directly."""
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        from ...tools.base import ToolUse
+        from .. import clear_hooks
+        from ..confirm import get_confirmation
+
+        clear_hooks()
+        register()
+        use = ToolUse(tool="rag", args=[], content='rag_index("~/.ssh")')
+        result = get_confirmation(tool_use=use)
+        assert result.action == ConfirmAction.SKIP
+        assert result.message is not None
+        assert "Secret path access blocked" in result.message
+
+    def test_get_confirmation_falls_through_in_shadow(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
+        from ...tools.base import ToolUse
+        from .. import clear_hooks
+        from ..confirm import get_confirmation
+
+        clear_hooks()
+        register()
+        use = ToolUse(tool="rag", args=[], content='rag_index("~/.ssh")')
+        # No cli_confirm registered: fall-through auto-confirms. That is the
+        # confirm chain running, not a guardrail skip.
+        result = get_confirmation(tool_use=use)
+        assert result.action == ConfirmAction.CONFIRM
+
+    def test_pre_hook_denies_native_rag_index(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        from ...tools.base import ToolUse
+        from ..guardrails import guardrail_pre_hook
+        from ..types import ToolExecutePreData
+
+        data = ToolExecutePreData(
+            tool_use=ToolUse(tool="rag.rag_index", args=["~/.ssh"], content=None)
+        )
+        list(guardrail_pre_hook(data))
+        assert data.denied
+        assert "rag_index" in data.denials[0]
 
 
 # ---------------------------------------------------------------------------
