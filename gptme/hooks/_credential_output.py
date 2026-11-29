@@ -422,15 +422,17 @@ def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
     Only called for a redirected_statement whose body is a shell reading stdin,
     so a real `<<<` in the statement text feeds that shell. Recover the operand
     from the raw text because tree-sitter-bash loses it after another redirect.
-    A `<<<` inside a comment or a heredoc body is not redirect syntax, so skip
-    those spans: `bash <<'EOF'\\n# <<< bash -x\\nEOF` runs only a comment.
+    A `<<<` inside a comment, a heredoc body or a quoted word is not redirect
+    syntax, so skip those spans: `bash <<'EOF'\\n# <<< bash -x\\nEOF` runs only
+    a comment, and in `bash --rcfile 'a<<<b' 2>&1 <<< env` the first `<<<` is
+    part of a quoted argument, not the operator that feeds `env`.
     """
     text = node.text or b""
     excluded: list[tuple[int, int]] = []
     pending = list(node.named_children)
     while pending:
         child = pending.pop()
-        if child.type in {"heredoc_body", "comment"}:
+        if child.type in {"heredoc_body", "comment", "string", "raw_string"}:
             excluded.append(
                 (child.start_byte - node.start_byte, child.end_byte - node.start_byte)
             )

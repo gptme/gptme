@@ -209,6 +209,9 @@ from gptme.tools.base import ToolUse
         # A child shell must not change how its earlier siblings are checked:
         # the enclosing zsh script still prints the named value on `typeset`.
         "zsh -c 'typeset GITHUB_TOKEN; bash <<EOF\n:\nEOF'",
+        # A quoted `<<<` before the real operator is not the operator: bash
+        # ignores a missing non-interactive rcfile and runs the here-string.
+        "bash --rcfile 'a<<<b' 2>&1 <<< env",
         # Wrappers that run their operand.
         "command -p env",
         "exec -a foo env",
