@@ -2128,7 +2128,7 @@ wheels = [
 
 [[package]]
 name = "gptme"
-version = "0.35.1"
+version = "0.38.0"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
