@@ -424,7 +424,7 @@ def _run_task_blocking(task_id: str, session: ConversationSession) -> None:
     model = _resolve_model(chat_config)
     initial_event_count = session.events_count
 
-    _start_step_thread(
+    started = _start_step_thread(
         conversation_id=task_id,
         session=session,
         model=model,
@@ -438,6 +438,19 @@ def _run_task_blocking(task_id: str, session: ConversationSession) -> None:
         stream=False,
         new_user_turn=True,
     )
+    # Compare to False, not truthiness: test doubles often return None after
+    # simulating a completed step. A real refusal is bool False — queued
+    # execution, a sibling generation, or an active command. Falling through
+    # would see generating=False and report the previous assistant reply as
+    # this request's TASK_STATE_COMPLETED.
+    if started is False:
+        raise A2AError(
+            JSONRPC_INTERNAL_ERROR,
+            "Cannot start a new turn while tools are waiting to run "
+            "or generation is in progress",
+            reason="TASK_BUSY",
+            metadata={"taskId": task_id},
+        )
 
     timeout = float(os.environ.get("GPTME_A2A_BLOCKING_TIMEOUT", "120"))
     deadline = time.monotonic() + timeout

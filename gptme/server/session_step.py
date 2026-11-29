@@ -2476,8 +2476,9 @@ def _start_step_thread(
     ``new_user_turn`` marks a fresh user request (A2A ``SendMessage``). Like the
     /step route, it clears a previous interrupt when it reserves; otherwise
     ``step()`` would see the stale flag, return before releasing, and leave the
-    session stuck generating. Tool continuations leave it False so an
-    interrupt still stops them.
+    session stuck generating. It also drops unanswered manual approvals the
+    new turn supersedes, so a late WebUI approval cannot start a second reply.
+    Tool continuations leave it False so an interrupt still stops them.
     """
 
     # Direct callers (tool continuations and A2A) share /step's atomic
@@ -2490,6 +2491,22 @@ def _start_step_thread(
                 conversation_id
             ) or SessionManager.command_is_active(conversation_id):
                 return False
+            superseded = False
+            if new_user_turn:
+                # Lazy import: api_v2_sessions imports this module at load time.
+                from .api_v2_sessions import (
+                    _discard_pending_approvals,
+                    _has_queued_execution,
+                )
+
+                # Same guarantee as /step and /rerun: the discard helper's
+                # caller must have ruled out queued executions (auto-confirm
+                # or approved-but-unclaimed tools). Refuse rather than drop
+                # work already owed.
+                if _has_queued_execution(conversation_id):
+                    return False
+                # Requires conversation_lock, which this block holds.
+                superseded = _discard_pending_approvals(conversation_id)
             session.generating = True
             session.generating_since = datetime.now(tz=timezone.utc)
             # Claim a fresh epoch under the lock, like every other reservation
@@ -2504,6 +2521,10 @@ def _start_step_thread(
             if step_seq is None:
                 session.step_seq += 1
                 step_seq = claimed_seq = session.step_seq
+            if superseded:
+                from .api_v2_sessions import _publish_tool_state
+
+                _publish_tool_state(conversation_id)
     session.last_error = None
 
     def step_thread() -> None:
