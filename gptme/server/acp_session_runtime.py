@@ -257,6 +257,14 @@ class AcpSessionRuntime:
         self.model = model
         self._on_update = on_update
 
+        # Guards ``_on_update``, ``_stream_buffers`` and the callback installed
+        # on the client. The step layer calls ``set_on_update`` /
+        # ``clear_on_update`` on its own thread while ``_prompt_impl`` and
+        # ``_dispatch_update`` mutate the same state on the runtime loop, so
+        # every check-then-act on the pair has to be one critical section. Hold
+        # it only for the read/write pair: never across an await.
+        self._callback_lock = threading.RLock()
+
         self._client: GptmeAcpClient | None = None
         self._session_id: str | None = None
         # Streamed reply text for the prompts still in flight, oldest turn
@@ -692,19 +700,21 @@ class AcpSessionRuntime:
         forwards to this one, so replacing it cannot cut off the reply text
         that prompt is still collecting.
         """
-        self._on_update = on_update
-        if self._stream_buffers:
-            return
-        if self._client is not None:
-            self._client.set_on_update(on_update)
+        with self._callback_lock:
+            self._on_update = on_update
+            if self._stream_buffers:
+                return
+            if self._client is not None:
+                self._client.set_on_update(on_update)
 
     def clear_on_update(self, expected: Any) -> None:
         """Detach a completed worker's callback unless another worker replaced it.
 
         Callers serialize this compare-and-clear with callback installation.
         """
-        if self._on_update is expected:
-            self.set_on_update(None)
+        with self._callback_lock:
+            if self._on_update is expected:
+                self.set_on_update(None)
 
     async def prompt(
         self, message: str, max_tokens: int | None = None
@@ -733,21 +743,23 @@ class AcpSessionRuntime:
 
         client = self._client
         buffer: list[str] = []
-        self._stream_buffers.append(buffer)
-        client.set_on_update(self._dispatch_update)
+        with self._callback_lock:
+            self._stream_buffers.append(buffer)
+            client.set_on_update(self._dispatch_update)
         try:
             resp = await client.prompt(self._session_id, message, max_tokens=max_tokens)
         finally:
-            # Drop this prompt's buffer by identity; an earlier turn may have
-            # already removed its own.
-            try:
-                self._stream_buffers.remove(buffer)
-            except ValueError:
-                pass
-            # Hand the callback back only once no prompt is left to forward
-            # for; a concurrent prompt keeps the dispatcher installed.
-            if not self._stream_buffers and self._client is not None:
-                self._client.set_on_update(self._on_update)
+            with self._callback_lock:
+                # Drop this prompt's buffer by identity; an earlier turn may
+                # have already removed its own.
+                try:
+                    self._stream_buffers.remove(buffer)
+                except ValueError:
+                    pass
+                # Hand the callback back only once no prompt is left to forward
+                # for; a concurrent prompt keeps the dispatcher installed.
+                if not self._stream_buffers and self._client is not None:
+                    self._client.set_on_update(self._on_update)
 
         # The default ACP client returns only ``stop_reason``; the reply text
         # arrives as streaming updates, so fall back to what was streamed.
@@ -757,10 +769,11 @@ class AcpSessionRuntime:
     async def _dispatch_update(self, session_id: str, update: Any) -> None:
         """Record streamed text, then forward the update to the step callback."""
         chunks = list(iter_text_from_acp_update(update))
-        if chunks and self._stream_buffers:
-            # Turns complete in order, so the oldest in-flight prompt owns it.
-            self._stream_buffers[0].extend(chunks)
-        callback = self._on_update
+        with self._callback_lock:
+            if chunks and self._stream_buffers:
+                # Turns complete in order, so the oldest in-flight prompt owns it.
+                self._stream_buffers[0].extend(chunks)
+            callback = self._on_update
         if callback is not None:
             result = callback(session_id, update)
             if inspect.isawaitable(result):

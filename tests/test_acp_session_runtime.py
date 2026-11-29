@@ -3520,6 +3520,101 @@ def test_acp_step_interrupted_reply_is_saved_but_not_followed_by_next_prompt(
         _drop_acp_session(conversation_id, sid)
 
 
+def test_acp_step_replacement_reply_excludes_interrupted_prompt_tail(
+    monkeypatch, client: FlaskClient, tmp_path
+):
+    """The tail of a revoked prompt's stream is forwarded to the replacement
+    step's callback. The replacement must still save only its own reply."""
+    import asyncio
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import LogManager
+
+    sid = "sid-revoked-tail"
+    conversation_id, session, created = _acp_session_over_log(
+        monkeypatch,
+        client,
+        tmp_path,
+        sid,
+        [("user", "q0", None), ("user", "q1", None)],
+    )
+
+    async def wait_for(event: threading.Event) -> None:
+        # The client's prompt coroutine runs on the runtime's own loop thread,
+        # so the gates must be thread-safe, not loop-bound.
+        while not event.is_set():
+            await asyncio.sleep(0.01)
+
+    async def scenario() -> None:
+        first_started = threading.Event()
+        first_may_finish = threading.Event()
+        second_started = threading.Event()
+        second_may_finish = threading.Event()
+
+        async def two_turn_prompt(self, session_id, message, max_tokens=None):
+            self.prompt_calls.append((session_id, message))
+            if message == "q0":
+                if self._on_update is not None:
+                    await self._on_update(session_id, {"text": "zero "})
+                first_started.set()
+                await wait_for(first_may_finish)
+                # This tail arrives after the replacement installed its
+                # callback, so it is forwarded to the replacement step.
+                if self._on_update is not None:
+                    await self._on_update(session_id, {"text": "tail"})
+                return SimpleNamespace(stop_reason="end_turn")
+            second_started.set()
+            await wait_for(second_may_finish)
+            # The replacement's own reply, carried by the response.
+            return SimpleNamespace(output=[_DummyBlock("one")])
+
+        monkeypatch.setattr(_DummyClient, "prompt", two_turn_prompt)
+
+        first = asyncio.create_task(
+            sessions_mod._acp_step(conversation_id, session, tmp_path)
+        )
+        await wait_for(first_started)
+        # Interrupt + /step: the replacement reserves a new epoch.
+        with session.step_lock:
+            session.step_seq += 1
+            session.generating = True
+        second = asyncio.create_task(
+            sessions_mod._acp_step(conversation_id, session, tmp_path)
+        )
+        await wait_for(second_started)
+        first_may_finish.set()
+        await first
+        second_may_finish.set()
+        await second
+
+    try:
+        _run(scenario())
+        messages = LogManager.load(conversation_id, lock=False).log.messages
+        q0_id = next(
+            (m.metadata or {}).get("acp_prompt_id")
+            for m in messages
+            if m.role == "user" and m.content == "q0"
+        )
+        q1_id = next(
+            (m.metadata or {}).get("acp_prompt_id")
+            for m in messages
+            if m.role == "user" and m.content == "q1"
+        )
+        replies = {
+            (m.metadata or {}).get("acp_answered_user_id"): m
+            for m in messages
+            if (m.metadata or {}).get("acp_answered_user_id")
+        }
+        # The revoked step keeps the reply its prompt streamed, including the
+        # tail it produced after the callback swap.
+        assert replies[q0_id].content == "zero tail"
+        assert (replies[q0_id].metadata or {}).get("acp_interrupted") is True
+        # The replacement's answer is its own reply, not that tail again.
+        assert replies[q1_id].content == "one"
+    finally:
+        _drop_acp_session(conversation_id, sid)
+
+
 def test_acp_answered_indices_mixed_tagged_and_untagged_replies():
     """An untagged reply (a normal step) answers every earlier prompt, including
     one before a tagged ACP reply; a later prompt stays pending."""

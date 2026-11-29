@@ -966,14 +966,16 @@ async def _acp_step(
                     SessionManager.add_event(conversation_id, {"type": "step_complete"})
             return
 
-        stream_tokens: list[str] = []
-
         async def _on_acp_update(_session_id: str, update: Any) -> None:
             # Best-effort bridge: forward ACP session_update text chunks to SSE.
+            # This callback is shared with a replacement step while an
+            # interrupted prompt is still streaming, so it must not collect the
+            # reply text: those chunks belong to the prompt that is finishing,
+            # not to this step's answer. ``prompt()`` returns the text the
+            # runtime attributed to the prompt it sent.
             for chunk in _iter_text_from_acp_update(update):
                 if not chunk:
                     continue
-                stream_tokens.append(chunk)
                 SessionManager.add_event(
                     conversation_id,
                     {"type": "generation_progress", "token": chunk},
@@ -1081,22 +1083,21 @@ async def _acp_step(
                 ):
                     revoked = session.step_seq != my_step_seq
                     manager = LogManager.load(conversation_id, lock=False)
+                    # ``prompt()`` returns the text the runtime attributed to
+                    # this prompt: the response text, or the buffer the runtime
+                    # filled while streaming. Both survive the step callback
+                    # being handed to a replacement, which is what makes this
+                    # safe for a revoked step. The step's own callback cannot be
+                    # used for the answer: an interrupted prompt's remaining
+                    # chunks are forwarded to it after the swap.
+                    final_text = text
                     if revoked:
-                        # ``prompt()`` returns the reply the runtime buffered
-                        # for this prompt, which survives the step callback
-                        # being handed to the replacement. This step's own
-                        # ``stream_tokens`` stops at the revocation, and the
-                        # default ACP client's response carries only
-                        # ``stop_reason``, so neither is usable here.
-                        final_text = text
                         metadata: MessageMetadata = {
                             "acp_answered_user_id": prompt_id,
                             "acp_interrupted": True,
                         }
                     else:
-                        final_text = "".join(stream_tokens) if stream_tokens else text
                         metadata = {"acp_answered_user_id": prompt_id}
-                    stream_tokens.clear()
                     # The tagged reply now records that this prompt is done.
                     _set_acp_prompt_sent(manager, prompt_id, False)
                     msg = Message("assistant", final_text, metadata=metadata)
