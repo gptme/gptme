@@ -581,6 +581,34 @@ describe('useConversation', () => {
     expect(rows.at(-1)?.content).toBe('Next');
   });
 
+  it('completes the folded saved row instead of duplicating it (#5158)', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onMessageStart!());
+    const conversation = conversations$.get('chat-placeholder')!;
+    const prompt = conversation.data.log.get()[0];
+    const placeholder = conversation.data.log.get().at(-1)!;
+    // A reconnect fold merged the live partial into its saved copy, which drops
+    // `isComplete: false`. A late generation_complete for that same reply must
+    // complete the existing row, not add a second one.
+    const saved: Message = {
+      role: 'assistant',
+      content: 'Hello',
+      timestamp: String(placeholder.timestamp),
+    };
+    act(() => replaceLog('chat-placeholder', [prompt, saved]));
+    act(() =>
+      eventHandlers!.onMessageComplete!({
+        role: 'assistant',
+        content: 'Hello world',
+        timestamp: String(placeholder.timestamp),
+      })
+    );
+    const rows = conversation.data.log.get();
+    expect(rows.filter((row) => row.role === 'assistant')).toHaveLength(1);
+    expect(rows.at(-1)?.content).toBe('Hello world');
+  });
+
   it.each([true, false])(
     'recovers a stream row with a prior start event=%s (#5158)',
     async (sawStart) => {

@@ -380,19 +380,23 @@ export function useConversation(conversationId: string, serverId?: string) {
         // Keep stream ownership by identity: a late attachment POST can append
         // a user message after the assistant currently receiving tokens.
         let streamingTimestamp: string | undefined;
-        const streamingMessage = () => {
+        const streamingMessage = (options: { allowComplete?: boolean } = {}) => {
           const messages = conversation$?.data.log.get() ?? [];
           // Only an incomplete row can still be receiving tokens. A row with a
           // matching timestamp that is already complete belongs to a finished
           // generation whose successor's generation_started was lost; appending
           // to it would corrupt the saved reply (see the rebind fallback below).
+          // A completion event may target a complete row: when a reconnect fold
+          // merged the live partial into its saved copy the row lost
+          // `isComplete: false`, and a late generation_complete for that same
+          // reply must complete it rather than create a duplicate.
           const index = streamingTimestamp
             ? messages.findIndex(
                 (message) =>
                   message.role === 'assistant' &&
                   message.timestamp === streamingTimestamp &&
-                  'isComplete' in message &&
-                  !message.isComplete
+                  (options.allowComplete === true ||
+                    ('isComplete' in message && !message.isComplete))
               )
             : -1;
           if (index >= 0) return conversation$?.data.log[index];
@@ -482,7 +486,10 @@ export function useConversation(conversationId: string, serverId?: string) {
               lastCompletedMessageRef.current = message;
 
               // Update the stream-owned message even if a late POST follows it.
-              const lastMessage$ = streamingMessage();
+              // allowComplete: a reconnect fold may have merged the partial into
+              // its saved copy, dropping `isComplete: false`; the late completion
+              // must complete that row, not add a duplicate.
+              const lastMessage$ = streamingMessage({ allowComplete: true });
               if (lastMessage$?.role.get() === 'assistant') {
                 lastMessage$.content.set(message.content);
                 if (message.metadata) {
