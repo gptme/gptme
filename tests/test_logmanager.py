@@ -683,22 +683,27 @@ def test_undo_on_empty_log():
     assert len(log.log) == 0
 
 
-def test_undo_early_return_persists_to_disk(tmp_path: Path, monkeypatch):
-    """Regression: undo() must persist when early-return path fires (log only had /undo command)."""
+def test_undo_lone_command_message_persists_to_disk(tmp_path: Path, monkeypatch):
+    """Undoing a log whose only message is a command line removes it on disk.
+
+    A trailing '/undo' line is an ordinary message to undo(); undoing again on
+    the now-empty log takes the "Nothing to undo" early return and must keep
+    the (empty) log persisted.
+    """
     monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
-    logdir = tmp_path / "logs" / "test-undo-early-return"
+    logdir = tmp_path / "logs" / "test-undo-lone-command"
     log = LogManager(logdir=logdir)
-    # A log whose only content is an /undo command message
     log.append(Message("user", "/undo"))
     assert len(log.log) == 1
 
-    # undo() strips the /undo msg, sees empty log, and takes the early-return path
     log.undo(quiet=True)
     assert len(log.log) == 0
+    assert len(LogManager.load(logdir).log) == 0
 
-    # Reload from disk — the strip must survive
-    reloaded = LogManager.load(logdir)
-    assert len(reloaded.log) == 0
+    # Empty log: early-return path
+    log.undo(quiet=True)
+    assert len(log.log) == 0
+    assert len(LogManager.load(logdir).log) == 0
 
 
 def test_undo_persists_to_disk(tmp_path: Path, monkeypatch):
@@ -1675,3 +1680,206 @@ def test_revise_updates_view_branch_and_disk_without_backup(
         "early",
         "Hello, use the other file",
     ]
+
+
+def test_slash_undo_removes_exactly_one_message(tmp_path: Path):
+    """`/undo` through the command path drops the command line plus one message.
+
+    The command wrapper already auto-undoes the `/undo` line; a special case in
+    `LogManager.undo` popped it a second time, so each `/undo` lost an extra
+    message (and `/undo 3` removed four).
+    """
+    from gptme.commands import execute_cmd
+
+    manager = LogManager.load(tmp_path / "conv", create=True, lock=False)
+    for role, content in [
+        ("user", "q1"),
+        ("assistant", "a1"),
+        ("user", "q2"),
+        ("assistant", "a2"),
+    ]:
+        manager.append(Message(role, content, quiet=True))  # type: ignore[arg-type]
+    cmd = Message("user", "/undo", quiet=True)
+    manager.append(cmd)
+    execute_cmd(cmd, manager)
+
+    assert [m.content for m in manager.log] == ["q1", "a1", "q2"]
+    assert [m.content for m in Log.read_jsonl(manager.logfile)] == ["q1", "a1", "q2"]
+
+
+@pytest.mark.parametrize("conv_id", ["current-conv/", "../outside/important"])
+def test_delete_conversation_rejects_path_like_ids(
+    tmp_path: Path, monkeypatch, conv_id: str
+):
+    """Path-like ids neither bypass the current-conversation guard nor escape logs."""
+    from gptme.logmanager import delete_conversation
+
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    for d in (logs / "current-conv", tmp_path / "outside" / "important"):
+        d.mkdir(parents=True)
+        Log([Message("user", "hi")]).write_jsonl(d / "conversation.jsonl")
+
+    assert delete_conversation(conv_id) is False
+    assert (logs / "current-conv").exists()
+    assert (tmp_path / "outside" / "important").exists()
+
+
+def test_get_conversations_skips_conversation_deleted_during_listing(
+    tmp_path: Path, monkeypatch
+):
+    """A conversation removed after the directory scan is skipped, not a crash."""
+    import shutil
+
+    from gptme.logmanager import conversations
+
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    for name in ("keep", "gone"):
+        (logs / name).mkdir(parents=True)
+        Log([Message("user", name)]).write_jsonl(logs / name / "conversation.jsonl")
+
+    real_files = conversations._conversation_files
+
+    def files_then_delete():
+        files = list(real_files())
+        shutil.rmtree(logs / "gone")
+        return files
+
+    monkeypatch.setattr(conversations, "_conversation_files", files_then_delete)
+    assert [c.id for c in conversations.get_conversations()] == ["keep"]
+
+
+@pytest.mark.parametrize("conv_id", ["D:evil", "C:evil", "c:evil"])
+def test_conversation_dir_rejects_windows_drive_prefixes(conv_id: str):
+    """A drive-prefixed id must not replace or collapse the logs dir on join."""
+    from pathlib import PureWindowsPath
+
+    from gptme.logmanager.conversations import _conversation_dir
+
+    logs = PureWindowsPath("C:/Users/u/logs")
+    assert _conversation_dir(logs, conv_id) is None
+    assert _conversation_dir(logs, "ok-conv") == logs / "ok-conv"
+
+
+@pytest.mark.parametrize("conv_id", ["../evil", "x/y", "a\\b", ".", ""])
+def test_conversation_meta_direct_invalid_id_skips_logs_dir(conv_id: str, monkeypatch):
+    """Invalid ids return None before get_logs_dir() can create dirs or raise."""
+    from gptme.logmanager import conversations
+
+    def _boom():
+        raise AssertionError("get_logs_dir() must not be called for invalid ids")
+
+    monkeypatch.setattr(conversations, "get_logs_dir", _boom)
+    assert conversations.get_conversation_meta_direct(conv_id) is None
+
+
+@pytest.mark.parametrize("alias", ["alias", "Draft..Notes"])
+def test_delete_refuses_alias_of_current_conversation(
+    tmp_path: Path, monkeypatch, capsys, requires_symlinks, alias: str
+):
+    """/delete compares directories, not names, before deleting.
+
+    On case-insensitive filesystems 'Current-Conv' is the active chat's
+    directory; a symlinked alias reproduces that on any filesystem. The
+    refusal message is what discriminates the guard: without it the command
+    reaches ``shutil.rmtree`` on the symlink, which fails with an unrelated
+    OSError and leaves both paths on disk either way, so checking that the
+    files survive proves nothing.
+    """
+    from gptme.commands import execute_cmd
+
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    manager = LogManager.load(logs / "current-conv", create=True, lock=False)
+    manager.append(Message("user", "hi", quiet=True))
+    (logs / alias).symlink_to(logs / "current-conv", target_is_directory=True)
+
+    cmd = Message("user", f"/delete --force {alias}", quiet=True)
+    manager.append(cmd)
+    execute_cmd(cmd, manager)
+
+    out = capsys.readouterr().out
+    assert "Cannot delete the current conversation." in out
+    assert "Deleted conversation" not in out
+    assert (logs / "current-conv" / "conversation.jsonl").exists()
+    assert (logs / alias).exists()
+
+
+def test_is_current_conversation_matches_names_and_refuses_unknown_ids(
+    tmp_path: Path, monkeypatch
+):
+    """The /delete guard answers on the name, then on the directory, then gives up."""
+    from gptme.commands.session import _is_current_conversation
+
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    logdir = logs / "current-conv"
+    logdir.mkdir(parents=True)
+
+    # Same name: no directory lookup needed.
+    assert _is_current_conversation(logdir, "current-conv") is True
+    # Invalid id: rejected before touching a path that does not name a child.
+    assert _is_current_conversation(logdir, "../evil") is False
+    # Valid but unknown id: samefile() fails, so it is not this conversation.
+    assert _is_current_conversation(logdir, "missing-conv") is False
+
+
+def test_conversation_dir_rejects_invalid_ids():
+    """A path-like id returns None rather than a joined path outside the logs dir."""
+    from pathlib import PurePosixPath
+
+    from gptme.logmanager.conversations import _conversation_dir
+
+    logs = PurePosixPath("/logs")
+    assert _conversation_dir(logs, "../evil") is None
+    assert _conversation_dir(logs, ".") is None
+    assert _conversation_dir(logs, "conv") == logs / "conv"
+
+    # A name that merely contains '..' is a legal single child: the TUI creates
+    # such directories, so a lookup must not hide them.
+    assert _conversation_dir(logs, "draft..notes") == logs / "draft..notes"
+
+
+def test_get_conversation_meta_direct_finds_names_with_embedded_dots(
+    tmp_path: Path,
+):
+    """A conversation the TUI can create is also readable by id."""
+    from gptme.logmanager.conversations import get_conversation_meta_direct
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    logdir = logs / "draft..notes"
+    logdir.mkdir()
+    (logdir / "conversation.jsonl").write_text(
+        '{"role": "user", "content": "hi"}\n', encoding="utf-8"
+    )
+
+    meta = get_conversation_meta_direct("draft..notes", logs_dir=logs)
+    assert meta is not None
+    assert meta.id == "draft..notes"
+
+
+def test_get_conversation_meta_direct_finds_names_with_non_breaking_space(
+    tmp_path: Path,
+):
+    """A TUI-created chat with U+00A0 in its name is readable by id.
+
+    Regression: ``str.isprintable()`` is False for non-breaking space, so the
+    lookup rule hid the conversation from ``chats read`` even though the TUI
+    could create and list it.
+    """
+    from gptme.logmanager.conversations import get_conversation_meta_direct
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    conv_id = "draft\u00a0notes"
+    logdir = logs / conv_id
+    logdir.mkdir()
+    (logdir / "conversation.jsonl").write_text(
+        '{"role": "user", "content": "hi"}\n', encoding="utf-8"
+    )
+
+    meta = get_conversation_meta_direct(conv_id, logs_dir=logs)
+    assert meta is not None
+    assert meta.id == conv_id
