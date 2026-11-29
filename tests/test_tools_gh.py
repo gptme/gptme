@@ -2003,6 +2003,8 @@ class TestUnsupportedFlagsPassThrough:
             ["pr", "list", "--search", "label:bug is:open"],
             ["search", "issues", "--match", "title", "elicit OR codecov"],
             ["issue", "list", "--", "--search", "elicit OR codecov"],
+            ["issue", "list", "--json", "number", "--template", "-Sa OR b"],
+            ["pr", "list", "-q", "-Sa OR b", "-t", "--search=a OR b"],
         ],
     )
     @patch("gptme.tools.gh.subprocess.run")

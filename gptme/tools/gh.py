@@ -901,6 +901,37 @@ def _has_top_level_or(query: str) -> bool:
     return False
 
 
+_LIST_VALUE_FLAGS = frozenset(
+    {
+        "-R",
+        "--repo",
+        "-q",
+        "--jq",
+        "--json",
+        "-t",
+        "--template",
+        "-a",
+        "--assignee",
+        "-A",
+        "--author",
+        "-l",
+        "--label",
+        "-L",
+        "--limit",
+        "-m",
+        "--mention",
+        "--milestone",
+        "-s",
+        "--state",
+        "--app",
+        "-B",
+        "--base",
+        "-H",
+        "--head",
+    }
+)
+
+
 def _scope_search_or(gh_args: list[str]) -> list[str]:
     """Parenthesize ``--search``/``-S`` queries containing top-level ``OR`` on list commands."""
     positionals: list[str] = []
@@ -936,6 +967,9 @@ def _scope_search_or(gh_args: list[str]) -> list[str]:
         if token in ("--search", "-S") and i + 1 < len(out):
             if _has_top_level_or(out[i + 1]):
                 out[i + 1] = f"({out[i + 1]})"
+            i += 2
+            continue
+        if token in _LIST_VALUE_FLAGS:
             i += 2
             continue
         if token.startswith("--search="):
