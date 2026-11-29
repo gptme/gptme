@@ -13,6 +13,7 @@ from typing import Literal, TypedDict
 import flask
 from flask import request
 from pydantic import BaseModel, Field
+from werkzeug.exceptions import HTTPException
 
 from ..logmanager import LogManager
 from .api_v2_common import _validate_conversation_id, server_error
@@ -489,6 +490,8 @@ def upload_files(conversation_id: str):
         return flask.jsonify({"error": "File not found"}), 404
     except ValueError as e:
         return flask.jsonify({"error": str(e)}), 400
+    except HTTPException:
+        raise  # e.g. 413 from MAX_CONTENT_LENGTH, raised when request.files is read
     except Exception as e:
         logger.exception("Error uploading files")
         return server_error(e)
