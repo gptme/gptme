@@ -41,6 +41,9 @@ from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
 from ..util.workspace import set_workspace_cwd
+from .acp_session_runtime import (
+    iter_text_from_acp_update as _iter_text_from_acp_update,
+)
 from .api_v2_common import (
     ConfigChangedEvent,
     ErrorEvent,
@@ -600,55 +603,6 @@ def close_acp_runtime_bg(acp_runtime: "AcpSessionRuntime") -> None:
     t.start()
 
 
-def _iter_text_from_acp_update(update: Any) -> Iterable[str]:
-    """Yield best-effort text chunks from ACP session_update payloads."""
-    if update is None:
-        return
-
-    # Direct text payloads
-    if isinstance(update, str):
-        yield update
-        return
-
-    if isinstance(update, dict):
-        if isinstance(update.get("text"), str):
-            yield update["text"]
-            return
-
-        # Common shape: {message: {content: [{text: ...}]}}
-        message = update.get("message")
-        if isinstance(message, dict):
-            content = message.get("content")
-            if isinstance(content, list):
-                for block in content:
-                    if isinstance(block, dict) and isinstance(block.get("text"), str):
-                        yield block["text"]
-                return
-
-        # Alternate shape: {content: [{text: ...}]}
-        content = update.get("content")
-        if isinstance(content, list):
-            for block in content:
-                if isinstance(block, dict) and isinstance(block.get("text"), str):
-                    yield block["text"]
-            return
-
-    # Dataclass/object-style fallbacks
-    text = getattr(update, "text", None)
-    if isinstance(text, str):
-        yield text
-        return
-
-    message = getattr(update, "message", None)
-    if message is not None:
-        msg_content = getattr(message, "content", None)
-        if isinstance(msg_content, list):
-            for block in msg_content:
-                block_text = getattr(block, "text", None)
-                if isinstance(block_text, str):
-                    yield block_text
-
-
 def _is_voice_call_turn(m: Message) -> bool:
     return bool((m.metadata or {}).get("voice_call"))
 
@@ -1128,8 +1082,12 @@ async def _acp_step(
                     revoked = session.step_seq != my_step_seq
                     manager = LogManager.load(conversation_id, lock=False)
                     if revoked:
-                        # The streaming callback may belong to the replacement
-                        # by now, so the collected tokens can be a prefix.
+                        # ``prompt()`` returns the reply the runtime buffered
+                        # for this prompt, which survives the step callback
+                        # being handed to the replacement. This step's own
+                        # ``stream_tokens`` stops at the revocation, and the
+                        # default ACP client's response carries only
+                        # ``stop_reason``, so neither is usable here.
                         final_text = text
                         metadata: MessageMetadata = {
                             "acp_answered_user_id": prompt_id,

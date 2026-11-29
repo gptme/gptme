@@ -153,6 +153,81 @@ def test_runtime_lifecycle_and_prompt(monkeypatch, tmp_path):
     assert runtime.session_id is None
 
 
+class _StreamingOnlyClient(_DummyClient):
+    """Mimics the default ACP client: text streams, the response has no text."""
+
+    def __init__(self, workspace: Path, **kwargs: Any) -> None:
+        super().__init__(workspace, **kwargs)
+        self.during_prompt: Any = None
+
+    async def prompt(
+        self, session_id: str, message: str, max_tokens: int | None = None
+    ):
+        self.prompt_calls.append((session_id, message))
+        if self._on_update is not None:
+            await self._on_update(session_id, {"text": "hello"})
+        if self.during_prompt is not None:
+            self.during_prompt()
+        if self._on_update is not None:
+            await self._on_update(session_id, {"text": " world"})
+        return SimpleNamespace(stop_reason="end_turn")
+
+
+def test_runtime_prompt_returns_streamed_text_when_response_has_none(
+    monkeypatch, tmp_path
+):
+    """The default ACP client returns only ``stop_reason``; the reply arrives
+    as streaming updates, so ``prompt()`` must return what was streamed."""
+    import gptme.server.acp_session_runtime as mod
+
+    created: list[_StreamingOnlyClient] = []
+
+    def _factory(*args, **kwargs):
+        c = _StreamingOnlyClient(*args, **kwargs)
+        created.append(c)
+        return c
+
+    monkeypatch.setattr(mod, "GptmeAcpClient", _factory)
+    runtime = mod.AcpSessionRuntime(workspace=tmp_path)
+
+    text, raw = _run(runtime.prompt("hi there"))
+    assert text == "hello world"
+    assert raw.stop_reason == "end_turn"
+
+
+def test_runtime_prompt_text_survives_callback_replacement(monkeypatch, tmp_path):
+    """A replacement step swaps ``on_update`` mid-prompt; the interrupted
+    prompt still returns its full text, and the new callback sees the rest."""
+    import gptme.server.acp_session_runtime as mod
+
+    created: list[_StreamingOnlyClient] = []
+    forwarded: list[str] = []
+    replacement_calls: list[str] = []
+
+    def _factory(*args, **kwargs):
+        c = _StreamingOnlyClient(*args, **kwargs)
+        created.append(c)
+        return c
+
+    async def first_callback(_session_id: str, update: Any) -> None:
+        forwarded.append(update["text"])
+
+    async def replacement_callback(_session_id: str, update: Any) -> None:
+        replacement_calls.append(update["text"])
+
+    monkeypatch.setattr(mod, "GptmeAcpClient", _factory)
+    runtime = mod.AcpSessionRuntime(workspace=tmp_path, on_update=first_callback)
+    _run(runtime.start())
+    created[0].during_prompt = lambda: runtime.set_on_update(replacement_callback)
+
+    text, _raw = _run(runtime.prompt("hi there"))
+    assert text == "hello world"
+    # The pre-replacement update reached the original callback; the rest went
+    # to the replacement, and none was lost from the prompt's own buffer.
+    assert forwarded == ["hello"]
+    assert replacement_calls == [" world"]
+
+
 def test_runtime_lazy_start_on_prompt(monkeypatch, tmp_path):
     import gptme.server.acp_session_runtime as mod
 
@@ -3401,11 +3476,14 @@ def test_acp_step_interrupted_reply_is_saved_but_not_followed_by_next_prompt(
     original_prompt = _DummyClient.prompt
 
     async def interrupted_prompt(self, session_id, message, max_tokens=None):
-        response = await original_prompt(self, session_id, message, max_tokens)
+        # The default ACP client returns only ``stop_reason``; the reply text
+        # arrives as streaming updates. A text-bearing response here would hide
+        # a fix that falls back to an empty extraction.
+        await original_prompt(self, session_id, message, max_tokens)
         with session.step_lock:
             session.step_seq += 1
             session.generating = True
-        return response
+        return SimpleNamespace(stop_reason="end_turn")
 
     monkeypatch.setattr(_DummyClient, "prompt", interrupted_prompt)
     try:
@@ -3422,6 +3500,8 @@ def test_acp_step_interrupted_reply_is_saved_but_not_followed_by_next_prompt(
         assert len(replies) == 1
         assert (replies[0].metadata or {}).get("acp_answered_user_id") == q0_id
         assert (replies[0].metadata or {}).get("acp_interrupted") is True
+        # The reply the agent produced is kept, not an empty placeholder.
+        assert replies[0].content == "hello world"
         assert not any((m.metadata or {}).get("acp_prompt_sent") for m in messages)
         assert _questions_prompted(created, {"q0", "q1"}) == ["q0"]
         # The replacement owns the reservation and the completion events.
