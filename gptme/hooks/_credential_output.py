@@ -420,14 +420,31 @@ def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
     """Detect here-string shell code when the parser dropped the `<<<` operator.
 
     Only called for a redirected_statement whose body is a shell reading stdin,
-    so any `<<<` in the statement text feeds that shell. Recover the operand
+    so a real `<<<` in the statement text feeds that shell. Recover the operand
     from the raw text because tree-sitter-bash loses it after another redirect.
+    A `<<<` inside a comment or a heredoc body is not redirect syntax, so skip
+    those spans: `bash <<'EOF'\\n# <<< bash -x\\nEOF` runs only a comment.
     """
-    text = (node.text or b"").decode()
-    idx = text.find("<<<")
-    if idx < 0:
-        return None
-    operand = text[idx + 3 :].strip()
+    text = node.text or b""
+    excluded: list[tuple[int, int]] = []
+    pending = list(node.named_children)
+    while pending:
+        child = pending.pop()
+        if child.type in {"heredoc_body", "comment"}:
+            excluded.append(
+                (child.start_byte - node.start_byte, child.end_byte - node.start_byte)
+            )
+        pending.extend(child.named_children)
+    idx = -1
+    search_from = 0
+    while True:
+        idx = text.find(b"<<<", search_from)
+        if idx < 0:
+            return None
+        if not any(start <= idx < end for start, end in excluded):
+            break
+        search_from = idx + 3
+    operand = text[idx + 3 :].decode().strip()
     try:
         parts = shlex.split(operand)
     except ValueError:
@@ -479,14 +496,18 @@ def credential_output_reason(
             if words and PurePosixPath(words[0]).name in _SHELLS:
                 _, _, stdin_code = _shell_options(words[1:])
                 if stdin_code:
-                    shell = PurePosixPath(words[0]).name
+                    # A child shell only governs its own code. Reassigning the
+                    # enclosing `shell` would re-check earlier siblings under
+                    # the wrong shell: `zsh -c 'typeset TOKEN; bash <<EOF...'`
+                    # must still apply zsh's named-value printing rule.
+                    child_shell = PurePosixPath(words[0]).name
                     for redirect in node.named_children:
                         for child in redirect.named_children:
                             if child.type == "heredoc_body":
                                 if reason := credential_output_reason(
                                     (child.text or b"").decode(),
                                     depth + 1,
-                                    shell=shell,
+                                    shell=child_shell,
                                 ):
                                     return reason
                     # tree-sitter-bash drops the `<<<` operator when it follows
@@ -494,7 +515,7 @@ def credential_output_reason(
                     # plus a plain file_redirect, so the here-string never
                     # appears as a herestring_redirect node. Recover the operand
                     # from the raw statement text instead.
-                    if reason := _herestring_raw_reason(node, depth, shell=shell):
+                    if reason := _herestring_raw_reason(node, depth, shell=child_shell):
                         return reason
         pending.extend(node.named_children)
     return None

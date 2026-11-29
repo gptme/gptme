@@ -206,6 +206,9 @@ from gptme.tools.base import ToolUse
         "bash 2>&1 <<< printenv",
         "bash 2>/tmp/err <<< 'env'",
         "bash 2>&1 <<< 'printenv'",
+        # A child shell must not change how its earlier siblings are checked:
+        # the enclosing zsh script still prints the named value on `typeset`.
+        "zsh -c 'typeset GITHUB_TOKEN; bash <<EOF\n:\nEOF'",
         # Wrappers that run their operand.
         "command -p env",
         "exec -a foo env",
@@ -359,6 +362,8 @@ def test_credential_output_is_blocked(command, monkeypatch):
         "bash <<< 'echo hi'",
         "cat <<< 'env'",
         "bash 2>&1 <<< 'echo hi'",
+        # A `<<<` inside a comment or heredoc body is not redirect syntax.
+        "bash <<'EOF'\n# <<< bash -x\nEOF",
         # With -c or a script operand the here-string is stdin data, not code.
         "bash -c 'cat' <<< 'printenv'",
         "bash -c 'cat' 2>&1 <<< 'printenv'",
