@@ -176,6 +176,7 @@ def _path_spellings(expanded: str, workspace: Path | None = None) -> list[str]:
 
 
 _ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
+_ENV_TEMPLATE_WORDS = frozenset({"example", "sample", "template", "dist"})
 
 
 def _is_secret_path(path: str, workspace: Path | None = None) -> bool:
@@ -236,7 +237,10 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
         or basename.startswith((".env.", ".env-", ".env_"))
         or (basename.endswith(".env") and len(basename) > len(".env"))
     ):
-        return not basename.endswith(_ENV_TEMPLATE_SUFFIXES)
+        # Templates are exempt whether the marker is dot-, dash- or
+        # underscore-separated: .env.example, .env-example and .env_sample are
+        # all checked-in placeholders, not live secrets.
+        return re.split(r"[._-]", basename)[-1] not in _ENV_TEMPLATE_WORDS
     return False
 
 

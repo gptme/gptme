@@ -108,6 +108,8 @@ class TestIsSecretPath:
             "staging.env",
             ".env-staging",
             ".env_local",
+            # Dash/underscore markers are not template words on their own.
+            ".env-production",
         ],
     )
     def test_dot_env_environment_variants(self, name):
@@ -127,6 +129,10 @@ class TestIsSecretPath:
             ".env.local.template",
             ".env-staging.example",
             "prod.env.sample",
+            # Dash/underscore-separated template markers are placeholders too.
+            ".env-example",
+            ".env_example",
+            ".env_sample",
             "dotenv",
             "venv",
         ],

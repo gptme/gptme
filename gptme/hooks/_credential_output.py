@@ -416,6 +416,27 @@ def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None
     return None
 
 
+def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
+    """Detect here-string shell code when the parser dropped the `<<<` operator.
+
+    Only called for a redirected_statement whose body is a shell reading stdin,
+    so any `<<<` in the statement text feeds that shell. Recover the operand
+    from the raw text because tree-sitter-bash loses it after another redirect.
+    """
+    text = (node.text or b"").decode()
+    idx = text.find("<<<")
+    if idx < 0:
+        return None
+    operand = text[idx + 3 :].strip()
+    try:
+        parts = shlex.split(operand)
+    except ValueError:
+        parts = operand.split()
+    if not parts:
+        return None
+    return credential_output_reason(" ".join(parts), depth + 1, shell=shell)
+
+
 def credential_output_reason(
     command: str, depth: int = 0, shell: str = "bash"
 ) -> str | None:
@@ -458,14 +479,22 @@ def credential_output_reason(
             if words and PurePosixPath(words[0]).name in _SHELLS:
                 _, _, stdin_code = _shell_options(words[1:])
                 if stdin_code:
+                    shell = PurePosixPath(words[0]).name
                     for redirect in node.named_children:
                         for child in redirect.named_children:
                             if child.type == "heredoc_body":
                                 if reason := credential_output_reason(
                                     (child.text or b"").decode(),
                                     depth + 1,
-                                    shell=PurePosixPath(words[0]).name,
+                                    shell=shell,
                                 ):
                                     return reason
+                    # tree-sitter-bash drops the `<<<` operator when it follows
+                    # another redirect: `bash 2>&1 <<< env` parses as an ERROR
+                    # plus a plain file_redirect, so the here-string never
+                    # appears as a herestring_redirect node. Recover the operand
+                    # from the raw statement text instead.
+                    if reason := _herestring_raw_reason(node, depth, shell=shell):
+                        return reason
         pending.extend(node.named_children)
     return None

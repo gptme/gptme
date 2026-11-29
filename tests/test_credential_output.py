@@ -201,6 +201,11 @@ from gptme.tools.base import ToolUse
         "sudo bash <<< 'env'",
         "env bash <<< printenv",
         "command -p bash <<< env",
+        # A here-string after another redirect still feeds the shell; the
+        # parser loses the operator, so it must be recovered from the text.
+        "bash 2>&1 <<< printenv",
+        "bash 2>/tmp/err <<< 'env'",
+        "bash 2>&1 <<< 'printenv'",
         # Wrappers that run their operand.
         "command -p env",
         "exec -a foo env",
@@ -353,8 +358,10 @@ def test_credential_output_is_blocked(command, monkeypatch):
         "zsh -c 'unsetopt xtrace'",
         "bash <<< 'echo hi'",
         "cat <<< 'env'",
+        "bash 2>&1 <<< 'echo hi'",
         # With -c or a script operand the here-string is stdin data, not code.
         "bash -c 'cat' <<< 'printenv'",
+        "bash -c 'cat' 2>&1 <<< 'printenv'",
         "bash script.sh <<< env",
         "command -v env",
         "command -V printenv",
