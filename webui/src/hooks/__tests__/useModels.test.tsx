@@ -14,8 +14,15 @@ jest.mock('@/contexts/ApiContext', () => ({
 }));
 jest.mock('@/utils/connectionConfig', () => ({ isDemoMode: () => false }));
 
-function setup() {
+function setup(withAppMutationDefaults = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (withAppMutationDefaults) {
+    // Mirror App.tsx: every mutation invalidates all queries on success.
+    client.setDefaultOptions({
+      queries: { retry: false },
+      mutations: { onSuccess: () => void client.invalidateQueries() },
+    });
+  }
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -573,4 +580,64 @@ it('does not overwrite a newer Settings default with a delayed save response', a
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
   expect(composer.result.current.defaultModel).toBe('settings/model');
+});
+
+it('serializes default-model saves from separate consumers', async () => {
+  const { wrapper } = setup();
+  const composer = renderHook(() => useModels(), { wrapper });
+  const settings = renderHook(() => useModels(), { wrapper });
+  await waitFor(() => expect(composer.result.current.defaultModel).toBe('initial/model'));
+  let finishFirst!: (value: unknown) => void;
+  mockFetch.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishFirst = resolve;
+    })
+  );
+  let first!: ReturnType<typeof composer.result.current.saveDefaultModel>;
+  let second!: ReturnType<typeof settings.result.current.saveDefaultModel>;
+  act(() => {
+    first = composer.result.current.saveDefaultModel('model/A');
+    second = settings.result.current.saveDefaultModel('model/B');
+  });
+  await waitFor(() =>
+    expect(mockFetch).toHaveBeenCalledWith(
+      'http://models.test/api/v2/user/default-model',
+      expect.objectContaining({ body: JSON.stringify({ model: 'model/A' }) })
+    )
+  );
+  // A restart-required save publishes its own model without a confirming read,
+  // so a late first save would overwrite the second one in every consumer.
+  await act(async () => {
+    finishFirst({ ok: true, json: async () => ({ restart_required: true }) });
+    await Promise.all([first, second]);
+  });
+  await waitFor(() => expect(composer.result.current.defaultModel).toBe('model/B'));
+  expect(settings.result.current.defaultModel).toBe('model/B');
+});
+
+it('keeps a restart-required default after the inherited success refresh', async () => {
+  const { wrapper } = setup(true);
+  const composer = renderHook(() => useModels(), { wrapper });
+  await waitFor(() => expect(composer.result.current.defaultModel).toBe('initial/model'));
+
+  // The running server keeps reporting the old default until it restarts.
+  mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/default-model') && init?.method === 'POST') {
+      return { ok: true, json: async () => ({ restart_required: true }) };
+    }
+    return {
+      ok: true,
+      json: async () => ({ models: [], default: 'initial/model', favorites: [], recommended: [] }),
+    };
+  });
+
+  await act(async () => {
+    expect(await composer.result.current.saveDefaultModel('restart/model')).toEqual({
+      ok: true,
+      restartRequired: true,
+    });
+    // Let the app-wide mutation onSuccess invalidation refetch settle.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  await waitFor(() => expect(composer.result.current.defaultModel).toBe('restart/model'));
 });
