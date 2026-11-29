@@ -693,20 +693,20 @@ This is a major goal of the project, and it is important to keep in mind that th
 make[2]: Entering directory '/home/runner/work/gptme/gptme'
 Benchmarking import time for gptme
 time uv run python -X importtime -m gptme --model openai --non-interactive 2&gt;&amp;1 | grep "import time" | cut -d'|' -f 2- | sort -n | tail -n 10
-     148828 |       anthropic.lib.vertex._client
-     148932 |     anthropic.lib.vertex
-     180022 |     anthropic.types
-     195694 | gptme.chat
-     245256 |           anthropic.types.beta
-     245296 |         anthropic.types.beta.beta_message
-     247133 |       anthropic.lib.middleware._fallbacks
-     247224 |     anthropic.lib.middleware
-     672300 |   anthropic
-     672322 | anthropic._types
+     162182 |       anthropic.lib.vertex._client
+     162305 |     anthropic.lib.vertex
+     193697 |     anthropic.types
+     199539 | gptme.chat
+     259098 |           anthropic.types.beta
+     259147 |         anthropic.types.beta.beta_message
+     261262 |       anthropic.lib.middleware._fallbacks
+     261375 |     anthropic.lib.middleware
+     720344 |   anthropic
+     720366 | anthropic._types
 
-real	0m1.644s
-user	0m1.251s
-sys	0m0.172s
+real	0m1.490s
+user	0m1.343s
+sys	0m0.159s
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
 </div>
@@ -714,23 +714,21 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 make[2]: Entering directory '/home/runner/work/gptme/gptme'
 Benchmarking startup time for gptme
 Benchmark 1: import gptme.cli.main
-  Time (mean ± σ):      78.2 ms ±   1.3 ms    [User: 70.1 ms, System: 8.0 ms]
-  Range (min … max):    76.2 ms …  80.2 ms    10 runs
+  Time (mean ± σ):      83.3 ms ±   3.1 ms    [User: 72.5 ms, System: 10.7 ms]
+  Range (min … max):    80.6 ms …  89.4 ms    10 runs
  
 Benchmark 2: gptme --help
-  Time (mean ± σ):      1.232 s ±  0.016 s    [User: 1.133 s, System: 0.098 s]
-  Range (min … max):    1.210 s …  1.252 s    10 runs
+  Time (mean ± σ):      1.304 s ±  0.047 s    [User: 1.199 s, System: 0.105 s]
+  Range (min … max):    1.253 s …  1.409 s    10 runs
  
 Benchmark 3: full start/exit cycle
-  Time (mean ± σ):      2.685 s ±  0.108 s    [User: 2.802 s, System: 1.008 s]
-  Range (min … max):    2.618 s …  2.982 s    10 runs
- 
-  Warning: Statistical outliers were detected. Consider re-running this benchmark on a quiet system without any interferences from other programs. It might help to use the '--warmup' or '--prepare' options.
+  Time (mean ± σ):      2.715 s ±  0.031 s    [User: 2.849 s, System: 1.041 s]
+  Range (min … max):    2.683 s …  2.785 s    10 runs
  
 Summary
   import gptme.cli.main ran
-   15.75 ± 0.32 times faster than gptme --help
-   34.33 ± 1.49 times faster than full start/exit cycle
+   15.65 ± 0.82 times faster than gptme --help
+   32.60 ± 1.28 times faster than full start/exit cycle
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
 </div>
@@ -814,6 +812,7 @@ gptme/util/__init__.py                                         37             33
 gptme/llm/llm_openai_models_deprecated.py                       5             14            157
 gptme/peers.py                                                 21             39            154
 gptme/lessons/skill_commands.py                                47             58            149
+gptme/util/master_context.py                                   43             57            148
 gptme/llm/request_limits.py                                    28             20            135
 gptme/util/replay.py                                           42             49            130
 gptme/util/program_status.py                                   32             46            128
@@ -824,7 +823,6 @@ gptme/llm/llm_anthropic_models_deprecated.py                    5             19
 gptme/llm/llm_openrouter_subscription.py                       35             43            113
 gptme/lessons/matcher.py                                       41             56            112
 gptme/util/interrupt.py                                        49             39            108
-gptme/util/master_context.py                                   37             57            108
 gptme/util/context_budget.py                                   21             67            103
 gptme/util/context_measurement.py                              18             26            100
 gptme/__version__.py                                           21             17             95
@@ -866,7 +864,7 @@ gptme/util/stdio.py                                             8              9
 gptme/util/rich_text.py                                         6             10              7
 gptme/llm/constants.py                                          2              6              5
 -----------------------------------------------------------------------------------------------
-SUM:                                                         7507          11892          34026
+SUM:                                                         7513          11892          34066
 -----------------------------------------------------------------------------------------------
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
@@ -1077,7 +1075,7 @@ File                                                               blank        
 ------------------------------------------------------------------------------------------------------
 tests/test_subagent_unit.py                                         1674            791           6936
 tests/test_server_v2.py                                             1146            471           5410
-tests/test_auto_compact.py                                          1232            628           4439
+tests/test_auto_compact.py                                          1241            631           4509
 tests/test_llm_openai.py                                            1010            590           4230
 tests/test_tui.py                                                    705            377           3456
 tests/test_server_v2_sessions.py                                     456            296           3254
@@ -1193,6 +1191,7 @@ tests/test_server_subscription_connect.py                            160        
 tests/test_tui_completion.py                                          82             11            582
 tests/test_llm_grok_subscription.py                                  141             40            581
 tests/test_tools_request_tool_change.py                              117             43            578
+tests/test_overflow_recovery.py                                       77              8            576
 tests/test_served_model_metadata.py                                  116             26            574
 tests/test_util_hooks.py                                             116            113            554
 tests/test_memory_index_policy.py                                     98             39            551
@@ -1214,7 +1213,6 @@ tests/test_capabilities_export.py                                     65        
 tests/test_workspace_api.py                                          116             22            508
 tests/test_provider_plugins.py                                       110             43            501
 tests/test_subagent_worktree_isolation.py                            159             86            501
-tests/test_overflow_recovery.py                                       72              8            498
 tests/test_skill_installer.py                                        142            155            494
 tests/test_config_workspace_publication.py                            79             14            492
 tests/test_conversations.py                                           70             44            492
@@ -1799,7 +1797,7 @@ tests/test_screenshot.py                                               9        
 tests/fixtures/review/v2_minimal.json                                  0              0             11
 tests/retry_compat.py                                                  8             22              6
 ------------------------------------------------------------------------------------------------------
-SUM:                                                               64027          36914         267492
+SUM:                                                               64041          36917         267640
 ------------------------------------------------------------------------------------------------------
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
@@ -1842,7 +1840,7 @@ File                                                                            
 -------------------------------------------------------------------------------------------------------------------------------
 tests/test_subagent_unit.py                                                                  1674            791           6936
 tests/test_server_v2.py                                                                      1146            471           5410
-tests/test_auto_compact.py                                                                   1232            628           4439
+tests/test_auto_compact.py                                                                   1241            631           4509
 tests/test_llm_openai.py                                                                     1010            590           4230
 gptme/tui/app.py                                                                              617           1200           4048
 gptme/server/api_v2.py                                                                        567            556           3481
@@ -2028,6 +2026,7 @@ tests/test_tui_completion.py                                                    
 gptme/cli/cmd_chats.py                                                                        112            102            581
 tests/test_llm_grok_subscription.py                                                           141             40            581
 tests/test_tools_request_tool_change.py                                                       117             43            578
+tests/test_overflow_recovery.py                                                                77              8            576
 tests/test_served_model_metadata.py                                                           116             26            574
 gptme/server/acp_session_runtime.py                                                            79            191            573
 gptme/server/a2a_api.py                                                                       104             59            570
@@ -2061,11 +2060,10 @@ gptme/hooks/registry.py                                                         
 tests/test_capabilities_export.py                                                              65             27            508
 tests/test_workspace_api.py                                                                   116             22            508
 gptme/server/workspace_api.py                                                                 104            112            503
-gptme/tools/autocompact/hook.py                                                                60            168            501
+gptme/tools/autocompact/hook.py                                                                60            169            502
 tests/test_provider_plugins.py                                                                110             43            501
 tests/test_subagent_worktree_isolation.py                                                     159             86            501
 gptme/tools/lessons.py                                                                        130            151            500
-tests/test_overflow_recovery.py                                                                72              8            498
 gptme/dataset/trajectory_to_env.py                                                             95            140            495
 tests/test_skill_installer.py                                                                 142            155            494
 tests/test_config_workspace_publication.py                                                     79             14            492
@@ -2129,9 +2127,9 @@ gptme/cli/auth.py                                                               
 gptme/cli/cmd_service.py                                                                      130            377            415
 tests/test_server_artifacts.py                                                                 66             32            415
 tests/test_preview_proxy.py                                                                   104             47            414
+gptme/tools/autocompact/engine.py                                                              92            190            411
 tests/test_profiles.py                                                                         91             39            411
 tests/test_python_conversation_isolation.py                                                   106             17            411
-gptme/tools/autocompact/engine.py                                                              91            199            410
 tests/test_tui_child_review.py                                                                 46             11            410
 gptme/llm/llm_grok_subscription.py                                                            101             93            409
 tests/test_tools_precommit_paths.py                                                            56             25            407
@@ -2497,8 +2495,8 @@ tests/test_file_selector_integration.py                                         
 tests/test_tools_convert_docx.py                                                               33              3            186
 tests/test_tui_conversation_name.py                                                            48             15            186
 gptme/eval/suites/practical14.py                                                               64             52            185
+gptme/tools/autocompact/recovery.py                                                            25             37            185
 tests/test_tools_convert_docx_literals.py                                                      19              3            185
-gptme/tools/autocompact/recovery.py                                                            25             37            184
 tests/test_chats_matching_snippets.py                                                          13              6            184
 tests/test_native_tool_names.py                                                                28              1            184
 tests/test_read_only_profiles.py                                                               41              3            184
@@ -2560,6 +2558,7 @@ tests/test_util_cost.py                                                         
 gptme/cli/cmd_dataset.py                                                                       26             31            162
 gptme/llm/_degeneration.py                                                                     41             74            162
 gptme/cli/cmd_explain.py                                                                       33             26            161
+gptme/tools/autocompact/handlers.py                                                            32             33            161
 tests/test_ci_draft_skip.py                                                                    36             36            161
 gptme/util/__init__.py                                                                         37             33            160
 tests/test_acp_protocol_logging.py                                                             56             15            160
@@ -2568,7 +2567,6 @@ gptme/commands/account.py                                                       
 gptme/eval/suites/practical3.py                                                                27             19            158
 tests/test_acp_stdout.py                                                                       76             37            158
 gptme/llm/llm_openai_models_deprecated.py                                                       5             14            157
-gptme/tools/autocompact/handlers.py                                                            32             33            157
 gptme/tools/subagent/drain.py                                                                  34             54            157
 tests/test_tools_convert_orientation.py                                                        34             11            157
 tests/test_commands_account.py                                                                 37              6            156
@@ -2591,13 +2589,14 @@ gptme/lessons/skill_commands.py                                                 
 gptme/server/client.py                                                                         63             79            149
 tests/test_backtrack_identity.py                                                               29              4            149
 tests/test_tools_gh_merge_guards.py                                                            18              1            149
+gptme/tools/autocompact/context_provider.py                                                    51             58            148
+gptme/util/master_context.py                                                                   43             57            148
 tests/fixtures/provider_test_scaffold.py                                                       76             68            148
 tests/test_util_install.py                                                                     34             31            148
 gptme/eval/agents/__init__.py                                                                  24             15            147
 gptme/hooks/token_awareness.py                                                                 47             50            147
 tests/test_master_context.py                                                                   39             24            147
 gptme/acp/__main__.py                                                                          52             57            146
-gptme/tools/autocompact/context_provider.py                                                    51             58            146
 tests/test_tools_watch_timer_deadline.py                                                       20              2            146
 tests/test_tui_output_collapse.py                                                              20              4            145
 gptme/hooks/server_elicit.py                                                                   58             71            144
@@ -2717,7 +2716,6 @@ tests/test_computer_run_task_cli.py                                             
 gptme/logmanager/conv_checkpoints.py                                                           28             33            108
 gptme/tools/choice.py                                                                          32             44            108
 gptme/util/interrupt.py                                                                        49             39            108
-gptme/util/master_context.py                                                                   37             57            108
 tests/test_browser_session_persistence.py                                                      62             33            108
 tests/test_cost_awareness_delayed_warning.py                                                   42             32            108
 tests/test_restart_argv.py                                                                      9              3            108
@@ -3103,7 +3101,7 @@ gptme/dataset/__init__.py                                                       
 gptme/oauth/__init__.py                                                                         1              4              0
 gptme/tui/__init__.py                                                                           4             12              0
 -------------------------------------------------------------------------------------------------------------------------------
-SUM:                                                                                       100282          91515         430835
+SUM:                                                                                       100303          91510         431032
 -------------------------------------------------------------------------------------------------------------------------------
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
@@ -3118,8 +3116,8 @@ make[2]: Entering directory '/home/runner/work/gptme/gptme'
 
 Project Overview:
   Files: 1266
-  Total blocks: 28361
-  Average complexity: 4.093684989950989
+  Total blocks: 28365
+  Average complexity: 4.094447382337387
 
 Most Complex Functions (D+):
   gptme/util/redact.py
@@ -3565,7 +3563,7 @@ Most Complex Functions (D+):
 Largest Files (&gt;300 SLOC):
   6938 tests/test_subagent_unit.py
   5430 tests/test_server_v2.py
-  4480 tests/test_auto_compact.py
+  4550 tests/test_auto_compact.py
   4384 gptme/tui/app.py
   4244 tests/test_llm_openai.py
   3482 gptme/server/api_v2.py
@@ -3759,6 +3757,7 @@ Largest Files (&gt;300 SLOC):
    581 gptme/cli/cmd_chats.py
    578 tests/test_tools_request_tool_change.py
    576 tests/test_served_model_metadata.py
+   576 tests/test_overflow_recovery.py
    574 gptme/server/a2a_api.py
    573 gptme/server/acp_session_runtime.py
    571 gptme/tools/subagent/__init__.py
@@ -3786,14 +3785,13 @@ Largest Files (&gt;300 SLOC):
    520 gptme/tools/lessons.py
    515 gptme/prompts/workspace.py
    514 tests/test_compaction_native_anthropic.py
-   509 gptme/tools/autocompact/hook.py
+   510 gptme/tools/autocompact/hook.py
    508 tests/test_workspace_api.py
    508 tests/test_capabilities_export.py
    508 gptme/hooks/registry.py
    503 gptme/server/workspace_api.py
    501 tests/test_subagent_worktree_isolation.py
    501 tests/test_provider_plugins.py
-   498 tests/test_overflow_recovery.py
    496 gptme/dataset/trajectory_to_env.py
    493 tests/test_server_voice.py
    492 tests/test_conversations.py
@@ -3864,8 +3862,8 @@ Largest Files (&gt;300 SLOC):
    414 tests/test_preview_proxy.py
    411 tests/test_python_conversation_isolation.py
    411 tests/test_profiles.py
+   411 gptme/tools/autocompact/engine.py
    410 tests/test_tui_child_review.py
-   410 gptme/tools/autocompact/engine.py
    409 gptme/tools/restart.py
    409 gptme/llm/llm_grok_subscription.py
    407 tests/test_tools_precommit_paths.py
@@ -4512,8 +4510,8 @@ Clone found (python)
  - tools/_browser_playwright.py [1385:1 - 1400:43] (16 lines, 61 tokens)
    tools/browser.py [1450:1 - 1465:43]
 Clone found (python)
- - tools/autocompact/engine.py [545:13 - 554:18] (10 lines, 57 tokens)
-   tools/autocompact/engine.py [597:17 - 606:22]
+ - tools/autocompact/engine.py [541:13 - 549:18] (9 lines, 59 tokens)
+   tools/autocompact/engine.py [589:17 - 599:22]
 Clone found (python)
  - tools/autocompact/resume.py [1248:9 - 1254:64] (7 lines, 57 tokens)
    tools/autocompact/resume.py [1467:13 - 1473:68]
@@ -4685,7 +4683,7 @@ Clone found (python)
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ markup     │ 2              │ 488         │ 3271         │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
-│ python     │ 545            │ 255582      │ 1265660      │ 224          │ 2897 (1.13%)     │ 15653 (1.24%)     │
+│ python     │ 545            │ 255630      │ 1265957      │ 224          │ 2896 (1.13%)     │ 15655 (1.24%)     │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ rest       │ 54             │ 14872       │ 131025       │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
@@ -4695,10 +4693,10 @@ Clone found (python)
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ yaml       │ 3              │ 257         │ 1648         │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
-│ Total:     │ 629            │ 274902      │ 1426403      │ 224          │ 2897 (1.05%)     │ 15653 (1.10%)     │
+│ Total:     │ 629            │ 274950      │ 1426700      │ 224          │ 2896 (1.05%)     │ 15655 (1.10%)     │
 └────────────┴────────────────┴─────────────┴──────────────┴──────────────┴──────────────────┴───────────────────┘
 Found 224 clones.
-time: 603.587ms
+time: 591.475ms
 make[3]: Leaving directory '/home/runner/work/gptme/gptme'
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
