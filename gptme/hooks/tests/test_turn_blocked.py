@@ -1,11 +1,14 @@
 """Tests for the TURN_BLOCKED observation event."""
 
+import threading
+import time
 from unittest.mock import patch
 
 import pytest
 
 from gptme.hooks import HookType, get_hooks, register_hook, unregister_hook
 from gptme.hooks.cli_confirm import reset_auto_confirm
+from gptme.hooks.elicitation import ElicitationRequest, FormField, cli_elicit
 from gptme.hooks.types import TurnBlockedData, emit_turn_blocked
 from gptme.tools.base import ToolUse
 
@@ -32,20 +35,32 @@ class TestEmitTurnBlocked:
         assert seen[0].tool == "shell"
 
     def test_async_hook_does_not_block(self):
+        started = threading.Event()
+        release = threading.Event()
         seen: list[TurnBlockedData] = []
-        register_hook(
-            "record-async",
-            HookType.TURN_BLOCKED,
-            lambda data: seen.append(data),
-            async_mode=True,
-        )
 
-        emit_turn_blocked("elicitation", "What is your name?")
+        def slow(data: TurnBlockedData) -> None:
+            started.set()
+            # Hold the callback until the test releases it: a synchronous
+            # emission would block here and fail the timing assertion below.
+            release.wait(timeout=5)
+            seen.append(data)
 
-        # Async hooks run in a background thread; give it a moment.
-        import time
+        register_hook("slow-async", HookType.TURN_BLOCKED, slow, async_mode=True)
 
-        for _ in range(50):
+        try:
+            start = time.monotonic()
+            emit_turn_blocked("elicitation", "What is your name?")
+            elapsed = time.monotonic() - start
+
+            assert elapsed < 1.0, f"emission blocked for {elapsed:.2f}s"
+            assert started.wait(timeout=5), "async hook never started"
+            assert not seen, "emit_turn_blocked ran the hook synchronously"
+        finally:
+            release.set()
+
+        # The background thread appends after the release; wait for it.
+        for _ in range(500):
             if seen:
                 break
             time.sleep(0.01)
@@ -85,3 +100,50 @@ class TestCliConfirmEmitsBeforePrompt:
 
         assert result.action.value == "confirm"
         assert order == ["blocked:shell", "prompt"], order
+
+
+class TestCliElicitEmitsAtInputBoundary:
+    """Notifications fire only when input is actually requested."""
+
+    def _record(self) -> list[TurnBlockedData]:
+        seen: list[TurnBlockedData] = []
+        register_hook("record", HookType.TURN_BLOCKED, lambda data: seen.append(data))
+        return seen
+
+    def test_choice_with_invalid_default_does_not_emit(self):
+        seen = self._record()
+        response = cli_elicit(
+            ElicitationRequest(
+                type="choice", prompt="Pick", options=["a", "b"], default="z"
+            )
+        )
+        assert response.cancelled
+        assert seen == []
+
+    def test_confirmation_with_unsupported_default_does_not_emit(self):
+        seen = self._record()
+        response = cli_elicit(
+            ElicitationRequest(type="confirmation", prompt="Sure?", default="maybe")
+        )
+        assert response.cancelled
+        assert seen == []
+
+    def test_form_emits_once_per_field(self):
+        seen = self._record()
+        with patch("builtins.input", return_value="Bob"):
+            response = cli_elicit(
+                ElicitationRequest(
+                    type="form",
+                    prompt="Who are you?",
+                    fields=[FormField(name="name", prompt="Name")],
+                )
+            )
+        assert not response.cancelled
+        assert len(seen) == 1, [d.summary for d in seen]
+
+    def test_text_emits_before_input(self):
+        seen = self._record()
+        with patch("builtins.input", return_value="Bob"):
+            response = cli_elicit(ElicitationRequest(type="text", prompt="Name"))
+        assert response.value == "Bob"
+        assert [d.summary for d in seen] == ["Name"]

@@ -25,6 +25,7 @@ from ..dirs import get_logs_dir
 from ..hooks import HookType, register_hook
 from ..hooks.confirm import ConfirmationResult
 from ..hooks.registry import HookRegistry, get_registry, set_registry
+from ..hooks.types import emit_turn_blocked
 from ..init import init
 from ..llm.models import get_default_model, set_default_model
 from ..logmanager import LogManager, list_conversations
@@ -671,6 +672,13 @@ class GptmeAgent:
                 send(partial(self._report_tool_call, session_id, tool_call), 5.0)
             except Exception:
                 logger.debug("Failed to report tool call", exc_info=True)
+
+        # Notify out-of-band sinks that the agent is about to block on the human.
+        emit_turn_blocked(
+            "confirmation",
+            f"Approve {tool_use.tool} execution",
+            tool=tool_use.tool,
+        )
 
         try:
             allowed = send(
