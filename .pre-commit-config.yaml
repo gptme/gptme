@@ -18,11 +18,15 @@ repos:
     additional_dependencies: [types-tabulate, types-docutils, tomli, tomli_w, opentelemetry-api, opentelemetry-sdk, prometheus-client, prompt_toolkit, click, pytest, openai==1.101.0, rich, tomlkit, dspy, textual]
     args: [--ignore-missing-imports, --check-untyped-defs]
 - repo: https://github.com/gptme/gptme-contrib
-  rev: 5cb8212422822acd66bcc340017301546fd4997d  # gptme/gptme-contrib#2606
+  rev: 5f3d1f0dc55b0381964b216eb28c89217242b000  # gptme/gptme-contrib#2629
   hooks:
   - id: validate-root-structure
     args: [--config=.github/root-structure-allowlist.yaml]
   - id: file-size-ratchet
+    # New-file rule only: no file at or over 2000 lines unless listed in the
+    # baseline. Growth is not checked and shrinking never requires staging a
+    # baseline edit (ErikBjare/bob#1620).
+    args: [--growth=off]
 - repo: local
   hooks:
   - id: check-rst-formatting
