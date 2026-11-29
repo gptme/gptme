@@ -1804,3 +1804,44 @@ def test_a2a_new_user_turn_preserves_queued_execution(v2_conv, queued):
     assert set(session.pending_tools) == {"manual", queued}
     assert session.step_seq == epoch
     assert session.generating is False
+
+
+def test_a2a_refused_start_does_not_complete_with_previous_reply(v2_conv, monkeypatch):
+    """A refused A2A reservation must not look like the previous turn completed.
+
+    Queued execution makes ``_start_step_thread`` return False with
+    ``generating`` still false. The wait loop would then return immediately
+    and ``_task_from_conversation`` would surface the previous assistant
+    reply as TASK_STATE_COMPLETED.
+    """
+    import gptme.server.session_step as step_mod
+    from gptme.dirs import get_logs_dir
+    from gptme.server import a2a_api
+    from gptme.server.session_models import SessionManager, ToolExecution
+    from gptme.tools.base import ToolUse
+
+    conversation_id = v2_conv["conversation_id"]
+    session = SessionManager.get_session(v2_conv["session_id"])
+    assert session is not None
+    session.pending_tools["auto"] = ToolExecution(
+        tool_id="auto",
+        tooluse=ToolUse("shell", [], "pwd"),
+        auto_confirm=True,
+    )
+    calls: list[int] = []
+
+    def fake_chat_complete(*args, **kwargs):
+        calls.append(1)
+        return "should not run", None
+
+    monkeypatch.setattr(step_mod, "_chat_complete", fake_chat_complete)
+    monkeypatch.setattr(a2a_api, "_resolve_model", lambda cfg: "openai/mock-model")
+
+    with pytest.raises(a2a_api.A2AError) as excinfo:
+        a2a_api._run_task_blocking(conversation_id, session)
+
+    assert excinfo.value.reason == "TASK_BUSY"
+    assert calls == []
+    assert "auto" in session.pending_tools
+    assert session.generating is False
+    assert not (get_logs_dir() / conversation_id / "a2a_failed.json").exists()
