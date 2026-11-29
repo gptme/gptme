@@ -440,7 +440,10 @@ def _install_local_skill(
         staging = Path(tempfile.mkdtemp(prefix=".skill-install-", dir=skills_dir))
         copied = staging / "new"
         backup = staging / "old"
-        manifest_path = get_manifest_path()
+        # Publish to the symlink's target: replacing the link itself would turn
+        # a manifest kept elsewhere (dotfiles, a persistent volume) into a local
+        # file. realpath() also accepts a target that does not exist yet.
+        manifest_path = Path(os.path.realpath(get_manifest_path()))
         manifest_staging = Path(
             tempfile.mkdtemp(prefix=".skill-manifest-", dir=manifest_path.parent)
         )
