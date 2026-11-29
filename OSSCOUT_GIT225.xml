@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="2" time="1.226" timestamp="2026-11-29T14:05:46.839434+00:00" hostname="ip-10-0-141-182"><testcase classname="tests.test_skill_install_git" name="test_git_clone_separates_positionals" time="0.992" /><testcase classname="tests.test_skill_install_git" name="test_sparse_checkout_separates_fragment" time="0.031"><failure message="AssertionError: assert [] == [['set', '--', '-sample']]&#10;  &#10;  Right contains one more item: ['set', '--', '-sample']&#10;  &#10;  Full diff: (-: missing in left side, +: extra in left side)&#10;  + []&#10;  - [&#10;  -     [&#10;  -         'set',&#10;  -         '--',&#10;  -         '-sample',&#10;  -     ],&#10;  - ]">tmp_path = PosixPath('/tmp/pytest-of-runner/pytest-5/test_sparse_checkout_separates0')
+mocker = &lt;pytest_mock.plugin.MockerFixture object at 0x70336bdb0f50&gt;
+
+    def test_sparse_checkout_separates_fragment(
+        tmp_path: Path, mocker: MockerFixture
+    ) -&gt; None:
+        repo = make_repo(
+            tmp_path / "repo",
+            {"README.md": "Skill repository\n", "-sample/SKILL.md": skill_md("sample")},
+        )
+        run = mocker.spy(installer.subprocess, "run")
+        source = f"{repo.as_uri()}#-sample"
+    
+        result = CliRunner().invoke(skills, ["install", source])
+    
+        sparse_calls = [
+            call.args[0][2:]
+            for call in run.call_args_list
+            if call.args[0][1] == "sparse-checkout"
+        ]
+&gt;       assert sparse_calls == [["set", "--", "-sample"]]
+E       AssertionError: assert [] == [['set', '--', '-sample']]
+E         
+E         Right contains one more item: ['set', '--', '-sample']
+E         
+E         Full diff: (-: missing in left side, +: extra in left side)
+E         + []
+E         - [
+E         -     [
+E         -         'set',
+E         -         '--',
+E         -         '-sample',
+E         -     ],
+E         - ]
+
+tests/test_skill_install_git.py:125: AssertionError</failure></testcase></testsuite></testsuites>
