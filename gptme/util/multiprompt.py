@@ -5,7 +5,6 @@ previous turn finishes.
 """
 
 from ..constants import MULTIPROMPT_SEPARATOR
-from .content import normalize_prompt_text
 
 
 def group_prompt_args(prompts: list[str] | tuple[str, ...]) -> list[str]:
@@ -15,7 +14,7 @@ def group_prompt_args(prompts: list[str] | tuple[str, ...]) -> list[str]:
     ``"\\n\\n-"`` would also match Markdown list items and truncate turns.
     """
     if len(prompts) == 1:
-        return [text] if (text := normalize_prompt_text(prompts[0])) else []
+        return [prompts[0].strip()] if prompts[0].strip() else []
 
     grouped: list[str] = []
     current: list[str] = []
@@ -26,4 +25,4 @@ def group_prompt_args(prompts: list[str] | tuple[str, ...]) -> list[str]:
         else:
             current.append(prompt)
     grouped.append("\n\n".join(current))
-    return [text for group in grouped if (text := normalize_prompt_text(group))]
+    return [stripped for group in grouped if (stripped := group.strip())]

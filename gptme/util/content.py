@@ -20,14 +20,6 @@ def is_message_command(content: str) -> bool:
     return first_word.count("/") == 1
 
 
-def normalize_prompt_text(text: str) -> str:
-    """Trim prompts while preserving the literal argument to /delete and /rm."""
-    text = text.lstrip()
-    if text and text.split(maxsplit=1)[0] in ("/delete", "/rm"):
-        return text
-    return text.rstrip()
-
-
 def extract_content_summary(content: str, max_words: int = 100) -> str:
     """
     Extract a summary from message content.

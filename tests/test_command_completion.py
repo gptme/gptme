@@ -1,6 +1,7 @@
 """Tests for command argument completion."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -84,6 +85,34 @@ def test_delete_completes_literal_ids_after_prefix(
             "--force-chat"
         ]
     assert _complete_delete("--fo", ["draft"]) == []
+
+
+@pytest.mark.parametrize("prefix", ["--force", "-f", "--"])
+def test_delete_completion_inserts_explicit_literal_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+    conv_id = f"{prefix} retained draft"
+    LogManager.load(tmp_path / conv_id, create=True).write()
+
+    assert f"-- {conv_id}" in {value for value, _ in _complete_delete("", [])}
+    assert conv_id in {value for value, _ in _complete_delete("", ["--"])}
+
+
+def test_delete_completion_skips_ids_with_edge_whitespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gptme import logmanager
+
+    monkeypatch.setattr(
+        logmanager,
+        "list_conversations",
+        lambda *, limit: [
+            SimpleNamespace(id="draft", name="Draft"),
+            SimpleNamespace(id="draft ", name="Draft with space"),
+        ],
+    )
+    assert {value for value, _ in _complete_delete("draft", [])} == {"draft"}
 
 
 def test_plugin_completer_subcommands():

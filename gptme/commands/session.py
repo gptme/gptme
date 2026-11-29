@@ -3,7 +3,6 @@ Session management commands: log, undo, edit, rename, fork, delete, exit, restar
 """
 
 import os
-import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -99,9 +98,19 @@ def _complete_delete(partial: str, prev_args: list[str]) -> list[tuple[str, str]
     # Get recent conversations
     conversations = list_conversations(limit=20)
     return [
-        (conv.id, conv.name or "")
+        (
+            f"-- {conv.id}"
+            if not prev_args and conv.id.split(maxsplit=1)[0] in _DELETE_PREFIXES
+            else conv.id,
+            conv.name or "",
+        )
         for conv in conversations
-        if conv.id.startswith(partial) or conv.name.lower().startswith(partial.lower())
+        if conv.id
+        and conv.id == conv.id.strip()
+        and (
+            conv.id.startswith(partial)
+            or (conv.name or "").lower().startswith(partial.lower())
+        )
     ]
 
 
@@ -139,12 +148,12 @@ def cmd_delete(ctx: CommandContext) -> None:
     """
     from ..logmanager import delete_conversation, list_conversations  # fmt: skip
 
-    # Consume at most one leading flag or terminator and its single separator.
-    conv_id = ctx.full_args
-    first = re.split(r"\s", conv_id, maxsplit=1)[0]
+    # Consume at most one leading option. Keep all internal ID whitespace.
+    conv_id = ctx.full_args.strip()
+    first = conv_id.split(maxsplit=1)[0] if conv_id else ""
     force = first in _DELETE_FORCE_FLAGS
     if first in _DELETE_PREFIXES:
-        conv_id = conv_id[len(first) + 1 :]
+        conv_id = conv_id[len(first) :].lstrip()
 
     if not conv_id:
         # List conversations to help user find the ID

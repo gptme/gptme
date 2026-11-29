@@ -1642,16 +1642,6 @@ def test_stdin(args: list[str], runner: CliRunner):
     assert result.exit_code == 0
 
 
-def test_group_prompt_args_preserves_delete_arguments() -> None:
-    assert cli._group_prompt_args((" /delete --force draft ",)) == [
-        "/delete --force draft "
-    ]
-    assert cli._group_prompt_args((" first ", "-", "/rm draft ")) == [
-        "first",
-        "/rm draft ",
-    ]
-
-
 def test_group_prompt_args_preserves_markdown_list() -> None:
     prompt = "Investigate this item:\n\n- **Repo**: gptme/gptme\n- **PR**: #123"
 

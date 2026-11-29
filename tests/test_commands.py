@@ -668,6 +668,28 @@ class TestBuiltinCommands:
             f"Delete conversation '{literal_id}'? This cannot be undone. [y/N] "
         )
 
+    def test_delete_accepts_separator_whitespace_with_log_manager(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from gptme.logmanager import LogManager
+
+        monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+        selected = tmp_path / "draft notes"
+        neighbor = tmp_path / "draft"
+        for logdir in (selected, neighbor):
+            LogManager.load(logdir, create=True).write()
+
+        manager = LogManager.load(tmp_path / "current", create=True)
+        msg = Message("user", "/delete --   draft notes  ")
+        manager.append(msg)
+        with patch("builtins.input", return_value="yes") as confirm:
+            assert execute_cmd(msg, manager)
+        assert not selected.exists()
+        assert neighbor.is_dir()
+        confirm.assert_called_once_with(
+            "Delete conversation 'draft notes'? This cannot be undone. [y/N] "
+        )
+
     @pytest.mark.parametrize(
         ("command_text", "conv_id", "force"),
         [
@@ -679,8 +701,8 @@ class TestBuiltinCommands:
             ("/delete -- --force", "--force", False),
             ("/delete --force-chat", "--force-chat", False),
             ("/delete old --force notes", "old --force notes", False),
-            ("/delete  --force notes ", " --force notes ", False),
-            ("/delete --force  draft ", " draft ", True),
+            ("/delete  notes ", "notes", False),
+            ("/delete --force  draft ", "draft", True),
         ],
     )
     def test_delete_parses_only_a_leading_flag(
