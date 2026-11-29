@@ -224,6 +224,11 @@ def server_elicit_hook(
             f"Server elicitation hook: emitted SSE event for elicit {elicit_id}"
         )
 
+        # Notify out-of-band sinks that the agent is about to block on the human.
+        from .types import emit_turn_blocked
+
+        emit_turn_blocked("elicitation", request.prompt)
+
         # Wait for resolution (with timeout to prevent infinite blocking)
         if not pending.event.wait(timeout=3600):  # 1 hour timeout
             logger.warning(f"Server elicitation timed out for {elicit_id}")

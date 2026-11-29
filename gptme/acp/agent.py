@@ -25,6 +25,7 @@ from ..dirs import get_logs_dir
 from ..hooks import HookType, register_hook
 from ..hooks.confirm import ConfirmationResult
 from ..hooks.registry import HookRegistry, get_registry, set_registry
+from ..hooks.types import emit_turn_blocked
 from ..init import init
 from ..llm.models import get_default_model, set_default_model
 from ..logmanager import LogManager, list_conversations
@@ -535,6 +536,19 @@ class GptmeAgent:
         # Capture the turn before awaiting: cancel() may remove its registry
         # entry while a ready permission answer is still queued on the loop.
         turn = self._active_turns.get(session_id)
+
+        # Only now do we know the client will actually be asked: auto mode and
+        # cached policies returned above without prompting. Notify out-of-band
+        # sinks that the agent is about to block on the human.
+        tool_name = (
+            tool_call.raw_input.get("tool") if tool_call.raw_input else None
+        ) or tool_call.kind.value
+        emit_turn_blocked(
+            "confirmation",
+            f"Approve {tool_name} execution",
+            tool=str(tool_name),
+        )
+
         # Request permission from client
         try:
             options = [

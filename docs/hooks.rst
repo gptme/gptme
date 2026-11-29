@@ -34,6 +34,10 @@ Tool Lifecycle Hooks
 - ``TOOL_TRANSFORM``: *Deprecated, never fired* (see :ref:`unfired-hook-types`)
 - ``TOOL_CONFIRM``: Blocking confirmation/deny decision before execution
   (see :ref:`confirmation-hooks-and-deny-decisions`)
+- ``TURN_BLOCKED``: Observation event fired just *before* the agent blocks on
+  human input (a tool confirmation or an elicitation). Hooks must not answer
+  the prompt; use it to raise attention out of band, e.g. a phone notification.
+  Register with ``async_mode=True`` so a slow sink never delays the prompt.
 
 File Operation Hooks
 ~~~~~~~~~~~~~~~~~~~~~
