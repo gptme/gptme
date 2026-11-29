@@ -220,6 +220,10 @@ from gptme.tools.base import ToolUse
         # GNU timeout also accepts a leading-dot fraction (verified: dumps env).
         "timeout .5s env",
         "timeout .25 printenv",
+        # ... a leading plus, and the unbounded spellings.
+        "timeout +5 env",
+        "timeout inf env",
+        "timeout infinity env",
         "timeout 1m30s env",
         "timeout -s KILL 5 env",
         "timeout --signal KILL 5 env",

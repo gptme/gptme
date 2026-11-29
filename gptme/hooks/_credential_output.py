@@ -23,9 +23,10 @@ _SECRET_NAME = re.compile(
     re.IGNORECASE,
 )
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
-# GNU timeout DURATION: a number (`.5`, `0.5`, `5`) with optional unit suffixes
-# (`5s`, `.5s`, `1h30m`). It never begins with a letter.
-_TIMEOUT_DURATION = re.compile(r"[.0-9][0-9A-Za-z.]*")
+# GNU timeout DURATION: a number (`.5`, `0.5`, `5`, `+5`) with optional unit
+# suffixes (`5s`, `.5s`, `1h30m`), or the unbounded spellings `inf`/`infinity`.
+# It never begins with another letter.
+_TIMEOUT_DURATION = re.compile(r"(?:\+?[.0-9][0-9A-Za-z.]*|inf(?:inity)?)")
 _REASON = "Credential output blocked: shell tracing or variable-value dump."
 
 

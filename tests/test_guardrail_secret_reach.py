@@ -49,6 +49,9 @@ def secret_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "rg -uu OPENROUTER",
         "rg -u -u OPENROUTER",
         "rg --unrestricted --unrestricted OPENROUTER",
+        # A wrapper does not inherit the pipe: xargs gives its child /dev/null,
+        # so rg falls back to the cwd and must still be checked.
+        "printf '' | xargs rg --hidden OPENROUTER",
         # ripgrep 13 (Ubuntu 22.04) still searches hidden files here; only
         # ripgrep 14 makes --no-hidden win, so the guard takes the union.
         "rg -uu --no-hidden OPENROUTER",

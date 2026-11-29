@@ -842,7 +842,8 @@ def find_secret_reach(
         pending.extend(node.named_children)
         if node.type != "command":
             continue
-        words = _unwrap(_words(node))
+        raw_words = _words(node)
+        words = _unwrap(raw_words)
         if not words or Path(words[0]).name not in _READERS:
             continue
         name = Path(words[0]).name
@@ -860,12 +861,17 @@ def find_secret_reach(
         # secret files such as `prod.env` are reached by an ordinary search.
         recursive = bool(grep and (name == "rg" or set(grep.flags) & {"r", "R"}))
         # Only rg falls back to the cwd with no path operand: with piped stdin
-        # it searches the pipe instead. GNU grep -r still walks the cwd.
-        if (
-            recursive
-            and not files
-            and not (name == "rg" and _stdin_from_pipeline(node))
-        ):
+        # it searches the pipe instead. GNU grep -r still walks the cwd. The
+        # reader must be the pipeline command itself: a wrapper such as xargs
+        # gives its child /dev/null, so `printf '' | xargs rg TOKEN` still
+        # searches the cwd.
+        inherits_pipe = (
+            name == "rg"
+            and _stdin_from_pipeline(node)
+            and bool(raw_words)
+            and Path(raw_words[0]).name == name
+        )
+        if recursive and not files and not inherits_pipe:
             files = ["."]
         if grep:
             # Pattern files are read too, but do not replace an implicit search root.
