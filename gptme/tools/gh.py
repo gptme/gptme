@@ -862,6 +862,96 @@ def _local_exec_reason(
     return None
 
 
+def _has_top_level_or(query: str) -> bool:
+    """Return True when *query* contains an unquoted top-level ``OR`` operator.
+
+    ``gh issue list`` and ``gh pr list`` prepend ``repo:OWNER/REPO `` to ``--search``.
+    Because GitHub search binds spaces tighter than ``OR``, an ungrouped
+    ``a OR b`` becomes ``(repo:OWNER/REPO a) OR b`` and returns global results.
+    """
+    depth = 0
+    in_quotes = False
+    escaped = False
+    i = 0
+    n = len(query)
+    while i < n:
+        ch = query[i]
+        if in_quotes:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quotes = False
+            i += 1
+            continue
+        if ch == '"':
+            in_quotes = True
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth > 0:
+                depth -= 1
+        elif depth == 0 and query[i : i + 2] == "OR":
+            before_ok = i == 0 or not (query[i - 1].isalnum() or query[i - 1] == "_")
+            after_ok = i + 2 == n or not (query[i + 2].isalnum() or query[i + 2] == "_")
+            if before_ok and after_ok:
+                return True
+        i += 1
+    return False
+
+
+def _scope_search_or(gh_args: list[str]) -> list[str]:
+    """Parenthesize ``--search``/``-S`` queries containing top-level ``OR`` on list commands."""
+    positionals: list[str] = []
+    i = 0
+    while i < len(gh_args):
+        token = gh_args[i]
+        if token == "--":
+            break
+        if token in ("-R", "--repo"):
+            i += 2
+            continue
+        if token.startswith("--repo=") or (token.startswith("-R") and len(token) > 2):
+            i += 1
+            continue
+        if not token.startswith("-"):
+            positionals.append(token)
+            if len(positionals) == 2:
+                break
+        i += 1
+    if (
+        len(positionals) < 2
+        or positionals[0] not in ("issue", "pr")
+        or positionals[1] != "list"
+    ):
+        return gh_args
+
+    out = list(gh_args)
+    i = 0
+    while i < len(out):
+        token = out[i]
+        if token == "--":
+            break
+        if token in ("--search", "-S") and i + 1 < len(out):
+            if _has_top_level_or(out[i + 1]):
+                out[i + 1] = f"({out[i + 1]})"
+            i += 2
+            continue
+        if token.startswith("--search="):
+            query = token[len("--search=") :]
+            if _has_top_level_or(query):
+                out[i] = f"--search=({query})"
+        elif token.startswith("-S") and len(token) > 2:
+            raw = token[2:]
+            prefix = "-S=" if raw.startswith("=") else "-S"
+            query = raw.removeprefix("=")
+            if _has_top_level_or(query):
+                out[i] = f"{prefix}({query})"
+        i += 1
+    return out
+
+
 def _passthrough_gh(
     args: list[str] | None, code: str | None
 ) -> Generator[Message, None, None]:
@@ -887,6 +977,7 @@ def _passthrough_gh(
         )
         return
 
+    cmd = [cmd[0], *_scope_search_or(cmd[1:])]
     logger.info("gh pass-through: %s", shlex.join(cmd))
     cwd = get_workspace_cwd()
     try:
