@@ -1,5 +1,6 @@
 """Heavy Test/Build jobs must skip draft PRs (ci-runner-demand-budget step 4)."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,21 @@ HEAVY_BUILD_JOBS = ("build-docker", "build-pyinstaller")
 DRAFT_GUARD = (
     "(github.event_name != 'pull_request' || github.event.pull_request.draft == false)"
 )
+
+
+def _on_block(workflow: str) -> str:
+    """Return the body of the top-level ``on:`` trigger block."""
+    lines = workflow.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.rstrip() == "on:"), None)
+    if start is None:
+        raise AssertionError("workflow has no top-level on: block")
+    body: list[str] = []
+    for line in lines[start + 1 :]:
+        # A top-level key ends the block (triggers are all indented under it).
+        if line and not line[0].isspace():
+            break
+        body.append(line)
+    return "\n".join(body)
 
 
 def _job_block(workflow: str, job_id: str) -> str:
@@ -177,6 +193,27 @@ def test_draft_skip_does_not_drop_merge_queue_or_nightly() -> None:
         expr = _job_if(text, job_id)
         assert nightly in expr, job_id
         assert "merge_group" not in expr, job_id
+
+
+def test_test_yml_keeps_its_triggers() -> None:
+    """The triggers must exist, not only the job-level `if:` that depend on them.
+
+    Every job guard below names `schedule`/`workflow_dispatch`/`merge_group`, so
+    deleting one of those triggers leaves the guards dead while all the other
+    assertions still pass — the nightly would simply never run.
+    """
+    text = (ROOT / ".github/workflows/test.yml").read_text()
+    triggers = _on_block(text)
+    for trigger in ("schedule", "workflow_dispatch", "pull_request", "merge_group"):
+        assert re.search(rf"^  {trigger}:", triggers, re.MULTILINE), (
+            f"test.yml lost its {trigger} trigger"
+        )
+    assert re.search(r"^    - cron: '[0-9*/,\- ]+'$", triggers, re.MULTILINE), (
+        "test.yml schedule has no cron entry"
+    )
+    assert not re.search(r"^  push:", triggers, re.MULTILINE), (
+        "test.yml re-added a push trigger"
+    )
 
 
 def test_master_push_trigger_is_gone_and_slow_runs_outside_prs() -> None:
