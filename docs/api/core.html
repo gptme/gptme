@@ -1188,7 +1188,9 @@ views afterwards keeps the revision. Returns whether anything changed.</p>
 <dl class="py method">
 <dt class="sig sig-object py" id="gptme.logmanager.LogManager.undo">
 <span class="sig-name descname"><span class="pre">undo</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">n</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">quiet</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span></span><a class="headerlink" href="#gptme.logmanager.LogManager.undo" title="Link to this definition">#</a></dt>
-<dd><p>Removes the last message from the log.</p>
+<dd><p>Removes the last <code class="docutils literal notranslate"><span class="pre">n</span></code> messages from the log.</p>
+<p>A trailing <code class="docutils literal notranslate"><span class="pre">/undo</span></code> command line counts like any other message: the
+command wrapper auto-undoes it before <code class="docutils literal notranslate"><span class="pre">cmd_undo</span></code> runs.</p>
 </dd></dl>
 
 <dl class="py property">
@@ -1289,7 +1291,8 @@ conversations.</p>
 <p>Bypasses the full glob+stat scan used by get_conversations().  O(1) file
 access instead of O(N_conversations) — suitable for partial cache updates
 where only one conversation changed.</p>
-<p>Returns None when the conversation directory or JSONL file does not exist.</p>
+<p>Returns None when the conversation directory or JSONL file does not exist,
+or when <code class="docutils literal notranslate"><span class="pre">conv_id</span></code> is not a valid conversation id.</p>
 </dd></dl>
 
 <dl class="py function">
