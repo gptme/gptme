@@ -91,6 +91,8 @@ def test_ordinary_rg_reaches_visible_secret_files(
         # One -u lifts .gitignore only; hidden files stay skipped.
         "rg -u OPENROUTER",
         "rg --hidden --no-hidden OPENROUTER",
+        # --no-hidden also overrides an earlier -uu.
+        "rg -uu --no-hidden OPENROUTER",
         "rg --hidden 'def foo'",
         "base64 config/*.txt",
         "sort notes*",

@@ -267,7 +267,8 @@ def _parse_grep(
                 result.passthru = True
                 continue
             if ripgrep and name == "--no-hidden":
-                result.flags = result.flags.replace(".", "")
+                # --no-hidden overrides an earlier -uu as well as --hidden/-. .
+                result.flags = result.flags.replace(".", "").replace("u", "")
                 continue
             if name in value_flags:
                 if eq:
