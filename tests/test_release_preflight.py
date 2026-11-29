@@ -60,6 +60,10 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
         # A re-run does not make an old commit's nightly fresh again.
         ("nightly_stale_rerun", "false", "not under 48h old"),
         ("nightly_unreadable_date", "false", "not under 48h old"),
+        # An empty timestamp is the same clean stale skip as an unreadable one,
+        # including under `set -u` or an expansion outside a command
+        # substitution, where an unset-variable error would abort the step.
+        ("nightly_empty_date", "false", "not under 48h old"),
         # A fresh nightly anywhere proves the schedule is alive. A stable cut
         # pins source_ref to an older queue-tested commit, whose nightly is
         # legitimately old while newer nightlies run on descendants; refusing
@@ -150,10 +154,17 @@ def test_release_ci_gate(
         "            'nightly_no_jobs': [run(600, parent)],\n"
         "            'nightly_almost_stale': [run(100, parent, age=47)],\n"
         "            'nightly_stale': [run(100, parent, age=49)],\n"
+        "            # A re-run moves run_started_at/updated_at, not created_at.\n"
+        "            # Carrying recent values for those fields pins the field\n"
+        "            # choice: switching the gate to either one fails this test.\n"
         "            'nightly_stale_rerun': [\n"
-        "                run(100, parent, attempt=2, age=100)],\n"
+        "                {**run(100, parent, attempt=2, age=100),\n"
+        "                 'run_started_at': run(0, parent, age=0)['created_at'],\n"
+        "                 'updated_at': run(0, parent, age=0)['created_at']}],\n"
         "            'nightly_unreadable_date': [\n"
         "                {**green, 'created_at': None}],\n"
+        "            'nightly_empty_date': [\n"
+        "                {**green, 'created_at': ''}],\n"
         "            'nightly_old_ancestor_fresh_newer': [\n"
         "                run(700, side, age=5), run(100, parent, age=100)],\n"
         "            'manual_full_run_with_stale_nightly': [\n"

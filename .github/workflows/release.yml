@@ -291,6 +291,7 @@ jobs:
           fi
 
           FULL_RUN=""
+          FULL_EVENT=""
           NEWEST_SCHED_CREATED=""
           while read -r run_id run_sha run_event run_created; do
             # Each query returns runs newest-first, so the first scheduled run
@@ -318,9 +319,16 @@ jobs:
           # when the schedule still fires (a stable cut from an older commit).
           # An unreadable timestamp counts as stale.
           if [ "$FULL_EVENT" = "schedule" ]; then
-            if ! SCHED_EPOCH=$(date -u -d "${NEWEST_SCHED_CREATED:?}" +%s) ||
+            # Parse with jq, not `date -d`: the preflight test runs this snippet
+            # on the contributor's host, where `date -d` is a GNU extension and
+            # would turn every scheduled scenario into a false failure. An
+            # empty or unreadable timestamp is a clean stale skip, not a step
+            # failure, so the documented behaviour holds on both paths.
+            if ! SCHED_EPOCH=$(jq -rn --arg t "$NEWEST_SCHED_CREATED" \
+                '$t | fromdateiso8601' 2>/dev/null) ||
+              [ -z "$SCHED_EPOCH" ] ||
               [ $(($(date -u +%s) - SCHED_EPOCH)) -ge $((NIGHTLY_MAX_AGE_HOURS * 3600)) ]; then
-              echo "Newest scheduled Test run (${NEWEST_SCHED_CREATED}) is not under ${NIGHTLY_MAX_AGE_HOURS}h old — the Test schedule may have stopped; skipping release."
+              echo "Newest scheduled Test run (${NEWEST_SCHED_CREATED:-none}) is missing or not under ${NIGHTLY_MAX_AGE_HOURS}h old — the Test schedule may have stopped; skipping release."
               echo "Check that the Test schedule still fires, or run the Test workflow on this"
               echo "commit, then run the release again."
               echo "should_release=false" >> "$GITHUB_OUTPUT"
