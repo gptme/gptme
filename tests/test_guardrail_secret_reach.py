@@ -259,6 +259,25 @@ def test_exhausted_budget_does_not_hide_a_pending_reader_glob(
     assert _find_secret_path_in_cmd("cat big/zzz* notes*") is not None
 
 
+def test_later_value_glob_after_a_drained_budget_fails_closed(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from gptme.hooks import _secret_reach
+
+    # The second command is a filename-only search, so it drains the shared
+    # budget without a refusal of its own. The first command (processed after
+    # it) is value-printing and its glob can no longer be resolved; it must
+    # still fail closed instead of silently passing.
+    (secret_tree / "big").mkdir()
+    for index in range(40):
+        (secret_tree / "big" / f"junk{index}.txt").touch()
+    os.symlink(secret_tree / ".env", secret_tree / "notes")
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 8)
+    assert _find_secret_path_in_cmd("grep TOKEN notes* ; grep -l X big/*") is not None
+
+
 def test_glob_expansion_does_not_starve_the_directory_check(
     secret_tree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
