@@ -861,15 +861,16 @@ def find_secret_reach(
         # secret files such as `prod.env` are reached by an ordinary search.
         recursive = bool(grep and (name == "rg" or set(grep.flags) & {"r", "R"}))
         # Only rg falls back to the cwd with no path operand: with piped stdin
-        # it searches the pipe instead. GNU grep -r still walks the cwd. The
-        # reader must be the pipeline command itself: a wrapper such as xargs
-        # gives its child /dev/null, so `printf '' | xargs rg TOKEN` still
-        # searches the cwd.
+        # it searches the pipe instead. GNU grep -r still walks the cwd. Most
+        # wrappers preserve stdin (`printf TOKEN | env rg TOKEN` still reads the
+        # pipe), but xargs gives its child /dev/null, so `printf '' | xargs rg
+        # TOKEN` searches the cwd and must still be checked.
+        prefix = raw_words[: len(raw_words) - len(words)]
         inherits_pipe = (
             name == "rg"
             and _stdin_from_pipeline(node)
             and bool(raw_words)
-            and Path(raw_words[0]).name == name
+            and not any(Path(word).name == "xargs" for word in prefix)
         )
         if recursive and not files and not inherits_pipe:
             files = ["."]

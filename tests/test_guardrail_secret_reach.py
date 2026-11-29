@@ -106,6 +106,10 @@ def test_ordinary_rg_reaches_visible_secret_files(
         # Piped stdin supplies rg's input; the cwd is never searched.
         "printf TOKEN | rg TOKEN",
         "printf TOKEN | rg -u TOKEN",
+        # Stdin-preserving wrappers still hand the pipe to rg.
+        "printf TOKEN | env rg TOKEN",
+        "printf TOKEN | sudo -E rg TOKEN",
+        "printf TOKEN | nice rg TOKEN",
         "rg --hidden 'def foo'",
         "base64 config/*.txt",
         "sort notes*",
