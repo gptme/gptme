@@ -160,6 +160,11 @@ export function useModels() {
   const defaultModelMutation = useMutation({
     mutationKey: [...queryKey, 'default-model'],
     scope: { id: JSON.stringify(queryKey) },
+    // The mutation publishes the confirmed value into the models cache itself.
+    // The app-wide onSuccess would refetch /api/v2/models right after, and a
+    // restart-required save is not yet visible to the running server: that read
+    // reports the old default and would overwrite the model just saved.
+    onSuccess: () => {},
     mutationFn: async (modelId: string): Promise<{ ok: boolean; restartRequired: boolean }> => {
       try {
         const response = await fetch(`${baseUrl}/api/v2/user/default-model`, {

@@ -14,8 +14,15 @@ jest.mock('@/contexts/ApiContext', () => ({
 }));
 jest.mock('@/utils/connectionConfig', () => ({ isDemoMode: () => false }));
 
-function setup() {
+function setup(withAppMutationDefaults = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (withAppMutationDefaults) {
+    // Mirror App.tsx: every mutation invalidates all queries on success.
+    client.setDefaultOptions({
+      queries: { retry: false },
+      mutations: { onSuccess: () => void client.invalidateQueries() },
+    });
+  }
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -606,4 +613,31 @@ it('serializes default-model saves from separate consumers', async () => {
   });
   await waitFor(() => expect(composer.result.current.defaultModel).toBe('model/B'));
   expect(settings.result.current.defaultModel).toBe('model/B');
+});
+
+it('keeps a restart-required default after the inherited success refresh', async () => {
+  const { wrapper } = setup(true);
+  const composer = renderHook(() => useModels(), { wrapper });
+  await waitFor(() => expect(composer.result.current.defaultModel).toBe('initial/model'));
+
+  // The running server keeps reporting the old default until it restarts.
+  mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/default-model') && init?.method === 'POST') {
+      return { ok: true, json: async () => ({ restart_required: true }) };
+    }
+    return {
+      ok: true,
+      json: async () => ({ models: [], default: 'initial/model', favorites: [], recommended: [] }),
+    };
+  });
+
+  await act(async () => {
+    expect(await composer.result.current.saveDefaultModel('restart/model')).toEqual({
+      ok: true,
+      restartRequired: true,
+    });
+    // Let the app-wide mutation onSuccess invalidation refetch settle.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  await waitFor(() => expect(composer.result.current.defaultModel).toBe('restart/model'));
 });
