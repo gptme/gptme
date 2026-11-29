@@ -137,34 +137,46 @@ jobs:
           HEAD_SHA=$(git rev-parse HEAD)
           echo "Checking CI status for $HEAD_SHA..."
 
-          # Count check runs from the workflow runs that validate this commit:
+          # Collect the workflow runs that validate this commit, as
+          # "<check_suite_id> <workflow name>" lines:
           #   push       — Lint/Docs and any other push-triggered workflow
           #   merge_group — test.yml no longer runs on push; the merge-queue run
           #                is on the exact commit master fast-forwards to, and
           #                it runs the slow suites too. Without it a release
           #                could ship a commit whose Test run failed.
           #   schedule   — the nightly Test run adds py3.15/Windows/API results.
-          #                Only Test is taken from schedule: on a quiet master,
-          #                HEAD also collects other scheduled runs (Model
-          #                Freshness, the Dependabot updater) whose failures are
-          #                not a verdict on this commit.
-          # Collect scalar IDs across pages into one JSON array. Discard partial
-          # results on API failure; stderr preserves the reason for the skip.
-          if ! CI_SUITES=$(
+          #   workflow_dispatch — a manual Test re-run is a real Test run, so
+          #                its result has to be judged too. Counting it as "a
+          #                Test run exists" while ignoring its conclusion is how
+          #                a failing manual run would let a release through.
+          #                Only Test is taken from schedule/workflow_dispatch: on
+          #                a quiet master, HEAD also collects other scheduled
+          #                runs (Model Freshness, the Dependabot updater) whose
+          #                failures are not a verdict on this commit.
+          # One collection feeds both the suite list and the Test-run count, so
+          # the two can never disagree about which runs were considered.
+          # Discard partial results on API failure; stderr preserves the reason.
+          if ! RUNS=$(
             {
               # `&&`: a failed query must fail the whole collection (pipefail
               # alone only sees the group's last command) so the gate stays
               # fail-closed instead of judging on a partial suite list.
               gh api "repos/${{ github.repository }}/actions/runs?head_sha=${HEAD_SHA}&event=push&per_page=100" \
-                --paginate --jq '.workflow_runs[].check_suite_id' &&
+                --paginate --jq '.workflow_runs[] | "\(.check_suite_id) \(.name)"' &&
               gh api "repos/${{ github.repository }}/actions/runs?head_sha=${HEAD_SHA}&event=merge_group&per_page=100" \
-                --paginate --jq '.workflow_runs[].check_suite_id' &&
-              gh api "repos/${{ github.repository }}/actions/runs?head_sha=${HEAD_SHA}&event=schedule&per_page=100" \
-                --paginate --jq '.workflow_runs[] | select(.name == "Test") | .check_suite_id'
-            } | jq -s '.'
+                --paginate --jq '.workflow_runs[] | "\(.check_suite_id) \(.name)"' &&
+              for event in schedule workflow_dispatch; do
+                gh api "repos/${{ github.repository }}/actions/runs?head_sha=${HEAD_SHA}&event=${event}&per_page=100" \
+                  --paginate --jq '.workflow_runs[] | select(.name == "Test") | "\(.check_suite_id) \(.name)"' || exit 1
+              done
+            }
           ); then
-            CI_SUITES="[]"
+            RUNS=""
           fi
+
+          CI_SUITES=$(printf '%s\n' "$RUNS" | awk 'NF {print $1}' | sort -u | jq -s '.')
+          TEST_RUNS=$(printf '%s\n' "$RUNS" | awk '$2 == "Test"' | wc -l | tr -d ' ')
+          echo "Validating runs (suite id, name):"; printf '%s\n' "$RUNS" | awk 'NF'
 
           # Check individual check runs (not suites) to avoid blocking on
           # flaky/optional checks like external API tests.
@@ -214,14 +226,9 @@ jobs:
           # version bump, an admin-bypass push, a direct revert) has no
           # merge_group run, and test.yml no longer runs on push — so a
           # "some check succeeded" verdict would release it with only Lint and
-          # Docs behind it. Any event counts here; it just has to exist.
-          if ! TEST_RUNS=$(
-            gh api "repos/${{ github.repository }}/actions/runs?head_sha=${HEAD_SHA}&per_page=100" \
-              --paginate --jq '.workflow_runs[] | select(.name == "Test") | .id' \
-              | wc -l
-          ); then
-            TEST_RUNS=0
-          fi
+          # Docs behind it. TEST_RUNS is counted from the same collection whose
+          # conclusions are checked above, so an existing run can never be
+          # counted without its result being read.
           if [ "${TEST_RUNS:-0}" -eq 0 ]; then
             echo "No Test run on HEAD — skipping release (commit never ran test.yml)."
             echo "should_release=false" >> "$GITHUB_OUTPUT"
