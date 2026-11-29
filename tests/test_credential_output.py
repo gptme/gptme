@@ -217,6 +217,9 @@ from gptme.tools.base import ToolUse
         "nice -5 env",
         "timeout 5 env",
         "timeout 0.5s env",
+        # GNU timeout also accepts a leading-dot fraction (verified: dumps env).
+        "timeout .5s env",
+        "timeout .25 printenv",
         "timeout 1m30s env",
         "timeout -s KILL 5 env",
         "timeout --signal KILL 5 env",

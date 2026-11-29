@@ -23,6 +23,9 @@ _SECRET_NAME = re.compile(
     re.IGNORECASE,
 )
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
+# GNU timeout DURATION: a number (`.5`, `0.5`, `5`) with optional unit suffixes
+# (`5s`, `.5s`, `1h30m`). It never begins with a letter.
+_TIMEOUT_DURATION = re.compile(r"[.0-9][0-9A-Za-z.]*")
 _REASON = "Credential output blocked: shell tracing or variable-value dump."
 
 
@@ -123,10 +126,10 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
                 break
         i += step
     rest = args[i:]
-    if name == "timeout" and rest and rest[0][:1].isdigit():
-        # DURATION is required and always starts with a digit (`5`, `0.5s`,
-        # `1m30s`). Without one timeout rejects the invocation, so keep the
-        # command word rather than dropping it as a duration.
+    if name == "timeout" and rest and _TIMEOUT_DURATION.fullmatch(rest[0]):
+        # DURATION is required and always starts with a number (`5`, `0.5s`,
+        # `.5s`, `1h30m`). Without one timeout rejects the invocation, so keep
+        # the command word rather than dropping it as a duration.
         rest = rest[1:]
     return rest or None
 
