@@ -19,6 +19,12 @@ import tomlkit
 
 METADATA_FILENAME = "metadata.toml"
 
+# Limits on what one edit may store: the conversation list serves these fields
+# for every conversation. Reads are not limited.
+MAX_DESCRIPTION_LENGTH = 10_000
+MAX_TAGS = 100
+MAX_TAG_LENGTH = 100
+
 # Failures that mean the sidecar exists but cannot be read or parsed. Editing
 # must never overwrite it, and callers (the server) should surface them instead
 # of crashing.
@@ -102,6 +108,13 @@ def validate_metadata_patch(patch: dict[str, Any]) -> str | None:
             not isinstance(pinned, int) or isinstance(pinned, bool)
         ):
             return "pinned_order must be an integer or null"
+    if len(patch.get("description") or "") > MAX_DESCRIPTION_LENGTH:
+        return f"description must be at most {MAX_DESCRIPTION_LENGTH} characters"
+    tags = patch.get("tags") or []
+    if len(tags) > MAX_TAGS:
+        return f"tags must be a list of at most {MAX_TAGS} items"
+    if any(len(tag) > MAX_TAG_LENGTH for tag in tags):
+        return f"each tag must be at most {MAX_TAG_LENGTH} characters"
     texts = [patch.get("description")] + list(patch.get("tags") or [])
     for text in texts:
         if isinstance(text, str):
