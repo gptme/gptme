@@ -1053,11 +1053,22 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             const previousMessage$ = prevIdx >= 0 ? conversation$.data.log[prevIdx] : undefined;
 
             const run = userRuns.get(index);
-            let nextIdx = (run ? run[run.length - 1] : index) + 1;
+            const turnEndIdx = run ? run[run.length - 1] : index;
+            let nextIdx = turnEndIdx + 1;
             while (conversation$.data.log[nextIdx]?.peek() && isMessageHidden(nextIdx)) nextIdx++;
             const nextMessage$ = conversation$.data.log[nextIdx]?.peek()
               ? conversation$.data.log[nextIdx]
               : undefined;
+
+            // Saved-log neighbours, ignoring step grouping. A persisted step
+            // error is collapsed into a "1 step — error" row, so nextMessage$
+            // above skips it; the inline failure indicator needs the raw
+            // neighbours to surface it on a reloaded prompt.
+            const logLength = conversation$.data.log.peek()?.length ?? 0;
+            const nextLogMessage$ =
+              turnEndIdx + 1 < logLength ? conversation$.data.log[turnEndIdx + 1] : undefined;
+            const messageAfterNextLog$ =
+              turnEndIdx + 2 < logLength ? conversation$.data.log[turnEndIdx + 2] : undefined;
 
             // stepRolesValue is read via use$() at the component level, so any
             // structural change that updates stepRoles$ triggers a re-render here.
@@ -1098,6 +1109,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             const messageProps = {
               previousMessage$,
               nextMessage$,
+              nextLogMessage$,
+              messageAfterNextLog$,
               conversationId,
               serverId,
               agentAvatarUrl,

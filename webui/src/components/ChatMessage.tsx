@@ -156,16 +156,28 @@ export function isSystemErrorContent(content: string | undefined): boolean {
  * `Error: ...` system message, which renders behind a collapsed step row.
  * Surface that error on the prompt again. Tool failures carry a call_id and
  * follow an assistant message, so they are not mistaken for it.
+ *
+ * `next` is the next message in the *saved log*, not the next *visible* one:
+ * step grouping collapses the lone error into a "1 step — error" row, so a
+ * visible-neighbour lookup skips it and the reloaded prompt would stay blank.
+ *
+ * `after` is the log message following `next`. Retry keeps the saved error in
+ * history and appends the reply after it, so an assistant message there means
+ * the turn was answered and the old refusal is stale, not a current failure.
  */
 export function persistedPromptError(
   message: Message | StreamingMessage,
-  next: Message | undefined
+  next: Message | StreamingMessage | undefined,
+  after?: Message | StreamingMessage | undefined
 ): string | undefined {
   if (message.role !== 'user' || !next || next.role !== 'system' || next.call_id) {
     return undefined;
   }
   const match = /^Error:\s*([\s\S]+)/.exec(next.content ?? '');
-  return match?.[1].trim() || undefined;
+  const error = match?.[1].trim();
+  if (!error) return undefined;
+  if (after?.role === 'assistant') return undefined;
+  return error;
 }
 
 export function isSystemSuccessContent(content: string | undefined): boolean {
@@ -182,6 +194,12 @@ interface Props {
   message$: Observable<Message | StreamingMessage>;
   previousMessage$?: Observable<Message | undefined>;
   nextMessage$?: Observable<Message | undefined>;
+  /** Next message in the saved log, ignoring step grouping: a collapsed error
+   *  row is still the next saved message, though not the next visible one. */
+  nextLogMessage$?: Observable<Message | undefined>;
+  /** The saved-log message after `nextLogMessage$`, used to tell whether the
+   *  turn has since been answered (Retry appends the reply after the error). */
+  messageAfterNextLog$?: Observable<Message | undefined>;
   conversationId: string;
   serverId?: string;
   agentAvatarUrl?: string;
@@ -210,6 +228,8 @@ const ChatMessageComponent: FC<Props> = ({
   message$,
   previousMessage$,
   nextMessage$,
+  nextLogMessage$,
+  messageAfterNextLog$,
   conversationId,
   serverId,
   agentAvatarUrl,
@@ -841,7 +861,11 @@ const ChatMessageComponent: FC<Props> = ({
                         // After a reload only the persisted step error remains.
                         const persistedError = failed
                           ? undefined
-                          : persistedPromptError(msg, nextMessage$?.get());
+                          : persistedPromptError(
+                              msg,
+                              nextLogMessage$?.get(),
+                              messageAfterNextLog$?.get()
+                            );
                         if (!failed && !persistedError) return null;
                         return (
                           <div className="flex items-center gap-2 px-3 py-1 text-xs text-destructive">

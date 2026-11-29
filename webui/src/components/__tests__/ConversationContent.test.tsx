@@ -274,16 +274,22 @@ jest.mock('../ChatMessage', () => ({
     messageIndex,
     onEdit,
     onDelete,
+    nextLogMessage$,
+    messageAfterNextLog$,
   }: {
     message$: { get: () => Message };
     messageIndex?: number;
     onEdit?: unknown;
     onDelete?: unknown;
+    nextLogMessage$?: { get: () => Message | undefined };
+    messageAfterNextLog$?: { get: () => Message | undefined };
   }) => (
     <div
       data-testid="chat-message"
       data-message={messageIndex}
       data-editable={onEdit && onDelete ? 'yes' : 'no'}
+      data-next-log={nextLogMessage$?.get()?.content}
+      data-after-next-log={messageAfterNextLog$?.get()?.content}
     >
       {message$.get()?.content}
     </div>
@@ -368,6 +374,56 @@ describe('step role recomputation', () => {
     });
 
     expect(mockBuildStepRoles).toHaveBeenCalledTimes(2);
+    view.unmount();
+  });
+});
+
+describe('persisted step error wiring', () => {
+  beforeEach(() => {
+    mockConversation$.set(makeConversationState().peek());
+    mockBuildStepRoles.mockClear();
+    mockStepRoles = new Map();
+  });
+
+  afterEach(() => {
+    mockStepRoles = new Map();
+  });
+
+  it('passes the saved-log error to a prompt whose error row is collapsed', () => {
+    // Default grouping collapses a lone saved error into a "1 step — error"
+    // row, so the visible-neighbour lookup skips it.
+    mockStepRoles = new Map([[1, { type: 'group-start', groupId: 1, count: 1, tools: ['error'] }]]);
+    act(() => {
+      mockConversation$.data.log.set([
+        message('user', 'say hi'),
+        message('system', 'Error: Payment required — no credits left.'),
+      ]);
+    });
+
+    const view = renderComponent();
+    const rows = screen.getAllByTestId('chat-message');
+    // Only the prompt is rendered: the error is hidden behind the step row
+    expect(rows).toHaveLength(1);
+    expect(rows[0].dataset.nextLog).toBe('Error: Payment required — no credits left.');
+    expect(rows[0].dataset.afterNextLog).toBeUndefined();
+    view.unmount();
+  });
+
+  it('hands the reply after the error to the prompt so a retried turn is not marked failed', () => {
+    mockStepRoles = new Map([[1, { type: 'group-start', groupId: 1, count: 1, tools: ['error'] }]]);
+    act(() => {
+      mockConversation$.data.log.set([
+        message('user', 'say hi'),
+        message('system', 'Error: Payment required — no credits left.'),
+        message('assistant', 'hi there'),
+      ]);
+    });
+
+    const view = renderComponent();
+    const rows = screen.getAllByTestId('chat-message');
+    const promptRow = rows.find((row) => row.textContent === 'say hi');
+    expect(promptRow?.dataset.nextLog).toBe('Error: Payment required — no credits left.');
+    expect(promptRow?.dataset.afterNextLog).toBe('hi there');
     view.unmount();
   });
 });

@@ -500,13 +500,29 @@ describe('isSystemSuccessContent', () => {
       expect(persistedPromptError({ ...prompt, role: 'assistant' }, refusal)).toBeUndefined();
     });
 
+    it('drops the saved error once the turn has been answered', () => {
+      // Retry keeps the error in history and appends the reply after it
+      expect(
+        persistedPromptError(prompt, refusal, { role: 'assistant', content: 'hi' })
+      ).toBeUndefined();
+      // A tool-use step also means the turn continued past the error
+      expect(
+        persistedPromptError(prompt, refusal, { role: 'assistant', content: '```shell\nls\n```' })
+      ).toBeUndefined();
+      // Still failed when nothing follows the error
+      expect(persistedPromptError(prompt, refusal, undefined)).toBe(
+        'Payment required — the model account has no credits left.'
+      );
+    });
+
     it('shows the persisted error inline on the reloaded prompt, without Retry', () => {
       const onRetry = jest.fn();
       render(
         <SettingsProvider>
           <ChatMessage
             message$={observable<Message>(prompt)}
-            nextMessage$={observable<Message | undefined>(refusal)}
+            nextMessage$={observable<Message | undefined>(undefined)}
+            nextLogMessage$={observable<Message | undefined>(refusal)}
             conversationId="test-conversation"
             onRetry={onRetry}
           />
@@ -519,6 +535,23 @@ describe('isSystemSuccessContent', () => {
       expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
     });
 
+    it('hides the saved error once an answer follows it', () => {
+      const answer: Message = { role: 'assistant', content: 'hi', timestamp: '2026-11-29T07:48Z' };
+      render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>(prompt)}
+            nextMessage$={observable<Message | undefined>(answer)}
+            nextLogMessage$={observable<Message | undefined>(refusal)}
+            messageAfterNextLog$={observable<Message | undefined>(answer)}
+            conversationId="test-conversation"
+            onRetry={jest.fn()}
+          />
+        </SettingsProvider>
+      );
+      expect(screen.queryByText(/model account has no credits/)).not.toBeInTheDocument();
+    });
+
     it('prefers the live failure, with Retry, over the persisted copy', () => {
       render(
         <SettingsProvider>
@@ -528,7 +561,8 @@ describe('isSystemSuccessContent', () => {
               _status: 'failed',
               _error: 'Out of credits',
             })}
-            nextMessage$={observable<Message | undefined>(refusal)}
+            nextMessage$={observable<Message | undefined>(undefined)}
+            nextLogMessage$={observable<Message | undefined>(refusal)}
             conversationId="test-conversation"
             onRetry={jest.fn()}
           />
