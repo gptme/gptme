@@ -216,8 +216,14 @@ from gptme.tools.base import ToolUse
         "nice -n 5 env",
         "nice -5 env",
         "timeout 5 env",
+        "timeout 0.5s env",
+        "timeout 1m30s env",
         "timeout -s KILL 5 env",
         "timeout --signal KILL 5 env",
+        # No DURATION: timeout rejects the invocation, but the command word
+        # must not be dropped as if it were one.
+        "timeout -k 1 env",
+        "timeout --signal KILL env",
         "timeout 5 bash -x script.sh",
         "echo | xargs env",
         "xargs -0 -n1 printenv",

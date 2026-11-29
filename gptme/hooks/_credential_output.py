@@ -123,8 +123,11 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
                 break
         i += step
     rest = args[i:]
-    if name == "timeout":
-        rest = rest[1:]  # the DURATION operand
+    if name == "timeout" and rest and rest[0][:1].isdigit():
+        # DURATION is required and always starts with a digit (`5`, `0.5s`,
+        # `1m30s`). Without one timeout rejects the invocation, so keep the
+        # command word rather than dropping it as a duration.
+        rest = rest[1:]
     return rest or None
 
 
