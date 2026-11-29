@@ -195,7 +195,11 @@ jobs:
             CHECKS_FAILED=1
           fi
 
-          CONCLUSIONS=$(printf '%s\n' "$CHECKS_JSON" | jq -r --argjson suites "$CI_SUITES" '[.check_runs[] | select(
+          # `--paginate` emits one JSON document per page, so slurp (`-s`)
+          # before aggregating: a per-document count would become "0\n0" on a
+          # multi-page commit, and the numeric test below would then error and
+          # take the release branch without any Test result having been read.
+          CONCLUSIONS=$(printf '%s\n' "$CHECKS_JSON" | jq -sr --argjson suites "$CI_SUITES" '[.[].check_runs[] | select(
               .app.slug == "github-actions" and
               (.check_suite.id as $s | $suites | index($s)) and
               (.name | test("API tests|^Dependency Advisory Scan$|^Pre-flight checks$|^Create release$|^Publish release$") | not)
@@ -208,8 +212,8 @@ jobs:
           # queued (or whose jobs never started) has a suite id but nothing to
           # judge, and counting it would satisfy the "a Test run exists"
           # requirement below while its result is never read.
-          TEST_RUNS=$(printf '%s\n' "$CHECKS_JSON" | jq -r --argjson test_suites "$TEST_SUITES" \
-            '[.check_runs[] | select(.check_suite.id as $s | $test_suites | index($s))] | length')
+          TEST_RUNS=$(printf '%s\n' "$CHECKS_JSON" | jq -sr --argjson test_suites "$TEST_SUITES" \
+            '[.[].check_runs[] | select(.check_suite.id as $s | $test_suites | index($s))] | length')
 
           echo "CI conclusions (excluding API tests): $CONCLUSIONS"
 

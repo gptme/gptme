@@ -22,6 +22,10 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
         ("checks_error", "false", "API rate limit exceeded"),
         ("suites_partial_error", "false", "API rate limit exceeded"),
         ("checks_partial_error", "false", "API rate limit exceeded"),
+        # `--paginate` returns one JSON document per page. A multi-page check
+        # payload with no Test check runs must count as zero Test runs; a
+        # per-page count ("0\n0") made the numeric test error out and release.
+        ("checks_second_page_no_test", "false", "No Test run on HEAD"),
         ("empty", "false", "unavailable"),
         # A commit pushed straight to master (deploy-key version bump, admin
         # bypass, revert) has no merge_group run and no push-triggered Test run
@@ -84,6 +88,10 @@ def test_release_ci_gate(
         "            runs = []\n"
         "    if scenario == 'second_page_failure' and '--paginate' in sys.argv:\n"
         "        runs = runs + [{'check_suite_id': 2, 'name': 'Test'}]\n"
+        "    # The Test suite exists but no check run has started in it yet.\n"
+        "    if (scenario == 'checks_second_page_no_test'\n"
+        "            and event == 'merge_group'):\n"
+        "        runs = [{'check_suite_id': 2, 'name': 'Test'}]\n"
         "    query = sys.argv[sys.argv.index('--jq') + 1]\n"
         "    if 'select(' in query:\n"
         "        runs = [run for run in runs if run['name'] == 'Test']\n"
@@ -111,7 +119,23 @@ def test_release_ci_gate(
         "            'check_suite': {'id': 4}, 'name': 'test',\n"
         "            'conclusion': ('failure' if scenario != 'manual_test_pending'\n"
         "                           else None)})\n"
+        "    # Two pages of check runs, none in the Test suite: the count must be\n"
+        "    # aggregated across pages, not emitted once per page.\n"
+        "    if scenario == 'checks_second_page_no_test':\n"
+        "        checks = [\n"
+        "            {'app': {'slug': 'github-actions'},\n"
+        "             'check_suite': {'id': 1}, 'name': 'lint',\n"
+        "             'conclusion': 'success'},\n"
+        "            {'app': {'slug': 'github-actions'},\n"
+        "             'check_suite': {'id': 3}, 'name': 'model freshness',\n"
+        "             'conclusion': 'success'},\n"
+        "        ]\n"
         "    print(json.dumps({'check_runs': checks}))\n"
+        "    if scenario == 'checks_second_page_no_test':\n"
+        "        print(json.dumps({'check_runs': [\n"
+        "            {'app': {'slug': 'github-actions'},\n"
+        "             'check_suite': {'id': 3}, 'name': 'model freshness',\n"
+        "             'conclusion': 'success'}]}))\n"
         "if scenario == ('suites_partial_error' if suites else 'checks_partial_error'):\n"
         "    print('gh: API rate limit exceeded', file=sys.stderr)\n"
         "    sys.exit(1)\n"
