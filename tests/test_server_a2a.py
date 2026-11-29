@@ -1696,3 +1696,111 @@ def test_a2a_turn_leaving_approvals_does_not_block_webui_step(
         },
     )
     assert late.get_json()["message"] == "Tool already handled"
+
+
+def test_a2a_request_discards_previous_turn_approvals(v2_conv, client, monkeypatch):
+    """A new A2A turn supersedes unanswered manual approvals from the previous turn.
+
+    Mixed A2A/WebUI: answering a stale approval after the A2A request must get
+    the "already handled" receipt and must not start a second reply.
+
+    Pins the issue's lock/reservation checks: ``_discard_pending_approvals``
+    runs inside the existing ``conversation_lock`` / ``step_lock`` block in
+    ``_start_step_thread``.
+    """
+    from gptme.server import a2a_api, api_v2_sessions, session_step
+    from gptme.server.session_models import SessionManager, ToolExecution
+    from gptme.tools.base import ToolUse
+
+    conversation_id = v2_conv["conversation_id"]
+    session = SessionManager.get_session(v2_conv["session_id"])
+    assert session is not None
+    session.pending_tools["stale"] = ToolExecution(
+        tool_id="stale", tooluse=ToolUse("shell", [], "pwd"), step_seq=5
+    )
+    session.step_seq = 5
+    cursor = session.events_count
+    lock_held: list[tuple[bool, bool]] = []
+    real_discard = api_v2_sessions._discard_pending_approvals
+
+    def discard_under_lock(cid: str) -> bool:
+        conv_lock = SessionManager.conversation_lock(cid)
+        # RLock._is_owned is CPython; getattr keeps mypy happy.
+        is_owned = getattr(conv_lock, "_is_owned", lambda: True)
+        lock_held.append((bool(is_owned()), session.step_lock.locked()))
+        return real_discard(cid)
+
+    monkeypatch.setattr(
+        api_v2_sessions, "_discard_pending_approvals", discard_under_lock
+    )
+    calls: list[int] = []
+
+    def fake_chat_complete(*args, **kwargs):
+        calls.append(1)
+        return "A2A response", None
+
+    monkeypatch.setattr(session_step, "_chat_complete", fake_chat_complete)
+    monkeypatch.setattr(a2a_api, "_resolve_model", lambda cfg: "openai/mock-model")
+    monkeypatch.setenv("GPTME_A2A_BLOCKING_TIMEOUT", "10")
+
+    a2a_api._run_task_blocking(conversation_id, session)
+
+    assert lock_held == [(True, True)]
+    assert "stale" not in session.pending_tools
+    assert "stale" in session.handled_tools
+    assert calls == [1]
+    events, _ = session.read_events(cursor)
+    snapshots = [event for event in events if event["type"] == "tool_state"]
+    assert snapshots
+    assert cast("dict", snapshots[-1])["pending_tools"] == []
+
+    late = client.post(
+        f"/api/v2/conversations/{conversation_id}/tool/confirm",
+        json={
+            "session_id": session.id,
+            "tool_id": "stale",
+            "action": "confirm",
+        },
+    )
+    assert late.get_json()["message"] == "Tool already handled"
+    assert calls == [1]
+    assert not session.generating
+
+
+@pytest.mark.parametrize("queued", ["auto", "approved"])
+def test_a2a_new_user_turn_preserves_queued_execution(v2_conv, queued):
+    """A new A2A turn must not drop a tool already owed an execution.
+
+    Matches /step and /rerun: auto-confirmed or approved-but-unclaimed tools
+    stay queued, and the reservation is refused.
+    """
+    from gptme.server.session_models import SessionManager, ToolExecution
+    from gptme.server.session_step import _start_step_thread
+    from gptme.tools.base import ToolUse
+
+    conversation_id = v2_conv["conversation_id"]
+    session = SessionManager.get_session(v2_conv["session_id"])
+    assert session is not None
+    session.pending_tools["manual"] = ToolExecution(
+        tool_id="manual", tooluse=ToolUse("shell", [], "pwd")
+    )
+    session.pending_tools[queued] = ToolExecution(
+        tool_id=queued,
+        tooluse=ToolUse("shell", [], "pwd"),
+        auto_confirm=queued == "auto",
+    )
+    if queued == "approved":
+        session.remember_handled_tool(queued)
+    epoch = session.step_seq
+
+    started = _start_step_thread(
+        conversation_id,
+        session,
+        "openai/mock-model",
+        Path.cwd(),
+        new_user_turn=True,
+    )
+    assert started is False
+    assert set(session.pending_tools) == {"manual", queued}
+    assert session.step_seq == epoch
+    assert session.generating is False
