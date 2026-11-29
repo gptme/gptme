@@ -148,6 +148,26 @@ export function isSystemErrorContent(content: string | undefined): boolean {
   return (content ?? '').startsWith('Error');
 }
 
+/**
+ * The persisted step error a reloaded prompt failed with, if any.
+ *
+ * A refused turn (e.g. 402) marks the prompt `failed` only in client state;
+ * after a reload the log holds just the user message followed by the server's
+ * `Error: ...` system message, which renders behind a collapsed step row.
+ * Surface that error on the prompt again. Tool failures carry a call_id and
+ * follow an assistant message, so they are not mistaken for it.
+ */
+export function persistedPromptError(
+  message: Message | StreamingMessage,
+  next: Message | undefined
+): string | undefined {
+  if (message.role !== 'user' || !next || next.role !== 'system' || next.call_id) {
+    return undefined;
+  }
+  const match = /^Error:\s*([\s\S]+)/.exec(next.content ?? '');
+  return match?.[1].trim() || undefined;
+}
+
 export function isSystemSuccessContent(content: string | undefined): boolean {
   const normalized = (content ?? '').toLowerCase();
   const firstThreeWords = normalized.split(/\s+/).slice(0, 3);
@@ -817,12 +837,18 @@ const ChatMessageComponent: FC<Props> = ({
                     <Memo>
                       {() => {
                         const msg = message$.get() as Message;
-                        if (msg._status !== 'failed') return null;
+                        const failed = msg._status === 'failed';
+                        // After a reload only the persisted step error remains.
+                        const persistedError = failed
+                          ? undefined
+                          : persistedPromptError(msg, nextMessage$?.get());
+                        if (!failed && !persistedError) return null;
                         return (
                           <div className="flex items-center gap-2 px-3 py-1 text-xs text-destructive">
                             <AlertCircle className="h-3 w-3" />
-                            <span>{msg._error || 'Failed to send'}</span>
-                            {onRetry && (
+                            <span>{msg._error || persistedError || 'Failed to send'}</span>
+                            {/* Retry resends a client-side failed prompt only */}
+                            {failed && onRetry && (
                               <Button
                                 variant="ghost"
                                 size="sm"

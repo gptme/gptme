@@ -1,5 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { ChatMessage, isSystemErrorContent, isSystemSuccessContent } from '../ChatMessage';
+import {
+  ChatMessage,
+  isSystemErrorContent,
+  isSystemSuccessContent,
+  persistedPromptError,
+} from '../ChatMessage';
 import { MessageAvatar } from '../MessageAvatar';
 import '@testing-library/jest-dom';
 import type { Message, MessageRole, StreamingMessage } from '@/types/conversation';
@@ -472,5 +477,66 @@ describe('isSystemSuccessContent', () => {
 
   it('returns false for error content', () => {
     expect(isSystemSuccessContent('Error: file not found')).toBe(false);
+  });
+  describe('persisted prompt error after reload', () => {
+    const prompt: Message = { role: 'user', content: 'say hi', timestamp: '2026-11-29T07:47:45Z' };
+    const refusal: Message = {
+      role: 'system',
+      content: 'Error: Payment required — the model account has no credits left.',
+      timestamp: '2026-11-29T07:47:46Z',
+    };
+
+    it('reads the step error that directly follows a prompt', () => {
+      expect(persistedPromptError(prompt, refusal)).toBe(
+        'Payment required — the model account has no credits left.'
+      );
+    });
+
+    it('ignores tool failures, replies and non-error system messages', () => {
+      expect(persistedPromptError(prompt, { ...refusal, call_id: 'call_1' })).toBeUndefined();
+      expect(persistedPromptError(prompt, { ...refusal, content: 'Saved file' })).toBeUndefined();
+      expect(persistedPromptError(prompt, { ...refusal, role: 'assistant' })).toBeUndefined();
+      expect(persistedPromptError(prompt, undefined)).toBeUndefined();
+      expect(persistedPromptError({ ...prompt, role: 'assistant' }, refusal)).toBeUndefined();
+    });
+
+    it('shows the persisted error inline on the reloaded prompt, without Retry', () => {
+      const onRetry = jest.fn();
+      render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>(prompt)}
+            nextMessage$={observable<Message | undefined>(refusal)}
+            conversationId="test-conversation"
+            onRetry={onRetry}
+          />
+        </SettingsProvider>
+      );
+      expect(
+        screen.getByText('Payment required — the model account has no credits left.')
+      ).toBeInTheDocument();
+      // retryMessage only resends a prompt whose client-side status is failed
+      expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
+    });
+
+    it('prefers the live failure, with Retry, over the persisted copy', () => {
+      render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>({
+              ...prompt,
+              _status: 'failed',
+              _error: 'Out of credits',
+            })}
+            nextMessage$={observable<Message | undefined>(refusal)}
+            conversationId="test-conversation"
+            onRetry={jest.fn()}
+          />
+        </SettingsProvider>
+      );
+      expect(screen.getByText('Out of credits')).toBeInTheDocument();
+      expect(screen.queryByText(/model account has no credits/)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+    });
   });
 });
