@@ -130,9 +130,29 @@ def build_master_context_index(logfile: Path) -> list[MessageByteRange]:
     return index
 
 
-def _message_key(message: Message) -> tuple[datetime, str, str | None, str]:
+def _message_fields(message: Message) -> tuple[str, str | None, str]:
     call_id = message.call_id if isinstance(message.call_id, str) else None
-    return message.timestamp, message.role, call_id or None, message.content
+    return message.role, call_id or None, message.content
+
+
+def _message_key(message: Message) -> tuple[datetime, str, str | None, str]:
+    return message.timestamp, *_message_fields(message)
+
+
+def _row_key(
+    message: Message, has_timestamp: bool
+) -> tuple[datetime | None, str, str | None, str]:
+    """Identity used to pair a transcript row with a working-view message.
+
+    Timestamped rows match on timestamp plus role/call_id/content. Rows with
+    no persisted timestamp match on the other fields so a later append that
+    changes the file mtime still recovers the original range. Duplicate rows
+    that share a key are skipped, matching the timestamped path.
+    """
+    fields = _message_fields(message)
+    if has_timestamp:
+        return message.timestamp, *fields
+    return None, *fields
 
 
 def find_master_context_ranges(
@@ -141,9 +161,12 @@ def find_master_context_ranges(
     """Map input positions to matching transcript ranges, skipping ambiguous matches."""
     from ..logmanager.manager import _message_from_json_line
 
-    keys = [_message_key(message) for message in messages]
-    wanted = set(keys)
-    matches: dict[tuple[datetime, str, str | None, str], MessageByteRange | None] = {}
+    timestamped_keys = [_message_key(message) for message in messages]
+    untimestamped_keys = [(None, *_message_fields(message)) for message in messages]
+    wanted = set(timestamped_keys) | set(untimestamped_keys)
+    matches: dict[
+        tuple[datetime | None, str, str | None, str], MessageByteRange | None
+    ] = {}
     try:
         with logfile.open("rb") as file:
             mtime = datetime.fromtimestamp(
@@ -152,13 +175,13 @@ def find_master_context_ranges(
             offset = 0
             for index, line in enumerate(file):
                 start, offset = offset, offset + len(line)
+                decoded = line.decode("utf-8", errors="replace").strip()
                 try:
-                    message = _message_from_json_line(
-                        line.decode("utf-8", errors="replace").strip(), logfile, mtime
-                    )
+                    raw = json.loads(decoded)
+                    message = _message_from_json_line(decoded, logfile, mtime)
                 except (ValueError, TypeError, AttributeError, KeyError):
                     continue
-                key = _message_key(message)
+                key = _row_key(message, isinstance(raw, dict) and "timestamp" in raw)
                 if key in wanted:
                     matches[key] = (
                         None
@@ -168,11 +191,17 @@ def find_master_context_ranges(
     except FileNotFoundError:
         return {}
 
-    return {
-        index: byte_range
-        for index, key in enumerate(keys)
-        if (byte_range := matches.get(key)) is not None
-    }
+    ranges: dict[int, MessageByteRange] = {}
+    for index, timestamped_key in enumerate(timestamped_keys):
+        if timestamped_key in matches:
+            byte_range = matches[timestamped_key]
+            if byte_range is not None:
+                ranges[index] = byte_range
+            continue
+        byte_range = matches.get(untimestamped_keys[index])
+        if byte_range is not None:
+            ranges[index] = byte_range
+    return ranges
 
 
 def create_master_context_reference(

@@ -2,6 +2,7 @@
 
 import importlib
 import json
+import os
 import re
 from pathlib import Path
 from uuid import uuid4
@@ -395,6 +396,185 @@ def test_overflow_trim_recovers_original_message(
             )
         assert source.read_bytes() == source_bytes
         assert [msg.to_dict() for msg in manager.log.messages] == original_messages
+
+
+def _advance_mtime(path: Path) -> None:
+    stat = path.stat()
+    os.utime(
+        path, ns=(stat.st_atime_ns + 2_000_000_000, stat.st_mtime_ns + 2_000_000_000)
+    )
+
+
+def test_find_master_context_ranges_keeps_timestamp_less_row_after_append(
+    tmp_path: Path,
+) -> None:
+    from gptme.logmanager import Log
+    from gptme.util.master_context import find_master_context_ranges
+
+    logfile = tmp_path / "conversation.jsonl"
+    timestamped = {
+        "role": "user",
+        "content": "Hello",
+        "timestamp": "2026-11-29T10:00:00+00:00",
+    }
+    untimestamped = {
+        "role": "assistant",
+        "content": "Old reply without a timestamp",
+        "call_id": "call-1",
+    }
+    logfile.write_text(
+        json.dumps(timestamped) + "\n" + json.dumps(untimestamped) + "\n"
+    )
+    loaded = Log.read_jsonl(logfile).messages
+    before = find_master_context_ranges(logfile, loaded)
+    assert set(before) == {0, 1}
+
+    extra = {
+        "role": "user",
+        "content": "Later turn",
+        "timestamp": "2026-11-29T18:00:00+00:00",
+    }
+    with logfile.open("a") as file:
+        file.write(json.dumps(extra) + "\n")
+    _advance_mtime(logfile)
+
+    after = find_master_context_ranges(logfile, loaded)
+    assert set(after) == {0, 1}
+    assert (after[0].byte_start, after[0].byte_end) == (
+        before[0].byte_start,
+        before[0].byte_end,
+    )
+    assert (after[1].byte_start, after[1].byte_end) == (
+        before[1].byte_start,
+        before[1].byte_end,
+    )
+
+
+def test_find_master_context_ranges_skips_ambiguous_timestamp_less_rows(
+    tmp_path: Path,
+) -> None:
+    from gptme.logmanager import Log
+    from gptme.util.master_context import find_master_context_ranges
+
+    logfile = tmp_path / "conversation.jsonl"
+    unique = {
+        "role": "user",
+        "content": "Unique",
+        "timestamp": "2026-11-29T10:00:00+00:00",
+    }
+    duplicate = {"role": "assistant", "content": "Same body"}
+    logfile.write_text(
+        json.dumps(unique)
+        + "\n"
+        + json.dumps(duplicate)
+        + "\n"
+        + json.dumps(duplicate)
+        + "\n"
+    )
+    loaded = Log.read_jsonl(logfile).messages
+    ranges = find_master_context_ranges(logfile, loaded)
+    assert set(ranges) == {0}
+
+
+def test_overflow_trim_recovers_timestamp_less_row_after_append(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.llm.models import get_model
+    from gptme.tools.autocompact.recovery import compact_for_overflow
+
+    monkeypatch.setenv("GPTME_AUTOCOMPACT_KEEP_HEAD", "2")
+    monkeypatch.setattr(
+        "gptme.tools.autocompact.engine.get_default_model",
+        lambda: get_model("openai/gpt-4"),
+    )
+    explanation_content = " ".join(
+        f"Sentence {i} explains detail alpha{i} beta{i} gamma{i}." for i in range(350)
+    )
+    tool_content = "\n".join(f"résumé line {i}: result {i * 7919}" for i in range(1500))
+    rows = [
+        {
+            "role": "system",
+            "content": "System prompt",
+            "timestamp": "2026-11-29T10:00:00+00:00",
+        },
+        {
+            "role": "user",
+            "content": "First question",
+            "timestamp": "2026-11-29T10:00:01+00:00",
+        },
+        {
+            "role": "assistant",
+            "content": "First answer",
+            "timestamp": "2026-11-29T10:00:02+00:00",
+        },
+        {
+            "role": "user",
+            "content": "Second question",
+            "timestamp": "2026-11-29T10:00:03+00:00",
+        },
+        {
+            "role": "assistant",
+            "content": "Second answer",
+            "timestamp": "2026-11-29T10:00:04+00:00",
+        },
+        {
+            "role": "user",
+            "content": "Explain and check the results",
+            "timestamp": "2026-11-29T10:00:05+00:00",
+        },
+        {"role": "assistant", "content": explanation_content},
+        {
+            "role": "assistant",
+            "content": "Checking the results",
+            "timestamp": "2026-11-29T10:00:07+00:00",
+        },
+        {"role": "system", "content": tool_content, "call_id": "test-call"},
+        {
+            "role": "assistant",
+            "content": "Done",
+            "timestamp": "2026-11-29T10:00:09+00:00",
+        },
+    ]
+    logdir = tmp_path / "conversation"
+    logdir.mkdir()
+    logfile = logdir / "conversation.jsonl"
+    logfile.write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+    )
+
+    manager = LogManager.load(logdir, lock=False)
+    loaded = manager.log.messages
+    explanation = loaded[6]
+    tool_result = loaded[8]
+    assert "timestamp" not in json.loads(logfile.read_text().splitlines()[6])
+    assert "timestamp" not in json.loads(logfile.read_text().splitlines()[8])
+
+    manager.append(Message("user", "Please continue"))
+    _advance_mtime(logfile)
+    assert "timestamp" not in json.loads(logfile.read_text().splitlines()[6])
+    assert "timestamp" not in json.loads(logfile.read_text().splitlines()[8])
+
+    compacted = compact_for_overflow(manager)
+    for original in (explanation, tool_result):
+        preview = original.content.split("\n")[0][:80]
+        trimmed = next(
+            (
+                msg
+                for msg in compacted
+                if preview in msg.content and "Master context:" in msg.content
+            ),
+            None,
+        )
+        assert trimmed is not None, f"no recovery reference for {preview!r}"
+        match = re.search(
+            r"Master context: (.+) \(bytes (\d+)-(\d+)\)", trimmed.content
+        )
+        assert match, trimmed.content[-400:]
+        path, start, end = match.groups()
+        assert Path(path) == logfile, f"reference names {path}"
+        recovered = json.loads(logfile.read_bytes()[int(start) : int(end)])
+        assert recovered["content"] == original.content
+        assert "timestamp" not in recovered
 
 
 def test_signed_thinking_details_survive_overflow_trim(tmp_path, monkeypatch):
