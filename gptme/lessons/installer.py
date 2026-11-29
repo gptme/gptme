@@ -444,6 +444,7 @@ def _install_local_skill(
         # a manifest kept elsewhere (dotfiles, a persistent volume) into a local
         # file. realpath() also accepts a target that does not exist yet.
         manifest_path = Path(os.path.realpath(get_manifest_path()))
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_staging = Path(
             tempfile.mkdtemp(prefix=".skill-manifest-", dir=manifest_path.parent)
         )
