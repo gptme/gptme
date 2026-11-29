@@ -270,8 +270,13 @@ jobs:
           # release a fix before the next nightly), else the latest completed
           # nightly on an ancestor. A re-run in progress stays selected, so its
           # unfinished jobs block instead of an older nightly standing in.
+          # The nightly must also be under NIGHTLY_MAX_AGE_HOURS old: if the
+          # schedule silently stops, its last result must not stay trusted. Age
+          # counts from `created_at`, which a re-run does not move: re-running
+          # an old nightly still tests the old commit.
+          NIGHTLY_MAX_AGE_HOURS=48
           RUNS_URL="repos/${{ github.repository }}/actions/workflows/test.yml/runs"
-          FULL_QUERY='.workflow_runs[] | select(.status == "completed" or .run_attempt > 1) | "\(.id) \(.head_sha)"'
+          FULL_QUERY='.workflow_runs[] | select(.status == "completed" or .run_attempt > 1) | "\(.id) \(.head_sha) \(.event) \(.created_at)"'
           if ! FULL_RUNS=$(
             gh api "${RUNS_URL}?head_sha=${HEAD_SHA}&event=workflow_dispatch&per_page=100" \
               --paginate --jq "$FULL_QUERY" &&
@@ -283,9 +288,11 @@ jobs:
           fi
 
           FULL_RUN=""
-          while read -r run_id run_sha; do
+          while read -r run_id run_sha run_event run_created; do
             if [ -n "$run_id" ] && git merge-base --is-ancestor "$run_sha" "$HEAD_SHA"; then
               FULL_RUN=$run_id
+              FULL_EVENT=$run_event
+              FULL_CREATED=$run_created
               break
             fi
           done <<< "$FULL_RUNS"
@@ -295,6 +302,19 @@ jobs:
             echo "Run the Test workflow on this commit, then run the release again."
             echo "should_release=false" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+
+          # A manual run is on HEAD itself, so only a nightly can go stale. An
+          # unreadable timestamp counts as stale.
+          if [ "$FULL_EVENT" = "schedule" ]; then
+            if ! CREATED_EPOCH=$(date -u -d "${FULL_CREATED:?}" +%s) ||
+              [ $(($(date -u +%s) - CREATED_EPOCH)) -ge $((NIGHTLY_MAX_AGE_HOURS * 3600)) ]; then
+              echo "Latest nightly Test run ${FULL_RUN} (${FULL_CREATED}) is not under ${NIGHTLY_MAX_AGE_HOURS}h old — skipping release."
+              echo "Check that the Test schedule still fires, or run the Test workflow on this"
+              echo "commit, then run the release again."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
 
           # The jobs listing defaults to each job's latest attempt.

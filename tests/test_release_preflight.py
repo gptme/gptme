@@ -54,6 +54,15 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
         ("nightly_rerun_in_progress", "false", "failed or unfinished non-API"),
         ("nightly_missing", "false", "No completed nightly Test run"),
         ("nightly_no_jobs", "false", "failed or unfinished non-API"),
+        # If the schedule silently stops, the last green nightly must age out.
+        ("nightly_almost_stale", "true", ""),
+        ("nightly_stale", "false", "not under 48h old"),
+        # A re-run does not make an old commit's nightly fresh again.
+        ("nightly_stale_rerun", "false", "not under 48h old"),
+        ("nightly_unreadable_date", "false", "not under 48h old"),
+        # The way out of a stale nightly: a manual run on the release commit,
+        # which has no age limit.
+        ("manual_full_run_with_stale_nightly", "true", ""),
         # A green full run on the release commit itself unblocks a fixed head.
         ("manual_full_run_after_nightly_failure", "true", ""),
         ("full_runs_error", "false", "API rate limit exceeded"),
@@ -99,22 +108,26 @@ def test_release_ci_gate(
     fake_gh.write_text(
         "#!/usr/bin/env python3\n"
         "import json, os, subprocess, sys\n"
+        "from datetime import datetime, timedelta, timezone\n"
         "scenario = os.environ['SCENARIO']\n"
         f"root, parent, side, head = {(root, parent, side, head)!r}\n"
         "url = sys.argv[2]\n"
         "def fail():\n"
         "    print('gh: API rate limit exceeded', file=sys.stderr)\n"
         "    sys.exit(1)\n"
-        "def run(id, sha, status='completed', attempt=1):\n"
+        "def run(id, sha, status='completed', attempt=1, age=9,\n"
+        "        event='schedule'):\n"
+        "    created = datetime.now(timezone.utc) - timedelta(hours=age)\n"
         "    return {'id': id, 'head_sha': sha, 'status': status,\n"
-        "            'run_attempt': attempt}\n"
+        "            'run_attempt': attempt, 'event': event,\n"
+        "            'created_at': created.strftime('%Y-%m-%dT%H:%M:%SZ')}\n"
         "if 'actions/workflows/test.yml/runs?' in url:\n"
         "    if scenario == 'full_runs_error':\n"
         "        fail()\n"
         "    if 'event=workflow_dispatch' in url:\n"
         "        assert head in url, url\n"
-        "        runs = ([run(300, head)] if scenario ==\n"
-        "                'manual_full_run_after_nightly_failure' else [])\n"
+        "        runs = ([run(300, head, age=100, event='workflow_dispatch')]\n"
+        "                if scenario.startswith('manual_full_run_') else [])\n"
         "    else:\n"
         "        assert 'event=schedule' in url and 'head_sha' not in url, url\n"
         "        green, red = run(100, parent), run(200, parent)\n"
@@ -130,6 +143,14 @@ def test_release_ci_gate(
         "                run(500, parent, 'in_progress', 2), run(100, root)],\n"
         "            'nightly_missing': [run(100, side)],\n"
         "            'nightly_no_jobs': [run(600, parent)],\n"
+        "            'nightly_almost_stale': [run(100, parent, age=47)],\n"
+        "            'nightly_stale': [run(100, parent, age=49)],\n"
+        "            'nightly_stale_rerun': [\n"
+        "                run(100, parent, attempt=2, age=100)],\n"
+        "            'nightly_unreadable_date': [\n"
+        "                {**green, 'created_at': None}],\n"
+        "            'manual_full_run_with_stale_nightly': [\n"
+        "                run(100, parent, age=100)],\n"
         "        }.get(scenario, [green])\n"
         "    query = sys.argv[sys.argv.index('--jq') + 1]\n"
         "    subprocess.run(['jq', '-r', query], check=True, text=True,\n"
@@ -170,7 +191,7 @@ def test_release_ci_gate(
         "        runs = [{'check_suite_id': 1, 'name': 'Test'}]\n"
         "    if scenario == 'no_test_run' and event != 'push':\n"
         "        runs = []\n"
-        "    if (scenario == 'manual_full_run_after_nightly_failure'\n"
+        "    if (scenario.startswith('manual_full_run_')\n"
         "            and event == 'workflow_dispatch'):\n"
         "        runs = [{'check_suite_id': 4, 'name': 'Test'}]\n"
         "    # Manual Test re-run with no merge-queue or nightly run behind it,\n"
@@ -210,12 +231,14 @@ def test_release_ci_gate(
         "    # A dispatched run's check runs only exist once its jobs start.\n"
         "    if scenario in ('manual_test_failure', 'manual_test_pending',\n"
         "                    'merge_group_ok_manual_failure',\n"
-        "                    'manual_full_run_after_nightly_failure'):\n"
+        "                    'manual_full_run_after_nightly_failure',\n"
+        "                    'manual_full_run_with_stale_nightly'):\n"
         "        checks.append({\n"
         "            'app': {'slug': 'github-actions'},\n"
         "            'check_suite': {'id': 4}, 'name': 'test',\n"
         "            'conclusion': {'manual_test_pending': None,\n"
         "                'manual_full_run_after_nightly_failure': 'success',\n"
+        "                'manual_full_run_with_stale_nightly': 'success',\n"
         "            }.get(scenario, 'failure')})\n"
         "    # Two pages of check runs, none in the Test suite: the count must be\n"
         "    # aggregated across pages, not emitted once per page.\n"
