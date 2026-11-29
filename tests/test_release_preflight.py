@@ -70,8 +70,13 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
         # it would block the documented stable-cut path.
         ("nightly_old_ancestor_fresh_newer", "true", ""),
         # The way out of a stale nightly: a manual run on the release commit,
-        # which has no age limit.
-        ("manual_full_run_with_stale_nightly", "true", ""),
+        # which has no age limit — and says so in the log, so the bypass is
+        # auditable rather than silent.
+        (
+            "manual_full_run_with_stale_nightly",
+            "true",
+            "manual dispatch on this commit",
+        ),
         # A green full run on the release commit itself unblocks a fixed head.
         ("manual_full_run_after_nightly_failure", "true", ""),
         ("full_runs_error", "false", "API rate limit exceeded"),

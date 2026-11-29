@@ -297,6 +297,10 @@ jobs:
             # Each query returns runs newest-first, so the first scheduled run
             # seen is the newest nightly anywhere. Its age proves the schedule
             # is alive, independent of whether it is on an ancestor.
+            # Queued first-attempt runs are excluded on purpose: a run that has
+            # not completed is not evidence the schedule produces usable
+            # results, and a nightly that starts but never finishes ages out
+            # instead of pinning liveness forever.
             if [ "$run_event" = "schedule" ] && [ -z "$NEWEST_SCHED_CREATED" ]; then
               NEWEST_SCHED_CREATED=$run_created
             fi
@@ -334,6 +338,14 @@ jobs:
               echo "should_release=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+          else
+            # Deliberate, and logged rather than silent: a manual dispatch is a
+            # fresh Test run on the exact commit being released, which is
+            # stronger evidence than a nightly on an ancestor, and dispatching
+            # it is itself the explicit human opt-in. It is also the documented
+            # way through when the schedule is down, so it must not be blocked
+            # by the age check it is meant to replace.
+            echo "Selected full Test run ${FULL_RUN} is a manual dispatch on this commit — the schedule age check does not apply."
           fi
 
           # The jobs listing defaults to each job's latest attempt.
