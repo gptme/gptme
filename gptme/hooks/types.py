@@ -476,7 +476,12 @@ def emit_turn_blocked(
     permission timeout. Exceptions are logged and swallowed. Hooks that yield
     messages are ignored — this is an observation event, not a message source.
     """
-    from .registry import trigger_hook
+    from .registry import get_hooks, trigger_hook
+
+    # Nothing is listening: don't create a thread at all. This is the common
+    # case, and it keeps a thread-creation failure off the confirmation path.
+    if not any(hook.enabled for hook in get_hooks(HookType.TURN_BLOCKED)):
+        return
 
     data = TurnBlockedData(kind=kind, summary=summary, tool=tool)
     ctx = contextvars.copy_context()
@@ -488,12 +493,18 @@ def emit_turn_blocked(
         except Exception:
             logger.exception("Error emitting TURN_BLOCKED hooks")
 
-    threading.Thread(
-        target=ctx.run,
-        args=(_run,),
-        daemon=True,
-        name=f"turn-blocked-{kind}",
-    ).start()
+    try:
+        threading.Thread(
+            target=ctx.run,
+            args=(_run,),
+            daemon=True,
+            name=f"turn-blocked-{kind}",
+        ).start()
+    except Exception:
+        # Thread creation can fail (e.g. resource exhaustion). Emission is
+        # observation-only, so the prompt must still happen: callers treat an
+        # exception here as a failed confirmation and would skip the tool.
+        logger.exception("Failed to start TURN_BLOCKED emission thread")
 
 
 @dataclass

@@ -104,6 +104,31 @@ class TestEmitTurnBlocked:
         # Must not raise: a broken notification sink cannot block the prompt.
         emit_turn_blocked("confirmation", "Approve shell execution", tool="shell")
 
+    def test_no_hooks_registered_does_not_start_thread(self):
+        """With nothing listening, emission must not create a thread."""
+
+        def no_thread(*args, **kwargs):
+            raise AssertionError("thread started with no TURN_BLOCKED hooks")
+
+        with patch("gptme.hooks.types.threading.Thread", no_thread):
+            emit_turn_blocked("confirmation", "Approve shell execution", tool="shell")
+
+    def test_thread_start_failure_is_swallowed(self):
+        """A failed thread start must not surface as a failed confirmation."""
+
+        def boom(data):
+            pass
+
+        register_hook("record", HookType.TURN_BLOCKED, boom)
+
+        class ExplodingThread(threading.Thread):
+            def start(self) -> None:
+                raise RuntimeError("can't start new thread")
+
+        with patch("gptme.hooks.types.threading.Thread", ExplodingThread):
+            # Must not raise: observation-only emission cannot skip the tool.
+            emit_turn_blocked("confirmation", "Approve shell execution", tool="shell")
+
 
 class TestCliConfirmEmitsBeforePrompt:
     @patch("gptme.util.terminal.termios", None)
