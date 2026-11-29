@@ -992,7 +992,6 @@ def find_secret_reach(
                 # budget without adding candidates. Check each match as it is
                 # produced so a matched directory is descended before later
                 # expansions spend the budget that descent needs.
-                expansion_truncated_before = budget.expansion_truncated
                 patterns_for_operand = list(dict.fromkeys(patterns[operand]))
                 has_magic = any(glob.has_magic(p) for p in patterns_for_operand)
                 seen: set[str] = set()
@@ -1011,9 +1010,9 @@ def find_secret_reach(
                 # the recursion). Refuse rather than conclude "no reach", but
                 # only when the search could print a value: -l/-L/-q/-c cannot
                 # leak one, so a harmless search is never refused.
-                expansion_cut_short = (
-                    budget.expansion_truncated and not expansion_truncated_before
-                )
+                # Once any expansion has been cut short, the shared budget can
+                # no longer be trusted for a later operand either: it may have
+                # nothing left to resolve this glob. Refuse rather than miss.
                 descent_starved = (
                     has_magic
                     and recursive
@@ -1021,7 +1020,7 @@ def find_secret_reach(
                     and budget.remaining <= 0
                 )
                 if _grep_may_print_values(grep) and (
-                    expansion_cut_short or descent_starved
+                    budget.expansion_truncated or descent_starved
                 ):
                     return anchor(normalize(operand))
             else:
