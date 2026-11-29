@@ -241,6 +241,12 @@ contributor_emails = set()
 # by the same author still resolves.
 contributor_commits: dict[str, list[tuple[str, str, str]]] = {}
 
+# Cap commit-API lookups per unresolved email. An email linked to no GitHub
+# account returns 200 with a null author for every commit, so without a cap a
+# prolific unlinked author would spend the whole unauthenticated request budget
+# (60/hour) and get later contributors dropped.
+MAX_COMMIT_LOOKUPS_PER_EMAIL = 3
+
 
 def summary_repo(
     org: str,
@@ -622,10 +628,14 @@ def get_all_contributors() -> set[str]:
     for email in unresolved_emails:
         username_opt = None
         if "users.noreply.github.com" not in email:
-            # Try each known commit: an unpublished one (e.g. the local release
-            # version bump) 404s on the commit API, but an older published
-            # commit by the same author still resolves the login.
-            for org, repo, sha in contributor_commits.get(email, []):
+            # Try a few known commits (newest first): an unpublished one (e.g.
+            # the local release version bump) 404s on the commit API, but an
+            # older published commit by the same author still resolves the
+            # login. Capped so an unlinked email cannot exhaust the API budget.
+            candidates = contributor_commits.get(email, [])[
+                :MAX_COMMIT_LOOKUPS_PER_EMAIL
+            ]
+            for org, repo, sha in candidates:
                 username_opt = _resolve_commit_author(org, repo, sha)
                 if username_opt:
                     break

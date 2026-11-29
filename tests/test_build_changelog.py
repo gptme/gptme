@@ -216,3 +216,36 @@ def test_unpublished_commit_falls_back_to_older_published_commit(tmp_path, monke
         "monkey0108\t2530622629@qq.com"
         in (tmp_path / "changelog_contributors.csv").read_text()
     )
+
+
+def test_commit_lookups_are_capped_per_email(tmp_path, monkeypatch):
+    # An email linked to no GitHub account returns a null author for every
+    # commit, so an uncapped loop would burn the whole API budget on one
+    # prolific unlinked author and drop later contributors.
+    email = "unlinked@example.com"
+    shas = [f"{i:040x}" for i in range(10)]
+    requested = []
+
+    def fake_get(url, **kwargs):
+        requested.append(url)
+        if "/search/users" in url:
+            return _Resp({"total_count": 0, "items": []})
+        return _Resp({"author": None})
+
+    monkeypatch.setattr(build_changelog, "script_dir", tmp_path)
+    monkeypatch.setattr(build_changelog.requests, "get", fake_get)
+    monkeypatch.setattr(build_changelog, "contributor_emails", {email})
+    monkeypatch.setattr(
+        build_changelog,
+        "contributor_commits",
+        {email: [("gptme", "gptme", sha) for sha in shas]},
+    )
+
+    build_changelog.get_all_contributors()
+
+    commit_lookups = [u for u in requested if "/commits/" in u]
+    assert len(commit_lookups) == build_changelog.MAX_COMMIT_LOOKUPS_PER_EMAIL
+    assert commit_lookups == [
+        f"https://api.github.com/repos/gptme/gptme/commits/{sha}"
+        for sha in shas[: build_changelog.MAX_COMMIT_LOOKUPS_PER_EMAIL]
+    ]
