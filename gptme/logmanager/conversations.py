@@ -19,7 +19,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from itertools import islice
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, BinaryIO
 
 import tomlkit
@@ -29,6 +29,7 @@ from ..config.chat import chat_config_lock
 from ..config.user import _back_up_before_reencoding, _read_config_text
 from ..dirs import get_logs_dir
 from .manager import Log
+from .metadata import read_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,11 @@ class ConversationMeta:
     models_usage: dict[str, dict[str, Any]] = field(default_factory=dict)
     last_message_role: str | None = None
     last_message_preview: str | None = None
+    # User-edited fields from the metadata.toml sidecar (see metadata.py)
+    starred: bool = False
+    description: str | None = None
+    tags: list[str] = field(default_factory=list)
+    pinned_order: int | None = None
 
     def format(self, metadata=False) -> str:
         """Format conversation metadata for display."""
@@ -448,6 +454,7 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
     # path (used by the list/search endpoint) skips this per-directory
     # glob since the webui list view doesn't display branch counts.
     n_branches = 1 + len(list(conv_fn.parent.glob("branches/*.jsonl"))) if detail else 1
+    user_meta = read_metadata(conv_fn.parent)
     return ConversationMeta(
         id=conv_id,
         name=display_name,
@@ -469,7 +476,33 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
         models_usage=models_usage,
         last_message_role=last_msg_role,
         last_message_preview=last_msg_preview,
+        starred=user_meta.starred,
+        description=user_meta.description,
+        tags=user_meta.tags,
+        pinned_order=user_meta.pinned_order,
     )
+
+
+def _conversation_dir(logs_dir: PurePath, conv_id: str) -> PurePath | None:
+    """Return ``logs_dir / conv_id`` only if it is the direct child named ``conv_id``.
+
+    Path-like ids ('x/', '../y') would resolve outside the single logs-dir
+    child they claim to name, e.g. letting /delete remove arbitrary dirs.
+    Joining also honours Windows drive prefixes ('D:x' replaces ``logs_dir``,
+    'C:x' collapses to ``logs_dir / 'x'``), so the joined result is checked
+    structurally as well.
+    """
+    from ..util.conversation_ids import is_valid_conversation_lookup
+
+    # Lookup, not naming: an existing directory may legitimately contain '..'
+    # in its name (e.g. 'draft..notes'), and the structural check below is what
+    # keeps the join inside logs_dir.
+    if not is_valid_conversation_lookup(conv_id):
+        return None
+    conv_dir = logs_dir / conv_id
+    if conv_dir.parent != logs_dir or conv_dir.name != conv_id:
+        return None
+    return conv_dir
 
 
 def get_conversation_meta_direct(
@@ -484,11 +517,24 @@ def get_conversation_meta_direct(
     access instead of O(N_conversations) — suitable for partial cache updates
     where only one conversation changed.
 
-    Returns None when the conversation directory or JSONL file does not exist.
+    Returns None when the conversation directory or JSONL file does not exist,
+    or when ``conv_id`` is not a valid conversation id.
     """
+    from ..util.conversation_ids import is_valid_conversation_lookup
+
+    # Reject ids that cannot name a direct child before get_logs_dir(), which
+    # may create directories (and raise) as a side effect; _conversation_dir()
+    # still checks the join structurally. Naming rules are deliberately not
+    # applied here: the TUI can create 'draft..notes', and a lookup must still
+    # find the conversation it created.
+    if not is_valid_conversation_lookup(conv_id):
+        return None
     if logs_dir is None:
         logs_dir = get_logs_dir()
-    conv_fn = logs_dir / conv_id / "conversation.jsonl"
+    conv_dir = _conversation_dir(logs_dir, conv_id)
+    if conv_dir is None:
+        return None
+    conv_fn = Path(conv_dir) / "conversation.jsonl"
     if not conv_fn.exists():
         return None
     return _meta_from_file(conv_fn, detail=detail)
@@ -512,7 +558,12 @@ def get_conversations(
         conv_id = conv_fn.parent.name
         if not include_test and _is_test_conversation_id(conv_id):
             continue
-        yield _meta_from_file(conv_fn, detail=detail)
+        try:
+            meta = _meta_from_file(conv_fn, detail=detail)
+        except FileNotFoundError:
+            # Deleted by another process after the directory scan.
+            continue
+        yield meta
 
 
 def get_user_conversations(

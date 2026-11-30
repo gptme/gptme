@@ -1018,6 +1018,21 @@ class TestUploadFilesEndpoint:
         )
         assert resp.status_code == 404
 
+    def test_upload_over_request_limit_returns_413(self, client: FlaskClient):
+        """The route's catch-all handler must not turn the 413 into a 500."""
+        conv_id = self._create_conv(client)
+        # The server sets a bounded default; lower it to keep the body small.
+        assert client.application.config["MAX_CONTENT_LENGTH"] == 256 * 1024 * 1024
+        client.application.config["MAX_CONTENT_LENGTH"] = 1024
+        data = {"file": (io.BytesIO(b"x" * 2048), "big.bin")}
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data=data,
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 413
+        assert "error" in resp.get_json()
+
     def test_upload_empty_file_accepted(self, client: FlaskClient):
         """Zero-byte files are valid uploads."""
         conv_id = self._create_conv(client)

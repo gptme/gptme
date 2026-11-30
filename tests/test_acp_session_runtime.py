@@ -1887,8 +1887,110 @@ def test_cancelled_start_keeps_a_waiting_start_alive(monkeypatch, tmp_path):
         assert second.result() is None
         assert runtime._client is clients[1]
         assert runtime.session_id == "sess-1"
+        # Neither start's bookkeeping leaked: the counter is balanced and the
+        # surviving start cleared the cancelled one's pending release.
+        assert runtime._starts_entering == 0
+        assert runtime._release_pending is False
 
     asyncio.run(_scenario())
+
+
+@pytest.mark.timeout(20)
+def test_cancelled_start_release_cannot_interleave_loop_finally(monkeypatch, tmp_path):
+    """The caller-side release and the loop-side ``finally`` are serialized.
+
+    A cancelled caller runs ``_release_after_failed_start`` on its own thread
+    while ``_start_impl`` may still be unwinding on the loop thread. If the
+    caller reads ``_starts_entering > 0`` and the loop then decrements the
+    counter and checks ``_release_pending`` before the caller sets it, neither
+    side stops the loop and its thread leaks. The read is stalled here until
+    the loop thread has had the chance to finish its ``finally``.
+    """
+    import gptme.server.acp_session_runtime as mod
+
+    entered = threading.Event()
+    release = threading.Event()
+    caller_in_read = threading.Event()
+    decremented = threading.Event()
+    armed = threading.Event()
+    gate_reached: list[bool] = []
+    decrements: list[tuple[int, int]] = []
+    caller_ident = threading.get_ident()
+
+    class _StallingCounter:
+        """Data descriptor stalling the caller thread's counter read."""
+
+        def __get__(self, obj: Any, objtype: Any = None) -> Any:
+            if obj is None:
+                return self
+            value = obj.__dict__["_starts_entering_value"]
+            if armed.is_set() and value > 0 and threading.get_ident() == caller_ident:
+                # Announce the read so the loop thread is released into its
+                # ``finally`` only now, then give it its window. With the state
+                # lock held it cannot take it, so this times out and the read
+                # stays fresh.
+                caller_in_read.set()
+                decremented.wait(1.0)
+            return value
+
+        def __set__(self, obj: Any, value: int) -> None:
+            previous = obj.__dict__.get("_starts_entering_value", 0)
+            obj.__dict__["_starts_entering_value"] = value
+            if value < previous:
+                # Recorded unconditionally: the decrement can land after the
+                # test has disarmed the descriptor.
+                decrements.append((previous, value))
+                decremented.set()
+
+    class _GatedClient(_DummyClient):
+        async def __aenter__(self):
+            entered.set()
+            await asyncio.to_thread(release.wait, 10)
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            # Hold the loop thread *before* its ``finally`` decrements the
+            # counter until the caller is provably inside its read. Without
+            # this handshake the loop can win the whole race: the caller then
+            # reads zero, skips the stall, and the test would pass without ever
+            # exercising the interleaving it claims to cover.
+            gate_reached.append(await asyncio.to_thread(caller_in_read.wait, 5))
+            await super().__aexit__(exc_type, exc, tb)
+
+    monkeypatch.setattr(
+        mod.AcpSessionRuntime, "_starts_entering", _StallingCounter(), raising=False
+    )
+    monkeypatch.setattr(mod, "GptmeAcpClient", _GatedClient)
+    runtime = mod.AcpSessionRuntime(workspace=tmp_path)
+
+    async def _scenario() -> None:
+        task = asyncio.create_task(runtime.start())
+        assert await asyncio.to_thread(entered.wait, 5)
+        armed.set()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        armed.clear()
+
+        thread = None
+        for _ in range(500):
+            thread = runtime._loop_thread
+            if thread is None:
+                break
+            await asyncio.sleep(0.01)
+        assert thread is None, "abandoned runtime loop was never stopped"
+        # The handshake actually ran: the caller was inside its read before the
+        # loop-side ``finally`` decremented, so the interleaving was exercised.
+        assert gate_reached == [True], "caller never reached the counter read"
+        assert decrements == [(1, 0)], "loop-side finally never decremented"
+        assert runtime._starts_entering == 0
+        assert runtime._release_pending is False
+        assert runtime._client is None
+
+    try:
+        asyncio.run(_scenario())
+    finally:
+        release.set()
 
 
 @pytest.mark.timeout(20)

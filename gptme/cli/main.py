@@ -286,7 +286,12 @@ class CommaSeparatedChoice(click.ParamType):
         | None = None,
         lenient_prefixes: list[str] | None = None,
         metavar: str | None = None,
+        tool_allowlist_semantics: bool = False,
     ):
+        # Option-specific leniency for `--tools`: MCP names are accepted before
+        # discovery, and a managed child may defer unknown bare names. An
+        # explicit flag keeps this off every other option of the same type.
+        self.tool_allowlist_semantics = tool_allowlist_semantics
         # Choices may be a zero-arg callable, resolved on first use, so that
         # expensive sources (tool discovery) don't run at CLI definition time.
         self._choices_src = choices
@@ -344,14 +349,14 @@ class CommaSeparatedChoice(click.ParamType):
             # Allow file paths (e.g. path/to/tool.py) to pass through
             if check.endswith(".py") or "/" in check or "\\" in check:
                 continue
-            # MCP tools are discovered only after configuration is loaded.
-            # Accept exact qualified names without additive (+) syntax, which
-            # would widen a restricted subprocess child's toolset to defaults.
+            # MCP tools are discovered only after configuration is loaded, so
+            # accept exact qualified names here, bare or additive
+            # (`+server.tool`). Additive syntax is not a widening path: a
+            # restricted subprocess child is only ever sent a replacement list.
             from ..tools._allowlist import is_mcp_allowlist_entry
 
             if (
-                param is not None
-                and param.name == "tool_allowlist"
+                self.tool_allowlist_semantics
                 and is_mcp_allowlist_entry(check)
                 and not any(c in check for c in "*?[")
             ):
@@ -365,6 +370,20 @@ class CommaSeparatedChoice(click.ParamType):
                 else set()
             )
             if check not in self._choice_set and check not in extra_choices:
+                # A managed subprocess child receives its allowlist from the
+                # parent, which cannot see this workspace's plugins or
+                # credentials (#5379). Defer unknown bare names to the child's
+                # own toolchain init, which skips tools it cannot find. Only
+                # the replacement list the parent sends is affected; an
+                # interactive `--tools` stays strict.
+                from ..tools._allowlist import tool_allowlist_deferral
+
+                if (
+                    matched_prefix is None
+                    and self.tool_allowlist_semantics
+                    and tool_allowlist_deferral()
+                ):
+                    continue
                 self.fail(
                     f"invalid choice: {part}. (choose from {', '.join(self.choices)})",
                     param,
@@ -744,6 +763,7 @@ def _same_env_executable(name: str) -> str | None:
         # typos like '-shel' or 'hint:red-only' fail before tool loading.
         lenient_prefixes=["+"],
         metavar="TOOL",
+        tool_allowlist_semantics=True,
     ),
     help="Tools to allow. Comma-separated or repeated. Use '+tool' to add to defaults (e.g., '-t +subagent'). Use '-tool' to exclude from defaults (e.g., '-t=-browser'). Use 'none' to disable all tools. Supports .py file paths for custom tools (e.g., '-t path/to/tool.py'). See 'Available tools' above for the list.",
 )

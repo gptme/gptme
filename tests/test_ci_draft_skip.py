@@ -1,5 +1,6 @@
 """Heavy Test/Build jobs must skip draft PRs (ci-runner-demand-budget step 4)."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,21 @@ HEAVY_BUILD_JOBS = ("build-docker", "build-pyinstaller")
 DRAFT_GUARD = (
     "(github.event_name != 'pull_request' || github.event.pull_request.draft == false)"
 )
+
+
+def _on_block(workflow: str) -> str:
+    """Return the body of the top-level ``on:`` trigger block."""
+    lines = workflow.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.rstrip() == "on:"), None)
+    if start is None:
+        raise AssertionError("workflow has no top-level on: block")
+    body: list[str] = []
+    for line in lines[start + 1 :]:
+        # A top-level key ends the block (triggers are all indented under it).
+        if line and not line[0].isspace():
+            break
+        body.append(line)
+    return "\n".join(body)
 
 
 def _job_block(workflow: str, job_id: str) -> str:
@@ -161,16 +177,57 @@ def test_draft_guard_check_rejects_unparenthesized_remainder() -> None:
         _assert_leading_draft_guard(dropped, "example")
 
 
-def test_draft_skip_does_not_drop_merge_queue_or_master_push() -> None:
-    """The skip is AND-ed with existing triggers; push and merge_group stay live."""
+def test_draft_skip_does_not_drop_merge_queue_or_nightly() -> None:
+    """The skip is AND-ed with existing triggers; merge_group and nightly stay live."""
     text = (ROOT / ".github/workflows/test.yml").read_text()
+    nightly = (
+        "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+    )
     for job_id in ("test-no-api", "test-minimal", "test-uv"):
         expr = _job_if(text, job_id)
-        assert "github.event_name == 'push'" in expr, job_id
+        assert nightly in expr, job_id
         assert "github.event_name == 'merge_group'" in expr, job_id
-    # test-py315 is push-or-deps; test-windows is push-or-code. Neither
-    # listed merge_group before this PR — do not add a Windows queue job.
-    for job_id in ("test-py315", "test-windows"):
+    # test-py315 is nightly-or-deps; test-windows and test-api are nightly or
+    # path-gated PRs. None run in the merge queue: do not add a Windows queue job.
+    for job_id in ("test-py315", "test-windows", "test-api"):
         expr = _job_if(text, job_id)
-        assert "github.event_name == 'push'" in expr, job_id
+        assert nightly in expr, job_id
         assert "merge_group" not in expr, job_id
+
+
+def test_test_yml_keeps_its_triggers() -> None:
+    """The triggers must exist, not only the job-level `if:` that depend on them.
+
+    Every job guard below names `schedule`/`workflow_dispatch`/`merge_group`, so
+    deleting one of those triggers leaves the guards dead while all the other
+    assertions still pass — the nightly would simply never run.
+    """
+    text = (ROOT / ".github/workflows/test.yml").read_text()
+    triggers = _on_block(text)
+    for trigger in ("schedule", "workflow_dispatch", "pull_request", "merge_group"):
+        assert re.search(rf"^  {trigger}:", triggers, re.MULTILINE), (
+            f"test.yml lost its {trigger} trigger"
+        )
+    assert re.search(r"^    - cron: '[0-9*/,\- ]+'$", triggers, re.MULTILINE), (
+        "test.yml schedule has no cron entry"
+    )
+    assert not re.search(r"^  push:", triggers, re.MULTILINE), (
+        "test.yml re-added a push trigger"
+    )
+    # A dispatch restricted to some other branch could not re-run Test on
+    # master, which is the whole point of the manual trigger (re-run the
+    # nightly-only suites on a release candidate). Assert the trigger has no
+    # nested block at all, rather than parsing one out: `workflow_dispatch:`
+    # with no body is the only form that is unrestricted.
+    assert re.search(
+        r"^  workflow_dispatch:[ \t]*\n(?!    )", triggers, re.MULTILINE
+    ), "test.yml restricts workflow_dispatch; it must be startable on master"
+
+
+def test_master_push_trigger_is_gone_and_slow_runs_outside_prs() -> None:
+    """The merge queue already tests the commit master fast-forwards to."""
+    text = (ROOT / ".github/workflows/test.yml").read_text()
+    assert "github.event_name == 'push'" not in text
+    assert "\n  push:" not in text
+    block = _job_block(text, "test-no-api")
+    assert block.count("github.event_name != 'pull_request' && 'SLOW=true'") == 2

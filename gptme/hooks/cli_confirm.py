@@ -102,6 +102,14 @@ def cli_confirm_hook(
         return ConfirmationResult.confirm()
 
     # Build the confirmation prompt
+    # Notify out-of-band sinks that the agent is about to block on the human.
+    from .types import emit_turn_blocked
+
+    emit_turn_blocked(
+        "confirmation",
+        f"Approve {tool_use.tool} execution",
+        tool=tool_use.tool,
+    )
     print_bell()  # Ring the bell before asking
     flush_stdin()
 

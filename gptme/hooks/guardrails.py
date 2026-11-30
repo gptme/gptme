@@ -17,7 +17,8 @@ BELOW the model and ABOVE the OS that:
 
 1. **Blocks destructive shell commands** — ``rm -rf /``, ``curl | bash``, etc.
 2. **Blocks secret-path reads** — ``~/.ssh``, ``~/.aws``, ``.env``, ``*.pem``
-   files, etc., from both ``shell`` (cat/grep/less) and ``read`` tools.
+   files, etc., from ``shell`` (cat/grep/less), ``read``, file tools, and
+   ``rag_index``.
 3. **Blocks obvious credential output** — shell xtrace, environment/state
    dumps, and sensitive variable expansions printed by echo/printf. Uses
    literal shell syntax, not a sandbox: arbitrary programs, dynamic command
@@ -50,6 +51,7 @@ Hook types: TOOL_CONFIRM (priority 200) for the confirmation-gated tools, and
 TOOL_EXECUTE_PRE (priority 200) for ``read``'s secret-path rule.
 """
 
+import ast
 import logging
 import os
 import re
@@ -494,6 +496,13 @@ _FILE_PATH_TOOLS: tuple[str, ...] = (
     "hashline_edit",
 )
 
+# ipython helper confirmation rewrites a ``rag_index(...)`` cell as tool="rag"
+# with the cell as content. Native function-subtoolspec calls use rag.rag_index.
+_RAG_INDEX_TOOLS: tuple[str, ...] = (
+    "rag",
+    "rag.rag_index",
+)
+
 
 def _file_tool_paths(tool_use: "ToolUse") -> list[str]:
     """Every spelling of the target a save/append/patch/morph call may write."""
@@ -538,6 +547,143 @@ def _file_tool_secret_path_reason(tool_use: "ToolUse") -> str | None:
         if _is_secret_path(path_arg, base) or _is_secret_target(literal, exempt):
             return (
                 f"Secret path access blocked: {tool_use.tool} targets {path_arg!r}. "
+                "Use a dedicated secrets manager or explicit user approval."
+            )
+    return None
+
+
+def _rag_index_call_paths(code: str) -> tuple[list[str], bool] | None:
+    """Return ``(literal_paths, has_non_literal)`` if *code* is a rag_index call.
+
+    Matches the confirmation payload ipython builds for a registered helper: a
+    single call statement. Every path argument is classified rather than
+    filtered, so a call shape the parser does not understand cannot silently
+    skip the check — callers must treat ``has_non_literal`` as unverifiable
+    rather than as "no paths to check".
+    """
+    if not code.strip():
+        return None
+    try:
+        body = ast.parse(code.strip(), mode="exec").body
+    except SyntaxError:
+        return None
+    if len(body) != 1 or not isinstance(body[0], ast.Expr):
+        return None
+    call = body[0].value
+    if not isinstance(call, ast.Call):
+        return None
+    func = call.func
+    if isinstance(func, ast.Name):
+        name = func.id
+    elif isinstance(func, ast.Attribute):
+        name = func.attr
+    else:
+        return None
+    if name != "rag_index":
+        return None
+    literals: list[str] = []
+    non_literal = False
+    # ``*paths`` is the only path parameter; ``path``/``paths`` keywords are
+    # accepted defensively so a signature change cannot reopen the gap.
+    values = list(call.args) + [
+        kw.value for kw in call.keywords if kw.arg in ("path", "paths")
+    ]
+    for arg in values:
+        elements: list[ast.expr] = [arg]
+        if isinstance(arg, ast.Starred):
+            inner = arg.value
+            if isinstance(inner, (ast.List, ast.Tuple)):
+                elements = list(inner.elts)
+            else:
+                non_literal = True
+                continue
+        for element in elements:
+            if isinstance(element, ast.Constant) and isinstance(element.value, str):
+                literals.append(element.value)
+            else:
+                non_literal = True
+    return literals, non_literal
+
+
+def _rag_index_paths(
+    tool_use: "ToolUse", preview: str | None = None
+) -> tuple[list[str], bool]:
+    """Collect the paths a ``rag_index`` call would index.
+
+    Returns ``(paths, unverifiable)``. ``rag_index()`` with no paths indexes
+    ``"."`` (see ``tools.rag.rag_index``); that default applies only to an
+    actual index call, never to ``rag_search`` and friends.
+    """
+    paths: list[str] = []
+    unverifiable = False
+    code = (getattr(tool_use, "content", None) or preview or "").strip()
+    parsed = _rag_index_call_paths(code)
+    if parsed is not None:
+        literals, unverifiable = parsed
+        paths.extend(literals)
+    kwargs = getattr(tool_use, "kwargs", None) or {}
+    for key in ("path", "paths"):
+        value = kwargs.get(key)
+        if not value:
+            continue
+        if isinstance(value, str):
+            paths.append(value)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                if isinstance(item, str):
+                    paths.append(item)
+                else:
+                    unverifiable = True
+        else:
+            unverifiable = True
+    # Native rag.rag_index puts the indexed paths in args.
+    native = getattr(tool_use, "tool", None) == "rag.rag_index"
+    if native:
+        for arg in getattr(tool_use, "args", None) or []:
+            if isinstance(arg, str) and arg.strip():
+                paths.append(arg)
+            elif arg:
+                unverifiable = True
+    if not paths and not unverifiable and (parsed is not None or native):
+        paths.append(".")
+    return paths, unverifiable
+
+
+def _rag_index_secret_path_reason(
+    tool_use: "ToolUse", preview: str | None = None
+) -> str | None:
+    """Return the block reason if ``rag_index`` would read a secret path.
+
+    ipython confirmation rewrites a ``rag_index(...)`` cell as ``tool="rag"``
+    with the cell as content, so --no-confirm + enforce still sees the call.
+    ``rag_search`` / ``rag_status`` / ``rag_index_conversations`` are not
+    this check; they do not take source paths to index.
+
+    A path argument that is not a literal cannot be verified, so enforce mode
+    refuses it instead of letting a dynamic expression (f-string, concatenation,
+    starred variable) index an unchecked directory.
+    """
+    from ..util.workspace import current_workspace
+
+    paths, unverifiable = _rag_index_paths(tool_use, preview)
+    if unverifiable:
+        return (
+            "rag_index target is not a literal path, so guardrails cannot "
+            "verify it in enforce mode. Pass an explicit path or get user approval."
+        )
+    for path_arg in paths:
+        literal = os.path.expanduser(path_arg)
+        base: Path | None = None
+        try:
+            base = current_workspace()
+            if not os.path.isabs(literal):
+                literal = os.path.join(base, literal)
+        except (OSError, ValueError, RuntimeError):
+            base = None
+        exempt = str(base) if base is not None else None
+        if _is_secret_path(path_arg, base) or _is_secret_target(literal, exempt):
+            return (
+                f"Secret path access blocked: rag_index references {path_arg!r}. "
                 "Use a dedicated secrets manager or explicit user approval."
             )
     return None
@@ -681,6 +827,9 @@ def guardrail_hook(
     elif tool_use.tool in _FILE_PATH_TOOLS:
         block_reason = _file_tool_secret_path_reason(tool_use)
 
+    elif tool_use.tool in _RAG_INDEX_TOOLS:
+        block_reason = _rag_index_secret_path_reason(tool_use, preview)
+
     if block_reason is None:
         return None  # Allow — fall through to next hook
 
@@ -713,7 +862,9 @@ def guardrail_pre_hook(
     (atomic) ``patch_many`` call, and ``tmux`` ``new-session``/``send-keys``
     text gets the same rules as the ``shell`` tool. ``save``, ``append``,
     ``patch`` and ``morph`` targets are checked here, before the tool can read
-    or upload the file.
+    or upload the file. ``rag`` / ``rag.rag_index`` catch a native
+    ``rag_index`` of a secret path (ipython helper confirmation is the
+    TOOL_CONFIRM branch).
 
     These are literal-input policies, not a sandbox for arbitrary programs.
     """
@@ -727,6 +878,7 @@ def guardrail_pre_hook(
         "patch_many",
         "tmux",
         *_FILE_PATH_TOOLS,
+        *_RAG_INDEX_TOOLS,
     ):
         return
 
@@ -736,6 +888,8 @@ def guardrail_pre_hook(
         block_reason = _file_tool_secret_path_reason(tool_use)
     elif tool_use.tool == "patch_many":
         block_reason = _patch_many_secret_path_reason(tool_use)
+    elif tool_use.tool in _RAG_INDEX_TOOLS:
+        block_reason = _rag_index_secret_path_reason(tool_use)
     else:
         block_reason = _tmux_block_reason(tool_use)
     if block_reason is None:

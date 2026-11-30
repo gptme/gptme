@@ -11,10 +11,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from ..context.config import parse_context_budget
-from ..tools import get_toolchain
+from ..tools import get_available_tools, get_toolchain
 from ..tools._allowlist import (
     TOOL_PRESETS,
     expand_tool_allowlist_presets,
+    is_hint_pattern,
+    matching_allowlist_tools,
+    tool_allowlist_deferral,
 )
 from ..tools._allowlist import is_tool_file_path as _is_tool_file_path
 from .chat import ChatConfig
@@ -27,7 +30,7 @@ from .core import (
 )
 
 if TYPE_CHECKING:
-    from ..tools.base import ToolFormat
+    from ..tools.base import ToolFormat, ToolSpec
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +74,16 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
     assert allowlist is not None
     normalized: list[str] = []
     seen: set[str] = set()
+    # Resolve availability at most once for this function's own filter, and only
+    # when a named item needs it. Deferring the call keeps an empty or
+    # file-path-only allowlist (e.g. a child sent `--tools none`) from paying
+    # for discovery, which may attempt MCP connections, when no item reads the
+    # result. Note that get_toolchain() below resolves availability again per
+    # item, so this filter and that expansion can still disagree if a plugin's
+    # availability changes between the two reads; the hoist only removes the
+    # duplicate reads *within* this function.
+    available: list[ToolSpec] | None = None
+    availability_resolved = False
 
     for item in allowlist:
         if _is_tool_file_path(item):
@@ -86,6 +99,26 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
                 normalized.append(normalized_item)
                 seen.add(normalized_item)
             continue
+
+        # A managed subprocess subagent gets its allowlist from the parent, which
+        # cannot see this workspace's dependencies, credentials or plugins. A
+        # permitted tool that this workspace does not discover, or discovers but
+        # cannot run, is skipped, not a startup failure. Skipping only narrows
+        # the allowlist; it never adds a tool.
+        if not availability_resolved:
+            available = get_available_tools() if tool_allowlist_deferral() else None
+            availability_resolved = True
+
+        if available is not None:
+            matched = matching_allowlist_tools(item, available)
+            if not matched and not is_hint_pattern(item):
+                logger.warning(
+                    "Tool '%s' is not available in this workspace, skipping", item
+                )
+                continue
+            if matched and not any(tool.is_available for tool in matched):
+                logger.warning("Tool '%s' is unavailable here, skipping", item)
+                continue
 
         # Per-item resolution would warn about "excluded" MCP tools once per item
         for tool in get_toolchain([item], warn_skipped_mcp=False):

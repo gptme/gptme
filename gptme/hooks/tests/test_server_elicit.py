@@ -389,3 +389,45 @@ class TestReconnectReplay:
         assert emitted["options"] == ["a", "b"]
         # Answered and cleaned up: nothing left to replay.
         assert list_pending_events("conv-1") == []
+
+
+class TestTurnBlockedOrdering:
+    """TURN_BLOCKED fires after register_pending and before the blocking wait."""
+
+    def test_emits_after_register_and_before_wait(self):
+        from gptme.hooks import HookType, register_hook, unregister_hook
+
+        current_conversation_id.set("conv-1")
+        current_session_id.set("sess-1")
+
+        observed: list[bool] = []
+
+        def record(data):
+            # The pending elicitation must already exist when the sink runs,
+            # and resolving it here proves we ran before the blocking wait.
+            observed.append(bool(_pending_elicitations))
+            assert data.kind == "elicitation"
+            for elicit_id in list(_pending_elicitations):
+                resolve_pending(elicit_id, ElicitationResponse(value="blue"))
+
+        register_hook("order", HookType.TURN_BLOCKED, record)
+        try:
+            with (
+                # Emission runs on a daemon thread; a short wait makes a
+                # delivery failure fail promptly instead of hanging an hour.
+                patch("gptme.hooks.server_elicit.PENDING_WAIT_TIMEOUT_S", 5.0),
+                patch.dict(
+                    "sys.modules",
+                    {
+                        "gptme.server.api_v2_sessions": MagicMock(
+                            SessionManager=MagicMock()
+                        )
+                    },
+                ),
+            ):
+                result = server_elicit_hook(_make_request(prompt="Pick a color:"))
+        finally:
+            unregister_hook("order", HookType.TURN_BLOCKED)
+
+        assert result is not None and result.value == "blue"
+        assert observed == [True], observed

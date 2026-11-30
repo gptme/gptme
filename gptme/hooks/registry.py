@@ -40,6 +40,7 @@ from .types import (
     StopPropagation,
     ToolExecutePostHook,
     ToolExecutePreHook,
+    TurnBlockedHook,
 )
 
 logger = logging.getLogger(__name__)
@@ -619,6 +620,17 @@ def register_hook(
     func: ElicitationHook,
     priority: int = 0,
     enabled: bool = True,
+) -> None: ...
+
+
+@overload
+def register_hook(
+    name: str,
+    hook_type: Literal[HookType.TURN_BLOCKED],
+    func: TurnBlockedHook,
+    priority: int = 0,
+    enabled: bool = True,
+    async_mode: bool = False,
 ) -> None: ...
 
 

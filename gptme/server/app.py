@@ -26,6 +26,10 @@ _bundled_webui_path = _root_path / "server" / "webui-dist"
 media_path = _root_path.parent / "media"
 atexit.register(_gptme_path_ctx.__exit__, None, None, None)
 
+# Largest request body the server reads. One upload request carries all its
+# files (50 MiB each), so this leaves room for several.
+MAX_REQUEST_BYTES = 256 * 1024 * 1024
+
 
 _WEBUI_MISSING_PAGE = """<!doctype html>
 <html lang="en">
@@ -144,6 +148,7 @@ def create_app(
 
     static_folder = _resolve_static_folder(webui_dir)
     app = flask.Flask(__name__, static_folder=static_folder)
+    app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
     webui_available = static_folder is not None
 
     # Enable gzip compression on API responses (reduces bandwidth ~5-10x for JSON).
@@ -203,6 +208,7 @@ def create_app(
     from .tasks_api import tasks_api  # fmt: skip
     from .tools_api import tools_api  # fmt: skip
     from .tts_api import tts_api  # fmt: skip
+    from .voice_api import voice_api  # fmt: skip
     from .workspace_api import workspace_api  # fmt: skip
 
     app.register_blueprint(a2a_api)
@@ -217,6 +223,7 @@ def create_app(
     app.register_blueprint(tts_api)
     app.register_blueprint(computer_api)
     app.register_blueprint(preview_proxy_api)
+    app.register_blueprint(voice_api)
 
     # Register OpenAPI documentation
     from .openapi_docs import docs_api  # fmt: skip

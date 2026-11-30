@@ -111,10 +111,10 @@ class ScriptHookConfig:
     priority: int = 0
 
     def __post_init__(self) -> None:
-        if self.event not in {"session.start", "session.end"}:
+        if self.event not in {"session.start", "session.end", "turn.blocked"}:
             raise ValueError(
                 f"unsupported hooks.scripts event {self.event!r}; "
-                "expected session.start or session.end"
+                "expected session.start, session.end or turn.blocked"
             )
         if not self.command.strip():
             raise ValueError("hooks.scripts command must not be empty")

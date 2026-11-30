@@ -155,50 +155,60 @@ export function useModels() {
   const toggleFavorite = (modelId: string) => favoritesMutation.mutateAsync({ modelId });
 
   // Persist the default model for new chats. Returns whether a server restart is required.
-  const saveDefaultModel = async (
-    modelId: string
-  ): Promise<{ ok: boolean; restartRequired: boolean }> => {
-    try {
-      const response = await fetch(`${baseUrl}/api/v2/user/default-model`, {
-        method: 'POST',
-        headers: authedHeaders(),
-        body: JSON.stringify({ model: modelId }),
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const saved = (await response.json()) as { restart_required?: boolean };
-      // Preserve the initial/setup catalog and refreshed favorites. Joining the
-      // read before publishing also prevents its old default overwriting this save.
+  // Shares the favorites scope so saves from every consumer run one at a time: a
+  // delayed confirmation for an earlier save cannot publish after a later one.
+  const defaultModelMutation = useMutation({
+    mutationKey: [...queryKey, 'default-model'],
+    scope: { id: JSON.stringify(queryKey) },
+    // The mutation publishes the confirmed value into the models cache itself.
+    // The app-wide onSuccess would refetch /api/v2/models right after, and a
+    // restart-required save is not yet visible to the running server: that read
+    // reports the old default and would overwrite the model just saved.
+    onSuccess: () => {},
+    mutationFn: async (modelId: string): Promise<{ ok: boolean; restartRequired: boolean }> => {
       try {
-        await settleCatalog();
-      } catch (err) {
-        // The preference POST succeeded even if the independent catalog failed.
-        console.error('Failed to refresh models after saving default:', err);
-      }
-      let confirmedDefault: string | null = modelId;
-      // A changed cached value might come from a read older than this save, or
-      // from a newer Settings save. Read after the POST to distinguish them.
-      // When restart is required the running server still reports the old model.
-      if (!saved.restart_required) {
+        const response = await fetch(`${baseUrl}/api/v2/user/default-model`, {
+          method: 'POST',
+          headers: authedHeaders(),
+          body: JSON.stringify({ model: modelId }),
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const saved = (await response.json()) as { restart_required?: boolean };
+        // Preserve the initial/setup catalog and refreshed favorites. Joining the
+        // read before publishing also prevents its old default overwriting this save.
         try {
-          const latest = await fetch(`${baseUrl}/api/v2/models`, { headers: authedHeaders() });
-          if (!latest.ok) throw await buildModelsFetchError(latest);
-          confirmedDefault = ((await latest.json()) as ModelsResponse).default;
+          await settleCatalog();
         } catch (err) {
-          console.error('Failed to confirm default model after saving:', err);
+          // The preference POST succeeded even if the independent catalog failed.
+          console.error('Failed to refresh models after saving default:', err);
         }
+        let confirmedDefault: string | null = modelId;
+        // A changed cached value might come from a read older than this save, or
+        // from a newer Settings save. Read after the POST to distinguish them.
+        // When restart is required the running server still reports the old model.
+        if (!saved.restart_required) {
+          try {
+            const latest = await fetch(`${baseUrl}/api/v2/models`, { headers: authedHeaders() });
+            if (!latest.ok) throw await buildModelsFetchError(latest);
+            confirmedDefault = ((await latest.json()) as ModelsResponse).default;
+          } catch (err) {
+            console.error('Failed to confirm default model after saving:', err);
+          }
+        }
+        queryClient.setQueryData<ModelsResponse>(queryKey, (current) => ({
+          models: EMPTY_MODELS,
+          recommended: EMPTY_IDS,
+          ...current,
+          default: confirmedDefault,
+        }));
+        return { ok: true, restartRequired: !!saved.restart_required };
+      } catch (err) {
+        console.error('Failed to save default model:', err);
+        return { ok: false, restartRequired: false };
       }
-      queryClient.setQueryData<ModelsResponse>(queryKey, (current) => ({
-        models: EMPTY_MODELS,
-        recommended: EMPTY_IDS,
-        ...current,
-        default: confirmedDefault,
-      }));
-      return { ok: true, restartRequired: !!saved.restart_required };
-    } catch (err) {
-      console.error('Failed to save default model:', err);
-      return { ok: false, restartRequired: false };
-    }
-  };
+    },
+  });
+  const saveDefaultModel = (modelId: string) => defaultModelMutation.mutateAsync(modelId);
 
   const models = data?.models || EMPTY_MODELS;
   return {

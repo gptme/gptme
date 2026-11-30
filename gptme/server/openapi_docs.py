@@ -33,7 +33,12 @@ API_VERSION = 2
 #     it continue to work (they just lose the UNREACHABLE notification).
 #   - The 502 path was itself new in revision 1 (PR #3555) and had no stable consumers
 #     outside the SetupWizard, which is updated in this PR to handle the new field.
-CONTRACT_REVISION = 2
+# Revision 3 — conversation metadata: additive GET/PATCH
+# /api/v2/conversations/<id>/metadata routes and the starred/description/tags/
+# pinned_order list-item fields. Additive and backward compatible, so this is a
+# CONTRACT_REVISION bump: clients can detect the capability instead of guessing
+# whether starring returns 405 (gptme/gptme#5187).
+CONTRACT_REVISION = 3
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +82,10 @@ class ConversationListItem(BaseModel):
     last_message_preview: str | None = Field(
         None, description="Preview of the last message"
     )
+    starred: bool = Field(False, description="Whether the conversation is starred")
+    description: str | None = Field(None, description="Conversation description")
+    tags: list[str] = Field(default_factory=list, description="Conversation tags")
+    pinned_order: int | None = Field(None, description="Pinned sort order")
 
 
 class Message(BaseModel):
@@ -611,6 +620,14 @@ class TranscriptTurn(BaseModel):
     ended_at: float | None = Field(
         None, description="Unix timestamp when this turn ended"
     )
+    turn_id: str | None = Field(
+        None,
+        description=(
+            "Stable id of this turn within the call. When turns carry ids, "
+            "deduplication is per turn, so a live call can post turns as they "
+            "happen; without ids, the whole call is deduplicated by call_sid."
+        ),
+    )
 
 
 class CallMetadata(BaseModel):
@@ -639,6 +656,41 @@ class TranscriptResponse(BaseModel):
     status: str = Field(..., description="Operation status (ok or already_acked)")
     conversation_id: str = Field(..., description="Conversation ID")
     messages_added: int = Field(..., description="Number of messages added")
+
+
+class VoiceProviderStatus(BaseModel):
+    """A realtime voice provider and whether it works on this server."""
+
+    id: str = Field(..., description="Provider id (openai, grok)")
+    label: str = Field(..., description="Display name")
+    available: bool = Field(..., description="Whether calls can use it now")
+    reason: str | None = Field(None, description="Why it is unavailable")
+
+
+class VoiceStatusResponse(BaseModel):
+    """Realtime voice availability, as configured on the server."""
+
+    available: bool = Field(..., description="Whether any provider works")
+    reason: str | None = Field(None, description="Why voice is unavailable")
+    providers: list[VoiceProviderStatus] = Field(..., description="Providers")
+    default_provider: str | None = Field(None, description="Provider used by default")
+
+
+class VoiceSessionRequest(BaseModel):
+    """Request a ticket for a voice call bound to a conversation."""
+
+    provider: str | None = Field(
+        None, description="Provider id; defaults to the server's default provider"
+    )
+
+
+class VoiceSessionResponse(BaseModel):
+    """Single-use ticket for opening the voice WebSocket."""
+
+    provider: str = Field(..., description="Provider the call will use")
+    ticket: str = Field(..., description="Single-use ticket for the WebSocket URL")
+    path: str = Field(..., description="WebSocket path; append ?ticket=<ticket>")
+    expires_in: float = Field(..., description="Seconds until the ticket expires")
 
 
 class AgentCreateRequest(BaseModel):
@@ -769,6 +821,24 @@ class JsonRpcResponse(BaseModel):
     id: str | int | None = Field(None, description="Request ID")
     result: dict[str, Any] | None = Field(None, description="Method result")
     error: dict[str, Any] | None = Field(None, description="Error object")
+
+
+class ConversationMetadataResponse(BaseModel):
+    """User-edited conversation metadata (metadata.toml sidecar)."""
+
+    starred: bool = Field(False, description="Whether the conversation is starred")
+    description: str | None = Field(None, description="Free-form description")
+    tags: list[str] = Field(default_factory=list, description="Tags")
+    pinned_order: int | None = Field(None, description="Sidebar pin position")
+
+
+class ConversationMetadataPatchRequest(BaseModel):
+    """Partial metadata update; ``null`` clears a field."""
+
+    starred: bool | None = Field(None, description="Star or unstar")
+    description: str | None = Field(None, description="Free-form description")
+    tags: list[str] | None = Field(None, description="Tags")
+    pinned_order: int | None = Field(None, description="Sidebar pin position")
 
 
 class ConversationConfigUpdateResponse(BaseModel):

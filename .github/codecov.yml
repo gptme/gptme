@@ -29,9 +29,10 @@ component_management:
 # runs them.
 #
 # Gate on the `no-api` flag only. It is the one test-coverage upload that runs
-# on every master push and on every PR that touches code (test.yml), so a PR
+# on every merge-queue commit (the SHA master fast-forwards to) and on every PR
+# that touches code (test.yml), so a PR
 # is compared against a base built from the same job. Pooling the model-run
-# flags (test-api runs on master but only on api-related PRs) would make the
+# flags (test-api runs nightly on master but only on api-related PRs) would make the
 # base cover more than a typical PR and report spurious drops. Type coverage
 # stays visible as its own informational status.
 coverage:
