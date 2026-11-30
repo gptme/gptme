@@ -1089,37 +1089,43 @@ async def _acp_step(
                     )
                     final_msg = msg
 
-            if post_msgs := trigger_hook(
-                HookType.TURN_POST,
-                manager=manager,
-            ):
-                for hook_msg in post_msgs:
+            # Hooks can run long enough for an interrupt to replace this step.
+            # Run them outside the locks, but still check ownership at each write.
+            for hook_msg in trigger_hook(HookType.TURN_POST, manager=manager):
+                with (
+                    SessionManager.conversation_lock(conversation_id),
+                    session.step_lock,
+                ):
+                    if session.step_seq != my_step_seq:
+                        return
                     _append_and_notify(manager, session, hook_msg)
 
-            manager.write(sync=True)
+            with SessionManager.conversation_lock(conversation_id), session.step_lock:
+                if session.step_seq != my_step_seq:
+                    return
+                manager.write(sync=True)
 
-            if final_msg is None:
-                # Should not happen: pending_user_messages was non-empty above, but
-                # guard explicitly instead of using assert (disabled by python -O).
-                logger.warning(
-                    "ACP step produced no final message for conversation %s",
-                    conversation_id,
-                )
-                no_msg_event: ErrorEvent = {
-                    "type": "error",
-                    "error": "ACP step completed but produced no assistant message",
-                }
-                SessionManager.add_event(conversation_id, no_msg_event)
-            else:
-                SessionManager.add_event(
-                    conversation_id,
-                    {
-                        "type": "generation_complete",
-                        "message": msg2dict(
-                            final_msg, manager.workspace, manager.logdir
-                        ),
-                    },
-                )
+                if final_msg is None:
+                    # Guard explicitly rather than relying on assert under python -O.
+                    logger.warning(
+                        "ACP step produced no final message for conversation %s",
+                        conversation_id,
+                    )
+                    no_msg_event: ErrorEvent = {
+                        "type": "error",
+                        "error": "ACP step completed but produced no assistant message",
+                    }
+                    SessionManager.add_event(conversation_id, no_msg_event)
+                else:
+                    SessionManager.add_event(
+                        conversation_id,
+                        {
+                            "type": "generation_complete",
+                            "message": msg2dict(
+                                final_msg, manager.workspace, manager.logdir
+                            ),
+                        },
+                    )
 
             # Auto-generate display name AFTER signaling generation_complete,
             # so the event isn't blocked by a potentially slow LLM call.
