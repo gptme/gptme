@@ -105,13 +105,16 @@ class TestEmitTurnBlocked:
         emit_turn_blocked("confirmation", "Approve shell execution", tool="shell")
 
     def test_no_hooks_registered_does_not_start_thread(self):
-        """With nothing listening, emission must not create a thread."""
+        """With nothing listening, emission must not create a thread.
 
-        def no_thread(*args, **kwargs):
-            raise AssertionError("thread started with no TURN_BLOCKED hooks")
-
-        with patch("gptme.hooks.types.threading.Thread", no_thread):
+        Use a mock + ``assert_not_called`` rather than a raising replacement:
+        ``emit_turn_blocked`` swallows thread-creation errors, so a raising
+        fake would pass even if the no-hooks guard were removed.
+        """
+        with patch("gptme.hooks.types.threading.Thread") as mock_thread:
             emit_turn_blocked("confirmation", "Approve shell execution", tool="shell")
+
+        mock_thread.assert_not_called()
 
     def test_thread_start_failure_is_swallowed(self):
         """A failed thread start must not surface as a failed confirmation."""
