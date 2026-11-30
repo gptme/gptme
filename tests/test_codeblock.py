@@ -771,6 +771,100 @@ output here
     ]
 
 
+def test_extract_codeblocks_parameter_expansion_pattern_is_not_a_heredoc():
+    """A ``<<`` inside ``${...}`` parameter expansion is a pattern character,
+    not a heredoc operator, even when its text later appears alone on a line.
+
+    ``${v/<<X/}`` used to mint ``"X/}"`` as a phantom terminator; a prose line
+    matching it confirmed the bogus heredoc and swallowed the closing fence, so
+    the following prose was absorbed into the shell block.
+    """
+    markdown = """```shell
+echo ${v/<<X/}
+```
+prose
+
+X/}
+
+more prose
+"""
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [Codeblock("shell", "echo ${v/<<X/}")]
+
+
+def test_extract_codeblocks_legacy_arithmetic_shift_is_not_a_heredoc():
+    """A ``<<`` inside legacy ``$[...]`` arithmetic is a bit-shift, not a
+    heredoc, even when its operand appears alone on a later line.
+
+    ``$[1<<2]`` used to mint ``"2]"`` as a phantom terminator, and a standalone
+    ``2]`` in following content confirmed it, swallowing the closing fence.
+    """
+    markdown = """```shell
+echo $[1<<2]
+```
+prose
+
+2]
+```
+output here
+```
+"""
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [
+        Codeblock("shell", "echo $[1<<2]"),
+        Codeblock("", "output here"),
+    ]
+
+
+def test_extract_codeblocks_quoted_brace_in_expansion_keeps_block():
+    """A quoted ``}`` inside ``${...}`` must not close the expansion early.
+
+    ``echo ${v:-"}"}`` is valid shell; the skip must honour the quote so the
+    real closer is found.  Otherwise the trailing ``"`` desyncs the outer quote
+    tracker and the whole block is dropped.
+    """
+    markdown = """```shell
+echo ${v:-"}"}
+```
+prose
+"""
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [Codeblock("shell", 'echo ${v:-"}"}')]
+
+
+def test_extract_codeblocks_multiline_expansion_default_keeps_fence():
+    """A multiline quoted default in ``${...}`` keeps an inner fence literal."""
+    markdown = """```shell
+value=${v:-'first
+```
+last'}
+```
+prose
+"""
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [Codeblock("shell", "value=${v:-'first\n```\nlast'}")]
+
+
+def test_extract_codeblocks_heredoc_inside_expansion_command_substitution():
+    """A real heredoc inside ``$(...)`` nested in ``${...}`` is still detected.
+
+    ``result=${v:-$(cat <<'EOF' ...)}`` opens a genuine heredoc; the body
+    (including a bare fence) must be preserved, not cut at the fence.
+    """
+    markdown = """```shell
+result=${v:-$(cat <<'EOF'
+```
+EOF
+)}
+```
+prose
+"""
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [
+        Codeblock("shell", "result=${v:-$(cat <<'EOF'\n```\nEOF\n)}"),
+    ]
+
+
 def test_extract_codeblocks_concatenated_adjacent_fences():
     """Recover when a closing fence and the next opening fence are concatenated."""
     markdown = """```shell

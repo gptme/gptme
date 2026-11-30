@@ -117,6 +117,74 @@ class Codeblock:
         return list(_extract_codeblocks(markdown, streaming=streaming))
 
 
+def _skip_expansion_on_line(line: str, opener_index: int) -> int | None:
+    """Return the index just past a ``${...}``/``$[...]`` expansion's closer.
+
+    ``opener_index`` points at the opening ``{`` or ``[`` (the character after
+    ``$``).  Returns ``None`` when the expansion does not close on this line or
+    contains a command substitution (``$(`` or a backtick), signalling the
+    caller to fall back to its normal character scan.
+
+    Quotes are honoured, so ``${v:-"}"}`` and ``${v:-'}'}`` find the *real*
+    closer instead of stopping at the first ``}`` inside the quoted default.
+    Nested ``${...}`` is counted, so ``${a/${b}/c}`` skips correctly.
+
+    Command substitution inside the expansion can legitimately contain a
+    heredoc (``${v:-$(cat <<'EOF' ...)}``), so it is deliberately *not* skipped
+    here: the caller scans it as shell and picks up the heredoc opener.
+    """
+    n = len(line)
+    opener = line[opener_index]
+    closer = "}" if opener == "{" else "]"
+    nesting = 0
+    in_single = in_double = in_ansi_c = False
+    j = opener_index
+    while j < n:
+        ch = line[j]
+        if in_ansi_c:
+            # ANSI-C ``$'...'``: a backslash escapes the next char.
+            if ch == "\\":
+                j += 2
+                continue
+            if ch == "'":
+                in_ansi_c = False
+            j += 1
+            continue
+        if ch == "\\" and not in_single:
+            j += 2
+            continue
+        if ch == "$" and not in_single and not in_double and j + 1 < n:
+            nxt = line[j + 1]
+            if nxt == "'":
+                in_ansi_c = True
+                j += 2
+                continue
+            if nxt == "(":
+                # Command substitution: may contain a real heredoc.
+                return None
+        if ch == "`" and not in_single:
+            # Backtick command substitution: same reasoning as ``$(``.
+            return None
+        if in_single:
+            if ch == "'":
+                in_single = False
+        elif in_double:
+            if ch == '"':
+                in_double = False
+        elif ch == "'":
+            in_single = True
+        elif ch == '"':
+            in_double = True
+        elif ch == opener:
+            nesting += 1
+        elif ch == closer:
+            nesting -= 1
+            if nesting == 0:
+                return j + 1
+        j += 1
+    return None
+
+
 def _find_heredoc_terminator(
     line: str,
     in_single: bool = False,
@@ -214,6 +282,26 @@ def _find_heredoc_terminator(
             # shift like `$((1 << 3))` can't mint a phantom terminator.
             j = line.find("))", i + 2)
             i = (j + 2) if j != -1 else n
+            continue
+        elif c == "$" and not in_single and i + 1 < n and line[i + 1] in "{[":
+            # Parameter expansion `${...}` or legacy arithmetic `$[...]`:
+            # a `<<` inside is a pattern character (`${v/<<X/}`) or a
+            # bit-shift (`$[1<<2]`), never a heredoc operator. Skip past the
+            # matching closer so it can't mint a phantom terminator whose
+            # operand later appears on a prose line and swallows the fence.
+            #
+            # Only skip when the expansion closes on this line *and* holds no
+            # command substitution.  A `$(...)`/backtick inside may contain a
+            # real heredoc (`${v:-$(cat <<'EOF' ...)}`), and a multiline
+            # expansion (`${v:-'first` ... `last'}`) must carry its quote
+            # state to the next line, so in those cases fall back to the
+            # normal character scan (the pre-existing behaviour) rather than
+            # treating the whole expansion as opaque text.
+            end = _skip_expansion_on_line(line, i + 1)
+            if end is not None:
+                i = end
+                continue
+            i += 1
             continue
         elif (
             c == "<"
