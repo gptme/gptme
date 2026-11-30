@@ -678,8 +678,43 @@ def test_bash_argparse_completion_rejoins_a_path_split_at_a_colon(tmp_path, word
     )
     assert result.returncode == 0, result.stderr
     # Only the fragment after the last ':' is replaced, so the option's path
-    # prefix must be stripped again.
-    assert set(result.stdout.splitlines()) == {"current"}, result.stdout
+    # prefix must be stripped again. The slash survives: readline checks the
+    # stripped candidate, which no longer names the directory.
+    assert set(result.stdout.splitlines()) == {"current/"}, result.stdout
+
+
+def test_bash_argparse_completion_starts_a_new_argument_after_a_split_path(tmp_path):
+    """A space ends the value, so ``run: --f`` must complete the next option."""
+    if not shutil.which("bash"):
+        pytest.skip("bash is not installed")
+    parser = load_parser("gptme-eval-trends")
+    assert parser is not None
+    script = generate_argparse_completion("bash", "gptme-eval-trends", parser)
+    assert script is not None
+    source = tmp_path / "completion"
+    source.write_text(script)
+    cwd = tmp_path / "cwd"
+    (cwd / "run:current").mkdir(parents=True)
+    func = "_gptme_eval_trends_completion"
+    line = "gptme-eval-trends --results-dir run: --f"
+    code = (
+        f"compopt() {{ :; }}; source {source}; "
+        f"COMP_LINE={shlex.quote(line)}; COMP_POINT={len(line)}; "
+        "COMP_WORDS=(gptme-eval-trends --results-dir run : --f); COMP_CWORD=4; "
+        f'{func}; printf "%s\\n" "${{COMPREPLY[@]}}"'
+    )
+    result = subprocess.run(
+        ["bash", "-c", code],
+        check=False,
+        text=True,
+        capture_output=True,
+        cwd=cwd,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    candidates = set(result.stdout.splitlines())
+    assert "--format" in candidates, result.stdout
+    assert "run:current" not in candidates, result.stdout
 
 
 def test_first_prompt_word_offers_paths_with_subcommands():
@@ -884,7 +919,9 @@ printf '%s:%s\\n' "$mode" "${{COMPREPLY[*]}}"
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [
         "plain:convert",
-        "files:input dir",
+        # The directory keeps its slash: readline cannot re-add it once the
+        # option's path prefix is stripped from the candidate.
+        "files:input dir/",
         "plain:medium",
     ]
 
@@ -988,6 +1025,64 @@ def test_legacy_bash_readline_keeps_choices_plain_and_quotes_paths(
         os.write(master, (command + "\n").encode())
         wait_prompt()
         assert captured.read_text().splitlines() == expected
+    finally:
+        process.kill()
+        process.wait(timeout=5)
+        os.close(master)
+
+
+def test_bash_readline_keeps_the_slash_on_a_split_directory_path(tmp_path, monkeypatch):
+    """Tab must insert ``run:current/``, not ``run:current`` plus a space."""
+    if not shutil.which("bash"):
+        pytest.skip("bash is not installed")
+    pty = pytest.importorskip("pty")
+    import select
+    import time
+
+    parser = load_parser("gptme-eval-trends")
+    assert parser is not None
+    source = tmp_path / "completion"
+    source.write_text(generate_argparse_completion("bash", "gptme-eval-trends", parser))
+    (tmp_path / "run:current").mkdir()
+    captured = tmp_path / "args"
+    prompt = b"GPTME_TEST> "
+    master, slave = pty.openpty()
+    process = subprocess.Popen(
+        ["bash", "--noprofile", "--norc", "-i"],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        cwd=tmp_path,
+        env={
+            **_isolated_shell_env(tmp_path, tmp_path / "bin"),
+            "PS1": prompt.decode(),
+            "TERM": "dumb",
+            "INPUTRC": os.devnull,
+        },
+    )
+    os.close(slave)
+
+    def wait_prompt():
+        output = b""
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if select.select([master], [], [], 0.1)[0]:
+                output += os.read(master, 65536)
+                if output.endswith(prompt):
+                    return
+        pytest.fail(f"Bash did not reach its prompt: {output!r}")
+
+    try:
+        wait_prompt()
+        setup = (
+            f"source {shlex.quote(str(source))}; "
+            f"gptme-eval-trends() {{ printf '%s\\n' \"$@\" > {shlex.quote(str(captured))}; }}\n"
+        )
+        os.write(master, setup.encode())
+        wait_prompt()
+        os.write(master, b"gptme-eval-trends --results-dir run:cur\t\n")
+        wait_prompt()
+        assert captured.read_text().splitlines() == ["--results-dir", "run:current/"]
     finally:
         process.kill()
         process.wait(timeout=5)

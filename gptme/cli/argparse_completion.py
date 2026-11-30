@@ -146,10 +146,13 @@ def _bash(prog: str, scope: _Scope) -> str:
     func = f"_{_identifier(prog)}_completion"
     reply = 'COMPREPLY=($(compgen -W "%s" -- "$cur"))'
     # One candidate per line, so a path with spaces stays one completion.
+    # A directory keeps its slash: readline checks the stripped candidate,
+    # which no longer names the directory once ``path_prefix`` is removed.
     files = (
         "if type compopt >/dev/null 2>&1; then "
         "compopt -o filenames 2>/dev/null || :; "
         "COMPREPLY=(); while IFS= read -r candidate; do "
+        '[[ -d "$candidate" ]] && candidate="$candidate/"; '
         'COMPREPLY+=("${candidate#"$path_prefix"}"); '
         'done < <(compgen -f -- "$path_prefix$cur"); fi'
     )
@@ -168,7 +171,7 @@ def _bash(prog: str, scope: _Scope) -> str:
 # Static: completing never runs {prog}.
 {func}() {{
     local cur="${{COMP_WORDS[COMP_CWORD]}}" prev="${{COMP_WORDS[COMP_CWORD-1]}}"
-    local sub="" dd="" i candidate cw=$COMP_CWORD path_prefix=""
+    local sub="" dd="" i candidate cw=$COMP_CWORD path_prefix="" glued=1
     COMPREPLY=()
     # Filename handling belongs only to path results, not options or choices.
     compopt +o filenames 2>/dev/null || :
@@ -183,7 +186,13 @@ def _bash(prog: str, scope: _Scope) -> str:
         cur=""
         cw=$((cw+1))
     fi
-    while (( cw >= 2 )) && [[ "${{COMP_WORDS[cw-1]}}" == ":" || "${{COMP_WORDS[cw-1]}}" == "=" ]] \\
+    # A space before the current word starts a new argument, so a word like
+    # ``--f`` after ``run: `` must not be joined to the earlier fragment.
+    if [[ -n "$COMP_LINE" ]] && (( COMP_POINT > ${{#cur}} )); then
+        [[ "${{COMP_LINE:COMP_POINT-${{#cur}}-1:1}}" == [[:space:]] ]] && glued=""
+    fi
+    while (( glued )) && (( cw >= 2 )) \\
+        && [[ "${{COMP_WORDS[cw-1]}}" == ":" || "${{COMP_WORDS[cw-1]}}" == "=" ]] \\
         && [[ "${{COMP_WORDS[cw-2]}}" != -* ]]; do
         path_prefix="${{COMP_WORDS[cw-2]}}${{COMP_WORDS[cw-1]}}$path_prefix"
         cw=$((cw-2))
