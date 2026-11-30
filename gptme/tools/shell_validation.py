@@ -424,13 +424,19 @@ def _find_quotes(cmd: str) -> list[tuple[int, int]]:
     return quoted_regions
 
 
-def _heredoc_delimiter(cmd: str, start: int) -> tuple[str, int] | None:
-    """Return bash's delimiter for the heredoc word at ``start`` and its end.
+def _heredoc_delimiter(cmd: str, start: int) -> tuple[str, int, bool] | None:
+    """Return bash's delimiter for the heredoc word at ``start``, its end, and
+    whether any part of the word was quoted.
 
     Bash applies quote removal to the delimiter word, and any part of it may be
     quoted: ``<<E\\OF``, ``<<'E'OF``, ``<<E"O"F`` and ``<<E''OF`` all end at an
     ``EOF`` line. The delimiter must match bash's exactly. A different one
     would let the region run past bash's terminator and hide real commands.
+
+    A quoted delimiter (including a backslash-escaped character) makes the
+    heredoc body literal: bash does not expand it and does not remove
+    backslash-newline pairs, so the terminator is matched per physical line.
+    An unquoted delimiter has continuations removed before matching.
 
     Returns None for a word this does not model exactly (``$'...'``,
     ``$"..."``, backquotes, newlines, unterminated quotes). The caller must
@@ -439,6 +445,7 @@ def _heredoc_delimiter(cmd: str, start: int) -> tuple[str, int] | None:
     Recording such an inner opener as a region would hide lines bash executes.
     """
     out: list[str] = []
+    quoted = False
     i = start
     n = len(cmd)
     while i < n:
@@ -459,15 +466,18 @@ def _heredoc_delimiter(cmd: str, start: int) -> tuple[str, int] | None:
         if c == "\\":
             if i + 1 >= n or cmd[i + 1] == "\n":
                 return None
+            quoted = True
             out.append(cmd[i + 1])
             i += 2
         elif c == "'":
             end = cmd.find("'", i + 1)
             if end == -1 or "\n" in cmd[i + 1 : end]:
                 return None
+            quoted = True
             out.append(cmd[i + 1 : end])
             i = end + 1
         elif c == '"':
+            quoted = True
             i += 1
             while i < n and cmd[i] != '"':
                 if cmd[i] in "\n`":
@@ -486,7 +496,7 @@ def _heredoc_delimiter(cmd: str, start: int) -> tuple[str, int] | None:
             i += 1
     if i == start:
         return None
-    return "".join(out), i
+    return "".join(out), i, quoted
 
 
 def _char_before(cmd: str, pos: int) -> str:
@@ -676,7 +686,7 @@ def _find_heredoc_regions(cmd: str) -> list[tuple[int, int]]:
             # bash actually runs. Stop modelling openers from here on: every
             # remaining line stays visible to validation.
             break
-        delimiter, search_start = word
+        delimiter, search_start, delimiter_quoted = word
         strip_tabs = cmd.startswith("<<-", match.start())
 
         # Find where the content starts: after the newline that ends the
@@ -721,15 +731,56 @@ def _find_heredoc_regions(cmd: str) -> list[tuple[int, int]]:
                 heredoc_regions.append((content_start, len(cmd)))
                 break
 
-            # Check if the line from pos to newline_idx is just the delimiter.
-            # Include the terminator line but preserve its newline, so a real
-            # command on the following line remains independently visible.
-            line = cmd[pos:newline_idx]
-            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
-                heredoc_regions.append((content_start, newline_idx))
+            if delimiter_quoted:
+                # A quoted delimiter makes the body literal: bash does not
+                # remove backslash-newline pairs, so match the raw line.
+                line = cmd[pos:newline_idx]
+                if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                    heredoc_regions.append((content_start, newline_idx))
+                    break
+                pos = newline_idx + 1
+                continue
+
+            # An unquoted delimiter has each backslash-newline pair removed
+            # before bash compares the line, so a delimiter split across
+            # continued physical lines still terminates the heredoc. Build the
+            # logical line by joining continuations (a physical line continues
+            # when it ends in an odd number of backslashes).
+            logical: list[str] = []
+            line_pos = pos
+            nl = newline_idx
+            while True:
+                nl = cmd.find("\n", line_pos)
+                if nl == -1:
+                    break
+                physical = cmd[line_pos:nl]
+                if strip_tabs:
+                    physical = physical.lstrip("\t")
+                trailing = 0
+                k = len(physical) - 1
+                while k >= 0 and physical[k] == "\\":
+                    trailing += 1
+                    k -= 1
+                if trailing % 2:
+                    logical.append(physical[:-1])
+                    line_pos = nl + 1
+                    continue
+                logical.append(physical)
                 break
 
-            pos = newline_idx + 1
+            if nl == -1:
+                # The continuation chain runs to EOF; bash ends the heredoc at
+                # EOF. Register the remainder as body.
+                heredoc_regions.append((content_start, len(cmd)))
+                break
+            if "".join(logical) == delimiter:
+                # Include the terminator line but preserve its newline, so a
+                # real command on the following line stays independently
+                # visible.
+                heredoc_regions.append((content_start, nl))
+                break
+
+            pos = nl + 1
 
     return heredoc_regions
 

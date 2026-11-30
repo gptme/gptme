@@ -215,6 +215,29 @@ class TestFindHeredocRegions:
         # Control: a plain terminated heredoc body is inert and stays safe.
         assert is_allowlisted("cat << EOF\nhello\nEOF\n") is True
 
+    @pytest.mark.parametrize("split", ["EO\\\nF", "E\\\nO\\\nF"])
+    def test_unquoted_split_delimiter_joins_continuations(self, split: str):
+        # For an unquoted delimiter bash removes backslash-newline pairs, so a
+        # delimiter split across continued physical lines still terminates the
+        # heredoc and the following line runs as a command.
+        cmd = f"cat <<EOF\n{split}\ngit add .\nEOF\necho done\n"
+        regions = _find_heredoc_regions(cmd)
+        assert len(regions) == 1
+        body = cmd[regions[0][0] : regions[0][1]]
+        assert "git add ." not in body
+        assert is_denylisted(cmd)[0] is True
+        assert is_allowlisted(cmd) is False
+
+    def test_quoted_split_delimiter_stays_body(self):
+        # A quoted delimiter makes the body literal: bash does not remove
+        # backslash-newline pairs, so the split delimiter does not terminate.
+        cmd = "cat <<'EOF'\nEO\\\nF\ngit add .\nEOF\necho done\n"
+        regions = _find_heredoc_regions(cmd)
+        assert len(regions) == 1
+        body = cmd[regions[0][0] : regions[0][1]]
+        assert "git add ." in body
+        assert is_allowlisted(cmd) is True
+
 
 # ── _is_in_quoted_region ─────────────────────────────────────────────
 
