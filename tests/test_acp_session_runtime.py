@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 import sys
 import threading
 import time
@@ -3316,6 +3317,55 @@ def test_acp_step_clears_sent_mark_unless_interrupted(
         assert _questions_prompted(created, {"q0"}) == ["q0"]
     finally:
         _drop_acp_session(conversation_id, sid)
+
+
+def test_acp_history_only_includes_recent_visible_text() -> None:
+    from gptme.message import Message
+    from gptme.server.session_step import _acp_prompt_with_history
+
+    prompt = Message("user", "Now answer this.")
+    messages = [
+        *(Message("user", f"turn {i}") for i in range(30)),
+        Message("assistant", "private", hide=True),
+        Message("assistant", "status", ui_only=True),
+        Message("user", "voice", metadata={"voice_call": {"call_sid": "fixture"}}),
+        prompt,
+        Message("assistant", "later turn"),
+    ]
+    framed = _acp_prompt_with_history(messages, prompt)
+    assert json.loads(framed.splitlines()[1]) == [
+        {"role": "user", "content": f"turn {i}"} for i in range(6, 30)
+    ]
+    assert framed.endswith(prompt.content)
+
+
+def test_acp_history_keeps_the_tail_within_the_character_budget() -> None:
+    from gptme.message import Message
+    from gptme.server.session_step import _acp_prompt_with_history
+
+    prompt = Message("user", "Now answer this.")
+    messages = [
+        Message("user", "old"),
+        Message("assistant", "discard" + "x" * 16_000),
+        Message("user", "recent"),
+        prompt,
+    ]
+    framed = _acp_prompt_with_history(messages, prompt)
+    assert json.loads(framed.splitlines()[1]) == [
+        {"role": "assistant", "content": "x" * 15_994},
+        {"role": "user", "content": "recent"},
+    ]
+
+
+def test_acp_history_requires_the_original_prompt_in_the_snapshot() -> None:
+    from gptme.message import Message
+    from gptme.server.session_step import _acp_prompt_with_history
+
+    prompt = Message("user", "Now answer this.")
+    assert (
+        _acp_prompt_with_history([Message("user", "later turn")], prompt)
+        == prompt.content
+    )
 
 
 def test_enabling_acp_hands_off_history_in_one_prompt(monkeypatch, client, tmp_path):
