@@ -19,6 +19,7 @@ import { InlineElicitation } from './InlineElicitation';
 import { MessageSearchBar } from './MessageSearchBar';
 import { InlineToolExecution, ToolCompletionBadge } from './InlineToolExecution';
 import { OpenConversationPathButton } from './OpenConversationPathButton';
+import { observable } from '@legendapp/state';
 import { Memo, use$, useObservable, useObserveEffect } from '@legendapp/state/react';
 import { useApi } from '@/contexts/ApiContext';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
@@ -1067,8 +1068,25 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             const logLength = conversation$.data.log.peek()?.length ?? 0;
             const nextLogMessage$ =
               turnEndIdx + 1 < logLength ? conversation$.data.log[turnEndIdx + 1] : undefined;
-            const messageAfterNextLog$ =
-              turnEndIdx + 2 < logLength ? conversation$.data.log[turnEndIdx + 2] : undefined;
+            // A retry that fails again appends another `Error:` system message,
+            // so the message right after the first error is not necessarily the
+            // reply. Hand the remaining saved log to `persistedPromptError` so
+            // it can skip consecutive system errors before deciding.
+            const messagesAfterNextLog$ =
+              turnEndIdx + 2 < logLength
+                ? observable(
+                    (conversation$.data.log.peek() ?? [])
+                      .slice(turnEndIdx + 2)
+                      // Production stores each log row as an observable; test
+                      // fixtures store plain messages. Resolve both shapes.
+                      .map((m) =>
+                        m && typeof (m as unknown as { peek?: unknown }).peek === 'function'
+                          ? (m as unknown as { peek: () => Message | undefined }).peek()
+                          : (m as unknown as Message)
+                      )
+                      .filter((m): m is Message => Boolean(m))
+                  )
+                : undefined;
 
             // stepRolesValue is read via use$() at the component level, so any
             // structural change that updates stepRoles$ triggers a re-render here.
@@ -1110,7 +1128,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               previousMessage$,
               nextMessage$,
               nextLogMessage$,
-              messageAfterNextLog$,
+              messagesAfterNextLog$,
               conversationId,
               serverId,
               agentAvatarUrl,

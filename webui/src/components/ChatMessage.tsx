@@ -173,7 +173,7 @@ export function isSystemErrorContent(content: string | undefined): boolean {
 export function persistedPromptError(
   message: Message | StreamingMessage,
   next: Message | StreamingMessage | undefined,
-  after?: Message | StreamingMessage | undefined
+  after?: Message | StreamingMessage | Array<Message | StreamingMessage> | undefined
 ): string | undefined {
   if (message.role !== 'user' || !next || next.role !== 'system' || next.call_id) {
     return undefined;
@@ -183,7 +183,16 @@ export function persistedPromptError(
   const match = /^Error:\s*(\S[^\r\n]*)/.exec(next.content ?? '');
   const error = match?.[1].trim();
   if (!error) return undefined;
-  if (after?.role === 'assistant') return undefined;
+  // A retry that fails again appends another `Error:` system message, so the
+  // first message after this one is not necessarily the reply. Skip over
+  // consecutive non-`call_id` system errors and stop at the first other
+  // message: an assistant reply means the turn was answered; anything else
+  // (or running out) leaves the error standing.
+  const afterMessages = after === undefined ? [] : Array.isArray(after) ? after : [after];
+  for (const candidate of afterMessages) {
+    if (candidate.role === 'system' && !candidate.call_id) continue;
+    return candidate.role === 'assistant' ? undefined : error;
+  }
   return error;
 }
 
@@ -204,9 +213,11 @@ interface Props {
   /** Next message in the saved log, ignoring step grouping: a collapsed error
    *  row is still the next saved message, though not the next visible one. */
   nextLogMessage$?: Observable<Message | undefined>;
-  /** The saved-log message after `nextLogMessage$`, used to tell whether the
-   *  turn has since been answered (Retry appends the reply after the error). */
-  messageAfterNextLog$?: Observable<Message | undefined>;
+  /** The saved-log messages after `nextLogMessage$`, used to tell whether the
+   *  turn has since been answered. A retry that fails again appends another
+   *  `Error:` system message, so this is the full tail and the helper skips
+   *  consecutive system errors before deciding. */
+  messagesAfterNextLog$?: Observable<Array<Message | StreamingMessage> | undefined>;
   conversationId: string;
   serverId?: string;
   agentAvatarUrl?: string;
@@ -236,7 +247,7 @@ const ChatMessageComponent: FC<Props> = ({
   previousMessage$,
   nextMessage$,
   nextLogMessage$,
-  messageAfterNextLog$,
+  messagesAfterNextLog$,
   conversationId,
   serverId,
   agentAvatarUrl,
@@ -871,7 +882,7 @@ const ChatMessageComponent: FC<Props> = ({
                           : persistedPromptError(
                               msg,
                               nextLogMessage$?.get(),
-                              messageAfterNextLog$?.get()
+                              messagesAfterNextLog$?.get()
                             );
                         if (!failed && !persistedError) return null;
                         return (

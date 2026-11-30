@@ -275,21 +275,24 @@ jest.mock('../ChatMessage', () => ({
     onEdit,
     onDelete,
     nextLogMessage$,
-    messageAfterNextLog$,
+    messagesAfterNextLog$,
   }: {
     message$: { get: () => Message };
     messageIndex?: number;
     onEdit?: unknown;
     onDelete?: unknown;
     nextLogMessage$?: { get: () => Message | undefined };
-    messageAfterNextLog$?: { get: () => Message | undefined };
+    messagesAfterNextLog$?: { get: () => Array<Message> | undefined };
   }) => (
     <div
       data-testid="chat-message"
       data-message={messageIndex}
       data-editable={onEdit && onDelete ? 'yes' : 'no'}
       data-next-log={nextLogMessage$?.get()?.content}
-      data-after-next-log={messageAfterNextLog$?.get()?.content}
+      data-after-next-log={messagesAfterNextLog$
+        ?.get()
+        ?.map((m) => m.content)
+        .join('|')}
     >
       {message$.get()?.content}
     </div>

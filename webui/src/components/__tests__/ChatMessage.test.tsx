@@ -558,13 +558,33 @@ describe('isSystemSuccessContent', () => {
             message$={observable<Message>(prompt)}
             nextMessage$={observable<Message | undefined>(answer)}
             nextLogMessage$={observable<Message | undefined>(refusal)}
-            messageAfterNextLog$={observable<Message | undefined>(answer)}
+            messagesAfterNextLog$={observable<Array<Message> | undefined>([answer])}
             conversationId="test-conversation"
             onRetry={jest.fn()}
           />
         </SettingsProvider>
       );
       expect(screen.queryByText(/model account has no credits/)).not.toBeInTheDocument();
+    });
+
+    it('skips a second failed retry before finding the answer', () => {
+      // A retry that fails again appends another `Error:` system message:
+      // user, Error(402), Error(402), assistant. The turn was answered.
+      const secondRefusal: Message = {
+        ...refusal,
+        content: 'Error: Payment required — retry also failed.',
+      };
+      const answer: Message = { role: 'assistant', content: 'hi', timestamp: '2026-11-29T07:49Z' };
+      expect(persistedPromptError(prompt, refusal, [secondRefusal, answer])).toBeUndefined();
+      // Without an answer, consecutive errors still leave the error standing
+      expect(persistedPromptError(prompt, refusal, [secondRefusal])).toBe(
+        'Payment required — the model account has no credits left.'
+      );
+      // A non-error system message (a tool result) is not skipped
+      const toolResult: Message = { role: 'system', content: 'output', call_id: 'call_1' };
+      expect(persistedPromptError(prompt, refusal, [secondRefusal, toolResult])).toBe(
+        'Payment required — the model account has no credits left.'
+      );
     });
 
     it('prefers the live failure, with Retry, over the persisted copy', () => {
