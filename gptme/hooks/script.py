@@ -24,6 +24,7 @@ _PROCESS_REAP_TIMEOUT = 5
 _SCRIPT_HOOK_EVENTS = {
     HookType.SESSION_START.value: HookType.SESSION_START,
     HookType.SESSION_END.value: HookType.SESSION_END,
+    HookType.TURN_BLOCKED.value: HookType.TURN_BLOCKED,
 }
 
 
@@ -66,16 +67,28 @@ def _run_script_hook(
     hook: ScriptHookConfig,
     workspace: Path,
     *,
-    logdir: Path,
-    model: str,
+    logdir: Path | None = None,
+    model: str | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> None:
     env = {
         **os.environ,
         "GPTME_HOOK_EVENT": hook.event,
-        "GPTME_LOGDIR": str(logdir),
         "GPTME_WORKSPACE": str(workspace),
-        "GPTME_MODEL": model,
     }
+    # Session events carry a logdir/model; observation events such as
+    # turn.blocked have neither, so only export them when known and never
+    # inherit a stale value from the parent process environment.
+    if logdir is not None:
+        env["GPTME_LOGDIR"] = str(logdir)
+    else:
+        env.pop("GPTME_LOGDIR", None)
+    if model is not None:
+        env["GPTME_MODEL"] = model
+    else:
+        env.pop("GPTME_MODEL", None)
+    if extra_env:
+        env.update(extra_env)
     with tempfile.TemporaryFile(mode="w+t") as output:
         process = subprocess.Popen(
             hook.command,
@@ -220,6 +233,31 @@ def _register_script_hook(
             hook_name,
             hook_type,
             _on_session_start,
+            priority=hook.priority,
+        )
+        return
+
+    if hook_type is HookType.TURN_BLOCKED:
+        from ..util.workspace import current_workspace
+        from .types import TurnBlockedData
+
+        def _on_turn_blocked(data: TurnBlockedData) -> None:
+            extra_env = {
+                "GPTME_TURN_BLOCKED_KIND": data.kind,
+                "GPTME_TURN_BLOCKED_SUMMARY": data.summary,
+            }
+            if data.tool is not None:
+                extra_env["GPTME_TURN_BLOCKED_TOOL"] = data.tool
+            _run_script_hook(
+                hook,
+                current_workspace(),
+                extra_env=extra_env,
+            )
+
+        register_hook(
+            hook_name,
+            hook_type,
+            _on_turn_blocked,
             priority=hook.priority,
         )
         return

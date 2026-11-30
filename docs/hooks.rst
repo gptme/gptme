@@ -77,11 +77,19 @@ Session Lifecycle Hooks
 - ``SESSION_END``: At session end
 
 Global and project configuration can attach bounded shell commands to these two
-lifecycle events through ``[[hooks.scripts]]``. The lists are additive and run
+lifecycle events, and to the ``TURN_BLOCKED`` observation event (``event =
+"turn.blocked"``), through ``[[hooks.scripts]]``. The lists are additive and run
 in descending ``priority`` order; global hooks win equal-priority ties, then
 declaration order is preserved. See :ref:`global-config` and
 :ref:`project-config`. Other hook types carry structured inputs or control-flow
 semantics and are not exposed through the shell adapter.
+
+``turn.blocked`` script hooks receive the event payload as environment
+variables: ``GPTME_TURN_BLOCKED_KIND`` (``confirmation`` or ``elicitation``),
+``GPTME_TURN_BLOCKED_SUMMARY``, and ``GPTME_TURN_BLOCKED_TOOL`` when a tool is
+involved. Unlike session hooks they have no ``GPTME_LOGDIR`` or ``GPTME_MODEL``,
+because the observation event does not carry a log directory. The hook must not
+answer the prompt — it is a notification seam, not a decision.
 
 Generation Hooks
 ~~~~~~~~~~~~~~~~
@@ -675,6 +683,12 @@ Global hooks go in ``~/.config/gptme/config.toml`` and project hooks in
    command = "~/bin/save-agent-context"
    timeout = 30
    priority = 10
+
+   # Notify an out-of-band channel when the agent blocks on human input.
+   [[hooks.scripts]]
+   event = "turn.blocked"
+   command = "~/bin/notify-attention"
+   timeout = 10
 
 Hooks registered in Python are enabled and disabled at runtime through the
 registry, not through environment variables:

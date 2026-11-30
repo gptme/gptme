@@ -396,3 +396,63 @@ def test_windows_timeout_kills_and_drains_process(tmp_path, caplog):
 def test_script_hook_config_rejects_unsafe_values(data, message):
     with pytest.raises(ValueError, match=message):
         ScriptHookConfig(**data)
+
+
+def test_turn_blocked_script_hook_receives_payload_env(tmp_path, monkeypatch):
+    from gptme.hooks.types import TurnBlockedData
+
+    monkeypatch.setattr("gptme.util.workspace.current_workspace", lambda: tmp_path)
+    register_script_hooks(
+        [ScriptHookConfig(event="turn.blocked", command="echo notify")], tmp_path
+    )
+
+    with patch("gptme.hooks.script.subprocess.Popen") as mock_popen:
+        mock_popen.return_value.wait.return_value = 0
+        mock_popen.return_value.returncode = 0
+        list(
+            trigger_hook(
+                HookType.TURN_BLOCKED,
+                TurnBlockedData(
+                    kind="confirmation",
+                    summary="Approve shell execution",
+                    tool="shell",
+                ),
+            )
+        )
+
+    registered = get_hooks(HookType.TURN_BLOCKED)
+    assert len(registered) == 1
+    mock_popen.assert_called_once()
+    kwargs = mock_popen.call_args.kwargs
+    assert kwargs["cwd"] == tmp_path
+    assert kwargs["env"]["GPTME_HOOK_EVENT"] == "turn.blocked"
+    assert kwargs["env"]["GPTME_WORKSPACE"] == str(tmp_path)
+    assert kwargs["env"]["GPTME_TURN_BLOCKED_KIND"] == "confirmation"
+    assert kwargs["env"]["GPTME_TURN_BLOCKED_SUMMARY"] == "Approve shell execution"
+    assert kwargs["env"]["GPTME_TURN_BLOCKED_TOOL"] == "shell"
+    # Observation events carry no logdir/model.
+    assert "GPTME_LOGDIR" not in kwargs["env"]
+    assert "GPTME_MODEL" not in kwargs["env"]
+
+
+def test_turn_blocked_script_hook_omits_tool_env_when_absent(tmp_path, monkeypatch):
+    from gptme.hooks.types import TurnBlockedData
+
+    monkeypatch.setattr("gptme.util.workspace.current_workspace", lambda: tmp_path)
+    register_script_hooks(
+        [ScriptHookConfig(event="turn.blocked", command="echo notify")], tmp_path
+    )
+
+    with patch("gptme.hooks.script.subprocess.Popen") as mock_popen:
+        mock_popen.return_value.wait.return_value = 0
+        mock_popen.return_value.returncode = 0
+        list(
+            trigger_hook(
+                HookType.TURN_BLOCKED,
+                TurnBlockedData(kind="elicitation", summary="Pick an option"),
+            )
+        )
+
+    env = mock_popen.call_args.kwargs["env"]
+    assert env["GPTME_TURN_BLOCKED_KIND"] == "elicitation"
+    assert "GPTME_TURN_BLOCKED_TOOL" not in env
