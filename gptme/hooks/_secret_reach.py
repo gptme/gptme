@@ -723,6 +723,31 @@ def _shallow_files(
                     yield child.path
 
 
+def _check_with_share(
+    check: Callable[..., str | None],
+    path: str,
+    *,
+    scanned: bool,
+    operand: str,
+    budget: _Budget,
+    operands_left: int,
+) -> str | None:
+    """Check one operand against a fair share of the shared directory budget.
+
+    A single shallow scan used to be able to spend the whole budget, leaving
+    later operands unchecked: a glob-matched directory scanned first drained it
+    before a literal operand (which may hold a secret) was looked at. Giving
+    each remaining operand a share keeps no operand silently unchecked. The
+    floor of one entry can overspend the nominal cap by at most the number of
+    remaining operands, which is bounded by the command length.
+    """
+    share = max(1, budget.remaining // max(1, operands_left))
+    operand_budget = _Budget(remaining=share)
+    found = check(path, scanned=scanned, operand=operand, budget=operand_budget)
+    budget.remaining -= share - operand_budget.remaining
+    return found
+
+
 def _grep_may_print_values(grep: _Grep | None) -> bool:
     """Whether the reader can print file contents, so an unresolved operand matters.
 
@@ -981,7 +1006,6 @@ def find_secret_reach(
             recursive=recursive,
             reader_name=name,
             stdin_operands=stdin_operands,
-            budget=budget,
             is_secret=is_secret,
             links_to_secret=links_to_secret,
         )
@@ -999,7 +1023,12 @@ def find_secret_reach(
         files = glob_operands + [
             operand for operand in files if operand not in glob_operands
         ]
-        for operand in files:
+        for index, operand in enumerate(files):
+            # Never let one operand's shallow scan starve the rest: a
+            # glob-matched directory checked first used to drain the shared
+            # budget, so a later literal directory operand was never scanned
+            # and its secret went unchecked.
+            operands_left = len(files) - index
             if operand in patterns:
                 # Deduplicate: one raw word can be both the grep pattern and a
                 # file operand, and expanding it twice would burn the shared
@@ -1013,7 +1042,14 @@ def find_secret_reach(
                         if path in seen:
                             continue
                         seen.add(path)
-                        found = check_path(path, scanned=True, operand=operand)
+                        found = _check_with_share(
+                            check_path,
+                            path,
+                            scanned=True,
+                            operand=operand,
+                            budget=budget,
+                            operands_left=operands_left,
+                        )
                         if found is not None:
                             return found
                 # A glob cut short by the budget is not evidence that the
@@ -1025,8 +1061,13 @@ def find_secret_reach(
                 if _grep_may_print_values(grep) and budget.expansion_truncated:
                     return anchor(normalize(operand))
             else:
-                found = check_path(
-                    anchor(normalize(operand)), scanned=False, operand=operand
+                found = _check_with_share(
+                    check_path,
+                    anchor(normalize(operand)),
+                    scanned=False,
+                    operand=operand,
+                    budget=budget,
+                    operands_left=operands_left,
                 )
                 if found is not None:
                     return found

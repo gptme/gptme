@@ -311,6 +311,35 @@ def test_glob_expansion_does_not_starve_the_directory_check(
     assert _find_secret_path_in_cmd("grep -r n* n*") is not None
 
 
+def test_glob_directory_scan_does_not_starve_a_later_literal_operand(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # A glob-matched directory is checked before the literal `nested` operand.
+    # If that shallow scan spends the whole shared budget, nested/.env is never
+    # checked and the command can print the secret.
+    (secret_tree / "docs" / "big").mkdir(parents=True)
+    for index in range(40):
+        (secret_tree / "docs" / "big" / f"junk{index}.txt").touch()
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 16)
+    assert _find_secret_path_in_cmd("grep -r TOKEN nested docs/*") is not None
+
+
+def test_one_literal_directory_scan_does_not_starve_the_next(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # Two literal directory operands share the budget. The first must not spend
+    # all of it, or the secret in the second is never reached.
+    (secret_tree / "big").mkdir()
+    for index in range(40):
+        (secret_tree / "big" / f"junk{index}.txt").touch()
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 16)
+    assert _find_secret_path_in_cmd("grep -r TOKEN big nested") is not None
+
+
 @pytest.mark.parametrize("flag", ["-l", "-c", "-q", "--files-with-matches"])
 def test_filename_only_glob_search_is_not_refused(secret_tree: Path, flag: str) -> None:
     # -l/-L list filenames, -c prints counts and -q is quiet; none can print a
