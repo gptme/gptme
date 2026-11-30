@@ -805,7 +805,8 @@ entry-point plugins that want to provide tools without a separate module.</p>
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>folder_paths</strong> – Paths to search for folder-based plugins.</p></li>
-<li><p><strong>enabled_plugins</strong> – Optional allowlist of plugin names (None = all).</p></li>
+<li><p><strong>enabled_plugins</strong> – Optional allowlist (None = all). Entry-point plugins
+match by entry-point or package name; other plugins match by name.</p></li>
 <li><p><strong>errors</strong> – Optional sink for per-plugin failures that discovery normally
 tolerates (and only logs): entry points that fail to load or
 coerce, and plugin-level <code class="docutils literal notranslate"><span class="pre">init()</span></code> exceptions. Tolerant runtime
