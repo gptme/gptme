@@ -5,6 +5,7 @@ execution logic and Flask route handlers.
 """
 
 import logging
+import sys
 import threading
 import uuid
 from collections import defaultdict
@@ -89,6 +90,11 @@ class ToolExecution:
     temperature: float | None = None
     top_p: float | None = None
     workspace: Path | None = None
+    # Generation epoch this tool belongs to. The continuation election only
+    # waits for outstanding tools from its own epoch: a tool queued before a
+    # newer turn must not block that turn's reply, and a stale tool must not
+    # start one.
+    step_seq: int | None = None
 
     def __post_init__(self) -> None:
         if self.tooluse.tool == "memory":
@@ -155,6 +161,9 @@ class ConversationSession(BaseSession):
     # results. Used to prevent the continuation step from starting before all
     # concurrent tool threads have finished writing.
     _executing_tools: set[str] = field(default_factory=set)
+    # Epoch each executing tool was queued under (see ToolExecution.step_seq).
+    # Guard with conversation_lock, alongside _executing_tools.
+    _executing_tool_epochs: dict[str, int] = field(default_factory=dict)
     # Bounded, conversation-local approval receipts. Guard with conversation_lock;
     # duplicates must not schedule another worker or masquerade as missing tools.
     handled_tools: dict[str, None] = field(default_factory=dict)
@@ -220,6 +229,7 @@ class ConversationSession(BaseSession):
     # ACP-backed subprocess session (opt-in via use_acp=True in step request)
     use_acp: bool = False
     acp_runtime: "AcpSessionRuntime | None" = field(default=None, repr=False)
+    acp_send_history: bool = False
     # Index of the last user message processed through ACP mode.
     # Prevents duplicate /step calls from re-sending the same user message.
     acp_last_user_msg_index: int = -1
@@ -703,6 +713,22 @@ class SessionManager:
                 )
         queued = take_queued_completions(logdir)
         if not queued:
+            # Background shell jobs that finished while busy stay queued for
+            # STEP_PRE; retry their idle wake now. Subagent completions keep
+            # priority: both end in `request_watch_wake`, which admits a single
+            # wake per retry, so waking for a shell completion first would
+            # defer a subagent completion this retry used to deliver.
+            if "gptme.tools.shell_background" in sys.modules:
+                from ..tools.shell_background import wake_server_for_completed_jobs
+
+                try:
+                    wake_server_for_completed_jobs(conversation_id)
+                except Exception:
+                    logger.warning(
+                        "Could not retry background job wakes for %s",
+                        conversation_id,
+                        exc_info=True,
+                    )
             return
         first, *rest = queued
         for agent_id, status, summary, parent_branch in rest:

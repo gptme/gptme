@@ -840,6 +840,95 @@ def test_subprocess_control_hook_delivers_queued_steer(
     assert drain_steer_prompts(logdir) == []
 
 
+def test_subagent_wait_uses_monitor_outcome_after_process_exit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import subprocess
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from gptme.tools.subagent import Subagent, execution, subagent_wait
+
+    finalizing = threading.Event()
+    allow_completion = threading.Event()
+    waiter_started = threading.Event()
+    result_published = threading.Event()
+    allow_notification = threading.Event()
+
+    def hold_cleanup(_subagent: Subagent) -> None:
+        finalizing.set()
+        allow_completion.wait(timeout=10)
+
+    monkeypatch.setattr(execution, "_cleanup_isolation", hold_cleanup)
+
+    def hold_notification(*args: object, **kwargs: object) -> None:
+        result_published.set()
+        allow_notification.wait(timeout=15)
+
+    monkeypatch.setattr(execution, "notify_completion", hold_notification)
+    with (
+        (tmp_path / "stderr.log").open("wb") as stderr,
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import sys, time; print('child diagnostic', file=sys.stderr); "
+                    "print('ready', flush=True); time.sleep(30)"
+                ),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            start_new_session=True,
+        ) as process,
+    ):
+        assert process.stdout is not None
+        assert process.stdout.readline() == b"ready\n"
+        monitor = threading.Thread(target=lambda: execution._monitor_subprocess(sa))
+        sa = Subagent(
+            agent_id="wait-for-monitor",
+            prompt="Test",
+            thread=monitor,
+            logdir=tmp_path,
+            model=None,
+            process=process,
+            execution_mode="subprocess",
+            timeout=1,
+        )
+        join_monitor = monitor.join
+
+        def observe_join(timeout: float | None = None) -> None:
+            if timeout:
+                waiter_started.set()
+            join_monitor(timeout)
+
+        monkeypatch.setattr(monitor, "join", observe_join)
+        _subagents.append(sa)
+        monitor.start()
+        try:
+            assert finalizing.wait(timeout=10)
+            assert process.poll() is not None
+            assert subagent_wait(sa.agent_id, timeout=0)["status"] == "running"
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                wait = pool.submit(subagent_wait, sa.agent_id, 10)
+                try:
+                    assert waiter_started.wait(timeout=5)
+                    allow_completion.set()
+                    assert result_published.wait(timeout=5)
+                    result = wait.result(timeout=3)
+                    assert result["status"] == "timeout"
+                    assert "child diagnostic" in result["result"]
+                    assert monitor.is_alive()
+                finally:
+                    allow_completion.set()
+                    allow_notification.set()
+        finally:
+            allow_completion.set()
+            allow_notification.set()
+            join_monitor(timeout=10)
+            assert not monitor.is_alive()
+
+
 @pytest.mark.slow
 def test_subprocess_crash_surfaces_real_stderr_tail(monkeypatch, tmp_path):
     """A crashing real child reports its stderr traceback through the monitor."""
@@ -4369,3 +4458,150 @@ def test_session_end_teardown_cancels_planner_executors():
         _subagents[:] = _subagents[:init_count]
     with _subagent_results_lock:
         _subagent_results.clear()
+
+
+def _run_child_thread_capturing_tools(tmp_path, **kwargs) -> set[str]:
+    """Run _create_subagent_thread in a fresh thread; return the advertised tools.
+
+    A fresh ``threading.Thread`` starts with an empty ContextVar context, like a
+    real subagent child, so this exercises the child-side tool initialization
+    instead of resolving tools in the parent (the gap in the #3974 test).
+    """
+    import threading
+
+    import gptme.chat  # noqa: F401 — must import before patch.object
+    from gptme.tools.subagent.execution import _create_subagent_thread
+
+    captured: list[set[str]] = []
+
+    def fake_get_prompt(tools, *args, **kw):
+        captured.append({t.name for t in tools})
+        return []
+
+    errors: list[BaseException] = []
+
+    def run():
+        try:
+            _create_subagent_thread(
+                prompt="test",
+                logdir=tmp_path,
+                model=None,
+                context_mode="full",
+                context_include=None,
+                workspace=tmp_path,
+                **kwargs,
+            )
+        except BaseException as e:  # pragma: no cover - surfaced below
+            errors.append(e)
+
+    with (
+        patch("gptme.prompts.get_prompt", side_effect=fake_get_prompt),
+        patch.object(sys.modules["gptme.chat"], "chat", MagicMock()),
+    ):
+        t = threading.Thread(target=run)
+        t.start()
+        t.join(timeout=60)
+    assert not errors, errors
+    assert captured, "child never built its prompt"
+    return captured[0]
+
+
+def test_thread_child_profile_cannot_escape_parent_allowlist(tmp_path):
+    """A profile must not re-grant tools the parent's --tools excluded (#5247 item 1).
+
+    Parent ``-t ipython,subagent,complete`` + ``profile="verifier"`` used to
+    advertise shell and read to the child.
+    """
+    names = _run_child_thread_capturing_tools(
+        tmp_path,
+        profile_name="verifier",
+        parent_tool_allowlist=["ipython", "subagent", "complete"],
+    )
+    assert "shell" not in names
+    assert "read" not in names
+    assert "complete" in names
+
+
+def test_thread_child_without_profile_keeps_parent_allowlist(tmp_path):
+    """Without a profile the child starts with the parent's tool list (#5192 item 2)."""
+    names = _run_child_thread_capturing_tools(
+        tmp_path,
+        parent_tool_allowlist=["ipython", "subagent", "complete"],
+    )
+    assert "shell" not in names
+    assert "save" not in names
+    assert {"ipython", "complete"} <= names
+
+
+def _subprocess_tools_value(tmp_path, **kwargs) -> str:
+    from gptme.tools.subagent.execution import _run_subagent_subprocess
+
+    captured_cmd: list[str] = []
+
+    def fake_popen(cmd, **kw):
+        captured_cmd[:] = cmd
+        mock = MagicMock()
+        mock.poll.return_value = None
+        mock.args = cmd
+        return mock
+
+    logdir = tmp_path / "logs"
+    logdir.mkdir()
+    with patch("gptme.tools.subagent.execution.subprocess.Popen", fake_popen):
+        _run_subagent_subprocess(
+            prompt="task", logdir=logdir, model=None, workspace=tmp_path, **kwargs
+        )
+    return captured_cmd[captured_cmd.index("--tools") + 1]
+
+
+def test_subprocess_profile_filtered_by_parent_allowlist(tmp_path):
+    """Subprocess --tools must honor both parent and read-only profile limits."""
+    value = _subprocess_tools_value(
+        tmp_path,
+        profile="verifier",
+        parent_tool_allowlist=["ipython", "chats", "subagent", "complete"],
+    )
+    tools = value.split(",")
+    assert "shell" not in tools
+    assert "read" not in tools
+    assert "ipython" not in tools
+    assert "chats" in tools
+    assert {"complete", "clarify", "progress", "yield"} <= set(tools)
+
+
+def test_subprocess_without_profile_uses_parent_allowlist(tmp_path):
+    value = _subprocess_tools_value(
+        tmp_path, parent_tool_allowlist=["ipython", "subagent", "complete"]
+    )
+    assert value == "ipython,subagent,complete,clarify,progress,yield"
+
+
+def test_subprocess_parent_glob_allowlist_expanded_to_names(tmp_path):
+    """The CLI --tools rejects globs, so parent patterns are expanded."""
+    value = _subprocess_tools_value(tmp_path, parent_tool_allowlist=["ipy*"])
+    assert value.split(",")[0] == "ipython"
+    assert "*" not in value
+
+
+def test_subagent_passes_parent_allowlist_to_child(monkeypatch):
+    """subagent() captures the allowlist in the parent context, before the thread."""
+    import threading
+
+    from gptme.tools import set_session_allowlist
+    from gptme.tools.subagent import api as subagent_api
+
+    seen: list[list[str] | None] = []
+    done = threading.Event()
+
+    def fake_thread(**kwargs):
+        seen.append(kwargs.get("parent_tool_allowlist"))
+        done.set()
+
+    monkeypatch.setattr(subagent_api._exec, "_create_subagent_thread", fake_thread)
+    set_session_allowlist(["ipython", "subagent", "complete"])
+    try:
+        subagent(agent_id="allowlist-capture", prompt="x")
+        assert done.wait(10)
+    finally:
+        set_session_allowlist(None)
+    assert seen == [["ipython", "subagent", "complete"]]

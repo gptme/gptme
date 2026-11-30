@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import shutil
 import sys
 import time
@@ -303,13 +304,33 @@ class EmptyStreamError(httpx.RemoteProtocolError):
     nudge then treats as a completed reply.
     """
 
-    def __init__(self, model: str, metadata: MessageMetadata | None):
+    def __init__(
+        self,
+        model: str,
+        metadata: MessageMetadata | None,
+        *,
+        received_output: bool = False,
+    ):
         self.model = model
         self.metadata = metadata
         # e.g. Gemini's MALFORMED_RESPONSE: deterministic for the same request,
         # so not worth replaying (see recovery.is_transient_provider_error)
         self.native_finish_reason = (metadata or {}).get("native_finish_reason")
+        # Responses API `response.incomplete`: the provider cut the reply off.
+        self.incomplete = bool((metadata or {}).get("incomplete"))
         usage = (metadata or {}).get("usage")
+        # The provider billed visible (non-reasoning) output that never reached
+        # the stream: the zero-chunk glitch, not the model choosing silence.
+        # `received_output` guards the converse: a reply that streamed text which
+        # strips to nothing (e.g. a billed trailing newline) did arrive, so
+        # replaying it only repeats the same blank answer.
+        output_tokens = (usage or {}).get("output_tokens")
+        reasoning_tokens = (usage or {}).get("reasoning_tokens") or 0
+        self.lost_output = (
+            not received_output
+            and isinstance(output_tokens, int)
+            and output_tokens - reasoning_tokens > 0
+        )
         detail = f" (usage: {usage})" if usage else ""
         if self.native_finish_reason:
             detail += (
@@ -318,6 +339,15 @@ class EmptyStreamError(httpx.RemoteProtocolError):
             )
         super().__init__(
             f"Provider stream for {model} ended without any output{detail}"
+        )
+
+    @property
+    def normal_finish(self) -> bool:
+        """Whether the provider finished normally (the model chose to say nothing)."""
+        return (
+            not self.native_finish_reason
+            and not self.incomplete
+            and not self.lost_output
         )
 
 
@@ -331,6 +361,12 @@ _CONTEXT_LENGTH_ERROR_PHRASES = (
     "prompt is too long for the model",
     "input is too long for the model",
     "too many input tokens",
+)
+# Anthropic's overflow message: "prompt is too long: 208310 tokens > 200000 maximum".
+# Matched on the token counts so "prompt is too long: maximum field length ..."
+# (a request-shape error) is not treated as context overflow.
+_ANTHROPIC_PROMPT_TOO_LONG_RE = re.compile(
+    r"prompt is too long: \d+ tokens > \d+ maximum"
 )
 
 
@@ -403,7 +439,9 @@ def is_context_length_error(e: BaseException) -> bool:
         return True
 
     text = " ".join((str(e), str(body))).lower()
-    return any(phrase in text for phrase in _CONTEXT_LENGTH_ERROR_PHRASES)
+    return any(phrase in text for phrase in _CONTEXT_LENGTH_ERROR_PHRASES) or bool(
+        _ANTHROPIC_PROMPT_TOO_LONG_RE.search(text)
+    )
 
 
 @trace_function(name="llm.reply", attributes={"component": "llm"})
@@ -437,6 +475,11 @@ def reply(
         )
     )
 
+    from .recovery import check_generation_gate, recover_generation
+
+    # Hooks can be slow: let the caller abort (e.g. on Stop) before any request.
+    check_generation_gate()
+
     # Add context messages for generation (don't modify original messages)
     generation_msgs = list(messages)  # Create a copy
     if context_msgs:
@@ -454,8 +497,6 @@ def reply(
         tools=tools,
         output_schema=output_schema,
     )
-
-    from .recovery import recover_generation
 
     # The strict request allowance surrounds all attempts, not each replay.
     # Hooks above run once; only provider work below is replayed.
@@ -1267,7 +1308,7 @@ def _reply_stream(
         # with positive output usage in metadata) must not become an empty
         # assistant turn. Partial/interrupted output and reasoning-only text
         # are non-empty here and are left alone.
-        err = EmptyStreamError(model, stream.metadata)
+        err = EmptyStreamError(model, stream.metadata, received_output=bool(output))
         setattr(err, _LLM_CHUNK_HOOK_EMITTED_ATTR, chunk_hook_emitted)
         # Tag here rather than relying on `reply()`'s outer handler: direct
         # `_reply_stream` callers (e.g. the server session-step loop) bypass

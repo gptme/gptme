@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import httpx
 from typing_extensions import NotRequired
 
-from ..tools.base import truncate_tool_description
+from ..tools.base import _codeblock_char_ranges, truncate_tool_description
 from ..tools.native_names import canonical_tool_name, native_tool_name
 from .utils import extract_tool_uses_from_assistant_message, parameters2dict
 
@@ -24,6 +24,51 @@ logger = logging.getLogger(__name__)
 
 # Responses API rejects `instructions` longer than 1,048,576 characters.
 _RESPONSES_INSTRUCTIONS_MAX_CHARS = 1_048_576
+_RESPONSES_INSTRUCTIONS_TRUNCATION_MARKER = "\n\n[... middle of instructions truncated to fit the Responses API character cap ...]\n\n"
+
+
+def clamp_responses_instructions(
+    text: str | list[str],
+    limit: int = _RESPONSES_INSTRUCTIONS_MAX_CHARS,
+    marker: str = _RESPONSES_INSTRUCTIONS_TRUNCATION_MARKER,
+) -> str:
+    """Keep Responses `instructions` within the API character cap.
+
+    Pass separate system messages to preserve their boundaries. A pre-joined
+    string uses paragraphs as a best-effort fallback for direct callers.
+    When possible, cut only the middle of the largest message; this preserves
+    every smaller instruction and avoids sacrificing roughly half the prompt for
+    a small overflow. The largest message keeps both ends because
+    `prepare_messages` merges adjacent system messages, so trailing guidance may
+    sit at its tail. If no single message can absorb the excess, fall back to
+    retaining both ends of the joined text.
+    """
+    parts = list(text) if isinstance(text, list) else text.split("\n\n")
+    text = "\n\n".join(parts)
+    if len(text) <= limit:
+        return text
+
+    overflow = len(text) - limit
+    largest_index = max(range(len(parts)), key=lambda index: len(parts[index]))
+    largest = parts[largest_index]
+    keep = len(largest) - overflow - len(marker)
+    if keep > 0:
+        head_len = keep // 2
+        tail_start = len(largest) - (keep - head_len)
+        parts[largest_index] = largest[:head_len] + marker + largest[tail_start:]
+        clamped = "\n\n".join(parts)
+    else:
+        head_len = (limit - len(marker)) // 2
+        tail_len = limit - len(marker) - head_len
+        clamped = text[:head_len] + marker + text[-tail_len:]
+
+    logger.warning(
+        "Responses instructions exceeded %d chars (%d); removed %d chars to fit the API cap",
+        limit,
+        len(text),
+        overflow,
+    )
+    return clamped
 
 
 class ResponsesStreamError(httpx.RemoteProtocolError):
@@ -354,13 +399,9 @@ def _messages_dicts_to_responses_input(
             }
         )
 
-    instructions = "\n\n".join(instructions_parts).strip() or None
-    if instructions and len(instructions) > _RESPONSES_INSTRUCTIONS_MAX_CHARS:
-        logger.warning(
-            "Truncating instructions to %d chars (Responses API cap)",
-            _RESPONSES_INSTRUCTIONS_MAX_CHARS,
-        )
-        instructions = instructions[:_RESPONSES_INSTRUCTIONS_MAX_CHARS]
+    instructions = (
+        clamp_responses_instructions(instructions_parts) if instructions_parts else None
+    )
     return instructions, _pair_missing_tool_results(items)
 
 
@@ -431,13 +472,9 @@ def _messages_to_responses_input(
             }
         )
 
-    instructions = "\n\n".join(instructions_parts).strip() or None
-    if instructions and len(instructions) > _RESPONSES_INSTRUCTIONS_MAX_CHARS:
-        logger.warning(
-            "Truncating instructions to %d chars (Responses API cap)",
-            _RESPONSES_INSTRUCTIONS_MAX_CHARS,
-        )
-        instructions = instructions[:_RESPONSES_INSTRUCTIONS_MAX_CHARS]
+    instructions = (
+        clamp_responses_instructions(instructions_parts) if instructions_parts else None
+    )
     return instructions, _pair_missing_tool_results(items)
 
 
@@ -555,15 +592,40 @@ def _completed_output_chunks(response_obj: Any) -> Generator[str, None, None]:
         item_type = _obj_get(item, "type")
         if item_type == "message":
             for part in _obj_get(item, "content", None) or []:
-                if _obj_get(part, "type") == "output_text":
+                part_type = _obj_get(part, "type")
+                if part_type == "output_text":
                     text = _obj_get(part, "text", "")
-                    if text:
-                        yield text
+                elif part_type == "refusal":
+                    text = _obj_get(part, "refusal", "")
+                else:
+                    continue
+                if text:
+                    yield text
         elif item_type == "function_call":
             name = _obj_get(item, "name", "")
             call_id = _obj_get(item, "call_id", "") or _obj_get(item, "id", "")
             arguments = _obj_get(item, "arguments", "") or ""
             yield f"\n@{canonical_tool_name(name)}({call_id}): {arguments}"
+
+
+def _keep_calls_outside_fences(
+    chunks: list[tuple[str, bool]], separator: str = ""
+) -> list[str]:
+    """Move native calls after prose when output-item order puts them in a fence."""
+    prose = [text for text, is_call in chunks if not is_call]
+    calls = [text for text, is_call in chunks if is_call]
+    if calls:
+        fences = _codeblock_char_ranges(separator.join(prose))
+        offset = 0
+        for text, is_call in chunks:
+            if is_call:
+                if any(start < offset < end for start, end in fences):
+                    # Keep the calls in order. Phase replay restores the provider's
+                    # item order from its separate anchors.
+                    return prose + calls
+            else:
+                offset += len(text) + len(separator)
+    return [text for text, _ in chunks]
 
 
 def _stream_responses_events(
@@ -591,6 +653,7 @@ def _stream_responses_events(
             yield event
 
     emitted = False
+    emitted_ws = ""
     for chunk in _stream_responses_event_chunks(
         _counted(event_iter),
         usage_callback=usage_callback,
@@ -599,10 +662,17 @@ def _stream_responses_events(
         terminal=terminal,
         calls=calls,
     ):
-        emitted = emitted or bool(chunk)
+        # A whitespace-only chunk is not the answer: some backends stream a
+        # newline and carry the real text only in the terminal response, so the
+        # fallback below must still apply.
+        if chunk.strip():
+            emitted = True
+        else:
+            emitted_ws += chunk
         yield chunk
 
     response_obj = terminal.get("response")
+    strip_prefix = emitted_ws
     ordered_output: list[str | _ResponseFunctionCall] = []
     for index, item in enumerate(_obj_get(response_obj, "output", None) or []):
         if _obj_get(item, "type") == "function_call":
@@ -611,7 +681,17 @@ def _stream_responses_events(
             if not any(previous is call for previous in ordered_output):
                 ordered_output.append(call)
         elif not emitted and _obj_get(item, "type") == "message":
-            ordered_output.extend(_completed_output_chunks({"output": [item]}))
+            for chunk in _completed_output_chunks({"output": [item]}):
+                # The streamed whitespace is already in the output. If the
+                # terminal text repeats it, yielding both would add it twice
+                # (four leading spaces turn a heading into a code block). Only
+                # the very start of the reply is affected: later parts keep
+                # their own indentation.
+                if strip_prefix:
+                    chunk = chunk.removeprefix(strip_prefix)
+                    strip_prefix = ""
+                if chunk:
+                    ordered_output.append(chunk)
     # Terminal order is authoritative; retain calls from delta-only providers.
     ordered_output.extend(
         call
@@ -619,17 +699,17 @@ def _stream_responses_events(
         if not any(previous is call for previous in ordered_output)
     )
     # Render only after all snapshots: a later item can invalidate an earlier call.
-    recovered: list[str] = []
+    recovered: list[tuple[str, bool]] = []
     for part in ordered_output:
         chunk = part.chunk() if isinstance(part, _ResponseFunctionCall) else part
         if chunk:
-            recovered.append(chunk)
+            recovered.append((chunk, not isinstance(part, str)))
     if recovered:
         logger.debug(
             "Responses stream reconciled %d chunk(s) from function calls/terminal output",
             len(recovered),
         )
-        yield from recovered
+        yield from _keep_calls_outside_fences(recovered)
         return
     if event_types and not emitted:
         logger.warning(
@@ -736,6 +816,24 @@ def _stream_responses_event_chunks(
 
                 if text:
                     yield text
+
+        elif event_type == "response.refusal.delta":
+            # A refusal replaces the message text; render it like chat() does
+            # instead of ending the turn with an empty reply.
+            if in_reasoning_block:
+                yield "\n</think>\n"
+                in_reasoning_block = False
+            delta = _obj_get(event, "delta", "")
+            if delta:
+                # Flush text held back as a possible partial tag before the
+                # refusal, or it would be emitted after the refusal at the end
+                # of the stream and garble the ordering.
+                if pending and not in_duplicate_thinking_block:
+                    yield pending.replace("<thinking>", " thinking").replace(
+                        "</thinking>", "</think>"
+                    )
+                pending = ""
+                yield delta
 
         elif event_type in ("response.output_item.added", "response.output_item.done"):
             if in_reasoning_block:

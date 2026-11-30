@@ -764,6 +764,100 @@ output here
     ]
 
 
+def test_extract_codeblocks_parameter_expansion_pattern_is_not_a_heredoc():
+    """A ``<<`` inside ``${...}`` parameter expansion is a pattern character,
+    not a heredoc operator, even when its text later appears alone on a line.
+
+    ``${v/<<X/}`` used to mint ``"X/}"`` as a phantom terminator; a prose line
+    matching it confirmed the bogus heredoc and swallowed the closing fence, so
+    the following prose was absorbed into the shell block.
+    """
+    markdown = """```shell
+echo ${v/<<X/}
+```
+prose
+
+X/}
+
+more prose
+"""
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [Codeblock("shell", "echo ${v/<<X/}")]
+
+
+def test_extract_codeblocks_legacy_arithmetic_shift_is_not_a_heredoc():
+    """A ``<<`` inside legacy ``$[...]`` arithmetic is a bit-shift, not a
+    heredoc, even when its operand appears alone on a later line.
+
+    ``$[1<<2]`` used to mint ``"2]"`` as a phantom terminator, and a standalone
+    ``2]`` in following content confirmed it, swallowing the closing fence.
+    """
+    markdown = """```shell
+echo $[1<<2]
+```
+prose
+
+2]
+```
+output here
+```
+"""
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [
+        Codeblock("shell", "echo $[1<<2]"),
+        Codeblock("", "output here"),
+    ]
+
+
+def test_extract_codeblocks_quoted_brace_in_expansion_keeps_block():
+    """A quoted ``}`` inside ``${...}`` must not close the expansion early.
+
+    ``echo ${v:-"}"}`` is valid shell; the skip must honour the quote so the
+    real closer is found.  Otherwise the trailing ``"`` desyncs the outer quote
+    tracker and the whole block is dropped.
+    """
+    markdown = """```shell
+echo ${v:-"}"}
+```
+prose
+"""
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [Codeblock("shell", 'echo ${v:-"}"}')]
+
+
+def test_extract_codeblocks_multiline_expansion_default_keeps_fence():
+    """A multiline quoted default in ``${...}`` keeps an inner fence literal."""
+    markdown = """```shell
+value=${v:-'first
+```
+last'}
+```
+prose
+"""
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [Codeblock("shell", "value=${v:-'first\n```\nlast'}")]
+
+
+def test_extract_codeblocks_heredoc_inside_expansion_command_substitution():
+    """A real heredoc inside ``$(...)`` nested in ``${...}`` is still detected.
+
+    ``result=${v:-$(cat <<'EOF' ...)}`` opens a genuine heredoc; the body
+    (including a bare fence) must be preserved, not cut at the fence.
+    """
+    markdown = """```shell
+result=${v:-$(cat <<'EOF'
+```
+EOF
+)}
+```
+prose
+"""
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [
+        Codeblock("shell", "result=${v:-$(cat <<'EOF'\n```\nEOF\n)}"),
+    ]
+
+
 def test_extract_codeblocks_concatenated_adjacent_fences():
     """Recover when a closing fence and the next opening fence are concatenated."""
     markdown = """```shell
@@ -1943,6 +2037,63 @@ def test_thinking_tag_concatenated_to_closing_fence():
     assert "print('hello')" in blocks[1].content
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("width", [4, 5, 6, 7])
+def test_six_backtick_markdown_with_nested_example(width: int, streaming: bool) -> None:
+    fence = "`" * width
+    content = "# Heading\n```text\nexample\n```"
+    first_block = f"{fence}markdown\n{content}\n{fence}"
+    second_block = "```text\nfollowing block\n```"
+    blocks = Codeblock.iter_from_markdown(
+        f"{first_block}\n\n{second_block}\n\n", streaming=streaming
+    )
+    assert [(block.lang, block.content, block.fence) for block in blocks] == [
+        ("markdown", content, fence),
+        ("text", "following block", "```"),
+    ]
+    assert [block.to_markdown() for block in blocks] == [first_block, second_block]
+
+
+def test_six_backtick_markdown_streaming_prefix() -> None:
+    content = "# Heading\n```\n\nMore text"
+    before_closer = f"``````markdown\n{content}\n"
+    markdown = before_closer + "``````\n\n"
+    for end in range(1, len(markdown)):
+        assert Codeblock.iter_from_markdown(markdown[:end], streaming=True) == [], end
+    blocks = Codeblock.iter_from_markdown(markdown, streaming=True)
+    assert [(block.lang, block.content, block.fence) for block in blocks] == [
+        ("markdown", content, "``````"),
+    ]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_wide_markdown_after_blank_line_preserves_literal_thinking(
+    streaming: bool,
+) -> None:
+    prefix = "```text\nprevious block\n```\n\n"
+    content = "# Heading\n```\n\n<think>\nLiteral text"
+    markdown = f"{prefix}``````markdown\n{content}\n``````\n\n"
+    blocks = Codeblock.iter_from_markdown(markdown, streaming=streaming)
+    assert [(block.content, block.fence) for block in blocks] == [
+        ("previous block", "```"),
+        (content, "``````"),
+    ]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("duplicate_closer", [False, True])
+def test_adjacent_fences_preserve_triple_width(
+    streaming: bool, duplicate_closer: bool
+) -> None:
+    closer = "```\n" if duplicate_closer else ""
+    markdown = f"```shell\necho example\n{closer}``````text\noutput\n```\n\n"
+    blocks = Codeblock.iter_from_markdown(markdown, streaming=streaming)
+    assert [(block.lang, block.content, block.fence) for block in blocks] == [
+        ("shell", "echo example", "```"),
+        ("text", "output", "```"),
+    ]
+
+
 def test_adjacent_outer_fences_split_tool_blocks():
     """Inner-loop recovery: 6-backtick line inside an open block yields both blocks.
 
@@ -2642,6 +2793,97 @@ def test_adjacent_fences_bare_multifence_content_line():
     assert "more code" in blocks[0].content
 
 
+@pytest.mark.parametrize("closer_length", [4, 5])
+@pytest.mark.parametrize("lang", ["shell", "bash", "ipython", "py"])
+def test_exec_lang_accepts_closer_longer_than_opener(
+    lang: str, closer_length: int
+) -> None:
+    """An exec-lang block closes on a bare fence at least as long as its opener.
+
+    CommonMark lets a closing fence be longer than the opening one. For exec
+    langs a bare fence at depth 1 is never a nested opener (shell/ipython have
+    no triple-backtick syntax), so a longer closer must still close the block
+    (gptme/gptme#5199 defect 7). A longer fence followed by content stays literal
+    content — see test_adjacent_fences_bare_multifence_content_line.
+    """
+    markdown = f"```{lang}\nls -la\n" + "`" * closer_length + "\n"
+    assert [
+        (block.lang, block.content) for block in Codeblock.iter_from_markdown(markdown)
+    ] == [(lang, "ls -la")]
+
+
+def test_nonexec_block_rejects_closer_longer_than_opener() -> None:
+    """A save block keeps the exact-width rule: a longer bare fence is not a closer."""
+    markdown = "```save a.md\nhello\n````\n"
+    assert list(Codeblock.iter_from_markdown(markdown)) == []
+
+
+def test_streaming_longer_exec_fence_with_content_stays_open() -> None:
+    """A longer exec fence is not a closer until the next line is known.
+
+    During streaming the line after the fence has not arrived yet; yielding a
+    block there drops the streamed tail when the fence turns out to be literal
+    content (gptme/gptme#5386 Greptile P1).
+    """
+    prefix = "```shell\nsome code\n``````"
+    assert list(_extract_codeblocks(prefix, streaming=True)) == []
+    full = prefix + "\nmore code\n```\n"
+    blocks = list(_extract_codeblocks(full, streaming=True))
+    assert [(block.lang, block.content) for block in blocks] == [
+        ("shell", "some code\n``````\nmore code")
+    ]
+
+
+@pytest.mark.parametrize("closer_length", [4, 6])
+def test_exec_lang_longer_closer_followed_by_fence_closes(closer_length: int) -> None:
+    """A longer bare fence followed by another fence closes the exec-lang block.
+
+    "Nothing follows" includes the next fence starting a fresh block, so the
+    longer fence is a closer here (not literal content). Anchors the
+    fence-follows shape alongside the content-follows case above.
+    """
+    markdown = "```shell\necho a\n" + "`" * closer_length + "\n```text\nx\n```\n"
+    assert [
+        (block.lang, block.content) for block in Codeblock.iter_from_markdown(markdown)
+    ] == [("shell", "echo a"), ("text", "x")]
+
+
+def test_exec_lang_longer_fence_inside_nested_level_closes_nested() -> None:
+    """A longer bare fence at depth > 1 closes the nested level, not the block.
+
+    The exec-lang widening only applies at depth 1. Inside a nested tagged block
+    a longer bare fence still decrements the nesting level (pre-existing rule),
+    so the outer shell block is yielded (gptme/gptme#5386 AI-review P1).
+    """
+    markdown = "```shell\necho a\n```python\nx\n````\necho b\n```\n"
+    blocks = list(Codeblock.iter_from_markdown(markdown))
+    assert [(block.lang, block.content) for block in blocks] == [
+        ("shell", "echo a\n```python\nx\n````\necho b")
+    ]
+
+
+def test_line_fence_states_mirrors_longer_exec_fence_content_rule() -> None:
+    """Both fence walkers agree a longer bare fence followed by content is literal.
+
+    Extraction keeps the longer fence as content; `_line_fence_states` must not
+    treat it as a delimiter either, or the two walkers diverge and the block is
+    destroyed (gptme/gptme#5386 AI-review P1, security).
+    """
+    from gptme.codeblock import _line_fence_states
+
+    markdown = "```shell\necho x\n``````\necho ' ```'\n```\n"
+    # Extraction preserves the legitimate shell block.
+    assert [
+        (block.lang, block.content) for block in Codeblock.iter_from_markdown(markdown)
+    ] == [("shell", "echo x\n``````\necho ' ```'")]
+    # The longer fence is literal content, not a closing delimiter.
+    states = _line_fence_states(markdown)
+    longer_fence_line = 2
+    depth, is_delim, _ = states[longer_fence_line]
+    assert depth == 1
+    assert is_delim is False
+
+
 def test_fence_preserved_in_extraction():
     """Codeblock.fence should reflect the original fence length (3+)."""
     # Triple backticks (default)
@@ -2894,7 +3136,7 @@ def test_extract_codeblocks_shell_multiline_quoted_string_no_phantom_heredoc():
     """A ``<<`` inside a multi-line single-quoted string must not be treated
     as a heredoc opener.
 
-    Regression for the quote-state-across-lines bug: ``_find_heredoc_terminator``
+    Regression for the quote-state-across-lines bug: ``_ShellFenceState``
     used to start each line with ``in_single=False``, so the ``<< EOF`` on the
     continuation line of ``s='\\n<< EOF\\n'`` was misidentified as a heredoc
     opener.  That phantom terminator matched the standalone ``EOF`` in subsequent
@@ -3410,8 +3652,9 @@ def test_outer_closer_index_matches_forward_depth_scan() -> None:
 @pytest.mark.parametrize("prose_lines", [1, 30])
 @pytest.mark.parametrize("outer_length", [4, 5])
 @pytest.mark.parametrize("literal_reasoning", ["", "<think>\nliteral\n</think>\n"])
+@pytest.mark.parametrize("command_closer", ["```", "``````"])
 def test_long_outer_fence_before_six_backtick_command(
-    prose_lines: int, outer_length: int, literal_reasoning: str
+    prose_lines: int, outer_length: int, literal_reasoning: str, command_closer: str
 ) -> None:
     """Six backticks cannot split into a long outer closer plus a new opener."""
     fence = "`" * outer_length
@@ -3419,11 +3662,13 @@ def test_long_outer_fence_before_six_backtick_command(
     markdown = (
         f"{fence}save a.md\n{content}\n{fence}\n"
         + "Narration.\n" * prose_lines
-        + "``````shell\ncat a.md\n```\n"
+        + f"``````shell\ncat a.md\n{command_closer}\n"
     )
-    assert list(_extract_codeblocks(markdown)) == [
-        Codeblock("save a.md", content, fence=fence),
-        Codeblock("shell", "cat a.md"),
+    expected = [Codeblock("save a.md", content, fence=fence)]
+    if command_closer == "``````":
+        expected.append(Codeblock("shell", "cat a.md", fence=command_closer))
+    assert [block.to_markdown() for block in _extract_codeblocks(markdown)] == [
+        block.to_markdown() for block in expected
     ]
 
 
@@ -3436,9 +3681,10 @@ def test_joined_fence_scan_is_scoped_to_each_outer_length(
     expected = []
     for outer_length in outer_lengths:
         fence = "`" * outer_length
+        command_fence = "```" if outer_length == 3 else "``````"
         markdown += (
             f"{fence}save a.md\nhello\n{fence}\nNarration.\n"
-            "``````shell\ncat a.md\n```\n"
+            f"``````shell\ncat a.md\n{command_fence}\n"
         )
         if outer_length == 3:
             expected.extend(
@@ -3449,9 +3695,14 @@ def test_joined_fence_scan_is_scoped_to_each_outer_length(
             )
         else:
             expected.extend(
-                [Codeblock("save a.md", "hello"), Codeblock("shell", "cat a.md")]
+                [
+                    Codeblock("save a.md", "hello", fence=fence),
+                    Codeblock("shell", "cat a.md", fence=command_fence),
+                ]
             )
-    assert list(_extract_codeblocks(markdown)) == expected
+    assert [block.to_markdown() for block in _extract_codeblocks(markdown)] == [
+        block.to_markdown() for block in expected
+    ]
 
 
 @pytest.mark.parametrize("outer_length", [4, 5])
@@ -3506,18 +3757,20 @@ def test_joined_fence_after_ambiguous_bare_fence_prefers_literal_content(
     """
     narration = "Checking:\n" * prose_lines
     boundary = "\n" if confirmed_close else ""
+    command_fence = "``````" if confirmed_close else "```"
     markdown = (
-        f"```save a.json\n{{}}\n```\n{boundary}{narration}``````shell\necho ok\n```"
+        f"```save a.json\n{{}}\n```\n{boundary}{narration}"
+        f"``````shell\necho ok\n{command_fence}"
     )
     expected_content = "{}" if confirmed_close else "{}\n```\n" + narration.rstrip("\n")
-    assert list(_extract_codeblocks(markdown)) == [
-        Codeblock("save a.json", expected_content),
-        Codeblock("shell", "echo ok"),
+    assert [block.to_markdown() for block in _extract_codeblocks(markdown)] == [
+        f"```save a.json\n{expected_content}\n```",
+        f"{command_fence}shell\necho ok\n{command_fence}",
     ]
 
 
 @pytest.mark.parametrize("outer_length", [3, 4, 5])
-@pytest.mark.parametrize("trailing_length", [3, 4, 5, 6])
+@pytest.mark.parametrize("trailing_length", [3, 4, 5, 6, 7])
 @pytest.mark.parametrize("content", ["hello", "<think>\nliteral\n</think>\nhello"])
 def test_nonexec_save_ignores_distant_bare_fence_of_other_width(
     outer_length: int, trailing_length: int, content: str
@@ -3542,6 +3795,41 @@ def test_nonexec_save_ignores_distant_bare_fence_of_other_width(
     ]
 
 
+@pytest.mark.parametrize("width", [3, 4, 5, 7])
+@pytest.mark.parametrize("streaming", [False, True])
+def test_exec_block_closes_with_same_or_wider_fence(
+    width: int, streaming: bool
+) -> None:
+    markdown = f"```shell\nls -la\n{'`' * width}\n\nNext:\n```shell\npwd\n```\n"
+
+    assert Codeblock.iter_from_markdown(markdown, streaming=streaming) == [
+        Codeblock("shell", "ls -la"),
+        Codeblock("shell", "pwd"),
+    ]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_wider_closer_before_thinking_preserves_tool_boundaries(
+    streaming: bool,
+) -> None:
+    from gptme.tools import init_tools
+    from gptme.tools.base import ToolUse
+
+    init_tools(["shell"])
+    first = "````shell\nls -la\n`````\n"
+    thinking = "<think>\n```shell\necho draft\n```\n"
+    final = "```shell\npwd\n```\n"
+
+    assert Codeblock.iter_from_markdown(first + thinking, streaming=streaming) == []
+
+    content = first + thinking + "</think>\n" + final
+    tool_uses = ToolUse.iter_from_content(content, "markdown", streaming=streaming)
+    assert [(call.tool, call.content) for call in tool_uses] == [
+        ("shell", "ls -la"),
+        ("shell", "pwd"),
+    ]
+
+
 def test_py_block_does_not_swallow_following_prose_and_output_block():
     """`py` runs on the python tool like `ipython`, so it gets exec-lang fences.
 
@@ -3562,18 +3850,18 @@ def test_exec_langs_cover_python_and_shell_tool_block_types():
 
 
 @pytest.mark.parametrize("streaming", [False, True])
-def test_py_block_triple_quoted_fence_is_literal(streaming: bool):
+@pytest.mark.parametrize("fence", ["```", "```````"])
+def test_py_block_triple_quoted_fence_is_literal(streaming: bool, fence: str) -> None:
     """`py` needs the same triple-quote tracking as `ipython`.
 
     A bare fence inside a triple-quoted Python string is literal source, not a
     markdown delimiter. Without the tracking, the `py` block is cut at the first
     fence.
     """
-    md = '```py\ntext = """\n```\nexample\n```\n"""\nprint(text)\n```\n'
+    content = f'text = """\n{fence}\nexample\n{fence}\n"""\nprint(text)'
+    md = f"```py\n{content}\n```\n"
     blocks = Codeblock.iter_from_markdown(md, streaming=streaming)
-    assert [(b.lang, b.content) for b in blocks] == [
-        ("py", 'text = """\n```\nexample\n```\n"""\nprint(text)')
-    ]
+    assert blocks == [Codeblock("py", content)]
 
 
 @pytest.mark.parametrize("streaming", [False, True])
@@ -3653,5 +3941,28 @@ def test_shell_heredoc_delimiter_quote_and_continuation(
     markdown = first + "\n```shell\necho next\n```\n"
     assert Codeblock.iter_from_markdown(markdown, streaming=streaming) == [
         Codeblock("shell", shell),
+        Codeblock("shell", "echo next"),
+    ]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo ${v/<<X/}",
+        "echo $[1<<2]",
+        "echo ${a/${b}/<<X}",
+        "echo ${v#<<}x",
+        'echo "${v:-"<<X"}"',
+        "echo ${v/<<X/} <<EOF\n```\nEOF",
+    ],
+)
+def test_shell_expansion_shift_keeps_later_blocks(
+    command: str, streaming: bool
+) -> None:
+    """``<<`` inside ``${...}``/``$[...]`` must not swallow the closing fence."""
+    markdown = f"```shell\n{command}\n```\nprose\n\n```shell\necho next\n```\n"
+    assert Codeblock.iter_from_markdown(markdown, streaming=streaming) == [
+        Codeblock("shell", command),
         Codeblock("shell", "echo next"),
     ]

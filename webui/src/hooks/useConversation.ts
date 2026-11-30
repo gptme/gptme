@@ -75,6 +75,9 @@ export function useConversation(conversationId: string, serverId?: string) {
   // Stop during the new-chat handshake: onConnected / onMessageStart must not
   // restart generation after the user already cancelled the pending initial step.
   const stopRequestedRef = useRef(false);
+  // True from a local Stop until the stream shows newer server state. Only
+  // snapshots in that window can restore canceled approvals.
+  const stopUnsettledRef = useRef(false);
   const generationEpochRef = useRef(0);
   const generationChainRef = useRef<Promise<void> | null>(null);
   // Deferred step: set when post-persistence 409 retries exhaust; fired by onStepComplete.
@@ -364,18 +367,62 @@ export function useConversation(conversationId: string, serverId?: string) {
           }
         }
 
+        // The first handshake follows the load above; later ones are reconnects
+        // (the callbacks survive api.ts retries) and must re-sync the log.
+        // Re-subscribing a cached window skips the load (eviction by the
+        // connection cap, credential-driven client replacement), so when an
+        // earlier stream existed its outage must be recovered on the first
+        // handshake too. streamClientGeneration is recorded just below.
+        const resubscribedWithoutLoad =
+          isWindowHydrated && conversation$?.streamClientGeneration?.peek() != null;
+        let handshakes = resubscribedWithoutLoad ? 1 : 0;
+
         // Keep stream ownership by identity: a late attachment POST can append
         // a user message after the assistant currently receiving tokens.
         let streamingTimestamp: string | undefined;
-        const streamingMessage = () => {
+        const streamingMessage = (options: { allowComplete?: boolean } = {}) => {
           const messages = conversation$?.data.log.get() ?? [];
+          // Only an incomplete row can still be receiving tokens. A row with a
+          // matching timestamp that is already complete belongs to a finished
+          // generation whose successor's generation_started was lost; appending
+          // to it would corrupt the saved reply (see the rebind fallback below).
+          // A completion event may target a complete row: when a reconnect fold
+          // merged the live partial into its saved copy the row lost
+          // `isComplete: false`, and a late generation_complete for that same
+          // reply must complete it rather than create a duplicate.
           const index = streamingTimestamp
             ? messages.findIndex(
                 (message) =>
-                  message.role === 'assistant' && message.timestamp === streamingTimestamp
+                  message.role === 'assistant' &&
+                  message.timestamp === streamingTimestamp &&
+                  (options.allowComplete === true ||
+                    ('isComplete' in message && !message.isComplete))
               )
-            : messages.length - 1;
-          return index >= 0 ? conversation$?.data.log[index] : undefined;
+            : -1;
+          if (index >= 0) return conversation$?.data.log[index];
+          // Only an incomplete row can own the ongoing generation. A saved
+          // reply followed by tool output belongs to an earlier generation;
+          // its successor's generation_started may have been lost in the outage.
+          const lastAssistant = messages
+            .map(
+              (message) =>
+                message.role === 'assistant' && 'isComplete' in message && !message.isComplete
+            )
+            .lastIndexOf(true);
+          if (lastAssistant >= 0) {
+            const rebound = conversation$?.data.log[lastAssistant];
+            streamingTimestamp = rebound?.timestamp.get();
+            return rebound;
+          }
+          const placeholder: StreamingMessage = {
+            role: 'assistant',
+            content: '',
+            timestamp: new Date().toISOString(),
+            isComplete: false,
+          };
+          addMessage(conversationId, placeholder);
+          streamingTimestamp = placeholder.timestamp;
+          return conversation$?.data.log[conversation$.data.log.length - 1];
         };
 
         // Connect to event stream. Record the client generation that owns the
@@ -385,6 +432,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         api
           .subscribeToEvents(conversationId, {
             onMessageStart: () => {
+              conversation$?.toolGenerationRevision.set((value) => (value ?? 0) + 1);
               if (conversation$?.pendingElicitation.peek()) {
                 setPendingElicitation(conversationId, null);
               }
@@ -431,11 +479,17 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onMessageComplete: (message) => {
+              updateConversation(conversationId, {
+                toolStateRevision: (conversation$?.toolStateRevision.peek() ?? 0) + 1,
+              });
               messageJustCompleted.current = true;
               lastCompletedMessageRef.current = message;
 
               // Update the stream-owned message even if a late POST follows it.
-              const lastMessage$ = streamingMessage();
+              // allowComplete: a reconnect fold may have merged the partial into
+              // its saved copy, dropping `isComplete: false`; the late completion
+              // must complete that row, not add a duplicate.
+              const lastMessage$ = streamingMessage({ allowComplete: true });
               if (lastMessage$?.role.get() === 'assistant') {
                 lastMessage$.content.set(message.content);
                 if (message.metadata) {
@@ -535,8 +589,23 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onMessageAdded: (message) => {
-              // Check if this message already exists (ignoring timestamp)
+              // A reconnect resync may already have restored this saved row,
+              // possibly followed by later rows: match by identity across the log.
+              // Timestamp-only identity is too coarse: two prompts or notices
+              // can share a timestamp, so a replay must also match content.
               const messages$ = conversation$?.data.log;
+              const log = (messages$?.peek() ?? []) as Message[];
+              if (
+                log.some(
+                  (entry) =>
+                    sameLogMessage(entry, message) &&
+                    entry.content === message.content &&
+                    entry._synthetic === message._synthetic
+                )
+              ) {
+                return;
+              }
+              // Check if this message already exists (ignoring timestamp)
               const lastMessage$ = messages$?.[messages$.length - 1];
               if (
                 lastMessage$?.role.get() === message.role &&
@@ -547,6 +616,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               addMessage(conversationId, message);
             },
             onToolPending: (toolId, tooluse, auto_confirm) => {
+              stopUnsettledRef.current = false;
               if (messageJustCompleted.current) {
                 messageJustCompleted.current = false;
                 // Keep generating true as we're continuing with tool execution
@@ -583,6 +653,11 @@ export function useConversation(conversationId: string, serverId?: string) {
               });
             },
             onToolExecuting: (toolId) => {
+              // A sibling may start while Skip has temporarily hidden the card.
+              // Even without a matching card, its event supersedes the HTTP snapshot.
+              updateConversation(conversationId, {
+                toolStateRevision: (conversation$?.toolStateRevision.peek() ?? 0) + 1,
+              });
               // Agent resumed: any elicitation was answered (possibly in another viewer).
               if (conversation$?.pendingElicitation.peek()) {
                 setPendingElicitation(conversationId, null);
@@ -607,6 +682,9 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onToolComplete: (toolId, durationMs, success) => {
+              updateConversation(conversationId, {
+                toolStateRevision: (conversation$?.toolStateRevision.peek() ?? 0) + 1,
+              });
               const executingTool = conversation$?.executingTool.get();
               if (!executingTool) {
                 console.warn(
@@ -626,6 +704,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               setToolComplete(conversationId, toolName, durationMs, success);
             },
             onInterrupted: () => {
+              stopUnsettledRef.current = false;
               conversation$?.disconnectedGenerationPrompt.set(undefined);
               conversation$?.generationRevision.set((value) => (value ?? 0) + 1);
               conversation$?.generationPrompt.set(undefined);
@@ -817,6 +896,16 @@ export function useConversation(conversationId: string, serverId?: string) {
                   break;
               }
             },
+            onToolState: (state) => {
+              if (stopUnsettledRef.current) return;
+              setPendingTool(conversationId, null, null);
+              const next = state.pendingTools[0];
+              setGenerating(conversationId, state.generating);
+              if (next) {
+                setPendingTool(conversationId, next.tool_id, next.tooluse);
+                setGenerating(conversationId, false);
+              }
+            },
             onReconnectState: (state) => {
               const recovery = conversation$?.disconnectedGenerationPrompt.peek();
               const log = conversation$?.data.log.peek() ?? [];
@@ -882,6 +971,17 @@ export function useConversation(conversationId: string, serverId?: string) {
                   setGenerating(conversationId, false);
                 }
               }
+              // The server starts a reconnected stream at its current event
+              // count, so anything persisted during the outage is never
+              // replayed. Re-fetch the log to recover it (#5145).
+              // A retried first attempt is a reconnect too: the handshake can
+              // arrive long after the load, so events persisted in between are
+              // missing even though this page never saw an earlier handshake.
+              if (handshakes++ > 0 || (state.reconnectAttempt ?? 0) > 0) {
+                api.resyncLogAfterReconnect(conversationId).catch((error) => {
+                  console.warn('[useConversation] Failed to re-sync log after reconnect:', error);
+                });
+              }
             },
             onConversationEdited: (data) => {
               updateBranches(conversationId, data.branches);
@@ -936,6 +1036,7 @@ export function useConversation(conversationId: string, serverId?: string) {
   const beginGeneration = () => {
     generationEpochRef.current += 1;
     stopRequestedRef.current = false;
+    stopUnsettledRef.current = false;
     return generationEpochRef.current;
   };
 
@@ -1282,14 +1383,56 @@ export function useConversation(conversationId: string, serverId?: string) {
       setPendingTool(conversationId, null, null);
     }
     const confirmedToolId = pendingTool.id;
+    const toolGenerationRevision = conversation$?.toolGenerationRevision.peek();
+    const revision = conversation$?.toolStateRevision.peek();
+    const generationRevision = conversation$?.generationRevision.peek();
+    const generationEpoch = generationEpochRef.current;
+    const owner = conversation$?.serverId.peek();
+    const clientGeneration = conversation$?.streamClientGeneration.peek();
+    const ownsTurn = () =>
+      conversation$?.toolGenerationRevision.peek() === toolGenerationRevision &&
+      conversation$?.generationRevision.peek() === generationRevision &&
+      generationEpochRef.current === generationEpoch &&
+      conversation$?.serverId.peek() === owner &&
+      conversation$?.streamClientGeneration.peek() === clientGeneration;
+    const isCurrent = () => conversation$?.toolStateRevision.peek() === revision && ownsTurn();
+    const refreshApprovals = () => {
+      void api.refreshEventState(conversationId)?.catch((error) => {
+        console.error('Error refreshing tool approvals:', error);
+      });
+    };
     const confirmOnce = async (): Promise<void> => {
       try {
-        const alreadyHandled = await api.confirmTool(
+        const { alreadyHandled, continuationStarted, pendingTools } = await api.confirmTool(
           conversationId,
           confirmedToolId,
           action,
           options
         );
+        if (!isCurrent()) {
+          // Sibling events invalidate the HTTP snapshot, not the turn. A
+          // duplicate receipt still proves this exact approval is gone.
+          if (ownsTurn()) {
+            if (alreadyHandled && conversation$?.pendingTool.peek()?.id === confirmedToolId) {
+              setPendingTool(conversationId, null, null);
+            }
+            if (
+              !conversation$?.pendingTool.peek() &&
+              ((action === 'skip' && !continuationStarted) || alreadyHandled)
+            ) {
+              refreshApprovals();
+            }
+          } else if (action === 'skip' && !continuationStarted) {
+            // A generation boundary can land between the request and this
+            // deferred response: Skip clears the card optimistically, and the
+            // skipped tool's own step_complete then bumps generationRevision.
+            // Drop the stale snapshot, but not the server's remaining
+            // approvals — without a refresh the batch stays hidden here and
+            // the turn cannot continue.
+            refreshApprovals();
+          }
+          return;
+        }
         // Normally onToolExecuting owns the transition. A duplicate may arrive
         // after completion, with no new event forthcoming; clear only that ID.
         if (
@@ -1298,13 +1441,23 @@ export function useConversation(conversationId: string, serverId?: string) {
         ) {
           setPendingTool(conversationId, null, null);
         }
+        if (action === 'skip' && !alreadyHandled && !continuationStarted) {
+          // The server deferred this turn's reply to a sibling tool, so no
+          // generation started. It returns what still awaits approval; restore
+          // that card instead of leaving the page busy on a reply that will
+          // only start when another tool of the batch resolves.
+          const next = pendingTools[0];
+          if (next) {
+            setGenerating(conversationId, false);
+            setPendingTool(conversationId, next.tool_id, next.tooluse);
+          }
+        }
         if (action === 'skip' && alreadyHandled) {
           // No continuation was dispatched for this duplicate. Reconcile with
           // the server instead of waiting for an event that may already have
           // passed, or declaring an actually running peer continuation idle.
-          const revision = conversation$?.generationRevision.peek();
           const sessions = await api.getSessions();
-          if (conversation$?.generationRevision.peek() === revision) {
+          if (isCurrent()) {
             setGenerating(
               conversationId,
               sessions.some(
@@ -1314,6 +1467,13 @@ export function useConversation(conversationId: string, serverId?: string) {
           }
         }
       } catch (error) {
+        // A newer event or owner has already settled this request's UI state.
+        // Still preserve the rejection contract for non-Skip approvals.
+        if (!isCurrent()) {
+          if (action !== 'skip') throw error;
+          if (ownsTurn() && !conversation$?.pendingTool.peek()) refreshApprovals();
+          return;
+        }
         console.error('Error confirming tool:', error);
 
         // A rejected Skip never started its continuation; release its reservation
@@ -1349,6 +1509,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     // without a session id yet. The API interrupt is best-effort and no-ops
     // until a session exists.
     stopRequestedRef.current = true;
+    stopUnsettledRef.current = true;
     conversation$?.disconnectedGenerationPrompt.set(undefined);
     conversation$?.generationRevision.set((value) => (value ?? 0) + 1);
     conversation$?.generationPrompt.set(undefined);
@@ -1639,11 +1800,15 @@ export function useConversation(conversationId: string, serverId?: string) {
     if (loadingOlderMessagesRef.current) return;
     loadingOlderMessagesRef.current = true;
     isLoadingOlderMessages$.set(true);
+    const revision = conv$.logRevision.peek();
     try {
       const data = await api.getConversation(conversationId, {
         limit: 50,
         before: logOffset,
       });
+      // A reconnect resync or edit replaced the window while this page was in
+      // flight; the page no longer adjoins the displayed log.
+      if (conv$.logRevision.peek() !== revision || conv$.logOffset.peek() !== logOffset) return;
       prependLogPage(
         conversationId,
         data.log,

@@ -4,6 +4,9 @@ Contains Protocol classes, enums, dataclasses, and type aliases used
 throughout the hook infrastructure.
 """
 
+import contextvars
+import logging
+import threading
 from collections.abc import Generator
 from dataclasses import dataclass, field
 from enum import Enum
@@ -11,12 +14,15 @@ from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
+    Literal,
     Protocol,
 )
 
 from ..message import Message
 from .confirm import ToolConfirmHook
 from .elicitation import ElicitationHook
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from ..logmanager import Log, LogManager  # fmt: skip
@@ -67,6 +73,21 @@ class ToolExecutePostData(ToolExecuteData):
     """
 
     result_msgs: tuple["Message", ...] | None = None
+
+
+@dataclass
+class TurnBlockedData:
+    """Data passed to TURN_BLOCKED observation hooks.
+
+    Fired when the agent is about to block on human input, before the
+    blocking call. This is a non-terminal observation event: hooks must not
+    answer the prompt (that would act on the human's behalf). Use it to
+    notify an out-of-band channel that attention is needed.
+    """
+
+    kind: Literal["confirmation", "elicitation"]
+    summary: str
+    tool: str | None = None
 
 
 class StopPropagation:
@@ -152,6 +173,37 @@ class HookType(str, Enum):
 
     # Elicitation (agent requests structured input from user)
     ELICIT = "elicit"  # Agent requests user input (text, choice, secret, form, etc.)
+
+    # Non-terminal observation: the agent is about to block waiting for human
+    # input (tool confirmation or elicitation). Fires just before the blocking
+    # call, so an out-of-band sink (e.g. phone notification) can raise
+    # attention. Hooks must NOT answer the prompt — that would act on the
+    # human's behalf.
+    TURN_BLOCKED = "turn.blocked"
+
+
+# Hook types that gptme declares but never triggers. Registering one of these
+# logs a warning instead of silently doing nothing (gptme/gptme#5091). Wiring a
+# hook type means adding its trigger and removing it from this mapping; a
+# static test (tests/test_hook_fire_sites.py) keeps the two in sync.
+UNFIRED_HOOK_TYPES: dict[HookType, str] = {
+    HookType.STEP_POST: (
+        "not wired in any loop yet; use TOOL_EXECUTE_POST (after each tool) "
+        "or TURN_POST (after the turn) instead"
+    ),
+    HookType.MESSAGE_TRANSFORM: (
+        "deprecated, never implemented: it has no defined signature or call "
+        "site and will be removed"
+    ),
+    HookType.TOOL_TRANSFORM: (
+        "deprecated, never implemented: use TOOL_EXECUTE_PRE to inspect or "
+        "deny a call; it will be removed"
+    ),
+    HookType.GENERATION_INTERRUPT: (
+        "deprecated, never implemented: it has no defined signature or call "
+        "site and will be removed"
+    ),
+}
 
 
 # Protocol classes for different hook signatures
@@ -337,6 +389,18 @@ class CwdChangedHook(Protocol):
     ) -> Generator[Message | StopPropagation, None, None]: ...
 
 
+class TurnBlockedHook(Protocol):
+    """Observation hook fired before the agent blocks on human input.
+
+    This is a non-terminal event: it fires just before a tool confirmation or
+    elicitation waits for the user. The hook returns ``None`` and must not
+    answer the prompt. Register with ``async_mode=True`` so a slow
+    notification sink never delays the human prompt.
+    """
+
+    def __call__(self, data: TurnBlockedData) -> None: ...
+
+
 class FilePreSaveHook(Protocol):
     """Hook called before saving a file.
 
@@ -394,7 +458,53 @@ HookFunc = (
     | CacheInvalidatedHook
     | ToolConfirmHook
     | ElicitationHook
+    | TurnBlockedHook
 )
+
+
+def emit_turn_blocked(
+    kind: Literal["confirmation", "elicitation"],
+    summary: str,
+    tool: str | None = None,
+) -> None:
+    """Fire TURN_BLOCKED observation hooks just before the agent blocks.
+
+    Observation-only and never blocking: the emission runs in a daemon thread
+    under a copied context, regardless of each hook's ``async_mode``. A slow
+    sink must not delay the human prompt, and the ACP handler emits from the
+    event loop — a synchronous hook there would stall every session until the
+    permission timeout. Exceptions are logged and swallowed. Hooks that yield
+    messages are ignored — this is an observation event, not a message source.
+    """
+    from .registry import get_hooks, trigger_hook
+
+    # Nothing is listening: don't create a thread at all. This is the common
+    # case, and it keeps a thread-creation failure off the confirmation path.
+    if not any(hook.enabled for hook in get_hooks(HookType.TURN_BLOCKED)):
+        return
+
+    data = TurnBlockedData(kind=kind, summary=summary, tool=tool)
+    ctx = contextvars.copy_context()
+
+    def _run() -> None:
+        try:
+            for _ in trigger_hook(HookType.TURN_BLOCKED, data):
+                pass
+        except Exception:
+            logger.exception("Error emitting TURN_BLOCKED hooks")
+
+    try:
+        threading.Thread(
+            target=ctx.run,
+            args=(_run,),
+            daemon=True,
+            name=f"turn-blocked-{kind}",
+        ).start()
+    except Exception:
+        # Thread creation can fail (e.g. resource exhaustion). Emission is
+        # observation-only, so the prompt must still happen: callers treat an
+        # exception here as a failed confirmation and would skip the tool.
+        logger.exception("Failed to start TURN_BLOCKED emission thread")
 
 
 @dataclass

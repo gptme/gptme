@@ -17,6 +17,7 @@ from gptme.logmanager import (
     LogManager,
     check_for_modifications,
     conversation_name_error,
+    eventlog,
 )
 from gptme.logmanager.manager import (
     _active_prompt_generation,
@@ -682,22 +683,27 @@ def test_undo_on_empty_log():
     assert len(log.log) == 0
 
 
-def test_undo_early_return_persists_to_disk(tmp_path: Path, monkeypatch):
-    """Regression: undo() must persist when early-return path fires (log only had /undo command)."""
+def test_undo_lone_command_message_persists_to_disk(tmp_path: Path, monkeypatch):
+    """Undoing a log whose only message is a command line removes it on disk.
+
+    A trailing '/undo' line is an ordinary message to undo(); undoing again on
+    the now-empty log takes the "Nothing to undo" early return and must keep
+    the (empty) log persisted.
+    """
     monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
-    logdir = tmp_path / "logs" / "test-undo-early-return"
+    logdir = tmp_path / "logs" / "test-undo-lone-command"
     log = LogManager(logdir=logdir)
-    # A log whose only content is an /undo command message
     log.append(Message("user", "/undo"))
     assert len(log.log) == 1
 
-    # undo() strips the /undo msg, sees empty log, and takes the early-return path
     log.undo(quiet=True)
     assert len(log.log) == 0
+    assert len(LogManager.load(logdir).log) == 0
 
-    # Reload from disk — the strip must survive
-    reloaded = LogManager.load(logdir)
-    assert len(reloaded.log) == 0
+    # Empty log: early-return path
+    log.undo(quiet=True)
+    assert len(log.log) == 0
+    assert len(LogManager.load(logdir).log) == 0
 
 
 def test_undo_persists_to_disk(tmp_path: Path, monkeypatch):
@@ -1430,3 +1436,450 @@ def test_history_log_reads_branch_lossless_archive(tmp_path: Path):
         *(m.content for m in inherited),
         extra.content,
     ]
+
+
+def test_write_jsonl_preserves_concurrent_appends(tmp_path: Path):
+    """A writer holding a stale snapshot must not drop newer appends.
+
+    The server step loads its ``LogManager`` before a long generation and then
+    appends its reply. A resume/A2A writer can append meanwhile. The stale
+    writer's append fallback must keep that message instead of rewriting the
+    transcript from its pre-generation copy.
+    """
+    jsonl_file = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "prompt")]).write_jsonl(jsonl_file, append=True)
+
+    # Another writer appends while ``stale`` holds its pre-generation snapshot.
+    Log.read_jsonl(jsonl_file).append(Message("user", "resume")).write_jsonl(
+        jsonl_file, append=True
+    )
+
+    stale = stale.append(Message("assistant", "reply"))
+    stale = stale.write_jsonl(jsonl_file, append=True)
+
+    assert [m.content for m in Log.read_jsonl(jsonl_file)] == [
+        "prompt",
+        "reply",
+        "resume",
+    ]
+    # The in-memory log learns about the merged tail too, so the next write or
+    # append does not drop it or duplicate it.
+    assert [m.content for m in stale.messages] == ["prompt", "reply", "resume"]
+    assert stale.persisted_messages == 3
+
+
+def test_write_jsonl_rewrites_when_concurrent_writer_diverges(tmp_path: Path):
+    """A non-append change to the destination keeps the rewrite semantics."""
+    jsonl_file = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "prompt"), Message("assistant", "old")]).write_jsonl(
+        jsonl_file, append=True
+    )
+
+    # Another writer truncated and replaced the history instead of extending it.
+    Log([Message("user", "rewritten")]).write_jsonl(jsonl_file)
+
+    stale = stale.append(Message("assistant", "reply"))
+    stale = stale.write_jsonl(jsonl_file, append=True)
+
+    assert [m.content for m in Log.read_jsonl(jsonl_file)] == [
+        "prompt",
+        "old",
+        "reply",
+    ]
+
+
+@pytest.mark.parametrize("replacement", ["invalid json\n", ""])
+def test_write_jsonl_rewrites_unreadable_concurrent_file(
+    tmp_path: Path, replacement: str
+):
+    """A corrupt or missing destination cannot supply a valid foreign tail."""
+    jsonl_file = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "prompt")]).write_jsonl(jsonl_file, append=True)
+    if replacement:
+        # Make the corrupt file larger than the persisted snapshot so reading
+        # it, rather than the size check, rejects the purported append.
+        jsonl_file.write_text(replacement * jsonl_file.stat().st_size)
+    else:
+        jsonl_file.unlink()
+
+    stale.append(Message("assistant", "reply")).write_jsonl(jsonl_file, append=True)
+
+    assert [m.content for m in Log.read_jsonl(jsonl_file)] == ["prompt", "reply"]
+
+
+@pytest.mark.parametrize("with_tail", [False, True])
+def test_write_jsonl_rewrites_grown_non_append_history(tmp_path: Path, with_tail: bool):
+    """File growth alone does not make a replacement history a concurrent tail."""
+    jsonl_file = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "prompt")]).write_jsonl(jsonl_file, append=True)
+    replacement = Log([Message("user", "a much longer replacement prompt")])
+    if with_tail:
+        replacement = replacement.append(Message("user", "foreign tail"))
+    replacement.write_jsonl(jsonl_file)
+    assert stale.persisted_size is not None
+    assert jsonl_file.stat().st_size > stale.persisted_size
+
+    stale.append(Message("assistant", "reply")).write_jsonl(jsonl_file, append=True)
+
+    assert [m.content for m in Log.read_jsonl(jsonl_file)] == ["prompt", "reply"]
+
+
+def test_write_jsonl_without_size_cursor_rewrites(tmp_path: Path):
+    """An unknown persisted size must not be treated as a validated snapshot."""
+    jsonl_file = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "prompt")]).write_jsonl(jsonl_file, append=True)
+    Log.read_jsonl(jsonl_file).append(Message("user", "resume")).write_jsonl(
+        jsonl_file, append=True
+    )
+
+    stale = stale.replace(persisted_size=None).append(Message("assistant", "reply"))
+    stale.write_jsonl(jsonl_file, append=True)
+
+    assert [m.content for m in Log.read_jsonl(jsonl_file)] == ["prompt", "reply"]
+
+
+def test_append_event_without_explicit_message_uses_last_or_skips_empty(tmp_path: Path):
+    """Legacy event callers can omit the message, including for an empty log."""
+    from gptme.logmanager.eventlog import EVENT_MESSAGE_APPEND, recover_messages
+
+    manager = LogManager(logdir=tmp_path, lock=False)
+    manager._write_event_log(EVENT_MESSAGE_APPEND)
+    assert recover_messages(tmp_path) is None
+
+    manager.append(Message("user", "prompt"))
+    manager._write_event_log(EVENT_MESSAGE_APPEND)
+    assert _recovered_contents(tmp_path) == ["prompt", "prompt"]
+
+
+def test_write_jsonl_merge_keeps_in_place_edits(tmp_path: Path):
+    """Merging a concurrent tail must not resurrect pre-edit history."""
+    jsonl_file = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "prompt"), Message("assistant", "first")]).write_jsonl(
+        jsonl_file, append=True
+    )
+    Log.read_jsonl(jsonl_file).append(Message("user", "resume")).write_jsonl(
+        jsonl_file, append=True
+    )
+
+    stale.messages[-1] = stale.messages[-1].replace(content="first (edited)")
+    stale = stale.write_jsonl(jsonl_file, append=True)
+
+    assert [m.content for m in Log.read_jsonl(jsonl_file)] == [
+        "prompt",
+        "first (edited)",
+        "resume",
+    ]
+
+
+def test_write_jsonl_retry_does_not_duplicate_own_saved_messages(tmp_path: Path):
+    """A write that landed but raised before updating the cursor must not double.
+
+    ``append`` can fail after a complete line was flushed, and a rewrite can
+    raise in ``sync_directory`` after ``os.replace`` succeeded. The caller keeps
+    its old ``persisted`` cursor, so the retry must recognize the on-disk tail as
+    its own messages instead of merging them back as a concurrent append.
+    """
+    jsonl_file = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "prompt")]).write_jsonl(jsonl_file, append=True)
+    reply = Message("assistant", "reply", metadata={"model": "mock/model", "cost": 0.1})
+    stale = stale.append(reply)
+
+    # Simulate the write having landed while the caller's cursor stayed stale.
+    Log.read_jsonl(jsonl_file).append(reply).write_jsonl(jsonl_file, append=True)
+
+    stale = stale.write_jsonl(jsonl_file, append=True)
+
+    assert [m.content for m in Log.read_jsonl(jsonl_file)] == ["prompt", "reply"]
+
+    # A foreign append after our landed write must still be preserved.
+    Log.read_jsonl(jsonl_file).append(Message("user", "resume")).write_jsonl(
+        jsonl_file, append=True
+    )
+    stale = stale.write_jsonl(jsonl_file, append=True)
+    assert [m.content for m in Log.read_jsonl(jsonl_file)] == [
+        "prompt",
+        "reply",
+        "resume",
+    ]
+
+
+def test_write_jsonl_keeps_matching_message_from_another_writer(tmp_path: Path):
+    """Same role and content from two writers are still two messages."""
+    jsonl_file = tmp_path / "conversation.jsonl"
+    attachment = tmp_path / "notes.txt"
+    attachment.write_text("notes")
+    stale = Log([Message("user", "prompt")]).write_jsonl(jsonl_file, append=True)
+
+    other = Message("user", "continue", files=[attachment])
+    Log.read_jsonl(jsonl_file).append(other).write_jsonl(jsonl_file, append=True)
+
+    stale = stale.append(Message("user", "continue"))
+    stale.write_jsonl(jsonl_file, append=True)
+
+    saved = Log.read_jsonl(jsonl_file).messages
+    assert [m.content for m in saved] == ["prompt", "continue", "continue"]
+    assert saved[-1].files == [attachment.resolve()]
+    assert saved[-1].timestamp == other.timestamp
+
+
+def _recovered_contents(logdir: Path) -> list[str]:
+    from gptme.logmanager.eventlog import recover_messages
+
+    recovered = recover_messages(logdir)
+    assert recovered is not None
+    return [message["content"] for message in recovered]
+
+
+def test_event_replay_matches_transcript_after_a_merged_append(tmp_path: Path):
+    """Recovery must reproduce the order a concurrent-tail merge wrote."""
+    manager = LogManager(logdir=tmp_path, lock=False)
+    manager.append(Message("user", "prompt"))
+
+    # A resume/A2A-style writer appends while this manager holds its snapshot.
+    LogManager.load(tmp_path, lock=False).append(Message("user", "resume"))
+
+    manager.append(Message("assistant", "reply"))
+    manager.append(Message("system", "after"))
+
+    expected = ["prompt", "reply", "resume", "after"]
+    transcript = Log.read_jsonl(tmp_path / "conversation.jsonl")
+    assert [m.content for m in transcript] == expected
+    assert _recovered_contents(tmp_path) == expected
+
+
+def test_revise_updates_view_branch_and_disk_without_backup(
+    tmp_path: Path, monkeypatch
+):
+    """A revised voice turn reaches the full history, not only the active view,
+    and does not leave an edit backup branch behind."""
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    logdir = tmp_path / "logs" / "test-conv"
+    manager = LogManager(logdir=logdir)
+    manager.append(Message("user", "early"))
+    turn = Message("user", "Hello", metadata={"voice_call": {"turn_id": "t0"}})
+    manager.append(turn)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), turn]))
+    manager.switch_view("compacted-001")
+
+    def is_t0(msg: Message) -> bool:
+        return (msg.metadata or {}).get("voice_call", {}).get("turn_id") == "t0"
+
+    assert manager.revise(is_t0, "Hello, use the other file")
+    assert not manager.revise(is_t0, "Hello, use the other file")
+
+    assert [m.content for m in manager.log] == ["summary", "Hello, use the other file"]
+    on_disk = Log.read_jsonl(logdir / "conversation.jsonl")
+    assert [m.content for m in on_disk] == ["early", "Hello, use the other file"]
+    view = Log.read_jsonl(logdir / "views" / "compacted-001.jsonl")
+    assert [m.content for m in view] == ["summary", "Hello, use the other file"]
+    manager.switch_to_master()
+    assert [m.content for m in manager.log] == ["early", "Hello, use the other file"]
+    assert list(manager._branches) == ["main"]
+    edit = [e for e in eventlog.read_events(logdir) if e["type"] == "message_edit"]
+    assert [m["content"] for m in edit[-1]["payload"]["messages"]] == [
+        "early",
+        "Hello, use the other file",
+    ]
+
+
+def test_slash_undo_removes_exactly_one_message(tmp_path: Path):
+    """`/undo` through the command path drops the command line plus one message.
+
+    The command wrapper already auto-undoes the `/undo` line; a special case in
+    `LogManager.undo` popped it a second time, so each `/undo` lost an extra
+    message (and `/undo 3` removed four).
+    """
+    from gptme.commands import execute_cmd
+
+    manager = LogManager.load(tmp_path / "conv", create=True, lock=False)
+    for role, content in [
+        ("user", "q1"),
+        ("assistant", "a1"),
+        ("user", "q2"),
+        ("assistant", "a2"),
+    ]:
+        manager.append(Message(role, content, quiet=True))  # type: ignore[arg-type]
+    cmd = Message("user", "/undo", quiet=True)
+    manager.append(cmd)
+    execute_cmd(cmd, manager)
+
+    assert [m.content for m in manager.log] == ["q1", "a1", "q2"]
+    assert [m.content for m in Log.read_jsonl(manager.logfile)] == ["q1", "a1", "q2"]
+
+
+@pytest.mark.parametrize("conv_id", ["current-conv/", "../outside/important"])
+def test_delete_conversation_rejects_path_like_ids(
+    tmp_path: Path, monkeypatch, conv_id: str
+):
+    """Path-like ids neither bypass the current-conversation guard nor escape logs."""
+    from gptme.logmanager import delete_conversation
+
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    for d in (logs / "current-conv", tmp_path / "outside" / "important"):
+        d.mkdir(parents=True)
+        Log([Message("user", "hi")]).write_jsonl(d / "conversation.jsonl")
+
+    assert delete_conversation(conv_id) is False
+    assert (logs / "current-conv").exists()
+    assert (tmp_path / "outside" / "important").exists()
+
+
+def test_get_conversations_skips_conversation_deleted_during_listing(
+    tmp_path: Path, monkeypatch
+):
+    """A conversation removed after the directory scan is skipped, not a crash."""
+    import shutil
+
+    from gptme.logmanager import conversations
+
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    for name in ("keep", "gone"):
+        (logs / name).mkdir(parents=True)
+        Log([Message("user", name)]).write_jsonl(logs / name / "conversation.jsonl")
+
+    real_files = conversations._conversation_files
+
+    def files_then_delete():
+        files = list(real_files())
+        shutil.rmtree(logs / "gone")
+        return files
+
+    monkeypatch.setattr(conversations, "_conversation_files", files_then_delete)
+    assert [c.id for c in conversations.get_conversations()] == ["keep"]
+
+
+@pytest.mark.parametrize("conv_id", ["D:evil", "C:evil", "c:evil"])
+def test_conversation_dir_rejects_windows_drive_prefixes(conv_id: str):
+    """A drive-prefixed id must not replace or collapse the logs dir on join."""
+    from pathlib import PureWindowsPath
+
+    from gptme.logmanager.conversations import _conversation_dir
+
+    logs = PureWindowsPath("C:/Users/u/logs")
+    assert _conversation_dir(logs, conv_id) is None
+    assert _conversation_dir(logs, "ok-conv") == logs / "ok-conv"
+
+
+@pytest.mark.parametrize("conv_id", ["../evil", "x/y", "a\\b", ".", ""])
+def test_conversation_meta_direct_invalid_id_skips_logs_dir(conv_id: str, monkeypatch):
+    """Invalid ids return None before get_logs_dir() can create dirs or raise."""
+    from gptme.logmanager import conversations
+
+    def _boom():
+        raise AssertionError("get_logs_dir() must not be called for invalid ids")
+
+    monkeypatch.setattr(conversations, "get_logs_dir", _boom)
+    assert conversations.get_conversation_meta_direct(conv_id) is None
+
+
+@pytest.mark.parametrize("alias", ["alias", "Draft..Notes"])
+def test_delete_refuses_alias_of_current_conversation(
+    tmp_path: Path, monkeypatch, capsys, requires_symlinks, alias: str
+):
+    """/delete compares directories, not names, before deleting.
+
+    On case-insensitive filesystems 'Current-Conv' is the active chat's
+    directory; a symlinked alias reproduces that on any filesystem. The
+    refusal message is what discriminates the guard: without it the command
+    reaches ``shutil.rmtree`` on the symlink, which fails with an unrelated
+    OSError and leaves both paths on disk either way, so checking that the
+    files survive proves nothing.
+    """
+    from gptme.commands import execute_cmd
+
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    manager = LogManager.load(logs / "current-conv", create=True, lock=False)
+    manager.append(Message("user", "hi", quiet=True))
+    (logs / alias).symlink_to(logs / "current-conv", target_is_directory=True)
+
+    cmd = Message("user", f"/delete --force {alias}", quiet=True)
+    manager.append(cmd)
+    execute_cmd(cmd, manager)
+
+    out = capsys.readouterr().out
+    assert "Cannot delete the current conversation." in out
+    assert "Deleted conversation" not in out
+    assert (logs / "current-conv" / "conversation.jsonl").exists()
+    assert (logs / alias).exists()
+
+
+def test_is_current_conversation_matches_names_and_refuses_unknown_ids(
+    tmp_path: Path, monkeypatch
+):
+    """The /delete guard answers on the name, then on the directory, then gives up."""
+    from gptme.commands.session import _is_current_conversation
+
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    logdir = logs / "current-conv"
+    logdir.mkdir(parents=True)
+
+    # Same name: no directory lookup needed.
+    assert _is_current_conversation(logdir, "current-conv") is True
+    # Invalid id: rejected before touching a path that does not name a child.
+    assert _is_current_conversation(logdir, "../evil") is False
+    # Valid but unknown id: samefile() fails, so it is not this conversation.
+    assert _is_current_conversation(logdir, "missing-conv") is False
+
+
+def test_conversation_dir_rejects_invalid_ids():
+    """A path-like id returns None rather than a joined path outside the logs dir."""
+    from pathlib import PurePosixPath
+
+    from gptme.logmanager.conversations import _conversation_dir
+
+    logs = PurePosixPath("/logs")
+    assert _conversation_dir(logs, "../evil") is None
+    assert _conversation_dir(logs, ".") is None
+    assert _conversation_dir(logs, "conv") == logs / "conv"
+
+    # A name that merely contains '..' is a legal single child: the TUI creates
+    # such directories, so a lookup must not hide them.
+    assert _conversation_dir(logs, "draft..notes") == logs / "draft..notes"
+
+
+def test_get_conversation_meta_direct_finds_names_with_embedded_dots(
+    tmp_path: Path,
+):
+    """A conversation the TUI can create is also readable by id."""
+    from gptme.logmanager.conversations import get_conversation_meta_direct
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    logdir = logs / "draft..notes"
+    logdir.mkdir()
+    (logdir / "conversation.jsonl").write_text(
+        '{"role": "user", "content": "hi"}\n', encoding="utf-8"
+    )
+
+    meta = get_conversation_meta_direct("draft..notes", logs_dir=logs)
+    assert meta is not None
+    assert meta.id == "draft..notes"
+
+
+def test_get_conversation_meta_direct_finds_names_with_non_breaking_space(
+    tmp_path: Path,
+):
+    """A TUI-created chat with U+00A0 in its name is readable by id.
+
+    Regression: ``str.isprintable()`` is False for non-breaking space, so the
+    lookup rule hid the conversation from ``chats read`` even though the TUI
+    could create and list it.
+    """
+    from gptme.logmanager.conversations import get_conversation_meta_direct
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    conv_id = "draft\u00a0notes"
+    logdir = logs / conv_id
+    logdir.mkdir()
+    (logdir / "conversation.jsonl").write_text(
+        '{"role": "user", "content": "hi"}\n', encoding="utf-8"
+    )
+
+    meta = get_conversation_meta_direct(conv_id, logs_dir=logs)
+    assert meta is not None
+    assert meta.id == conv_id

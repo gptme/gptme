@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -305,9 +306,13 @@ def _create_task_conversation(task_id: str, user_text: str) -> ConversationSessi
 
 
 def _append_task_message(task_id: str, user_text: str) -> ConversationSession:
-    manager = LogManager.load(task_id, lock=False)
-    msg = Message("user", user_text)
-    manager.append(msg)
+    # Serialize with the server's step writers: a step holds a transcript
+    # snapshot across generation, so this append and its write must not
+    # interleave with the step's own reply commit.
+    with SessionManager.conversation_lock(task_id):
+        manager = LogManager.load(task_id, lock=False)
+        msg = Message("user", user_text)
+        manager.append(msg)
 
     sessions = SessionManager.get_sessions_for_conversation(task_id)
     session = max(sessions, key=lambda item: item.last_activity, default=None)
@@ -419,7 +424,7 @@ def _run_task_blocking(task_id: str, session: ConversationSession) -> None:
     model = _resolve_model(chat_config)
     initial_event_count = session.events_count
 
-    _start_step_thread(
+    started = _start_step_thread(
         conversation_id=task_id,
         session=session,
         model=model,
@@ -431,37 +436,79 @@ def _run_task_blocking(task_id: str, session: ConversationSession) -> None:
         # is deferred to a subsequent A2A phase.
         auto_confirm=False,
         stream=False,
+        new_user_turn=True,
     )
+    # Compare to False, not truthiness: test doubles often return None after
+    # simulating a completed step. A real refusal is bool False — queued
+    # execution, a sibling generation, or an active command. Falling through
+    # would see generating=False and report the previous assistant reply as
+    # this request's TASK_STATE_COMPLETED.
+    if started is False:
+        raise A2AError(
+            JSONRPC_INTERNAL_ERROR,
+            "Cannot start a new turn while tools are waiting to run "
+            "or generation is in progress",
+            reason="TASK_BUSY",
+            metadata={"taskId": task_id},
+        )
 
     timeout = float(os.environ.get("GPTME_A2A_BLOCKING_TIMEOUT", "120"))
     deadline = time.monotonic() + timeout
     event_index = initial_event_count
 
+    def handle(events: list) -> bool:
+        """Return True on step_complete; raise on an error event."""
+        for event in events:
+            event_type = event.get("type") if isinstance(event, dict) else None
+            if event_type == "step_complete":
+                # step_complete fires AFTER session.generating = False, so
+                # _task_from_conversation sees the correct TASK_STATE_COMPLETED.
+                return True
+            if event_type == "generation_complete":
+                # Legacy signal: fires BEFORE session.generating = False, so
+                # finalizer work (TURN_POST hooks, auto-naming) may still be
+                # running. Don't return here — keep scanning this batch (and
+                # polling below) for the authoritative step_complete, or for
+                # session.generating to clear directly on servers that don't
+                # emit step_complete at all.
+                continue
+            if event_type == "error":
+                raise A2AError(
+                    JSONRPC_INTERNAL_ERROR,
+                    str(event.get("error") or "Internal error"),
+                    reason="TASK_FAILED",
+                    metadata={"taskId": task_id},
+                )
+        return False
+
     try:
         while time.monotonic() < deadline:
             events, event_index = session.read_events(event_index)
-            for event in events:
-                event_type = event.get("type") if isinstance(event, dict) else None
-                if event_type == "step_complete":
-                    # step_complete fires AFTER session.generating = False, so
-                    # _task_from_conversation sees the correct TASK_STATE_COMPLETED.
-                    return
-                if event_type == "generation_complete":
-                    # Legacy signal: fires BEFORE session.generating = False, so
-                    # finalizer work (TURN_POST hooks, auto-naming) may still be
-                    # running. Don't return here — keep scanning this batch (and
-                    # polling below) for the authoritative step_complete, or for
-                    # session.generating to clear directly on servers that don't
-                    # emit step_complete at all.
-                    continue
-                if event_type == "error":
-                    raise A2AError(
-                        JSONRPC_INTERNAL_ERROR,
-                        str(event.get("error") or "Internal error"),
-                        reason="TASK_FAILED",
-                        metadata={"taskId": task_id},
-                    )
+            if handle(events):
+                return
             if not session.generating:
+                # A release clears generating and publishes its error and
+                # step_complete events inside one step_lock section. Taking the
+                # lock makes this final read see them, so a failure that lands
+                # between the read above and this check is not missed. Another
+                # holder (e.g. a deferred watch wake) may stall, so wait only
+                # for the time left before the deadline. Cap the wait at
+                # TIMEOUT_MAX so an unlimited (inf) timeout cannot overflow.
+                remaining = min(
+                    max(deadline - time.monotonic(), 0.0), threading.TIMEOUT_MAX
+                )
+                if not session.step_lock.acquire(timeout=remaining):
+                    # read_events uses its own lock, so an error posted since
+                    # the first read is still visible without step_lock.
+                    events, event_index = session.read_events(event_index)
+                    if handle(events):
+                        return
+                    break
+                try:
+                    events, event_index = session.read_events(event_index)
+                finally:
+                    session.step_lock.release()
+                handle(events)
                 return
             session.event_flag.clear()
             session.event_flag.wait(timeout=0.1)

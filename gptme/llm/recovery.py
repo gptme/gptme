@@ -87,9 +87,59 @@ _budget: ContextVar[RecoveryBudget | None] = ContextVar(
 )
 _recovering: ContextVar[bool] = ContextVar("llm_recovering", default=False)
 _replay_enabled: ContextVar[bool] = ContextVar("llm_replay_enabled", default=True)
+# Set by a caller for whom an empty reply is a legitimate end of turn (see
+# chat.step): an EmptyStreamError is then final rather than replayed.
+_empty_reply_ends_turn: ContextVar[bool] = ContextVar(
+    "llm_empty_reply_ends_turn", default=False
+)
 _notification: ContextVar[Callable[[RetryNotice], None] | None] = ContextVar(
     "llm_recovery_notification", default=None
 )
+_generation_gate: ContextVar[Callable[[], None] | None] = ContextVar(
+    "llm_generation_gate", default=None
+)
+
+
+@contextmanager
+def generation_gate(check: Callable[[], None]) -> Iterator[None]:
+    """Run ``check`` in ``reply()`` after GENERATION_PRE hooks, before the request.
+
+    ``check`` raises to abort the generation. Unlike a hook, it cannot be
+    skipped by another hook that stops propagation.
+    """
+    token = _generation_gate.set(check)
+    try:
+        yield
+    finally:
+        _generation_gate.reset(token)
+
+
+def check_generation_gate() -> None:
+    """Run the bound generation gate, if any."""
+    if check := _generation_gate.get():
+        check()
+
+
+def generation_gate_aborted() -> bool:
+    """Return True when the bound gate would abort the generation.
+
+    Lets a retry backoff wait (which cannot raise) react to a Stop instead of
+    sleeping out the full delay. The gate's only contract is "raises to abort",
+    so any exception it raises means aborted; ``check_generation_gate`` raises
+    the same signal again for the caller.
+
+    ``KeyboardInterrupt``/``SystemExit`` are re-raised instead of being folded
+    into "aborted": a Ctrl+C during the wait is the CLI's own signal, not a
+    Stop, and swallowing it would surface the provider error instead and leave
+    queued prompts hanging.
+    """
+    try:
+        check_generation_gate()
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException:
+        return True
+    return False
 
 
 @contextmanager
@@ -104,6 +154,16 @@ def recovery_disabled() -> Iterator[None]:
         yield
     finally:
         _replay_enabled.reset(token)
+
+
+@contextmanager
+def empty_reply_ends_turn(enabled: bool = True) -> Iterator[None]:
+    """Treat an empty provider reply as final instead of replaying it."""
+    token = _empty_reply_ends_turn.set(enabled)
+    try:
+        yield
+    finally:
+        _empty_reply_ends_turn.reset(token)
 
 
 def get_recovery_budget() -> RecoveryBudget | None:
@@ -205,7 +265,8 @@ def _transient_openai_stream_error(error: BaseException) -> bool:
         return all(
             (code in _TRANSIENT_STREAM_CODES)
             or (
-                code.isdecimal() and (int(code) in (408, 429) or 500 <= int(code) < 600)
+                code.isdecimal()
+                and (int(code) in (408, 409, 429) or 500 <= int(code) < 600)
             )
             for code in codes
         )
@@ -243,6 +304,15 @@ def is_transient_provider_error(error: BaseException) -> bool:
         # The provider says the output was malformed; llm_openai already retried
         # once with a forced tool call, and replaying the same request again
         # fails the same way (gemini-4-neon: 11/11 attempts).
+        return False
+    if (
+        isinstance(error, EmptyStreamError)
+        and _empty_reply_ends_turn.get()
+        and error.normal_finish
+    ):
+        # The caller accepts an empty reply as the model ending its turn (e.g.
+        # gpt-6.1-sol after its last tool result, with no `complete` tool):
+        # replaying it repeats the same empty answer up to the attempt limit.
         return False
     if isinstance(
         error,
@@ -291,7 +361,10 @@ def is_transient_provider_error(error: BaseException) -> bool:
         kind = inner.get("type") if isinstance(inner, dict) else None
         return isinstance(kind, str) and kind.lower() in _ANTHROPIC_SSE_TRANSIENT_TYPES
     if status is not None:
-        return isinstance(status, int) and (status in (408, 429) or 500 <= status < 600)
+        # 409 matches the legacy provider retry decorators (llm_openai/llm_anthropic).
+        return isinstance(status, int) and (
+            status in (408, 409, 429) or 500 <= status < 600
+        )
     if "openai" in modules:
         from openai import APIError
 
@@ -323,6 +396,10 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
     generation = current_generation()
     try:
         while True:
+            # A Stop must also gate retries: the gate is checked once in reply()
+            # before the first attempt, but a cancel can land during the backoff
+            # wait. No provider request may start after it.
+            check_generation_gate()
             if time.monotonic() >= budget.deadline:
                 raise _budget_error("LLM recovery deadline exceeded")
             if (
@@ -374,10 +451,15 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
                 # provider attempt after the monotonic budget has expired.
                 if delay >= budget.deadline - time.monotonic():
                     raise
+                # The third argument (abort predicate) makes the wait end as
+                # soon as Stop arrives instead of sleeping out the delay.
                 if (
-                    backoff_wait(delay, generation)
+                    backoff_wait(delay, generation, generation_gate_aborted)
                     or time.monotonic() >= budget.deadline
                 ):
+                    # If the wait ended because of Stop, surface that signal
+                    # instead of the provider error so the caller cancels.
+                    check_generation_gate()
                     raise
     finally:
         _recovering.reset(token)

@@ -3,7 +3,7 @@ import { useRef, useEffect, useCallback, useMemo, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ChatMessage } from './ChatMessage';
+import { ChatMessage, isSystemErrorContent } from './ChatMessage';
 import { MergedUserMessage } from './MergedUserMessage';
 import { mergeUserRuns } from '@/utils/messageUtils';
 import { ChatInput, type ChatOptions } from './ChatInput';
@@ -19,6 +19,7 @@ import { InlineElicitation } from './InlineElicitation';
 import { MessageSearchBar } from './MessageSearchBar';
 import { InlineToolExecution, ToolCompletionBadge } from './InlineToolExecution';
 import { OpenConversationPathButton } from './OpenConversationPathButton';
+import { observable } from '@legendapp/state';
 import { Memo, use$, useObservable, useObserveEffect } from '@legendapp/state/react';
 import { useApi } from '@/contexts/ApiContext';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
@@ -1053,11 +1054,58 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             const previousMessage$ = prevIdx >= 0 ? conversation$.data.log[prevIdx] : undefined;
 
             const run = userRuns.get(index);
-            let nextIdx = (run ? run[run.length - 1] : index) + 1;
+            const turnEndIdx = run ? run[run.length - 1] : index;
+            let nextIdx = turnEndIdx + 1;
             while (conversation$.data.log[nextIdx]?.peek() && isMessageHidden(nextIdx)) nextIdx++;
             const nextMessage$ = conversation$.data.log[nextIdx]?.peek()
               ? conversation$.data.log[nextIdx]
               : undefined;
+
+            // Saved-log neighbours, ignoring step grouping. A persisted step
+            // error is collapsed into a "1 step — error" row, so nextMessage$
+            // above skips it; the inline failure indicator needs the raw
+            // neighbours to surface it on a reloaded prompt.
+            const logLength = conversation$.data.log.peek()?.length ?? 0;
+            // Locate the persisted `Error:` row after this turn, skipping any
+            // leading non-error system rows (a hidden notice, say). Only that
+            // row is the refusal a reloaded prompt should surface.
+            let persistedErrorIdx = -1;
+            for (let i = turnEndIdx + 1; i < logLength; i++) {
+              const candidate = conversation$.data.log[i]?.peek();
+              if (!candidate || candidate.role !== 'system') break; // answer / next turn
+              if (!candidate.call_id && isSystemErrorContent(candidate.content)) {
+                persistedErrorIdx = i;
+                break;
+              }
+            }
+            // Only surface the persisted error inline when the row itself is
+            // hidden behind the step group. If it is visible (group expanded,
+            // or grouping turned off) it already renders directly under the
+            // prompt, so an inline copy would show the same error twice.
+            const errorRowHidden = persistedErrorIdx >= 0 && isMessageHidden(persistedErrorIdx);
+            const nextLogMessage$ =
+              errorRowHidden && persistedErrorIdx >= 0
+                ? conversation$.data.log[persistedErrorIdx]
+                : undefined;
+            // A retry that fails again appends another `Error:` system message,
+            // so the message right after the first error is not necessarily the
+            // reply. Hand the remaining saved log to `persistedPromptError` so
+            // it can skip consecutive system errors before deciding.
+            const messagesAfterNextLog$ =
+              nextLogMessage$ && persistedErrorIdx + 1 < logLength
+                ? observable(
+                    (conversation$.data.log.peek() ?? [])
+                      .slice(persistedErrorIdx + 1)
+                      // Production stores each log row as an observable; test
+                      // fixtures store plain messages. Resolve both shapes.
+                      .map((m) =>
+                        m && typeof (m as unknown as { peek?: unknown }).peek === 'function'
+                          ? (m as unknown as { peek: () => Message | undefined }).peek()
+                          : (m as unknown as Message)
+                      )
+                      .filter((m): m is Message => Boolean(m))
+                  )
+                : undefined;
 
             // stepRolesValue is read via use$() at the component level, so any
             // structural change that updates stepRoles$ triggers a re-render here.
@@ -1098,6 +1146,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             const messageProps = {
               previousMessage$,
               nextMessage$,
+              nextLogMessage$,
+              messagesAfterNextLog$,
               conversationId,
               serverId,
               agentAvatarUrl,

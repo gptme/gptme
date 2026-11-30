@@ -163,6 +163,74 @@ def _decode_ansi_c_quote(value: str) -> str:
     return raw.partition(b"\0")[0].decode(errors="surrogateescape")
 
 
+def _skip_expansion_on_line(line: str, opener_index: int) -> int | None:
+    """Return the index just past a ``${...}``/``$[...]`` expansion's closer.
+
+    ``opener_index`` points at the opening ``{`` or ``[`` (the character after
+    ``$``).  Returns ``None`` when the expansion does not close on this line or
+    contains a command substitution (``$(`` or a backtick), signalling the
+    caller to fall back to its normal character scan.
+
+    Quotes are honoured, so ``${v:-"}"}`` and ``${v:-'}'}`` find the *real*
+    closer instead of stopping at the first ``}`` inside the quoted default.
+    Nested ``${...}`` is counted, so ``${a/${b}/c}`` skips correctly.
+
+    Command substitution inside the expansion can legitimately contain a
+    heredoc (``${v:-$(cat <<'EOF' ...)}``), so it is deliberately *not* skipped
+    here: the caller scans it as shell and picks up the heredoc opener.
+    """
+    n = len(line)
+    opener = line[opener_index]
+    closer = "}" if opener == "{" else "]"
+    nesting = 0
+    in_single = in_double = in_ansi_c = False
+    j = opener_index
+    while j < n:
+        ch = line[j]
+        if in_ansi_c:
+            # ANSI-C ``$'...'``: a backslash escapes the next char.
+            if ch == "\\":
+                j += 2
+                continue
+            if ch == "'":
+                in_ansi_c = False
+            j += 1
+            continue
+        if ch == "\\" and not in_single:
+            j += 2
+            continue
+        if ch == "$" and not in_single and not in_double and j + 1 < n:
+            nxt = line[j + 1]
+            if nxt == "'":
+                in_ansi_c = True
+                j += 2
+                continue
+            if nxt == "(":
+                # Command substitution: may contain a real heredoc.
+                return None
+        if ch == "`" and not in_single:
+            # Backtick command substitution: same reasoning as ``$(``.
+            return None
+        if in_single:
+            if ch == "'":
+                in_single = False
+        elif in_double:
+            if ch == '"':
+                in_double = False
+        elif ch == "'":
+            in_single = True
+        elif ch == '"':
+            in_double = True
+        elif ch == opener:
+            nesting += 1
+        elif ch == closer:
+            nesting -= 1
+            if nesting == 0:
+                return j + 1
+        j += 1
+    return None
+
+
 @dataclass(frozen=True)
 class _Heredoc:
     delimiter: str
@@ -211,6 +279,19 @@ class _ShellFenceState:
                     self.in_word = True
                 i += 2
                 continue
+            if (
+                char == "$"
+                and self.quote in ("", '"')
+                and line[i + 1 : i + 2] in ("{", "[")
+            ):
+                # `<<` inside `${...}` or `$[...]` is a pattern or a bit-shift,
+                # never a heredoc operator. When the helper declines (multiline
+                # expansion or command substitution), scan it as ordinary shell.
+                end = _skip_expansion_on_line(line, i + 1)
+                if end is not None:
+                    self.in_word = True
+                    i = end
+                    continue
             if self.quote:
                 if char == self.quote[-1]:
                     self.quote = ""
@@ -414,6 +495,13 @@ def _is_thinking_lang(lang: str) -> bool:
     return first in ("thinking", "think")
 
 
+def _recover_repeated_closer(line: str, after_triple_closer: bool) -> str:
+    """Recognize a duplicated triple closer using only prior parser state."""
+    if after_triple_closer and re.match(r"^`{6}[^`\s]", line):
+        return line[3:]
+    return line
+
+
 # Languages where a bare fence at depth 1 is never a nested opener.
 # Shell/ipython have no triple-backtick syntax; the look-ahead heuristic
 # only produces false positives (swallowing prose + output blocks into
@@ -437,6 +525,9 @@ _EXEC_LANGS = frozenset(
 # shell syntax, which other executable tags such as fish and PowerShell lack.
 _SHELL_LANGS = _EXEC_LANGS - {"ipython", "py"}
 _HEREDOC_LANGS = frozenset({"shell", "sh", "bash", "zsh", "ksh"})
+
+# A bare run cannot be both a closer and a tagged opener.
+_JOINED_FENCE = re.compile(r"^`{3,}[^`\s]")
 
 
 def _line_fence_states(
@@ -484,9 +575,11 @@ def _line_fence_states(
     shell = _ShellFenceState()
     # Mirrors extraction's `ambiguous_fence_kept` for the current outer block.
     ambiguous_fence_kept = False
+    after_triple_closer = False
     for i, line in enumerate(lines):
         if depth == 0:
-            scan = line[3:] if re.match(r"^`{6}[^`\s]", line) else line
+            scan = _recover_repeated_closer(line, after_triple_closer)
+            after_triple_closer = False
             fence_match = re.match(r"^(`{3,})", scan)
             if fence_match:
                 fence_len = len(fence_match.group(1))
@@ -506,7 +599,7 @@ def _line_fence_states(
 
         if depth == 1 and line.startswith("`" * fence_len):
             rest = line[fence_len:]
-            if re.match(r"^`{3,}\S", rest):
+            if _JOINED_FENCE.match(rest):
                 rest_match = re.match(r"^(`{3,})", rest)
                 if not rest_match:
                     states.append((1, False, outer_lang))
@@ -537,7 +630,18 @@ def _line_fence_states(
         if line_fence_match:
             line_fence_len = len(line_fence_match.group(1))
             is_bare_fence = line.strip() == "`" * line_fence_len
-            is_outer_close = is_bare_fence and line_fence_len == fence_len
+            # Mirror extraction: exec-lang outer blocks accept a closer at
+            # least as long as the opener; non-exec blocks keep exact width.
+            # Only at depth 1: a longer bare fence inside a nested level closes
+            # that level via the `depth > 1` branch below, as before.
+            is_outer_close = is_bare_fence and (
+                line_fence_len == fence_len
+                or (
+                    outer_lang in _EXEC_LANGS
+                    and depth == 1
+                    and line_fence_len >= fence_len
+                )
+            )
             if is_outer_close or (is_bare_fence and depth > 1):
                 if shell.quote or ipy_td or ipy_ts:
                     states.append((depth, False, outer_lang))
@@ -546,6 +650,20 @@ def _line_fence_states(
                 next_is_fence = i + 1 < len(lines) and bool(
                     re.match(r"^`{3,}", lines[i + 1])
                 )
+                # Mirror extraction: a longer bare fence for an exec-lang block
+                # stays literal if ordinary content follows. A standalone
+                # thinking opener starts a new Markdown section rather than
+                # continuing the command.
+                if (
+                    outer_lang in _EXEC_LANGS
+                    and line_fence_len > fence_len
+                    and depth == 1
+                    and next_has_content
+                    and not next_is_fence
+                    and lines[i + 1].strip() not in ("<think>", "<thinking>")
+                ):
+                    states.append((depth, False, outer_lang))
+                    continue
                 if (
                     depth == 1
                     and next_has_content
@@ -741,6 +859,7 @@ def _line_fence_states(
                 states.append((depth, True, outer_lang))
                 depth -= 1
                 if depth == 0:
+                    after_triple_closer = fence_len == 3
                     fence_len = 0
                     outer_lang = ""
                 continue
@@ -871,7 +990,7 @@ def _outer_closer_scan(
         # Extraction splits a closer joined to the next opener ("``````shell")
         # into both: the line closes the open block, then opens a tagged one.
         rest = line[outer_fence_len:]
-        joined = bool(re.match(r"^`{3,}\S", rest))
+        joined = bool(_JOINED_FENCE.match(rest))
         # Extraction also accepts a closer concatenated with a reasoning tag.
         # It closes the outer block but does not open another fenced block.
         thinking_close = rest.startswith(("<think>", "<thinking>"))
@@ -1082,18 +1201,11 @@ def _extract_codeblocks(
     lines = markdown.split("\n")
     outer_closer_scans: dict[int, tuple[dict[int, bool | None], list[bool | None]]] = {}
     i = 0
+    after_triple_closer = False
 
     while i < len(lines):
-        line = lines[i]
-
-        # Recover from malformed adjacent outer fences where a block closes and the
-        # next one opens on the same line, e.g. "``````patch file.py" instead of
-        # "```\n```patch file.py". ToolUse._to_markdown always emits triple fences,
-        # so six leading backticks followed immediately by a language tag is a good
-        # signal that the first three backticks belong to the previous block.
-        if re.match(r"^`{6}[^`\s]", line):
-            line = line[3:]
-            lines[i] = line
+        line = _recover_repeated_closer(lines[i], after_triple_closer)
+        after_triple_closer = False
 
         # Look for code block start (3+ backticks)
         # Count the backticks at the start of the line
@@ -1137,16 +1249,7 @@ def _extract_codeblocks(
                 # next block, e.g. "``````shell" instead of "```\n```shell".
                 if nesting_depth == 1 and line.startswith("`" * fence_len):
                     rest = line[fence_len:]
-                    # Only treat as adjacent fences when the remainder starts a new fence
-                    # followed immediately by a non-whitespace character (e.g. a language
-                    # tag like "shell"). The `{3,}` quantifier is greedy: it consumes all
-                    # leading backticks in `rest`, so if `rest` consists solely of backticks
-                    # (e.g. rest="```" from a content line like "``````") `\S` has no char
-                    # left to match and the guard correctly falls through. Only when the
-                    # backtick run is followed by a non-whitespace char (a language tag or
-                    # similar) does this match — preventing false splits on bare-backtick
-                    # content lines.
-                    if re.match(r"^`{3,}\S", rest):
+                    if _JOINED_FENCE.match(rest):
                         yield Codeblock(
                             lang,
                             "\n".join(content_lines),
@@ -1196,9 +1299,22 @@ def _extract_codeblocks(
                     line_fence_len = len(line_fence_match.group(1))
                     # Check if this is a bare fence (only backticks on the line)
                     is_bare_fence = line.strip() == "`" * line_fence_len
-                    # For closing the outer block, need exact match of opening fence length
-                    # For inner nested blocks, any bare fence can close them
-                    is_outer_close = is_bare_fence and line_fence_len == fence_len
+                    # For closing the outer block, need exact match of opening
+                    # fence length, except for exec langs: a bare fence at depth
+                    # 1 is never a nested opener there (shell/ipython have no
+                    # triple-backtick syntax), so a closer at least as long as
+                    # the opener closes the block (CommonMark). Non-exec save
+                    # blocks keep the exact-width rule so a longer bare fence in
+                    # their body stays literal content.
+                    # For inner nested blocks, any bare fence can close them.
+                    is_outer_close = is_bare_fence and (
+                        line_fence_len == fence_len
+                        or (
+                            lang in _EXEC_LANGS
+                            and nesting_depth == 1
+                            and line_fence_len >= fence_len
+                        )
+                    )
                     if is_outer_close or (is_bare_fence and nesting_depth > 1):
                         # Bare fence - determine if opening or closing based on context
                         # A fence inside an open quoted string or a Python
@@ -1227,6 +1343,26 @@ def _extract_codeblocks(
                         next_is_fence = has_next_line and bool(
                             re.match(r"^`{3,}", lines[i + 1])
                         )
+
+                        # A bare fence *longer* than the opener is a closer for an
+                        # exec-lang block at a Markdown boundary (blank, EOF,
+                        # another fence, or a standalone thinking opener).
+                        # When ordinary content follows, the line is a
+                        # literal content line of backticks, not a delimiter — see
+                        # test_adjacent_fences_bare_multifence_content_line. An
+                        # exact-width fence keeps the existing "always a closer for
+                        # exec langs" rule (shell has no nested fences).
+                        if (
+                            lang in _EXEC_LANGS
+                            and line_fence_len > fence_len
+                            and nesting_depth == 1
+                            and next_has_content
+                            and not next_is_fence
+                            and lines[i + 1].strip() not in ("<think>", "<thinking>")
+                        ):
+                            content_lines.append(line)
+                            i += 1
+                            continue
 
                         # Decision logic:
                         # 1. If we have nested blocks open (depth > 1), prefer closing
@@ -1421,6 +1557,19 @@ def _extract_codeblocks(
                                 and not _ipython_in_triple_double
                                 and not _ipython_in_triple_single
                             ):
+                                # A bare fence *longer* than the opener may still
+                                # turn out to be literal content: the following
+                                # line has not arrived yet. Yield only once a real
+                                # blank line (or a following fence) confirms
+                                # closure; otherwise keep the block open so the
+                                # streamed tail is not dropped (gptme/gptme#5386
+                                # Greptile P1 "Streamed commands lose their tail").
+                                if (
+                                    line_fence_len > fence_len
+                                    and not next_is_blank
+                                    and not next_is_fence
+                                ):
+                                    break
                                 yield Codeblock(
                                     lang,
                                     "\n".join(content_lines),
@@ -1501,5 +1650,8 @@ def _extract_codeblocks(
             # (this handles the unfinished nested test case)
             if reprocess_current_line:
                 continue
+            # A joined closer is handled above. At top level, only an immediately
+            # preceding standalone triple closer can justify stripping another.
+            after_triple_closer = fence_len == 3 and lines[i - 1].rstrip() == "```"
         else:
             i += 1

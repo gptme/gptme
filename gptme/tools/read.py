@@ -329,15 +329,25 @@ def _read_one(
             )
             return
 
-    if not path.exists():
+    try:
+        exists = path.exists()
+        is_dir = exists and path.is_dir()
+        is_file = exists and not is_dir and path.is_file()
+    except (OSError, ValueError) as exc:
+        # e.g. ENAMETOOLONG for an over-long path component: report it for this
+        # path only, so later paths in a batch are still read.
+        yield Message("system", f"Cannot access path {path_display}: {exc}")
+        return
+
+    if not exists:
         yield Message("system", f"File not found: {path}")
         return
 
-    if path.is_dir():
+    if is_dir:
         yield from _list_directory(path)
         return
 
-    if not path.is_file():
+    if not is_file:
         yield Message("system", f"Not a file: {path}")
         return
 
@@ -396,6 +406,25 @@ def _read_one(
         selected = lines[start_idx:end_idx]
     elif range_truncated:
         end_idx = start_idx + len(selected)
+
+    # A range that selects nothing has to say why. An empty code block headed
+    # "lines 99-5 of 5" reads as if the file had content in that span, which is
+    # the one thing the caller asked for.
+    if not selected and (start_line > 1 or end_line is not None):
+        if end_line is not None and end_line < start_line:
+            yield Message(
+                "system",
+                f"end_line={end_line} is before start_line={start_line}; "
+                f"{path} has {total_lines} lines.",
+            )
+        else:
+            yield Message(
+                "system",
+                f"start_line={start_line} is past the end of {path}, "
+                f"which has {total_lines} lines.",
+            )
+        return
+
     display_pairs = list(enumerate(selected, start=start_idx + 1))
 
     pruned_message_prefix = ""

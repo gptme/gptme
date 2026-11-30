@@ -20,7 +20,7 @@ pytest.importorskip(
     "flask", reason="flask not installed, install server extras (-E server)"
 )
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 from flask.testing import FlaskClient  # fmt: skip
 
@@ -238,6 +238,101 @@ class TestInterruptNonexistentConversation:
 
 class TestStepEndpoint:
     """Test POST /api/v2/conversations/<id>/step validation."""
+
+    @pytest.mark.parametrize("peer_session", [False, True])
+    def test_step_supersedes_unanswered_approvals(
+        self, conv, client: FlaskClient, peer_session
+    ):
+        """Replying instead of approving (or after an A2A turn) must not block."""
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        owner = (
+            SessionManager.create_session(conv["conversation_id"])
+            if peer_session
+            else session
+        )
+        owner.pending_tools["approval"] = ToolExecution(
+            tool_id="approval", tooluse=ToolUse("shell", [], "pwd"), step_seq=5
+        )
+        session.step_seq = 5
+        cursor = session.events_count
+        url = f"/api/v2/conversations/{conv['conversation_id']}"
+        with patch("gptme.server.api_v2_sessions._start_step_thread") as start:
+            response = client.post(
+                f"{url}/step",
+                json={"session_id": session.id, "model": "openai/gpt-4o-mini"},
+            )
+        assert response.status_code == 200
+        start.assert_called_once()
+        assert not owner.pending_tools
+        events, _ = session.read_events(cursor)
+        snapshots = [event for event in events if event["type"] == "tool_state"]
+        assert cast("dict", snapshots[-1])["pending_tools"] == []
+        # The old batch cannot be revived into the new turn.
+        late = client.post(
+            f"{url}/tool/confirm",
+            json={"session_id": owner.id, "tool_id": "approval", "action": "confirm"},
+        )
+        assert late.get_json()["message"] == "Tool already handled"
+
+    @pytest.mark.parametrize("queued", ["auto", "approved"])
+    @pytest.mark.parametrize("endpoint", ["step", "rerun"])
+    def test_new_turn_preserves_queued_execution(
+        self, conv, client: FlaskClient, endpoint, queued
+    ):
+        """A tool already owed an execution must not be dropped or split."""
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        for tool_id in ("manual", queued):
+            session.pending_tools[tool_id] = ToolExecution(
+                tool_id=tool_id,
+                tooluse=ToolUse("shell", [], "pwd"),
+                auto_confirm=tool_id == "auto",
+            )
+        if queued == "approved":
+            session.remember_handled_tool(queued)
+        epoch = session.step_seq
+        try:
+            with patch("gptme.server.api_v2_sessions._start_step_thread") as start:
+                response = client.post(
+                    f"/api/v2/conversations/{conv['conversation_id']}/{endpoint}",
+                    json={"session_id": session.id, "model": "openai/gpt-4o-mini"},
+                )
+            assert response.status_code == 409
+            assert set(session.pending_tools) == {"manual", queued}
+            assert session.step_seq == epoch
+            start.assert_not_called()
+        finally:
+            session.pending_tools.clear()
+
+    def test_refresh_approvals_is_an_ordered_event(self, conv, client: FlaskClient):
+        """Refreshing approvals leaves the existing event cursor usable."""
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        session.pending_tools["approval"] = ToolExecution(
+            tool_id="approval", tooluse=ToolUse("shell", [], "pwd")
+        )
+        session.pending_tools["auto"] = ToolExecution(
+            tool_id="auto", tooluse=ToolUse("shell", [], "pwd"), auto_confirm=True
+        )
+        session.pending_tools["approved"] = ToolExecution(
+            tool_id="approved", tooluse=ToolUse("shell", [], "pwd")
+        )
+        session.remember_handled_tool("approved")
+        session._executing_tools.add("running")
+        cursor = session.events_count
+        SessionManager.add_event(conv["conversation_id"], {"type": "step_complete"})
+        response = client.post(
+            f"/api/v2/conversations/{conv['conversation_id']}/events/refresh"
+        )
+        assert response.status_code == 200
+        events, _ = session.read_events(cursor)
+        assert [event["type"] for event in events] == ["step_complete", "tool_state"]
+        from gptme.server.api_v2_common import ToolStateEvent
+
+        snapshot = cast(ToolStateEvent, events[-1])
+        assert [tool["tool_id"] for tool in snapshot["pending_tools"]] == ["approval"]
+        assert snapshot["generating"] is True
 
     def test_missing_session_id(self, conv, client: FlaskClient):
         """Step without session_id returns 400."""
@@ -1124,6 +1219,194 @@ class TestInterruptEndpoint:
         )
         assert session.step_seq == 2
 
+    def test_reply_commit_keeps_concurrent_resume_append(
+        self, conv, client: FlaskClient, tmp_path, monkeypatch
+    ):
+        """A resume/A2A append that lands during generation survives the reply write.
+
+        The step loads its LogManager before generating. A resume append writes
+        the transcript while the step is still generating, so the step's reply
+        commit must merge that append instead of rewriting the file from its
+        pre-generation copy. The append runs under the real
+        ``conversation_lock``, as the A2A route now does. TURN_POST hooks then
+        run outside that lock, each seeing the previous hook's appended message.
+        """
+        from gptme.hooks import HookType
+        from gptme.logmanager import LogManager
+        from gptme.message import Message
+        from gptme.server.session_step import step
+
+        conversation_id = conv["conversation_id"]
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        session.step_seq = 1
+        session.generating = True
+
+        started = threading.Event()
+        release = threading.Event()
+        appended = threading.Event()
+
+        def blocking_stream(*_args, **_kwargs):
+            started.set()
+            assert release.wait(timeout=10), "test did not release generation"
+            yield "reply"
+
+        hook_observations: list[tuple[bool, str]] = []
+
+        def lock_is_free() -> bool:
+            result: list[bool] = []
+
+            def probe():
+                lock = SessionManager.conversation_lock(conversation_id)
+                acquired = lock.acquire(blocking=False)
+                if acquired:
+                    lock.release()
+                result.append(acquired)
+
+            thread = threading.Thread(target=probe)
+            thread.start()
+            thread.join(timeout=5)
+            return result == [True]
+
+        def hooks(hook_type, *_args, manager=None, **_kwargs):
+            if hook_type != HookType.TURN_POST:
+                return
+            for content in ("first hook", "second hook"):
+                hook_observations.append(
+                    (lock_is_free(), manager.log.messages[-1].content)
+                )
+                yield Message("system", content)
+
+        def resume_append():
+            assert started.wait(timeout=10)
+            with SessionManager.conversation_lock(conversation_id):
+                LogManager.load(conversation_id, lock=False).append(
+                    Message("user", "resume")
+                )
+            appended.set()
+            release.set()
+
+        with (
+            patch("gptme.server.session_step._stream", side_effect=blocking_stream),
+            patch("gptme.server.session_step.require_workspace_exists"),
+            patch("gptme.server.session_step.prepare_execution_environment"),
+            patch("gptme.server.session_step.trigger_hook", side_effect=hooks),
+            patch(
+                "gptme.server.session_step.prepare_messages",
+                return_value=[Message("user", "test")],
+            ),
+            patch("gptme.server.session_step._try_auto_name_and_notify"),
+            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch(
+                "gptme.server.session_step.ChatConfig.load_or_create",
+                return_value=MagicMock(
+                    tool_format="markdown",
+                    tools=None,
+                    workspace=tmp_path,
+                    max_tokens=None,
+                    temperature=None,
+                    top_p=None,
+                ),
+            ),
+            patch("gptme.llm.models.set_default_model"),
+            patch("gptme.model_attestation.record_runtime_selection"),
+        ):
+            worker = threading.Thread(
+                target=step,
+                kwargs={
+                    "conversation_id": conversation_id,
+                    "session": session,
+                    "model": "mock/model",
+                    "workspace": tmp_path,
+                    "step_seq": 1,
+                },
+                daemon=True,
+            )
+            resume = threading.Thread(target=resume_append, daemon=True)
+            worker.start()
+            resume.start()
+            resume.join(timeout=15)
+            worker.join(timeout=15)
+
+        assert appended.is_set(), "resume append never ran"
+        assert not worker.is_alive(), "step thread did not finish"
+
+        contents = [
+            message.content
+            for message in LogManager.load(conversation_id, lock=False).log.messages
+        ]
+        assert "resume" in contents, f"resume append was dropped: {contents}"
+        assert "reply" in contents, f"step reply missing: {contents}"
+        # (lock free while the hook ran, newest message the hook saw)
+        assert [free for free, _ in hook_observations] == [True, True]
+        assert hook_observations[1][1] == "first hook"
+
+    def test_generation_error_is_persisted_under_conversation_lock(
+        self, conv, tmp_path, monkeypatch
+    ):
+        """The failure path writes with the same stale manager as the reply."""
+        monkeypatch.chdir(tmp_path)
+
+        from gptme.message import Message
+        from gptme.server.session_step import step
+
+        conversation_id = conv["conversation_id"]
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        session.step_seq = 1
+        session.generating = True
+        lock_free: list[bool] = []
+
+        def persist(*_args):
+            def probe():
+                lock = SessionManager.conversation_lock(conversation_id)
+                acquired = lock.acquire(blocking=False)
+                if acquired:
+                    lock.release()
+                lock_free.append(acquired)
+
+            thread = threading.Thread(target=probe)
+            thread.start()
+            thread.join(timeout=5)
+
+        with (
+            patch(
+                "gptme.server.session_step._stream",
+                side_effect=RuntimeError("provider failed"),
+            ),
+            patch("gptme.server.session_step._persist_generation_error", persist),
+            patch("gptme.server.session_step.require_workspace_exists"),
+            patch("gptme.server.session_step.prepare_execution_environment"),
+            patch("gptme.server.session_step.trigger_hook", return_value=[]),
+            patch(
+                "gptme.server.session_step.prepare_messages",
+                return_value=[Message("user", "test")],
+            ),
+            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch(
+                "gptme.server.session_step.ChatConfig.load_or_create",
+                return_value=MagicMock(
+                    tool_format="markdown",
+                    tools=None,
+                    workspace=tmp_path,
+                    max_tokens=None,
+                    temperature=None,
+                    top_p=None,
+                ),
+            ),
+            patch("gptme.llm.models.set_default_model"),
+            patch("gptme.model_attestation.record_runtime_selection"),
+        ):
+            step(
+                conversation_id=conversation_id,
+                session=session,
+                model="mock/model",
+                workspace=tmp_path,
+                step_seq=1,
+            )
+
+        assert lock_free == [False]
+
     def test_post_tool_checkpoint_preserves_task_continuation(self, conv):
         from gptme.logmanager import LogManager
         from gptme.message import Message
@@ -1793,16 +2076,16 @@ class TestToolConfirmEndpoint:
             "top_p": None,
         }
 
-    def test_skip_increments_step_seq_to_invalidate_stale_workers(
+    def test_skip_leaves_epoch_to_the_running_sibling_worker(
         self, conv, client: FlaskClient
     ):
-        """Skip must advance step_seq so concurrent tool workers stand down.
+        """Skip must not advance the epoch or reply while a sibling tool runs.
 
-        A concurrent auto-confirm tool worker captures my_seq at start_tool_execution
-        time. If skip does NOT increment step_seq, the worker's owns_reservation check
-        (session.step_seq == my_seq) still holds after skip fires, and the worker elects
-        its own continuation — producing duplicate LLM turns alongside the skip
-        continuation.
+        A skip decides one tool call of the current turn; the executing sibling
+        worker still owns the epoch and elects the turn's single continuation
+        when it finishes. Advancing step_seq here left that worker on an older
+        epoch, so it could never deliver its result, and the skip's own reply
+        went out before the result was in the log.
         """
         session = SessionManager.get_session(conv["session_id"])
         assert session is not None
@@ -1811,30 +2094,100 @@ class TestToolConfirmEndpoint:
         tool_exec = ToolExecution(
             tool_id=tool_id,
             tooluse=ToolUse("bash", [], "echo hi"),
+            step_seq=initial_step_seq,
         )
         session.pending_tools[tool_id] = tool_exec
-
-        with (
-            patch("gptme.server.api_v2_sessions._append_and_notify"),
-            patch("gptme.server.api_v2_sessions._start_step_thread", return_value=True),
-            patch("gptme.server.api_v2_sessions.resolve_hook_confirmation"),
-        ):
-            response = client.post(
-                f"/api/v2/conversations/{conv['conversation_id']}/tool/confirm",
-                json={
-                    "session_id": conv["session_id"],
-                    "tool_id": tool_id,
-                    "action": "skip",
-                },
-            )
+        session._executing_tools.add("running-sibling")
+        session._executing_tool_epochs["running-sibling"] = initial_step_seq
+        try:
+            with (
+                patch("gptme.server.api_v2_sessions._append_and_notify"),
+                patch(
+                    "gptme.server.api_v2_sessions._start_step_thread", return_value=True
+                ) as start_step,
+                patch("gptme.server.api_v2_sessions.resolve_hook_confirmation"),
+            ):
+                response = client.post(
+                    f"/api/v2/conversations/{conv['conversation_id']}/tool/confirm",
+                    json={
+                        "session_id": conv["session_id"],
+                        "tool_id": tool_id,
+                        "action": "skip",
+                    },
+                )
+        finally:
+            session._executing_tools.discard("running-sibling")
+            session._executing_tool_epochs.pop("running-sibling", None)
 
         assert response.status_code == 200
-        # step_seq must have advanced so any stale tool worker with the old
-        # my_seq sees a mismatch and releases its reservation instead of
-        # electing a duplicate continuation.
-        assert session.step_seq == initial_step_seq + 1, (
-            "skip must increment step_seq to invalidate stale concurrent workers"
+        assert session.step_seq == initial_step_seq, (
+            "skip resolves a tool call; it does not revoke the sibling's epoch"
         )
+        assert start_step.call_count == 0, "the running sibling worker elects the reply"
+        assert not session.generating
+
+    def test_deferred_skip_publishes_approvals_to_other_viewers(
+        self, conv, client: FlaskClient
+    ):
+        """A deferred skip must reach every viewer's approval card.
+
+        Only the requesting viewer gets the HTTP ``pending_tools`` snapshot.
+        A second viewer of the same conversation receives just the skip's
+        ``message_added``, which does not update its approval card, so the
+        remaining approvals stayed hidden there and only that viewer could
+        resolve them. The snapshot therefore belongs on the shared stream.
+        """
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        viewer = SessionManager.create_session(conv["conversation_id"])
+        initial_step_seq = session.step_seq
+        skipped_id = str(uuid.uuid4())
+        pending_id = str(uuid.uuid4())
+        session.pending_tools[skipped_id] = ToolExecution(
+            tool_id=skipped_id,
+            tooluse=ToolUse("bash", [], "echo hi"),
+            step_seq=initial_step_seq,
+        )
+        session.pending_tools[pending_id] = ToolExecution(
+            tool_id=pending_id,
+            tooluse=ToolUse("bash", [], "echo bye"),
+            step_seq=initial_step_seq,
+        )
+        session._executing_tools.add("running-sibling")
+        session._executing_tool_epochs["running-sibling"] = initial_step_seq
+        viewer_cursor = viewer.events_count
+        try:
+            with (
+                patch("gptme.server.api_v2_sessions._append_and_notify"),
+                patch(
+                    "gptme.server.api_v2_sessions._start_step_thread", return_value=True
+                ),
+                patch("gptme.server.api_v2_sessions.resolve_hook_confirmation"),
+            ):
+                response = client.post(
+                    f"/api/v2/conversations/{conv['conversation_id']}/tool/confirm",
+                    json={
+                        "session_id": conv["session_id"],
+                        "tool_id": skipped_id,
+                        "action": "skip",
+                    },
+                )
+        finally:
+            session._executing_tools.discard("running-sibling")
+            session._executing_tool_epochs.pop("running-sibling", None)
+
+        assert response.status_code == 200
+        body = cast(dict[str, Any], response.get_json())
+        assert body["continuation_started"] is False
+        assert [tool["tool_id"] for tool in body["pending_tools"]] == [pending_id]
+
+        events, _ = viewer.read_events(viewer_cursor)
+        snapshots = [event for event in events if event["type"] == "tool_state"]
+        assert len(snapshots) == 1, "the other viewer needs the authoritative snapshot"
+        from gptme.server.api_v2_common import ToolStateEvent
+
+        snapshot = cast(ToolStateEvent, snapshots[0])
+        assert [tool["tool_id"] for tool in snapshot["pending_tools"]] == [pending_id]
 
     def test_skip_preserves_tool_when_step_reserved_generation(
         self, conv, client: FlaskClient
@@ -2784,6 +3137,27 @@ class TestRerunEndpoint:
         finally:
             session.pending_tools.clear()
 
+    def test_rerun_replaces_pending_approvals(self, conv, client: FlaskClient):
+        """A second rerun must not leave approvals from two turns live."""
+        conversation_id = conv["conversation_id"]
+        client.post(
+            f"/api/v2/conversations/{conversation_id}",
+            json={"role": "assistant", "content": "```shell\npwd\n```"},
+        )
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        url = f"/api/v2/conversations/{conversation_id}/rerun"
+        first = client.post(url, json={"session_id": session.id})
+        assert first.status_code == 200
+        old = set(session.pending_tools)
+        try:
+            second = client.post(url, json={"session_id": session.id})
+            assert second.status_code == 200
+            assert set(session.pending_tools) == set(second.get_json()["tool_ids"])
+            assert old.isdisjoint(session.pending_tools)
+        finally:
+            session.pending_tools.clear()
+
     def test_rerun_nonexistent_conversation(self, conv, client: FlaskClient):
         """Rerun on nonexistent conversation returns 404."""
         response = client.post(
@@ -3581,7 +3955,7 @@ def test_memory_step_initial_approval_has_destination(conv, tmp_path, monkeypatc
         session.pending_tools.clear()
 
 
-def test_memory_rerun_loads_conversation_workspace_dotenv(
+def test_memory_rerun_ignores_conversation_workspace_dotenv(
     conv, client, tmp_path, monkeypatch
 ):
     from gptme.config import ChatConfig
@@ -3609,10 +3983,10 @@ def test_memory_rerun_loads_conversation_workspace_dotenv(
     assert session is not None
     try:
         (pending,) = session.pending_tools.values()
-        assert pending.tooluse._memory_root == ("explicit", workspace / "memories")
+        assert pending.tooluse._memory_root != ("explicit", workspace / "memories")
         assert (
             str(workspace / "memories/fact.md")
-            in pending.to_pending_dict()["tooluse"]["confirmation_header"]
+            not in pending.to_pending_dict()["tooluse"]["confirmation_header"]
         )
         assert not (workspace / "memories").exists()
     finally:
