@@ -693,20 +693,20 @@ This is a major goal of the project, and it is important to keep in mind that th
 make[2]: Entering directory '/home/runner/work/gptme/gptme'
 Benchmarking import time for gptme
 time uv run python -X importtime -m gptme --model openai --non-interactive 2&gt;&amp;1 | grep "import time" | cut -d'|' -f 2- | sort -n | tail -n 10
-     118365 |       anthropic.lib.vertex._client
-     118462 |     anthropic.lib.vertex
-     129712 |     anthropic.types
-     144504 | gptme.chat
-     168484 |           anthropic.types.beta
-     168503 |         anthropic.types.beta.beta_message
-     169827 |       anthropic.lib.middleware._fallbacks
-     169897 |     anthropic.lib.middleware
-     528250 |   anthropic
-     528266 | anthropic._types
+     139292 |       anthropic.lib.vertex._client
+     139393 |     anthropic.lib.vertex
+     162889 |     anthropic.types
+     188740 | gptme.chat
+     247712 |           anthropic.types.beta
+     247739 |         anthropic.types.beta.beta_message
+     249467 |       anthropic.lib.middleware._fallbacks
+     249573 |     anthropic.lib.middleware
+     642184 |   anthropic
+     642215 | anthropic._types
 
-real	0m1.802s
-user	0m1.165s
-sys	0m0.223s
+real	0m1.353s
+user	0m1.135s
+sys	0m0.174s
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
 </div>
@@ -714,23 +714,21 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 make[2]: Entering directory '/home/runner/work/gptme/gptme'
 Benchmarking startup time for gptme
 Benchmark 1: import gptme.cli.main
-  Time (mean ± σ):      68.5 ms ±  12.7 ms    [User: 53.9 ms, System: 14.5 ms]
-  Range (min … max):    58.7 ms …  93.2 ms    10 runs
+  Time (mean ± σ):      73.4 ms ±   2.8 ms    [User: 65.7 ms, System: 7.6 ms]
+  Range (min … max):    68.1 ms …  76.4 ms    10 runs
  
 Benchmark 2: gptme --help
-  Time (mean ± σ):      1.248 s ±  0.063 s    [User: 1.110 s, System: 0.137 s]
-  Range (min … max):    1.162 s …  1.343 s    10 runs
+  Time (mean ± σ):      1.084 s ±  0.023 s    [User: 0.996 s, System: 0.088 s]
+  Range (min … max):    1.054 s …  1.112 s    10 runs
  
 Benchmark 3: full start/exit cycle
-  Time (mean ± σ):      2.657 s ±  0.195 s    [User: 2.368 s, System: 1.398 s]
-  Range (min … max):    2.472 s …  3.180 s    10 runs
- 
-  Warning: Statistical outliers were detected. Consider re-running this benchmark on a quiet system without any interferences from other programs. It might help to use the '--warmup' or '--prepare' options.
+  Time (mean ± σ):      2.458 s ±  0.132 s    [User: 2.522 s, System: 0.951 s]
+  Range (min … max):    2.334 s …  2.811 s    10 runs
  
 Summary
   import gptme.cli.main ran
-   18.23 ± 3.50 times faster than gptme --help
-   38.81 ± 7.73 times faster than full start/exit cycle
+   14.78 ± 0.65 times faster than gptme --help
+   33.50 ± 2.21 times faster than full start/exit cycle
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
 </div>
@@ -745,7 +743,7 @@ cloc gptme/*.py gptme/llm/*.py gptme/util/*.py gptme/tools/base.py gptme/tools/_
 -----------------------------------------------------------------------------------------------
 File                                                        blank        comment           code
 -----------------------------------------------------------------------------------------------
-gptme/llm/llm_openai.py                                       406            680           2399
+gptme/llm/llm_openai.py                                       406            680           2410
 gptme/llm/llm_anthropic.py                                    302            472           1439
 gptme/util/gh.py                                              257            338           1295
 gptme/chat.py                                                 192            406           1284
@@ -754,7 +752,7 @@ gptme/llm/__init__.py                                         184            331
 gptme/util/review.py                                          183            336            989
 gptme/util/context.py                                         191            320            935
 gptme/tools/__init__.py                                       205            296            933
-gptme/llm/openai_responses.py                                 124            100            740
+gptme/llm/openai_responses.py                                 126            103            755
 gptme/lessons/installer.py                                    144            186            708
 gptme/util/completion_verification.py                          81             28            635
 gptme/lessons/index.py                                        158            216            629
@@ -785,6 +783,7 @@ gptme/util/output_storage.py                                   89             95
 gptme/llm/validate.py                                          45             64            303
 gptme/plugins/__init__.py                                     101            133            295
 gptme/knowledge.py                                             76            101            288
+gptme/llm/responses_phase.py                                   41             46            286
 gptme/util/tool_display.py                                     36             23            273
 gptme/profiles.py                                              66             76            268
 gptme/anti_slop.py                                             43            112            260
@@ -803,7 +802,6 @@ gptme/lessons/skill_events.py                                  33             26
 gptme/util/sound.py                                            64             72            201
 gptme/util/export.py                                           40             42            197
 gptme/llm/utils.py                                             59            105            189
-gptme/llm/responses_phase.py                                   23             30            176
 gptme/util/tokens.py                                           54             76            175
 gptme/circuit_breaker.py                                       49             72            171
 gptme/util/cost_tracker.py                                     56             99            169
@@ -866,7 +864,7 @@ gptme/util/stdio.py                                             8              9
 gptme/util/rich_text.py                                         6             10              7
 gptme/llm/constants.py                                          2              6              5
 -----------------------------------------------------------------------------------------------
-SUM:                                                         7530          11922          34105
+SUM:                                                         7550          11941          34241
 -----------------------------------------------------------------------------------------------
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
@@ -880,19 +878,19 @@ cloc gptme/llm/*.py --by-file --hide-rate --quiet | tail -n +2
 -----------------------------------------------------------------------------------------------
 File                                                        blank        comment           code
 -----------------------------------------------------------------------------------------------
-gptme/llm/llm_openai.py                                       406            680           2399
+gptme/llm/llm_openai.py                                       406            680           2410
 gptme/llm/llm_anthropic.py                                    302            472           1439
 gptme/llm/__init__.py                                         184            331            992
-gptme/llm/openai_responses.py                                 124            100            740
+gptme/llm/openai_responses.py                                 126            103            755
 gptme/llm/llm_openai_subscription.py                          149            174            628
 gptme/llm/llm_openai_models.py                                  6             69            426
 gptme/llm/llm_grok_subscription.py                            101             93            409
 gptme/llm/local_discovery.py                                   64             35            351
 gptme/llm/recovery.py                                          64             92            309
 gptme/llm/validate.py                                          45             64            303
+gptme/llm/responses_phase.py                                   41             46            286
 gptme/llm/llm_gptme.py                                         75            143            228
 gptme/llm/utils.py                                             59            105            189
-gptme/llm/responses_phase.py                                   23             30            176
 gptme/llm/_degeneration.py                                     41             74            162
 gptme/llm/llm_openai_models_deprecated.py                       5             14            157
 gptme/llm/request_limits.py                                    28             20            135
@@ -904,7 +902,7 @@ gptme/llm/retry_policy.py                                      19             24
 gptme/llm/llm_mock.py                                          16             22             41
 gptme/llm/constants.py                                          2              6              5
 -----------------------------------------------------------------------------------------------
-SUM:                                                         1817           2717           9537
+SUM:                                                         1837           2736           9673
 -----------------------------------------------------------------------------------------------
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
@@ -1132,6 +1130,7 @@ tests/test_eval_leaderboard.py                                       138        
 tests/test_tui_work_view.py                                          158             93            912
 tests/test_compaction_recall.py                                      187             17            906
 tests/test_mcp.py                                                    215             87            898
+tests/test_responses_phase.py                                        101             19            890
 tests/test_shell_job_spool.py                                        131             61            881
 tests/test_noninteractive_drain.py                                   164             20            858
 tests/test_llm_openai_subscription.py                                186             81            854
@@ -1166,7 +1165,6 @@ tests/test_file_publication.py                                       141        
 tests/test_commands.py                                               203             89            691
 tests/test_config_trust.py                                           219             96            689
 tests/test_relevance_pruning.py                                      272            135            687
-tests/test_responses_phase.py                                         82             19            687
 tests/test_mcp_server.py                                             150             51            681
 tests/test_tui_e2e.py                                                108            134            680
 tests/test_memory_match.py                                           126             51            661
@@ -1802,7 +1800,7 @@ tests/test_screenshot.py                                               9        
 tests/fixtures/review/v2_minimal.json                                  0              0             11
 tests/retry_compat.py                                                  8             22              6
 ------------------------------------------------------------------------------------------------------
-SUM:                                                               64620          37310         270314
+SUM:                                                               64639          37310         270517
 ------------------------------------------------------------------------------------------------------
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
@@ -1858,7 +1856,7 @@ gptme/tools/shell.py                                                            
 tests/test_doctor.py                                                                          598            243           2835
 tests/test_config.py                                                                          677            649           2749
 tests/test_acp_session_runtime.py                                                             647            249           2649
-gptme/llm/llm_openai.py                                                                       406            680           2399
+gptme/llm/llm_openai.py                                                                       406            680           2410
 tests/test_tools_shell.py                                                                     592            599           2032
 tests/test_subagent_persistence.py                                                            284            105           1987
 gptme/tools/shell_background.py                                                               220            377           1953
@@ -1937,6 +1935,7 @@ tests/test_eval_leaderboard.py                                                  
 tests/test_tui_work_view.py                                                                   158             93            912
 tests/test_compaction_recall.py                                                               187             17            906
 tests/test_mcp.py                                                                             215             87            898
+tests/test_responses_phase.py                                                                 101             19            890
 tests/test_shell_job_spool.py                                                                 131             61            881
 gptme/tools/shell_validation.py                                                               143            402            866
 tests/test_noninteractive_drain.py                                                            164             20            858
@@ -1967,9 +1966,9 @@ tests/test_prompts.py                                                           
 gptme/tools/browser.py                                                                        300            476            774
 gptme/server/session_models.py                                                                116            254            758
 gptme/cli/cmd_memory.py                                                                       102            111            755
+gptme/llm/openai_responses.py                                                                 126            103            755
 tests/test_message.py                                                                         255            169            755
 gptme/llm/models/data.py                                                                       18            176            743
-gptme/llm/openai_responses.py                                                                 124            100            740
 gptme/hooks/_secret_reach.py                                                                   54             83            737
 gptme/eval/execenv.py                                                                         113            216            734
 gptme/tools/subagent/batch.py                                                                 135            487            734
@@ -1990,7 +1989,6 @@ tests/test_file_publication.py                                                  
 tests/test_commands.py                                                                        203             89            691
 tests/test_config_trust.py                                                                    219             96            689
 tests/test_relevance_pruning.py                                                               272            135            687
-tests/test_responses_phase.py                                                                  82             19            687
 gptme/tools/tmux.py                                                                           124            246            686
 tests/test_mcp_server.py                                                                      150             51            681
 gptme/server/tasks_api.py                                                                     193            130            680
@@ -2129,12 +2127,12 @@ tests/test_external_sessions.py                                                 
 tests/test_tools_morph.py                                                                     114             81            421
 gptme/eval/dspy/prompt_optimizer.py                                                           109             89            420
 tests/test_chats_clean_safety.py                                                               81             21            419
+gptme/tools/autocompact/engine.py                                                              93            190            418
 tests/context/test_task_analyzer.py                                                            90             44            418
 gptme/cli/auth.py                                                                              84             56            417
 gptme/cli/cmd_service.py                                                                      130            377            415
 tests/test_server_artifacts.py                                                                 66             32            415
 tests/test_preview_proxy.py                                                                   104             47            414
-gptme/tools/autocompact/engine.py                                                              92            190            411
 tests/test_profiles.py                                                                         91             39            411
 tests/test_python_conversation_isolation.py                                                   106             17            411
 tests/test_tui_child_review.py                                                                 46             11            410
@@ -2292,6 +2290,7 @@ gptme/knowledge.py                                                              
 gptme/cli/cmd_skills.py                                                                        75             45            287
 gptme/commands/snapshot.py                                                                     43             32            287
 tests/lessons/test_wildcard_matching.py                                                       114            125            287
+gptme/llm/responses_phase.py                                                                   41             46            286
 gptme/hooks/tests/test_token_awareness.py                                                      40             28            285
 gptme/llm/models/resolution.py                                                                 64             90            285
 tests/test_hooks_server_confirm.py                                                             78             33            285
@@ -2529,7 +2528,6 @@ tests/test_dspy_basic.py                                                        
 tests/test_subagent_runtime_context.py                                                         26              5            177
 gptme/eval/suites/practical4.py                                                                47             24            176
 gptme/llm/models/types.py                                                                      69            129            176
-gptme/llm/responses_phase.py                                                                   23             30            176
 tests/test_guardrail_tmux_cwd.py                                                               45             17            176
 tests/test_sdk_recovery_redirects.py                                                           15              2            176
 gptme/util/tokens.py                                                                           54             76            175
@@ -3111,7 +3109,7 @@ gptme/dataset/__init__.py                                                       
 gptme/oauth/__init__.py                                                                         1              4              0
 gptme/tui/__init__.py                                                                           4             12              0
 -------------------------------------------------------------------------------------------------------------------------------
-SUM:                                                                                       101169          92427         435082
+SUM:                                                                                       101209          92446         435428
 -------------------------------------------------------------------------------------------------------------------------------
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
@@ -3126,8 +3124,8 @@ make[2]: Entering directory '/home/runner/work/gptme/gptme'
 
 Project Overview:
   Files: 1271
-  Total blocks: 28613
-  Average complexity: 4.097228532485234
+  Total blocks: 28627
+  Average complexity: 4.099311838474168
 
 Most Complex Functions (D+):
   gptme/util/redact.py
@@ -3229,15 +3227,17 @@ Most Complex Functions (D+):
       F 1893:0 _transform_system_messages - D
       F 1016:0 chat - D
   gptme/llm/llm_openai.py
-      F 667:0 init - E
-      F 966:0 _handle_openai_transient_error - E
-      F 1758:0 extra_body - D
-      F 2688:0 _handle_tools - D
-      F 293:0 _record_usage - D
-      F 497:0 _prepare_messages_for_responses_api - D
+      F 668:0 init - E
+      F 967:0 _handle_openai_transient_error - E
+      F 1769:0 extra_body - D
+      F 2699:0 _handle_tools - D
+      F 294:0 _record_usage - D
+      F 498:0 _prepare_messages_for_responses_api - D
   gptme/llm/models/resolution.py
+  gptme/llm/responses_phase.py
+      F 187:0 replay_responses_output - D
   gptme/llm/openai_responses.py
-      F 611:0 _stream_responses_events - D
+      F 631:0 _stream_responses_events - D
       M 541:4 _ResponseFunctionCalls.get - D
   gptme/llm/recovery.py
       F 289:0 is_transient_provider_error - E
@@ -3539,7 +3539,7 @@ Most Complex Functions (D+):
   tests/test_skill_metrics.py
       F 100:0 test_ledger_and_metrics_agree_without_duplicate_terminal_counts - E
   tests/test_responses_phase.py
-      F 739:0 test_review_attachments_decline_text_only_replay - D
+      F 961:0 test_review_attachments_decline_text_only_replay - D
   tests/test_commands_llm.py
       F 219:0 test_commands_refresh_runtime_fragments_from_live_config - D
   tests/test_eval_behavioral_solutions.py
@@ -3594,7 +3594,7 @@ Largest Files (&gt;300 SLOC):
   3099 tests/test_config.py
   2835 tests/test_doctor.py
   2649 tests/test_acp_session_runtime.py
-  2399 gptme/llm/llm_openai.py
+  2410 gptme/llm/llm_openai.py
   2310 tests/test_codeblock.py
   2260 tests/test_tools_shell.py
   2252 tests/test_eval_behavioral.py
@@ -3677,6 +3677,7 @@ Largest Files (&gt;300 SLOC):
    908 tests/test_mcp.py
    906 tests/test_compaction_recall.py
    894 gptme/tools/shell_validation.py
+   890 tests/test_responses_phase.py
    883 tests/test_shell_job_spool.py
    881 gptme/llm/models/data.py
    864 gptme/tools/_browser_playwright.py
@@ -3711,10 +3712,10 @@ Largest Files (&gt;300 SLOC):
    773 gptme/tools/tmux.py
    766 tests/test_message.py
    758 gptme/server/session_models.py
+   755 gptme/llm/openai_responses.py
    755 gptme/cli/cmd_memory.py
    752 gptme/eval/execenv.py
    741 gptme/tools/subagent/batch.py
-   740 gptme/llm/openai_responses.py
    737 gptme/hooks/_secret_reach.py
    735 tests/test_file_publication.py
    732 gptme/cli/cmd_review_watch.py
@@ -3730,7 +3731,6 @@ Largest Files (&gt;300 SLOC):
    707 tests/test_agent.py
    703 tests/test_config_trust.py
    691 tests/test_commands.py
-   687 tests/test_responses_phase.py
    687 tests/test_relevance_pruning.py
    683 gptme/cli/cmd_service.py
    681 tests/test_mcp_server.py
@@ -3876,13 +3876,13 @@ Largest Files (&gt;300 SLOC):
    421 gptme/eval/dspy/prompt_optimizer.py
    419 gptme/agent/service.py
    418 tests/context/test_task_analyzer.py
+   418 gptme/tools/autocompact/engine.py
    417 gptme/prompts/templates.py
    417 gptme/cli/auth.py
    415 tests/test_server_artifacts.py
    414 tests/test_preview_proxy.py
    411 tests/test_python_conversation_isolation.py
    411 tests/test_profiles.py
-   411 gptme/tools/autocompact/engine.py
    410 tests/test_tui_child_review.py
    409 gptme/tools/restart.py
    409 gptme/llm/llm_grok_subscription.py
@@ -4326,13 +4326,13 @@ Clone found (python)
    llm/__init__.py [851:69 - 877:17]
 Clone found (python)
  - llm/llm_anthropic.py [269:29 - 286:68] (18 lines, 77 tokens)
-   llm/llm_openai.py [373:30 - 390:68]
+   llm/llm_openai.py [374:30 - 391:68]
 Clone found (python)
  - llm/llm_anthropic.py [652:5 - 669:21] (18 lines, 61 tokens)
-   llm/llm_openai.py [991:5 - 1009:21]
+   llm/llm_openai.py [992:5 - 1010:21]
 Clone found (python)
  - llm/llm_anthropic.py [798:13 - 816:30] (19 lines, 63 tokens)
-   llm/llm_openai.py [1206:45 - 1224:30]
+   llm/llm_openai.py [1207:45 - 1225:30]
 Clone found (python)
  - llm/llm_anthropic.py [1016:9 - 1023:32] (8 lines, 56 tokens)
    llm/llm_anthropic.py [1160:11 - 1167:32]
@@ -4358,23 +4358,23 @@ Clone found (python)
  - llm/llm_mock.py [49:9 - 57:5] (9 lines, 55 tokens)
    llm/llm_mock.py [62:11 - 70:5]
 Clone found (python)
- - llm/llm_openai.py [1306:9 - 1314:5] (9 lines, 52 tokens)
-   llm/llm_openai.py [2066:11 - 2074:5]
+ - llm/llm_openai.py [1307:9 - 1315:5] (9 lines, 52 tokens)
+   llm/llm_openai.py [2077:11 - 2085:5]
 Clone found (python)
- - llm/llm_openai.py [1307:5 - 1314:5] (8 lines, 51 tokens)
-   llm/llm_openai.py [2120:5 - 2127:5]
+ - llm/llm_openai.py [1308:5 - 1315:5] (8 lines, 51 tokens)
+   llm/llm_openai.py [2131:5 - 2138:5]
 Clone found (python)
- - llm/llm_openai.py [1425:5 - 1442:82] (18 lines, 111 tokens)
-   llm/llm_openai.py [2158:5 - 2174:82]
+ - llm/llm_openai.py [1436:5 - 1453:82] (18 lines, 111 tokens)
+   llm/llm_openai.py [2169:5 - 2185:82]
 Clone found (python)
- - llm/llm_openai.py [1478:67 - 1495:14] (18 lines, 58 tokens)
-   llm/llm_openai.py [2246:13 - 2265:18]
+ - llm/llm_openai.py [1489:67 - 1506:14] (18 lines, 58 tokens)
+   llm/llm_openai.py [2257:13 - 2276:18]
 Clone found (python)
- - llm/llm_openai.py [2067:15 - 2075:18] (9 lines, 63 tokens)
-   llm/llm_openai.py [2120:15 - 2128:18]
+ - llm/llm_openai.py [2078:15 - 2086:18] (9 lines, 63 tokens)
+   llm/llm_openai.py [2131:15 - 2139:18]
 Clone found (python)
- - llm/llm_openai.py [3030:48 - 3037:52] (8 lines, 50 tokens)
-   llm/llm_openai.py [3043:32 - 3050:52]
+ - llm/llm_openai.py [3041:48 - 3048:52] (8 lines, 50 tokens)
+   llm/llm_openai.py [3054:32 - 3061:52]
 Clone found (python)
  - llm/llm_openai_models.py [417:20 - 426:7] (10 lines, 51 tokens)
    llm/llm_openai_models.py [436:14 - 445:7]
@@ -4391,8 +4391,8 @@ Clone found (python)
  - llm/models/data.py [206:26 - 219:15] (14 lines, 58 tokens)
    llm/models/data.py [221:26 - 234:15]
 Clone found (python)
- - llm/openai_responses.py [611:29 - 616:59] (6 lines, 54 tokens)
-   llm/openai_responses.py [705:35 - 710:59]
+ - llm/openai_responses.py [631:29 - 636:59] (6 lines, 54 tokens)
+   llm/openai_responses.py [725:35 - 730:59]
 Clone found (python)
  - llm/validate.py [299:9 - 309:4] (11 lines, 55 tokens)
    llm/validate.py [367:9 - 377:4]
@@ -4532,8 +4532,8 @@ Clone found (python)
  - tools/_browser_playwright.py [1385:1 - 1400:43] (16 lines, 61 tokens)
    tools/browser.py [1450:1 - 1465:43]
 Clone found (python)
- - tools/autocompact/engine.py [541:13 - 549:18] (9 lines, 59 tokens)
-   tools/autocompact/engine.py [589:17 - 599:22]
+ - tools/autocompact/engine.py [549:13 - 557:18] (9 lines, 59 tokens)
+   tools/autocompact/engine.py [597:17 - 607:22]
 Clone found (python)
  - tools/autocompact/resume.py [1248:9 - 1254:64] (7 lines, 57 tokens)
    tools/autocompact/resume.py [1467:13 - 1473:68]
@@ -4702,7 +4702,7 @@ Clone found (python)
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ markup     │ 2              │ 488         │ 3271         │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
-│ python     │ 548            │ 257872      │ 1277611      │ 223          │ 2885 (1.12%)     │ 15585 (1.22%)     │
+│ python     │ 548            │ 258055      │ 1278756      │ 223          │ 2885 (1.12%)     │ 15585 (1.22%)     │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ rest       │ 54             │ 14895       │ 131311       │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
@@ -4712,10 +4712,10 @@ Clone found (python)
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ yaml       │ 3              │ 257         │ 1648         │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
-│ Total:     │ 632            │ 277215      │ 1438640      │ 223          │ 2885 (1.04%)     │ 15585 (1.08%)     │
+│ Total:     │ 632            │ 277398      │ 1439785      │ 223          │ 2885 (1.04%)     │ 15585 (1.08%)     │
 └────────────┴────────────────┴─────────────┴──────────────┴──────────────┴──────────────────┴───────────────────┘
 Found 223 clones.
-time: 463.540ms
+time: 547.419ms
 make[3]: Leaving directory '/home/runner/work/gptme/gptme'
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
