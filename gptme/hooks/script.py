@@ -24,7 +24,28 @@ _PROCESS_REAP_TIMEOUT = 5
 _SCRIPT_HOOK_EVENTS = {
     HookType.SESSION_START.value: HookType.SESSION_START,
     HookType.SESSION_END.value: HookType.SESSION_END,
+    HookType.TURN_BLOCKED.value: HookType.TURN_BLOCKED,
 }
+_TURN_BLOCKED_ENV_KEYS = (
+    "GPTME_TURN_BLOCKED_KIND",
+    "GPTME_TURN_BLOCKED_SUMMARY",
+    "GPTME_TURN_BLOCKED_TOOL",
+)
+# Elicitation summaries embed the full request prompt, which can be arbitrarily
+# large. Bound what we export so Popen never fails on the OS environment limit.
+_MAX_TURN_BLOCKED_ENV_VALUE = 4096
+
+
+def _env_safe(value: str, limit: int = _MAX_TURN_BLOCKED_ENV_VALUE) -> str:
+    """Make a value safe to place in a subprocess environment.
+
+    Environment entries cannot contain NUL bytes, and an unbounded prompt can
+    exceed the OS limit and make ``Popen`` fail before the hook command starts.
+    """
+    value = value.replace("\x00", "")
+    if len(value) > limit:
+        value = value[: limit - 3] + "..."
+    return value
 
 
 def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
@@ -66,16 +87,33 @@ def _run_script_hook(
     hook: ScriptHookConfig,
     workspace: Path,
     *,
-    logdir: Path,
-    model: str,
+    logdir: Path | None = None,
+    model: str | None = None,
+    extra_env: dict[str, str] | None = None,
+    disconnect_stdin: bool = False,
 ) -> None:
     env = {
         **os.environ,
         "GPTME_HOOK_EVENT": hook.event,
-        "GPTME_LOGDIR": str(logdir),
         "GPTME_WORKSPACE": str(workspace),
-        "GPTME_MODEL": model,
     }
+    # Session events carry a logdir/model; observation events such as
+    # turn.blocked have neither, so only export them when known and never
+    # inherit a stale value from the parent process environment.
+    if logdir is not None:
+        env["GPTME_LOGDIR"] = str(logdir)
+    else:
+        env.pop("GPTME_LOGDIR", None)
+    if model is not None:
+        env["GPTME_MODEL"] = model
+    else:
+        env.pop("GPTME_MODEL", None)
+    # Drop event-specific values inherited from a parent process (e.g. a hook
+    # that launches a nested gptme) before adding the current payload.
+    for key in _TURN_BLOCKED_ENV_KEYS:
+        env.pop(key, None)
+    if extra_env:
+        env.update(extra_env)
     with tempfile.TemporaryFile(mode="w+t") as output:
         process = subprocess.Popen(
             hook.command,
@@ -84,6 +122,11 @@ def _run_script_hook(
             env=env,
             stdout=output,
             stderr=output,
+            # Observation hooks fire alongside the human confirmation or
+            # elicitation prompt. If the command read the inherited stdin it
+            # could consume the answer meant for that prompt, so give it an
+            # empty stdin instead.
+            stdin=subprocess.DEVNULL if disconnect_stdin else None,
             text=True,
             start_new_session=sys.platform != "win32",
             creationflags=(
@@ -221,6 +264,39 @@ def _register_script_hook(
             hook_type,
             _on_session_start,
             priority=hook.priority,
+        )
+        return
+
+    if hook_type is HookType.TURN_BLOCKED:
+        from .types import TurnBlockedData
+
+        def _on_turn_blocked(data: TurnBlockedData) -> None:
+            extra_env = {
+                "GPTME_TURN_BLOCKED_KIND": _env_safe(data.kind),
+                "GPTME_TURN_BLOCKED_SUMMARY": _env_safe(data.summary),
+            }
+            if data.tool is not None:
+                extra_env["GPTME_TURN_BLOCKED_TOOL"] = _env_safe(data.tool)
+            # Use the registered workspace rather than the shell's current
+            # directory: the agent may have ``cd``-ed elsewhere, which would
+            # otherwise make a relative hook command unfindable.
+            _run_script_hook(
+                hook,
+                workspace,
+                extra_env=extra_env,
+                # Runs concurrently with the human prompt; it must not read the
+                # answer meant for that prompt.
+                disconnect_stdin=True,
+            )
+
+        register_hook(
+            hook_name,
+            hook_type,
+            _on_turn_blocked,
+            priority=hook.priority,
+            # Fire-and-forget: a slow notification sink must never delay the
+            # human confirmation/elicitation prompt.
+            async_mode=True,
         )
         return
 
