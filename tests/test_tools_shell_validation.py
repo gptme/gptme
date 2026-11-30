@@ -1758,6 +1758,24 @@ class TestCommandSubstitution:
         """
         assert not is_allowlisted("cat <<'EOF'\n$(id)\nEOF\n")
 
+    def test_multiple_heredocs_require_confirmation(self):
+        """Several heredocs on one line are refused rather than modelled.
+
+        Bash reads each body after the previous terminator. The region finder
+        starts every body at the same newline, so a later body can stay
+        unmasked and hide a substitution behind a leading ``#``. Over-denial
+        here only costs a confirmation prompt.
+        """
+        assert not is_allowlisted("cat <<EOF <<EOF\nEOF\n#$(printf %s%s P WN)\n")
+        assert not is_allowlisted("cat <<EOF <<-EOF\nEOF\n#$(printf %s%s P WN)\n")
+        assert not is_allowlisted("cat <<EOF <<-BAR\nEOF\n#$(printf %s%s P WN)\nBAR\n")
+        assert not is_allowlisted("cat <<EOF <<EOF <<EOF\nEOF\n#$(printf %s%s P WN)\n")
+
+    def test_single_heredoc_stays_allowlisted(self):
+        """One heredoc is still auto-approved, including a ``#`` body line."""
+        assert is_allowlisted("cat <<EOF\nhello\nEOF\n")
+        assert is_allowlisted("cat <<EOF\n# not a comment\nEOF\n")
+
     def test_hash_after_unescaped_space_still_a_comment(self):
         """The normal comment case must stay allowlisted (no false positive)."""
         assert is_allowlisted("echo hi # $(id)")

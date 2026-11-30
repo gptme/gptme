@@ -785,6 +785,28 @@ def _find_heredoc_regions(cmd: str) -> list[tuple[int, int]]:
     return heredoc_regions
 
 
+def _has_multiple_heredoc_openers(cmd: str) -> bool:
+    """Whether ``cmd`` contains more than one heredoc opener.
+
+    Bash reads several heredocs on one command line in order: the first body
+    follows the newline, then the next body starts after the first terminator.
+    The allowlist's region finder models every opener's body as starting at the
+    same newline, so a later body stays unmasked and can hide command
+    substitution behind a leading ``#``. Refuse auto-approval instead of
+    modelling that layout: an extra confirmation prompt is cheap, a bypass is
+    not.
+    """
+    quoted_regions = _find_quotes(cmd)
+    openers = 0
+    for match in re.finditer(r"(?<!<)<<(?!<)", cmd):
+        if _is_in_quoted_region(match.start(), quoted_regions):
+            continue
+        openers += 1
+        if openers > 1:
+            return True
+    return False
+
+
 def _is_in_quoted_region(pos: int, quoted_regions: list[tuple[int, int]]) -> bool:
     """Check if a position is within any quoted region."""
     return any(start <= pos < end for start, end in quoted_regions)
@@ -1563,6 +1585,12 @@ def is_allowlisted(cmd: str, cwd: Path | None = None) -> bool:
     the command — it falls through to the normal confirmation prompt. See
     ``gptme/tools/shell_flags.py`` for the tables and the rationale.
     """
+    # A command line with more than one heredoc is not modelled by the region
+    # finder: a later body can stay unmasked and hide a substitution behind a
+    # leading ``#``. Refuse auto-approval rather than risk a bypass.
+    if _has_multiple_heredoc_openers(cmd):
+        return False
+
     # Heredoc bodies are data, not command segments or arguments. Keep the
     # original command for substitution/redirection checks below: an unquoted
     # heredoc body can itself perform command substitution.
