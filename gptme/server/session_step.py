@@ -675,6 +675,8 @@ def _acp_prompt_with_history(messages: list[Message], prompt: Message) -> str:
             and not _is_voice_call_turn(message)
         ):
             history.append({"role": message.role, "content": message.content})
+    else:
+        return prompt.content
     if not history:
         return prompt.content
 
