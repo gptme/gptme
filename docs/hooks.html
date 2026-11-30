@@ -739,7 +739,9 @@ multiple times inside one turn if the assistant keeps calling tools.</p>
 <li><p><code class="docutils literal notranslate"><span class="pre">TURN_BLOCKED</span></code>: Observation event fired just <em>before</em> the agent blocks on
 human input (a tool confirmation or an elicitation). Hooks must not answer
 the prompt; use it to raise attention out of band, e.g. a phone notification.
-Register with <code class="docutils literal notranslate"><span class="pre">async_mode=True</span></code> so a slow sink never delays the prompt.</p></li>
+Emission always runs in a background thread, so a slow sink never delays the
+prompt. The elicitation event’s <code class="docutils literal notranslate"><span class="pre">summary</span></code> is the model-written
+<code class="docutils literal notranslate"><span class="pre">request.prompt</span></code> and is forwarded to sinks as-is.</p></li>
 </ul>
 </section>
 <section id="file-operation-hooks">
@@ -778,11 +780,21 @@ write succeeded. This also applies when <code class="docutils literal notranslat
 <li><p><code class="docutils literal notranslate"><span class="pre">SESSION_END</span></code>: At session end</p></li>
 </ul>
 <p>Global and project configuration can attach bounded shell commands to these two
-lifecycle events through <code class="docutils literal notranslate"><span class="pre">[[hooks.scripts]]</span></code>. The lists are additive and run
+lifecycle events, and to the <code class="docutils literal notranslate"><span class="pre">TURN_BLOCKED</span></code> observation event (<code class="docutils literal notranslate"><span class="pre">event</span> <span class="pre">=</span>
+<span class="pre">&quot;turn.blocked&quot;</span></code>), through <code class="docutils literal notranslate"><span class="pre">[[hooks.scripts]]</span></code>. The lists are additive and run
 in descending <code class="docutils literal notranslate"><span class="pre">priority</span></code> order; global hooks win equal-priority ties, then
 declaration order is preserved. See <a class="reference internal" href="config.html#global-config"><span class="std std-ref">Global config</span></a> and
 <a class="reference internal" href="config.html#project-config"><span class="std std-ref">Project config</span></a>. Other hook types carry structured inputs or control-flow
 semantics and are not exposed through the shell adapter.</p>
+<p><code class="docutils literal notranslate"><span class="pre">turn.blocked</span></code> script hooks receive the event payload as environment
+variables: <code class="docutils literal notranslate"><span class="pre">GPTME_TURN_BLOCKED_KIND</span></code> (<code class="docutils literal notranslate"><span class="pre">confirmation</span></code> or <code class="docutils literal notranslate"><span class="pre">elicitation</span></code>),
+<code class="docutils literal notranslate"><span class="pre">GPTME_TURN_BLOCKED_SUMMARY</span></code>, and <code class="docutils literal notranslate"><span class="pre">GPTME_TURN_BLOCKED_TOOL</span></code> when a tool is
+involved. Unlike session hooks they have no <code class="docutils literal notranslate"><span class="pre">GPTME_LOGDIR</span></code> or <code class="docutils literal notranslate"><span class="pre">GPTME_MODEL</span></code>,
+because the observation event does not carry a log directory. They run
+asynchronously, so a slow notification never delays the human prompt. The
+exported summary is truncated to 4096 characters and NUL bytes are removed, so
+an oversized or malformed prompt cannot stop the command from starting. The hook
+must not answer the prompt — it is a notification seam, not a decision.</p>
 </section>
 <section id="generation-hooks">
 <h3>Generation Hooks<a class="headerlink" href="#generation-hooks" title="Link to this heading">#</a></h3>
@@ -1331,6 +1343,12 @@ Global hooks go in <code class="docutils literal notranslate"><span class="pre">
 <span class="n">command</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"~/bin/save-agent-context"</span>
 <span class="n">timeout</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">30</span>
 <span class="n">priority</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">10</span>
+
+<span class="c1"># Notify an out-of-band channel when the agent blocks on human input.</span>
+<span class="k">[[hooks.scripts]]</span>
+<span class="n">event</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"turn.blocked"</span>
+<span class="n">command</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"~/bin/notify-attention"</span>
+<span class="n">timeout</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">10</span>
 </pre></div>
 </div>
 <p>Hooks registered in Python are enabled and disabled at runtime through the

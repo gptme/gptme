@@ -14836,7 +14836,9 @@ Tool Lifecycle Hooks
 - ``TURN_BLOCKED``: Observation event fired just *before* the agent blocks on
   human input (a tool confirmation or an elicitation). Hooks must not answer
   the prompt; use it to raise attention out of band, e.g. a phone notification.
-  Register with ``async_mode=True`` so a slow sink never delays the prompt.
+  Emission always runs in a background thread, so a slow sink never delays the
+  prompt. The elicitation event's ``summary`` is the model-written
+  ``request.prompt`` and is forwarded to sinks as-is.
 
 File Operation Hooks
 ~~~~~~~~~~~~~~~~~~~~~
@@ -14876,11 +14878,22 @@ Session Lifecycle Hooks
 - ``SESSION_END``: At session end
 
 Global and project configuration can attach bounded shell commands to these two
-lifecycle events through ``[[hooks.scripts]]``. The lists are additive and run
+lifecycle events, and to the ``TURN_BLOCKED`` observation event (``event =
+"turn.blocked"``), through ``[[hooks.scripts]]``. The lists are additive and run
 in descending ``priority`` order; global hooks win equal-priority ties, then
 declaration order is preserved. See :ref:`global-config` and
 :ref:`project-config`. Other hook types carry structured inputs or control-flow
 semantics and are not exposed through the shell adapter.
+
+``turn.blocked`` script hooks receive the event payload as environment
+variables: ``GPTME_TURN_BLOCKED_KIND`` (``confirmation`` or ``elicitation``),
+``GPTME_TURN_BLOCKED_SUMMARY``, and ``GPTME_TURN_BLOCKED_TOOL`` when a tool is
+involved. Unlike session hooks they have no ``GPTME_LOGDIR`` or ``GPTME_MODEL``,
+because the observation event does not carry a log directory. They run
+asynchronously, so a slow notification never delays the human prompt. The
+exported summary is truncated to 4096 characters and NUL bytes are removed, so
+an oversized or malformed prompt cannot stop the command from starting. The hook
+must not answer the prompt — it is a notification seam, not a decision.
 
 Generation Hooks
 ~~~~~~~~~~~~~~~~
@@ -15474,6 +15487,12 @@ Global hooks go in ``~/.config/gptme/config.toml`` and project hooks in
    command = "~/bin/save-agent-context"
    timeout = 30
    priority = 10
+
+   # Notify an out-of-band channel when the agent blocks on human input.
+   [[hooks.scripts]]
+   event = "turn.blocked"
+   command = "~/bin/notify-attention"
+   timeout = 10
 
 Hooks registered in Python are enabled and disabled at runtime through the
 registry, not through environment variables:
