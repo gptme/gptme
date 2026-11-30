@@ -191,6 +191,30 @@ class TestFindHeredocRegions:
         assert "line2" in content
         assert "line3" in content
 
+    def test_unterminated_body_runs_to_eof(self):
+        # A heredoc with no terminator line consumes everything to EOF as its
+        # body. That body must be registered so a leading ``#`` is data, never
+        # a comment, and a substitution in it is still caught.
+        cmd = "cat << EOF\n#$(printf x)\n"
+        regions = _find_heredoc_regions(cmd)
+        assert len(regions) == 1
+        assert regions[0][1] == len(cmd)
+
+    @pytest.mark.parametrize(
+        "body",
+        ["#$(printf x)", "#`printf x`", "# $(printf x)"],
+    )
+    def test_unterminated_body_substitution_fails_closed(self, body: str):
+        # A ``#`` at the start of an unterminated heredoc body is body data,
+        # not a comment: bash still runs the substitution. The allowlist must
+        # refuse it.
+        cmd = f"cat << EOF\n{body}\n"
+        assert is_allowlisted(cmd) is False
+
+    def test_terminated_heredoc_control_still_allowlisted(self):
+        # Control: a plain terminated heredoc body is inert and stays safe.
+        assert is_allowlisted("cat << EOF\nhello\nEOF\n") is True
+
 
 # ── _is_in_quoted_region ─────────────────────────────────────────────
 

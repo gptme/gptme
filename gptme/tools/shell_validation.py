@@ -712,12 +712,13 @@ def _find_heredoc_regions(cmd: str) -> list[tuple[int, int]]:
         while True:
             newline_idx = cmd.find("\n", pos)
             if newline_idx == -1:
-                # Check if remaining text is the delimiter. Include the
-                # delimiter itself in the safe region: it is shell syntax, not
-                # a command following the heredoc.
-                last_line = cmd[pos:].lstrip("\t") if strip_tabs else cmd[pos:]
-                if last_line == delimiter:
-                    heredoc_regions.append((content_start, len(cmd)))
+                # No terminator line: the body runs to EOF. Register it so the
+                # shared scanners treat a leading ``#`` as heredoc data (never
+                # a comment) and still fail closed on ``$(...)``/backticks in
+                # the body. Whether the remaining text is the delimiter itself
+                # or a truncated body, the region extends to EOF; the delimiter
+                # line, if present, is shell syntax, not a following command.
+                heredoc_regions.append((content_start, len(cmd)))
                 break
 
             # Check if the line from pos to newline_idx is just the delimiter.
