@@ -1066,8 +1066,15 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             // above skips it; the inline failure indicator needs the raw
             // neighbours to surface it on a reloaded prompt.
             const logLength = conversation$.data.log.peek()?.length ?? 0;
+            // Only surface the persisted error inline when the row itself is
+            // hidden behind the step group. If the error row is visible (group
+            // expanded, or grouping turned off) it already renders directly
+            // under the prompt, so an inline copy would show the same error
+            // twice in adjacent rows.
             const nextLogMessage$ =
-              turnEndIdx + 1 < logLength ? conversation$.data.log[turnEndIdx + 1] : undefined;
+              nextIdx !== turnEndIdx + 1 && turnEndIdx + 1 < logLength
+                ? conversation$.data.log[turnEndIdx + 1]
+                : undefined;
             // A retry that fails again appends another `Error:` system message,
             // so the message right after the first error is not necessarily the
             // reply. Hand the remaining saved log to `persistedPromptError` so

@@ -412,6 +412,23 @@ describe('persisted step error wiring', () => {
     view.unmount();
   });
 
+  it('does not duplicate the error inline when its row is visible', () => {
+    // Grouping off (or the group expanded): the error row renders on its own,
+    // so the prompt must not carry a second inline copy of the same error.
+    mockStepRoles = new Map();
+    act(() => {
+      mockConversation$.data.log.set([
+        message('user', 'say hi'),
+        message('system', 'Error: Payment required — no credits left.'),
+      ]);
+    });
+
+    const view = renderComponent();
+    const promptRow = screen.getAllByTestId('chat-message').find((r) => r.textContent === 'say hi');
+    expect(promptRow?.dataset.nextLog).toBeUndefined();
+    view.unmount();
+  });
+
   it('hands the reply after the error to the prompt so a retried turn is not marked failed', () => {
     mockStepRoles = new Map([[1, { type: 'group-start', groupId: 1, count: 1, tools: ['error'] }]]);
     act(() => {
