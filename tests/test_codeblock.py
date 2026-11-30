@@ -719,16 +719,9 @@ prose after
 
 
 def test_extract_codeblocks_shift_operand_alone_is_not_a_heredoc():
-    """A shift operand that later appears alone on a line must not mint a
-    phantom heredoc terminator and swallow the closing fence.
-
-    Regression for gptme/gptme#3703: ``x << 2`` used to return ``"2"`` as a
-    candidate heredoc terminator; when a standalone ``2`` appeared within the
-    200-line confirmation window, heredoc state stayed open past the real
-    closing fence and the following block was absorbed into the shell command.
-    """
+    """A standalone shift operand in later prose must not swallow the fence."""
     markdown = """```shell
-x << 2
+((x << 2))
 echo "result"
 ```
 prose after
@@ -740,7 +733,7 @@ output here
 """
     blocks = Codeblock.iter_from_markdown(markdown)
     assert blocks == [
-        Codeblock("shell", 'x << 2\necho "result"'),
+        Codeblock("shell", '((x << 2))\necho "result"'),
         Codeblock("", "output here"),
     ]
 
@@ -3143,7 +3136,7 @@ def test_extract_codeblocks_shell_multiline_quoted_string_no_phantom_heredoc():
     """A ``<<`` inside a multi-line single-quoted string must not be treated
     as a heredoc opener.
 
-    Regression for the quote-state-across-lines bug: ``_find_heredoc_terminator``
+    Regression for the quote-state-across-lines bug: ``_ShellFenceState``
     used to start each line with ``in_single=False``, so the ``<< EOF`` on the
     continuation line of ``s='\\n<< EOF\\n'`` was misidentified as a heredoc
     opener.  That phantom terminator matched the standalone ``EOF`` in subsequent
@@ -3869,3 +3862,107 @@ def test_py_block_triple_quoted_fence_is_literal(streaming: bool, fence: str) ->
     md = f"```py\n{content}\n```\n"
     blocks = Codeblock.iter_from_markdown(md, streaming=streaming)
     assert blocks == [Codeblock("py", content)]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_long_shell_heredoc_preserves_fences_and_thinking_text(streaming: bool) -> None:
+    content = (
+        "cat <<EOF > a.md\n```\n<thinking>\nliteral\n"
+        + "body\n" * 205
+        + "``````shell\necho literal\nEOF\necho done"
+    )
+    first = f"```shell\n{content}\n```\n"
+    markdown = first + "\n```shell\necho next\n```\n"
+    assert Codeblock.iter_from_markdown(markdown, streaming=streaming) == [
+        Codeblock("shell", content),
+        Codeblock("shell", "echo next"),
+    ]
+    if streaming:
+        prefix = ""
+        for line in first.splitlines(keepends=True):
+            prefix += line
+            expected = [Codeblock("shell", content)] if prefix == first else []
+            assert Codeblock.iter_from_markdown(prefix, streaming=True) == expected
+
+
+@pytest.mark.parametrize(
+    ("command", "standalone"),
+    [
+        (r"let 'mask=1<<shift'", "shift"),
+        ("if((1<<2)); then echo ok; fi", "2"),
+        ("for((i=1<<2;i<5;i++)); do echo ok; done", "2"),
+        ("(( m = 1 << shift ))", "shift"),
+        ("((\nmask = 1 << SHIFT\n))", "SHIFT"),
+        ("mask=$((\n1 << SHIFT\n))", "SHIFT"),
+        ("echo hi;# << EOF", "EOF"),
+    ],
+)
+def test_shell_shift_and_comment_do_not_open_heredoc(
+    command: str, standalone: str
+) -> None:
+    lines = f"```shell\n{command}\n```\n{standalone}\n".splitlines(keepends=True)
+    first_closer = len(lines) - 1
+    lines.extend(["```shell\n", "echo next\n", "```\n"])
+    for end in range(1, len(lines) + 1):
+        expected = [Codeblock("shell", command)] if end >= first_closer else []
+        if end == len(lines):
+            expected.append(Codeblock("shell", "echo next"))
+        prefix = "".join(lines[:end])
+        assert Codeblock.iter_from_markdown(prefix, streaming=True) == expected, repr(
+            prefix
+        )
+    assert Codeblock.iter_from_markdown("".join(lines)) == expected
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <<$'END'\nhello\nEND",
+        'cat <<$"END"\nhello\nEND',
+        'cat <<E$"N"D\nhello\nEND',
+        r'cat <<\$"END"' + "\nhello\n$END",
+        r"cat <<E$'\x4e'D" + "\nhello\nEND",
+        r"cat <<$'IT\'S'" + "\nhello\nIT'S",
+        r"cat <<$'caf\xc3\xa9'" + "\nhello\ncafé",
+        "cat <<END\nE\\\nN\\\nD",
+        "cat <<-END\n\tEN\\\nD",
+        "cat <<'END'\nEN\\\nD\n```\nEND",
+        "cat <<END\nnot the delimiter\\\nEND\n```\nEND",
+        "cat <<END\nbody\\\\\nEND",
+        "let mask=1<<END\n```\nliteral\n```\nEND",
+    ],
+)
+def test_shell_heredoc_delimiter_quote_and_continuation(
+    command: str, streaming: bool
+) -> None:
+    shell = command + "\necho done"
+    first = f"```shell\n{shell}\n```\n"
+    markdown = first + "\n```shell\necho next\n```\n"
+    assert Codeblock.iter_from_markdown(markdown, streaming=streaming) == [
+        Codeblock("shell", shell),
+        Codeblock("shell", "echo next"),
+    ]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo ${v/<<X/}",
+        "echo $[1<<2]",
+        "echo ${a/${b}/<<X}",
+        "echo ${v#<<}x",
+        'echo "${v:-"<<X"}"',
+        "echo ${v/<<X/} <<EOF\n```\nEOF",
+    ],
+)
+def test_shell_expansion_shift_keeps_later_blocks(
+    command: str, streaming: bool
+) -> None:
+    """``<<`` inside ``${...}``/``$[...]`` must not swallow the closing fence."""
+    markdown = f"```shell\n{command}\n```\nprose\n\n```shell\necho next\n```\n"
+    assert Codeblock.iter_from_markdown(markdown, streaming=streaming) == [
+        Codeblock("shell", command),
+        Codeblock("shell", "echo next"),
+    ]
