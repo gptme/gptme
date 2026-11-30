@@ -4,7 +4,9 @@ Contains Protocol classes, enums, dataclasses, and type aliases used
 throughout the hook infrastructure.
 """
 
+import contextvars
 import logging
+import threading
 from collections.abc import Generator
 from dataclasses import dataclass, field
 from enum import Enum
@@ -467,20 +469,42 @@ def emit_turn_blocked(
 ) -> None:
     """Fire TURN_BLOCKED observation hooks just before the agent blocks.
 
-    Best-effort: a failing hook must never prevent the agent from showing the
-    human prompt, so exceptions are logged and swallowed. Hooks that yield
+    Observation-only and never blocking: the emission runs in a daemon thread
+    under a copied context, regardless of each hook's ``async_mode``. A slow
+    sink must not delay the human prompt, and the ACP handler emits from the
+    event loop — a synchronous hook there would stall every session until the
+    permission timeout. Exceptions are logged and swallowed. Hooks that yield
     messages are ignored — this is an observation event, not a message source.
     """
-    from .registry import trigger_hook
+    from .registry import get_hooks, trigger_hook
+
+    # Nothing is listening: don't create a thread at all. This is the common
+    # case, and it keeps a thread-creation failure off the confirmation path.
+    if not any(hook.enabled for hook in get_hooks(HookType.TURN_BLOCKED)):
+        return
+
+    data = TurnBlockedData(kind=kind, summary=summary, tool=tool)
+    ctx = contextvars.copy_context()
+
+    def _run() -> None:
+        try:
+            for _ in trigger_hook(HookType.TURN_BLOCKED, data):
+                pass
+        except Exception:
+            logger.exception("Error emitting TURN_BLOCKED hooks")
 
     try:
-        for _ in trigger_hook(
-            HookType.TURN_BLOCKED,
-            TurnBlockedData(kind=kind, summary=summary, tool=tool),
-        ):
-            pass
+        threading.Thread(
+            target=ctx.run,
+            args=(_run,),
+            daemon=True,
+            name=f"turn-blocked-{kind}",
+        ).start()
     except Exception:
-        logger.exception("Error emitting TURN_BLOCKED hooks")
+        # Thread creation can fail (e.g. resource exhaustion). Emission is
+        # observation-only, so the prompt must still happen: callers treat an
+        # exception here as a failed confirmation and would skip the tool.
+        logger.exception("Failed to start TURN_BLOCKED emission thread")
 
 
 @dataclass

@@ -40,6 +40,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# How long the hook blocks waiting for a client decision. Kept as a module
+# constant so tests can shrink it instead of waiting an hour.
+PENDING_WAIT_TIMEOUT_S = 3600.0
+
 
 @dataclass
 class PendingConfirmation:
@@ -196,7 +200,7 @@ def server_confirm_hook(
         )
 
         # Wait for resolution (with timeout to prevent infinite blocking)
-        if not pending.event.wait(timeout=3600):  # 1 hour timeout
+        if not pending.event.wait(timeout=PENDING_WAIT_TIMEOUT_S):
             logger.warning(f"Server confirmation timed out for tool {tool_id}")
             remove_pending(tool_id)
             return ConfirmationResult.skip("Confirmation timed out")
