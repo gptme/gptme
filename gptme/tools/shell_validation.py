@@ -23,6 +23,19 @@ from .shell_flags import (
     _split_lines,
     flags_permitted,
 )
+from .shell_heredoc import (
+    _ANSI_C,
+    _COMMENT,
+    _SINGLE,
+    _UNQUOTED,
+    _blank_heredoc_bodies,
+    _blank_heredoc_headers,
+    _find_heredoc_regions,
+    _find_quotes,
+    _has_multiple_heredoc_openers,
+    _is_in_quoted_region,
+    _shell_context,
+)
 
 if TYPE_CHECKING:
     from .base import ToolUse
@@ -197,391 +210,6 @@ def strip_transparent_wrappers(cmd: str) -> str:
     its own right and must be judged as one.
     """
     return _WRAPPER_PREFIX_RE.sub(lambda m: m.group("lead"), cmd)
-
-
-def _find_quotes(cmd: str) -> list[tuple[int, int]]:
-    """Find all quoted regions in a command string.
-
-    Returns a list of (start, end) tuples for each quoted region.
-    """
-    quoted_regions = []
-    in_single = False
-    in_double = False
-    start = -1
-
-    i = 0
-    while i < len(cmd):
-        c = cmd[i]
-
-        # Handle escape sequences (only outside single quotes, since
-        # bash single-quoted strings treat backslashes as literal)
-        if c == "\\" and i + 1 < len(cmd) and not in_single:
-            i += 2
-            continue
-
-        # Handle single quotes
-        if c == "'" and not in_double:
-            if not in_single:
-                start = i
-                in_single = True
-            else:
-                quoted_regions.append((start, i + 1))
-                in_single = False
-
-        # Handle double quotes
-        elif c == '"' and not in_single:
-            if not in_double:
-                start = i
-                in_double = True
-            else:
-                quoted_regions.append((start, i + 1))
-                in_double = False
-
-        i += 1
-
-    return quoted_regions
-
-
-def _heredoc_delimiter(cmd: str, start: int) -> tuple[str, int] | None:
-    """Return bash's delimiter for the heredoc word at ``start`` and its end.
-
-    Bash applies quote removal to the delimiter word, and any part of it may be
-    quoted: ``<<E\\OF``, ``<<'E'OF``, ``<<E"O"F`` and ``<<E''OF`` all end at an
-    ``EOF`` line. The delimiter must match bash's exactly. A different one
-    would let the region run past bash's terminator and hide real commands.
-
-    Returns None for a word this does not model exactly (``$'...'``,
-    ``$"..."``, backquotes, newlines, unterminated quotes). The caller must
-    then stop modelling further openers: this opener's body is scanned as
-    ordinary shell text, and a ``<<`` inside that body has to stay visible too.
-    Recording such an inner opener as a region would hide lines bash executes.
-    """
-    out: list[str] = []
-    i = start
-    n = len(cmd)
-    while i < n:
-        c = cmd[i]
-        if c.isspace() or c in ";&|<>)\n":
-            break
-        if c == "`":
-            return None
-        if c == "$":
-            # Bash keeps ``$(x)``, ``${x}`` and ``$[...]`` literal in a heredoc
-            # delimiter word, so stopping at the ``(`` would return ``$`` and
-            # then match a different terminator than bash. Do not model them.
-            return None
-        if c == "(":
-            # An unquoted ``(`` is a metacharacter that ends the word; the
-            # prefix is not the delimiter bash would match.
-            return None
-        if c == "\\":
-            if i + 1 >= n or cmd[i + 1] == "\n":
-                return None
-            out.append(cmd[i + 1])
-            i += 2
-        elif c == "'":
-            end = cmd.find("'", i + 1)
-            if end == -1 or "\n" in cmd[i + 1 : end]:
-                return None
-            out.append(cmd[i + 1 : end])
-            i = end + 1
-        elif c == '"':
-            i += 1
-            while i < n and cmd[i] != '"':
-                if cmd[i] in "\n`":
-                    return None
-                # Inside double quotes a backslash only escapes $ ` " \ and
-                # newline; before any other character it stays literal.
-                if cmd[i] == "\\" and cmd[i + 1 : i + 2] in ("$", "`", '"', "\\"):
-                    i += 1
-                out.append(cmd[i])
-                i += 1
-            if i >= n:
-                return None
-            i += 1
-        else:
-            out.append(c)
-            i += 1
-    if i == start:
-        return None
-    return "".join(out), i
-
-
-def _char_before(cmd: str, pos: int) -> str:
-    """Return the character bash sees before ``pos``, or ``""`` at the start.
-
-    Bash removes backslash-newline before reading words, so look past it.
-    """
-    while cmd[:pos].endswith("\\\n"):
-        pos -= 2
-    return cmd[pos - 1] if pos else ""
-
-
-def _scan_nesting(
-    cmd: str,
-    start: int,
-    end: int,
-    stack: list[str],
-    skip: list[tuple[int, int]],
-) -> None:
-    """Update ``stack`` with the brackets opened and closed in ``cmd[start:end]``.
-
-    Entries are ``[``, ``$[``, ``${``, ``((`` (arithmetic), ``=(`` (compound
-    assignment) and ``(`` (any other paren).
-    """
-    i = start
-    while i < end:
-        if _is_in_quoted_region(i, skip):
-            i += 1
-            continue
-        c = cmd[i]
-        if c == "\\":
-            i += 2
-            continue
-        if c == "#" and (i == 0 or cmd[i - 1].isspace() or cmd[i - 1] in ";&|()"):
-            newline = cmd.find("\n", i)
-            i = newline + 1 if newline != -1 else end
-            continue
-        if cmd.startswith("$[", i):
-            # ``$[...]`` is arithmetic, and its ``]`` may be on a later line.
-            # Track it explicitly so a bare ``[`` can require a same-line
-            # closing bracket without losing this form.
-            stack.append("$[")
-            i += 2
-            continue
-        if cmd.startswith("${", i):
-            stack.append("${")
-            i += 2
-            continue
-        if cmd.startswith("((", i):
-            stack.extend(["((", "(("])
-            i += 2
-            continue
-        if c == "(":
-            # ``name=(`` is a compound array assignment, where a ``[`` after
-            # ``(`` or a blank is a subscript too (``a=( [1<<X]=2 )``).
-            prev = _char_before(cmd, i)
-            stack.append("=(" if prev == "=" else "(")
-        elif c == "[":
-            # ``[`` glued to a word may open an array subscript (``a[1 << X]=2``)
-            # or be literal text (``echo a[``). Push it either way; the caller
-            # stops modelling heredocs while it is open.
-            prev = _char_before(cmd, i)
-            # Inside an open ``[`` or ``$[`` every ``[`` counts, or its ``]``
-            # would close the outer one early (``$[ [1] <<X ]``).
-            if prev.isalnum() or prev in ("_", "]") or "[" in stack or "$[" in stack:
-                stack.append(c)
-        elif c == ")" and stack and stack[-1] in ("(", "=("):
-            stack.pop()
-        elif cmd.startswith("))", i) and stack and stack[-1] == "((":
-            # Only ``))`` ends arithmetic: a lone ``)`` (a ``case`` pattern
-            # in a substitution) must not.
-            del stack[-2:]
-            i += 2
-            continue
-        elif c == "]" and stack and stack[-1] in ("[", "$["):
-            stack.pop()
-        elif c == "}" and stack and stack[-1] == "${":
-            stack.pop()
-        i += 1
-
-
-def _position_in_shell_comment(
-    cmd: str, pos: int, skip: list[tuple[int, int]] | None = None
-) -> bool:
-    """Return True when ``pos`` lies inside an unquoted shell comment.
-
-    Comments run to the end of the line, so a backslash there is data: bash
-    does not treat the newline as a continuation. Mirrors the lexical rules in
-    ``_blank_shell_comments``.
-
-    ``skip`` lists regions already known to be heredoc bodies. Their contents
-    are data: an apostrophe there does not open a shell string, so counting it
-    would leave ``in_single`` set and hide a later comment marker.
-    """
-    in_single = in_double = in_comment = False
-    regions = sorted(skip or [])
-    region_idx = 0
-    i = 0
-    while i < pos:
-        while region_idx < len(regions) and regions[region_idx][1] <= i:
-            region_idx += 1
-        if region_idx < len(regions):
-            start, end = regions[region_idx]
-            if start <= i < end:
-                i = min(end, pos)
-                continue
-        char = cmd[i]
-        if in_comment:
-            if char == "\n":
-                in_comment = False
-            i += 1
-            continue
-        if char == "\\" and not in_single:
-            i += 2
-            continue
-        if char == "'" and not in_double:
-            in_single = not in_single
-        elif char == '"' and not in_single:
-            in_double = not in_double
-        elif (
-            char == "#"
-            and not in_single
-            and not in_double
-            and (i == 0 or cmd[i - 1].isspace() or cmd[i - 1] in ";&|")
-        ):
-            in_comment = True
-        i += 1
-    return in_comment
-
-
-def _find_heredoc_regions(cmd: str) -> list[tuple[int, int]]:
-    """Find all heredoc regions in a command string.
-
-    Heredoc syntax: << DELIMITER or <<- DELIMITER
-    The delimiter can be quoted: << 'EOF' or << "EOF"
-
-    Returns a list of (start, end) tuples for each heredoc content region.
-    """
-    heredoc_regions: list[tuple[int, int]] = []
-
-    # A delimiter is a shell word, not necessarily an identifier. Support
-    # punctuation commonly used to make delimiters distinctive (for example
-    # ``END-TAG``), while stopping unquoted words at shell metacharacters.
-    #
-    # ``<<<`` is a here-string, not a heredoc: it has no body, so the lookarounds
-    # keep its operand (and the lines after it) visible to validation.
-    heredoc_pattern = re.compile(r"(?<!<)<<(?!<)-?[ \t]*")
-
-    quoted_regions = _find_quotes(cmd)
-
-    # Inside ``$((...))``, ``((...))``, ``$[...]``, ``${...}`` and array
-    # subscripts ``<<`` is a shift or literal text, not a redirection. Treating
-    # it as an opener would hide the following commands. Skipping a real opener
-    # only makes validation stricter.
-    nesting: list[str] = []
-    scanned = 0
-
-    # ``_find_quotes`` reads ``$'a\'b'`` as plain single quotes and loses track
-    # after the escaped quote, so nothing past one can be trusted as nesting.
-    ansi_c = re.search(r"\$'(?:[^'\\]|\\[^'])*\\'", cmd)
-
-    for match in heredoc_pattern.finditer(cmd):
-        # ``<<`` text inside an earlier heredoc body is data. Treating it as an
-        # opener would start a region that runs past that body's terminator.
-        if _is_in_quoted_region(match.start(), heredoc_regions):
-            continue
-        if ansi_c and match.start() > ansi_c.start():
-            break
-        # Quoted or escaped ``<<`` text is inert to the shell and must not hide
-        # later lines from command validation.
-        if _is_in_quoted_region(match.start(), quoted_regions):
-            continue
-        _scan_nesting(
-            cmd, scanned, match.start(), nesting, quoted_regions + heredoc_regions
-        )
-        scanned = match.start()
-        if "[" in nesting or "=(" in nesting:
-            # Without bash's assignment-word context these cannot be told
-            # apart: ``a[1 <<X]=2`` is a shift, ``echo a[ <<X`` a real
-            # heredoc. Stop modelling rather than guess. Every later line then
-            # stays visible to validation, so neither a misread shift nor an
-            # inner ``<<`` in an unmodelled body can hide executed commands.
-            break
-        if any(entry != "(" for entry in nesting):
-            continue
-        backslashes = 0
-        pos = match.start() - 1
-        while pos >= 0 and cmd[pos] == "\\":
-            backslashes += 1
-            pos -= 1
-        if backslashes % 2:
-            continue
-
-        # A comment begins at an unquoted ``#`` at the start of a shell word.
-        # Besides whitespace, a shell control operator starts a new word, so
-        # ``;#`` and ``|#`` begin comments too. Markers inside a comment are
-        # inert and must not hide later executable lines from validation.
-        line_start = cmd.rfind("\n", 0, match.start()) + 1
-        prefix = cmd[line_start : match.start()]
-        prefix_quotes = _find_quotes(prefix)
-        if any(
-            char == "#"
-            and (i == 0 or prefix[i - 1].isspace() or prefix[i - 1] in ";&|")
-            and not _is_in_quoted_region(i, prefix_quotes)
-            for i, char in enumerate(prefix)
-        ):
-            continue
-
-        word = _heredoc_delimiter(cmd, match.end())
-        if word is None:
-            # The opener is real but its delimiter is not modelled, so the
-            # lines after it are scanned as ordinary shell text. A ``<<`` in
-            # that body is data to bash; accepting it as a new opener would
-            # blank the lines up to a later fake terminator, including commands
-            # bash actually runs. Stop modelling openers from here on: every
-            # remaining line stays visible to validation.
-            break
-        delimiter, search_start = word
-        strip_tabs = cmd.startswith("<<-", match.start())
-
-        # Find where the content starts: after the newline that ends the
-        # command line. A backslash-newline is removed by bash before
-        # tokenizing, so it does not end the line and the heredoc body starts
-        # further down.
-        newline_idx = search_start
-        while True:
-            newline_idx = cmd.find("\n", newline_idx)
-            if newline_idx == -1:
-                break
-            backslashes = 0
-            pos = newline_idx - 1
-            while pos >= 0 and cmd[pos] == "\\":
-                backslashes += 1
-                pos -= 1
-            if backslashes % 2 == 0:
-                break
-            # A backslash inside a shell comment is data, not a line
-            # continuation: bash ends the command line there. Treating it as a
-            # continuation would push the body start past real command lines
-            # and hide them as heredoc data.
-            if _position_in_shell_comment(cmd, newline_idx - 1, heredoc_regions):
-                break
-            newline_idx += 1
-        if newline_idx == -1:
-            continue  # No content
-
-        content_start = newline_idx + 1
-
-        # Find the line with just the delimiter
-        pos = content_start
-        while True:
-            newline_idx = cmd.find("\n", pos)
-            if newline_idx == -1:
-                # Check if remaining text is the delimiter. Include the
-                # delimiter itself in the safe region: it is shell syntax, not
-                # a command following the heredoc.
-                last_line = cmd[pos:].lstrip("\t") if strip_tabs else cmd[pos:]
-                if last_line == delimiter:
-                    heredoc_regions.append((content_start, len(cmd)))
-                break
-
-            # Check if the line from pos to newline_idx is just the delimiter.
-            # Include the terminator line but preserve its newline, so a real
-            # command on the following line remains independently visible.
-            line = cmd[pos:newline_idx]
-            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
-                heredoc_regions.append((content_start, newline_idx))
-                break
-
-            pos = newline_idx + 1
-
-    return heredoc_regions
-
-
-def _is_in_quoted_region(pos: int, quoted_regions: list[tuple[int, int]]) -> bool:
-    """Check if a position is within any quoted region."""
-    return any(start <= pos < end for start, end in quoted_regions)
 
 
 def _has_file_redirection(cmd: str) -> bool:
@@ -1205,138 +833,68 @@ def _has_command_substitution(cmd: str) -> bool:
     Returns True if executable backtick, ``$(...)`` or ``<(...)``/``>(...)``
     process-substitution syntax is found.
     """
-    # Walk the string tracking both single- and double-quote context.
-    in_single = False
-    in_double = False
+    # A heredoc body is not shell syntax: ``#`` does not start a comment and
+    # quotes are literal, but an *unquoted* heredoc still expands ``$(...)``
+    # and backticks. Two things are needed:
+    #   1. classify the body positions as unquoted so a substitution there is
+    #      never mistaken for comment or string data, and
+    #   2. blank the body *before* computing the shared quote state, so an
+    #      apostrophe in the body cannot open a string that swallows the
+    #      commands after the terminator.
+    # (Conservative for quoted delimiters: it forces a confirmation prompt
+    # instead of auto-approving.)
+    heredoc_body = bytearray(len(cmd))
+    heredoc_regions = _find_heredoc_regions(cmd)
+    masked = list(cmd)
+    for start, end in heredoc_regions:
+        heredoc_body[start:end] = b"\x01" * (end - start)
+        for k in range(start, end):
+            if masked[k] != "\n":
+                masked[k] = " "
+    # Reuse the shared, ANSI-C-aware quote classifier so this scanner cannot
+    # disagree with ``_find_quotes`` about where a string starts or ends.
+    ctx = _shell_context("".join(masked))
     i = 0
-    while i < len(cmd):
+    n = len(cmd)
+    while i < n:
+        kind = _UNQUOTED if heredoc_body[i] else ctx[i]
+        # Plain single quotes and comments are literal; nothing substitutes.
+        if kind == _SINGLE or kind == _COMMENT:
+            i += 1
+            continue
         c = cmd[i]
-        # Escape sequences: only active outside single quotes (bash rule)
-        if c == "\\" and not in_single and i + 1 < len(cmd):
+        # Escape sequences: active outside plain single quotes (so also inside
+        # ANSI-C strings and double quotes). The escaped character is literal.
+        if c == "\\" and i + 1 < n:
             i += 2
             continue
-        # Single quote: open/close ONLY when not already inside double quotes.
-        # Inside a double-quoted string, ' is a literal character in bash.
-        if c == "'" and not in_double:
-            in_single = not in_single
-        # Double quote: open/close ONLY when not already inside single quotes
-        elif c == '"' and not in_single:
-            in_double = not in_double
-        # Backticks and $(...) substitute when not inside single quotes. Both
-        # still substitute inside double-quoted strings.
-        elif not in_single and (c == "`" or cmd.startswith("$(", i)):
+        # Inside an ANSI-C string nothing substitutes.
+        if kind == _ANSI_C:
+            i += 1
+            continue
+        # Backticks and $(...) substitute outside single quotes, including
+        # inside double-quoted strings.
+        if c == "`" or cmd.startswith("$(", i):
             return True
         # Process substitution <(...) / >(...) runs a command too, but unlike
-        # $(...) it is inert inside double quotes, so both quote contexts
-        # suppress it. Without this, `rg pattern <(sh -c id)` auto-approved:
-        # the inner command never appears at a separator cmd_regex looks for.
-        elif (
-            not in_single
-            and not in_double
-            and (cmd.startswith("<(", i) or cmd.startswith(">(", i))
-        ):
+        # $(...) it is inert inside double quotes, so only unquoted positions
+        # count. Without this, `rg pattern <(sh -c id)` auto-approved: the
+        # inner command never appears at a separator cmd_regex looks for.
+        if kind == _UNQUOTED and (cmd.startswith("<(", i) or cmd.startswith(">(", i)):
             return True
         i += 1
     return False
 
 
-# Heredoc opener plus optional attached ``-`` (indent) flag plus the delimiter
-# word. ``<<<`` (here-string) is excluded via ``(?<!<)...(?!<)`` because an
-# unquoted here-string takes a real filename operand that must stay visible:
-# for a run ``<<<``, neither ``<<`` start position passes both lookarounds,
-# so nothing is blanked and the operand reaches the sensitive-path scan.
-_HEREDOC_HEADER = re.compile(
-    r"(?<!<)<<(?!<)-?\s*(?:\"[^\"\n]+\"|'[^'\n]+'|[^\s;&|<>]+)"
-)
-
-
-def _blank_heredoc_bodies(cmd: str) -> str:
-    """Replace heredoc bodies with blanks, preserving offsets.
-
-    Heredoc content is *data* fed to a command's stdin, not command
-    arguments. Leaving it in place would make a body line such as
-    ``-exec`` look like a flag to the permitted-flag checker.
-    """
-    regions = _find_heredoc_regions(cmd)
-    if not regions:
-        return cmd
-
-    chars = list(cmd)
-    for start, end in regions:
-        for i in range(start, min(end, len(chars))):
-            if chars[i] != "\n":
-                chars[i] = " "
-    return "".join(chars)
-
-
-def _blank_heredoc_headers(cmd: str) -> str:
-    """Blank heredoc opener + delimiter words, preserving everything else.
-
-    Heredoc openers (``<<`` / ``<<-`` and the delimiter word) are shell
-    syntax, not filesystem arguments. Blanking them keeps a path-like
-    delimiter (``cat <<- /etc/shadow``) out of the sensitive-path scan.
-
-    Critically, only the *attached* ``<<-`` form treats the following word as
-    a delimiter. In the spaced ``<< -`` form bash treats ``-`` *itself* as the
-    delimiter and the next token as a real argument, so ``cat << - /etc/shadow``
-    genuinely reads ``/etc/shadow`` and must remain visible to the scan. The
-    regex handles this because the optional ``-`` is attached to ``<<`` with no
-    intervening whitespace; a spaced ``-`` is matched only as the delimiter word
-    and any further token after it is untouched.
-    """
-    chars = list(cmd)
-    quoted_regions = _find_quotes(cmd)
-    for match in _HEREDOC_HEADER.finditer(cmd):
-        # Keep the same lexical guards as ``_find_heredoc_regions``. Quoted or
-        # escaped apparent openers are data, not heredoc syntax. In particular,
-        # ``cat \<< /etc/shadow`` leaves one real ``<`` redirection whose path
-        # must remain visible to the sensitive-argument scan.
-        if _is_in_quoted_region(match.start(), quoted_regions):
-            continue
-        backslashes = 0
-        pos = match.start() - 1
-        while pos >= 0 and cmd[pos] == "\\":
-            backslashes += 1
-            pos -= 1
-        if backslashes % 2:
-            continue
-
-        for i in range(match.start(), match.end()):
-            if chars[i] != "\n":
-                chars[i] = " "
-    return "".join(chars)
-
-
 def _blank_shell_comments(cmd: str) -> str:
     """Replace unquoted shell comments with blanks, preserving newlines."""
+    # Shared classifier: ANSI-C strings are single-quoted contexts, so a ``#``
+    # inside ``$'...'`` is not a comment (a private scanner used to blank it).
+    ctx = _shell_context(cmd)
     chars = list(cmd)
-    in_single = in_double = in_comment = False
-    i = 0
-    while i < len(cmd):
-        char = cmd[i]
-        if in_comment:
-            if char == "\n":
-                in_comment = False
-            else:
-                chars[i] = " "
-            i += 1
-            continue
-        if char == "\\" and not in_single and i + 1 < len(cmd):
-            i += 2
-            continue
-        if char == "'" and not in_double:
-            in_single = not in_single
-        elif char == '"' and not in_single:
-            in_double = not in_double
-        elif (
-            char == "#"
-            and not in_single
-            and not in_double
-            and (i == 0 or cmd[i - 1].isspace() or cmd[i - 1] in ";&|")
-        ):
+    for i, kind in enumerate(ctx):
+        if kind == _COMMENT and chars[i] != "\n":
             chars[i] = " "
-            in_comment = True
-        i += 1
     return "".join(chars)
 
 
@@ -1360,6 +918,12 @@ def is_allowlisted(cmd: str, cwd: Path | None = None) -> bool:
     the command — it falls through to the normal confirmation prompt. See
     ``gptme/tools/shell_flags.py`` for the tables and the rationale.
     """
+    # A command line with more than one heredoc is not modelled by the region
+    # finder: a later body can stay unmasked and hide a substitution behind a
+    # leading ``#``. Refuse auto-approval rather than risk a bypass.
+    if _has_multiple_heredoc_openers(cmd):
+        return False
+
     # Heredoc bodies are data, not command segments or arguments. Keep the
     # original command for substitution/redirection checks below: an unquoted
     # heredoc body can itself perform command substitution.

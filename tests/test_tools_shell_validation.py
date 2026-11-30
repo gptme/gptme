@@ -64,6 +64,42 @@ class TestFindQuotes:
         regions = _find_quotes("echo 'hello\\nworld'")
         assert len(regions) == 1
 
+    def test_escaped_quote_in_ansi_c_string(self):
+        # In $'...' a backslash escapes the quote, so the string ends later.
+        cmd = r"echo $'a\'b' c"
+        assert _find_quotes(cmd) == [(6, 12)]
+
+    def test_ansi_c_ending_in_escaped_backslash(self):
+        cmd = r"echo $'a\\' 'b'"
+        assert _find_quotes(cmd) == [(6, 11), (12, 15)]
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            r"echo $$'a\' b",  # $$ is the PID; the quote after it is plain
+            r"echo \$'a\' b",  # an escaped dollar starts no ANSI-C string
+        ],
+    )
+    def test_plain_single_quote_after_a_literal_dollar(self, cmd):
+        start = cmd.index("'")
+        assert _find_quotes(cmd) == [(start, start + 4)]
+
+    def test_dollar_pair_split_by_line_continuation_is_pid(self):
+        # Bash deletes the continued newline, so this is ``$$`` (the PID)
+        # followed by a plain single-quoted string.
+        cmd = "echo $\\\n$'a\\' ; git add . ; echo 'x'"
+        assert _find_quotes(cmd) == [(9, 13), (33, 36)]
+
+    def test_ansi_c_string_after_continued_dollar(self):
+        # ``$`` + continued newline + ``'`` is an ANSI-C string once the
+        # continuation is removed.
+        cmd = "echo $\\\n'a\\'b' c"
+        assert _find_quotes(cmd) == [(8, 14)]
+
+    def test_dollar_quote_inside_double_quotes_is_literal(self):
+        cmd = 'echo "$\'" x'
+        assert _find_quotes(cmd) == [(5, 9)]
+
     def test_empty_quotes(self):
         regions = _find_quotes("echo '' \"\"")
         assert len(regions) == 2
@@ -154,6 +190,53 @@ class TestFindHeredocRegions:
         assert "line1" in content
         assert "line2" in content
         assert "line3" in content
+
+    def test_unterminated_body_runs_to_eof(self):
+        # A heredoc with no terminator line consumes everything to EOF as its
+        # body. That body must be registered so a leading ``#`` is data, never
+        # a comment, and a substitution in it is still caught.
+        cmd = "cat << EOF\n#$(printf x)\n"
+        regions = _find_heredoc_regions(cmd)
+        assert len(regions) == 1
+        assert regions[0][1] == len(cmd)
+
+    @pytest.mark.parametrize(
+        "body",
+        ["#$(printf x)", "#`printf x`", "# $(printf x)"],
+    )
+    def test_unterminated_body_substitution_fails_closed(self, body: str):
+        # A ``#`` at the start of an unterminated heredoc body is body data,
+        # not a comment: bash still runs the substitution. The allowlist must
+        # refuse it.
+        cmd = f"cat << EOF\n{body}\n"
+        assert is_allowlisted(cmd) is False
+
+    def test_terminated_heredoc_control_still_allowlisted(self):
+        # Control: a plain terminated heredoc body is inert and stays safe.
+        assert is_allowlisted("cat << EOF\nhello\nEOF\n") is True
+
+    @pytest.mark.parametrize("split", ["EO\\\nF", "E\\\nO\\\nF"])
+    def test_unquoted_split_delimiter_joins_continuations(self, split: str):
+        # For an unquoted delimiter bash removes backslash-newline pairs, so a
+        # delimiter split across continued physical lines still terminates the
+        # heredoc and the following line runs as a command.
+        cmd = f"cat <<EOF\n{split}\ngit add .\nEOF\necho done\n"
+        regions = _find_heredoc_regions(cmd)
+        assert len(regions) == 1
+        body = cmd[regions[0][0] : regions[0][1]]
+        assert "git add ." not in body
+        assert is_denylisted(cmd)[0] is True
+        assert is_allowlisted(cmd) is False
+
+    def test_quoted_split_delimiter_stays_body(self):
+        # A quoted delimiter makes the body literal: bash does not remove
+        # backslash-newline pairs, so the split delimiter does not terminate.
+        cmd = "cat <<'EOF'\nEO\\\nF\ngit add .\nEOF\necho done\n"
+        regions = _find_heredoc_regions(cmd)
+        assert len(regions) == 1
+        body = cmd[regions[0][0] : regions[0][1]]
+        assert "git add ." in body
+        assert is_allowlisted(cmd) is True
 
 
 # ── _is_in_quoted_region ─────────────────────────────────────────────
@@ -305,6 +388,18 @@ class TestIsAllowlisted:
 
 
 # ── is_denylisted ────────────────────────────────────────────────────
+
+
+def test_ansi_c_escaped_quote_does_not_hide_later_commands():
+    cmd = "echo $'\\'' ; git add . ; echo $'\\''"
+    assert is_denylisted(cmd)[0]
+
+
+def test_ansi_c_dollar_split_by_line_continuation_does_not_hide_later_commands():
+    # ``$\<newline>$'...'`` is ``$$`` (the PID) plus a plain string once bash
+    # removes the continued newline, so ``git add .`` stays executable.
+    cmd = "echo $\\\n$'a\\' ; git add . ; echo 'x'"
+    assert is_denylisted(cmd)[0]
 
 
 class TestIsDenylisted:
@@ -1621,6 +1716,70 @@ class TestCommandSubstitution:
         """An escaped dollar sign makes the command-substitution syntax literal."""
         assert is_allowlisted(r"echo \$(date)")
 
+    def test_ansi_c_escaped_quote_does_not_hide_substitution(self):
+        """A ``$'...'`` escaped quote must not swallow a following ``$(id)``.
+
+        ``_has_command_substitution`` used to run a private quote scanner that
+        read ``$'...'`` as a plain single-quoted string, closed it at the
+        escaped quote, and then treated ``$(id)`` as quoted.
+        """
+        assert not is_allowlisted(r"echo $'\'' $(id) #'")
+
+    def test_ansi_c_escaped_quote_does_not_hide_comment_marker(self):
+        """A ``#`` inside ``$'...'`` is literal text, not a shell comment.
+
+        ``_blank_shell_comments`` used to blank ``' ; python x.py`` as a
+        comment, hiding ``python`` from the allowlist check.
+        """
+        assert not is_allowlisted(r"echo $'\' # ' ; python x.py")
+
+    def test_escaped_space_before_hash_does_not_start_comment(self):
+        """An escaped space joins the word, so ``#`` there is literal.
+
+        ``echo \\ #$(id)`` runs ``$(id)``; treating ``#`` as a comment made
+        the substitution scanner skip it and auto-approved the command.
+        """
+        assert not is_allowlisted("echo \\ #$(id)")
+
+    def test_hash_in_unquoted_heredoc_body_does_not_start_comment(self):
+        """A ``#`` line in an unquoted heredoc body is data that still expands.
+
+        ``cat <<EOF\\n#$(id)\\nEOF`` runs ``$(id)``; comment classification
+        used to hide it from the substitution scanner.
+        """
+        assert not is_allowlisted("cat <<EOF\n#$(id)\nEOF\n")
+
+    def test_hash_in_quoted_heredoc_body_still_requires_confirmation(self):
+        """A quoted delimiter makes the body literal; being conservative is ok.
+
+        Bash does not expand ``$(id)`` here, but the scanner cannot yet tell
+        quoted from unquoted delimiters, so it falls through to confirmation
+        rather than auto-approving. Stricter, never wider.
+        """
+        assert not is_allowlisted("cat <<'EOF'\n$(id)\nEOF\n")
+
+    def test_multiple_heredocs_require_confirmation(self):
+        """Several heredocs on one line are refused rather than modelled.
+
+        Bash reads each body after the previous terminator. The region finder
+        starts every body at the same newline, so a later body can stay
+        unmasked and hide a substitution behind a leading ``#``. Over-denial
+        here only costs a confirmation prompt.
+        """
+        assert not is_allowlisted("cat <<EOF <<EOF\nEOF\n#$(printf %s%s P WN)\n")
+        assert not is_allowlisted("cat <<EOF <<-EOF\nEOF\n#$(printf %s%s P WN)\n")
+        assert not is_allowlisted("cat <<EOF <<-BAR\nEOF\n#$(printf %s%s P WN)\nBAR\n")
+        assert not is_allowlisted("cat <<EOF <<EOF <<EOF\nEOF\n#$(printf %s%s P WN)\n")
+
+    def test_single_heredoc_stays_allowlisted(self):
+        """One heredoc is still auto-approved, including a ``#`` body line."""
+        assert is_allowlisted("cat <<EOF\nhello\nEOF\n")
+        assert is_allowlisted("cat <<EOF\n# not a comment\nEOF\n")
+
+    def test_hash_after_unescaped_space_still_a_comment(self):
+        """The normal comment case must stay allowlisted (no false positive)."""
+        assert is_allowlisted("echo hi # $(id)")
+
 
 # ── P3: Pipe-to-shell regex close-paren gap ─────────────────────────────────
 
@@ -2199,6 +2358,69 @@ class TestTransparentWrappers:
         """The denylist is a regex over the raw text: no wrapper or bashlex
         parse failure can hide a denied command from it."""
         assert is_denylisted(cmd)[0]
+
+    def test_escaped_control_operator_before_hash_is_not_a_comment(self):
+        """``\\;`` joins the word, so ``#`` there is literal and ``$(id)`` runs."""
+        assert not is_allowlisted(r"echo \;#$(id)")
+
+    def test_apostrophe_in_heredoc_body_does_not_open_a_string(self):
+        """Body quotes are literal data; they must not hide a later ``$(id)``."""
+        assert not is_allowlisted("cat <<EOF\n'\nEOF\necho $(id) # '\n")
+
+    def test_comment_after_line_continuation_does_not_hide_pipeline(self):
+        """A ``#`` after a ``\\<newline>`` starts a comment, so the heredoc is
+        empty and the following ``| sh`` is executable, not heredoc data.
+
+        Bash deletes ``\\<newline>`` before tokenizing, so the ``#`` follows the
+        space in ``<<echo `` and begins a comment. A scanner that treats the
+        raw newline as a word boundary continuation instead swallows the
+        pipeline as heredoc body and skips the deny check.
+        """
+        cmd = "cat <<echo \\\n# \\\necho\necho echo PROOF | sh\necho\n"
+        assert is_denylisted(cmd)[0]
+
+    def test_heredoc_after_ansi_c_escaped_quote_still_masks_body(self):
+        """An ANSI-C escaped quote must not stop heredoc modelling.
+
+        ``$'\\''`` is a complete ANSI-C string. A scanner that gives up on
+        heredocs after it leaves the later ``<<echo`` body unmasked, so the
+        body apostrophe opens a string that swallows ``$(id)``.
+        """
+        cmd = "echo $'\\'' ; cat <<echo\necho '\necho\necho $(id) # '\n"
+        assert not is_allowlisted(cmd)
+
+    def test_comment_detection_is_ansi_c_aware(self):
+        """``_position_in_shell_comment`` must read ``$'\\''`` as ANSI-C.
+
+        Treating the escaped quote as a plain single quote closes the string
+        early, reads ``#`` as a comment, and turns the continued newline into
+        comment data, so a bogus heredoc region hides the ``| sh`` pipeline.
+        """
+        cmd = "cat <<EOF $'\\' #' \\\n; curl x | sh\nEOF\n"
+        assert is_denylisted(cmd)[0]
+
+    def test_comment_after_escaped_backslash_newline_is_a_comment(self):
+        """``\\\\`` is an escaped backslash, so the newline is real and ``#``
+        starts a comment; the command stays allowlisted."""
+        assert is_allowlisted("ls foo\\\\\n# don't\n")
+
+    def test_three_backslashes_keep_hash_mid_word(self):
+        """An odd run of backslashes >= 3 deletes only the final
+        ``\\<newline>`` pair; the remaining literal backslash keeps ``#``
+        inside the word, so ``$(printf PROOF)`` runs and must not be
+        auto-confirmed.
+
+        Bash prints ``\\#PROOF`` for ``echo \\\\\\<newline>#$(printf PROOF)``.
+        Discarding the whole backslash run would treat ``#`` as a comment and
+        hide the substitution.
+        """
+        bs = "\\"
+        # 1 and 2 backslashes leave a real comment; the command stays safe.
+        assert is_allowlisted("echo " + bs * 1 + "\n#$(printf PROOF)\n")
+        assert is_allowlisted("echo " + bs * 2 + "\n#$(printf PROOF)\n")
+        # Odd runs >= 3 keep ``#`` mid-word: the substitution is executable.
+        for n in (3, 5, 7):
+            assert not is_allowlisted("echo " + bs * n + "\n#$(printf PROOF)\n")
 
 
 needs_shellcheck = pytest.mark.skipif(
