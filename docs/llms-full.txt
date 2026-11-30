@@ -21362,50 +21362,97 @@ Startup time
 .. command-output:: make bench-startup
    :cwd: ..
 
-Lines of code
--------------
+Code size
+---------
 
-LoC Core
-********
 
-.. command-output:: make cloc-core
-   :cwd: ..
+Profile: **monorepo** · 307,629 source lines · 429,435 test lines · generated 2026-11-30T19:59:46+00:00
 
-LoC LLM
-*******
+Counts exclude prose and configuration files.
 
-.. command-output:: make cloc-llm
-   :cwd: ..
+# Largest source files
 
-LoC Tools
-*********
+| Lines | File | Group | Changes |
+|---:|---|---|---:|
+| 5,872 | `gptme/tui/app.py` | Core | 66 |
+| 4,800 | `gptme/server/api_v2.py` | Server | 27 |
+| 4,212 | `gptme/tools/shell.py` | Tools | 37 |
+| 3,496 | `gptme/llm/llm_openai.py` | LLM | 43 |
+| 3,048 | `webui/src/utils/api.ts` | Web UI | 19 |
+| 2,968 | `gptme/tools/computer.py` | Tools | 4 |
+| 2,956 | `gptme/tools/subagent/api.py` | Tools | 34 |
+| 2,754 | `gptme/server/session_step.py` | Server | 44 |
+| 2,550 | `gptme/tools/shell_background.py` | Tools | 24 |
+| 2,435 | `gptme/acp/agent.py` | Core | 11 |
+| 2,409 | `gptme/cli/doctor.py` | Core | 12 |
+| 2,224 | `gptme/cli/util.py` | Core | 25 |
+| 2,218 | `gptme/tools/subagent/execution.py` | Tools | 30 |
+| 2,213 | `gptme/llm/llm_anthropic.py` | LLM | 27 |
+| 2,143 | `gptme/cli/cmd_computer.py` | Core | 3 |
 
-.. command-output:: make cloc-tools
-   :cwd: ..
+# Over threshold
 
-LoC Server
-***********
+- **≥ 1,500 lines** (36): `gptme/tui/app.py` (5,872), `gptme/server/api_v2.py` (4,800), `gptme/tools/shell.py` (4,212), `gptme/llm/llm_openai.py` (3,496), `webui/src/utils/api.ts` (3,048), `gptme/tools/computer.py` (2,968), `gptme/tools/subagent/api.py` (2,956), `gptme/server/session_step.py` (2,754), `gptme/tools/shell_background.py` (2,550), `gptme/acp/agent.py` (2,435), `gptme/cli/doctor.py` (2,409), `gptme/cli/util.py` (2,224), `gptme/tools/subagent/execution.py` (2,218), `gptme/llm/llm_anthropic.py` (2,213), `gptme/cli/cmd_computer.py` (2,143), `gptme/logmanager/manager.py` (2,100), `webui/src/components/ChatInput.tsx` (1,983), `gptme/cli/main.py` (1,921), `gptme/util/gh.py` (1,888), `gptme/chat.py` (1,882), `webui/src/hooks/useConversation.ts` (1,852), `gptme/tools/autocompact/resume.py` (1,822), `webui/src/utils/smd.js` (1,728), `gptme/tools/base.py` (1,718), `gptme/config/user.py` (1,679), `tauri/src-tauri/src/lib.rs` (1,669), `gptme/hooks/workspace_agents.py` (1,641), `gptme/server/api_v2_sessions.py` (1,641), `gptme/codeblock.py` (1,624), `gptme/server/openapi_docs.py` (1,583), `gptme/tools/browser.py` (1,550), `gptme/tools/python.py` (1,547), `gptme/tools/mcp_adapter.py` (1,514), `gptme/util/review.py` (1,514), `gptme/llm/__init__.py` (1,507), `gptme/tools/gh.py` (1,504)
+- **≥ 3,000 lines** (5): `gptme/tui/app.py` (5,872), `gptme/server/api_v2.py` (4,800), `gptme/tools/shell.py` (4,212), `gptme/llm/llm_openai.py` (3,496), `webui/src/utils/api.ts` (3,048)
 
-.. command-output:: make cloc-server
-   :cwd: ..
+# Hotspots (size × churn)
 
-LoC Tests
-**********
+| Score | Lines | Changes | File |
+|---:|---:|---:|---|
+| 48064 | 5,872 | 66 | `gptme/tui/app.py` |
+| 25965 | 4,212 | 37 | `gptme/tools/shell.py` |
+| 25399 | 4,800 | 27 | `gptme/server/api_v2.py` |
+| 23190 | 3,496 | 43 | `gptme/llm/llm_openai.py` |
+| 18474 | 2,754 | 44 | `gptme/server/session_step.py` |
+| 17488 | 2,956 | 34 | `gptme/tools/subagent/api.py` |
+| 13631 | 3,048 | 19 | `webui/src/utils/api.ts` |
+| 12750 | 2,550 | 24 | `gptme/tools/shell_background.py` |
+| 12349 | 2,218 | 30 | `gptme/tools/subagent/execution.py` |
+| 11710 | 2,213 | 27 | `gptme/llm/llm_anthropic.py` |
+| 11340 | 2,224 | 25 | `gptme/cli/util.py` |
+| 11134 | 1,882 | 34 | `gptme/chat.py` |
+| 10071 | 2,100 | 22 | `gptme/logmanager/manager.py` |
+| 9795 | 1,921 | 25 | `gptme/cli/main.py` |
+| 8686 | 2,409 | 12 | `gptme/cli/doctor.py` |
 
-.. command-output:: make cloc-tests
-   :cwd: ..
+# By group
 
-LoC Eval
-********
+| Group | Source | Tests | Test ratio | Last commit |
+|---|---:|---:|---:|---|
+| Core | 108,518 | 10,861 | 9% | 2026-11-30 |
+| Tools | 60,664 | 0 | 0% | 2026-11-30 |
+| Web UI | 50,901 | 44,730 | 47% | 2026-11-30 |
+| Eval | 32,731 | 153 | 0% | 2026-11-28 |
+| Server | 21,869 | 0 | 0% | 2026-11-30 |
+| LLM | 16,727 | 0 | 0% | 2026-11-30 |
+| scripts | 9,189 | 0 | 0% | 2026-11-29 |
+| site | 3,238 | 130 | 4% | 2026-11-20 |
+| Desktop | 3,232 | 267 | 8% | 2026-11-29 |
+| docs | 472 | 0 | 0% | 2026-11-30 |
+| .github | 88 | 0 | 0% | 2026-11-30 |
+| Tests | 0 | 373,294 | 100% | 2026-11-30 |
 
-.. command-output:: make cloc-eval
-   :cwd: ..
+# Trend (weekly git samples)
 
-LoC Total
-*********
+| Week | Commit | Source | Tests | Largest file |
+|---|---|---:|---:|---|
+| 2026-W42 | 31177a2528 | 261,110 | 289,024 | `gptme/server/api_v2.py` (4,410) |
+| 2026-W43 | fc2c17be32 | 263,293 | 294,967 | `gptme/server/api_v2.py` (4,410) |
+| 2026-W44 | 36c97a710f | 272,491 | 335,449 | `gptme/tui/app.py` (4,486) |
+| 2026-W45 | f44fa0aef0 | 273,911 | 341,149 | `gptme/tui/app.py` (4,512) |
+| 2026-W46 | b4420fea79 | 284,215 | 365,853 | `gptme/tui/app.py` (5,447) |
+| 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
+| 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
+| 2026-W49 | 8cf9b59277 | 307,629 | 429,435 | `gptme/tui/app.py` (5,872) |
 
-.. command-output:: make cloc-total
-   :cwd: ..
+
+   :parser: myst_parser.parsers.docutils_
+
+The report counts physical lines in tracked code files. It uses the same
+`code-size tool <https://github.com/gptme/gptme-contrib/tree/master/packages/gptme-dashboard>`_
+as the `gptme-contrib dashboard <https://gptme.github.io/gptme-contrib/>`_.
+Follow the `shared report tracking issue <https://github.com/gptme/gptme/issues/5291>`_
+for changes to these measures.
 
 Code Metrics
 ------------

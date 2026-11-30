@@ -1,5 +1,7 @@
 # gptme
 
+> Welcome to the documentation for gptme!
+
 ## Docs
 
 - [gptme documentation](https://gptme.org/docs/_sources/index.rst)
