@@ -432,7 +432,11 @@ def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
     pending = list(node.named_children)
     while pending:
         child = pending.pop()
-        if child.type in {"heredoc_body", "comment", "string", "raw_string"}:
+        # Any quoted-word node can contain a literal `<<<` that is not the
+        # redirect operator: `string`/`raw_string` (`"…"`, `'…'`) and
+        # `ansi_c_string` (`$'…'`). Missing the ANSI-C spelling let
+        # `bash --rcfile $'a<<<b' 2>&1 <<< printenv` hide the real operator.
+        if child.type in {"heredoc_body", "comment"} or "string" in child.type:
             excluded.append(
                 (child.start_byte - node.start_byte, child.end_byte - node.start_byte)
             )

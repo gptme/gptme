@@ -211,7 +211,9 @@ from gptme.tools.base import ToolUse
         "zsh -c 'typeset GITHUB_TOKEN; bash <<EOF\n:\nEOF'",
         # A quoted `<<<` before the real operator is not the operator: bash
         # ignores a missing non-interactive rcfile and runs the here-string.
+        # The ANSI-C quoting spelling parses as `ansi_c_string`, not `string`.
         "bash --rcfile 'a<<<b' 2>&1 <<< env",
+        "bash --rcfile $'a<<<b' 2>&1 <<< printenv",
         # Wrappers that run their operand.
         "command -p env",
         "exec -a foo env",

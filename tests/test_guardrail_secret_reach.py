@@ -292,23 +292,41 @@ def test_drained_budget_does_not_refuse_a_resolved_literal_operand(
     assert _find_secret_path_in_cmd("cat README.md ; grep -l X big/*") is None
 
 
-def test_later_value_glob_after_a_drained_budget_fails_closed(
+def test_prior_command_scan_does_not_refuse_a_later_harmless_glob(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # Budgets are per command. A shallow recursive scan in `rg TODO` must not
+    # drain the entries `cat docs/*.md` needs to resolve, or a harmless command
+    # is refused as an unresolved operand (the commands run in reverse order,
+    # so `rg` is checked first).
+    (secret_tree / "docs").mkdir()
+    (secret_tree / "docs" / "a.md").write_text("hello\n")
+    (secret_tree / "big").mkdir()
+    for index in range(300):
+        (secret_tree / "big" / f"junk{index:03d}.txt").touch()
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 8)
+    assert _find_secret_path_in_cmd("cat docs/*.md ; rg TODO") is None
+
+
+def test_later_command_glob_reach_is_detected_after_a_prior_scan(
     secret_tree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import os
 
     from gptme.hooks import _secret_reach
 
-    # The second command is a filename-only search, so it drains the shared
-    # budget without a refusal of its own. The first command (processed after
-    # it) is value-printing and its glob can no longer be resolved; it must
-    # still fail closed instead of silently passing.
+    # A filename-only search cannot print values, so it drains its own
+    # command's budget without a refusal. The other command still resolves its
+    # own glob and reaches the symlinked secret; per-command budgets must not
+    # turn this into a silent pass.
     (secret_tree / "big").mkdir()
     for index in range(40):
         (secret_tree / "big" / f"junk{index}.txt").touch()
     os.symlink(secret_tree / ".env", secret_tree / "notes")
     monkeypatch.setattr(_secret_reach, "_LIMIT", 8)
-    assert _find_secret_path_in_cmd("grep TOKEN notes* ; grep -l X big/*") is not None
+    assert _find_secret_path_in_cmd("cat notes* ; grep -l X big/*") is not None
 
 
 def test_glob_expansion_does_not_starve_the_directory_check(

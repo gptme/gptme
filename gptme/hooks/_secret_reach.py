@@ -931,13 +931,18 @@ def find_secret_reach(
         # before filesystem discovery, without changing cwd or resolving symlinks.
         return os.path.join(workspace, path) if workspace is not None else path
 
-    budget = _Budget()
     pending = [_parse_bash(command.encode())]
     while pending:
         node = pending.pop()
         pending.extend(node.named_children)
         if node.type != "command":
             continue
+        # One budget per command. A shallow recursive scan in an unrelated
+        # command (e.g. a plain `rg TODO`) must not drain the entries a later
+        # command's glob needs to resolve, which would refuse a harmless
+        # `cat docs/*.md` as an unresolved operand. Within a command the budget
+        # stays shared so no operand can starve another.
+        budget = _Budget()
         raw_words = _words(node)
         words = _unwrap(raw_words)
         if not words or Path(words[0]).name not in _READERS:
