@@ -276,6 +276,22 @@ def test_ordinary_search_is_not_refused_by_a_drained_budget(
     assert _find_secret_path_in_cmd("rg TODO src docs/*.md") is None
 
 
+def test_drained_budget_does_not_refuse_a_resolved_literal_operand(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # A filename-only glob drains the budget without a refusal of its own. The
+    # ordinary literal README.md needs no expansion, so it must not inherit the
+    # truncation flag and be refused as if it were a secret.
+    (secret_tree / "big").mkdir()
+    for index in range(300):
+        (secret_tree / "big" / f"junk{index:03d}.txt").touch()
+    (secret_tree / "README.md").write_text("synthetic readme\n")
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 8)
+    assert _find_secret_path_in_cmd("cat README.md ; grep -l X big/*") is None
+
+
 def test_later_value_glob_after_a_drained_budget_fails_closed(
     secret_tree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

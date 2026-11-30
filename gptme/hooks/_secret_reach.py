@@ -1036,6 +1036,13 @@ def find_secret_reach(
                 # produced so a matched directory is descended before later
                 # expansions spend the budget that descent needs.
                 patterns_for_operand = list(dict.fromkeys(patterns[operand]))
+                # Only a glob that cannot be resolved is evidence of reach.
+                # Literal words land in `patterns` too (so quoting cannot hide
+                # a read), but they need no expansion and must not inherit an
+                # unrelated truncation flag from an earlier command.
+                needs_expansion = any(
+                    glob.has_magic(pattern) for pattern in patterns_for_operand
+                )
                 seen: set[str] = set()
                 for pattern in patterns_for_operand:
                     for path in _expand(pattern, budget, workspace=workspace):
@@ -1058,7 +1065,11 @@ def find_secret_reach(
                 # conclude "no reach", but only when the search could print a
                 # value: -l/-L/-q/-c cannot leak one, so a harmless search is
                 # never refused.
-                if _grep_may_print_values(grep) and budget.expansion_truncated:
+                if (
+                    needs_expansion
+                    and _grep_may_print_values(grep)
+                    and budget.expansion_truncated
+                ):
                     return anchor(normalize(operand))
             else:
                 found = _check_with_share(
