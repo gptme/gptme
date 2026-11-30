@@ -192,6 +192,7 @@ def _clone_skill_from_git(url: str, skill_path: str | None, tmp: Path) -> Path |
                 "1",
                 "--filter=blob:none",
                 *sparse,
+                "--",
                 url,
                 str(tmp),
             ],
@@ -212,7 +213,7 @@ def _clone_skill_from_git(url: str, skill_path: str | None, tmp: Path) -> Path |
 
     if skill_path:
         for args, failure in (
-            (["set", skill_path], "Sparse checkout failed, using full clone"),
+            (["set", "--", skill_path], "Sparse checkout failed, using full clone"),
             (["disable"], "Disabling sparse checkout failed"),
         ):
             try:
@@ -306,6 +307,7 @@ def _copy_skill_md_link(tmp: Path, source_dir: Path, skill_md: Path) -> bool:
                     GIT_CMD,
                     "sparse-checkout",
                     "add",
+                    "--",
                     target.parent.relative_to(root).as_posix(),
                 ],
                 cwd=tmp,
