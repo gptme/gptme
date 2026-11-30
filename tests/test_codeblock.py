@@ -771,6 +771,51 @@ output here
     ]
 
 
+def test_extract_codeblocks_parameter_expansion_pattern_is_not_a_heredoc():
+    """A ``<<`` inside ``${...}`` parameter expansion is a pattern character,
+    not a heredoc operator, even when its text later appears alone on a line.
+
+    ``${v/<<X/}`` used to mint ``"X/}"`` as a phantom terminator; a prose line
+    matching it confirmed the bogus heredoc and swallowed the closing fence, so
+    the following prose was absorbed into the shell block.
+    """
+    markdown = """```shell
+echo ${v/<<X/}
+```
+prose
+
+X/}
+
+more prose
+"""
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [Codeblock("shell", "echo ${v/<<X/}")]
+
+
+def test_extract_codeblocks_legacy_arithmetic_shift_is_not_a_heredoc():
+    """A ``<<`` inside legacy ``$[...]`` arithmetic is a bit-shift, not a
+    heredoc, even when its operand appears alone on a later line.
+
+    ``$[1<<2]`` used to mint ``"2]"`` as a phantom terminator, and a standalone
+    ``2]`` in following content confirmed it, swallowing the closing fence.
+    """
+    markdown = """```shell
+echo $[1<<2]
+```
+prose
+
+2]
+```
+output here
+```
+"""
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [
+        Codeblock("shell", "echo $[1<<2]"),
+        Codeblock("", "output here"),
+    ]
+
+
 def test_extract_codeblocks_concatenated_adjacent_fences():
     """Recover when a closing fence and the next opening fence are concatenated."""
     markdown = """```shell

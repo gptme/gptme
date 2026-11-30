@@ -215,6 +215,30 @@ def _find_heredoc_terminator(
             j = line.find("))", i + 2)
             i = (j + 2) if j != -1 else n
             continue
+        elif c == "$" and not in_single and i + 1 < n and line[i + 1] in "{[":
+            # Parameter expansion `${...}` or legacy arithmetic `$[...]`:
+            # a `<<` inside is a pattern character (`${v/<<X/}`) or a
+            # bit-shift (`$[1<<2]`), never a heredoc operator. Skip to the
+            # matching closer so it can't mint a phantom terminator whose
+            # operand later appears on a prose line and swallows the fence.
+            opener = line[i + 1]
+            closer = "}" if opener == "{" else "]"
+            nesting = 0
+            j = i + 1
+            while j < n:
+                ch = line[j]
+                if ch == "\\":
+                    j += 2
+                    continue
+                if ch == opener:
+                    nesting += 1
+                elif ch == closer:
+                    nesting -= 1
+                    if nesting == 0:
+                        break
+                j += 1
+            i = (j + 1) if j < n else n
+            continue
         elif (
             c == "<"
             and i + 1 < n  # guard: need line[i+1] for the look-ahead
