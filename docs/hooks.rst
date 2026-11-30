@@ -88,8 +88,11 @@ semantics and are not exposed through the shell adapter.
 variables: ``GPTME_TURN_BLOCKED_KIND`` (``confirmation`` or ``elicitation``),
 ``GPTME_TURN_BLOCKED_SUMMARY``, and ``GPTME_TURN_BLOCKED_TOOL`` when a tool is
 involved. Unlike session hooks they have no ``GPTME_LOGDIR`` or ``GPTME_MODEL``,
-because the observation event does not carry a log directory. The hook must not
-answer the prompt — it is a notification seam, not a decision.
+because the observation event does not carry a log directory. They run
+asynchronously, so a slow notification never delays the human prompt. The
+exported summary is truncated to 4096 characters and NUL bytes are removed, so
+an oversized or malformed prompt cannot stop the command from starting. The hook
+must not answer the prompt — it is a notification seam, not a decision.
 
 Generation Hooks
 ~~~~~~~~~~~~~~~~

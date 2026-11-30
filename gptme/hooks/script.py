@@ -26,6 +26,26 @@ _SCRIPT_HOOK_EVENTS = {
     HookType.SESSION_END.value: HookType.SESSION_END,
     HookType.TURN_BLOCKED.value: HookType.TURN_BLOCKED,
 }
+_TURN_BLOCKED_ENV_KEYS = (
+    "GPTME_TURN_BLOCKED_KIND",
+    "GPTME_TURN_BLOCKED_SUMMARY",
+    "GPTME_TURN_BLOCKED_TOOL",
+)
+# Elicitation summaries embed the full request prompt, which can be arbitrarily
+# large. Bound what we export so Popen never fails on the OS environment limit.
+_MAX_TURN_BLOCKED_ENV_VALUE = 4096
+
+
+def _env_safe(value: str, limit: int = _MAX_TURN_BLOCKED_ENV_VALUE) -> str:
+    """Make a value safe to place in a subprocess environment.
+
+    Environment entries cannot contain NUL bytes, and an unbounded prompt can
+    exceed the OS limit and make ``Popen`` fail before the hook command starts.
+    """
+    value = value.replace("\x00", "")
+    if len(value) > limit:
+        value = value[: limit - 3] + "..."
+    return value
 
 
 def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
@@ -87,6 +107,10 @@ def _run_script_hook(
         env["GPTME_MODEL"] = model
     else:
         env.pop("GPTME_MODEL", None)
+    # Drop event-specific values inherited from a parent process (e.g. a hook
+    # that launches a nested gptme) before adding the current payload.
+    for key in _TURN_BLOCKED_ENV_KEYS:
+        env.pop(key, None)
     if extra_env:
         env.update(extra_env)
     with tempfile.TemporaryFile(mode="w+t") as output:
@@ -238,19 +262,21 @@ def _register_script_hook(
         return
 
     if hook_type is HookType.TURN_BLOCKED:
-        from ..util.workspace import current_workspace
         from .types import TurnBlockedData
 
         def _on_turn_blocked(data: TurnBlockedData) -> None:
             extra_env = {
-                "GPTME_TURN_BLOCKED_KIND": data.kind,
-                "GPTME_TURN_BLOCKED_SUMMARY": data.summary,
+                "GPTME_TURN_BLOCKED_KIND": _env_safe(data.kind),
+                "GPTME_TURN_BLOCKED_SUMMARY": _env_safe(data.summary),
             }
             if data.tool is not None:
-                extra_env["GPTME_TURN_BLOCKED_TOOL"] = data.tool
+                extra_env["GPTME_TURN_BLOCKED_TOOL"] = _env_safe(data.tool)
+            # Use the registered workspace rather than the shell's current
+            # directory: the agent may have ``cd``-ed elsewhere, which would
+            # otherwise make a relative hook command unfindable.
             _run_script_hook(
                 hook,
-                current_workspace(),
+                workspace,
                 extra_env=extra_env,
             )
 
@@ -259,6 +285,9 @@ def _register_script_hook(
             hook_type,
             _on_turn_blocked,
             priority=hook.priority,
+            # Fire-and-forget: a slow notification sink must never delay the
+            # human confirmation/elicitation prompt.
+            async_mode=True,
         )
         return
 
