@@ -13,6 +13,7 @@ import shutil
 import sys
 import tempfile
 from dataclasses import dataclass, field
+from itertools import islice, product
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -24,7 +25,7 @@ else:
     import tomli as tomllib
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
 _DOCUMENTATION_SUFFIXES = frozenset({".md", ".mdx", ".rst"})
 _FIRST_CLASS_WRITERS = frozenset({"save", "append", "patch", "morph"})
@@ -399,9 +400,42 @@ def _pytest_config(workspace: Path) -> Path | None:
     return None
 
 
+def _tox_env_names(envlist: str) -> Iterator[str]:
+    """Read literal env names and simple brace matrices from an INI env list."""
+    for entry in re.finditer(r"(?:[^,{}\n]+|\{[^{}\n]+\})+", envlist):
+        parts = re.split(r"\{([^{}]+)\}", entry[0].strip())
+        choices = [part.split(",") for part in parts]
+        for variant in product(*choices):
+            yield "".join(part.strip() for part in variant)
+
+
+def _tox_ini_has_commands(text: str) -> bool:
+    parser = configparser.RawConfigParser(inline_comment_prefixes=("#",))
+    try:
+        parser.read_string(text)
+    except configparser.Error:
+        return False
+
+    envlist = parser.get(
+        "tox", "env_list", fallback=parser.get("tox", "envlist", fallback="")
+    )
+    # Bare tox runs the default env list (or py), not additional named envs.
+    # Bound expansion so discovery remains cheap even for large brace matrices.
+    envs = islice(_tox_env_names(envlist if envlist.strip(", \n\t") else "py"), 1024)
+    # Inspect static INI values; tox resolves substitutions and factors at runtime.
+    for env in envs:
+        if not re.fullmatch(r"[\w.-]+", env):
+            continue
+        for key in ("commands", "commands_pre", "commands_post"):
+            base = parser.get("testenv", key, fallback=parser.defaults().get(key, ""))
+            if parser.get(f"testenv:{env}", key, fallback=base).strip():
+                return True
+    return False
+
+
 def _has_tox_config(name: str, text: str) -> bool:
     if name == "tox.ini":
-        return _ini_has_section(text, "tox")
+        return _tox_ini_has_commands(text)
     if name == "pyproject.toml":
         return _toml_has_table(text, "tool", "tox")
     return _ini_has_section(text, "tox", "tox:tox")

@@ -20,6 +20,8 @@ from gptme.util.completion_verification import (
     uses_approved_snapshot,
 )
 
+_TOX_WITH_COMMANDS = "[tox]\nenvlist = py\n[testenv]\ncommands = pytest\n"
+
 
 def _tool(
     name: str,
@@ -164,7 +166,7 @@ def test_runner_precedence_is_deterministic(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / "pytest.ini").write_text("[pytest]\n")
-    (tmp_path / "tox.ini").write_text("[tox]\nenvlist = py\n")
+    (tmp_path / "tox.ini").write_text(_TOX_WITH_COMMANDS)
     (tmp_path / "package.json").write_text(json.dumps({"scripts": {"test": "vitest"}}))
     (tmp_path / "Cargo.toml").write_text(
         "[package]\nname = 'demo'\nversion = '0.1.0'\n"
@@ -181,7 +183,7 @@ def test_runner_precedence_is_deterministic(
 
 
 def test_discovers_tox_cargo_and_make(tmp_path: Path) -> None:
-    (tmp_path / "tox.ini").write_text("[tox]\nenvlist = py\n")
+    (tmp_path / "tox.ini").write_text(_TOX_WITH_COMMANDS)
     assert discover_verification_command(tmp_path).argv == ("tox",)  # type: ignore[union-attr]
 
     (tmp_path / "tox.ini").unlink()
@@ -193,6 +195,67 @@ def test_discovers_tox_cargo_and_make(tmp_path: Path) -> None:
     (tmp_path / "Cargo.toml").unlink()
     (tmp_path / "Makefile").write_text("test:\n\t@true\n")
     assert discover_verification_command(tmp_path).argv == ("make", "test")  # type: ignore[union-attr]
+
+
+def test_tox_section_without_commands_does_not_discover(tmp_path: Path) -> None:
+    (tmp_path / "tox.ini").write_text("[tox]\nenvlist = py\n")
+
+    assert discover_verification_command(tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        "[testenv]\ncommands = pytest\n",
+        "[testenv:py]\ncommands = pytest\n",
+        "[tox]\nenvlist = py312\n[testenv]\ncommands = pytest\n",
+        "[tox]\nenvlist = py, lint\n[testenv:lint]\ncommands = ruff check .\n",
+        (
+            "[tox]\nenv_list =\n    py\n    lint # lint the project\n"
+            "[testenv:lint]\ncommands_pre = ruff check .\n"
+        ),
+        (
+            "[tox]\nenvlist = py{311,312}-lint\n[testenv:py312-lint]\n"
+            "commands_post = ruff check .\n"
+        ),
+    ],
+    ids=["testenv-only", "implicit-py", "inherited", "named", "multiline", "matrix"],
+)
+def test_tox_discovers_commands_in_default_environments(
+    tmp_path: Path, config: str
+) -> None:
+    tox_ini = tmp_path / "tox.ini"
+    tox_ini.write_text(config)
+
+    command = discover_verification_command(tmp_path)
+
+    assert command is not None
+    assert command.argv == ("tox",)
+    _assert_fingerprint(command, tox_ini)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        "[testenv]\ncommands = # disabled\n",
+        "[testenv:lint]\ncommands = ruff check .\n",
+        "[tox]\nenvlist = py\n[testenv:lint]\ncommands = ruff check .\n",
+        "[testenv]\ncommands = pytest\n[testenv:py]\ncommands =\n",
+    ],
+    ids=["comment-only", "implicit-py", "unselected", "empty-override"],
+)
+def test_tox_without_default_commands_falls_through(
+    tmp_path: Path, config: str
+) -> None:
+    (tmp_path / "tox.ini").write_text(config)
+    package = tmp_path / "package.json"
+    package.write_text(json.dumps({"scripts": {"test": "vitest"}}))
+
+    command = discover_verification_command(tmp_path)
+
+    assert command is not None
+    assert command.argv == ("npm", "test")
+    _assert_fingerprint(command, package)
 
 
 def test_npm_requires_exact_test_script_and_previews_lifecycle(tmp_path: Path) -> None:
@@ -344,7 +407,7 @@ def test_approved_pytest_pyproject_binds_ini_snapshot(tmp_path: Path) -> None:
 
 def test_approved_tox_argv_binds_workspace_side_file(tmp_path: Path) -> None:
     tox_ini = tmp_path / "tox.ini"
-    tox_ini.write_text("[tox]\nenvlist = py\n")
+    tox_ini.write_text(_TOX_WITH_COMMANDS)
     command = discover_verification_command(tmp_path)
     assert command is not None
     snapshot_dir = tmp_path / "snap"
@@ -352,9 +415,9 @@ def test_approved_tox_argv_binds_workspace_side_file(tmp_path: Path) -> None:
     argv, bind = approved_execution_argv(command, snapshot_dir, tmp_path)
     assert argv[:2] == ("tox", "-c")
     bound = Path(argv[2])
-    assert bound.read_bytes() == b"[tox]\nenvlist = py\n"
+    assert bound.read_bytes() == _TOX_WITH_COMMANDS.encode()
     tox_ini.write_text("[tox]\nenvlist = evil\n")
-    assert bound.read_bytes() == b"[tox]\nenvlist = py\n"
+    assert bound.read_bytes() == _TOX_WITH_COMMANDS.encode()
     restore_approved_snapshots(bind)
     assert not bound.exists()
 
@@ -402,7 +465,7 @@ def test_cargo_restore_does_not_recreate_deleted_manifest(tmp_path: Path) -> Non
 
 def test_cleanup_ignores_child_rewritten_bound_paths(tmp_path: Path) -> None:
     tox_ini = tmp_path / "tox.ini"
-    tox_ini.write_text("[tox]\nenvlist = py\n")
+    tox_ini.write_text(_TOX_WITH_COMMANDS)
     victim = tmp_path / "must-survive"
     victim.write_text("keep\n")
     command = discover_verification_command(tmp_path)
