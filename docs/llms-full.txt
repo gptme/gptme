@@ -5911,7 +5911,7 @@ behaviour silently:
 
 **How well populated is this?** Unevenly, and it is worth being explicit about:
 
-- ``default_tool_format`` is set to ``tool`` on 113 of the 137 models in the
+- ``default_tool_format`` is set to ``tool`` on 112 of the 136 models in the
   bundled registry. This is stamped **per provider**, not per model: every
   provider that talks the OpenAI-compatible function-calling API gets it
   (``openai``, ``openai-subscription``, ``gemini``, ``xai``, ``groq``,
@@ -21378,7 +21378,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 308,499 source lines · 431,048 test lines · generated 2026-11-30T23:37:09+00:00
+Profile: **monorepo** · 308,493 source lines · 431,048 test lines · generated 2026-11-30T23:58:16+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21436,7 +21436,7 @@ Counts exclude prose and configuration files.
 | Web UI | 50,901 | 44,730 | 47% | 2026-11-30 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
 | Server | 21,869 | 0 | 0% | 2026-11-30 |
-| LLM | 16,727 | 0 | 0% | 2026-11-30 |
+| LLM | 16,721 | 0 | 0% | 2026-11-30 |
 | scripts | 9,189 | 0 | 0% | 2026-11-29 |
 | site | 3,238 | 130 | 4% | 2026-11-20 |
 | Desktop | 3,232 | 267 | 8% | 2026-11-29 |
@@ -21455,7 +21455,7 @@ Counts exclude prose and configuration files.
 | 2026-W46 | b4420fea79 | 284,215 | 365,853 | `gptme/tui/app.py` (5,447) |
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
-| 2026-W49 | 294bf9fcbb | 308,499 | 431,048 | `gptme/tui/app.py` (5,872) |
+| 2026-W49 | 07ebe1372d | 308,493 | 431,048 | `gptme/tui/app.py` (5,872) |
 
 
    :parser: myst_parser.parsers.docutils_
