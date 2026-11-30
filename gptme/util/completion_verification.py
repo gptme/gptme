@@ -334,7 +334,11 @@ def _read_regular(path: Path) -> bytes:
     make ``read_bytes`` wait forever, before the verifier's timeout applies.
     """
     nonblock = getattr(os, "O_NONBLOCK", 0)
-    fd = os.open(path, os.O_RDONLY | nonblock)
+    # O_BINARY keeps the descriptor in binary mode on Windows; without it the
+    # CRT translates CRLF, so the bytes read here differ from read_bytes() and
+    # the fingerprint no longer matches what make/verification reads.
+    binary = getattr(os, "O_BINARY", 0)
+    fd = os.open(path, os.O_RDONLY | nonblock | binary)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(f"not a regular file: {path}")
@@ -968,6 +972,24 @@ def discover_verification_command(workspace: Path) -> VerificationCommand | None
             continue
         scan = _scan_makefile(workspace, makefile)
         if scan is None:
+            # Discovery could not fully account for this makefile: variables in
+            # targets or prerequisites, an include it cannot bind, a custom
+            # recipe prefix, or an ambiguous conditional. Failing closed here
+            # turns completion verification off for ordinary projects, which is
+            # worse than the imperfect binding. Fall back to the plain master
+            # behaviour: offer `make test` when the makefile itself declares a
+            # test target, and return None only when there is none.
+            try:
+                raw = _read_regular(makefile)
+            except OSError:
+                return None
+            if _MAKE_TEST_TARGET.search(raw.decode(errors="replace")):
+                return _command(
+                    ("make", "test"),
+                    f"{name} defines a test target",
+                    makefile,
+                    data=raw,
+                )
             return None
         found, reads = scan
         if found is None:

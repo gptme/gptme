@@ -687,16 +687,22 @@ def test_every_make_include_is_fingerprinted(
     ],
     ids=["variable", "glob", "tilde", "missing", "symlink-loop"],
 )
-def test_unaccountable_make_include_fails_closed(
+def test_unaccountable_make_include_falls_back_to_make_test(
     tmp_path: Path, include: str, request: pytest.FixtureRequest
 ) -> None:
-    """An include discovery cannot fingerprint must not yield ``make test``."""
+    """An include discovery cannot bind keeps master's ``make test`` offer.
+
+    Failing closed here would turn verification off for ordinary projects that
+    use e.g. ``-include .env``; fall back to the plain test-target check.
+    """
     (tmp_path / "GNUmakefile").write_text(f"test:\n\t@true\n{include}\n")
     (tmp_path / "x.mk").write_text("")
     if "loop" in include:
         request.getfixturevalue("requires_symlinks")
         (tmp_path / "loop.mk").symlink_to(tmp_path / "loop.mk")
-    assert discover_verification_command(tmp_path) is None
+    command = discover_verification_command(tmp_path)
+    assert command is not None
+    assert command.argv == ("make", "test")
 
 
 def test_make_include_trailing_comment_is_not_a_filename(tmp_path: Path) -> None:
@@ -890,13 +896,14 @@ def test_make_self_include_binds_live_entry_point(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("prefix_in_include", [False, True])
-def test_make_custom_recipe_prefix_fails_closed(
+def test_make_custom_recipe_prefix_falls_back_to_make_test(
     tmp_path: Path, prefix_in_include: bool
 ) -> None:
-    """A custom prefix can turn a skipped tab-led recipe into a live include.
+    """An unparseable recipe prefix keeps master's behaviour.
 
-    Do not offer an approval whose include bindings depend on assuming that
-    the recipe prefix is a tab, including when another makefile changes it.
+    The scanner cannot account for a custom ``.RECIPEPREFIX``, but failing
+    closed turns verification off for the project. Fall back to master: if the
+    makefile declares a test target, offer ``make test`` (includes unbound).
     """
     prefix = ".RECIPEPREFIX := >\n"
     if prefix_in_include:
@@ -907,24 +914,63 @@ def test_make_custom_recipe_prefix_fails_closed(
     )
     (tmp_path / "config.mk").write_text("CMD := approved\n")
 
-    assert discover_verification_command(tmp_path) is None
+    command = discover_verification_command(tmp_path)
+    assert command is not None
+    assert command.argv == ("make", "test")
 
 
-def test_make_inactive_rule_cannot_hide_tab_include(tmp_path: Path) -> None:
-    """An inactive rule must not make discovery skip an active live include."""
+def test_make_inactive_rule_falls_back_to_make_test(tmp_path: Path) -> None:
+    """An ambiguous inactive rule falls back to master, not to no verification."""
     (tmp_path / "GNUmakefile").write_text(
         "X := 1\nifeq (0,1)\nunused:\nendif\n"
         "\tinclude config.mk\ntest: ; @echo $(CMD)\n"
     )
     (tmp_path / "config.mk").write_text("CMD := approved\n")
-    assert discover_verification_command(tmp_path) is None
+    command = discover_verification_command(tmp_path)
+    assert command is not None
+    assert command.argv == ("make", "test")
 
 
-def test_make_expanded_line_cannot_hide_include(tmp_path: Path) -> None:
+def test_make_expanded_line_falls_back_to_make_test(tmp_path: Path) -> None:
+    """An expansion that could erase a colon keeps master's make-test offer."""
     (tmp_path / "GNUmakefile").write_text(
         "$(info marker:)\n\tinclude config.mk\ntest: ; @echo $(CMD)\n"
     )
     (tmp_path / "config.mk").write_text("CMD := approved\n")
+    command = discover_verification_command(tmp_path)
+    assert command is not None
+    assert command.argv == ("make", "test")
+
+
+@pytest.mark.parametrize(
+    "makefile",
+    [
+        "test: $(VENV)\n\t@true\n",
+        "test: ; @true\n$(BUILD)/x: ; @true\n",
+        "test: ; @true\n-include .env\n",
+    ],
+    ids=["variable-prerequisite", "variable-target", "missing-include"],
+)
+def test_make_uncertain_parse_falls_back_to_make_test(
+    tmp_path: Path, makefile: str
+) -> None:
+    """A variable in a target/prerequisite, or an unbindable include, must not
+    turn verification off when the makefile declares a test target.
+
+    The scanner cannot fully account for these, so it keeps master's behaviour
+    and offers ``make test``.
+    """
+    (tmp_path / "Makefile").write_text(makefile)
+    command = discover_verification_command(tmp_path)
+    assert command is not None
+    assert command.argv == ("make", "test")
+
+
+def test_make_uncertain_parse_without_test_target_returns_none(
+    tmp_path: Path,
+) -> None:
+    """With no test target at all, uncertainty still yields no command."""
+    (tmp_path / "Makefile").write_text("all: $(DEPS)\n\t@true\n-include .env\n")
     assert discover_verification_command(tmp_path) is None
 
 
