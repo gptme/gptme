@@ -3386,6 +3386,48 @@ def test_acp_step_interrupted_reply_is_not_saved_or_followed_by_next_prompt(
         _drop_acp_session(conversation_id, sid)
 
 
+@pytest.mark.parametrize("has_output", [False, True])
+def test_acp_step_ignores_post_hook_output_after_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+    client: FlaskClient,
+    tmp_path: Path,
+    has_output: bool,
+) -> None:
+    from gptme.hooks import HookType
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.server import session_step
+
+    sid = "sid-revoked-post-hook"
+    conversation_id, session, _ = _acp_session_over_log(
+        monkeypatch, client, tmp_path, sid, [("user", "question", None)]
+    )
+
+    def interrupt_during_hook(hook_type: HookType, **kwargs: object) -> list[Message]:
+        if hook_type is HookType.TURN_POST:
+            with session.step_lock:
+                session.step_seq += 1
+                session.generating = True
+            if has_output:
+                return [Message("system", "stale post-hook output")]
+        return []
+
+    monkeypatch.setattr(session_step, "trigger_hook", interrupt_during_hook)
+    try:
+        _run(session_step._acp_step(conversation_id, session, tmp_path))
+
+        messages = LogManager.load(conversation_id, lock=False).log.messages
+        assert any((m.metadata or {}).get("acp_answered_user_id") for m in messages)
+        assert not any(m.content == "stale post-hook output" for m in messages)
+        assert session.generating
+        assert not any(
+            event["type"] in {"generation_complete", "step_complete"}
+            for event in session.events
+        )
+    finally:
+        _drop_acp_session(conversation_id, sid)
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_acp_step_clears_sent_mark_unless_interrupted(
     monkeypatch, client: FlaskClient, tmp_path, fails
