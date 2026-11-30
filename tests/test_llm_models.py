@@ -74,6 +74,7 @@ def test_provider_default_models_resolve_without_unknown_fallback(
 
     assert model.full == full_model
     assert model.provider_key == provider
+    assert not model.deprecated, f"{full_model} is deprecated"
     assert not any("Unknown model" in record.message for record in caplog.records)
 
     # openrouter models are dynamic (fetched from the API at runtime) and are not

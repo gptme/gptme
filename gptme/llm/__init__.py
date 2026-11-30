@@ -98,7 +98,7 @@ PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "openrouter": "openrouter/anthropic/claude-haiku-5.5",
     "requesty": "requesty/openai/gpt-4o-mini",
     "opencode-go": "opencode-go/deepseek-v4.1-flash",
-    "gemini": "gemini/gemini-2.0-flash",
+    "gemini": "gemini/gemini-3.8-flash",
     "groq": "groq/llama-3.3-70b-versatile",
     "xai": "xai/grok-3-mini",
     "grok-subscription": "grok-subscription/grok-4.6",
