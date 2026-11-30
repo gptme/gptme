@@ -652,13 +652,17 @@ def _is_voice_call_turn(m: Message) -> bool:
     return bool((m.metadata or {}).get("voice_call"))
 
 
+def _is_acp_text_turn(m: Message) -> bool:
+    return not m.ui_only and not _is_voice_call_turn(m)
+
+
 def _acp_prompts(messages: list[Message]) -> list[Message]:
     """User messages ACP may prompt with.
 
     Voice-call transcripts are excluded: they were answered on the call, and
     their replies say nothing about the text prompts around them.
     """
-    return [m for m in messages if m.role == "user" and not _is_voice_call_turn(m)]
+    return [m for m in messages if m.role == "user" and _is_acp_text_turn(m)]
 
 
 def _acp_prompt_key(m: Message) -> str:
@@ -787,14 +791,13 @@ def _acp_answered_indices(messages: list[Message]) -> set[int]:
     answered: set[int] = set()
     prompts_seen = 0
     for m in messages:
-        if _is_voice_call_turn(m):
+        if not _is_acp_text_turn(m):
             continue
         if m.role == "user":
             if (m.metadata or {}).get("acp_prompt_sent"):
                 answered.add(prompts_seen)
             prompts_seen += 1
-        elif m.role == "assistant" and not m.ui_only:
-            # A ui_only status message is display-only, not a reply.
+        elif m.role == "assistant":
             tagged = (m.metadata or {}).get("acp_answered_user_id")
             if isinstance(tagged, str):
                 # A deleted prompt leaves nothing to mark answered.

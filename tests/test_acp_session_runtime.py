@@ -2716,6 +2716,46 @@ def _questions_prompted(created, questions):
     return [call[1] for c in created for call in c.prompt_calls if call[1] in questions]
 
 
+def test_acp_skips_ui_only_user_messages_in_saved_conversation(
+    monkeypatch: pytest.MonkeyPatch, client: FlaskClient, tmp_path: Path
+) -> None:
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.server.api_v2_sessions import SessionManager
+    from gptme.server.session_step import _acp_step
+
+    sid = "sid-display-only-user"
+    conversation_id, session, created = _acp_session_over_log(
+        monkeypatch,
+        client,
+        tmp_path,
+        sid,
+        [],
+        seed_prompt_ids=False,
+    )
+    manager = LogManager.load(conversation_id, lock=False)
+    manager.append(Message("user", "first UI notice", ui_only=True))
+    manager.append(Message("user", "old question"))
+    manager.append(Message("assistant", "old answer"))
+    manager.append(Message("user", "second UI notice", ui_only=True))
+    manager.append(Message("user", "next question"))
+    manager.write()
+
+    try:
+        _run(_acp_step(conversation_id, session, tmp_path))
+        assert [text for c in created for _, text in c.prompt_calls] == [
+            "next question"
+        ]
+        saved = LogManager.load(conversation_id, lock=False).log.messages
+        notices = [m for m in saved if m.role == "user" and m.ui_only]
+        assert [m.content for m in notices] == ["first UI notice", "second UI notice"]
+        assert all("acp_prompt_id" not in (m.metadata or {}) for m in notices)
+    finally:
+        with SessionManager._lock:
+            SessionManager._sessions.pop(sid, None)
+            SessionManager._conversation_sessions[conversation_id].discard(sid)
+
+
 def test_acp_step_fresh_session_retries_prompt_whose_reply_failed(
     monkeypatch, client: FlaskClient, tmp_path
 ):
