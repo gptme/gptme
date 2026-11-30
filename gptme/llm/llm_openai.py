@@ -2472,9 +2472,15 @@ def _stream_with_client(
                     "OpenAI chat stream ended without terminal finish_reason"
                 )
 
+        except GeneratorExit:
+            # Close the SDK response even when the caller stops before EOF.
+            try:
+                _stream_obj.close()
+            except Exception:
+                logger.debug("Error closing abandoned stream", exc_info=True)
+            raise
         except Exception:
-            # A provider/transport error mid-stream. GeneratorExit (consumer closed
-            # early) is a BaseException and deliberately not caught here.
+            # A provider/transport error mid-stream.
             stream_failed = True
             raise
         finally:
