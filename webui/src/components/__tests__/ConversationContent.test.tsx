@@ -269,6 +269,7 @@ jest.mock('../ChatInput', () => ({
 }));
 
 jest.mock('../ChatMessage', () => ({
+  isSystemErrorContent: (content: string | undefined) => (content ?? '').startsWith('Error'),
   ChatMessage: ({
     message$,
     messageIndex,

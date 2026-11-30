@@ -190,8 +190,19 @@ export function persistedPromptError(
   // (or running out) leaves the error standing.
   const afterMessages = after === undefined ? [] : Array.isArray(after) ? after : [after];
   for (const candidate of afterMessages) {
-    if (candidate.role === 'system' && !candidate.call_id) continue;
-    return candidate.role === 'assistant' ? undefined : error;
+    // Skip the consecutive `Error:` rows a retried-but-failed turn appends.
+    if (
+      candidate.role === 'system' &&
+      !candidate.call_id &&
+      isSystemErrorContent(candidate.content)
+    ) {
+      continue;
+    }
+    // A new user message means this turn ended unanswered; keep the error.
+    if (candidate.role === 'user') return error;
+    // An assistant reply, or any other step (tool result, notice), means the
+    // turn moved past the refusal, so the saved error is stale.
+    return undefined;
   }
   return error;
 }

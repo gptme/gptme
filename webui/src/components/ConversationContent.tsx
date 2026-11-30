@@ -3,7 +3,7 @@ import { useRef, useEffect, useCallback, useMemo, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ChatMessage } from './ChatMessage';
+import { ChatMessage, isSystemErrorContent } from './ChatMessage';
 import { MergedUserMessage } from './MergedUserMessage';
 import { mergeUserRuns } from '@/utils/messageUtils';
 import { ChatInput, type ChatOptions } from './ChatInput';
@@ -1066,24 +1066,36 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             // above skips it; the inline failure indicator needs the raw
             // neighbours to surface it on a reloaded prompt.
             const logLength = conversation$.data.log.peek()?.length ?? 0;
+            // Locate the persisted `Error:` row after this turn, skipping any
+            // leading non-error system rows (a hidden notice, say). Only that
+            // row is the refusal a reloaded prompt should surface.
+            let persistedErrorIdx = -1;
+            for (let i = turnEndIdx + 1; i < logLength; i++) {
+              const candidate = conversation$.data.log[i]?.peek();
+              if (!candidate || candidate.role !== 'system') break; // answer / next turn
+              if (!candidate.call_id && isSystemErrorContent(candidate.content)) {
+                persistedErrorIdx = i;
+                break;
+              }
+            }
             // Only surface the persisted error inline when the row itself is
-            // hidden behind the step group. If the error row is visible (group
-            // expanded, or grouping turned off) it already renders directly
-            // under the prompt, so an inline copy would show the same error
-            // twice in adjacent rows.
+            // hidden behind the step group. If it is visible (group expanded,
+            // or grouping turned off) it already renders directly under the
+            // prompt, so an inline copy would show the same error twice.
+            const errorRowHidden = persistedErrorIdx >= 0 && isMessageHidden(persistedErrorIdx);
             const nextLogMessage$ =
-              nextIdx !== turnEndIdx + 1 && turnEndIdx + 1 < logLength
-                ? conversation$.data.log[turnEndIdx + 1]
+              errorRowHidden && persistedErrorIdx >= 0
+                ? conversation$.data.log[persistedErrorIdx]
                 : undefined;
             // A retry that fails again appends another `Error:` system message,
             // so the message right after the first error is not necessarily the
             // reply. Hand the remaining saved log to `persistedPromptError` so
             // it can skip consecutive system errors before deciding.
             const messagesAfterNextLog$ =
-              turnEndIdx + 2 < logLength
+              nextLogMessage$ && persistedErrorIdx + 1 < logLength
                 ? observable(
                     (conversation$.data.log.peek() ?? [])
-                      .slice(turnEndIdx + 2)
+                      .slice(persistedErrorIdx + 1)
                       // Production stores each log row as an observable; test
                       // fixtures store plain messages. Resolve both shapes.
                       .map((m) =>

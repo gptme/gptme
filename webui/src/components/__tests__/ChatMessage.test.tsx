@@ -580,11 +580,18 @@ describe('isSystemSuccessContent', () => {
       expect(persistedPromptError(prompt, refusal, [secondRefusal])).toBe(
         'Payment required — the model account has no credits left.'
       );
-      // A non-error system message (a tool result) is not skipped
+      // A tool result means the turn progressed past the refusal
       const toolResult: Message = { role: 'system', content: 'output', call_id: 'call_1' };
-      expect(persistedPromptError(prompt, refusal, [secondRefusal, toolResult])).toBe(
-        'Payment required — the model account has no credits left.'
-      );
+      expect(persistedPromptError(prompt, refusal, [secondRefusal, toolResult])).toBeUndefined();
+      // A new user turn means this turn ended unanswered; keep the error
+      expect(
+        persistedPromptError(prompt, refusal, [secondRefusal, { role: 'user', content: 'again' }])
+      ).toBe('Payment required — the model account has no credits left.');
+      // A non-error system notice followed by an answer clears the error
+      const notice: Message = { role: 'system', content: 'Saved file' };
+      expect(
+        persistedPromptError(prompt, refusal, [secondRefusal, notice, answer])
+      ).toBeUndefined();
     });
 
     it('prefers the live failure, with Retry, over the persisted copy', () => {
