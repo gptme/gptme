@@ -529,6 +529,29 @@ def test_turn_blocked_script_hook_uses_registered_workspace(tmp_path, monkeypatc
     assert kwargs["env"]["GPTME_WORKSPACE"] == str(tmp_path)
 
 
+def test_turn_blocked_script_hook_disconnects_stdin(tmp_path, monkeypatch):
+    from gptme.hooks.types import TurnBlockedData
+
+    monkeypatch.setattr("gptme.util.workspace.current_workspace", lambda: tmp_path)
+    register_script_hooks(
+        [ScriptHookConfig(event="turn.blocked", command="cat")], tmp_path
+    )
+
+    with patch("gptme.hooks.script.subprocess.Popen") as mock_popen:
+        mock_popen.return_value.wait.return_value = 0
+        mock_popen.return_value.returncode = 0
+        list(
+            trigger_hook(
+                HookType.TURN_BLOCKED,
+                TurnBlockedData(kind="confirmation", summary="Approve"),
+            )
+        )
+        _wait_for_popen(mock_popen)
+
+    # The notification must not consume the answer meant for the human prompt.
+    assert mock_popen.call_args.kwargs["stdin"] is subprocess.DEVNULL
+
+
 def test_turn_blocked_script_hook_sanitizes_summary(tmp_path, monkeypatch):
     from gptme.hooks.types import TurnBlockedData
 

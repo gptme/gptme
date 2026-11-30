@@ -90,6 +90,7 @@ def _run_script_hook(
     logdir: Path | None = None,
     model: str | None = None,
     extra_env: dict[str, str] | None = None,
+    disconnect_stdin: bool = False,
 ) -> None:
     env = {
         **os.environ,
@@ -121,6 +122,11 @@ def _run_script_hook(
             env=env,
             stdout=output,
             stderr=output,
+            # Observation hooks fire alongside the human confirmation or
+            # elicitation prompt. If the command read the inherited stdin it
+            # could consume the answer meant for that prompt, so give it an
+            # empty stdin instead.
+            stdin=subprocess.DEVNULL if disconnect_stdin else None,
             text=True,
             start_new_session=sys.platform != "win32",
             creationflags=(
@@ -278,6 +284,9 @@ def _register_script_hook(
                 hook,
                 workspace,
                 extra_env=extra_env,
+                # Runs concurrently with the human prompt; it must not read the
+                # answer meant for that prompt.
+                disconnect_stdin=True,
             )
 
         register_hook(
