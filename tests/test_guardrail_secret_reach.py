@@ -1,8 +1,10 @@
 """Secret reach tests inspect inert commands and synthetic files only."""
 
 import os
+import re
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -190,7 +192,14 @@ def test_backtracking_pattern_is_not_executed(
     def unexpected_compile(*args, **kwargs):
         raise AssertionError("Complex grep patterns must not reach Python re")
 
-    monkeypatch.setattr(_secret_reach.re, "compile", unexpected_compile)
+    # Replace only this module's `re`. Patching `re.compile` itself also traps
+    # stdlib lazy compiles (`os.path.expandvars` on the `$`), so the result
+    # depended on which tests had already run in the process.
+    monkeypatch.setattr(
+        _secret_reach,
+        "re",
+        SimpleNamespace(**{**vars(re), "compile": unexpected_compile}),
+    )
     assert _find_secret_path_in_cmd("grep -rE '(a+)+$' .") is not None
 
 
