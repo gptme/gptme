@@ -8,10 +8,11 @@ Compacting the view preserves the original transcript for exact recovery.
 import json
 import logging
 import os
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TextIO
 
 from ..message import Message
 
@@ -94,6 +95,16 @@ class MessageByteRange:
     byte_end: int
 
 
+def _iter_transcript_rows(file: TextIO) -> Iterator[tuple[int, int, str]]:
+    """Yield original byte offsets and reader-compatible decoded text."""
+    offset = 0
+    for line in file:
+        raw_line = line.encode("utf-8", errors="surrogateescape")
+        end = offset + len(raw_line)
+        yield offset, end, raw_line.decode("utf-8", errors="replace")
+        offset = end
+
+
 def build_master_context_index(logfile: Path) -> list[MessageByteRange]:
     """
     Build an index of byte offsets for each message in the master log.
@@ -104,24 +115,20 @@ def build_master_context_index(logfile: Path) -> list[MessageByteRange]:
     Returns:
         List of MessageByteRange objects mapping message indices to byte ranges
     """
-    index = []
+    from ..logmanager.manager import _parse_jsonl_message
+
+    index: list[MessageByteRange] = []
 
     try:
-        with open(logfile, "rb") as f:
-            byte_offset = 0
-            msg_idx = 0
-
-            for line in f:
-                line_len = len(line)
-                index.append(
-                    MessageByteRange(
-                        message_idx=msg_idx,
-                        byte_start=byte_offset,
-                        byte_end=byte_offset + line_len,
-                    )
-                )
-                byte_offset += line_len
-                msg_idx += 1
+        # Recognize the same line endings as the log reader and preserve the
+        # original bytes (including invalid UTF-8) when counting offsets.
+        with logfile.open(encoding="utf-8", errors="surrogateescape", newline="") as f:
+            file_mtime = datetime.fromtimestamp(
+                os.fstat(f.fileno()).st_mtime, timezone.utc
+            )
+            for start, end, decoded in _iter_transcript_rows(f):
+                if _parse_jsonl_message(decoded, logfile, file_mtime) is not None:
+                    index.append(MessageByteRange(len(index), start, end))
 
     except FileNotFoundError:
         logger.warning(f"Master log not found: {logfile}")
@@ -168,14 +175,14 @@ def find_master_context_ranges(
         tuple[datetime | None, str, str | None, str], MessageByteRange | None
     ] = {}
     try:
-        with logfile.open("rb") as file:
+        with logfile.open(
+            encoding="utf-8", errors="surrogateescape", newline=""
+        ) as file:
             mtime = datetime.fromtimestamp(
                 os.fstat(file.fileno()).st_mtime, timezone.utc
             )
-            offset = 0
-            for index, line in enumerate(file):
-                start, offset = offset, offset + len(line)
-                decoded = line.decode("utf-8", errors="replace").strip()
+            for index, (start, end, line) in enumerate(_iter_transcript_rows(file)):
+                decoded = line.strip()
                 try:
                     raw = json.loads(decoded)
                     message = _message_from_json_line(decoded, logfile, mtime)
@@ -184,9 +191,7 @@ def find_master_context_ranges(
                 key = _row_key(message, isinstance(raw, dict) and "timestamp" in raw)
                 if key in wanted:
                     matches[key] = (
-                        None
-                        if key in matches
-                        else MessageByteRange(index, start, offset)
+                        None if key in matches else MessageByteRange(index, start, end)
                     )
     except FileNotFoundError:
         return {}
