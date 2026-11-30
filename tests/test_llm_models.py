@@ -234,16 +234,16 @@ def test_get_model_openrouter_with_subprovider_suffix():
     like 'openrouter/moonshotai/kimi-k2@moonshotai' were not found in static MODELS.
     """
     # Test without suffix (should work)
-    model_no_suffix = get_model("openrouter/moonshotai/kimi-k2")
+    model_no_suffix = get_model("openrouter/moonshotai/kimi-k2-0905")
     assert model_no_suffix.provider == "openrouter"
-    assert model_no_suffix.model == "moonshotai/kimi-k2"
+    assert model_no_suffix.model == "moonshotai/kimi-k2-0905"
     assert model_no_suffix.context == 262_144
 
     # Test with suffix (this was the bug - would return fallback 128k context)
-    model_with_suffix = get_model("openrouter/moonshotai/kimi-k2@moonshotai")
+    model_with_suffix = get_model("openrouter/moonshotai/kimi-k2-0905@moonshotai")
     assert model_with_suffix.provider == "openrouter"
     assert (
-        model_with_suffix.model == "moonshotai/kimi-k2@moonshotai"
+        model_with_suffix.model == "moonshotai/kimi-k2-0905@moonshotai"
     )  # preserves original name
     assert model_with_suffix.context == 262_144  # should match the non-suffix version
 
