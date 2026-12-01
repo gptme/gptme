@@ -237,6 +237,27 @@ class Patch:
     def _from_codeblock(cls, codeblock: str) -> Generator["Patch", None, None]:
         codeblock = codeblock.strip()
 
+        # The markers below are matched with LF endings, so a patch written with
+        # CRLF endings never reaches the first one and is rejected as "no
+        # `<<<<<<< ORIGINAL`" while the marker sits in the error message. A
+        # model on Windows emits exactly that. Collapsing the CRLF endings is
+        # only tried when the strict parse found nothing, so the LF path is
+        # untouched and a patch that really carries CRs still fails the same way.
+        #
+        # Only "\r\n" is collapsed, never a lone "\r": read_text_lf keeps those
+        # as content, so rewriting them would make the chunk match a different,
+        # newline-separated occurrence in the same file.
+        try:
+            parsed = list(cls._parse_blocks(codeblock))
+        except ValueError:
+            collapsed = codeblock.replace("\r\n", "\n")
+            if collapsed == codeblock:
+                raise
+            parsed = list(cls._parse_blocks(collapsed))
+        yield from parsed
+
+    @classmethod
+    def _parse_blocks(cls, codeblock: str) -> Generator["Patch", None, None]:
         # Split the codeblock into multiple patches
         patches = re.split(f"(?={re.escape(ORIGINAL)})", codeblock)
 
