@@ -763,6 +763,55 @@ def _set_acp_prompt_sent(manager: LogManager, prompt_id: str, sent: bool) -> Non
     manager.log = manager.log.replace(messages=messages)
 
 
+def _save_revoked_acp_reply(
+    manager: LogManager,
+    session: ConversationSession,
+    prompt_id: str,
+    msg: Message,
+) -> None:
+    """Save an interrupted step's reply next to the prompt it answers.
+
+    The interrupted prompt can return after the user has moved on. Appending
+    its reply at the end would place it after a newer prompt, where anything
+    reading the log by position takes it as that prompt's answer. Insert it
+    directly after its prompt instead, and drop it if the prompt was deleted.
+    """
+    messages = list(manager.log.messages)
+    prompt_index = next(
+        (
+            i
+            for i, m in enumerate(messages)
+            if m.role == "user" and (m.metadata or {}).get("acp_prompt_id") == prompt_id
+        ),
+        None,
+    )
+    if prompt_index is None:
+        logger.info("Dropping reply to deleted ACP prompt %s", prompt_id)
+        manager.write()
+        return
+    if not any(m.role == "user" for m in messages[prompt_index + 1 :]):
+        _append_and_notify(manager, session, msg)
+        manager.write()
+        return
+    insert_at = prompt_index + 1
+    messages.insert(insert_at, msg)
+    manager.log = manager.log.replace(messages=messages)
+    manager.write()
+    if session.conversation_id is None:
+        raise ValueError("Server sessions must have conversation_id")
+    log_dict = manager.to_dict(branches=True)
+    SessionManager.add_event(
+        session.conversation_id,
+        {
+            "type": "conversation_edited",
+            "index": insert_at,
+            "truncated": False,
+            "log": log_dict.get("log", []),
+            "branches": log_dict.get("branches", {}),
+        },
+    )
+
+
 def _acp_answered_indices(messages: list[Message]) -> set[int]:
     """Prompt positions answered according to the log, including non-prefixes.
 
@@ -1101,10 +1150,11 @@ async def _acp_step(
                     # The tagged reply now records that this prompt is done.
                     _set_acp_prompt_sent(manager, prompt_id, False)
                     msg = Message("assistant", final_text, metadata=metadata)
+                    if revoked:
+                        _save_revoked_acp_reply(manager, session, prompt_id, msg)
+                        return
                     _append_and_notify(manager, session, msg)
                     manager.write()
-                    if revoked:
-                        return
                     session.acp_last_user_msg_index = _acp_answered_cursor(
                         manager.log.messages
                     )

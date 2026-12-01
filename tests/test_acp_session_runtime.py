@@ -3679,6 +3679,14 @@ def test_acp_step_replacement_reply_excludes_interrupted_prompt_tail(
         assert (replies[q0_id].metadata or {}).get("acp_interrupted") is True
         # The replacement's answer is its own reply, not that tail again.
         assert replies[q1_id].content == "one"
+        # q1 already followed q0, so the revoked reply sits directly after its
+        # own prompt instead of being appended after q1.
+        assert [m.content for m in messages if m.role in ("user", "assistant")] == [
+            "q0",
+            "zero tail",
+            "q1",
+            "one",
+        ]
     finally:
         _drop_acp_session(conversation_id, sid)
 
