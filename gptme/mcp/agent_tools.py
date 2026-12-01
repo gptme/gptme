@@ -17,17 +17,17 @@ own context.
 
 from __future__ import annotations
 
-import concurrent.futures
 import contextlib
 import io
 import logging
-from typing import TYPE_CHECKING
+import threading
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from ..message import Message
 from ..tools.base import Parameter, ToolSpec
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
 
 logger = logging.getLogger(__name__)
 
@@ -51,9 +51,38 @@ def _clamp(value: str | None, default: int, hard_max: int) -> int:
         return default
     try:
         parsed = int(float(value))
-    except ValueError:
+    except (ValueError, OverflowError):
         raise ValueError(f"expected a number, got {value!r}") from None
     return max(1, min(parsed, hard_max))
+
+
+_T = TypeVar("_T")
+
+
+def _run_with_timeout(fn: Callable[[], _T], timeout: float) -> _T:
+    """Run ``fn`` in a daemon thread and wait at most ``timeout`` seconds.
+
+    A provider call cannot be cancelled, so the thread outlives a timeout. It is a
+    daemon on purpose: ``ThreadPoolExecutor`` workers are joined at interpreter exit
+    even after ``shutdown(wait=False)``, which would keep the server process alive
+    until an orphaned provider call returned.
+    """
+    box: dict[str, Any] = {}
+
+    def target() -> None:
+        try:
+            box["value"] = fn()
+        except BaseException as e:  # re-raised in the caller below
+            box["error"] = e
+
+    thread = threading.Thread(target=target, name="ask_model", daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        raise TimeoutError
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
 
 
 def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
@@ -95,9 +124,12 @@ def execute_ask_model(
     if not prompt.strip():
         yield from _text("Error: 'prompt' is required")
         return
-    if len(prompt) > MAX_PROMPT_CHARS:
+    system = kwargs.get("system") or ""
+    total = len(prompt) + len(system)
+    if total > MAX_PROMPT_CHARS:
         yield from _text(
-            f"Error: prompt is {len(prompt)} characters, the limit is {MAX_PROMPT_CHARS}"
+            f"Error: prompt and system together are {total} characters, "
+            f"the limit is {MAX_PROMPT_CHARS}"
         )
         return
     try:
@@ -109,16 +141,12 @@ def execute_ask_model(
         yield from _text(f"Error: {e}")
         return
 
-    # A provider call cannot be cancelled, so the worker thread outlives a timeout;
-    # the client still gets its answer on time and the call is bounded by max_tokens.
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    future = pool.submit(
-        _ask_model, prompt, kwargs.get("model"), kwargs.get("system"), max_tokens
-    )
-    pool.shutdown(wait=False)
+    model = kwargs.get("model")
     try:
-        model_name, answer = future.result(timeout=timeout)
-    except concurrent.futures.TimeoutError:
+        model_name, answer = _run_with_timeout(
+            lambda: _ask_model(prompt, model, system or None, max_tokens), timeout
+        )
+    except TimeoutError:
         yield from _text(f"Error: model did not answer within {timeout}s")
         return
     except Exception as e:
@@ -165,7 +193,7 @@ ask_model_tool = ToolSpec(
         Parameter(
             name="prompt",
             type="string",
-            description=f"The question, with all needed context (max {MAX_PROMPT_CHARS} characters).",
+            description=f"The question, with all needed context (prompt and system together max {MAX_PROMPT_CHARS} characters).",
             required=True,
         ),
         Parameter(

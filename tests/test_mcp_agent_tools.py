@@ -141,3 +141,37 @@ async def test_call_tool_through_server_does_not_spawn_shell(monkeypatch) -> Non
     assert isinstance(result.root, types.CallToolResult)
     assert any("pong" in c.text for c in result.root.content if hasattr(c, "text"))
     assert server._shell_session is None
+
+
+def test_ask_model_system_counts_toward_input_limit() -> None:
+    out = _out(
+        execute_ask_model(
+            None, None, {"prompt": "x", "system": "s" * (MAX_PROMPT_CHARS + 1)}
+        )
+    )
+    assert "limit" in out
+
+
+@pytest.mark.parametrize("bad", ["inf", "-inf", "1e400", "nan"])
+def test_ask_model_rejects_non_finite_bound(bad: str) -> None:
+    out = _out(execute_ask_model(None, None, {"prompt": "x", "max_tokens": bad}))
+    assert out.startswith("Error: expected a number")
+
+
+def test_ask_model_timeout_does_not_block_interpreter_exit(monkeypatch) -> None:
+    release = threading.Event()
+    monkeypatch.setattr(agent_tools, "_ask_model", lambda *a: release.wait(10))
+    try:
+        _out(execute_ask_model(None, None, {"prompt": "x", "timeout": "1"}))
+        worker = next(t for t in threading.enumerate() if t.name == "ask_model")
+        assert worker.daemon
+    finally:
+        release.set()
+
+
+def test_util_mcp_serve_accepts_profile() -> None:
+    from click.testing import CliRunner
+
+    from gptme.cli.cmd_mcp import mcp_serve
+
+    assert "--profile" in CliRunner().invoke(mcp_serve, ["--help"]).output
