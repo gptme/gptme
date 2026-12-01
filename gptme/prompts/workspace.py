@@ -369,7 +369,7 @@ def find_agent_files_in_tree(
     ``agents_md_inject`` hook mid-session when the CWD changes.
 
     ``allow_vouching`` lets the owner of ``directory`` vouch for agent files
-    they own (see :func:`_is_loadable_agent_file`). Only the session-start walk
+    they own (see ``_is_loadable_agent_file``). Only the session-start walk
     sets it, because the user chose that directory. A mid-session ``cd`` can
     land in a directory another local user created, such as ``/tmp/build-xyz``,
     and that user's ``AGENTS.md`` must not become system instructions.
