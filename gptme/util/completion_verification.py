@@ -592,7 +592,8 @@ def _swap_workspace_manifest(
     """Point a live-path runner at approved bytes for the duration of the run.
 
     Cargo requires the filename ``Cargo.toml`` and uses that file's parent as
-    the package root, so a side-file snapshot cannot be used.
+    the package root, and tox only reads ``[tool.tox]`` from a file named
+    ``pyproject.toml``, so a side-file snapshot cannot be used for either.
     """
     live = (workspace / source.name) if workspace is not None else source
     try:
@@ -736,18 +737,20 @@ def approved_execution_argv(
             ),
             bind,
         )
-    if command.argv[:1] == ("tox",):
+    is_tox = command.argv[:1] == ("tox",)
+    if is_tox and name != "pyproject.toml":
         suffix = Path(name).suffix or ".ini"
         bound = _workspace_side_file(snapshot_dir, workspace, blob, suffix)
         bind.extra_cleanup.append(bound)
         return ("tox", "-c", str(bound)), bind
-    if name == "Cargo.toml":
+    if is_tox or name == "Cargo.toml":
         live, backup, missing = _swap_workspace_manifest(workspace, source, blob)
         bind.swapped_live = live
         bind.swapped_backup = backup
         bind.swapped_missing = missing
         bind.swapped_approved = blob
-        return command.argv, bind
+        # -c keeps tox from preferring a tox.ini or setup.cfg beside it.
+        return (("tox", "-c", str(live)) if is_tox else command.argv), bind
     return command.argv, bind
 
 

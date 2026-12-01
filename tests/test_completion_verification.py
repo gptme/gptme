@@ -454,6 +454,24 @@ def test_approved_tox_argv_binds_workspace_side_file(tmp_path: Path) -> None:
     assert not bound.exists()
 
 
+def test_approved_pyproject_tox_keeps_manifest_name(tmp_path: Path) -> None:
+    # tox reads [tool.tox] only from a file named pyproject.toml. A renamed copy
+    # loads as a commandless config and exits 0 even when the tests would fail.
+    pyproject = tmp_path / "pyproject.toml"
+    approved = '[tool.tox]\nenv_list = ["py"]\n'
+    pyproject.write_text(approved)
+    command = discover_verification_command(tmp_path)
+    assert command is not None
+    snapshot_dir = tmp_path / "snap"
+    snapshot_dir.mkdir()
+    pyproject.write_text("[tool.tox]\nenv_list = []\n")
+    argv, bind = approved_execution_argv(command, snapshot_dir, tmp_path)
+    assert argv == ("tox", "-c", str(pyproject))
+    assert pyproject.read_text() == approved
+    restore_approved_snapshots(bind)
+    assert pyproject.read_text() == "[tool.tox]\nenv_list = []\n"
+
+
 def test_approved_cargo_swaps_manifest_then_restores(tmp_path: Path) -> None:
     cargo = tmp_path / "Cargo.toml"
     cargo.write_text("[package]\nname = 'demo'\nversion = '0.1.0'\n")
