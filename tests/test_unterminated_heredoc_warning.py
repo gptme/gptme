@@ -72,3 +72,15 @@ def test_chat_does_not_warn_in_xml_format(caplog, monkeypatch):
     with caplog.at_level(logging.WARNING, logger="gptme.chat"):
         chat._warn_unterminated_heredocs(Message("assistant", DROPPED))
     assert not caplog.records
+
+
+@pytest.mark.parametrize("tag", ["think", "thinking"])
+def test_line_counts_leading_reasoning(tag):
+    # Reasoning sections are stripped before extraction; the reported line
+    # must still point into the reply as the user sees it.
+    reasoning = f"<{tag}>\nstep one\nstep two\nstep three\n</{tag}>\n\nHere:\n\n"
+    msg = reasoning + DROPPED
+    losses = find_unterminated_heredocs(msg)
+    assert len(losses) == 1
+    opener = msg.split("\n").index(f"{FENCE}shell") + 1
+    assert losses[0].line == opener == 9

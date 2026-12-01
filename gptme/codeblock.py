@@ -1079,6 +1079,8 @@ def _extract_codeblocks(
     # on "\n", so a CR-only "<think>" would otherwise escape the unclosed-tag exit
     # and normalization would then expose its fences as code blocks.
     markdown = markdown.replace("\r\n", "\n").replace("\r", "\n")
+    # Line count of the reply as the user sees it, before reasoning is stripped.
+    reply_line_count = markdown.count("\n") + 1
 
     # dont extract codeblocks from thinking blocks
     # (since claude sometimes forgets to close codeblocks in its thinking,
@@ -1683,7 +1685,10 @@ def _extract_codeblocks(
                     heredoc_losses.append(
                         UnterminatedHeredoc(
                             lang=lang,
-                            line=start_line + 1,
+                            # Reasoning stripped above shifts line numbers, but
+                            # the open heredoc runs to the end of the reply, so
+                            # count back from the end to stay in reply lines.
+                            line=reply_line_count - (len(lines) - start_line) + 1,
                             delimiter=shell.heredocs[0].delimiter,
                         )
                     )
