@@ -216,6 +216,11 @@ def write_private_text(path: Path, content: str) -> None:
             raise
         with stream:
             stream.write(content)
+            # Data must reach disk before the rename publishes it: the old
+            # refresh token is already spent, so an empty file after a crash
+            # would force a re-login.
+            stream.flush()
+            os.fsync(stream.fileno())
         try:
             os.replace(temporary, path)
         except OSError as exc:
