@@ -124,7 +124,8 @@ jobs:
       run: |
         # Unused here, and its intermittent 403s fail `apt-get update`.
         grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f
-        sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb xdotool scrot xterm fluxbox imagemagick
+        # zsh/fish: the real-shell completion tests skip without them (gptme/gptme#5118).
+        sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb xdotool scrot xterm fluxbox imagemagick zsh fish
 
     - name: Set up Xvfb
       run: |
@@ -206,7 +207,8 @@ jobs:
       run: |
         # Unused here, and its intermittent 403s fail `apt-get update`.
         grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f
-        sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb
+        # zsh/fish: the real-shell completion tests skip without them (gptme/gptme#5118).
+        sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb zsh fish
 
     - name: Set up Xvfb
       run: |
