@@ -424,6 +424,52 @@ class TestCompleteHookVerification:
         confirm.assert_not_called()
         run.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("config", "argv", "returncode", "output"),
+        [
+            ("pytest.ini", ("pytest", "-x", "-q"), 5, "no tests ran in 0.01s"),
+            ("Makefile", ("make", "test"), 0, "make: Nothing to be done for 'test'."),
+        ],
+    )
+    def test_auto_discovery_closes_unverified_when_runner_ran_nothing(
+        self, monkeypatch, tmp_path, config, argv, returncode, output
+    ):
+        """A runner that verified nothing is neither a pass nor a fix-me failure."""
+        monkeypatch.delenv("GPTME_VERIFY_COMPLETION", raising=False)
+        monkeypatch.setenv("GPTME_VERIFY_COMPLETION_AUTO", "1")
+        (tmp_path / config).write_text(
+            "[pytest]\n" if config == "pytest.ini" else "test:\n"
+        )
+        messages = [
+            _user("implement it"),
+            _assistant("```save src/example.py\nvalue = 1\n```"),
+            _system("saved"),
+            *self._COMPLETE_MSG[1:],
+        ]
+
+        with (
+            patch("gptme.util.completion_verification.shutil.which", return_value=None),
+            patch(
+                "gptme.tools.complete.get_confirmation",
+                return_value=ConfirmationResult.confirm(),
+            ),
+            patch(
+                "gptme.tools.complete._run_verify_cmd",
+                return_value=subprocess.CompletedProcess(
+                    list(argv), returncode, stdout=output, stderr=""
+                ),
+            ) as run,
+            pytest.raises(SessionCompleteException) as exc,
+        ):
+            emitted = list(complete_hook(messages, workspace=tmp_path))
+
+        run.assert_called_once()
+        assert run.call_args.kwargs["discovered"].argv == argv
+        assert exc.value.outcome is None
+        assert not [
+            m for m in locals().get("emitted", []) if _VERIFY_FAILED_MARKER in str(m)
+        ]
+
     def test_explicit_command_beats_workspace_script_and_discovery(
         self, monkeypatch, tmp_path
     ):

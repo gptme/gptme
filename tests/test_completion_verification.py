@@ -20,6 +20,7 @@ from gptme.util.completion_verification import (
     classify_authoring_tool_use,
     discover_verification_command,
     npm_lifecycle_script,
+    ran_nothing,
     restore_approved_snapshots,
     uses_approved_snapshot,
 )
@@ -378,6 +379,54 @@ def test_tox_without_default_commands_falls_through(
     assert command is not None
     assert command.argv == ("npm", "test")
     _assert_fingerprint(command, package)
+
+
+@pytest.mark.parametrize(
+    "stub",
+    [
+        'echo "Error: no test specified" && exit 1',
+        "echo 'Error: no test specified' && exit 1",
+        "echo Error: no test specified && exit 1",
+    ],
+)
+def test_npm_init_test_stub_is_not_a_verifier(tmp_path: Path, stub: str) -> None:
+    """The `npm init` placeholder always fails and tests nothing."""
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": {"test": stub}}))
+    assert discover_verification_command(tmp_path) is None
+
+    # A real runner further down the discovery order still applies.
+    (tmp_path / "Makefile").write_text("test:\n\t@true\n")
+    command = discover_verification_command(tmp_path)
+    assert command is not None
+    assert command.argv == ("make", "test")
+
+
+def _cmd(*argv: str) -> VerificationCommand:
+    return VerificationCommand(
+        argv=argv, display=" ".join(argv), reason="test", source_fingerprints=()
+    )
+
+
+@pytest.mark.parametrize(
+    ("argv", "returncode", "output", "ran"),
+    [
+        (("pytest", "-x", "-q"), 5, "no tests ran in 0.01s", False),
+        (("uv", "run", "pytest", "-x", "-q"), 5, "", False),
+        (("pytest", "-x", "-q"), 1, "1 failed", True),
+        (("pytest", "-x", "-q"), 0, "3 passed", True),
+        (("make", "test"), 0, "make: Nothing to be done for 'test'.", False),
+        (("make", "test"), 0, "make: `test' is up to date.", False),
+        (("make", "test"), 0, "ok", True),
+        (("make", "test"), 2, "make: Nothing to be done for 'test'.", True),
+        (("npm", "test"), 5, "", True),
+        (("cargo", "test"), 0, "running 3 tests", True),
+    ],
+)
+def test_ran_nothing(
+    argv: tuple[str, ...], returncode: int, output: str, ran: bool
+) -> None:
+    reason = ran_nothing(_cmd(*argv), returncode, output)
+    assert (reason is None) is ran
 
 
 def test_npm_requires_exact_test_script_and_previews_lifecycle(tmp_path: Path) -> None:
