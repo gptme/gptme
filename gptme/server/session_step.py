@@ -2691,9 +2691,14 @@ def resolve_hook_confirmation(
         edited_content: Content for edit action
     """
     try:
-        from ..hooks.server_confirm import resolve_pending
+        from ..hooks.server_confirm import get_pending, resolve_pending
     except ImportError:
         return  # Hook module not available
+
+    # The normal server flow confirms tools before the worker runs them, so no
+    # hook-based confirmation is pending; that is expected, not a miss.
+    if get_pending(tool_id) is None:
+        return
 
     # Convert HTTP action to ConfirmationResult
     if action == "confirm" or action == "auto":
