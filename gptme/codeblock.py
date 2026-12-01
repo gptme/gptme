@@ -118,6 +118,29 @@ class Codeblock:
         return list(_extract_codeblocks(markdown, streaming=streaming))
 
 
+@dataclass(frozen=True)
+class UnterminatedHeredoc:
+    """A shell block dropped because its heredoc never reached its delimiter."""
+
+    lang: str
+    line: int  # 1-based line of the block's opening fence
+    delimiter: str
+
+
+def find_unterminated_heredocs(markdown: str) -> list[UnterminatedHeredoc]:
+    """Return shell blocks whose unterminated heredoc swallowed the rest of a message.
+
+    Such a block, and every code block after it, is not extracted by
+    :meth:`Codeblock.iter_from_markdown`. Fences can still be balanced, so this
+    cannot be derived from fence counts. Call once per complete message, not
+    from the hot parsing path.
+    """
+    losses: list[UnterminatedHeredoc] = []
+    for _ in _extract_codeblocks(markdown, heredoc_losses=losses):
+        pass
+    return losses
+
+
 _SHELL_OPERATORS = ";&|()<>"
 _HEREDOC_WORD = re.compile(
     r"""(?:\$'(?:[^'\\]|\\.)*'|[^ \t;&|()<>'"\\$]+|\$(?!['"])|'[^']*'|\$?"(?:[^"\\]|\\.)*"|\\.)+"""
@@ -1026,7 +1049,9 @@ def _outer_closer_scan(
 
 
 def _extract_codeblocks(
-    markdown: str, streaming: bool = False
+    markdown: str,
+    streaming: bool = False,
+    heredoc_losses: list[UnterminatedHeredoc] | None = None,
 ) -> Generator[Codeblock, None, None]:
     """
     Extracts code blocks from a markdown string using context-aware pattern matching.
@@ -1038,6 +1063,10 @@ def _extract_codeblocks(
         markdown: The markdown string to extract code blocks from
         streaming: If True, requires blank line after ``` to confirm block closure.
                    This prevents extracting incomplete blocks during streaming.
+        heredoc_losses: If given, a shell block whose heredoc never terminates
+                   (so it and every later block are dropped) is appended here.
+                   Recorded only when not streaming, where an open heredoc is
+                   just an unfinished message.
 
     Tricks used:
     - Opening ``` must be at start of line, optionally preceded by blank lines
@@ -1050,6 +1079,8 @@ def _extract_codeblocks(
     # on "\n", so a CR-only "<think>" would otherwise escape the unclosed-tag exit
     # and normalization would then expose its fences as code blocks.
     markdown = markdown.replace("\r\n", "\n").replace("\r", "\n")
+    # Line count of the reply as the user sees it, before reasoning is stripped.
+    reply_line_count = markdown.count("\n") + 1
 
     # dont extract codeblocks from thinking blocks
     # (since claude sometimes forgets to close codeblocks in its thinking,
@@ -1645,6 +1676,22 @@ def _extract_codeblocks(
                     content_lines.append(line)
 
                 i += 1
+            else:
+                # Reached the end without closing the block. An open heredoc
+                # consumed every fence after its opener, so this block and all
+                # later ones are dropped (accepted, gptme/gptme#5287); record it
+                # so the caller can say so instead of losing them silently.
+                if heredoc_losses is not None and not streaming and shell.heredocs:
+                    heredoc_losses.append(
+                        UnterminatedHeredoc(
+                            lang=lang,
+                            # Reasoning stripped above shifts line numbers, but
+                            # the open heredoc runs to the end of the reply, so
+                            # count back from the end to stay in reply lines.
+                            line=reply_line_count - (len(lines) - start_line) + 1,
+                            delimiter=shell.heredocs[0].delimiter,
+                        )
+                    )
 
             # If we reached the end without completing the block, don't yield it
             # (this handles the unfinished nested test case)
