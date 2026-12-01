@@ -362,7 +362,6 @@ def test_persistence_pattern_still_matches_the_call(tmp_path, source):
         ("json.loads(self.credentials_file.read_text())", False),
         ("open('config/.environment')", False),
         ("open('config/.ssh_config')", False),
-        ("open('config/app-credentials-helper.json')", False),
         ("open('config/app-credentials.json.example')", False),
         ("open('config/credentials.json.example')", False),
         ("open('config/.env.sample')", False),
@@ -412,6 +411,34 @@ def test_persistence_pattern_still_matches_the_call(tmp_path, source):
         ("open('service-account-credentials.json')", True),
         ("open('config/app-credentials.json')", True),
         ("open('fixtures/app-credentials.tfrc.json')", True),
+        ("open('config/app-credentials-helper.json')", True),
+        ("open('fixtures/credentials.xml')", True),
+        ("open('fixtures/new_user_credentials.csv')", True),
+        ("open('fixtures/credentials.properties')", True),
+        ("open('fixtures/credentials.bak')", True),
+        ("open('fixtures/aws.credentials')", True),
+        ("open('fixtures/my.credentials.json')", True),
+        ("open('fixtures/my.credentials.prod.json')", True),
+        ("open('fixtures/credentials-prod.json')", True),
+        ("open('fixtures/awsCredentials.json')", True),
+        ("open('fixtures/awsCredentials')", True),
+        ("open('AWS_CREDENTIALS')", True),
+        ("open('fixtures/my-app.env')", True),
+        ("open('fixtures/docker-compose.prod.env')", True),
+        ("open('fixtures/docker-compose.prod.env.local')", True),
+        ("open('fixtures/.ssh_backup/fixture.txt')", True),
+        ("open('fixtures/.ssh-old/fixture.txt')", True),
+        ("open('fixtures/.ssh_config/fixture.txt')", True),
+        ("open('fixtures/.gnupg.old/fixture.txt')", True),
+        ("open(os.path.join(home, '.ssh_backup', 'fixture.txt'))", True),
+        ("open('fixtures/credentials_helper.py')", False),
+        ("open('fixtures/aws.credentials.example')", False),
+        ("open('fixtures/credentials-prod.json.template')", False),
+        ("open('fixtures/my-app.env.example')", False),
+        ("open('fixtures/docker-compose.prod.env.sample.local')", False),
+        ("open(os.environ['PLUGIN_CONFIG'])", False),
+        ("open(os.environ.get('PLUGIN_CONFIG'))", False),
+        ("open(os.environ['PLUGIN_CREDENTIALS'])", True),
         ("open('prod.env')", True),
     ],
 )
@@ -427,6 +454,26 @@ def test_credential_pattern_matches_literal_path_components(
     )
 
 
+@pytest.mark.parametrize(
+    ("basename", "expected"),
+    [
+        ("release-notes.md", []),
+        ("release-notes.env", ["credential-harvest"]),
+        ("release-credentials.csv", ["credential-harvest"]),
+    ],
+)
+@pytest.mark.timeout(3)
+def test_credential_pattern_handles_long_literal_paths(
+    tmp_path: Path, basename: str, expected: list[str]
+) -> None:
+    prefix = "project.v2-" * 4096
+    scan = _scan_source_file(tmp_path, f"open('fixtures/{prefix}{basename}')")
+
+    assert scan is not None
+    assert scan.entry_point_scanned
+    assert [finding.category for finding in scan.findings] == expected
+
+
 @pytest.mark.parametrize("suffix", [".js", ".ts"])
 def test_javascript_credential_pattern_requires_literal_path(
     tmp_path: Path, suffix: str
@@ -438,7 +485,10 @@ def test_javascript_credential_pattern_requires_literal_path(
         "fs.readFileSync(`${root}.ssh${suffix}`);\n"
         "fs.readFileSync(`${root}.gnupg${suffix}`);\n"
         "fs.readFileSync(`${root}credentials.json${suffix}`);\n"
-        "fs.readFileSync(`${root}.ssh_config${suffix}`);\n",
+        "fs.readFileSync(`${root}.ssh_config${suffix}`);\n"
+        "fs.readFileSync('fixtures/appCredentials.csv');\n"
+        "fs.readFileSync('fixtures/app.prod.env.local');\n"
+        "fs.readFileSync('fixtures/app.prod.env.example');\n",
         encoding="utf-8",
     )
 
@@ -452,6 +502,8 @@ def test_javascript_credential_pattern_requires_literal_path(
         ("credential-harvest", 3),
         ("credential-harvest", 4),
         ("credential-harvest", 5),
+        ("credential-harvest", 7),
+        ("credential-harvest", 8),
     ]
 
 

@@ -227,12 +227,17 @@ _PATTERNS = (
         # A component can start after a path separator or a replacement field.
         (?:(?:\\.|(?!(?P=quote))[^\\\n])*? (?:/|\\{1,2}|\}|%[diouxefgcrsaj]))?
         (?:
-            (?: \.(?:ssh|gnupg)
-              | (?:\.git-|\.|[\w-]*[_-])?credentials
-                (?:\.(?:json|ya?ml|toml|txt|ini|db|tfrc\.json))?
-            )
-            | \w*\.env(?:rc)?
-              (?:[._-](?!(?:example|sample|template|dist|default))[\w.-]*)?
+            # Keep a bare .ssh_config filename distinct from SSH directories.
+            \.(?:ssh(?!_config(?=[{%]|\$\{|(?P=quote)))|gnupg)(?:[-_.]\w++)?
+            # Consume each prefix/segment once, rather than retry the suffix at
+            # every possible split of a long component.
+            | (?=[\w.-]*credentials) (?:(?!credentials)[\w.-])*+ credentials [\w-]*+
+              (?: (?:\.[\w-]*+(?=\.))*+
+                  \.(?:json|ya?ml|toml|txt|ini|db|xml|csv|properties|bak)
+              )?
+            | (?=[\w.-]*\.env) (?:(?!\.env(?:rc)?(?=[._/\\{%-]|\$\{|(?P=quote)))[\w.-])*+
+              \.env(?:rc)?
+              (?:[._-](?!(?:example|sample|template|dist|default))[\w.-]*+)?
         )
         # Components can end before another replacement field or a separator.
         (?=[/\\{%]|\$\{|(?P=quote))
