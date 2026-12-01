@@ -240,7 +240,7 @@ def test_overwrite_in_place_restores_original_after_partial_write(
     def partial_write(fd, data):
         if not state["failed"]:
             state["failed"] = True
-            real_write(fd, bytes(data[:5]))
+            real_write(fd, bytes(data[:20]))
             raise OSError(errno.ENOSPC, "No space left on device")
         return real_write(fd, data)
 

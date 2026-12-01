@@ -219,13 +219,14 @@ def _update_grok_cli_tokens(
     because os.replace() swaps the inode, releasing concurrent flocks).
     """
     import fcntl
+    import tempfile
 
     grok_path = _get_grok_cli_auth_path()
     if not grok_path.exists():
         return
 
     lock_path = grok_path.parent / (grok_path.name + ".lock")
-    tmp_path = grok_path.parent / f"{grok_path.name}.tmp.{os.getpid()}"
+    tmp_path: Path | None = None
     try:
         lock_fd = open(lock_path, "a")
         try:
@@ -260,7 +261,13 @@ def _update_grok_cli_tokens(
             # exposing the live refresh token to other local users. Keep the
             # destination's owner bits, drop any group/other read access.
             existing_mode = stat.S_IMODE(grok_path.stat().st_mode) & 0o600
-            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            # ``mkstemp`` picks a fresh name on every save (0600, O_EXCL), so a
+            # temp file left by a crashed run with a reused PID cannot make
+            # this write-back fail after the old refresh token was spent.
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=f"{grok_path.name}.tmp.", dir=grok_path.parent
+            )
+            tmp_path = Path(tmp_name)
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 stream.write(json.dumps(data, indent=2))
             os.chmod(tmp_path, existing_mode)
@@ -271,10 +278,11 @@ def _update_grok_cli_tokens(
             lock_fd.close()
     except Exception as e:
         logger.debug(f"Failed to update grok CLI auth file: {e}")
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except Exception:
-            pass
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 def _refresh_access_token(

@@ -222,6 +222,43 @@ def test_update_grok_cli_tokens_keeps_auth_file_private(tmp_path, initial_mode):
         assert mode == 0o600
 
 
+def test_update_grok_cli_tokens_survives_stale_temp_file(tmp_path):
+    """A temp file left by a crashed run must not make the write-back fail.
+
+    The refresh already spent the old refresh token, so a lost write-back
+    leaves the grok CLI holding a dead token (gptme/gptme#5226 review).
+    """
+    auth_file = tmp_path / "auth.json"
+    auth_file.write_text(
+        json.dumps(
+            {
+                GROK_AUTH_KEY: {
+                    "key": "old-token",
+                    "refresh_token": "old-refresh",
+                    "expires_at": "2000-01-01T00:00:00.000000000Z",
+                }
+            }
+        )
+    )
+    # Names a previous scheme (and a PID-reusing crashed run) would have used.
+    (tmp_path / f"auth.json.tmp.{os.getpid()}").write_text("stale")
+    refreshed = SubscriptionAuth(
+        access_token="new-token",
+        refresh_token="new-refresh",
+        expires_at=time.time() + 3600,
+    )
+    with patch(
+        "gptme.llm.llm_grok_subscription._get_grok_cli_auth_path",
+        return_value=auth_file,
+    ):
+        _update_grok_cli_tokens(refreshed)
+
+    data = json.loads(auth_file.read_text())
+    assert data[GROK_AUTH_KEY]["refresh_token"] == "new-refresh"
+    leftovers = sorted(p.name for p in tmp_path.glob("auth.json.tmp.*"))
+    assert leftovers == [f"auth.json.tmp.{os.getpid()}"]
+
+
 def test_update_grok_cli_tokens_ignores_other_clients(tmp_path):
     """Write-back never touches an entry belonging to a different OAuth client."""
     other_key = "https://auth.x.ai::different-client-id"
