@@ -692,20 +692,20 @@ This is a major goal of the project, and it is important to keep in mind that th
 make[2]: Entering directory '/home/runner/work/gptme/gptme'
 Benchmarking import time for gptme
 time uv run python -X importtime -m gptme --model openai --non-interactive 2&gt;&amp;1 | grep "import time" | cut -d'|' -f 2- | sort -n | tail -n 10
-     137372 |       anthropic.lib.tools._beta_runner
-     139157 |     anthropic.lib.tools
-     158759 |     anthropic.types
-     171153 | gptme.chat
-     190749 |           anthropic.types.beta
-     190772 |         anthropic.types.beta.beta_message
-     192354 |       anthropic.lib.middleware._fallbacks
-     192427 |     anthropic.lib.middleware
-     622612 |   anthropic
-     622627 | anthropic._types
+     187587 |       anthropic.lib.vertex._client
+     187730 |     anthropic.lib.vertex
+     203749 | gptme.chat
+     205265 |     anthropic.types
+     304496 |           anthropic.types.beta
+     304526 |         anthropic.types.beta.beta_message
+     306499 |       anthropic.lib.middleware._fallbacks
+     306617 |     anthropic.lib.middleware
+     808561 |   anthropic
+     808601 | anthropic._types
 
-real	0m1.361s
-user	0m1.112s
-sys	0m0.123s
+real	0m1.582s
+user	0m1.313s
+sys	0m0.297s
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
 </div>
@@ -713,28 +713,28 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 make[2]: Entering directory '/home/runner/work/gptme/gptme'
 Benchmarking startup time for gptme
 Benchmark 1: import gptme.cli.main
-  Time (mean ± σ):      63.8 ms ±   0.6 ms    [User: 55.8 ms, System: 7.8 ms]
-  Range (min … max):    63.0 ms …  64.6 ms    10 runs
+  Time (mean ± σ):      77.5 ms ±   0.7 ms    [User: 64.7 ms, System: 12.8 ms]
+  Range (min … max):    76.8 ms …  79.2 ms    10 runs
  
 Benchmark 2: gptme --help
-  Time (mean ± σ):      1.034 s ±  0.010 s    [User: 0.953 s, System: 0.081 s]
-  Range (min … max):    1.018 s …  1.044 s    10 runs
+  Time (mean ± σ):      1.384 s ±  0.057 s    [User: 1.204 s, System: 0.181 s]
+  Range (min … max):    1.336 s …  1.522 s    10 runs
  
 Benchmark 3: full start/exit cycle
-  Time (mean ± σ):      1.127 s ±  0.012 s    [User: 1.030 s, System: 0.106 s]
-  Range (min … max):    1.114 s …  1.148 s    10 runs
+  Time (mean ± σ):      1.571 s ±  0.067 s    [User: 1.351 s, System: 0.235 s]
+  Range (min … max):    1.497 s …  1.694 s    10 runs
  
 Summary
   import gptme.cli.main ran
-   16.21 ± 0.21 times faster than gptme --help
-   17.67 ± 0.24 times faster than full start/exit cycle
+   17.86 ± 0.75 times faster than gptme --help
+   20.27 ± 0.88 times faster than full start/exit cycle
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
 </div>
 </section>
 <section id="code-size">
 <h2>Code size<a class="headerlink" href="#code-size" title="Link to this heading">#</a></h2>
-<p>Profile: <strong>monorepo</strong> · 309,197 source lines · 432,724 test lines · generated 2026-12-01T19:39:15+00:00</p>
+<p>Profile: <strong>monorepo</strong> · 309,200 source lines · 432,737 test lines · generated 2026-12-01T20:09:03+00:00</p>
 <p>Counts exclude prose and configuration files.</p>
 <section id="largest-source-files">
 <h3>Largest source files<a class="headerlink" href="#largest-source-files" title="Link to this heading">#</a></h3>
@@ -936,7 +936,7 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </thead>
 <tbody>
 <tr class="row-even"><td><p>Core</p></td>
-<td class="text-right"><p>109,576</p></td>
+<td class="text-right"><p>109,579</p></td>
 <td class="text-right"><p>10,861</p></td>
 <td class="text-right"><p>9%</p></td>
 <td><p>2026-12-01</p></td>
@@ -1003,7 +1003,7 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </tr>
 <tr class="row-odd"><td><p>Tests</p></td>
 <td class="text-right"><p>0</p></td>
-<td class="text-right"><p>376,495</p></td>
+<td class="text-right"><p>376,508</p></td>
 <td class="text-right"><p>100%</p></td>
 <td><p>2026-12-01</p></td>
 </tr>
@@ -1066,9 +1066,9 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 <td><p><code class="docutils literal notranslate"><span class="pre">gptme/tui/app.py</span></code> (5,874)</p></td>
 </tr>
 <tr class="row-odd"><td><p>2026-W49</p></td>
-<td><p>d2ea8854a9</p></td>
-<td class="text-right"><p>309,197</p></td>
-<td class="text-right"><p>432,724</p></td>
+<td><p>209de4eb18</p></td>
+<td class="text-right"><p>309,200</p></td>
+<td class="text-right"><p>432,737</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">gptme/tui/app.py</span></code> (5,872)</p></td>
 </tr>
 </tbody>
@@ -1093,26 +1093,101 @@ Project Overview:
   Average complexity: 4.105843210646704
 
 Most Complex Functions (D+):
+  gptme/util/redact.py
+      F 567:0 redact_secret_values_from_output - D
+  gptme/util/context_budget.py
+      F 45:0 get_context_budget - D
+  gptme/util/review.py
+      F 1428:0 validate_artifact_dict - D
+      M 894:4 ReviewArtifact._from_forge_neutral - D
+      M 263:4 ReviewFinding.from_dict - D
+  gptme/util/reduce.py
+      F 373:0 limit_log - E
+      F 302:0 _drop_orphaned_tool_pairs - D
+  gptme/util/capabilities_export.py
+      F 549:0 validate_snapshot - D
+  gptme/util/tool_format.py
+      F 104:0 format_tools_list - D
+  gptme/util/prompt.py
+  gptme/util/cost_display.py
+      F 408:0 display_costs - D
+      F 227:0 gather_conversation_costs - D
+  gptme/util/gh.py
+      F 1213:0 get_github_run_logs - E
+      F 1443:0 search_github_issues - D
+      F 1549:0 search_github_prs - D
+      F 1651:0 merge_github_pr - D
+  gptme/util/completion_verification.py
+      F 151:0 _split_shell_statements - E
+      F 244:0 _mask_inert_shell_text - D
+      F 1026:0 discover_verification_command - D
+  gptme/util/_telemetry.py
+      F 330:0 init_telemetry - D
+  gptme/util/ask_execute.py
+      F 81:0 execute_with_confirmation - D
+  gptme/util/context.py
+  gptme/tui/app.py
+      M 1272:4 StreamingMessage._update_hidden_segments - D
+      M 1931:4 ChatInput._on_key - D
+      F 1563:0 renderables_for_message - D
+      F 1721:0 complete_input - D
+      M 2020:4 ChatInput._cycle_completion - D
+  gptme/tui/child_view.py
+      M 240:4 ChildView._read_snapshot - D
+      M 315:4 ChildView._submit - D
   gptme/plugins/__init__.py
       F 205:0 _load_plugin - D
   gptme/plugins/registry.py
       F 36:0 discover_all_plugins - D
-  gptme/eval/dspy/hybrid_optimizer.py
-      C 239:0 TaskComplexity - D
-      M 283:4 TaskComplexity.analyze - D
-  gptme/eval/run.py
-      F 333:0 execute - E
-  gptme/eval/main.py
+  gptme/commands/meta.py
+      F 146:0 cmd_plugin - E
+  gptme/commands/snapshot.py
+      F 42:0 _print_prunable - D
+  gptme/commands/backtrack.py
+      F 67:0 cmd_backtrack - D
+  gptme/commands/llm.py
+      F 198:0 cmd_tools - D
+      F 289:0 cmd_context - D
+  gptme/commands/checkpoint.py
+      F 43:0 cmd_checkpoint - D
+  gptme/commands/export.py
+      F 107:0 _replay_tool - D
   gptme/eval/leaderboard.py
       F 955:0 compute_rate_trends - E
       F 719:0 aggregate_per_test - D
-  gptme/eval/suites/practical16.py
-      F 68:0 check_queue_all_producers_mentioned - D
   gptme/eval/suites/constraint_satisfaction.py
       F 255:0 check_boundary_domain_no_infra_import - D
+  gptme/eval/suites/practical16.py
+      F 68:0 check_queue_all_producers_mentioned - D
   gptme/eval/trends.py
       F 73:0 compute_trends - D
       F 176:0 compute_diff - D
+  gptme/eval/run.py
+      F 333:0 execute - E
+  gptme/eval/dspy/hybrid_optimizer.py
+      C 239:0 TaskComplexity - D
+      M 283:4 TaskComplexity.analyze - D
+  gptme/eval/main.py
+  gptme/lessons/installer.py
+      F 385:0 _install_local_skill - E
+      F 743:0 check_dependencies - D
+  gptme/lessons/index.py
+      M 288:4 LessonIndex._default_dirs - E
+      M 549:4 LessonIndex._index_directory - D
+      M 751:4 LessonIndex._load_manifest_skill_stubs - D
+  gptme/lessons/parser.py
+  gptme/lessons/hybrid_matcher.py
+      M 400:4 HybridLessonMatcher._match_with_bm25 - D
+  gptme/lessons/selector.py
+  gptme/lessons/auto_include.py
+      F 270:0 _classify_lesson - D
+  gptme/workspace_snapshot.py
+      F 463:0 prune_by_age - D
+  gptme/codeblock.py
+      M 291:4 _ShellFenceState.scan - E
+      F 403:0 _scan_ipython_triple_quote - D
+      F 189:0 _skip_expansion_on_line - D
+  gptme/llm/__init__.py
   gptme/llm/llm_anthropic.py
       F 2045:0 _prepare_messages_for_api - E
       F 1514:0 _extract_thinking_content - D
@@ -1126,32 +1201,25 @@ Most Complex Functions (D+):
       F 2699:0 _handle_tools - D
       F 294:0 _record_usage - D
       F 498:0 _prepare_messages_for_responses_api - D
-  gptme/llm/__init__.py
+  gptme/llm/models/resolution.py
   gptme/llm/responses_phase.py
       F 187:0 replay_responses_output - D
-  gptme/llm/recovery.py
-      F 289:0 is_transient_provider_error - E
-  gptme/llm/models/resolution.py
   gptme/llm/openai_responses.py
       F 631:0 _stream_responses_events - D
       M 541:4 _ResponseFunctionCalls.get - D
-  gptme/agent/doctor.py
-      F 344:0 check_lessons - E
-  gptme/chat.py
-      F 1292:0 _should_prompt_for_input - D
-      F 319:0 chat - D
-      F 1688:0 step - D
+  gptme/llm/recovery.py
+      F 289:0 is_transient_provider_error - E
+  gptme/context/selector/rule_based.py
+      M 27:4 RuleBasedSelector.select - D
+  gptme/context/selector/file_selector.py
+  gptme/context/compress.py
+      F 332:0 _render_reasoning_segments - D
   gptme/memory/schema.py
-  gptme/tools/_browser_lynx.py
-      F 252:0 _parse_set_cookie - D
-  gptme/tools/python.py
-      F 1134:0 execute_python - E
-      F 1055:0 _execute_python_kernel - D
-  gptme/tools/python_kernel.py
-      M 640:4 KernelBackend._ensure_started - D
-  gptme/tools/computer.py
-      F 1392:0 _dispatch_transport - D
-  gptme/tools/mcp.py
+  gptme/tools/shell.py
+      M 1481:4 ShellSession._read_output_windows - E
+      M 1286:4 ShellSession._run_pipe - E
+      F 3639:0 _explicit_timeout_seconds - D
+      M 1031:4 ShellSession._run_with_tty - D
   gptme/tools/__init__.py
       F 538:0 init_tools - E
       F 701:0 get_toolchain - E
@@ -1159,55 +1227,25 @@ Most Complex Functions (D+):
       F 1356:0 load_tool - D
       F 918:0 execute_msg - D
       F 819:0 _add_required_tools - D
-  gptme/tools/convert.py
-      M 942:4 DocumentToTextConverter._convert - E
-      M 615:4 ImageConverter._convert - D
-  gptme/tools/read.py
+  gptme/tools/tmux.py
+  gptme/tools/lessons.py
+  gptme/tools/save.py
+      F 183:0 execute_save_impl - D
   gptme/tools/patch_many.py
       F 282:0 _publish_patches - D
       F 372:0 execute_patch_many_impl - D
-  gptme/tools/mcp_adapter.py
+  gptme/tools/python_kernel.py
+      M 640:4 KernelBackend._ensure_started - D
+  gptme/tools/watch.py
+      F 1260:0 _watch - E
+      F 650:0 _poll_run - D
   gptme/tools/shell_heredoc.py
       F 417:0 _find_heredoc_regions - E
       F 321:0 _scan_nesting - E
       F 83:0 _shell_context - D
       F 236:0 _heredoc_delimiter - D
-  gptme/tools/restart.py
-      F 349:0 _filter_same_interface_args - D
-  gptme/tools/autocompact/engine.py
-  gptme/tools/autocompact/resume.py
-      F 1141:0 _apply_native_compaction - E
-  gptme/tools/autocompact/decision.py
-      F 39:0 estimate_compaction_savings - D
-  gptme/tools/autocompact/hook.py
-  gptme/tools/base.py
-      F 403:0 render_tool_conditionals - D
-  gptme/tools/lessons.py
-  gptme/tools/gh.py
-      F 796:0 _local_exec_reason - E
-      F 185:0 _wait_for_checks - D
-      F 541:0 _handle_pr_merge - D
-      F 883:0 _group_list_search - D
-  gptme/tools/watch.py
-      F 1260:0 _watch - E
-      F 650:0 _poll_run - D
-  gptme/tools/subagent/execution.py
-      F 1030:0 _run_subagent_subprocess - E
-      F 226:0 _subprocess_tools_arg - D
-      F 287:0 _resolve_profile_tools - D
-  gptme/tools/subagent/batch.py
-  gptme/tools/subagent/hooks.py
-      F 43:0 _subagent_control_hook - D
-  gptme/tools/subagent/api.py
-      F 2623:0 subagent_snapshots - D
-      F 2101:0 subagent_continue - D
-  gptme/tools/subagent/types.py
-      M 947:4 Subagent._read_log - E
-      M 668:4 Subagent._read_usage - D
-  gptme/tools/shell_flags.py
-      F 414:0 _split_lines - D
-      F 560:0 _check_segment - D
-  gptme/tools/tmux.py
+  gptme/tools/_browser_lynx.py
+      F 252:0 _parse_set_cookie - D
   gptme/tools/shell_validation.py
       F 573:0 _token_is_sensitive - E
       F 336:0 _is_recursive_reader - D
@@ -1217,176 +1255,84 @@ Most Complex Functions (D+):
       F 276:0 _recursive_roots - D
       F 441:0 _cd_destinations - D
       F 1142:0 _interpreter_gets_program - D
-  gptme/tools/todo.py
-      F 218:0 _restore_todos - E
-  gptme/tools/complete.py
-      F 270:0 _run_verify_cmd - D
-      F 1246:0 stuck_detect_hook - D
-  gptme/tools/save.py
-      F 183:0 execute_save_impl - D
   gptme/tools/vision.py
       F 71:0 view_image - D
-  gptme/tools/memory.py
-      F 139:0 _parse_memory_call - D
-  gptme/tools/shell.py
-      M 1481:4 ShellSession._read_output_windows - E
-      M 1286:4 ShellSession._run_pipe - E
-      F 3639:0 _explicit_timeout_seconds - D
-      M 1031:4 ShellSession._run_with_tty - D
-  gptme/tools/hashline_edit.py
-      F 987:0 execute_hashline_edit - E
-  gptme/tools/chats.py
-      F 428:0 _format_message_with_context - D
-      F 546:0 read_chat - D
+  gptme/tools/subagent/hooks.py
+      F 43:0 _subagent_control_hook - D
+  gptme/tools/subagent/batch.py
+  gptme/tools/subagent/types.py
+      M 947:4 Subagent._read_log - E
+      M 668:4 Subagent._read_usage - D
+  gptme/tools/subagent/execution.py
+      F 1030:0 _run_subagent_subprocess - E
+      F 226:0 _subprocess_tools_arg - D
+      F 287:0 _resolve_profile_tools - D
+  gptme/tools/subagent/api.py
+      F 2623:0 subagent_snapshots - D
+      F 2101:0 subagent_continue - D
+  gptme/tools/todo.py
+      F 218:0 _restore_todos - E
+  gptme/tools/read.py
+  gptme/tools/mcp.py
+  gptme/tools/shell_flags.py
+      F 414:0 _split_lines - D
+      F 560:0 _check_segment - D
+  gptme/tools/restart.py
+      F 349:0 _filter_same_interface_args - D
+  gptme/tools/mcp_adapter.py
+  gptme/tools/python.py
+      F 1134:0 execute_python - E
+      F 1055:0 _execute_python_kernel - D
+  gptme/tools/autocompact/decision.py
+      F 39:0 estimate_compaction_savings - D
+  gptme/tools/autocompact/engine.py
+  gptme/tools/autocompact/hook.py
+  gptme/tools/autocompact/resume.py
+      F 1141:0 _apply_native_compaction - E
+  gptme/tools/gh.py
+      F 796:0 _local_exec_reason - E
+      F 185:0 _wait_for_checks - D
+      F 541:0 _handle_pr_merge - D
+      F 883:0 _group_list_search - D
   gptme/tools/shell_background.py
       F 1515:0 format_job_output - D
       M 1113:4 BackgroundJob._read_output - D
       F 2237:0 background_job_wait_hook - D
       M 755:4 BackgroundJob._commit_spool_bytes - D
-  gptme/util/completion_verification.py
-      F 148:0 _split_shell_statements - E
-      F 241:0 _mask_inert_shell_text - D
-      F 1023:0 discover_verification_command - D
-  gptme/util/ask_execute.py
-      F 81:0 execute_with_confirmation - D
-  gptme/util/tool_format.py
-      F 104:0 format_tools_list - D
-  gptme/util/cost_display.py
-      F 408:0 display_costs - D
-      F 227:0 gather_conversation_costs - D
-  gptme/util/review.py
-      F 1428:0 validate_artifact_dict - D
-      M 894:4 ReviewArtifact._from_forge_neutral - D
-      M 263:4 ReviewFinding.from_dict - D
-  gptme/util/gh.py
-      F 1213:0 get_github_run_logs - E
-      F 1443:0 search_github_issues - D
-      F 1549:0 search_github_prs - D
-      F 1651:0 merge_github_pr - D
-  gptme/util/prompt.py
-  gptme/util/reduce.py
-      F 373:0 limit_log - E
-      F 302:0 _drop_orphaned_tool_pairs - D
-  gptme/util/_telemetry.py
-      F 330:0 init_telemetry - D
-  gptme/util/capabilities_export.py
-      F 549:0 validate_snapshot - D
-  gptme/util/context.py
-  gptme/util/redact.py
-      F 567:0 redact_secret_values_from_output - D
-  gptme/util/context_budget.py
-      F 45:0 get_context_budget - D
-  gptme/telemetry.py
-      F 442:0 record_llm_request - E
-      F 362:0 _calculate_llm_cost - D
-  gptme/workspace_snapshot.py
-      F 463:0 prune_by_age - D
-  gptme/info.py
-      F 431:0 format_version_info - D
-  gptme/commands/backtrack.py
-      F 67:0 cmd_backtrack - D
-  gptme/commands/meta.py
-      F 146:0 cmd_plugin - E
-  gptme/commands/llm.py
-      F 198:0 cmd_tools - D
-      F 289:0 cmd_context - D
-  gptme/commands/snapshot.py
-      F 42:0 _print_prunable - D
-  gptme/commands/checkpoint.py
-      F 43:0 cmd_checkpoint - D
-  gptme/commands/export.py
-      F 107:0 _replay_tool - D
-  gptme/acp/agent.py
-      M 1437:4 GptmeAgent.prompt - E
-      M 960:4 GptmeAgent.new_session - E
-  gptme/init.py
-      F 165:0 init_model - D
-      F 327:0 _record_selection_trace - D
-  gptme/config/models.py
-      M 511:4 ProjectConfig.from_dict - D
-  gptme/config/cli_setup.py
-      F 133:0 parse_tool_specs - D
-      F 53:0 _normalize_tool_allowlist - D
-  gptme/config/chat.py
-      M 173:4 ChatConfig.from_dict - E
-      M 358:4 ChatConfig._workspace_transition - D
-  gptme/config/core.py
-      M 90:4 Config.mcp - D
-  gptme/config/validate.py
-      F 32:0 _repaired_providers_text - D
-  gptme/config/user.py
-      F 1550:0 _merge_config_data - E
-      F 1247:0 _write_config_text - D
-  gptme/cli/cmd_service.py
-      F 597:0 init - E
-  gptme/cli/util.py
-      F 1057:0 context_files - E
-      F 1253:0 llm_generate - D
-      F 1963:0 models_test - D
-      F 1868:0 models_info - D
-  gptme/cli/cmd_review_watch.py
-  gptme/cli/cmd_memory.py
-      F 606:0 memory_migrate_knowledge_jsonl - E
-  gptme/cli/setup.py
-      F 112:0 _install_click_completions - D
-  gptme/cli/cmd_skills.py
-      F 18:0 skills_list - D
-  gptme/cli/cmd_hooks.py
-      F 269:0 run - E
-  gptme/cli/cmd_knowledge.py
-      F 288:0 knowledge_search_cmd - D
-  gptme/cli/main.py
-      M 346:4 CommaSeparatedChoice.convert - D
-      M 119:4 _DynamicHelpCommand.parse_args - D
-  gptme/cli/cmd_resume.py
-      F 65:0 _task_from_user_content - D
-  gptme/cli/cmd_agents.py
-      F 25:0 run_scan - D
-  gptme/cli/doctor.py
-      F 1873:0 _check_plugins - E
-      F 506:0 _provider_repair_needed - D
-      F 1229:0 _check_computer - D
-      F 2308:0 doctor - D
-  gptme/cli/auth.py
-      F 57:0 auth_login - D
-  gptme/cli/cmd_computer.py
-      F 1278:0 doctor_cmd - E
-      F 1039:0 latency_cmd - D
-      F 1620:0 demo_cmd - D
-  gptme/cli/cmd_review_pr.py
-      F 1154:0 review_pr - D
-      F 704:0 _spawn_review_session - D
-  gptme/codeblock.py
-      M 291:4 _ShellFenceState.scan - E
-      F 403:0 _scan_ipython_triple_quote - D
-      F 189:0 _skip_expansion_on_line - D
-  gptme/tui/child_view.py
-      M 240:4 ChildView._read_snapshot - D
-      M 315:4 ChildView._submit - D
-  gptme/tui/app.py
-      M 1272:4 StreamingMessage._update_hidden_segments - D
-      M 1931:4 ChatInput._on_key - D
-      F 1563:0 renderables_for_message - D
-      F 1721:0 complete_input - D
-      M 2020:4 ChatInput._cycle_completion - D
-  gptme/message.py
-      F 765:0 format_msgs - D
-      F 875:0 print_msg - D
+  gptme/tools/hashline_edit.py
+      F 987:0 execute_hashline_edit - E
+  gptme/tools/convert.py
+      M 942:4 DocumentToTextConverter._convert - E
+      M 615:4 ImageConverter._convert - D
+  gptme/tools/complete.py
+      F 270:0 _run_verify_cmd - D
+      F 1246:0 stuck_detect_hook - D
+  gptme/tools/base.py
+      F 403:0 render_tool_conditionals - D
+  gptme/tools/memory.py
+      F 139:0 _parse_memory_call - D
+  gptme/tools/computer.py
+      F 1392:0 _dispatch_transport - D
+  gptme/tools/chats.py
+      F 428:0 _format_message_with_context - D
+      F 546:0 read_chat - D
+  gptme/server/openapi_docs.py
+      F 1272:0 _convert_to_openapi_nullable - D
+  gptme/server/a2a_api.py
+      F 541:0 _task_from_conversation - D
+  gptme/server/cli.py
+      F 320:0 serve - D
+  gptme/server/session_models.py
+      M 874:4 SessionManager.clean_inactive_sessions - D
+  gptme/server/api_v2_agents.py
+      F 57:0 api_agents_put - D
   gptme/server/tasks_api.py
       F 396:0 get_git_status - D
       F 856:0 api_tasks_update - D
-  gptme/server/session_models.py
-      M 874:4 SessionManager.clean_inactive_sessions - D
-  gptme/server/session_step.py
-      F 939:0 _acp_step - E
-  gptme/server/openapi_docs.py
-      F 1272:0 _convert_to_openapi_nullable - D
-  gptme/server/cli.py
-      F 320:0 serve - D
   gptme/server/api_v2_sessions.py
       F 1139:0 api_conversation_rerun - D
-  gptme/server/api_v2_agents.py
-      F 57:0 api_agents_put - D
+  gptme/server/session_step.py
+      F 939:0 _acp_step - E
   gptme/server/api_v2.py
       F 2016:0 api_conversation_put - E
       F 2506:0 api_conversation_edit_message - E
@@ -1394,163 +1340,217 @@ Most Complex Functions (D+):
       F 2260:0 api_conversation_post - E
       F 836:0 _restore_conversation_mcp_secrets - E
       F 907:0 _parse_mcp_request - D
-  gptme/server/a2a_api.py
-      F 541:0 _task_from_conversation - D
-  gptme/context/compress.py
-      F 332:0 _render_reasoning_segments - D
-  gptme/context/selector/file_selector.py
-  gptme/context/selector/rule_based.py
-      M 27:4 RuleBasedSelector.select - D
-  gptme/prompts/templates.py
-      F 99:0 prompt_gptme - E
-  gptme/prompts/__init__.py
-      F 262:0 _build_prompt_sections - E
-  gptme/prompts/workspace.py
-  gptme/prompts/chat_history.py
-      F 20:0 prompt_chat_history - D
-  gptme/hooks/time_awareness.py
-      F 307:0 add_time_message - E
-  gptme/hooks/cli_confirm.py
-      F 190:0 _looks_like_diff - D
+  gptme/config/models.py
+      M 511:4 ProjectConfig.from_dict - D
+  gptme/config/core.py
+      M 90:4 Config.mcp - D
+  gptme/config/user.py
+      F 1550:0 _merge_config_data - E
+      F 1247:0 _write_config_text - D
+  gptme/config/cli_setup.py
+      F 133:0 parse_tool_specs - D
+      F 53:0 _normalize_tool_allowlist - D
+  gptme/config/chat.py
+      M 173:4 ChatConfig.from_dict - E
+      M 358:4 ChatConfig._workspace_transition - D
+  gptme/config/validate.py
+      F 32:0 _repaired_providers_text - D
   gptme/hooks/__init__.py
       F 118:0 init_hooks - D
-  gptme/hooks/workspace_agents.py
-      F 1345:0 scan_agents - D
-  gptme/hooks/token_awareness.py
-      F 93:0 add_token_usage_warning - D
+  gptme/hooks/tool_target_instructions.py
+      F 68:0 _extract_paths - D
   gptme/hooks/registry.py
       M 189:4 HookRegistry.trigger - D
+  gptme/hooks/token_awareness.py
+      F 93:0 add_token_usage_warning - D
   gptme/hooks/_secret_reach.py
       F 663:0 _matches_values - E
       F 68:0 _parse_grep - E
       F 519:0 _glob_patterns - D
+  gptme/hooks/time_awareness.py
+      F 307:0 add_time_message - E
+  gptme/hooks/workspace_agents.py
+      F 1345:0 scan_agents - D
+  gptme/hooks/cli_confirm.py
+      F 190:0 _looks_like_diff - D
+  gptme/hooks/elicitation.py
+      F 365:0 _cli_form - D
+  gptme/hooks/guardrails.py
+      F 608:0 _rag_index_paths - D
   gptme/hooks/_credential_output.py
       F 223:0 credential_output_reason - D
       F 41:0 _unwrap - D
-  gptme/hooks/guardrails.py
-      F 608:0 _rag_index_paths - D
-  gptme/hooks/elicitation.py
-      F 365:0 _cli_form - D
-  gptme/hooks/tool_target_instructions.py
-      F 68:0 _extract_paths - D
+  gptme/logmanager/metadata.py
+      F 88:0 validate_metadata_patch - D
   gptme/logmanager/manager.py
       M 901:4 LogManager.write - E
       M 261:4 Log.write_jsonl - D
       M 388:4 LogManager.__init__ - D
-  gptme/logmanager/metadata.py
-      F 88:0 validate_metadata_patch - D
-  gptme/lessons/parser.py
-  gptme/lessons/selector.py
-  gptme/lessons/index.py
-      M 288:4 LessonIndex._default_dirs - E
-      M 549:4 LessonIndex._index_directory - D
-      M 751:4 LessonIndex._load_manifest_skill_stubs - D
-  gptme/lessons/installer.py
-      F 385:0 _install_local_skill - E
-      F 743:0 check_dependencies - D
-  gptme/lessons/auto_include.py
-      F 270:0 _classify_lesson - D
-  gptme/lessons/hybrid_matcher.py
-      M 400:4 HybridLessonMatcher._match_with_bm25 - D
-  tests/test_tui_work_unread.py
-      F 45:0 test_indicator_and_completion_acknowledgement - D
-  tests/test_server_v2_auto_stepping.py
-      F 16:0 test_auto_stepping - E
-      F 447:0 test_multi_tool_per_message - D
+  gptme/message.py
+      F 765:0 format_msgs - D
+      F 875:0 print_msg - D
+  gptme/init.py
+      F 165:0 init_model - D
+      F 327:0 _record_selection_trace - D
+  gptme/acp/agent.py
+      M 1437:4 GptmeAgent.prompt - E
+      M 960:4 GptmeAgent.new_session - E
+  gptme/prompts/__init__.py
+      F 262:0 _build_prompt_sections - E
+  gptme/prompts/chat_history.py
+      F 20:0 prompt_chat_history - D
+  gptme/prompts/workspace.py
+  gptme/prompts/templates.py
+      F 99:0 prompt_gptme - E
+  gptme/cli/cmd_computer.py
+      F 1278:0 doctor_cmd - E
+      F 1039:0 latency_cmd - D
+      F 1620:0 demo_cmd - D
+  gptme/cli/cmd_service.py
+      F 597:0 init - E
+  gptme/cli/cmd_hooks.py
+      F 269:0 run - E
+  gptme/cli/auth.py
+      F 57:0 auth_login - D
+  gptme/cli/cmd_resume.py
+      F 65:0 _task_from_user_content - D
+  gptme/cli/cmd_agents.py
+      F 25:0 run_scan - D
+  gptme/cli/cmd_review_watch.py
+  gptme/cli/util.py
+      F 1057:0 context_files - E
+      F 1253:0 llm_generate - D
+      F 1963:0 models_test - D
+      F 1868:0 models_info - D
+  gptme/cli/cmd_review_pr.py
+      F 1154:0 review_pr - D
+      F 704:0 _spawn_review_session - D
+  gptme/cli/doctor.py
+      F 1873:0 _check_plugins - E
+      F 506:0 _provider_repair_needed - D
+      F 1229:0 _check_computer - D
+      F 2308:0 doctor - D
+  gptme/cli/setup.py
+      F 112:0 _install_click_completions - D
+  gptme/cli/cmd_memory.py
+      F 606:0 memory_migrate_knowledge_jsonl - E
+  gptme/cli/cmd_skills.py
+      F 18:0 skills_list - D
+  gptme/cli/main.py
+      M 346:4 CommaSeparatedChoice.convert - D
+      M 119:4 _DynamicHelpCommand.parse_args - D
+  gptme/cli/cmd_knowledge.py
+      F 288:0 knowledge_search_cmd - D
+  gptme/telemetry.py
+      F 442:0 record_llm_request - E
+      F 362:0 _calculate_llm_cost - D
+  gptme/info.py
+      F 431:0 format_version_info - D
+  gptme/chat.py
+      F 1292:0 _should_prompt_for_input - D
+      F 319:0 chat - D
+      F 1688:0 step - D
+  gptme/agent/doctor.py
+      F 344:0 check_lessons - E
+  tests/test_util_review.py
+      M 3913:4 TestSchemaFixtures.test_full_fixture_preserves_all_union_fields - D
+  tests/test_dataset_history.py
+      F 67:0 history - D
+  tests/test_tui_before_tool_execution.py
+      F 27:0 test_reply_visible_before_tools_and_not_duplicated - D
+  tests/test_server.py
+      F 579:0 test_api_conversation_list_detail_flag - D
+  tests/test_skill_events.py
+      F 32:0 test_queue_is_not_completion_and_terminal_requires_valid_transition - D
   tests/test_config.py
       F 2337:0 test_runtime_config_builtin_defaults_lifecycle - E
       F 1104:0 test_project_config_loaded_from_toml - D
       F 1141:0 test_project_config_loaded_from_json - D
-  tests/test_dataset_history.py
-      F 67:0 history - D
-  tests/test_llm_image_attachments.py
-      F 75:0 test_provider_preserves_image_attachment - D
-  tests/test_tools_parameter_conformance.py
-      F 110:0 _extract_executor_kwargs_keys - E
   tests/test_browser_state_load_failure.py
       F 95:0 test_real_browser_preserves_draft_and_loads_valid_state - D
-  tests/test_commands_llm.py
-      F 219:0 test_commands_refresh_runtime_fragments_from_live_config - D
-  tests/test_shell_foreground_promotion.py
-      F 1051:0 test_large_foreground_output_spools_before_completion - D
-  tests/test_eval_behavioral_solutions.py
-      F 55:0 _apply_solution - E
-  tests/test_server_default_profile.py
-      F 255:0 test_runtime_fragments_survive_patch_and_restart - D
   tests/test_build_distribution.py
       F 33:0 test_build_distribution_roundtrip - E
+  tests/test_session_workspace_hostile_cwd.py
+      F 198:0 _check - D
+  tests/test_server_hostile_host_cwd.py
+      F 349:0 _check - D
+  tests/test_openai_responses_input.py
+      F 20:0 test_missing_tool_results_are_paired_without_replacing_real_results - D
+  tests/test_server_v2_auto_stepping.py
+      F 16:0 test_auto_stepping - E
+      F 447:0 test_multi_tool_per_message - D
+  tests/test_tools_parameter_conformance.py
+      F 110:0 _extract_executor_kwargs_keys - E
+  tests/test_tools_convert_literal_paths.py
+      F 21:0 test_image_output_filename_is_literal - D
+  tests/test_tui_work_view.py
+      F 925:0 test_work_overview_renders_one_physical_row_per_child - E
+  tests/test_server_default_profile.py
+      F 255:0 test_runtime_fragments_survive_patch_and_restart - D
+  tests/test_llm_image_attachments.py
+      F 75:0 test_provider_preserves_image_attachment - D
+  tests/test_shell_foreground_promotion.py
+      F 1051:0 test_large_foreground_output_spools_before_completion - D
+  tests/test_server_step_thread_crash.py
+      F 26:0 test_step_thread_crash_releases_generating - D
+  tests/test_tui_work_acceptance.py
+  tests/test_tools_vision_exif.py
+      F 42:0 test_large_exif_display_pixels - D
+  tests/test_memory_migrate_knowledge.py
+      F 468:0 test_migrate_preserves_unparseable_occupied_destinations - D
   tests/test_server_a2a.py
       F 1545:0 test_manual_rerun_after_interrupt_continues_once - D
-  tests/test_tui_work_acceptance.py
+  tests/test_conversation_effort.py
+      F 203:0 test_real_step_applies_effort_and_records_metadata - D
   tests/test_tui_child_main.py
       F 74:0 test_child_back_preserves_parent_editor_and_widget_identity - D
+  tests/test_hashline_confirmation_ownership.py
+      F 28:0 test_confirmation_preserves_target_ownership - D
+  tests/test_release_source.py
+      F 133:0 test_stable_publish_does_not_rewind_master - D
+  tests/test_memory_store.py
+      M 819:4 TestStore.test_concurrent_supersede_keeps_links_consistent - D
   tests/test_skill_metrics.py
       F 100:0 test_ledger_and_metrics_agree_without_duplicate_terminal_counts - E
+  tests/test_responses_phase.py
+      F 961:0 test_review_attachments_decline_text_only_replay - D
+  tests/test_commands_llm.py
+      F 219:0 test_commands_refresh_runtime_fragments_from_live_config - D
+  tests/test_eval_behavioral_solutions.py
+      F 55:0 _apply_solution - E
   tests/test_util_cli.py
       F 779:0 test_tools_list - D
       F 992:0 test_models_list - D
       F 835:0 test_tools_info - D
       F 1534:0 test_context_tree_respects_gitignore_anchored_and_negation - D
-  tests/test_memory_migrate_knowledge.py
-      F 468:0 test_migrate_preserves_unparseable_occupied_destinations - D
-  tests/test_tools_vision_exif.py
-      F 42:0 test_large_exif_display_pixels - D
-  tests/test_memory_store.py
-      M 819:4 TestStore.test_concurrent_supersede_keeps_links_consistent - D
-  tests/test_skill_events.py
-      F 32:0 test_queue_is_not_completion_and_terminal_requires_valid_transition - D
-  tests/test_tui_recovery.py
-      F 41:0 test_retry_resets_only_uncommitted_preview - D
-  tests/test_server_step_thread_crash.py
-      F 26:0 test_step_thread_crash_releases_generating - D
-  tests/test_cli_from_turn.py
-      F 432:0 test_chats_fork_retains_only_explicit_policy - D
-  tests/test_responses_phase.py
-      F 961:0 test_review_attachments_decline_text_only_replay - D
-  tests/test_server.py
-      F 579:0 test_api_conversation_list_detail_flag - D
-  tests/test_util_review.py
-      M 3913:4 TestSchemaFixtures.test_full_fixture_preserves_all_union_fields - D
   tests/test_tui_frames.py
       F 230:0 test_prompt_queued_during_tool_waits_below_it_then_joins - D
-  tests/test_openai_responses_input.py
-      F 20:0 test_missing_tool_results_are_paired_without_replacing_real_results - D
   tests/test_workspace_api.py
       M 501:4 TestAttachmentResourceEndpoint.test_model_relative_resources_and_legacy_routes - D
-  tests/test_conversation_effort.py
-      F 203:0 test_real_step_applies_effort_and_records_metadata - D
-  tests/test_server_hostile_host_cwd.py
-      F 349:0 _check - D
-  tests/test_hashline_confirmation_ownership.py
-      F 28:0 test_confirmation_preserves_target_ownership - D
-  tests/test_tui_work_view.py
-      F 925:0 test_work_overview_renders_one_physical_row_per_child - E
-  tests/test_tui_before_tool_execution.py
-      F 27:0 test_reply_visible_before_tools_and_not_duplicated - D
-  tests/test_release_source.py
-      F 133:0 test_stable_publish_does_not_rewind_master - D
+  tests/test_tui_recovery.py
+      F 41:0 test_retry_resets_only_uncommitted_preview - D
+  tests/test_tui_work_unread.py
+      F 45:0 test_indicator_and_completion_acknowledgement - D
+  tests/test_cli_from_turn.py
+      F 432:0 test_chats_fork_retains_only_explicit_policy - D
   tests/test_server_v2_tool_confirmation.py
       F 15:0 test_tool_confirmation_flow - D
-  tests/test_session_workspace_hostile_cwd.py
-      F 198:0 _check - D
-  tests/test_tools_convert_literal_paths.py
-      F 21:0 test_image_output_filename_is_literal - D
   scripts/eval_phase0_pruning.py
       F 376:0 main - D
-  scripts/auto_rename_logs.py
-      F 32:0 auto_rename_logs - D
-  scripts/measure_output_capture.py
-      F 80:0 measure - D
-  scripts/treeofthoughts.py
-      F 183:0 tree_search - D
-  scripts/check_rst_formatting.py
-      F 66:0 check_lines - E
-  scripts/docs_structure.py
-      F 263:0 check_nav - E
-  scripts/demo_capture.py
-      F 485:0 main - D
   scripts/github_bot.py
       F 554:0 main - D
+  scripts/docs_structure.py
+      F 263:0 check_nav - E
+  scripts/check_rst_formatting.py
+      F 66:0 check_lines - E
+  scripts/auto_rename_logs.py
+      F 32:0 auto_rename_logs - D
+  scripts/treeofthoughts.py
+      F 183:0 tree_search - D
+  scripts/demo_capture.py
+      F 485:0 main - D
+  scripts/measure_output_capture.py
+      F 80:0 measure - D
 
 Largest Files (&gt;300 SLOC):
   6975 tests/test_subagent_unit.py
@@ -1580,7 +1580,7 @@ Largest Files (&gt;300 SLOC):
   1900 gptme/server/session_step.py
   1848 tests/test_chat.py
   1823 tests/test_cli.py
-  1767 tests/test_tools_complete.py
+  1766 tests/test_tools_complete.py
   1762 tests/test_tools_shell_validation.py
   1699 tests/test_tools_browser.py
   1693 tests/test_memory_store.py
@@ -1627,8 +1627,8 @@ Largest Files (&gt;300 SLOC):
   1098 gptme/hooks/tests/test_agents_md_inject.py
   1090 gptme/config/user.py
   1079 tests/test_eval.py
+  1079 tests/test_completion_verification.py
   1075 gptme/tools/python_kernel.py
-  1066 tests/test_completion_verification.py
   1059 gptme/server/openapi_docs.py
   1040 gptme/tools/python.py
    996 gptme/util/review.py
@@ -1657,7 +1657,7 @@ Largest Files (&gt;300 SLOC):
    883 tests/test_shell_job_spool.py
    879 tests/test_overflow_recovery.py
    875 gptme/llm/models/data.py
-   873 gptme/util/completion_verification.py
+   874 gptme/util/completion_verification.py
    864 gptme/tools/_browser_playwright.py
    859 gptme/tools/browser.py
    858 tests/test_noninteractive_drain.py
@@ -2681,7 +2681,7 @@ Clone found (python)
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ markup     │ 2              │ 488         │ 3271         │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
-│ python     │ 549            │ 259774      │ 1289129      │ 224          │ 2898 (1.12%)     │ 15642 (1.21%)     │
+│ python     │ 549            │ 259777      │ 1289133      │ 224          │ 2898 (1.12%)     │ 15642 (1.21%)     │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ rest       │ 54             │ 14878       │ 131459       │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
@@ -2691,10 +2691,10 @@ Clone found (python)
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ yaml       │ 3              │ 257         │ 1648         │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
-│ Total:     │ 633            │ 279100      │ 1450306      │ 224          │ 2898 (1.04%)     │ 15642 (1.08%)     │
+│ Total:     │ 633            │ 279103      │ 1450310      │ 224          │ 2898 (1.04%)     │ 15642 (1.08%)     │
 └────────────┴────────────────┴─────────────┴──────────────┴──────────────┴──────────────────┴───────────────────┘
 Found 224 clones.
-time: 567.855ms
+time: 605.826ms
 make[3]: Leaving directory '/home/runner/work/gptme/gptme'
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
