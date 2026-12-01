@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, useCallback } from 'react';
 import { Download, Loader2 } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { useWorkspaceApi } from '@/utils/workspaceApi';
@@ -7,7 +7,10 @@ import type { WorkspaceRoot } from '@/stores/workspaceExplorer';
 import { CodeDisplay } from '@/components/CodeDisplay';
 import { Button } from '@/components/ui/button';
 import { MarkdownPreviewTabs } from './MarkdownPreviewTabs';
-import '@google/model-viewer';
+
+// Loaded on demand: @google/model-viewer pulls in three.js, which would
+// otherwise ship in every chat bundle for a preview few users ever open.
+const ModelViewer = lazy(() => import('./ModelViewer'));
 
 // Helper function to check if a file is a markdown file
 function isMarkdownFileType(file: FileType): boolean {
@@ -196,12 +199,9 @@ export function FilePreview({ file, conversationId, root = 'workspace' }: FilePr
           <FileHeader file={file} onDownload={handleDownload} downloadError={downloadError} />
           <div className="flex flex-1 items-center justify-center overflow-hidden">
             {isGltfLike ? (
-              <model-viewer
-                src={preview.content}
-                camera-controls
-                auto-rotate
-                style={{ width: '100%', height: '100%' }}
-              />
+              <Suspense fallback={<Loader2 className="h-6 w-6 animate-spin" />}>
+                <ModelViewer src={preview.content} />
+              </Suspense>
             ) : (
               <div className="flex flex-col items-center gap-2 text-center text-muted-foreground">
                 <p>OBJ/STL preview not available inline.</p>
