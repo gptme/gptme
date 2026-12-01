@@ -188,11 +188,23 @@ def write_private_text(path: Path, content: str) -> None:
 
     On Windows the new file takes the folder's ACL, not a custom one set on the
     old file.
+
+    Where replacing is impossible but the existing file is writable (a single
+    file bind-mounted into a container: EBUSY; a link into a directory the user
+    cannot write: EACCES), the file is overwritten in place instead, after
+    restricting it to 0600. Other errors, such as ENOSPC, still raise and leave
+    the previous file intact.
     """
     import tempfile
 
     path = path.resolve()
-    fd, name = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
+    try:
+        fd, name = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
+    except OSError as exc:
+        if exc.errno in _NO_REPLACE_ERRNOS and path.is_file():
+            _overwrite_private_in_place(path, content)
+            return
+        raise
     temporary = Path(name)
     try:
         try:
@@ -202,6 +214,31 @@ def write_private_text(path: Path, content: str) -> None:
             raise
         with stream:
             stream.write(content)
-        os.replace(temporary, path)
+        try:
+            os.replace(temporary, path)
+        except OSError as exc:
+            if exc.errno not in _NO_REPLACE_ERRNOS or not path.is_file():
+                raise
+            _overwrite_private_in_place(path, content)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+# Replacing the file is impossible here, but writing into it may still work.
+_NO_REPLACE_ERRNOS = frozenset(
+    {errno.EACCES, errno.EPERM, errno.EROFS, errno.EBUSY, errno.EXDEV}
+)
+
+
+def _overwrite_private_in_place(path: Path, content: str) -> None:
+    """Restrict ``path`` to 0600, then overwrite it without truncating first."""
+    os.chmod(path, 0o600)
+    data = content.encode("utf-8")
+    fd = os.open(path, os.O_WRONLY)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view) :]
+        os.ftruncate(fd, len(data))
+    finally:
+        os.close(fd)

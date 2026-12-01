@@ -5,6 +5,7 @@ token at 0644 until the chmod ran, and a failed write truncated the previous
 login after the server-side refresh token was already spent.
 """
 
+import errno
 import json
 import os
 import stat
@@ -179,3 +180,49 @@ def test_write_private_text_closes_fd_and_leaves_no_temp_on_fdopen_failure(
         os.fstat(opened[0])
     assert not target.exists()
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("stage", ["mkstemp", "replace"])
+@pytest.mark.parametrize("err", [errno.EBUSY, errno.EACCES])
+def test_write_private_text_overwrites_in_place_when_replace_is_impossible(
+    tmp_path, monkeypatch, stage, err
+):
+    """A bind-mounted token file (EBUSY) or a link into an unwritable dir
+    (EACCES) cannot be replaced, but must still be updated, privately."""
+    import tempfile
+
+    from gptme.util import file_write
+
+    target = tmp_path / "secret.json"
+    target.write_text('{"refresh_token": "old-and-longer-than-new"}')
+    target.chmod(0o644)
+
+    def fail(*a, **k):
+        raise OSError(err, os.strerror(err))
+
+    if stage == "mkstemp":
+        monkeypatch.setattr(tempfile, "mkstemp", fail)
+    else:
+        monkeypatch.setattr(os, "replace", fail)
+
+    file_write.write_private_text(target, '{"refresh_token": "new"}')
+
+    assert json.loads(target.read_text()) == {"refresh_token": "new"}
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert [p.name for p in tmp_path.iterdir()] == ["secret.json"]
+
+
+def test_write_private_text_keeps_old_file_on_disk_full(tmp_path, monkeypatch):
+    """ENOSPC is not a fallback case: the previous login must stay intact."""
+    from gptme.util import file_write
+
+    target = tmp_path / "secret.json"
+    target.write_text('{"refresh_token": "old"}')
+
+    def fail(*a, **k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="No space left"):
+        file_write.write_private_text(target, '{"refresh_token": "new"}')
+    assert json.loads(target.read_text()) == {"refresh_token": "old"}
