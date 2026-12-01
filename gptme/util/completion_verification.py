@@ -61,6 +61,13 @@ _SHELL_WRITE_SIGNAL = re.compile(
 )
 _MAKE_TEST_TARGET = re.compile(r"(?m)^test\s*(?::|::)")
 _NPM_ENV_KEY = re.compile(r"[^A-Za-z0-9]+")
+# The placeholder `npm init` writes; running it verifies nothing and always fails.
+_NPM_INIT_TEST_STUB = re.compile(
+    r"""^\s*echo\s+(["']?)Error: no test specified\1\s*&&\s*exit\s+1\s*$"""
+)
+_MAKE_NOTHING_DONE = re.compile(
+    r"Nothing to be done for [`'\"]?test\b|[`'\"]test['\"]? is up to date"
+)
 
 
 @dataclass(frozen=True)
@@ -997,6 +1004,22 @@ def _scan_makefile(
     return target, reads
 
 
+def ran_nothing(
+    command: VerificationCommand, returncode: int, output: str
+) -> str | None:
+    """Return why a discovered runner verified nothing, or None if it did.
+
+    Such a run is neither a pass nor a failure: pytest exits 5 when it collects
+    no tests, and ``make test`` exits 0 when the target has nothing to do.
+    """
+    runner = command.argv[2] if command.argv[:2] == ("uv", "run") else command.argv[0]
+    if runner == "pytest" and returncode == 5:
+        return "pytest collected no tests"
+    if runner == "make" and returncode == 0 and _MAKE_NOTHING_DONE.search(output):
+        return "make had nothing to do for the test target"
+    return None
+
+
 def discover_verification_command(workspace: Path) -> VerificationCommand | None:
     """Discover one deterministic project-level test command."""
     pytest_config = _pytest_config(workspace)
@@ -1034,7 +1057,11 @@ def discover_verification_command(workspace: Path) -> VerificationCommand | None
         except (OSError, json.JSONDecodeError):
             data = None
         scripts = data.get("scripts") if isinstance(data, dict) else None
-        if isinstance(scripts, dict) and isinstance(scripts.get("test"), str):
+        if (
+            isinstance(scripts, dict)
+            and isinstance(scripts.get("test"), str)
+            and not _NPM_INIT_TEST_STUB.match(scripts["test"])
+        ):
             lifecycle = [
                 f"{name}: {scripts[name]}"
                 for name in ("pretest", "test", "posttest")

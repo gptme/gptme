@@ -28,6 +28,7 @@ from ..util.completion_verification import (
     discover_verification_command,
     episode_has_authoring_mutation,
     fingerprints_match,
+    ran_nothing,
     restore_approved_snapshots,
     unsnapshotted_sources_match,
     uses_approved_snapshot,
@@ -728,6 +729,26 @@ def _complete_hook(
                             quiet=False,
                         )
                         return
+                    nothing_reason = (
+                        ran_nothing(
+                            discovered,
+                            result.returncode,
+                            result.stdout + result.stderr,
+                        )
+                        if discovered is not None
+                        else None
+                    )
+                    if nothing_reason is not None:
+                        # Not a pass, and not something the agent can fix.
+                        logger.warning(
+                            "Completion verification ran nothing (%s); "
+                            "closing unverified: %s",
+                            nothing_reason,
+                            verify_cmd,
+                        )
+                        raise SessionCompleteException(
+                            "Session completed via complete tool"
+                        )
                     if result.returncode != 0:
                         output = _bound_verifier_output(
                             (result.stdout + result.stderr).strip()
