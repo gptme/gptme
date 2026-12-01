@@ -65,8 +65,11 @@ _NPM_ENV_KEY = re.compile(r"[^A-Za-z0-9]+")
 _NPM_INIT_TEST_STUB = re.compile(
     r"""^\s*echo\s+(["']?)Error: no test specified\1\s*&&\s*exit\s+1\s*$"""
 )
+# Only the top-level make ("make: ..."), not a recursive one ("make[1]: ..."):
+# a sub-make's up-to-date target says nothing about the outer test recipe.
 _MAKE_NOTHING_DONE = re.compile(
-    r"Nothing to be done for [`'\"]?test\b|[`'\"]test['\"]? is up to date"
+    r"(?m)^\S*make: (?:Nothing to be done for [`'\"]?test\b"
+    r"|[`'\"]test['\"]? is up to date)"
 )
 
 

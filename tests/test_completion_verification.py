@@ -417,6 +417,19 @@ def _cmd(*argv: str) -> VerificationCommand:
         (("make", "test"), 0, "make: Nothing to be done for 'test'.", False),
         (("make", "test"), 0, "make: `test' is up to date.", False),
         (("make", "test"), 0, "ok", True),
+        # A recursive make's up-to-date sub-target is not the top-level target.
+        (
+            ("make", "test"),
+            0,
+            "running real tests\nmake[1]: 'test' is up to date.",
+            True,
+        ),
+        (
+            ("make", "test"),
+            0,
+            "make[1]: Nothing to be done for 'test'.\nmake: Nothing to be done for 'test'.",
+            False,
+        ),
         (("make", "test"), 2, "make: Nothing to be done for 'test'.", True),
         (("npm", "test"), 5, "", True),
         (("cargo", "test"), 0, "running 3 tests", True),

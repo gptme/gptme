@@ -446,6 +446,7 @@ class TestCompleteHookVerification:
             _system("saved"),
             *self._COMPLETE_MSG[1:],
         ]
+        emitted: list = []
 
         with (
             patch("gptme.util.completion_verification.shutil.which", return_value=None),
@@ -461,14 +462,13 @@ class TestCompleteHookVerification:
             ) as run,
             pytest.raises(SessionCompleteException) as exc,
         ):
-            emitted = list(complete_hook(messages, workspace=tmp_path))
+            # extend() keeps the items yielded before the hook raises.
+            emitted.extend(complete_hook(messages, workspace=tmp_path))
 
         run.assert_called_once()
         assert run.call_args.kwargs["discovered"].argv == argv
         assert exc.value.outcome is None
-        assert not [
-            m for m in locals().get("emitted", []) if _VERIFY_FAILED_MARKER in str(m)
-        ]
+        assert not [m for m in emitted if _VERIFY_FAILED_MARKER in str(m)]
 
     def test_explicit_command_beats_workspace_script_and_discovery(
         self, monkeypatch, tmp_path
