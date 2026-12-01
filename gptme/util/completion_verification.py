@@ -597,7 +597,7 @@ def _swap_workspace_manifest(
     """
     live = (workspace / source.name) if workspace is not None else source
     try:
-        backup = live.read_bytes()
+        backup = _read_regular(live)
         missing = False
     except OSError:
         backup = None
@@ -611,7 +611,7 @@ def restore_approved_snapshots(bind: ApprovedBind) -> None:
     live = bind.swapped_live
     if live is not None:
         try:
-            current = live.read_bytes()
+            current = _read_regular(live)
         except OSError:
             current = None
         if current is not None and current == bind.swapped_approved:
@@ -738,12 +738,16 @@ def approved_execution_argv(
             bind,
         )
     is_tox = command.argv[:1] == ("tox",)
-    if is_tox and name != "pyproject.toml":
+    if is_tox and name == "tox.ini":
+        # tox.ini's section names are filename-independent, so a renamed copy
+        # is safe: tox reads [tox]/[testenv] from any -c target.
         suffix = Path(name).suffix or ".ini"
         bound = _workspace_side_file(snapshot_dir, workspace, blob, suffix)
         bind.extra_cleanup.append(bound)
         return ("tox", "-c", str(bound)), bind
     if is_tox or name == "Cargo.toml":
+        # setup.cfg is filename-sensitive too: tox reads [tox:tox] only from a
+        # file named setup.cfg, so it must be swapped in place like pyproject.
         live, backup, missing = _swap_workspace_manifest(workspace, source, blob)
         bind.swapped_live = live
         bind.swapped_backup = backup

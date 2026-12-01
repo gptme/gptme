@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import stat
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -470,6 +472,86 @@ def test_approved_pyproject_tox_keeps_manifest_name(tmp_path: Path) -> None:
     assert pyproject.read_text() == approved
     restore_approved_snapshots(bind)
     assert pyproject.read_text() == "[tool.tox]\nenv_list = []\n"
+
+
+def test_approved_setup_cfg_tox_swaps_manifest_in_place(tmp_path: Path) -> None:
+    # tox reads [tox:tox] only from a file named setup.cfg. A renamed -c copy
+    # loads as a commandless config and exits 0 even when the commands fail.
+    setup_cfg = tmp_path / "setup.cfg"
+    approved = "[tox:tox]\nenv_list = py\n"
+    setup_cfg.write_text(approved)
+    command = discover_verification_command(tmp_path)
+    assert command is not None
+    snapshot_dir = tmp_path / "snap"
+    snapshot_dir.mkdir()
+    setup_cfg.write_text("[tox:tox]\nenv_list = []\n")
+    argv, bind = approved_execution_argv(command, snapshot_dir, tmp_path)
+    assert argv == ("tox", "-c", str(setup_cfg))
+    assert setup_cfg.read_text() == approved
+    restore_approved_snapshots(bind)
+    assert setup_cfg.read_text() == "[tox:tox]\nenv_list = []\n"
+
+
+def _tox_config(name: str, exit_code: int) -> str:
+    # A non-default env name matters: tox reads [tox:tox]'s env_list only from a
+    # file named setup.cfg, so a renamed copy silently falls back to the empty
+    # default `py` env and exits 0. `check` exposes that fail-open.
+    command = f"python -c 'import sys; sys.exit({exit_code})'"
+    if name == "tox.ini":
+        return (
+            "[tox]\nenv_list = check\n"
+            f"[testenv]\npackage = skip\n[testenv:check]\ncommands = {command}\n"
+        )
+    if name == "setup.cfg":
+        return (
+            "[tox:tox]\nenv_list = check\n"
+            f"[testenv]\npackage = skip\n[testenv:check]\ncommands = {command}\n"
+        )
+    # pyproject.toml
+    return (
+        '[tool.tox]\nenv_list = ["check"]\n'
+        "[tool.tox.env_run_base]\n"
+        'package = "skip"\n'
+        "[tool.tox.env.check]\n"
+        f'commands = [["python", "-c", "import sys; sys.exit({exit_code})"]]\n'
+    )
+
+
+@pytest.mark.parametrize("name", ["tox.ini", "pyproject.toml", "setup.cfg"])
+@pytest.mark.timeout(180)
+def test_real_tox_runs_approved_failing_config(tmp_path: Path, name: str) -> None:
+    """Run real tox against the approved bytes, not the edited live manifest.
+
+    Approve a config whose command exits 3, then edit the live file to a passing
+    command. The approved snapshot must still run, so the result is non-zero.
+    """
+    tox = shutil.which("tox")
+    if tox is None:
+        pytest.skip("tox not installed")
+    manifest = tmp_path / name
+    manifest.write_text(_tox_config(name, 3))
+    command = discover_verification_command(tmp_path)
+    assert command is not None, f"{name} was not discovered as a tox check"
+    assert command.argv[:1] == ("tox",)
+    snapshot_dir = tmp_path / "snap"
+    snapshot_dir.mkdir()
+    manifest.write_text(_tox_config(name, 0))
+    argv, bind = approved_execution_argv(command, snapshot_dir, tmp_path)
+    try:
+        result = subprocess.run(
+            list(argv),
+            cwd=tmp_path,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=150,
+            env={**os.environ, "VIRTUALENV_NO_PERIODIC_UPDATE": "1"},
+        )
+    finally:
+        restore_approved_snapshots(bind)
+    assert result.returncode != 0, (
+        f"{name}: approved failing config exited 0\n{result.stdout}\n{result.stderr}"
+    )
 
 
 def test_approved_cargo_swaps_manifest_then_restores(tmp_path: Path) -> None:
