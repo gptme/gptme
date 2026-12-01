@@ -57,7 +57,7 @@ def _get_local_server_info(name: str) -> str | None:
     """
     from ..config import get_config
     from ..mcp.display import redact_url
-    from ..mcp.imports import find_imported_server, was_imported
+    from ..mcp.imports import find_imported_server, url_origin, was_imported
 
     config = get_config()
     local_server = next((s for s in config.mcp.servers if s.name == name), None)
@@ -80,7 +80,10 @@ def _get_local_server_info(name: str) -> str | None:
     result += f"**Enabled:** {'Yes' if local_server.enabled else 'No'}\n\n"
 
     if local_server.is_http:
-        result += f"**URL:** {redact_url(local_server.url)}\n"
+        url = (
+            url_origin(local_server.url) if hide_args else redact_url(local_server.url)
+        )
+        result += f"**URL:** {url}\n"
         if local_server.headers:
             result += f"**Headers:** {len(local_server.headers)} configured\n"
     else:

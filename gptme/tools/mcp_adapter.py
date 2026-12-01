@@ -983,7 +983,7 @@ def list_loaded_servers() -> str:
         Formatted list of loaded servers
     """
     from ..mcp.display import redact_url  # lazy: gptme.mcp imports the MCP client
-    from ..mcp.imports import get_imported_servers
+    from ..mcp.imports import get_imported_servers, url_origin, was_imported
 
     config = get_config()
     imported = get_imported_servers(config)
@@ -1000,7 +1000,12 @@ def list_loaded_servers() -> str:
         if server.command:
             output.append(f"  Command: `{server.command}`")
         elif server.url:
-            output.append(f"  URL: `{redact_url(server.url)}`")
+            url = (
+                url_origin(server.url)
+                if was_imported(server.name)
+                else redact_url(server.url)
+            )
+            output.append(f"  URL: `{url}`")
         output.append("")
 
     if imported:

@@ -414,6 +414,7 @@ def test_claude_code_project_found_from_subdirectory(
     repo = tmp_path / "repo"
     sub = repo / "src" / "pkg"
     sub.mkdir(parents=True)
+    (repo / ".git").mkdir()
     _write_json(
         isolated_home / ".claude.json",
         {
@@ -449,3 +450,62 @@ def test_failed_load_does_not_mark_imported(isolated_home: Path):
         result = load_mcp_server("flaky")
     assert "Successfully loaded" not in result
     assert not was_imported("flaky")
+
+
+def test_claude_code_project_lookup_stops_at_git_root(
+    isolated_home: Path, tmp_path: Path
+):
+    """A Claude Code entry for a directory above the repo (e.g. $HOME) is
+    private to that directory and must not apply inside the repo."""
+    parent = tmp_path / "home-ish"
+    repo = parent / "other-repo"
+    (repo / ".git").mkdir(parents=True)
+    plain = parent / "not-a-repo"
+    plain.mkdir()
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": {"github": {"command": "gh-mcp"}},
+            "projects": {
+                str(parent): {
+                    "mcpServers": {"secret-db": {"command": "db"}},
+                    "disabledMcpServers": ["github"],
+                }
+            },
+        },
+    )
+    for workspace in (repo, plain):
+        assert _names(discover_servers(["claude-code"], workspace, env={})) == [
+            "github"
+        ]
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://mcp.example.com/api/mcp/s/SECRET/mcp", "https://mcp.example.com/…"),
+        ("https://example.com:8443/", "https://example.com:8443"),
+        ("https://user:pw@example.com/mcp?key=SECRET", "https://example.com/…"),
+        ("not a url", "<hidden>"),
+    ],
+)
+def test_url_origin(url: str, expected: str):
+    assert imports.url_origin(url) == expected
+
+
+def test_model_visible_info_hides_imported_url_path(isolated_home: Path):
+    from gptme.tools.mcp import _get_local_server_info
+
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"h": {"type": "http", "url": "https://host.example/${K}/mcp"}}},
+    )
+    config = _config_with([])
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch.dict("os.environ", {"K": "sekrit"}),
+    ):
+        info = _get_local_server_info("h")
+    assert info is not None
+    assert "sekrit" not in info
+    assert "host.example" in info

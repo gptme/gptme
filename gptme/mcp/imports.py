@@ -225,6 +225,19 @@ def _wrap(
 # --- per-client readers -----------------------------------------------------
 
 
+def _up_to_git_root(directory: Path) -> list[Path]:
+    """``directory`` and its parents up to the nearest git root, inclusive.
+
+    Without a git root, only ``directory`` itself.
+    """
+    chain = []
+    for d in (directory, *directory.parents):
+        chain.append(d)
+        if (d / ".git").exists():
+            return chain
+    return [directory]
+
+
 def _claude_code_config_path(env: dict[str, str]) -> Path:
     config_dir = env.get("CLAUDE_CONFIG_DIR")
     if config_dir:
@@ -241,7 +254,8 @@ def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
     found: _Found = []
 
     # Claude Code keys projects by the directory it was started in, usually the
-    # repository root, so match the nearest one at or above the workspace.
+    # repository root, so match the nearest one between the workspace and its
+    # git root. Never above it: a $HOME or / entry is private to that directory.
     project: dict = {}
     projects = data.get("projects")
     if workspace is not None and isinstance(projects, dict):
@@ -250,7 +264,7 @@ def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
         candidates = [
             d
             for pair in zip_longest(
-                [workspace, *workspace.parents], [resolved, *resolved.parents]
+                _up_to_git_root(workspace), _up_to_git_root(resolved)
             )
             for d in pair
             if d is not None
@@ -488,6 +502,28 @@ def mark_loaded(name: str) -> None:
 
 def was_imported(name: str) -> bool:
     return name in _loaded_from_import
+
+
+def url_origin(url: str) -> str:
+    """Scheme and host of ``url`` only.
+
+    Imported URLs can carry credentials in the path (hosted servers often embed
+    a secret there, and ``${VAR}`` may have been expanded into it), which
+    ``redact_url`` does not touch.
+    """
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        if parts.port:
+            host = f"{host}:{parts.port}"
+    except ValueError:
+        return "<invalid URL>"
+    if not parts.scheme or not host:
+        return "<hidden>"
+    suffix = "/…" if parts.path.strip("/") or parts.query else ""
+    return f"{parts.scheme}://{host}{suffix}"
 
 
 def enabled_copy(server: MCPServerConfig) -> MCPServerConfig:

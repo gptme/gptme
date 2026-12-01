@@ -15,6 +15,7 @@ from ..mcp.imports import (
     enabled_copy,
     find_imported_server,
     get_imported_servers,
+    url_origin,
 )
 
 
@@ -256,7 +257,7 @@ def mcp_info(server_name: str):
         click.echo("   Status: available, not started")
         click.echo()
         if server.is_http:
-            click.echo(f"   URL: {_display_target(server)}")
+            click.echo(f"   URL: {url_origin(server.url)}")
             if server.headers:
                 click.echo(f"   Headers: {len(server.headers)} configured")
         else:
