@@ -610,19 +610,20 @@ def api_conversation_step(conversation_id: str):
             chat_config.reasoning_effort = effort_config.reasoning_effort or ""
         model_changed = bool(model) and model != chat_config.model
         effort_reset = False
-        acp_ignores_effort = False
-        if (use_acp or session.use_acp) and chat_config.reasoning_effort:
-            if effort_provided or not model_changed:
-                return flask.jsonify(
-                    {
-                        "error": "Reasoning effort selection is not supported by the ACP transport; select Default."
-                    }
-                ), 400
-            # A model-only switch must not fail on an inherited effort the ACP
-            # transport cannot carry. That is a limit of this session's transport,
-            # not of the model, so leave the conversation-wide effort saved for
-            # other clients and just skip effort validation for this step.
-            acp_ignores_effort = True
+        if (
+            (use_acp or session.use_acp)
+            and chat_config.reasoning_effort
+            and (effort_provided or not model_changed)
+        ):
+            # An ACP step cannot carry an effort. A model-only switch is the one
+            # exception: the inherited effort is validated against the new model
+            # below, so it is kept when representable and cleared when not, and
+            # no invalid model/effort pair is ever saved.
+            return flask.jsonify(
+                {
+                    "error": "Reasoning effort selection is not supported by the ACP transport; select Default."
+                }
+            ), 400
         effective_model = model or chat_config.model
         if not effective_model:
             default = get_default_model()
@@ -645,10 +646,7 @@ def api_conversation_step(conversation_id: str):
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
             try:
-                if not acp_ignores_effort:
-                    validate_reasoning_effort(
-                        resolved_model, chat_config.reasoning_effort
-                    )
+                validate_reasoning_effort(resolved_model, chat_config.reasoning_effort)
             except ValueError as exc:
                 # An explicit selection is always validated strictly. An inherited
                 # one is cleared when a model-only switch makes it unrepresentable,
