@@ -403,6 +403,7 @@ class TestResolveHookConfirmation:
     a warning (it misled debugging of gptme/gptme#5110)."""
 
     def test_no_pending_hook_confirmation_is_silent(self, caplog):
+        pytest.importorskip("flask")  # gptme.server needs the server extra
         from gptme.server.session_step import resolve_hook_confirmation
 
         with caplog.at_level("WARNING"):
@@ -410,6 +411,7 @@ class TestResolveHookConfirmation:
         assert "Pending confirmation not found" not in caplog.text
 
     def test_pending_hook_confirmation_is_resolved(self, mock_tool_use):
+        pytest.importorskip("flask")  # gptme.server needs the server extra
         from gptme.server.session_step import resolve_hook_confirmation
 
         pending = register_pending("tool-hook-gated", mock_tool_use, None)
