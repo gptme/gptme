@@ -208,8 +208,48 @@ def test_write_private_text_overwrites_in_place_when_replace_is_impossible(
     file_write.write_private_text(target, '{"refresh_token": "new"}')
 
     assert json.loads(target.read_text()) == {"refresh_token": "new"}
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    if os.name == "posix":
+        # os.chmod does not set POSIX permission bits on Windows.
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
     assert [p.name for p in tmp_path.iterdir()] == ["secret.json"]
+
+
+def test_overwrite_in_place_restores_original_after_partial_write(
+    tmp_path, monkeypatch
+):
+    """A write that fails partway must not leave the token file as invalid JSON.
+
+    The in-place fallback cannot be atomic, but it keeps the old bytes and
+    restores them, because the provider has already spent the old refresh token
+    by the time the save runs.
+    """
+    from gptme.util import file_write
+
+    target = tmp_path / "secret.json"
+    original = '{"refresh_token": "old-and-longer-than-new"}'
+    target.write_text(original)
+
+    def cannot_replace(*a, **k):
+        raise OSError(errno.EBUSY, os.strerror(errno.EBUSY))
+
+    monkeypatch.setattr(os, "replace", cannot_replace)
+
+    real_write = os.write
+    state = {"failed": False}
+
+    def partial_write(fd, data):
+        if not state["failed"]:
+            state["failed"] = True
+            real_write(fd, bytes(data[:5]))
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_write(fd, data)
+
+    monkeypatch.setattr(file_write.os, "write", partial_write)
+
+    with pytest.raises(OSError, match="No space left"):
+        file_write.write_private_text(target, '{"refresh_token": "new"}')
+
+    assert target.read_text() == original
 
 
 def test_write_private_text_keeps_old_file_on_disk_full(tmp_path, monkeypatch):

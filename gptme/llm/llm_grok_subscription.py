@@ -27,6 +27,7 @@ Endpoint: https://cli-chat-proxy.grok.com/v1 (subscription proxy, OpenAI-compati
 import json
 import logging
 import os
+import stat
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -253,7 +254,16 @@ def _update_grok_cli_tokens(
             if auth.refresh_token:
                 entry["refresh_token"] = auth.refresh_token
 
-            tmp_path.write_text(json.dumps(data, indent=2))
+            # Stage privately: a plain ``write_text`` creates the temp file at
+            # 0666 & ~umask (0644 under the usual 022), and ``os.replace`` then
+            # installs that inode, permanently widening ~/.grok/auth.json and
+            # exposing the live refresh token to other local users. Keep the
+            # destination's owner bits, drop any group/other read access.
+            existing_mode = stat.S_IMODE(grok_path.stat().st_mode) & 0o600
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(json.dumps(data, indent=2))
+            os.chmod(tmp_path, existing_mode)
             os.replace(tmp_path, grok_path)
             logger.debug("Updated grok CLI auth file with refreshed tokens")
         finally:
