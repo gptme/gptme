@@ -1,0 +1,20 @@
+
+--- Start of generation ---
+[18:30:30] Using model: openrouter/meta-llama/llama-3.1-70b-instruct            
+[18:30:31] Using logdir:                                                        
+           ~/.local/share/gptme/logs/2026-12-01-gptme-evals-openrouter--meta-lla
+           ma--llama-3.1-70b-instruct-xml-0d475b36                              
+           Using workspace:                                                     
+           ~/.local/share/gptme/logs/2026-12-01-gptme-evals-openrouter--meta-lla
+           ma--llama-3.1-70b-instruct-xml-0d475b36/workspace                    
+Skipped 5 hidden system messages (/log --hidden to show)
+User: write a script hello.py which prints "Hello, world!"
+Assistant: Thinking...                                                                                Assistant: 
+
+
+<tool-use>
+<save args="hello.py">
+print("Hello, world!")
+</save>
+</tool-use>                                                                                System: ✅ Saved to hello.py
+Assistant: Thinking...                                                                                

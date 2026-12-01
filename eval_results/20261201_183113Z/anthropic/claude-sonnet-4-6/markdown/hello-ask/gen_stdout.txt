@@ -1,0 +1,12 @@
+
+--- Start of generation ---
+[18:30:22] Using model: anthropic/claude-sonnet-4-6                             
+           Using logdir:                                                        
+           ~/.local/share/gptme/logs/2026-12-01-gptme-evals-anthropic--claude-so
+           nnet-4-6-markdown-4bc41f92                                           
+           Using workspace:                                                     
+           ~/.local/share/gptme/logs/2026-12-01-gptme-evals-anthropic--claude-so
+           nnet-4-6-markdown-4bc41f92/workspace                                 
+Skipped 5 hidden system messages (/log --hidden to show)
+User: modify hello.py to ask the user for their name and print 'Hello, <name>!'
+Assistant: Thinking...                                                                                
