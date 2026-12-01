@@ -288,6 +288,52 @@ def test_runtime_serializes_concurrent_prompts(monkeypatch, tmp_path):
     assert [m for _, m in created[0].prompt_calls] == ["q0", "q1"]
 
 
+class _QuietStartClient(_OverlappedClient):
+    """Like ``_OverlappedClient``, but q0 streams nothing before it blocks."""
+
+    async def prompt(
+        self, session_id: str, message: str, max_tokens: int | None = None
+    ):
+        self.prompt_calls.append((session_id, message))
+        assert self._on_update is not None
+        self.q0_started.set()
+        assert await asyncio.to_thread(self.release_q0.wait, 5)
+        await self._on_update(session_id, {"text": "late"})
+        return SimpleNamespace(stop_reason="end_turn")
+
+
+def test_runtime_cancelled_waiter_keeps_running_prompt_buffer(monkeypatch, tmp_path):
+    """Cancelling a prompt still waiting for the lock must not remove the
+    running prompt's buffer, even while both buffers are still empty."""
+    import gptme.server.acp_session_runtime as mod
+
+    created: list[_QuietStartClient] = []
+
+    def _factory(*args, **kwargs):
+        c = _QuietStartClient(*args, **kwargs)
+        created.append(c)
+        return c
+
+    monkeypatch.setattr(mod, "GptmeAcpClient", _factory)
+    runtime = mod.AcpSessionRuntime(workspace=tmp_path)
+    _run(runtime.start())
+
+    loop = runtime._ensure_loop()
+    f0 = asyncio.run_coroutine_threadsafe(runtime.prompt("q0"), loop)
+    assert created[0].q0_started.wait(timeout=5)
+    f1 = asyncio.run_coroutine_threadsafe(runtime.prompt("q1"), loop)
+    done, _ = concurrent.futures.wait([f1], timeout=0.2)
+    assert not done
+    f1.cancel()
+    with pytest.raises(concurrent.futures.CancelledError):
+        f1.result(timeout=5)
+
+    created[0].release_q0.set()
+    text0, _raw0 = f0.result(timeout=5)
+    assert text0 == "late"
+    assert [m for _, m in created[0].prompt_calls] == ["q0"]
+
+
 def test_runtime_lazy_start_on_prompt(monkeypatch, tmp_path):
     import gptme.server.acp_session_runtime as mod
 

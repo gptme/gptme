@@ -766,12 +766,12 @@ class AcpSessionRuntime:
                 )
         finally:
             with self._callback_lock:
-                # Drop this prompt's buffer by identity; a prompt cancelled
-                # while waiting for the lock never added one.
-                try:
-                    self._stream_buffers.remove(buffer)
-                except ValueError:
-                    pass
+                # Drop this prompt's buffer by identity: ``list.remove`` compares
+                # contents, so a waiter cancelled before adding its (empty)
+                # buffer would remove a running prompt's still-empty one.
+                self._stream_buffers[:] = [
+                    b for b in self._stream_buffers if b is not buffer
+                ]
                 # Hand the callback back only once no prompt is left to forward
                 # for; a waiter cancelled here must not detach the running one.
                 if not self._stream_buffers and self._client is not None:

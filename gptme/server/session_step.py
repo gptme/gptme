@@ -793,10 +793,13 @@ def _save_revoked_acp_reply(
         _append_and_notify(manager, session, msg)
         manager.write()
         return
+    manager.insert_after(
+        lambda m: (
+            m.role == "user" and (m.metadata or {}).get("acp_prompt_id") == prompt_id
+        ),
+        msg,
+    )
     insert_at = prompt_index + 1
-    messages.insert(insert_at, msg)
-    manager.log = manager.log.replace(messages=messages)
-    manager.write()
     if session.conversation_id is None:
         raise ValueError("Server sessions must have conversation_id")
     log_dict = manager.to_dict(branches=True)
