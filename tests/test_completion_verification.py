@@ -380,6 +380,116 @@ def test_tox_without_default_commands_falls_through(
     _assert_fingerprint(command, package)
 
 
+@pytest.mark.parametrize(
+    ("name", "config"),
+    [
+        ("setup.cfg", "[metadata]\nname = demo\n[tox:tox]\nenvlist = py\n"),
+        ("setup.cfg", "[tox]\nenvlist = lint\n[testenv:lint]\ncommands = ruff\n"),
+        (
+            "setup.cfg",
+            "[tox:tox]\nenvlist = py\n[testenv:lint]\ncommands = ruff\n",
+        ),
+        ("pyproject.toml", "[project]\nname = 'demo'\nversion = '0'\n[tool.tox]\n"),
+        ("pyproject.toml", "[tool.tox.env_pkg_base]\ncommands = [['python', '-V']]"),
+        ("pyproject.toml", "[tool.tox.env.lint]\ncommands = [['ruff']]"),
+        (
+            "pyproject.toml",
+            (
+                "[tool.tox.env_run_base]\ncommands = [['python', '-V']]\n"
+                "[tool.tox.env.py]\ncommands = []"
+            ),
+        ),
+        ("pyproject.toml", "[tool.tox.env.py]\ncommands = [[]]"),
+        (
+            "pyproject.toml",
+            (
+                "[tool.tox.env_run_base]\ncommands_pre = [['ruff']]\n"
+                "[tool.tox.env.py]\nbase = []"
+            ),
+        ),
+        (
+            "pyproject.toml",
+            (
+                "[tool.tox]\nlegacy_tox_ini = '''[tox]\nenvlist=py\n"
+                "[testenv:lint]\ncommands=ruff\n'''"
+            ),
+        ),
+        (
+            "pyproject.toml",
+            (
+                "[tool.tox]\nlegacy_tox_ini = '''[testenv]\ncommands=pytest\n'''\n"
+                "env_list = ['py']"
+            ),
+        ),
+    ],
+    ids=[
+        "setup-no-commands",
+        "setup-wrong-core-section",
+        "setup-unselected",
+        "toml-no-commands",
+        "toml-package-only",
+        "toml-unselected",
+        "toml-empty-override",
+        "toml-empty-command",
+        "toml-no-inherited-base",
+        "legacy-unselected",
+        "native-takes-precedence",
+    ],
+)
+def test_commandless_tox_manifest_falls_through(
+    tmp_path: Path, name: str, config: str
+) -> None:
+    (tmp_path / name).write_text(config)
+    assert discover_verification_command(tmp_path) is None
+
+    package = tmp_path / "package.json"
+    package.write_text(json.dumps({"scripts": {"test": "vitest"}}))
+    command = discover_verification_command(tmp_path)
+    assert command is not None
+    assert command.argv == ("npm", "test")
+    _assert_fingerprint(command, package)
+
+
+@pytest.mark.parametrize(
+    ("name", "config"),
+    [
+        (
+            "setup.cfg",
+            "[tox:tox]\nenvlist = lint\n[testenv:lint]\ncommands_post = ruff\n",
+        ),
+        (
+            "pyproject.toml",
+            (
+                "[tool.tox]\nlegacy_tox_ini = '''[tox]\nenvlist = lint\n"
+                "[testenv:lint]\ncommands_post = ruff\n'''"
+            ),
+        ),
+        ("pyproject.toml", "[tool.tox.env_run_base]\ncommands = [['python', '-V']]"),
+        (
+            "pyproject.toml",
+            "[tool.tox]\nenv_list = []\n[tool.tox.env.py]\ncommands_pre = [['ruff']]",
+        ),
+        (
+            "pyproject.toml",
+            (
+                "[tool.tox]\nenvlist = ['py', 'lint']\n"
+                "[tool.tox.env.lint]\ncommands_post = [['ruff']]"
+            ),
+        ),
+    ],
+    ids=["setup-named", "legacy-named", "native-base", "native-py", "native-named"],
+)
+def test_discovers_default_tox_manifest_commands(
+    tmp_path: Path, name: str, config: str
+) -> None:
+    manifest = tmp_path / name
+    manifest.write_text(config)
+    command = discover_verification_command(tmp_path)
+    assert command is not None
+    assert command.argv == ("tox",)
+    _assert_fingerprint(command, manifest)
+
+
 def test_npm_requires_exact_test_script_and_previews_lifecycle(tmp_path: Path) -> None:
     package = tmp_path / "package.json"
     package.write_text(
@@ -555,7 +665,7 @@ def test_approved_pyproject_tox_keeps_manifest_name(tmp_path: Path) -> None:
     # tox reads [tool.tox] only from a file named pyproject.toml. A renamed copy
     # loads as a commandless config and exits 0 even when the tests would fail.
     pyproject = tmp_path / "pyproject.toml"
-    approved = '[tool.tox]\nenv_list = ["py"]\n'
+    approved = _tox_config("pyproject.toml", 0)
     pyproject.write_text(approved)
     command = discover_verification_command(tmp_path)
     assert command is not None
@@ -573,7 +683,7 @@ def test_approved_setup_cfg_tox_swaps_manifest_in_place(tmp_path: Path) -> None:
     # tox reads [tox:tox] only from a file named setup.cfg. A renamed -c copy
     # loads as a commandless config and exits 0 even when the commands fail.
     setup_cfg = tmp_path / "setup.cfg"
-    approved = "[tox:tox]\nenv_list = py\n"
+    approved = _tox_config("setup.cfg", 0)
     setup_cfg.write_text(approved)
     command = discover_verification_command(tmp_path)
     assert command is not None
