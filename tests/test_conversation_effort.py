@@ -119,9 +119,17 @@ def test_step_persists_effort_and_default_and_rejects_model_switch(client):
                 "model": "openai/gpt-4o",
             },
         )
-        assert response.status_code == 400
-        assert "not supported" in response.get_json()["error"]
-        assert not session.generating
+        # A model-only switch resets an inherited effort the new model cannot
+        # represent instead of rejecting the step: third-party v2 clients do not
+        # send the WebUI's explicit reset.
+        assert response.status_code == 200, response.get_json()
+        assert captured[-1] == {}
+        assert (
+            client.get(f"/api/v2/conversations/{cid}/config").get_json()["chat"][
+                "reasoning_effort"
+            ]
+            == ""
+        )
         response = client.post(
             f"/api/v2/conversations/{cid}/step",
             json={
@@ -615,3 +623,142 @@ def test_no_effort_does_not_require_model_resolution(client, operation):
         client.get(f"/api/v2/conversations/{cid}/config").get_json()["chat"]["model"]
         == "effort-custom"
     )
+
+
+def _create_effort_conversation(client, cid: str, model: str, effort: str):
+    response = client.put(
+        f"/api/v2/conversations/{cid}",
+        json={
+            "prompt": "test",
+            "config": {"chat": {"model": model, "reasoning_effort": effort}},
+        },
+    )
+    assert response.status_code == 200, response.get_json()
+    return response.get_json()["session_id"]
+
+
+def _saved_effort(client, cid: str) -> str:
+    return client.get(f"/api/v2/conversations/{cid}/config").get_json()["chat"][
+        "reasoning_effort"
+    ]
+
+
+def test_model_only_switch_keeps_compatible_effort(client):
+    from unittest.mock import patch
+
+    from gptme.server.session_models import SessionManager
+
+    cid = "effort-compatible-switch"
+    sid = _create_effort_conversation(client, cid, "openai/o3", "low")
+    session = SessionManager.get_session(sid)
+    assert session is not None
+    captured = []
+
+    def dispatch(**kwargs):
+        from gptme.dirs import get_logs_dir
+
+        cfg = Config.from_logdir(get_logs_dir() / cid)
+        set_config(cfg)
+        captured.append(extra_body("openai", get_model(kwargs["model"])))
+        session.generating = False
+
+    with patch("gptme.server.api_v2_sessions._start_step_thread", side_effect=dispatch):
+        response = client.post(
+            f"/api/v2/conversations/{cid}/step",
+            json={"session_id": sid, "model": "openai/o4-mini"},
+        )
+    assert response.status_code == 200, response.get_json()
+    assert captured[-1] == {"reasoning_effort": "low"}
+    assert _saved_effort(client, cid) == "low"
+
+
+def test_model_switch_with_explicit_unsupported_effort_still_rejected(client):
+    from gptme.server.session_models import SessionManager
+
+    cid = "effort-explicit-reject"
+    sid = _create_effort_conversation(client, cid, "openai/o3", "low")
+    session = SessionManager.get_session(sid)
+    assert session is not None
+    response = client.post(
+        f"/api/v2/conversations/{cid}/step",
+        json={"session_id": sid, "model": "openai/gpt-4o", "reasoning_effort": "high"},
+    )
+    assert response.status_code == 400
+    assert "not supported" in response.get_json()["error"]
+    assert not session.generating
+    # A rejected step must not touch the saved config.
+    assert _saved_effort(client, cid) == "low"
+
+
+def test_model_only_switch_event_reports_model_and_effort_reset(client):
+    from unittest.mock import patch
+
+    from gptme.server.api_v2_sessions import SessionManager
+
+    cid = "effort-reset-event"
+    sid = _create_effort_conversation(client, cid, "openai/o3", "low")
+    session = SessionManager.get_session(sid)
+    assert session is not None
+    events = []
+    real_add_event = SessionManager.add_event
+
+    def capture(conversation_id, event):
+        events.append(event)
+        return real_add_event(conversation_id, event)
+
+    def dispatch(**kwargs):
+        session.generating = False
+
+    with (
+        patch.object(SessionManager, "add_event", side_effect=capture),
+        patch("gptme.server.api_v2_sessions._start_step_thread", side_effect=dispatch),
+    ):
+        response = client.post(
+            f"/api/v2/conversations/{cid}/step",
+            json={"session_id": sid, "model": "openai/gpt-4o"},
+        )
+    assert response.status_code == 200, response.get_json()
+    [event] = [e for e in events if e["type"] == "config_changed"]
+    assert event["changed_fields"] == ["model", "reasoning_effort"]
+    assert event["config"]["chat"]["model"] == "openai/gpt-4o"
+    assert event["config"]["chat"]["reasoning_effort"] == ""
+
+
+def test_acp_model_only_switch_resets_inherited_effort(client):
+    from unittest.mock import patch
+
+    from gptme.server.session_models import SessionManager
+
+    cid = "effort-acp-switch"
+    sid = _create_effort_conversation(client, cid, "openai/o3", "low")
+    session = SessionManager.get_session(sid)
+    assert session is not None
+    session.use_acp = True
+
+    def dispatch(**kwargs):
+        session.generating = False
+
+    with patch("gptme.server.api_v2_sessions._start_step_thread", side_effect=dispatch):
+        response = client.post(
+            f"/api/v2/conversations/{cid}/step",
+            json={"session_id": sid, "model": "openai/o4-mini"},
+        )
+    assert response.status_code == 200, response.get_json()
+    assert _saved_effort(client, cid) == ""
+
+
+def test_acp_explicit_effort_still_rejected(client):
+    from gptme.server.session_models import SessionManager
+
+    cid = "effort-acp-explicit"
+    sid = _create_effort_conversation(client, cid, "openai/o3", "low")
+    session = SessionManager.get_session(sid)
+    assert session is not None
+    session.use_acp = True
+    response = client.post(
+        f"/api/v2/conversations/{cid}/step",
+        json={"session_id": sid, "model": "openai/o4-mini", "reasoning_effort": "high"},
+    )
+    assert response.status_code == 400
+    assert "ACP" in response.get_json()["error"]
+    assert not session.generating
