@@ -64,7 +64,12 @@ jest.mock('@/components/ui/button', () => ({
 // used because the factory can run while imports are hoisted, before any
 // module-level `let` in this file is initialized.
 const modelViewerState = globalThis as { __modelViewerLoaded?: boolean };
+// A mock function is the order-independent signal for the negative test:
+// `jest.clearAllMocks()` resets its call count each test, while the global
+// above stays set once the factory has run for the rest of the file.
+const mockModelViewerLoad = jest.fn();
 jest.mock('@google/model-viewer', () => {
+  mockModelViewerLoad();
   (globalThis as { __modelViewerLoaded?: boolean }).__modelViewerLoaded = true;
   return {};
 });
@@ -326,7 +331,8 @@ describe('FilePreview', () => {
       await waitFor(() => {
         expect(screen.getByTestId('code-display')).toBeInTheDocument();
       });
-      expect(modelViewerState.__modelViewerLoaded).toBeUndefined();
+      // Order-independent: a fresh call count, unlike the once-set global.
+      expect(mockModelViewerLoad).not.toHaveBeenCalled();
     });
 
     it('lazy-loads the viewer for glTF-like files', async () => {

@@ -5,6 +5,7 @@ import { useWorkspaceApi } from '@/utils/workspaceApi';
 import type { FileType, FilePreview } from '@/types/workspace';
 import type { WorkspaceRoot } from '@/stores/workspaceExplorer';
 import { CodeDisplay } from '@/components/CodeDisplay';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Button } from '@/components/ui/button';
 import { MarkdownPreviewTabs } from './MarkdownPreviewTabs';
 
@@ -200,7 +201,21 @@ export function FilePreview({ file, conversationId, root = 'workspace' }: FilePr
           <div className="flex flex-1 items-center justify-center overflow-hidden">
             {isGltfLike ? (
               <Suspense fallback={<Loader2 className="h-6 w-6 animate-spin" />}>
-                <ModelViewer src={preview.content} />
+                {/* The lazy chunk can fail to load (stale tab after a redeploy,
+                    transient network). Without a local boundary that error would
+                    reach the page-wide boundary and replace the whole chat, so a
+                    failed optional preview gets an inline fallback instead. */}
+                <ErrorBoundary
+                  key={file.path}
+                  fallback={
+                    <div className="flex flex-col items-center gap-2 p-4 text-center text-sm text-muted-foreground">
+                      <p>Could not load the 3D viewer.</p>
+                      <p>Use the download button above to open this file locally.</p>
+                    </div>
+                  }
+                >
+                  <ModelViewer src={preview.content} />
+                </ErrorBoundary>
               </Suspense>
             ) : (
               <div className="flex flex-col items-center gap-2 text-center text-muted-foreground">
