@@ -268,7 +268,12 @@ def _update_grok_cli_tokens(
                 prefix=f"{grok_path.name}.tmp.", dir=grok_path.parent
             )
             tmp_path = Path(tmp_name)
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            try:
+                stream = os.fdopen(fd, "w", encoding="utf-8")
+            except BaseException:
+                os.close(fd)
+                raise
+            with stream:
                 stream.write(json.dumps(data, indent=2))
             os.chmod(tmp_path, existing_mode)
             os.replace(tmp_path, grok_path)
