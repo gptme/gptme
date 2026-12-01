@@ -58,6 +58,14 @@ def test_url_keeps_query_and_paren_characters(workspace: Path, url: str) -> None
     assert extract_urls(f"see `{url}`") == [url]
 
 
+@pytest.mark.parametrize("tail", ["?!", "!?", ".,", ",.", "?.", "!!", "...", "?!?"])
+def test_url_drops_mixed_sentence_punctuation(workspace: Path, tail: str) -> None:
+    """Trailing ``?.,!`` come off in any order, bare or backtick-quoted."""
+    url = "https://example.com/x"
+    assert extract_urls(f"did you read {url}{tail}") == [url]
+    assert extract_urls(f"did you read `{url}{tail}`") == [url]
+
+
 @pytest.mark.parametrize(
     "prompt",
     ["Look at @main.py: it crashes", "(see @notes(1))", "fix @src/app.py; rerun"],
