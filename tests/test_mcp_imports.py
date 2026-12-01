@@ -1,6 +1,7 @@
 """Tests for discovering MCP servers configured in other MCP clients."""
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -25,16 +26,20 @@ from gptme.tools.mcp_adapter import (
 
 
 @pytest.fixture(autouse=True)
-def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    # Path.home() ignores HOME on Windows (it reads USERPROFILE)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.setenv("APPDATA", str(home / "AppData"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     for var in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", IMPORT_ENV_VAR):
         monkeypatch.delenv(var, raising=False)
     imports._file_cache.clear()
-    return home
+    imports._loaded_from_import.clear()
+    yield home
+    imports._loaded_from_import.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -304,6 +309,8 @@ def test_load_imported_server(isolated_home: Path):
     assert (loaded.command, loaded.args) == ("their-cmd", ["--x"])
     # loading enables MCP for the session even if [mcp] enabled = false
     assert config.mcp.enabled
+    # marked only after the successful connect
+    assert imports.was_imported("theirs")
 
 
 def test_skipped_definition_still_claims_its_name(isolated_home: Path, tmp_path: Path):
@@ -399,3 +406,46 @@ def test_cli_test_overrides_project_disabled_mcp(isolated_home: Path):
     # the original config is untouched
     assert config.project.mcp is not None and not config.project.mcp.enabled
     assert replace(config).mcp.servers == []
+
+
+def test_claude_code_project_found_from_subdirectory(
+    isolated_home: Path, tmp_path: Path
+):
+    repo = tmp_path / "repo"
+    sub = repo / "src" / "pkg"
+    sub.mkdir(parents=True)
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": {"off-here": {"command": "x"}, "on": {"command": "y"}},
+            "projects": {
+                str(repo): {
+                    "mcpServers": {"local": {"command": "z"}},
+                    "disabledMcpServers": ["off-here"],
+                }
+            },
+        },
+    )
+    assert sorted(_names(discover_servers(["claude-code"], sub, env={}))) == [
+        "local",
+        "on",
+    ]
+
+
+def test_failed_load_does_not_mark_imported(isolated_home: Path):
+    from gptme.mcp.imports import was_imported
+
+    _write_json(
+        isolated_home / ".claude.json", {"mcpServers": {"flaky": {"command": "f"}}}
+    )
+    config = _config_with([], enabled=False)
+    client = MagicMock()
+    client.connect.side_effect = RuntimeError("boom")
+    with (
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch("gptme.mcp.client.MCPClient", return_value=client),
+    ):
+        result = load_mcp_server("flaky")
+    assert "Successfully loaded" not in result
+    assert not was_imported("flaky")

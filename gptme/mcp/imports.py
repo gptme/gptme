@@ -38,6 +38,7 @@ import os
 import platform
 import re
 from dataclasses import dataclass, replace
+from itertools import zip_longest
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -239,14 +240,25 @@ def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
     shown = _tilde(path)
     found: _Found = []
 
+    # Claude Code keys projects by the directory it was started in, usually the
+    # repository root, so match the nearest one at or above the workspace.
     project: dict = {}
-    if workspace is not None:
-        projects = data.get("projects")
-        if isinstance(projects, dict):
-            for key in dict.fromkeys([str(workspace), str(workspace.resolve())]):
-                if isinstance(projects.get(key), dict):
-                    project = projects[key]
-                    break
+    projects = data.get("projects")
+    if workspace is not None and isinstance(projects, dict):
+        resolved = workspace.resolve()
+        # nearest first, trying the literal and the symlink-resolved path
+        candidates = [
+            d
+            for pair in zip_longest(
+                [workspace, *workspace.parents], [resolved, *resolved.parents]
+            )
+            for d in pair
+            if d is not None
+        ]
+        for directory in dict.fromkeys(candidates):
+            if isinstance(projects.get(str(directory)), dict):
+                project = projects[str(directory)]
+                break
     # Servers the user turned off for this project in Claude Code's /mcp.
     disabled = _str_list(project.get("disabledMcpServers"))
 

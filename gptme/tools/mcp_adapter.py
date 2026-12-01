@@ -679,14 +679,15 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
     # Then servers discovered in other MCP clients (Claude Code, Codex, ...).
     # Loading one adds a session-local, enabled copy to user.mcp below; it is
     # never written to a config file.
+    from_import = False
     if not server_config:
-        from ..mcp.imports import enabled_copy, find_imported_server, mark_loaded
+        from ..mcp.imports import enabled_copy, find_imported_server
 
         imported = find_imported_server(config, name)
         if imported is not None:
             logger.info(f"Loading MCP server '{name}' from {imported.source}")
             server_config = enabled_copy(imported.config)
-            mark_loaded(name)
+            from_import = True
 
     # A fully-specified override (command or url) is enough to invent a
     # session-local server. Do that before a registry lookup so the documented
@@ -843,6 +844,12 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
         # discovered: the available-tools cache (prompt/listing) and the
         # context-local loaded set (get_tools()/get_tool() selection+execution).
         _dynamic_servers[name] = client
+        if from_import:
+            # Only after a successful connect: a failed load rolls the entry
+            # back, and the name must not stay marked for a later definition.
+            from ..mcp.imports import mark_loaded
+
+            mark_loaded(name)
         if new_specs:
             from gptme.tools import (  # lazy import avoids circular
                 extend_tools_cache,
