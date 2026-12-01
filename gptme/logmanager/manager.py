@@ -1102,6 +1102,40 @@ class LogManager:
         self.write()
         self._write_event_log(eventlog.EVENT_MESSAGE_EDIT)
 
+    def insert_after(self, match: Callable[[Message], bool], msg: Message) -> None:
+        """Insert ``msg`` right after the first message ``match`` selects.
+
+        Like ``append``, this writes every stored copy of the current branch
+        (the branch, its active compacted view and its lossless archive), so
+        the message survives switching views. A copy with no matching message
+        gets ``msg`` appended at its end.
+        """
+        msg = self._store_message_files(msg)
+
+        def inserted(log: Log) -> Log:
+            messages = list(log.messages)
+            index = next(
+                (i + 1 for i, m in enumerate(messages) if match(m)), len(messages)
+            )
+            messages.insert(index, msg)
+            return log.replace(messages=messages)
+
+        branch = self.current_branch
+        self._branches[branch] = inserted(self._branches[branch])
+        if self.current_view is not None and self.current_view in self._views:
+            self._views[self.current_view] = inserted(self._views[self.current_view])
+        if self._lossless_log is not None and branch == "main":
+            self._lossless_log = inserted(self._lossless_log)
+        if branch in self._branch_lossless_logs:
+            self._branch_lossless_logs[branch] = inserted(
+                self._branch_lossless_logs[branch]
+            )
+        self.write()
+        self._write_event_log(
+            eventlog.EVENT_MESSAGE_EDIT,
+            messages=self._branches[branch].messages,
+        )
+
     def revise(self, match: Callable[[Message], bool], content: str) -> bool:
         """Set the content of the messages ``match`` selects, in place.
 

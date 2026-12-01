@@ -1682,6 +1682,33 @@ def test_revise_updates_view_branch_and_disk_without_backup(
     ]
 
 
+def test_insert_after_updates_view_branch_and_disk(tmp_path: Path, monkeypatch):
+    """A late reply inserted next to its prompt reaches the full history, not
+    only the active compacted view."""
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    logdir = tmp_path / "logs" / "test-conv"
+    manager = LogManager(logdir=logdir)
+    manager.append(Message("user", "early"))
+    q0 = Message("user", "q0", metadata={"acp_prompt_id": "p0"})
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.switch_view("compacted-001")
+    manager.append(Message("user", "q1"))
+
+    manager.insert_after(
+        lambda m: (m.metadata or {}).get("acp_prompt_id") == "p0",
+        Message("assistant", "a0"),
+    )
+
+    assert [m.content for m in manager.log] == ["summary", "q0", "a0", "q1"]
+    on_disk = Log.read_jsonl(logdir / "conversation.jsonl")
+    assert [m.content for m in on_disk] == ["early", "q0", "a0", "q1"]
+    view = Log.read_jsonl(logdir / "views" / "compacted-001.jsonl")
+    assert [m.content for m in view] == ["summary", "q0", "a0", "q1"]
+    manager.switch_to_master()
+    assert [m.content for m in manager.log] == ["early", "q0", "a0", "q1"]
+
+
 def test_slash_undo_removes_exactly_one_message(tmp_path: Path):
     """`/undo` through the command path drops the command line plus one message.
 
