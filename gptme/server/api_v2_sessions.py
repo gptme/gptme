@@ -610,20 +610,19 @@ def api_conversation_step(conversation_id: str):
             chat_config.reasoning_effort = effort_config.reasoning_effort or ""
         model_changed = bool(model) and model != chat_config.model
         effort_reset = False
-        if (
-            (use_acp or session.use_acp)
-            and chat_config.reasoning_effort
-            and (effort_provided or not model_changed)
-        ):
-            # An ACP step cannot carry an effort. A model-only switch is the one
-            # exception: the inherited effort is validated against the new model
-            # below, so it is kept when representable and cleared when not, and
-            # no invalid model/effort pair is ever saved.
-            return flask.jsonify(
-                {
-                    "error": "Reasoning effort selection is not supported by the ACP transport; select Default."
-                }
-            ), 400
+        if (use_acp or session.use_acp) and chat_config.reasoning_effort:
+            if effort_provided or not model_changed:
+                return flask.jsonify(
+                    {
+                        "error": "Reasoning effort selection is not supported by the ACP transport; select Default."
+                    }
+                ), 400
+            # An ACP step cannot carry an effort, and keeping the inherited one
+            # would make the next ACP step (which sends no model) fail with the
+            # 400 above. A model-only switch therefore clears it, like the
+            # unrepresentable-effort reset below.
+            chat_config.reasoning_effort = ""
+            effort_reset = True
         effective_model = model or chat_config.model
         if not effective_model:
             default = get_default_model()

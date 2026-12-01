@@ -752,7 +752,7 @@ def test_model_only_switch_to_unresolvable_model_still_rejected(client):
     assert saved["reasoning_effort"] == "low"
 
 
-def test_acp_model_only_switch_keeps_saved_effort(client):
+def test_acp_model_only_switch_clears_inherited_effort(client):
     from unittest.mock import MagicMock, patch
 
     from gptme.server.session_models import SessionManager
@@ -777,40 +777,11 @@ def test_acp_model_only_switch_keeps_saved_effort(client):
         )
     assert response.status_code == 200, response.get_json()
     acp_dispatch.assert_called_once()
-    # The inherited effort is representable on the new model, so it stays saved.
-    assert _saved_effort(client, cid) == "low"
+    # An ACP step cannot carry the effort, so the switch clears it; keeping it
+    # would make the next ACP step (which sends no model) fail with a 400.
+    assert _saved_effort(client, cid) == ""
     saved = client.get(f"/api/v2/conversations/{cid}/config").get_json()["chat"]
     assert saved["model"] == "openai/o4-mini"
-
-
-def test_acp_model_only_switch_resets_unrepresentable_effort(client):
-    from unittest.mock import MagicMock, patch
-
-    from gptme.server.session_models import SessionManager
-
-    cid = "effort-acp-reset"
-    sid = _create_effort_conversation(client, cid, "openai/o3", "low")
-    session = SessionManager.get_session(sid)
-    assert session is not None
-    session.use_acp = True
-    session.acp_runtime = MagicMock()
-
-    def dispatch(**kwargs):
-        session.generating = False
-
-    with patch(
-        "gptme.server.api_v2_sessions._start_acp_step_thread", side_effect=dispatch
-    ):
-        response = client.post(
-            f"/api/v2/conversations/{cid}/step",
-            json={"session_id": sid, "model": "openai/gpt-4o"},
-        )
-    assert response.status_code == 200, response.get_json()
-    # No invalid model/effort pair is persisted: the effort the new model cannot
-    # represent is cleared, so a later non-ACP step does not hit a 400.
-    saved = client.get(f"/api/v2/conversations/{cid}/config").get_json()["chat"]
-    assert saved["model"] == "openai/gpt-4o"
-    assert saved["reasoning_effort"] == ""
 
 
 def test_acp_explicit_effort_still_rejected(client):
