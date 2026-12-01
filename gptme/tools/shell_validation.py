@@ -879,17 +879,26 @@ def _has_command_substitution(cmd: str) -> bool:
             continue
         # Backticks and $(...) substitute outside single quotes, including
         # inside double-quoted strings.
-        if c == "`" or cmd.startswith("$(", i):
+        if c == "`":
             return True
-        # Expansions that re-evaluate a value run commands too, and the value
-        # can be planted by an earlier allowlisted command through ``$_``:
-        # ``echo '$(id)' && echo "${_@P}"`` prompt-expands it, and
-        # ``echo 'a[$(id)]' && echo "${!_}"`` (or ``$[_]``) evaluates it as an
-        # array subscript. Only a plain ``${NAME}`` reference is inert.
-        if cmd.startswith("$[", i):
-            return True
-        if cmd.startswith("${", i) and not _PLAIN_PARAM_RE.match(cmd, i):
-            return True
+        if c == "$":
+            # Bash drops a backslash-newline before parsing, so ``$\<newline>(``
+            # is ``$(``: look past continuations for the expansion character.
+            j = i + 1
+            while cmd.startswith("\\\n", j):
+                j += 2
+            nxt = cmd[j : j + 1]
+            if nxt == "(":
+                return True
+            # Expansions that re-evaluate a value run commands too, and the
+            # value can be planted by an earlier allowlisted command through
+            # ``$_``: ``echo '$(id)' && echo "${_@P}"`` prompt-expands it, and
+            # ``echo 'a[$(id)]' && echo "${!_}"`` (or ``$[_]``) evaluates it as
+            # an array subscript. Only a plain, unsplit ``${NAME}`` is inert.
+            if nxt == "[":
+                return True
+            if nxt == "{" and (j != i + 1 or not _PLAIN_PARAM_RE.match(cmd, i)):
+                return True
         # Process substitution <(...) / >(...) runs a command too, but unlike
         # $(...) it is inert inside double quotes, so only unquoted positions
         # count. Without this, `rg pattern <(sh -c id)` auto-approved: the

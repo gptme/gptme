@@ -1715,6 +1715,10 @@ class TestCommandSubstitution:
         assert not is_allowlisted("echo 'a[$(id)]' && echo \"${!_}\"")
         assert not is_allowlisted("echo 'a[$(id)]' && echo $[_]")
         assert not is_allowlisted("echo 'a[$(id)]' && echo ${a[$_]}")
+        # A backslash-newline after ``$`` is removed before parsing
+        for prefix in ("{_@P}", "[_]", "(id)"):
+            assert not is_allowlisted(f"echo '$(id)' && cat <<EOF\n$\\\n{prefix}\nEOF")
+            assert not is_allowlisted(f'echo "$\\\n{prefix}"')
         # Plain references and literal or escaped forms still auto-approve
         assert is_allowlisted("ls ${HOME}")
         assert is_allowlisted("echo '${_@P}'")
