@@ -1757,40 +1757,45 @@ def step(
         # trigger_hook is a generator: advance it outside conversation_lock so a
         # slow hook (e.g. pre-commit) does not block interrupt/A2A requests, and
         # lock only each append. Consuming it incrementally lets later hooks see
-        # earlier hooks' output.
+        # earlier hooks' output. An interrupt can replace this step while a hook
+        # runs, so ownership is re-checked under the same hold as each write.
         checkpoint_requested = False
         for hook_msg in trigger_hook(HookType.TURN_POST, manager=manager):
             # Appends must serialize with resume/A2A writers like the reply above.
-            with SessionManager.conversation_lock(conversation_id):
+            with SessionManager.conversation_lock(conversation_id), session.step_lock:
+                if session.step_seq != my_step_seq or session.interrupted:
+                    return
                 _append_and_notify(manager, session, hook_msg)
-            if hook_msg.role == "user" and "compaction_checkpoint_view" in (
-                hook_msg.metadata or {}
-            ):
-                checkpoint_requested = True
-                # Remember whether the interrupted task still owed a
-                # response. The request message is excluded from the
-                # compacted view, so the step that completes the
-                # checkpoint turn reads this flag to resume the task.
-                session.checkpoint_needs_continuation = bool(
-                    (hook_msg.metadata or {}).get(
-                        "compaction_checkpoint_needs_continuation"
+                if hook_msg.role == "user" and "compaction_checkpoint_view" in (
+                    hook_msg.metadata or {}
+                ):
+                    checkpoint_requested = True
+                    # Remember whether the interrupted task still owed a
+                    # response. The request message is excluded from the
+                    # compacted view, so the step that completes the
+                    # checkpoint turn reads this flag to resume the task.
+                    session.checkpoint_needs_continuation = bool(
+                        (hook_msg.metadata or {}).get(
+                            "compaction_checkpoint_needs_continuation"
+                        )
                     )
-                )
 
         # Streamed tokens/message_added are provisional. Completion acknowledges
         # the transcript, including hook output, only after its barrier succeeds.
         # Hold conversation_lock so the durability barrier cannot interleave
         # with a resume/A2A append that arrived during generation.
-        with SessionManager.conversation_lock(conversation_id):
+        with SessionManager.conversation_lock(conversation_id), session.step_lock:
+            if session.step_seq != my_step_seq or session.interrupted:
+                return
             manager.write(sync=True)
-        logger.debug("Generation complete")
-        SessionManager.add_event(
-            conversation_id,
-            {
-                "type": "generation_complete",
-                "message": msg2dict(msg, manager.workspace, manager.logdir),
-            },
-        )
+            logger.debug("Generation complete")
+            SessionManager.add_event(
+                conversation_id,
+                {
+                    "type": "generation_complete",
+                    "message": msg2dict(msg, manager.workspace, manager.logdir),
+                },
+            )
 
         # Auto-generate display name AFTER signaling generation_complete,
         # so the event isn't blocked by a potentially slow LLM call.
