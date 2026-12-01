@@ -441,17 +441,17 @@ def _command(
     )
 
 
-def _toml_has_table(text: str, *path: str) -> bool:
+def _toml_value(text: str, *path: str) -> object | None:
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
-        return False
+        return None
     current: object = data
     for key in path:
         if not isinstance(current, dict) or key not in current:
-            return False
+            return None
         current = current[key]
-    return True
+    return current
 
 
 def _ini_sections(text: str) -> set[str]:
@@ -480,7 +480,7 @@ def _pytest_config(workspace: Path) -> Path | None:
             continue
         if name == "pytest.ini":
             return path
-        if name == "pyproject.toml" and _toml_has_table(text, "tool", "pytest"):
+        if name == "pyproject.toml" and _toml_value(text, "tool", "pytest") is not None:
             return path
         if name == "setup.cfg" and _ini_has_section(text, "pytest", "tool:pytest"):
             return path
@@ -490,6 +490,7 @@ def _pytest_config(workspace: Path) -> Path | None:
 
 
 _TOX_SECTION_REF = re.compile(r"\{\[([^\[\]{}\n]+)\]([\w.-]+)(?::([^{}\n]*))?\}")
+_TOX_COMMAND_KEYS = ("commands", "commands_pre", "commands_post")
 
 
 def _resolve_tox_envlist(
@@ -518,17 +519,21 @@ def _tox_env_names(envlist: str) -> Iterator[str]:
             yield "".join(part.strip() for part in variant)
 
 
-def _tox_ini_has_commands(text: str) -> bool:
+def _tox_ini_has_commands(text: str, core_section: str = "tox") -> bool:
     parser = configparser.RawConfigParser(inline_comment_prefixes=("#",))
     try:
         parser.read_string(text)
     except configparser.Error:
         return False
+    if core_section == "tox:tox" and not parser.has_section(core_section):
+        return False
 
     envlist = _resolve_tox_envlist(
         parser,
         parser.get(
-            "tox", "env_list", fallback=parser.get("tox", "envlist", fallback="")
+            core_section,
+            "env_list",
+            fallback=parser.get(core_section, "envlist", fallback=""),
         ),
     )
     if envlist is None:
@@ -540,19 +545,56 @@ def _tox_ini_has_commands(text: str) -> bool:
     for env in envs:
         if not re.fullmatch(r"[\w.-]+", env):
             continue
-        for key in ("commands", "commands_pre", "commands_post"):
+        for key in _TOX_COMMAND_KEYS:
             base = parser.get("testenv", key, fallback=parser.defaults().get(key, ""))
             if parser.get(f"testenv:{env}", key, fallback=base).strip():
                 return True
     return False
 
 
+def _tox_toml_has_commands(text: str) -> bool:
+    config = _toml_value(text, "tool", "tox")
+    if not isinstance(config, dict):
+        return False
+    # tox uses the legacy source only when no native configuration is present.
+    if config.keys() == {"legacy_tox_ini"}:
+        legacy = config["legacy_tox_ini"]
+        return isinstance(legacy, str) and _tox_ini_has_commands(legacy)
+
+    env_list = config.get("env_list", config.get("envlist", []))
+    envs = config.get("env", {})
+    base = config.get("env_run_base", {})
+    if (
+        not isinstance(env_list, list)
+        or not isinstance(envs, dict)
+        or not isinstance(base, dict)
+    ):
+        return False
+    for name in env_list or ["py"]:
+        if not isinstance(name, str) or not name:
+            continue
+        env = envs.get(name, {})
+        if not isinstance(env, dict):
+            continue
+        # An explicit base list replaces the implicit env_run_base.
+        inherited = {} if "base" in env else base
+        for key in _TOX_COMMAND_KEYS:
+            commands = env.get(key, inherited.get(key))
+            if isinstance(commands, list) and any(
+                isinstance(argv, list)
+                and argv
+                and isinstance(argv[0], str)
+                and argv[0].strip()
+                for argv in commands
+            ):
+                return True
+    return False
+
+
 def _has_tox_config(name: str, text: str) -> bool:
-    if name == "tox.ini":
-        return _tox_ini_has_commands(text)
     if name == "pyproject.toml":
-        return _toml_has_table(text, "tool", "tox")
-    return _ini_has_section(text, "tox", "tox:tox")
+        return _tox_toml_has_commands(text)
+    return _tox_ini_has_commands(text, "tox:tox" if name == "setup.cfg" else "tox")
 
 
 def unsnapshotted_sources_match(command: VerificationCommand) -> bool:
