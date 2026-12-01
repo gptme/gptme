@@ -187,6 +187,30 @@ A community plugin ``gptme-provider-demonroute`` (with per-model ``ModelMeta``
 including accurate context and pricing) can be installed once published — see
 :doc:`providers-integration` for the plugin path.
 
+
+**Example — Teapot Router** (hosted gateway, account and API key required):
+
+`Teapot Router <https://teapotrouter.com/en>`_ provides an OpenAI-compatible
+endpoint that can use the same named-provider configuration:
+
+.. code-block:: toml
+
+    [[providers]]
+    name = "teapotrouter"
+    base_url = "https://api.teapotrouter.com/v1"
+    api_key_env = "TEAPOTROUTER_API_KEY"
+    default_model = "claude-sonnet-5-5"
+
+Set ``TEAPOTROUTER_API_KEY`` in your environment, then run:
+
+.. code-block:: sh
+
+    gptme "hello" -m teapotrouter/claude-sonnet-5-5
+
+Requests use the gateway account's credits. Check the current model IDs and
+prices on its `pricing page <https://teapotrouter.com/en/pricing>`_. This
+example uses the OpenAI-compatible endpoint.
+
 vLLM and OpenAI-compatible servers
 -----------------------------------
 
