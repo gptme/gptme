@@ -73,6 +73,55 @@ parameter values — are redacted). Declining or
 supplying no input skips the connection; ``mcp test`` exits unsuccessfully. Connecting to a stdio server runs its configured command,
 so approve only project servers you trust.
 
+Servers from other MCP clients
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If you already configured MCP servers in another client, gptme finds them
+without any extra setup. It reads:
+
+- **Claude Code**: user-scope servers in ``~/.claude.json`` (or
+  ``$CLAUDE_CONFIG_DIR/.claude.json``) and local-scope servers for the current
+  workspace. Servers you disabled for the project in Claude Code's ``/mcp`` are
+  skipped.
+- **Codex**: ``[mcp_servers]`` in ``~/.codex/config.toml`` (or ``$CODEX_HOME``),
+  including ``bearer_token_env_var`` and ``env_http_headers``.
+- **Cursor**: ``~/.cursor/mcp.json``.
+- **Claude Desktop**: ``claude_desktop_config.json`` in the platform config
+  directory.
+
+These servers are **discovered, not started**. They never connect when gptme
+starts; they are listed by ``/mcp list`` and ``gptme-util mcp list`` with the
+file they came from, and connect only when you load one with
+``/mcp load <name>`` (which also works when ``[mcp] enabled = false``) or check
+it with ``gptme-util mcp test <name>``. A server defined in gptme's own config
+always wins over one with the same name from another client, and gptme's own
+MCP server is never imported into itself. Imported entries are kept in memory
+only: gptme does not copy them, or any secrets in their ``env`` or
+``headers``, into its config or conversation files.
+
+Some things do not carry over:
+
+- **Logins.** An HTTP server that another client signed in to with OAuth
+  (for example one added with ``claude mcp add --transport http``) goes
+  through gptme's own OAuth flow (see *OAuth for HTTP servers* below) the first time it is loaded.
+  gptme does not read other clients' stored tokens.
+- **claude.ai connectors** (Gmail, Google Drive, ...) belong to your claude.ai
+  account rather than a local config file, so they cannot be imported.
+- **Project files** a repository can ship, such as Claude Code's
+  ``.mcp.json`` or Cursor's ``.cursor/mcp.json``, are not imported. Use a
+  ``gptme.toml`` ``[mcp]`` section, which goes through project trust.
+- Claude Code plugin servers, WebSocket servers and ``headersHelper`` are not
+  supported yet.
+
+Set ``GPTME_MCP_IMPORT`` (environment, or ``MCP_IMPORT`` under ``[env]`` in
+``config.toml``) to control this: ``0`` turns importing off, and a
+comma-separated list such as ``claude-code,codex`` limits it to those clients
+(``claude-code``, ``codex``, ``cursor``, ``claude-desktop``).
+
+Note that the per-server ``enabled = false`` setting works the same way for
+gptme's own servers: a disabled server does not connect at startup, and
+``/mcp load <name>`` starts it on demand.
+
 Management Tool
 ---------------
 
@@ -263,7 +312,7 @@ gptme as an MCP Server
 
 gptme can expose its own tools (shell, Python REPL, file read/save, browser, etc.) as an MCP server so that Claude Desktop, Cursor, and other MCP clients can use them directly.
 
-Quick start for Claude Desktop — add to ``~/.claude/claude_desktop_config.json``:
+Quick start for Claude Desktop — add to ``claude_desktop_config.json`` (``~/Library/Application Support/Claude/`` on macOS, ``%APPDATA%\Claude`` on Windows):
 
 .. code-block:: json
 

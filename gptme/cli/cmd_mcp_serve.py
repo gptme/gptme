@@ -41,7 +41,8 @@ def main(
     Connect this server to Claude Desktop, Cursor, or any MCP-compatible client.
 
     \b
-    Claude Desktop config (~/.claude/claude_desktop_config.json):
+    Claude Desktop config (claude_desktop_config.json; on macOS in
+    ~/Library/Application Support/Claude/):
         {
           "mcpServers": {
             "gptme": {

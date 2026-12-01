@@ -374,6 +374,15 @@ def create_mcp_tools(
 
     # Initialize connections to all servers
     for server_config in server_configs:
+        # A disabled server stays configured (so `/mcp load` can start it on
+        # demand) but must not connect at startup. Explicitly supplied servers
+        # come from a protocol host that already chose them.
+        if (
+            servers is None
+            and not server_config.enabled
+            and server_config.name not in _dynamic_servers
+        ):
+            continue
         client: MCPClient | None = None
         try:
             if clients is None and server_config.name in _dynamic_servers:
@@ -667,6 +676,17 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
     # Check if server is in config
     server_config = next((s for s in config.mcp.servers if s.name == name), None)
 
+    # Then servers discovered in other MCP clients (Claude Code, Codex, ...).
+    # Loading one adds a session-local, enabled copy to user.mcp below; it is
+    # never written to a config file.
+    if not server_config:
+        from ..mcp.imports import enabled_copy, find_imported_server
+
+        imported = find_imported_server(config, name)
+        if imported is not None:
+            logger.info(f"Loading MCP server '{name}' from {imported.source}")
+            server_config = enabled_copy(imported.config)
+
     # A fully-specified override (command or url) is enough to invent a
     # session-local server. Do that before a registry lookup so the documented
     # ``load my-server\n{"command": "uvx", "args": [...]}`` path works for a
@@ -955,10 +975,12 @@ def list_loaded_servers() -> str:
         Formatted list of loaded servers
     """
     from ..mcp.display import redact_url  # lazy: gptme.mcp imports the MCP client
+    from ..mcp.imports import get_imported_servers
 
     config = get_config()
+    imported = get_imported_servers(config)
 
-    if not config.mcp.servers:
+    if not config.mcp.servers and not imported:
         return "No MCP servers configured."
 
     output = ["# Loaded MCP Servers\n"]
@@ -971,6 +993,14 @@ def list_loaded_servers() -> str:
             output.append(f"  Command: `{server.command}`")
         elif server.url:
             output.append(f"  URL: `{redact_url(server.url)}`")
+        output.append("")
+
+    if imported:
+        output.append("# Available from other MCP clients (not started)\n")
+        output.append("Start one with `/mcp load <name>`.\n")
+        for entry in imported:
+            kind = "HTTP" if entry.config.is_http else "stdio"
+            output.append(f"- **{entry.config.name}** ({kind}) from {entry.source}")
         output.append("")
 
     return "\n".join(output)

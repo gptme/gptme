@@ -60,11 +60,18 @@ def _get_local_server_info(name: str) -> str | None:
 
     config = get_config()
     local_server = next((s for s in config.mcp.servers if s.name == name), None)
+    origin = "configured locally"
 
     if not local_server:
-        return None
+        from ..mcp.imports import find_imported_server
 
-    result = f"# {local_server.name} (configured locally)\n\n"
+        imported = find_imported_server(config, name)
+        if imported is None:
+            return None
+        local_server = imported.config
+        origin = f"from {imported.source}, not started; `/mcp load {name}` starts it"
+
+    result = f"# {local_server.name} ({origin})\n\n"
     result += f"**Type:** {'HTTP' if local_server.is_http else 'stdio'}\n"
     result += f"**Enabled:** {'Yes' if local_server.enabled else 'No'}\n\n"
 
@@ -502,7 +509,8 @@ tool = ToolSpec(
 Use mcp to discover, load, inspect, and manage MCP servers:
 - `/mcp search <capability>` finds new servers
 - `/mcp load <server-name>` loads one
-- `/mcp list` shows what is already loaded
+- `/mcp list` shows what is already loaded, plus servers the user configured
+  in other MCP clients (Claude Code, Codex, ...) that can be loaded by name
 
 Do not use mcp to call loaded tools; invoke them directly as
 `<server-name>.<tool-name>`.

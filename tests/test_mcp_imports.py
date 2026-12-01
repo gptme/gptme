@@ -1,0 +1,303 @@
+"""Tests for discovering MCP servers configured in other MCP clients."""
+
+import json
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from gptme.config import Config, MCPConfig, MCPServerConfig
+from gptme.mcp import imports
+from gptme.mcp.imports import (
+    IMPORT_ENV_VAR,
+    discover_servers,
+    enabled_clients,
+    get_imported_servers,
+)
+from gptme.tools.mcp_adapter import (
+    _dynamic_server_tool_names,
+    _dynamic_servers,
+    _mcp_clients,
+    create_mcp_tools,
+    list_loaded_servers,
+    load_mcp_server,
+)
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("APPDATA", str(home / "AppData"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    for var in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", IMPORT_ENV_VAR):
+        monkeypatch.delenv(var, raising=False)
+    imports._file_cache.clear()
+    return home
+
+
+@pytest.fixture(autouse=True)
+def clear_mcp_state():
+    _dynamic_servers.clear()
+    _dynamic_server_tool_names.clear()
+    _mcp_clients.clear()
+    yield
+    _dynamic_servers.clear()
+    _dynamic_server_tool_names.clear()
+    _mcp_clients.clear()
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+
+
+def _names(found) -> list[str]:
+    return [s.config.name for s in found]
+
+
+def test_claude_code_user_and_local_scope(isolated_home: Path, tmp_path: Path):
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": {
+                "shared": {"type": "stdio", "command": "user-cmd"},
+                "remote": {"type": "http", "url": "https://example.com/mcp"},
+                "legacy": {"type": "sse", "url": "https://example.com/events"},
+                "socket": {"type": "ws", "url": "wss://example.com"},
+                "off-here": {"command": "x"},
+            },
+            "projects": {
+                str(workspace): {
+                    "mcpServers": {"shared": {"command": "local-cmd"}},
+                    "disabledMcpServers": ["off-here"],
+                }
+            },
+        },
+    )
+
+    found = discover_servers(["claude-code"], workspace, env={})
+    by_name = {s.config.name: s for s in found}
+
+    # local scope shadows user scope; ws is unsupported; disabled is skipped
+    assert sorted(by_name) == ["legacy", "remote", "shared"]
+    assert by_name["shared"].config.command == "local-cmd"
+    assert "local" in by_name["shared"].source
+    assert by_name["remote"].config.is_http
+    assert by_name["legacy"].config.is_sse
+    # discovered, never started
+    assert all(not s.config.enabled for s in found)
+
+
+def test_claude_config_dir_is_respected(tmp_path: Path):
+    config_dir = tmp_path / "alt"
+    _write_json(config_dir / ".claude.json", {"mcpServers": {"a": {"command": "a"}}})
+    found = discover_servers(
+        ["claude-code"], None, env={"CLAUDE_CONFIG_DIR": str(config_dir)}
+    )
+    assert _names(found) == ["a"]
+
+
+def test_variable_expansion(isolated_home: Path):
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": {
+                "ok": {
+                    "command": "${BIN:-default-bin}",
+                    "args": ["--token", "${TOKEN}"],
+                    "env": {"HOME_DIR": "${userHome}"},
+                },
+                "headers": {
+                    "type": "http",
+                    "url": "https://${HOST}/mcp",
+                    "headers": {"Authorization": "Bearer ${env:TOKEN}"},
+                },
+                "missing": {"command": "x", "args": ["${NOT_SET}"]},
+            }
+        },
+    )
+    found = discover_servers(
+        ["claude-code"], None, env={"TOKEN": "t0k", "HOST": "example.com"}
+    )
+    by_name = {s.config.name: s.config for s in found}
+
+    assert "missing" not in by_name  # never start with a literal ${VAR}
+    assert by_name["ok"].command == "default-bin"
+    assert by_name["ok"].args == ["--token", "t0k"]
+    assert by_name["ok"].env == {"HOME_DIR": str(isolated_home)}
+    assert by_name["headers"].url == "https://example.com/mcp"
+    assert by_name["headers"].headers == {"Authorization": "Bearer t0k"}
+
+
+def test_codex(isolated_home: Path):
+    path = isolated_home / ".codex" / "config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        """
+[mcp_servers.stdio]
+command = "npx"
+args = ["-y", "some-server"]
+env = { A = "1" }
+
+[mcp_servers.off]
+command = "x"
+enabled = false
+
+[mcp_servers.remote]
+url = "https://example.com/mcp"
+bearer_token_env_var = "REMOTE_TOKEN"
+http_headers = { "X-Static" = "s" }
+env_http_headers = { "X-Dynamic" = "DYN" }
+
+[mcp_servers.no_token]
+url = "https://example.com/mcp"
+bearer_token_env_var = "UNSET_TOKEN"
+"""
+    )
+    found = discover_servers(["codex"], None, env={"REMOTE_TOKEN": "r", "DYN": "d"})
+    by_name = {s.config.name: s.config for s in found}
+
+    assert sorted(by_name) == ["remote", "stdio"]
+    assert by_name["stdio"].args == ["-y", "some-server"]
+    assert by_name["stdio"].env == {"A": "1"}
+    assert by_name["remote"].headers == {
+        "X-Static": "s",
+        "X-Dynamic": "d",
+        "Authorization": "Bearer r",
+    }
+
+
+def test_cursor_and_precedence(isolated_home: Path):
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"dup": {"command": "from-claude"}}},
+    )
+    _write_json(
+        isolated_home / ".cursor" / "mcp.json",
+        {
+            "mcpServers": {
+                "dup": {"command": "from-cursor"},
+                "cur": {"url": "https://example.com/mcp"},
+            }
+        },
+    )
+    found = discover_servers(None, None, env={})
+    by_name = {s.config.name: s for s in found}
+
+    assert by_name["dup"].config.command == "from-claude"
+    assert by_name["cur"].client == "cursor"
+
+
+def test_gptme_own_server_is_skipped(isolated_home: Path):
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": {
+                "gptme": {"command": "/usr/local/bin/gptme-mcp-server"},
+                "gptme-uvx": {"command": "uvx", "args": ["gptme-mcp-server"]},
+                "gptme-util": {"command": "gptme-util", "args": ["mcp", "serve"]},
+                "other": {"command": "gptme-util", "args": ["chats", "list"]},
+            }
+        },
+    )
+    assert _names(discover_servers(["claude-code"], None, env={})) == ["other"]
+
+
+def test_broken_config_is_ignored(isolated_home: Path):
+    (isolated_home / ".claude.json").write_text("{not json")
+    assert discover_servers(["claude-code"], None, env={}) == []
+
+
+@pytest.mark.parametrize(
+    ("setting", "expected"),
+    [
+        (None, list(imports.CLIENTS)),
+        ("", list(imports.CLIENTS)),
+        ("0", []),
+        ("none", []),
+        ("codex, claude-code", ["codex", "claude-code"]),
+        ("codex,bogus", ["codex"]),
+    ],
+)
+def test_enabled_clients(setting, expected):
+    assert enabled_clients(setting) == expected
+
+
+def _config_with(servers: list[MCPServerConfig], enabled: bool = True) -> Config:
+    config = Config()
+    config.user.mcp = MCPConfig(enabled=enabled, servers=servers)
+    return config
+
+
+def test_get_imported_servers_respects_config(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"mine": {"command": "a"}, "theirs": {"command": "b"}}},
+    )
+    config = _config_with([MCPServerConfig(name="mine", command="gptme-version")])
+
+    # gptme's own config wins for a name it already defines
+    assert _names(get_imported_servers(config)) == ["theirs"]
+
+    monkeypatch.setenv(IMPORT_ENV_VAR, "0")
+    assert get_imported_servers(config) == []
+
+
+def test_create_mcp_tools_skips_disabled_servers():
+    config = _config_with(
+        [
+            MCPServerConfig(name="on", enabled=True, command="a"),
+            MCPServerConfig(name="off", enabled=False, command="b"),
+        ]
+    )
+    client = MagicMock()
+    tools = MagicMock()
+    tools.tools = []
+    client.connect.return_value = (tools, MagicMock())
+    with patch("gptme.mcp.client.MCPClient", return_value=client):
+        create_mcp_tools(config)
+    assert [c.args[0] for c in client.connect.call_args_list] == ["on"]
+
+
+def test_load_imported_server(isolated_home: Path):
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"theirs": {"command": "their-cmd", "args": ["--x"]}}},
+    )
+    config = _config_with([], enabled=False)
+
+    with patch("gptme.tools.mcp_adapter.get_config", return_value=config):
+        listing = list_loaded_servers()
+    assert "Available from other MCP clients" in listing
+    assert "theirs" in listing
+
+    tool = MagicMock()
+    tool.name = "do"
+    tool.description = "does"
+    tool.inputSchema = {"type": "object", "properties": {}}
+    tool.annotations = None
+    tools = MagicMock()
+    tools.tools = [tool]
+    client = MagicMock()
+    client.connect.return_value = (tools, MagicMock())
+
+    with (
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch("gptme.mcp.client.MCPClient", return_value=client),
+    ):
+        result = load_mcp_server("theirs")
+
+    assert "Successfully loaded" in result, result
+    client.connect.assert_called_once_with("theirs")
+    loaded = next(s for s in config.mcp.servers if s.name == "theirs")
+    assert loaded.enabled
+    assert (loaded.command, loaded.args) == ("their-cmd", ["--x"])
+    # loading enables MCP for the session even if [mcp] enabled = false
+    assert config.mcp.enabled
