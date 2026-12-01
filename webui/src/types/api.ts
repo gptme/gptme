@@ -30,13 +30,21 @@ export interface VoiceStatus {
   default_provider: string | null;
 }
 
-// POST /api/v2/conversations/<id>/voice/session — single-use WebSocket ticket
-export interface VoiceSessionTicket {
-  provider: string;
-  ticket: string;
-  path: string;
-  expires_in: number;
-}
+// POST /api/v2/conversations/<id>/voice/session — single-use WebSocket ticket,
+// or (gateway mode) where to get one from a shared voice gateway
+export type VoiceSessionTicket =
+  | {
+      mode?: undefined;
+      provider: string;
+      ticket: string;
+      path: string;
+      expires_in: number;
+    }
+  | {
+      mode: 'gateway';
+      provider: string;
+      ticket_url: string;
+    };
 
 export interface ServerHealth {
   session_count: number;

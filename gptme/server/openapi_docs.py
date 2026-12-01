@@ -685,12 +685,27 @@ class VoiceSessionRequest(BaseModel):
 
 
 class VoiceSessionResponse(BaseModel):
-    """Single-use ticket for opening the voice WebSocket."""
+    """Single-use ticket for opening the voice WebSocket.
+
+    In gateway mode only ``mode``, ``provider`` and ``ticket_url`` are set.
+    """
 
     provider: str = Field(..., description="Provider the call will use")
-    ticket: str = Field(..., description="Single-use ticket for the WebSocket URL")
-    path: str = Field(..., description="WebSocket path; append ?ticket=<ticket>")
-    expires_in: float = Field(..., description="Seconds until the ticket expires")
+    ticket: str | None = Field(
+        None, description="Single-use ticket for the WebSocket URL"
+    )
+    path: str | None = Field(
+        None, description="WebSocket path; append ?ticket=<ticket>"
+    )
+    expires_in: float | None = Field(
+        None, description="Seconds until the ticket expires"
+    )
+    mode: str | None = Field(
+        None, description="'gateway' when a shared voice gateway takes the call"
+    )
+    ticket_url: str | None = Field(
+        None, description="Gateway mode: endpoint that issues the call's ticket"
+    )
 
 
 class AgentCreateRequest(BaseModel):
