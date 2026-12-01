@@ -311,6 +311,28 @@ def test_resume_explicit_session(populated_logs: tuple[Path, list[Path]], monkey
     assert "session-gamma" in result.output
 
 
+@pytest.mark.parametrize("default_exists_as_file", [False, True])
+def test_resume_explicit_session_does_not_access_default_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, default_exists_as_file: bool
+) -> None:
+    session = _make_session(tmp_path / "archive", "copied-session", task="Resume me")
+    default_logs = tmp_path / "default-logs"
+    if default_exists_as_file:
+        default_logs.write_text("not a directory")
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(default_logs))
+
+    result = CliRunner().invoke(resume, ["--session", str(session), "--output", "json"])
+
+    assert result.exit_code == 0, result.output
+    output = json.loads(result.stdout)
+    assert output["session"] == str(session)
+    assert output["has_task"] is True
+    if default_exists_as_file:
+        assert default_logs.read_text() == "not a directory"
+    else:
+        assert not default_logs.exists()
+
+
 def test_resume_bad_session_path(populated_logs: tuple[Path, list[Path]], monkeypatch):
     logs_dir, _ = populated_logs
     monkeypatch.setattr("gptme.cli.cmd_resume._get_logs_dir", lambda: logs_dir)
