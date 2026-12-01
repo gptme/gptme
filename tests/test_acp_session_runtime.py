@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 import sys
 import threading
 import time
@@ -3458,3 +3459,87 @@ def test_acp_step_clears_sent_mark_unless_interrupted(
         assert _questions_prompted(created, {"q0"}) == ["q0"]
     finally:
         _drop_acp_session(conversation_id, sid)
+
+
+def test_acp_history_only_includes_recent_visible_text() -> None:
+    from gptme.message import Message
+    from gptme.server.session_step import _acp_prompt_with_history
+
+    prompt = Message("user", "Now answer this.")
+    messages = [
+        *(Message("user", f"turn {i}") for i in range(30)),
+        Message("assistant", "private", hide=True),
+        Message("assistant", "status", ui_only=True),
+        Message("user", "voice", metadata={"voice_call": {"call_sid": "fixture"}}),
+        prompt,
+        Message("assistant", "later turn"),
+    ]
+    framed = _acp_prompt_with_history(messages, prompt)
+    assert json.loads(framed.splitlines()[1]) == [
+        {"role": "user", "content": f"turn {i}"} for i in range(6, 30)
+    ]
+    assert framed.endswith(prompt.content)
+
+
+def test_acp_history_keeps_the_tail_within_the_character_budget() -> None:
+    from gptme.message import Message
+    from gptme.server.session_step import _acp_prompt_with_history
+
+    prompt = Message("user", "Now answer this.")
+    messages = [
+        Message("user", "old"),
+        Message("assistant", "discard" + "x" * 16_000),
+        Message("user", "recent"),
+        prompt,
+    ]
+    framed = _acp_prompt_with_history(messages, prompt)
+    assert json.loads(framed.splitlines()[1]) == [
+        {"role": "assistant", "content": "x" * 15_994},
+        {"role": "user", "content": "recent"},
+    ]
+
+
+def test_acp_history_requires_the_original_prompt_in_the_snapshot() -> None:
+    from gptme.message import Message
+    from gptme.server.session_step import _acp_prompt_with_history
+
+    prompt = Message("user", "Now answer this.")
+    assert (
+        _acp_prompt_with_history([Message("user", "later turn")], prompt)
+        == prompt.content
+    )
+
+
+def test_enabling_acp_hands_off_history_in_one_prompt(monkeypatch, client, tmp_path):
+    from gptme.server.api_v2_sessions import SessionManager
+    from gptme.server.session_step import _acp_step
+
+    sid = "sid-enable-acp-history"
+    conversation_id, session, clients = _acp_session_over_log(
+        monkeypatch,
+        client,
+        tmp_path,
+        sid,
+        [
+            ("user", "The previous run was for workspace Orion.", None),
+            ("system", "tool transcript should stay local", None),
+            ("assistant", "I recorded the Orion plan.", None),
+            ("user", "What was the workspace again?", None),
+            ("user", "What should I do next?", None),
+        ],
+    )
+    session.acp_send_history = True
+
+    try:
+        _run(_acp_step(conversation_id, session, tmp_path))
+        calls = [prompt for c in clients for _, prompt in c.prompt_calls]
+        assert len(calls) == 2
+        assert "The previous run was for workspace Orion." in calls[0]
+        assert "I recorded the Orion plan." in calls[0]
+        assert "tool transcript should stay local" not in calls[0]
+        assert calls[0].endswith("What was the workspace again?")
+        assert calls[1] == "What should I do next?"
+    finally:
+        with SessionManager._lock:
+            SessionManager._sessions.pop(sid, None)
+            SessionManager._conversation_sessions[conversation_id].discard(sid)

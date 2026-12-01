@@ -664,6 +664,7 @@ def api_conversation_step(conversation_id: str):
 
             session.use_acp = True
             session.acp_runtime = AcpSessionRuntime(workspace=chat_config.workspace)
+            session.acp_send_history = True
         # Only now that the request is valid: a rejected step keeps approvals.
         superseded = _discard_pending_approvals(conversation_id)
         session.generating = True
