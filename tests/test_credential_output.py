@@ -206,6 +206,10 @@ from gptme.tools.base import ToolUse
         "bash 2>&1 <<< printenv",
         "bash 2>/tmp/err <<< 'env'",
         "bash 2>&1 <<< 'printenv'",
+        # Bash applies the LAST stdin redirection, so the dump after a second
+        # here-string is what runs: `bash <<< : 2>&1 <<< printenv` dumps env.
+        "bash <<< : 2>&1 <<< printenv",
+        "bash <<< 'echo hi' 2>&1 <<< 'printenv'",
         # A child shell must not change how its earlier siblings are checked:
         # the enclosing zsh script still prints the named value on `typeset`.
         "zsh -c 'typeset GITHUB_TOKEN; bash <<EOF\n:\nEOF'",
@@ -367,6 +371,9 @@ def test_credential_output_is_blocked(command, monkeypatch):
         "bash <<< 'echo hi'",
         "cat <<< 'env'",
         "bash 2>&1 <<< 'echo hi'",
+        # The last here-string wins, so a dump before a later benign operand
+        # is not the code bash runs.
+        "bash <<< printenv 2>&1 <<< 'echo MARKER'",
         # A `<<<` inside a comment or heredoc body is not redirect syntax.
         "bash <<'EOF'\n# <<< bash -x\nEOF",
         # With -c or a script operand the here-string is stdin data, not code.

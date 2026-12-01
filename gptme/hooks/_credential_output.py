@@ -30,6 +30,25 @@ _TIMEOUT_DURATION = re.compile(r"(?:\+?[.0-9][0-9A-Za-z.]*|inf(?:inity)?)")
 _REASON = "Credential output blocked: shell tracing or variable-value dump."
 
 
+_REDIRECT_WORDS = frozenset(
+    {"<<<", "<<", "<<-", "<", ">", ">>", "<>", ">|", "&>", "&>>", ">&", "<&"}
+)
+
+
+def _command_words_only(words: list[str]) -> list[str]:
+    """Drop redirection operators and their operands from a command's words.
+
+    `_words` shlex-splits the whole node, so `bash <<< :` yields `["bash",
+    "<<<", ":"]` and the here-string operand looks like a script operand. A
+    shell only reads stdin when nothing after its options is a script, so the
+    redirect tokens must not count as one.
+    """
+    for index, word in enumerate(words):
+        if word in _REDIRECT_WORDS:
+            return words[:index]
+    return words
+
+
 def _words(node: "Node") -> list[str]:
     """Read literal argv after leading assignment nodes, preserving quoted args."""
     text = node.text or b""
@@ -416,16 +435,18 @@ def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None
     return None
 
 
-def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
-    """Detect here-string shell code when the parser dropped the `<<<` operator.
+_QUOTED_WORD_NODES = frozenset(
+    {"heredoc_body", "comment", "string", "raw_string", "ansi_c_string"}
+)
 
-    Only called for a redirected_statement whose body is a shell reading stdin,
-    so a real `<<<` in the statement text feeds that shell. Recover the operand
-    from the raw text because tree-sitter-bash loses it after another redirect.
+
+def _herestring_offsets(node: "Node") -> list[tuple[bytes, int]]:
+    """Return (text, offset) for every `<<<` that is real redirect syntax.
+
     A `<<<` inside a comment, a heredoc body or a quoted word is not redirect
-    syntax, so skip those spans: `bash <<'EOF'\\n# <<< bash -x\\nEOF` runs only
-    a comment, and in `bash --rcfile 'a<<<b' 2>&1 <<< env` the first `<<<` is
-    part of a quoted argument, not the operator that feeds `env`.
+    syntax: `bash <<'EOF'\\n# <<< bash -x\\nEOF` runs only a comment, and in
+    `bash --rcfile 'a<<<b' 2>&1 <<< env` the first `<<<` is part of a quoted
+    argument, not the operator that feeds `env`.
     """
     text = node.text or b""
     excluded: list[tuple[int, int]] = []
@@ -436,20 +457,42 @@ def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
         # redirect operator: `string`/`raw_string` (`"…"`, `'…'`) and
         # `ansi_c_string` (`$'…'`). Missing the ANSI-C spelling let
         # `bash --rcfile $'a<<<b' 2>&1 <<< printenv` hide the real operator.
-        if child.type in {"heredoc_body", "comment"} or "string" in child.type:
+        # Match the node types explicitly: a substring test also matches
+        # `herestring_redirect`, which hid the first real operator in
+        # `bash <<< printenv 2>&1 <<< 'echo MARKER'`.
+        if child.type in _QUOTED_WORD_NODES:
             excluded.append(
                 (child.start_byte - node.start_byte, child.end_byte - node.start_byte)
             )
         pending.extend(child.named_children)
-    idx = -1
+    offsets: list[tuple[bytes, int]] = []
     search_from = 0
     while True:
-        idx = text.find(b"<<<", search_from)
-        if idx < 0:
-            return None
-        if not any(start <= idx < end for start, end in excluded):
-            break
-        search_from = idx + 3
+        index = text.find(b"<<<", search_from)
+        if index < 0:
+            return offsets
+        if not any(start <= index < end for start, end in excluded):
+            offsets.append((text, index))
+        search_from = index + 3
+
+
+def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
+    """Detect here-string shell code when the parser dropped the `<<<` operator.
+
+    Only called for a redirected_statement whose body is a shell reading stdin,
+    so a real `<<<` in the statement text feeds that shell. Recover the operand
+    from the raw text because tree-sitter-bash loses it after another redirect.
+
+    Bash applies the last stdin redirection when a statement has several, so the
+    operand that actually feeds the shell is the one after the LAST `<<<` outside
+    a quoted word, comment or heredoc body. Using the first let
+    `bash <<< : 2>&1 <<< printenv` parse as `:` with a here-string argument, so
+    `printenv` never reached command position and the dump passed.
+    """
+    offsets = _herestring_offsets(node)
+    if not offsets:
+        return None
+    text, idx = offsets[-1]
     operand = text[idx + 3 :].decode().strip()
     try:
         parts = shlex.split(operand)
@@ -476,8 +519,12 @@ def credential_output_reason(
 
     root = _parse_bash(command.encode())
     pending = [root]
+    # tree-sitter Node wrappers are ephemeral, so identity is by span.
+    skip: set[tuple[int, int, str]] = set()
     while pending:
         node = pending.pop()
+        if (node.start_byte, node.end_byte, node.type) in skip:
+            continue
         if node.type == "variable_assignment":
             name = node.child_by_field_name("name")
             if name and name.text == b"BASH_XTRACEFD":
@@ -498,7 +545,7 @@ def credential_output_reason(
                 return reason
         if node.type == "redirected_statement":
             body = node.child_by_field_name("body")
-            words = _unwrap(_words(body)) if body else []
+            words = _unwrap(_command_words_only(_words(body))) if body else []
             if words and PurePosixPath(words[0]).name in _SHELLS:
                 _, _, stdin_code = _shell_options(words[1:])
                 if stdin_code:
@@ -516,6 +563,12 @@ def credential_output_reason(
                                     shell=child_shell,
                                 ):
                                     return reason
+                    # Several here-strings feeding one shell: bash applies the
+                    # last, so an earlier operand the parser did surface is
+                    # overridden and must not decide on its own. Let the raw
+                    # recovery below judge the last operand instead.
+                    if len(_herestring_offsets(node)) > 1 and body is not None:
+                        skip.add((body.start_byte, body.end_byte, body.type))
                     # tree-sitter-bash drops the `<<<` operator when it follows
                     # another redirect: `bash 2>&1 <<< env` parses as an ERROR
                     # plus a plain file_redirect, so the here-string never
