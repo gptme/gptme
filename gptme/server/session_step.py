@@ -18,6 +18,7 @@ import re
 import threading
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import replace
@@ -751,19 +752,64 @@ def _assign_acp_prompt_ids(messages: list[Message]) -> tuple[list[Message], bool
     return updated, changed
 
 
-def _set_acp_prompt_sent(manager: LogManager, prompt_id: str, sent: bool) -> None:
-    """Set or remove the ``acp_prompt_sent`` mark on one prompt (caller writes)."""
-    messages = list(manager.log.messages)
-    for i, m in enumerate(messages):
-        if m.role != "user" or (m.metadata or {}).get("acp_prompt_id") != prompt_id:
-            continue
-        metadata = (m.metadata or {}).copy()
-        if sent:
-            metadata["acp_prompt_sent"] = True
-        else:
-            metadata.pop("acp_prompt_sent", None)
-        messages[i] = replace(m, metadata=metadata)
+def _persist_acp_prompt_ids(manager: LogManager) -> None:
+    """Assign ACP prompt IDs on the active log and store them in every copy.
+
+    IDs are derived from the active log (possibly a compacted view). Writing
+    them through ``manager.log`` would tag only the view: on full history the
+    untagged prompt would then be re-derived to the next ordinal, because its
+    reply already reserves the original ID, and read as unanswered. Prompts
+    in the other copies are matched by timestamp and content, since each copy
+    holds its own message objects.
+    """
+    messages, changed = _assign_acp_prompt_ids(manager.log.messages)
+    if not changed:
+        return
+    # The active log gets its IDs by position, as before.
     manager.log = manager.log.replace(messages=messages)
+    # Other copies hold their own message objects, so match by timestamp and
+    # content. Identical prompts (same timestamp and content) are ambiguous:
+    # leave those to be derived on that copy rather than give both one ID.
+    keys = Counter((m.timestamp, m.content) for m in messages if m.role == "user")
+    ids = {
+        (m.timestamp, m.content): (m.metadata or {})["acp_prompt_id"]
+        for m in messages
+        if m.role == "user"
+        and (m.metadata or {}).get("acp_prompt_id")
+        and keys[(m.timestamp, m.content)] == 1
+    }
+
+    def update(m: Message) -> Message:
+        prompt_id = ids.get((m.timestamp, m.content)) if m.role == "user" else None
+        if prompt_id is None or (m.metadata or {}).get("acp_prompt_id") == prompt_id:
+            return m
+        return replace(m, metadata={**(m.metadata or {}), "acp_prompt_id": prompt_id})
+
+    if not manager.update_messages(update):
+        manager.write()
+
+
+def _set_acp_prompt_sent(manager: LogManager, prompt_id: str, sent: bool) -> None:
+    """Set or remove the ``acp_prompt_sent`` mark on one prompt.
+
+    Updates every stored copy of the branch, not only the active compacted
+    view, so the mark survives a switch to full history.
+    """
+
+    def update(m: Message) -> Message:
+        metadata = m.metadata or {}
+        if m.role != "user" or metadata.get("acp_prompt_id") != prompt_id:
+            return m
+        if bool(metadata.get("acp_prompt_sent")) == sent:
+            return m
+        new = metadata.copy()
+        if sent:
+            new["acp_prompt_sent"] = True
+        else:
+            new.pop("acp_prompt_sent", None)
+        return replace(m, metadata=new)
+
+    manager.update_messages(update)
 
 
 def _save_revoked_acp_reply(
@@ -1068,10 +1114,7 @@ async def _acp_step(
                     # replacement step.
                     acp_runtime.set_on_update(_on_acp_update)
                 manager = LogManager.load(conversation_id, lock=False)
-                messages, ids_changed = _assign_acp_prompt_ids(manager.log.messages)
-                if ids_changed:
-                    manager.log = manager.log.replace(messages=messages)
-                    manager.write()
+                _persist_acp_prompt_ids(manager)
                 user_messages = _acp_prompts(manager.log.messages)
                 session.acp_last_user_msg_index = _acp_answered_cursor(
                     manager.log.messages

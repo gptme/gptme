@@ -3965,11 +3965,6 @@ def test_revoked_reply_follows_its_prompt_in_untagged_full_history(
     monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
     monkeypatch.setattr(SessionManager, "add_event", lambda *a, **k: None)
     manager = LogManager(logdir=tmp_path / "logs" / "conv")
-    manager.append(Message("user", "early"))
-    q0 = Message("user", "q0")
-    manager.append(q0)
-    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
-    manager.switch_view("compacted-001")
     messages, _ = _assign_acp_prompt_ids(manager.log.messages)
     manager.log = manager.log.replace(messages=messages)
     prompt_id = (messages[1].metadata or {})["acp_prompt_id"]
@@ -3983,3 +3978,43 @@ def test_revoked_reply_follows_its_prompt_in_untagged_full_history(
     assert [m.content for m in manager.log] == ["summary", "q0", "a0", "q1"]
     manager.switch_to_master()
     assert [m.content for m in manager.log] == ["early", "q0", "a0", "q1"]
+
+
+def test_acp_prompt_ids_persist_beyond_compacted_view(tmp_path, monkeypatch):
+    """gptme/gptme#5453: an ID assigned under a compacted view reaches full history.
+
+    Before the fix the ID was written only to the view. On full history the
+    untagged prompt was re-derived to the next ordinal (its reply reserves the
+    original), so the prompt read as unanswered and would be answered twice.
+    """
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log, LogManager
+    from gptme.message import Message
+
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    manager = LogManager(logdir=tmp_path / "logs" / "acp-view")
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (prompt_id,) = [
+        m.metadata["acp_prompt_id"]
+        for m in manager.log.messages
+        if m.content == "q0" and m.metadata
+    ]
+    sessions_mod._set_acp_prompt_sent(manager, prompt_id, True)
+    manager.append(
+        Message("assistant", "a0", metadata={"acp_answered_user_id": prompt_id})
+    )
+
+    manager.switch_to_master()
+    sessions_mod._persist_acp_prompt_ids(manager)
+    full = manager.log.messages
+    (q0_full,) = [m for m in full if m.content == "q0"]
+    assert (q0_full.metadata or {}).get("acp_prompt_id") == prompt_id
+    assert (q0_full.metadata or {}).get("acp_prompt_sent") is True
+    assert full.index(q0_full) in sessions_mod._acp_answered_indices(full)
+
+    # The tag is on disk too, not only in memory.
+    reloaded = LogManager.load(manager.logdir.name, lock=False)
+    reloaded.switch_to_master()
+    (q0_disk,) = [m for m in reloaded.log.messages if m.content == "q0"]
+    assert (q0_disk.metadata or {}).get("acp_prompt_id") == prompt_id

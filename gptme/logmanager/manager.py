@@ -1136,47 +1136,62 @@ class LogManager:
             messages=self._branches[branch].messages,
         )
 
-    def revise(self, match: Callable[[Message], bool], content: str) -> bool:
-        """Set the content of the messages ``match`` selects, in place.
+    def update_messages(self, update: Callable[[Message], Message]) -> bool:
+        """Apply ``update`` to every stored copy of the current branch.
 
-        For a revised transcript (a longer final text for an utterance that
-        was already posted), not a user edit: no backup branch is saved.
-        Every stored copy of the current branch is updated (the active
-        compacted view, the branch and its lossless archive), so switching
-        views afterwards keeps the revision. Returns whether anything changed.
+        The copies are the active compacted view, the branch and its lossless
+        archive. Writing through ``self.log`` alone reaches only the active
+        view, so a change made under a view would be lost when the
+        conversation later runs on full history. ``update`` returns its
+        argument unchanged to leave a message alone. No backup branch is
+        saved. Writes, and returns whether anything changed.
         """
 
         changed = False
 
-        def revised(log: Log) -> Log:
+        def updated(log: Log) -> Log:
             nonlocal changed
-            messages = [
-                msg.replace(content=content)
-                if match(msg) and msg.content != content
-                else msg
-                for msg in log.messages
-            ]
+            messages = [update(msg) for msg in log.messages]
             if all(new is old for new, old in zip(messages, log.messages)):
                 return log
             changed = True
             return log.replace(messages=messages)
 
         branch = self.current_branch
-        self._branches[branch] = revised(self._branches[branch])
+        self._branches[branch] = updated(self._branches[branch])
         if self.current_view is not None:
-            self._views[self.current_view] = revised(self._views[self.current_view])
+            self._views[self.current_view] = updated(self._views[self.current_view])
         if self._lossless_log is not None and branch == "main":
-            self._lossless_log = revised(self._lossless_log)
+            self._lossless_log = updated(self._lossless_log)
         if branch in self._branch_lossless_logs:
-            self._branch_lossless_logs[branch] = revised(
+            self._branch_lossless_logs[branch] = updated(
                 self._branch_lossless_logs[branch]
             )
         if changed:
             self.write()
+        return changed
+
+    def revise(self, match: Callable[[Message], bool], content: str) -> bool:
+        """Set the content of the messages ``match`` selects, in place.
+
+        For a revised transcript (a longer final text for an utterance that
+        was already posted), not a user edit: no backup branch is saved.
+        Every stored copy of the current branch is updated (see
+        ``update_messages``), so switching views afterwards keeps the
+        revision. Returns whether anything changed.
+        """
+        changed = self.update_messages(
+            lambda msg: (
+                msg.replace(content=content)
+                if match(msg) and msg.content != content
+                else msg
+            )
+        )
+        if changed:
             # The event log sits beside the branch file: record the branch.
             self._write_event_log(
                 eventlog.EVENT_MESSAGE_EDIT,
-                messages=self._branches[branch].messages,
+                messages=self._branches[self.current_branch].messages,
             )
         return changed
 
