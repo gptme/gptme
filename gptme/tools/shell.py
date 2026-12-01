@@ -3882,7 +3882,11 @@ def _format_block_smart(header: str, cmd: str, lang="") -> str:
     if len(cmd.split("\n")) == 1:
         s += f" `{cmd}`"
     else:
-        s += f"\n```{lang}\n{cmd}\n```"
+        # Use a fence longer than any backtick run in the content, so output
+        # that itself contains ``` (e.g. `cat README.md`) cannot close the block early.
+        longest_run = max((len(m) for m in re.findall(r"`+", cmd)), default=0)
+        fence = "`" * max(3, longest_run + 1)
+        s += f"\n{fence}{lang}\n{cmd}\n{fence}"
     return s
 
 
