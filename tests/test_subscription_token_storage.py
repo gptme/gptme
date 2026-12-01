@@ -63,6 +63,12 @@ def test_token_bytes_are_never_wider_than_0600(tmp_path, monkeypatch, mod, make,
             observed.append(stat.S_IMODE(os.fstat(self._stream.fileno()).st_mode))
             return n
 
+        def flush(self):
+            self._stream.flush()
+
+        def fileno(self):
+            return self._stream.fileno()
+
         def __enter__(self):
             return self
 
