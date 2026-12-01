@@ -280,7 +280,10 @@ class AcpSessionRuntime:
         # prompt is actually in flight; without this, an interrupt's
         # replacement step can send its prompt while the interrupted one still
         # runs, finish first, and save another prompt's text as its own.
-        self._prompt_lock = asyncio.Lock()
+        # The cost: a replacement waits for the interrupted prompt to return,
+        # since interrupting a step does not cancel the agent's turn. Created
+        # with the loop, like ``_start_lock``.
+        self._prompt_lock: asyncio.Lock | None = None
 
         # Starts are serialized on the runtime loop. ``_starts_entering``
         # counts callers inside a start on that loop (including ones waiting for
@@ -396,6 +399,7 @@ class AcpSessionRuntime:
             # bound to one loop, so it is created with the loop and discarded
             # with it.
             self._start_lock = asyncio.Lock()
+            self._prompt_lock = asyncio.Lock()
             return loop, calls
 
     def _stop_loop(self, join_timeout: float = 5.0) -> None:
@@ -749,8 +753,11 @@ class AcpSessionRuntime:
 
         client = self._client
         buffer: list[str] = []
+        lock = self._prompt_lock
+        if lock is None:  # pragma: no cover - _run_on_loop creates it
+            raise ConnectionError("ACP runtime loop is not running")
         try:
-            async with self._prompt_lock:
+            async with lock:
                 with self._callback_lock:
                     self._stream_buffers.append(buffer)
                     client.set_on_update(self._dispatch_update)
@@ -759,14 +766,14 @@ class AcpSessionRuntime:
                 )
         finally:
             with self._callback_lock:
-                # Drop this prompt's buffer by identity; an earlier turn may
-                # have already removed its own.
+                # Drop this prompt's buffer by identity; a prompt cancelled
+                # while waiting for the lock never added one.
                 try:
                     self._stream_buffers.remove(buffer)
                 except ValueError:
                     pass
                 # Hand the callback back only once no prompt is left to forward
-                # for; a concurrent prompt keeps the dispatcher installed.
+                # for; a waiter cancelled here must not detach the running one.
                 if not self._stream_buffers and self._client is not None:
                     self._client.set_on_update(self._on_update)
 
@@ -780,7 +787,7 @@ class AcpSessionRuntime:
         chunks = list(iter_text_from_acp_update(update))
         with self._callback_lock:
             if chunks and self._stream_buffers:
-                # Turns complete in order, so the oldest in-flight prompt owns it.
+                # ``_prompt_lock`` keeps this to the one prompt in flight.
                 self._stream_buffers[0].extend(chunks)
             callback = self._on_update
         if callback is not None:

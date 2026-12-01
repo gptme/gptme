@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextvars
 import json
 import sys
@@ -234,6 +235,7 @@ class _OverlappedClient(_DummyClient):
 
     def __init__(self, workspace: Path, **kwargs: Any) -> None:
         super().__init__(workspace, **kwargs)
+        self.q0_started = threading.Event()
         self.release_q0 = threading.Event()
 
     async def prompt(
@@ -243,7 +245,9 @@ class _OverlappedClient(_DummyClient):
         assert self._on_update is not None
         if message == "q0":
             await self._on_update(session_id, {"text": "head "})
-            assert self.release_q0.wait(timeout=5)
+            self.q0_started.set()
+            # Wait off the loop: the replacement must be free to run meanwhile.
+            assert await asyncio.to_thread(self.release_q0.wait, 5)
             await self._on_update(session_id, {"text": "tail"})
         else:
             await self._on_update(session_id, {"text": "one"})
@@ -270,11 +274,10 @@ def test_runtime_serializes_concurrent_prompts(monkeypatch, tmp_path):
 
     loop = runtime._ensure_loop()
     f0 = asyncio.run_coroutine_threadsafe(runtime.prompt("q0"), loop)
+    assert created[0].q0_started.wait(timeout=5)
     f1 = asyncio.run_coroutine_threadsafe(runtime.prompt("q1"), loop)
-    deadline = time.monotonic() + 5
-    while not f1.done() and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert not f1.done(), "replacement prompt returned while q0 still in flight"
+    done, _ = concurrent.futures.wait([f1], timeout=0.5)
+    assert not done, "replacement prompt returned while q0 still in flight"
 
     created[0].release_q0.set()
     text0, _raw0 = f0.result(timeout=5)
