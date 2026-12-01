@@ -680,6 +680,11 @@
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.codeblock.Codeblock.to_xml"><code class="docutils literal notranslate"><span class="pre">Codeblock.to_xml()</span></code></a></li>
 </ul>
 </li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.codeblock.UnterminatedHeredoc"><code class="docutils literal notranslate"><span class="pre">UnterminatedHeredoc</span></code></a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.codeblock.UnterminatedHeredoc.__init__"><code class="docutils literal notranslate"><span class="pre">UnterminatedHeredoc.__init__()</span></code></a></li>
+</ul>
+</li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.codeblock.find_unterminated_heredocs"><code class="docutils literal notranslate"><span class="pre">find_unterminated_heredocs()</span></code></a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#logmanager">LogManager</a><ul class="pst-show_toc_level nav section-nav flex-column">
@@ -955,6 +960,27 @@ per conversation, creating ~97% of all trace spans (see Issue #199).</p>
 <dd><p>Converts codeblock to XML with proper escaping.</p>
 </dd></dl>
 
+</dd></dl>
+
+<dl class="py class">
+<dt class="sig sig-object py" id="gptme.codeblock.UnterminatedHeredoc">
+<em class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></em><span class="sig-prename descclassname"><span class="pre">gptme.codeblock.</span></span><span class="sig-name descname"><span class="pre">UnterminatedHeredoc</span></span><a class="headerlink" href="#gptme.codeblock.UnterminatedHeredoc" title="Link to this definition">#</a></dt>
+<dd><p>A shell block dropped because its heredoc never reached its delimiter.</p>
+<dl class="py method">
+<dt class="sig sig-object py" id="gptme.codeblock.UnterminatedHeredoc.__init__">
+<span class="sig-name descname"><span class="pre">__init__</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">lang</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span></em>, <em class="sig-param"><span class="n"><span class="pre">line</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span></em>, <em class="sig-param"><span class="n"><span class="pre">delimiter</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span></span><a class="headerlink" href="#gptme.codeblock.UnterminatedHeredoc.__init__" title="Link to this definition">#</a></dt>
+<dd></dd></dl>
+
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="gptme.codeblock.find_unterminated_heredocs">
+<span class="sig-prename descclassname"><span class="pre">gptme.codeblock.</span></span><span class="sig-name descname"><span class="pre">find_unterminated_heredocs</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">markdown</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><span class="pre">list</span></a><span class="p"><span class="pre">[</span></span><a class="reference internal" href="#gptme.codeblock.UnterminatedHeredoc" title="gptme.codeblock.UnterminatedHeredoc"><span class="pre">UnterminatedHeredoc</span></a><span class="p"><span class="pre">]</span></span></span></span><a class="headerlink" href="#gptme.codeblock.find_unterminated_heredocs" title="Link to this definition">#</a></dt>
+<dd><p>Return shell blocks whose unterminated heredoc swallowed the rest of a message.</p>
+<p>Such a block, and every code block after it, is not extracted by
+<a class="reference internal" href="#gptme.codeblock.Codeblock.iter_from_markdown" title="gptme.codeblock.Codeblock.iter_from_markdown"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Codeblock.iter_from_markdown()</span></code></a>. Fences can still be balanced, so this
+cannot be derived from fence counts. Call once per complete message, not
+from the hot parsing path.</p>
 </dd></dl>
 
 </section>
@@ -1472,6 +1498,11 @@ never dropped regardless of TTL.</p>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.codeblock.Codeblock.to_xml"><code class="docutils literal notranslate"><span class="pre">Codeblock.to_xml()</span></code></a></li>
 </ul>
 </li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.codeblock.UnterminatedHeredoc"><code class="docutils literal notranslate"><span class="pre">UnterminatedHeredoc</span></code></a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.codeblock.UnterminatedHeredoc.__init__"><code class="docutils literal notranslate"><span class="pre">UnterminatedHeredoc.__init__()</span></code></a></li>
+</ul>
+</li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.codeblock.find_unterminated_heredocs"><code class="docutils literal notranslate"><span class="pre">find_unterminated_heredocs()</span></code></a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#logmanager">LogManager</a><ul class="pst-show_toc_level nav section-nav flex-column">
