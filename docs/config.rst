@@ -73,7 +73,7 @@ Here is an example:
     # Optional: set a default model (formal alternative to the MODEL env var)
     #default = "anthropic/claude-sonnet-4-6"
     # Optional: curate favorites shown prominently in model pickers (e.g. web UI)
-    #favorites = ["anthropic/claude-sonnet-4-6", "openai/gpt-4o", "openrouter/google/gemini-2.0-flash"]
+    #favorites = ["anthropic/claude-sonnet-4-6", "openai/gpt-4o", "openrouter/google/gemini-3.8-flash"]
 
 The ``user`` section configures user identity:
 
