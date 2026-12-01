@@ -752,7 +752,7 @@ def test_model_only_switch_to_unresolvable_model_still_rejected(client):
     assert saved["reasoning_effort"] == "low"
 
 
-def test_acp_model_only_switch_resets_inherited_effort(client):
+def test_acp_model_only_switch_keeps_saved_effort(client):
     from unittest.mock import MagicMock, patch
 
     from gptme.server.session_models import SessionManager
@@ -777,7 +777,11 @@ def test_acp_model_only_switch_resets_inherited_effort(client):
         )
     assert response.status_code == 200, response.get_json()
     acp_dispatch.assert_called_once()
-    assert _saved_effort(client, cid) == ""
+    # ACP cannot carry an effort, but that is a transport limit: the
+    # conversation-wide effort stays saved for non-ACP clients.
+    assert _saved_effort(client, cid) == "low"
+    saved = client.get(f"/api/v2/conversations/{cid}/config").get_json()["chat"]
+    assert saved["model"] == "openai/o4-mini"
 
 
 def test_acp_explicit_effort_still_rejected(client):
