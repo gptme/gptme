@@ -212,6 +212,7 @@ def test_shared_directory_budget(
     for index in range(30):
         (secret_tree / "config" / f"file{index}.txt").touch()
     monkeypatch.setattr(_secret_reach, "_LIMIT", 10)
+    monkeypatch.setattr(_secret_reach, "_NAME_LIMIT", 10)
     real_scandir = os.scandir
     visited = []
 
@@ -234,10 +235,10 @@ def test_shared_directory_budget(
             return entry
 
     monkeypatch.setattr(_secret_reach.os, "scandir", CountingScan)
-    # The budget still bounds scanning. An unmatched glob left unresolved by
-    # budget exhaustion now fails closed (lexical refusal) rather than passing.
+    # The entry and name budgets bound scanning. A glob still unresolved when
+    # both run out fails closed (lexical refusal) rather than passing.
     assert _find_secret_path_in_cmd("cat config/nomatch*") is not None
-    assert len(visited) <= 10
+    assert len(visited) <= 20
 
 
 def test_exhausted_budget_does_not_hide_a_pending_reader_glob(
@@ -375,22 +376,60 @@ def test_one_literal_directory_scan_does_not_starve_the_next(
 
 
 @pytest.mark.parametrize("flag", ["-l", "-c", "-q", "--files-with-matches"])
-def test_filename_only_glob_search_is_not_refused(secret_tree: Path, flag: str) -> None:
+def test_filename_only_glob_search_is_not_refused(
+    secret_tree: Path, flag: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
     # -l/-L list filenames, -c prints counts and -q is quiet; none can print a
     # value, so an unresolvable glob there is not worth refusing.
+    monkeypatch.setattr(_secret_reach, "_NAME_LIMIT", 100)
     (secret_tree / "big").mkdir()
     for index in range(300):
         (secret_tree / "big" / f"junk{index:03d}.txt").touch()
     assert _find_secret_path_in_cmd(f"grep {flag} TOKEN big/nomatch*") is None
 
 
-def test_value_printing_glob_search_still_fails_closed(secret_tree: Path) -> None:
+def test_value_printing_glob_search_still_fails_closed(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
     # The positive control for the filename-only exception: a plain search that
-    # cannot resolve its glob is still refused.
+    # cannot resolve its glob (both budgets spent) is still refused.
+    monkeypatch.setattr(_secret_reach, "_NAME_LIMIT", 100)
     (secret_tree / "big").mkdir()
     for index in range(300):
         (secret_tree / "big" / f"junk{index:03d}.txt").touch()
     assert _find_secret_path_in_cmd("grep TOKEN big/nomatch*") is not None
+
+
+@pytest.mark.parametrize(
+    "command", ["cat logs/*.log", "sort logs/*.log", "cat */README.md"]
+)
+def test_ordinary_glob_over_a_large_directory_is_not_refused(
+    secret_tree: Path, command: str
+) -> None:
+    # The entry budget runs out in a 300-entry directory, but listing its names
+    # finds every match, so a glob with no secret match is not refused.
+    (secret_tree / "logs").mkdir()
+    for index in range(300):
+        (secret_tree / "logs" / f"junk{index:03d}.txt").touch()
+        (secret_tree / f"dir{index:03d}").mkdir()
+    (secret_tree / "logs" / "app.log").write_text("synthetic log\n")
+    (secret_tree / "dir000" / "README.md").write_text("synthetic readme\n")
+    assert _find_secret_path_in_cmd(command) is None
+
+
+def test_symlinked_secret_past_the_entry_budget_is_found(secret_tree: Path) -> None:
+    # A pattern that cannot spell a secret can still match a link to one, so
+    # matches past the entry budget must be checked, not assumed harmless.
+    (secret_tree / "logs").mkdir()
+    for index in range(300):
+        (secret_tree / "logs" / f"junk{index:03d}.txt").touch()
+    os.symlink(secret_tree / "config" / "client.pem", secret_tree / "logs" / "zz.log")
+    found = _find_secret_path_in_cmd("cat logs/*.log")
+    assert found is not None and found.endswith("zz.log")
 
 
 def test_backtracking_pattern_is_not_executed(

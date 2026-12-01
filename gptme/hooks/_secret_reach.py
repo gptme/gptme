@@ -18,6 +18,9 @@ from pathlib import Path
 from ._credential_output import _unwrap, _words
 
 _LIMIT = 256
+# Names a command's globs may list after the entry budget runs out. Every
+# match is then checked (about 70us each), so this bounds the guard's latency.
+_NAME_LIMIT = 16384
 _READERS = {
     "cat",
     "head",
@@ -57,6 +60,7 @@ class _Budget:
     # Shallow recursive scans may exhaust the budget too; that is pre-existing
     # behaviour and must stay distinguishable from an unresolved operand.
     expansion_truncated: bool = False
+    names_remaining: int = field(default_factory=lambda: _NAME_LIMIT)
 
     def entries(self, directory: str) -> Iterator[os.DirEntry[str]]:
         try:
@@ -680,22 +684,56 @@ def _expand(
         if component == os.sep:
             continue
         component = _bash_glob_pattern(component)
-        next_paths = []
+        next_paths: list[str] = []
         for parent in paths:
             if glob.has_magic(component):
+                first = len(next_paths)
                 for entry in budget.entries(parent):
                     if entry.name.startswith(".") and not component.startswith("."):
                         continue
                     if fnmatch.fnmatchcase(entry.name, component):
                         next_paths.append(entry.path)
                 if budget.remaining <= 0:
-                    budget.expansion_truncated = True
+                    # The listing may have stopped mid-directory. Finish it by
+                    # name: every match must still be checked, because a
+                    # harmless-looking match (logs/x.log) can be a symlink to
+                    # a secret. Only fail closed if the names cap runs out too.
+                    matches = _matching_names(parent, component, budget)
+                    if matches is None:
+                        budget.expansion_truncated = True
+                    else:
+                        next_paths[first:] = matches
             else:
                 candidate = os.path.join(parent, component)
                 if os.path.lexists(candidate):
                     next_paths.append(candidate)
         paths = next_paths
     yield from paths
+
+
+def _matching_names(parent: str, component: str, budget: _Budget) -> list[str] | None:
+    """Every entry of ``parent`` matching ``component``, listed by name only.
+
+    Spends the command's name budget; returns None once it runs out, so the
+    caller cannot conclude that an unlisted entry does not match.
+    """
+    matches: list[str] = []
+    try:
+        with os.scandir(parent) as entries:
+            while budget.names_remaining > 0:
+                entry = next(entries, None)
+                if entry is None:
+                    return matches
+                budget.names_remaining -= 1
+                if entry.name.startswith(".") and not component.startswith("."):
+                    continue
+                if fnmatch.fnmatchcase(entry.name, component):
+                    matches.append(entry.path)
+    except OSError:
+        return matches
+    # Cap reached: like the entry budget, this may also fire when the
+    # directory ended exactly here, which fails closed (the safe direction).
+    return None
 
 
 def _shallow_files(
