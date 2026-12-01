@@ -567,6 +567,37 @@ describe('isSystemSuccessContent', () => {
       expect(screen.queryByText(/model account has no credits/)).not.toBeInTheDocument();
     });
 
+    it('follows saved-log neighbours that change after the row has mounted', () => {
+      // The row first mounts before step roles hide the error, and a retried
+      // reply is appended later: both only arrive as new props.
+      const message$ = observable<Message>(prompt);
+      const refusal$ = observable<Message | undefined>(refusal);
+      const answer: Message = { role: 'assistant', content: 'hi', timestamp: '2026-11-29T07:48Z' };
+      const row = (next$?: typeof refusal$, after?: Array<Message>) => (
+        <SettingsProvider>
+          <ChatMessage
+            message$={message$}
+            nextLogMessage$={next$}
+            messagesAfterNextLog$={after && observable<Array<Message> | undefined>(after)}
+            conversationId="test-conversation"
+          />
+        </SettingsProvider>
+      );
+      const error = () => screen.queryByText(/model account has no credits/);
+
+      const view = render(row());
+      expect(error()).not.toBeInTheDocument();
+      view.rerender(row(refusal$));
+      expect(error()).toBeInTheDocument();
+      view.rerender(row(refusal$, [answer]));
+      expect(error()).not.toBeInTheDocument();
+      view.rerender(row(refusal$));
+      expect(error()).toBeInTheDocument();
+      // Expanding the step group shows the error row itself, so drop the copy
+      view.rerender(row());
+      expect(error()).not.toBeInTheDocument();
+    });
+
     it('skips a second failed retry before finding the answer', () => {
       // A retry that fails again appends another `Error:` system message:
       // user, Error(402), Error(402), assistant. The turn was answered.
