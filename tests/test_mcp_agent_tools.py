@@ -138,5 +138,6 @@ async def test_call_tool_through_server_does_not_spawn_shell(monkeypatch) -> Non
         ),
     )
     result = await server._server.request_handlers[types.CallToolRequest](req)
+    assert isinstance(result.root, types.CallToolResult)
     assert any("pong" in c.text for c in result.root.content if hasattr(c, "text"))
     assert server._shell_session is None
