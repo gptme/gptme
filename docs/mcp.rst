@@ -114,7 +114,8 @@ Some things do not carry over:
   supported yet.
 
 Set ``GPTME_MCP_IMPORT`` (environment, or ``MCP_IMPORT`` under ``[env]`` in
-``config.toml``) to control this: ``0`` turns importing off, and a
+``config.toml``) to control this: ``0`` turns importing off, ``1`` (or unset)
+imports from every client, and a
 comma-separated list such as ``claude-code,codex`` limits it to those clients
 (``claude-code``, ``codex``, ``cursor``, ``claude-desktop``).
 

@@ -9,10 +9,13 @@ Imported servers are *discovered, not started*: they never connect at startup.
 They show up in ``/mcp list`` and ``gptme-util mcp list``, and connect only when
 loaded with ``/mcp load <name>`` or tested with ``gptme-util mcp test <name>``.
 
-They are deliberately kept out of :attr:`gptme.config.Config.mcp`. That merged
-config is snapshotted into conversation config files, and imported entries can
-carry another client's secrets (``env`` and ``headers`` values), which must not
-be written anywhere by gptme.
+Discovered servers are deliberately kept out of :attr:`gptme.config.Config.mcp`.
+That merged config is snapshotted into conversation config files, and imported
+entries can carry another client's secrets (``env`` and ``headers`` values),
+which must not be written anywhere by gptme. Loading one adds an enabled copy
+to the in-memory user layer for the current process only, the same way
+registry and override loads do; the snapshot paths build a fresh config from
+disk, so that copy is never persisted.
 
 Only user-written, user-level config is read. Project files that a cloned repo
 could supply (``.mcp.json``, ``.cursor/mcp.json``) are not imported. Logins are
@@ -21,7 +24,8 @@ goes through gptme's own OAuth flow on first connect.
 
 Set ``GPTME_MCP_IMPORT`` to control discovery:
 
-- unset or empty: import from every supported client
+- unset, empty, or ``1`` / ``true`` / ``on`` / ``yes`` / ``all``: import from
+  every supported client
 - ``0`` / ``false`` / ``off`` / ``none``: disable importing
 - a comma-separated list of client ids (``claude-code,codex``): only those
 """
@@ -50,6 +54,7 @@ logger = logging.getLogger(__name__)
 
 IMPORT_ENV_VAR = "GPTME_MCP_IMPORT"
 _DISABLED_VALUES = {"0", "false", "off", "no", "none"}
+_ALL_VALUES = {"1", "true", "on", "yes", "all"}
 
 
 @dataclass(frozen=True)
@@ -375,13 +380,14 @@ def _is_gptme_server(server: MCPServerConfig) -> bool:
 
 def enabled_clients(setting: str | None) -> list[str]:
     """Parse ``GPTME_MCP_IMPORT`` into the client ids to import from."""
-    if setting is None or not setting.strip():
+    value = (setting or "").strip().lower()
+    if not value or value in _ALL_VALUES:
         return list(CLIENTS)
-    if setting.strip().lower() in _DISABLED_VALUES:
+    if value in _DISABLED_VALUES:
         return []
     clients = []
-    for item in setting.split(","):
-        client = item.strip().lower()
+    for item in value.split(","):
+        client = item.strip()
         if not client:
             continue
         if client not in CLIENTS:

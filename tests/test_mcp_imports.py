@@ -217,6 +217,9 @@ def test_broken_config_is_ignored(isolated_home: Path):
     [
         (None, list(imports.CLIENTS)),
         ("", list(imports.CLIENTS)),
+        ("1", list(imports.CLIENTS)),
+        ("true", list(imports.CLIENTS)),
+        ("All", list(imports.CLIENTS)),
         ("0", []),
         ("none", []),
         ("codex, claude-code", ["codex", "claude-code"]),
