@@ -75,6 +75,10 @@ def _run_until_complete_bounded(
         )
 
 
+class AcpPromptNotSent(Exception):
+    """``prompt()``'s ``on_send`` declined: the prompt never reached the agent."""
+
+
 class _LoopCalls:
     """Book-keeping for calls submitted to one runtime loop.
 
@@ -727,11 +731,22 @@ class AcpSessionRuntime:
                 self.set_on_update(None)
 
     async def prompt(
-        self, message: str, max_tokens: int | None = None
+        self,
+        message: str,
+        max_tokens: int | None = None,
+        on_send: Callable[[], bool] | None = None,
     ) -> tuple[str, Any]:
-        """Send prompt to ACP session and return extracted text + raw response."""
+        """Send prompt to ACP session and return extracted text + raw response.
+
+        ``on_send`` runs once this prompt holds the prompt lock, right before it
+        is sent, so a caller can record the send only when it really happens
+        (a prompt may wait for an earlier one to return). If it returns False
+        the prompt is not sent and ``AcpPromptNotSent`` is raised.
+        """
         try:
-            return await self._run_on_loop(self._prompt_impl, message, max_tokens)
+            return await self._run_on_loop(
+                self._prompt_impl, message, max_tokens, on_send
+            )
         except BaseException:
             # A lazy start enters through ``_start_impl``; a failed entry must
             # not leak the dedicated loop of a runtime that never became ready.
@@ -739,7 +754,10 @@ class AcpSessionRuntime:
             raise
 
     async def _prompt_impl(
-        self, message: str, max_tokens: int | None
+        self,
+        message: str,
+        max_tokens: int | None,
+        on_send: Callable[[], bool] | None = None,
     ) -> tuple[str, Any]:
         if self._client is None or self._session_id is None:
             await self._start_impl()
@@ -758,6 +776,8 @@ class AcpSessionRuntime:
             raise ConnectionError("ACP runtime loop is not running")
         try:
             async with lock:
+                if on_send is not None and not on_send():
+                    raise AcpPromptNotSent
                 with self._callback_lock:
                     self._stream_buffers.append(buffer)
                     client.set_on_update(self._dispatch_update)

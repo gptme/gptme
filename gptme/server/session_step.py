@@ -42,6 +42,9 @@ from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
 from ..util.workspace import set_workspace_cwd
 from .acp_session_runtime import (
+    AcpPromptNotSent,
+)
+from .acp_session_runtime import (
     iter_text_from_acp_update as _iter_text_from_acp_update,
 )
 from .api_v2_common import (
@@ -1085,18 +1088,28 @@ async def _acp_step(
 
             for absolute_index, user_msg in pending_user_messages:
                 prompt_id = prompt_ids[absolute_index]
-                # Mark the prompt as sent before the agent can act on it. An
-                # interrupt can start a replacement step while prompt() is still
-                # awaiting, so marking afterwards would be too late.
-                with (
-                    SessionManager.conversation_lock(conversation_id),
-                    session.step_lock,
-                ):
+                with session.step_lock:
                     if session.step_seq != my_step_seq:
                         return
-                    manager = LogManager.load(conversation_id, lock=False)
-                    _set_acp_prompt_sent(manager, prompt_id, True)
-                    manager.write()
+
+                def _mark_sent(prompt_id: str = prompt_id) -> bool:
+                    # Mark the prompt as sent before the agent can act on it,
+                    # but only once it is really being sent: the runtime runs
+                    # this after the prompt lock, which an interrupted prompt
+                    # can hold for its whole turn. A mark set while queued
+                    # would outlive a restart or a second interrupt and the
+                    # prompt would be skipped though the agent never saw it.
+                    with (
+                        SessionManager.conversation_lock(conversation_id),
+                        session.step_lock,
+                    ):
+                        if session.step_seq != my_step_seq:
+                            return False
+                        manager = LogManager.load(conversation_id, lock=False)
+                        _set_acp_prompt_sent(manager, prompt_id, True)
+                        manager.write()
+                        return True
+
                 prompt = (
                     _acp_prompt_with_history(transcript, user_msg)
                     if session.acp_send_history
@@ -1104,8 +1117,12 @@ async def _acp_step(
                 )
                 try:
                     text, _raw = await acp_runtime.prompt(
-                        prompt, max_tokens=effective_max_tokens
+                        prompt, max_tokens=effective_max_tokens, on_send=_mark_sent
                     )
+                except AcpPromptNotSent:
+                    # Revoked while queued: nothing was sent or marked, so the
+                    # owning step sends this prompt.
+                    return
                 except Exception:
                     # A prompt that failed on its own is retried by a later step;
                     # one whose step was interrupted keeps the mark.

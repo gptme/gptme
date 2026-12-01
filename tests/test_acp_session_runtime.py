@@ -3626,6 +3626,71 @@ def test_acp_step_interrupted_reply_is_saved_but_not_followed_by_next_prompt(
         _drop_acp_session(conversation_id, sid)
 
 
+def test_acp_step_revoked_while_queued_leaves_prompt_unsent(
+    monkeypatch, client: FlaskClient, tmp_path
+):
+    """A replacement step interrupted while its prompt waits behind the
+    interrupted one never sends it, and leaves it unmarked for the next step."""
+    import asyncio
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import LogManager
+
+    sid = "sid-revoked-queued"
+    conversation_id, session, created = _acp_session_over_log(
+        monkeypatch,
+        client,
+        tmp_path,
+        sid,
+        [("user", "q0", None), ("user", "q1", None)],
+    )
+
+    async def scenario() -> list[str]:
+        first_started = threading.Event()
+        first_may_finish = threading.Event()
+        sent: list[str] = []
+
+        async def slow_prompt(self, session_id, message, max_tokens=None):
+            sent.append(message)
+            first_started.set()
+            while not first_may_finish.is_set():
+                await asyncio.sleep(0.01)
+            return SimpleNamespace(output=[_DummyBlock("zero")])
+
+        monkeypatch.setattr(_DummyClient, "prompt", slow_prompt)
+        first = asyncio.create_task(
+            sessions_mod._acp_step(conversation_id, session, tmp_path)
+        )
+        while not first_started.is_set():
+            await asyncio.sleep(0.01)
+        with session.step_lock:
+            session.step_seq += 1
+            session.generating = True
+        second = asyncio.create_task(
+            sessions_mod._acp_step(conversation_id, session, tmp_path)
+        )
+        await asyncio.sleep(0.1)
+        # A second interrupt revokes the replacement while it is queued.
+        with session.step_lock:
+            session.step_seq += 1
+        first_may_finish.set()
+        await first
+        await second
+        return sent
+
+    sent = _run(scenario())
+    assert sent == ["q0"]
+    messages = LogManager.load(conversation_id, lock=False).log.messages
+    q1 = next(m for m in messages if m.role == "user" and m.content == "q1")
+    assert not (q1.metadata or {}).get("acp_prompt_sent")
+    assert not any(
+        m.role == "assistant"
+        and (m.metadata or {}).get("acp_answered_user_id")
+        == (q1.metadata or {}).get("acp_prompt_id")
+        for m in messages
+    )
+
+
 def test_acp_step_replacement_reply_excludes_interrupted_prompt_tail(
     monkeypatch, client: FlaskClient, tmp_path
 ):
@@ -3695,6 +3760,13 @@ def test_acp_step_replacement_reply_excludes_interrupted_prompt_tail(
         # agent still runs that turn, and updates carry no prompt id.
         await asyncio.sleep(0.1)
         assert not second_started.is_set()
+        # Queued is not sent: a restart now must still send q1 later.
+        queued = LogManager.load(conversation_id, lock=False).log.messages
+        assert not any(
+            (m.metadata or {}).get("acp_prompt_sent")
+            for m in queued
+            if m.content == "q1"
+        )
         first_may_finish.set()
         await first
         await wait_for(second_started)
