@@ -4018,3 +4018,104 @@ def test_acp_prompt_ids_persist_beyond_compacted_view(tmp_path, monkeypatch):
     reloaded.switch_to_master()
     (q0_disk,) = [m for m in reloaded.log.messages if m.content == "q0"]
     assert (q0_disk.metadata or {}).get("acp_prompt_id") == prompt_id
+
+
+def _acp_view_manager(tmp_path, monkeypatch, name="acp-copies"):
+    from gptme.logmanager import LogManager
+
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    return LogManager(logdir=tmp_path / "logs" / name)
+
+
+def _ids(messages, content):
+    return [
+        (m.metadata or {}).get("acp_prompt_id")
+        for m in messages
+        if m.content == content
+    ]
+
+
+def test_acp_prompt_id_not_copied_to_duplicates_outside_the_view(tmp_path, monkeypatch):
+    """Two identical prompts in full history, one kept by the view: neither
+    branch copy may take the kept prompt's ID, and a stored ID is never replaced."""
+    from datetime import datetime, timezone
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    ts = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    manager.append(
+        Message("user", "same", timestamp=ts, metadata={"acp_prompt_id": "old"})
+    )
+    later = Message("user", "same", timestamp=ts)
+    manager.append(later)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), later]))
+    manager.switch_view("compacted-001")
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (view_id,) = _ids(manager.log.messages, "same")
+    assert view_id
+    manager.switch_to_master()
+    assert _ids(manager.log.messages, "same") == ["old", None]
+
+
+def test_acp_prompt_ids_copied_when_none_is_new(tmp_path, monkeypatch):
+    """A log saved before IDs were copied: tagged view, untagged branch."""
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.switch_view("compacted-001")
+    messages, _ = sessions_mod._assign_acp_prompt_ids(manager.log.messages)
+    manager.log = manager.log.replace(messages=messages)
+    manager.write()
+    (prompt_id,) = _ids(manager.log.messages, "q0")
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    manager.switch_to_master()
+    assert _ids(manager.log.messages, "q0") == [prompt_id]
+
+
+def test_acp_prompt_ids_reach_inactive_views(tmp_path, monkeypatch):
+    """Running on full history tags the prompt in a stored view too, so
+    switching back to that view does not re-derive a different ID."""
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.switch_to_master()
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (prompt_id,) = _ids(manager.log.messages, "q0")
+    manager.switch_view("compacted-001")
+    assert _ids(manager.log.messages, "q0") == [prompt_id]
+
+
+def test_acp_prompt_sent_clear_is_saved_with_the_reply(tmp_path, monkeypatch):
+    """Clearing the sent mark must not reach disk before the reply does."""
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    manager.append(Message("user", "q0"))
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (prompt_id,) = _ids(manager.log.messages, "q0")
+    sessions_mod._set_acp_prompt_sent(manager, prompt_id, True)
+    manager.write()
+
+    sessions_mod._set_acp_prompt_sent(manager, prompt_id, False)
+    # A crash here must leave the prompt marked sent on disk.
+    reloaded = LogManager.load(manager.logdir.name, lock=False)
+    (q0,) = [m for m in reloaded.log.messages if m.content == "q0"]
+    assert (q0.metadata or {}).get("acp_prompt_sent") is True

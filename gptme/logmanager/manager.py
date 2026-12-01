@@ -1136,40 +1136,69 @@ class LogManager:
             messages=self._branches[branch].messages,
         )
 
-    def update_messages(self, update: Callable[[Message], Message]) -> bool:
-        """Apply ``update`` to every stored copy of the current branch.
+    def map_logs(
+        self,
+        fn: Callable[[list[Message]], list[Message]],
+        *,
+        write: bool = True,
+    ) -> bool:
+        """Apply ``fn`` to the messages of every stored copy of the current branch.
 
-        The copies are the active compacted view, the branch and its lossless
-        archive. Writing through ``self.log`` alone reaches only the active
-        view, so a change made under a view would be lost when the
-        conversation later runs on full history. ``update`` returns its
-        argument unchanged to leave a message alone. No backup branch is
-        saved. Writes, and returns whether anything changed.
+        The copies are the branch, its lossless archive and its compacted
+        views: on main every stored view, not only the active one, since a
+        later switch to another view must see the change too. Writing through
+        ``self.log`` alone reaches only the active view, so a change made
+        under a view would be lost when the conversation later runs on full
+        history. ``fn`` gets one copy's messages and returns them, reusing the
+        message objects it leaves alone. No backup branch is saved. Writes
+        when ``write`` is true, and returns whether anything changed.
         """
 
         changed = False
 
         def updated(log: Log) -> Log:
             nonlocal changed
-            messages = [update(msg) for msg in log.messages]
-            if all(new is old for new, old in zip(messages, log.messages)):
+            messages = fn(list(log.messages))
+            if len(messages) == len(log.messages) and all(
+                new is old for new, old in zip(messages, log.messages)
+            ):
                 return log
             changed = True
             return log.replace(messages=messages)
 
         branch = self.current_branch
         self._branches[branch] = updated(self._branches[branch])
-        if self.current_view is not None:
-            self._views[self.current_view] = updated(self._views[self.current_view])
+        # Views dual-write to main, so on main they are all copies of it.
+        views = (
+            list(self._views)
+            if branch == "main"
+            else [self.current_view]
+            if self.current_view is not None
+            else []
+        )
+        for name in views:
+            if name in self._views:
+                self._views[name] = updated(self._views[name])
         if self._lossless_log is not None and branch == "main":
             self._lossless_log = updated(self._lossless_log)
         if branch in self._branch_lossless_logs:
             self._branch_lossless_logs[branch] = updated(
                 self._branch_lossless_logs[branch]
             )
-        if changed:
+        if changed and write:
             self.write()
         return changed
+
+    def update_messages(
+        self, update: Callable[[Message], Message], *, write: bool = True
+    ) -> bool:
+        """Apply ``update`` to each message of every stored copy (see ``map_logs``).
+
+        ``update`` returns its argument unchanged to leave a message alone.
+        """
+        return self.map_logs(
+            lambda messages: [update(m) for m in messages], write=write
+        )
 
     def revise(self, match: Callable[[Message], bool], content: str) -> bool:
         """Set the content of the messages ``match`` selects, in place.

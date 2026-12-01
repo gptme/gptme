@@ -760,16 +760,13 @@ def _persist_acp_prompt_ids(manager: LogManager) -> None:
     untagged prompt would then be re-derived to the next ordinal, because its
     reply already reserves the original ID, and read as unanswered. Prompts
     in the other copies are matched by timestamp and content, since each copy
-    holds its own message objects.
+    holds its own message objects. This runs even when no ID is new: logs
+    saved before IDs were copied can hold a tagged view and an untagged branch.
     """
     messages, changed = _assign_acp_prompt_ids(manager.log.messages)
-    if not changed:
-        return
-    # The active log gets its IDs by position, as before.
-    manager.log = manager.log.replace(messages=messages)
-    # Other copies hold their own message objects, so match by timestamp and
-    # content. Identical prompts (same timestamp and content) are ambiguous:
-    # leave those to be derived on that copy rather than give both one ID.
+    if changed:
+        # The active log gets its IDs by position, as before.
+        manager.log = manager.log.replace(messages=messages)
     keys = Counter((m.timestamp, m.content) for m in messages if m.role == "user")
     ids = {
         (m.timestamp, m.content): (m.metadata or {})["acp_prompt_id"]
@@ -779,21 +776,37 @@ def _persist_acp_prompt_ids(manager: LogManager) -> None:
         and keys[(m.timestamp, m.content)] == 1
     }
 
-    def update(m: Message) -> Message:
-        prompt_id = ids.get((m.timestamp, m.content)) if m.role == "user" else None
-        if prompt_id is None or (m.metadata or {}).get("acp_prompt_id") == prompt_id:
-            return m
-        return replace(m, metadata={**(m.metadata or {}), "acp_prompt_id": prompt_id})
+    def tag(copy: list[Message]) -> list[Message]:
+        # Identical prompts (same timestamp and content) are ambiguous within
+        # a copy, even if the view kept only one of them: leave those to be
+        # derived on that copy rather than give both one ID. A stored ID is
+        # never replaced.
+        counts = Counter((m.timestamp, m.content) for m in copy if m.role == "user")
+        tagged = []
+        for m in copy:
+            key = (m.timestamp, m.content)
+            prompt_id = ids.get(key) if m.role == "user" and counts[key] == 1 else None
+            if prompt_id is None or (m.metadata or {}).get("acp_prompt_id"):
+                tagged.append(m)
+            else:
+                tagged.append(
+                    replace(
+                        m, metadata={**(m.metadata or {}), "acp_prompt_id": prompt_id}
+                    )
+                )
+        return tagged
 
-    if not manager.update_messages(update):
+    if not manager.map_logs(tag) and changed:
         manager.write()
 
 
 def _set_acp_prompt_sent(manager: LogManager, prompt_id: str, sent: bool) -> None:
-    """Set or remove the ``acp_prompt_sent`` mark on one prompt.
+    """Set or remove the ``acp_prompt_sent`` mark on one prompt (caller writes).
 
     Updates every stored copy of the branch, not only the active compacted
-    view, so the mark survives a switch to full history.
+    view, so the mark survives a switch to full history. It does not write:
+    clearing the mark must be saved together with the reply it gives way to,
+    or a crash between the two writes leaves neither and the prompt runs again.
     """
 
     def update(m: Message) -> Message:
@@ -809,7 +822,7 @@ def _set_acp_prompt_sent(manager: LogManager, prompt_id: str, sent: bool) -> Non
             new.pop("acp_prompt_sent", None)
         return replace(m, metadata=new)
 
-    manager.update_messages(update)
+    manager.update_messages(update, write=False)
 
 
 def _save_revoked_acp_reply(
