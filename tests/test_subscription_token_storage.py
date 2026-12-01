@@ -43,6 +43,7 @@ def _token_dir(tmp_path):
     return tmp_path / "gptme" / "oauth"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="st_mode is not an ACL on Windows")
 @pytest.mark.parametrize(("mod", "make", "fname"), CASES)
 def test_token_bytes_are_never_wider_than_0600(tmp_path, monkeypatch, mod, make, fname):
     """Every file holding the refresh token is 0600 while the bytes are on disk."""
@@ -90,8 +91,10 @@ def test_token_bytes_are_never_wider_than_0600(tmp_path, monkeypatch, mod, make,
 
 
 @pytest.mark.parametrize(("mod", "make", "fname"), CASES)
-def test_failed_write_keeps_previous_login(tmp_path, monkeypatch, mod, make, fname):
-    """ENOSPC mid-save must leave the existing login intact and no temp file."""
+def test_failed_write_keeps_previous_token_file(
+    tmp_path, monkeypatch, mod, make, fname
+):
+    """ENOSPC mid-save must leave the previous token file intact and no temp file."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     mod._save_tokens(make("old"))
     path = _token_dir(tmp_path) / fname
@@ -127,6 +130,26 @@ def test_failed_write_keeps_previous_login(tmp_path, monkeypatch, mod, make, fna
 
     assert json.loads(path.read_text())["refresh_token"] == "refresh-old"
     assert sorted(p.name for p in _token_dir(tmp_path).iterdir()) == [fname]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks need privileges on Windows")
+@pytest.mark.parametrize(("mod", "make", "fname"), CASES)
+def test_save_follows_a_symlinked_token_file(tmp_path, monkeypatch, mod, make, fname):
+    """A user's symlinked token file stays a link and its target gets the tokens."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    target = tmp_path / "elsewhere" / fname
+    target.parent.mkdir()
+    target.write_text("{}")
+    link = _token_dir(tmp_path) / fname
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target)
+
+    mod._save_tokens(make("new"))
+
+    assert link.is_symlink()
+    assert json.loads(target.read_text())["refresh_token"] == "refresh-new"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert [p.name for p in target.parent.iterdir()] == [fname]
 
 
 def test_write_private_text_closes_fd_and_leaves_no_temp_on_fdopen_failure(

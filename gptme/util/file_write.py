@@ -184,10 +184,14 @@ def write_private_text(path: Path, content: str) -> None:
     The bytes go to a sibling temp file created exclusively at 0600 (mkstemp),
     then ``os.replace`` swaps it in. A failed write leaves the previous file
     intact and is never readable by other users, unlike ``write_text`` followed
-    by ``chmod``.
+    by ``chmod``. A symlinked ``path`` stays a link and its target is replaced.
+
+    On Windows the new file takes the folder's ACL, not a custom one set on the
+    old file.
     """
     import tempfile
 
+    path = path.resolve()
     fd, name = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
     temporary = Path(name)
     try:
