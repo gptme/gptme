@@ -724,8 +724,36 @@ def test_model_only_switch_event_reports_model_and_effort_reset(client):
     assert event["config"]["chat"]["reasoning_effort"] == ""
 
 
-def test_acp_model_only_switch_resets_inherited_effort(client):
+def test_model_only_switch_to_unresolvable_model_still_rejected(client):
     from unittest.mock import patch
+
+    from gptme.server.session_models import SessionManager
+
+    cid = "effort-unresolvable-model"
+    sid = _create_effort_conversation(client, cid, "openai/o3", "low")
+    session = SessionManager.get_session(sid)
+    assert session is not None
+
+    def unresolvable(model):
+        raise ValueError("Custom provider 'broken' has no default_model configured")
+
+    with patch("gptme.server.api_v2_sessions.get_model", side_effect=unresolvable):
+        response = client.post(
+            f"/api/v2/conversations/{cid}/step",
+            json={"session_id": sid, "model": "broken"},
+        )
+    assert response.status_code == 400
+    assert "no default_model" in response.get_json()["error"]
+    assert not session.generating
+    # A model that cannot be resolved must not be saved, and its failure must not
+    # be mistaken for an unrepresentable effort.
+    saved = client.get(f"/api/v2/conversations/{cid}/config").get_json()["chat"]
+    assert saved["model"] == "openai/o3"
+    assert saved["reasoning_effort"] == "low"
+
+
+def test_acp_model_only_switch_resets_inherited_effort(client):
+    from unittest.mock import MagicMock, patch
 
     from gptme.server.session_models import SessionManager
 
@@ -734,16 +762,21 @@ def test_acp_model_only_switch_resets_inherited_effort(client):
     session = SessionManager.get_session(sid)
     assert session is not None
     session.use_acp = True
+    # Routing to ACP depends on acp_runtime, not on use_acp alone.
+    session.acp_runtime = MagicMock()
 
     def dispatch(**kwargs):
         session.generating = False
 
-    with patch("gptme.server.api_v2_sessions._start_step_thread", side_effect=dispatch):
+    with patch(
+        "gptme.server.api_v2_sessions._start_acp_step_thread", side_effect=dispatch
+    ) as acp_dispatch:
         response = client.post(
             f"/api/v2/conversations/{cid}/step",
             json={"session_id": sid, "model": "openai/o4-mini"},
         )
     assert response.status_code == 200, response.get_json()
+    acp_dispatch.assert_called_once()
     assert _saved_effort(client, cid) == ""
 
 

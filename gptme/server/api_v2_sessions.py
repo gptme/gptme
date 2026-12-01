@@ -636,10 +636,14 @@ def api_conversation_step(conversation_id: str):
         if effective_model:
             from ..llm.models.effort import validate_reasoning_effort
 
+            # Resolve the model first: an unresolvable model is a request error that
+            # an effort reset cannot fix, so it must not be swallowed by the reset path.
             try:
-                validate_reasoning_effort(
-                    get_model(effective_model), chat_config.reasoning_effort
-                )
+                resolved_model = get_model(effective_model)
+            except ValueError as exc:
+                return flask.jsonify({"error": str(exc)}), 400
+            try:
+                validate_reasoning_effort(resolved_model, chat_config.reasoning_effort)
             except ValueError as exc:
                 # An explicit selection is always validated strictly. An inherited
                 # one is cleared when a model-only switch makes it unrepresentable,
