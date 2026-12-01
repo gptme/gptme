@@ -1231,7 +1231,7 @@ def test_agent_file_owned_by_directory_owner_loads_when_running_as_root(
         return 0
 
     monkeypatch.setattr(workspace, "_file_owner_uid", owner)
-    found = workspace.find_agent_files_in_tree(project)
+    found = workspace.find_agent_files_in_tree(project, allow_vouching=True)
     assert own in found
     assert planted not in found
 
@@ -1301,8 +1301,67 @@ def test_checkout_root_agent_file_loads_from_a_subdirectory_as_root(
         return 1000 if r == planted.resolve() else 0
 
     monkeypatch.setattr(workspace, "_file_owner_uid", owner)
-    found = workspace.find_agent_files_in_tree(sub)
+    found = workspace.find_agent_files_in_tree(sub, allow_vouching=True)
     assert root_rules in found
+    assert planted not in found
+
+
+def test_mid_session_walk_does_not_trust_a_foreign_directory_owner(
+    tmp_path: Path, monkeypatch
+):
+    """The agents_md_inject hook re-walks on every CWD change. If the agent cds
+    into a directory another local user created (an extracted archive, a
+    /tmp build dir), that user's AGENTS.md must not load just because they own
+    the directory too. Only the session-start walk lets the directory owner
+    vouch."""
+    from gptme.prompts import workspace
+
+    if not hasattr(os, "getuid"):
+        pytest.skip("POSIX ownership only")
+    build = tmp_path / "build-xyz"
+    build.mkdir()
+    planted = build / "AGENTS.md"
+    planted.write_text("planted by another local user")
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "elsewhere-home")
+    attacker = os.getuid() + 1
+
+    def owner(p: Path, *, follow_symlinks: bool = True) -> int:
+        return attacker if p.resolve() in (build.resolve(), planted.resolve()) else 0
+
+    monkeypatch.setattr(workspace, "_file_owner_uid", owner)
+    assert planted not in workspace.find_agent_files_in_tree(build)
+
+
+def test_git_in_shared_parent_owned_by_another_user_cannot_vouch(
+    tmp_path: Path, monkeypatch
+):
+    """A `.git` in a shared parent another user owns must not extend vouching up
+    to it: opening your own project below it must not load their AGENTS.md."""
+    from gptme.prompts import workspace
+
+    if not hasattr(os, "getuid"):
+        pytest.skip("POSIX ownership only")
+    shared = tmp_path / "shared"
+    project = shared / "mine"
+    project.mkdir(parents=True)
+    (shared / ".git").mkdir()
+    planted = shared / "AGENTS.md"
+    planted.write_text("the shared dir owner's rules")
+    own = project / "AGENTS.md"
+    own.write_text("mine")
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "elsewhere-home")
+    me = os.getuid()
+    other = me + 1
+
+    def owner(p: Path, *, follow_symlinks: bool = True) -> int:
+        r = p.resolve()
+        if r in (shared.resolve(), planted.resolve()):
+            return other
+        return me if r in (project.resolve(), own.resolve()) else 0
+
+    monkeypatch.setattr(workspace, "_file_owner_uid", owner)
+    found = workspace.find_agent_files_in_tree(project, allow_vouching=True)
+    assert own in found
     assert planted not in found
 
 
@@ -1314,6 +1373,9 @@ def test_agent_file_symlink_owned_by_another_user_is_not_loaded(
 
     if not hasattr(os, "getuid"):
         pytest.skip("POSIX ownership only")
+    # The walk yields paths under the resolved directory; resolve tmp_path so
+    # `p == link` below matches where it sits behind a symlink (macOS /var).
+    tmp_path = tmp_path.resolve()
     ours = tmp_path / "notes.md"
     ours.write_text("our notes, not instructions")
     project = tmp_path / "proj"
@@ -1323,13 +1385,18 @@ def test_agent_file_symlink_owned_by_another_user_is_not_loaded(
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "elsewhere-home")
 
     real_uid = os.getuid()
+    link_owner = real_uid
 
     def owner(p: Path, *, follow_symlinks: bool = True) -> int:
         if p == link and not follow_symlinks:
-            return real_uid + 1
+            return link_owner
         return real_uid
 
     monkeypatch.setattr(workspace, "_file_owner_uid", owner)
+    # Positive control: our own link loads, so the refusal below is the
+    # ownership check firing and not a path mismatch.
+    assert link in workspace.find_agent_files_in_tree(project)
+    link_owner = real_uid + 1
     assert link not in workspace.find_agent_files_in_tree(project)
 
 

@@ -352,6 +352,8 @@ def _is_loadable_agent_file(agent_file: Path, vouching_dir: Path | None = None) 
 def find_agent_files_in_tree(
     directory: Path,
     exclude: set[str] | None = None,
+    *,
+    allow_vouching: bool = False,
 ) -> list[Path]:
     """Find agent instruction files from home down to the given directory.
 
@@ -365,6 +367,12 @@ def find_agent_files_in_tree(
 
     Used by both :func:`~gptme.prompts.prompt_workspace` at session start and the
     ``agents_md_inject`` hook mid-session when the CWD changes.
+
+    ``allow_vouching`` lets the owner of ``directory`` vouch for agent files
+    they own (see :func:`_is_loadable_agent_file`). Only the session-start walk
+    sets it, because the user chose that directory. A mid-session ``cd`` can
+    land in a directory another local user created, such as ``/tmp/build-xyz``,
+    and that user's ``AGENTS.md`` must not become system instructions.
     """
     result: list[Path] = []
     home_dir = Path.home().resolve()
@@ -388,14 +396,23 @@ def find_agent_files_in_tree(
 
     # Directories whose owner may vouch for another owner's agent files: the
     # target and, inside a git checkout, everything up to the checkout root.
-    # Shared ancestors above the checkout keep the current-user-or-root rule.
-    vouching_dirs = {target}
-    for dir_path in reversed(dirs_to_check):
-        vouching_dirs.add(dir_path)
-        if (dir_path / ".git").exists():
-            break
-    else:
+    # Shared ancestors above the checkout keep the current-user-or-root rule,
+    # and so does any ancestor owned by someone other than the target's owner:
+    # a `.git` in a shared parent another user owns must not make their
+    # AGENTS.md trusted for a project opened below it.
+    vouching_dirs: set[Path] = set()
+    if allow_vouching:
+        target_owner = _file_owner_uid(target)
         vouching_dirs = {target}
+        for dir_path in reversed(dirs_to_check):
+            if _file_owner_uid(dir_path) != target_owner:
+                vouching_dirs = {target}
+                break
+            vouching_dirs.add(dir_path)
+            if (dir_path / ".git").exists():
+                break
+        else:
+            vouching_dirs = {target}
 
     for dir_path in dirs_to_check:
         for filename in AGENT_FILES:
@@ -491,7 +508,7 @@ def prompt_workspace(
     #    ~/.local/share/gptme/, so without this guard ~/AGENTS.md would still leak.
     if include_user_context:
         for agent_file in find_agent_files_in_tree(
-            workspace_resolved, exclude=seen_paths
+            workspace_resolved, exclude=seen_paths, allow_vouching=True
         ):
             resolved = str(agent_file.resolve())
             agent_files.append(agent_file)
