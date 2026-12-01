@@ -810,6 +810,10 @@ def _resolve_symlinks(normalized: str, home: str) -> str:
     return os.path.realpath(absolute)
 
 
+# The only parameter expansion the substitution scanner treats as inert.
+_PLAIN_PARAM_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+
+
 def _has_command_substitution(cmd: str) -> bool:
     """Check whether the command contains shell command substitution.
 
@@ -830,8 +834,9 @@ def _has_command_substitution(cmd: str) -> bool:
     single quotes.  The fix adds ``in_double`` tracking and gates single-quote
     transitions on ``not in_double``.
 
-    Returns True if executable backtick, ``$(...)`` or ``<(...)``/``>(...)``
-    process-substitution syntax is found.
+    Returns True if executable backtick, ``$(...)``, ``<(...)``/``>(...)``
+    process-substitution, ``$[...]`` arithmetic or any ``${...}`` other than a
+    plain ``${NAME}`` reference is found.
     """
     # A heredoc body is not shell syntax: ``#`` does not start a comment and
     # quotes are literal, but an *unquoted* heredoc still expands ``$(...)``
@@ -875,6 +880,15 @@ def _has_command_substitution(cmd: str) -> bool:
         # Backticks and $(...) substitute outside single quotes, including
         # inside double-quoted strings.
         if c == "`" or cmd.startswith("$(", i):
+            return True
+        # Expansions that re-evaluate a value run commands too, and the value
+        # can be planted by an earlier allowlisted command through ``$_``:
+        # ``echo '$(id)' && echo "${_@P}"`` prompt-expands it, and
+        # ``echo 'a[$(id)]' && echo "${!_}"`` (or ``$[_]``) evaluates it as an
+        # array subscript. Only a plain ``${NAME}`` reference is inert.
+        if cmd.startswith("$[", i):
+            return True
+        if cmd.startswith("${", i) and not _PLAIN_PARAM_RE.match(cmd, i):
             return True
         # Process substitution <(...) / >(...) runs a command too, but unlike
         # $(...) it is inert inside double quotes, so only unquoted positions
