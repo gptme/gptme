@@ -362,7 +362,8 @@ def test_persistence_pattern_still_matches_the_call(tmp_path, source):
         ("json.loads(self.credentials_file.read_text())", False),
         ("open('config/.environment')", False),
         ("open('config/.ssh_config')", False),
-        ("open('config/app-credentials.json')", False),
+        ("open('config/app-credentials-helper.json')", False),
+        ("open('config/app-credentials.json.example')", False),
         ("open('config/credentials.json.example')", False),
         ("open('config/.env.sample')", False),
         ("open('.env.example.local')", False),
@@ -396,8 +397,22 @@ def test_persistence_pattern_still_matches_the_call(tmp_path, source):
         ("open('fixtures/terraform/credentials.tfrc.json')", True),
         ("open('fixtures/.credentials.json.example')", False),
         ("open('fixtures/credentials.toml.template')", False),
-        ("open('fixtures/app-credentials.tfrc.json')", False),
+        ("open('fixtures/app-credentials.tfrc.json.example')", False),
         ("open(f'.env.example.{stage}')", False),
+        ("open(f'prod.env.example.{stage}')", False),
+        ("open('prod.environment')", False),
+        ("open(f'{root}.ssh_config{suffix}')", False),
+        ("open(f'{root}{os.sep}.ssh{os.sep}id_rsa')", True),
+        ("open(f'{root}.gnupg{suffix}')", True),
+        ("open(f'{root}credentials.json{suffix}')", True),
+        ("open('%s.ssh%s' % (prefix, suffix))", True),
+        ("open('%s.gnupg%s' % (prefix, suffix))", True),
+        ("open('%scredentials.json%s' % (prefix, suffix))", True),
+        ("open('gcloud_credentials.json')", True),
+        ("open('service-account-credentials.json')", True),
+        ("open('config/app-credentials.json')", True),
+        ("open('fixtures/app-credentials.tfrc.json')", True),
+        ("open('prod.env')", True),
     ],
 )
 def test_credential_pattern_matches_literal_path_components(
@@ -419,7 +434,11 @@ def test_javascript_credential_pattern_requires_literal_path(
     relative = f"config{suffix}"
     (tmp_path / relative).write_text(
         "fs.readFileSync(process.env.PLUGIN_CONFIG);\n"
-        "fs.readFileSync(`${process.env.HOME}/.ssh/id_rsa`);\n",
+        "fs.readFileSync(`${process.env.HOME}/.ssh/id_rsa`);\n"
+        "fs.readFileSync(`${root}.ssh${suffix}`);\n"
+        "fs.readFileSync(`${root}.gnupg${suffix}`);\n"
+        "fs.readFileSync(`${root}credentials.json${suffix}`);\n"
+        "fs.readFileSync(`${root}.ssh_config${suffix}`);\n",
         encoding="utf-8",
     )
 
@@ -429,7 +448,10 @@ def test_javascript_credential_pattern_requires_literal_path(
 
     assert scan is not None
     assert [(finding.category, finding.line) for finding in scan.findings] == [
-        ("credential-harvest", 2)
+        ("credential-harvest", 2),
+        ("credential-harvest", 3),
+        ("credential-harvest", 4),
+        ("credential-harvest", 5),
     ]
 
 

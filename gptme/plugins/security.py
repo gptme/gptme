@@ -224,18 +224,18 @@ _PATTERNS = (
             | (?P<earlier>["'`]) (?:\\.|(?!(?P=earlier))[^\\\n])* (?P=earlier)
         )*?
         (?P<quote>["'`])
-        (?:(?:\\.|(?!(?P=quote))[^\\\n])*? (?:/|\\{1,2}))?
+        # A component can start after a path separator or a replacement field.
+        (?:(?:\\.|(?!(?P=quote))[^\\\n])*? (?:/|\\{1,2}|\}|%[diouxefgcrsaj]))?
         (?:
             (?: \.(?:ssh|gnupg)
-              | (?:\.git-|\.|application_default_)?credentials
+              | (?:\.git-|\.|[\w-]*[_-])?credentials
                 (?:\.(?:json|ya?ml|toml|txt|ini|db|tfrc\.json))?
             )
-            (?=[/\\]|(?P=quote))
-            # The dotenv name may end at an interpolation: f"{x}", `${x}`, "%s".
-            | \.env(?:rc)?
+            | \w*\.env(?:rc)?
               (?:[._-](?!(?:example|sample|template|dist|default))[\w.-]*)?
-            (?=[/\\{%]|\$\{|(?P=quote))
         )
+        # Components can end before another replacement field or a separator.
+        (?=[/\\{%]|\$\{|(?P=quote))
         """,
         "credential-harvest",
         "reads SSH or credential files",
