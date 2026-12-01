@@ -1145,8 +1145,9 @@ class LogManager:
         """Apply ``fn`` to the messages of every stored copy of the current branch.
 
         The copies are the branch, its lossless archive and its compacted
-        views: on main every stored view, not only the active one, since a
-        later switch to another view must see the change too. Writing through
+        views. Views do not record the branch they project, so an inactive
+        view is updated only when main is the only branch (every view is then
+        main's); otherwise only the active view is. Writing through
         ``self.log`` alone reaches only the active view, so a change made
         under a view would be lost when the conversation later runs on full
         history. ``fn`` gets one copy's messages and returns them, reusing the
@@ -1168,10 +1169,11 @@ class LogManager:
 
         branch = self.current_branch
         self._branches[branch] = updated(self._branches[branch])
-        # Views dual-write to main, so on main they are all copies of it.
+        # A named branch can own views too (/compact trim), so only with main
+        # as the sole branch are all stored views known to be copies of it.
         views = (
             list(self._views)
-            if branch == "main"
+            if set(self._branches) == {"main"}
             else [self.current_view]
             if self.current_view is not None
             else []

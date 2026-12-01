@@ -3965,6 +3965,11 @@ def test_revoked_reply_follows_its_prompt_in_untagged_full_history(
     monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
     monkeypatch.setattr(SessionManager, "add_event", lambda *a, **k: None)
     manager = LogManager(logdir=tmp_path / "logs" / "conv")
+    manager.append(Message("user", "early"))
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.switch_view("compacted-001")
     messages, _ = _assign_acp_prompt_ids(manager.log.messages)
     manager.log = manager.log.replace(messages=messages)
     prompt_id = (messages[1].metadata or {})["acp_prompt_id"]
@@ -3993,6 +3998,11 @@ def test_acp_prompt_ids_persist_beyond_compacted_view(tmp_path, monkeypatch):
 
     monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
     manager = LogManager(logdir=tmp_path / "logs" / "acp-view")
+    manager.append(Message("user", "early"))
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.switch_view("compacted-001")
 
     sessions_mod._persist_acp_prompt_ids(manager)
     (prompt_id,) = [
@@ -4119,3 +4129,25 @@ def test_acp_prompt_sent_clear_is_saved_with_the_reply(tmp_path, monkeypatch):
     reloaded = LogManager.load(manager.logdir.name, lock=False)
     (q0,) = [m for m in reloaded.log.messages if m.content == "q0"]
     assert (q0.metadata or {}).get("acp_prompt_sent") is True
+
+
+def test_acp_prompt_ids_leave_views_alone_when_another_branch_exists(
+    tmp_path, monkeypatch
+):
+    """Views do not record their branch, so with a named branch present an
+    inactive view may be that branch's and must not be changed from main."""
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager._branches["other"] = Log([q0])
+    manager.switch_to_master()
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    assert _ids(manager.log.messages, "q0")[0]
+    manager.switch_view("compacted-001")
+    assert _ids(manager.log.messages, "q0") == [None]
