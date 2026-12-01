@@ -918,7 +918,9 @@ def auto_reply_hook(
         )
         return
 
-    fence_hint = _unparsed_fence_hint(last_assistant_msg.content)
+    fence_hint = _unparsed_fence_hint(last_assistant_msg.content) or _cut_off_call_hint(
+        last_assistant_msg.content
+    )
 
     # First time - inject auto-reply
     # Check for incomplete todos - if present, remind about them instead of asking about completion
@@ -963,6 +965,36 @@ def _unparsed_fence_hint(content: str) -> str:
         " Your message contains fenced code (```) but none of it parsed, so nothing ran: "
         "likely a closing fence directly followed by text. Put a blank line after every "
         "closing ``` and resend the tool calls; do not assume they executed."
+    )
+
+
+def _cut_off_call_hint(content: str) -> str:
+    """Explain a zero-tool-call reply that ends inside an unfinished tool call.
+
+    A reply cut off at the output token limit ends in a code block with no
+    closing fence, or in a native ``@tool(id): {...`` call whose arguments never
+    close. Neither parses, so nothing ran, and the generic nudge gives the model
+    no reason to split up the oversized call.
+    """
+    from ..codeblock import Codeblock
+    from .base import find_json_end, get_tool_format, toolcall_re
+
+    if len(re.findall(r"(?m)^`{3,}", content)) == 1 and not (
+        Codeblock.iter_from_markdown(content)
+    ):
+        what = "a code block that has no closing fence"
+    elif get_tool_format() == "tool" and any(
+        find_json_end(content, match.start(3)) is None
+        for match in toolcall_re.finditer(content)
+    ):
+        what = "a tool call whose arguments never close"
+    else:
+        return ""
+    return (
+        f" Your message ends inside {what}, so it did not run. The reply was "
+        "probably cut off at the output token limit: resend it in smaller parts "
+        "(for example, save the start of a large file and append the rest), and "
+        "do not assume it ran."
     )
 
 

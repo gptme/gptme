@@ -1355,6 +1355,42 @@ class TestAutoReplyHook:
         (msg,) = list(auto_reply_hook(manager, interactive=False, prompt_queue=None))
         assert isinstance(msg, Message)
         assert "none of it parsed" not in msg.content
+        assert "cut off" not in msg.content
+
+    @pytest.mark.parametrize(
+        ("tool_format", "reply"),
+        [
+            (
+                "markdown",
+                "Rewriting the file.\n\n```save out.txt\nline 1\nline 2\nline 3 of a",
+            ),
+            (
+                "tool",
+                (
+                    "Rewriting the file.\n"
+                    '@save(call_1): {"path": "out.txt", "content": "line 1\\nline 2\\nline 3 of a'
+                ),
+            ),
+        ],
+    )
+    @patch("gptme.tools.complete.has_incomplete_todos", return_value=False)
+    def test_auto_reply_flags_a_tool_call_cut_off_mid_reply(
+        self, mock_todos, tool_format, reply
+    ):
+        """A reply cut off inside its tool call ran nothing; the nudge must say so."""
+        from gptme.tools.base import _tool_format_var
+
+        manager = _mock_manager([_user("rewrite it"), _assistant(reply)])
+        token = _tool_format_var.set(tool_format)
+        try:
+            (msg,) = list(
+                auto_reply_hook(manager, interactive=False, prompt_queue=None)
+            )
+        finally:
+            _tool_format_var.reset(token)
+        assert isinstance(msg, Message)
+        assert "did not run" in msg.content
+        assert "cut off" in msg.content
 
     @patch(
         "gptme.tools.complete.get_incomplete_todos_summary",
