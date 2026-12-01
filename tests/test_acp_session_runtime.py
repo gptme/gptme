@@ -3945,3 +3945,40 @@ def test_enabling_acp_hands_off_history_in_one_prompt(monkeypatch, client, tmp_p
         with SessionManager._lock:
             SessionManager._sessions.pop(sid, None)
             SessionManager._conversation_sessions[conversation_id].discard(sid)
+
+
+def test_revoked_reply_follows_its_prompt_in_untagged_full_history(
+    tmp_path: Path, monkeypatch
+):
+    """On a compacted view the prompt ID is saved only in the view, so the
+    branch copy holds the prompt untagged. The reply must still land after it
+    there, not after the newer question."""
+    from gptme.logmanager import Log, LogManager
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager
+    from gptme.server.session_step import (
+        _assign_acp_prompt_ids,
+        _save_revoked_acp_reply,
+    )
+
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    monkeypatch.setattr(SessionManager, "add_event", lambda *a, **k: None)
+    manager = LogManager(logdir=tmp_path / "logs" / "conv")
+    manager.append(Message("user", "early"))
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.switch_view("compacted-001")
+    messages, _ = _assign_acp_prompt_ids(manager.log.messages)
+    manager.log = manager.log.replace(messages=messages)
+    prompt_id = (messages[1].metadata or {})["acp_prompt_id"]
+    manager.append(Message("user", "q1"))
+
+    reply = Message("assistant", "a0", metadata={"acp_answered_user_id": prompt_id})
+    _save_revoked_acp_reply(
+        manager, cast(Any, SimpleNamespace(conversation_id="conv")), prompt_id, reply
+    )
+
+    assert [m.content for m in manager.log] == ["summary", "q0", "a0", "q1"]
+    manager.switch_to_master()
+    assert [m.content for m in manager.log] == ["early", "q0", "a0", "q1"]

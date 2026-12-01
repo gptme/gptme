@@ -796,12 +796,20 @@ def _save_revoked_acp_reply(
         _append_and_notify(manager, session, msg)
         manager.write()
         return
-    manager.insert_after(
-        lambda m: (
-            m.role == "user" and (m.metadata or {}).get("acp_prompt_id") == prompt_id
-        ),
-        msg,
-    )
+    prompt_key = _acp_prompt_key(messages[prompt_index])
+
+    def is_prompt(m: Message) -> bool:
+        # Prompt IDs are saved only in the active log, so under a compacted
+        # view the branch copy holds this prompt untagged: match it there by
+        # the timestamp+content key its ID was derived from.
+        if m.role != "user":
+            return False
+        stored = (m.metadata or {}).get("acp_prompt_id")
+        if stored:
+            return stored == prompt_id
+        return _acp_prompt_key(m) == prompt_key
+
+    manager.insert_after(is_prompt, msg)
     insert_at = prompt_index + 1
     if session.conversation_id is None:
         raise ValueError("Server sessions must have conversation_id")
