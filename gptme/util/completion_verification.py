@@ -6,6 +6,7 @@ import configparser
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -27,6 +28,8 @@ else:
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
+
+logger = logging.getLogger(__name__)
 
 _DOCUMENTATION_SUFFIXES = frozenset({".md", ".mdx", ".rst"})
 _FIRST_CLASS_WRITERS = frozenset({"save", "append", "patch", "morph"})
@@ -351,6 +354,47 @@ def _read_regular(path: Path) -> bytes:
         os.close(fd)
 
 
+class UnsafeManifestError(RuntimeError):
+    """The live manifest cannot safely take, or hand back, the approved bytes."""
+
+
+def _is_missing_or_regular(path: Path) -> bool:
+    """Return False if ``path`` is absent, True if it is a plain regular file.
+
+    ``lstat`` so that a symlink is judged as itself: writing through one would
+    put the approved bytes into its target, which may be outside the workspace.
+    """
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        raise OSError(f"not a regular file: {path}")
+    return True
+
+
+def _write_regular(path: Path, data: bytes, *, create: bool) -> None:
+    """Write a regular file without following a symlink or blocking on a FIFO.
+
+    ``create`` demands that nothing exists at ``path``. The checks apply to the
+    opened descriptor too, so a replacement made after ``lstat`` is refused.
+    """
+    flags = os.O_WRONLY
+    for optional in ("O_NOFOLLOW", "O_NONBLOCK", "O_BINARY"):
+        flags |= getattr(os, optional, 0)
+    if create:
+        flags |= os.O_CREAT | os.O_EXCL
+    fd = os.open(path, flags, 0o666)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular file: {path}")
+        os.ftruncate(fd, 0)
+        with os.fdopen(fd, "wb", closefd=False) as fh:
+            fh.write(data)
+    finally:
+        os.close(fd)
+
+
 def fingerprints_match(command: VerificationCommand) -> bool:
     """Return whether manifests still match the command approved by the operator."""
     for path, expected in command.source_fingerprints:
@@ -630,17 +674,19 @@ def _swap_workspace_manifest(
     """Point a live-path runner at approved bytes for the duration of the run.
 
     Cargo requires the filename ``Cargo.toml`` and uses that file's parent as
-    the package root, so a side-file snapshot cannot be used.
+    the package root, and tox only reads ``[tool.tox]`` from a file named
+    ``pyproject.toml``, so a side-file snapshot cannot be used for either.
     """
     live = (workspace / source.name) if workspace is not None else source
     try:
-        backup = live.read_bytes()
-        missing = False
-    except OSError:
-        backup = None
-        missing = True
-    live.write_bytes(blob)
-    return live, backup, missing
+        exists = _is_missing_or_regular(live)
+        backup = _read_regular(live) if exists else None
+        _write_regular(live, blob, create=not exists)
+    except OSError as exc:
+        raise UnsafeManifestError(
+            f"cannot apply the approved manifest to {live}: {exc}"
+        ) from exc
+    return live, backup, not exists
 
 
 def restore_approved_snapshots(bind: ApprovedBind) -> None:
@@ -648,16 +694,19 @@ def restore_approved_snapshots(bind: ApprovedBind) -> None:
     live = bind.swapped_live
     if live is not None:
         try:
-            current = live.read_bytes()
-        except OSError:
+            current = _read_regular(live) if _is_missing_or_regular(live) else None
+        except OSError as exc:
+            logger.warning("Not restoring %s after verification: %s", live, exc)
             current = None
         if current is not None and current == bind.swapped_approved:
             if bind.swapped_missing:
                 with contextlib.suppress(OSError):
                     live.unlink()
             elif bind.swapped_backup is not None:
-                with contextlib.suppress(OSError):
-                    live.write_bytes(bind.swapped_backup)
+                try:
+                    _write_regular(live, bind.swapped_backup, create=False)
+                except OSError as exc:
+                    logger.warning("Could not restore %s: %s", live, exc)
     for extra in bind.extra_cleanup:
         with contextlib.suppress(OSError):
             extra.unlink()
@@ -774,18 +823,24 @@ def approved_execution_argv(
             ),
             bind,
         )
-    if command.argv[:1] == ("tox",):
+    is_tox = command.argv[:1] == ("tox",)
+    if is_tox and name == "tox.ini":
+        # tox.ini's section names are filename-independent, so a renamed copy
+        # is safe: tox reads [tox]/[testenv] from any -c target.
         suffix = Path(name).suffix or ".ini"
         bound = _workspace_side_file(snapshot_dir, workspace, blob, suffix)
         bind.extra_cleanup.append(bound)
         return ("tox", "-c", str(bound)), bind
-    if name == "Cargo.toml":
+    if is_tox or name == "Cargo.toml":
+        # setup.cfg is filename-sensitive too: tox reads [tox:tox] only from a
+        # file named setup.cfg, so it must be swapped in place like pyproject.
         live, backup, missing = _swap_workspace_manifest(workspace, source, blob)
         bind.swapped_live = live
         bind.swapped_backup = backup
         bind.swapped_missing = missing
         bind.swapped_approved = blob
-        return command.argv, bind
+        # -c keeps tox from preferring a tox.ini or setup.cfg beside it.
+        return (("tox", "-c", str(live)) if is_tox else command.argv), bind
     return command.argv, bind
 
 
