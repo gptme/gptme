@@ -3584,7 +3584,11 @@ def test_acp_step_replacement_reply_excludes_interrupted_prompt_tail(
     monkeypatch, client: FlaskClient, tmp_path
 ):
     """The tail of a revoked prompt's stream is forwarded to the replacement
-    step's callback. The replacement must still save only its own reply."""
+    step's callback. The replacement must still save only its own reply.
+
+    Prompts are serialized on the runtime, so the replacement's prompt is only
+    sent once the interrupted one returns; its step callback is installed
+    earlier, which is what routes the tail to it."""
     import asyncio
 
     import gptme.server.session_step as sessions_mod
@@ -3618,7 +3622,7 @@ def test_acp_step_replacement_reply_excludes_interrupted_prompt_tail(
                     await self._on_update(session_id, {"text": "zero "})
                 first_started.set()
                 await wait_for(first_may_finish)
-                # This tail arrives after the replacement installed its
+                # This tail arrives after the replacement step installed its
                 # callback, so it is forwarded to the replacement step.
                 if self._on_update is not None:
                     await self._on_update(session_id, {"text": "tail"})
@@ -3641,9 +3645,13 @@ def test_acp_step_replacement_reply_excludes_interrupted_prompt_tail(
         second = asyncio.create_task(
             sessions_mod._acp_step(conversation_id, session, tmp_path)
         )
-        await wait_for(second_started)
+        # The replacement's prompt waits behind the interrupted one: the
+        # agent still runs that turn, and updates carry no prompt id.
+        await asyncio.sleep(0.1)
+        assert not second_started.is_set()
         first_may_finish.set()
         await first
+        await wait_for(second_started)
         second_may_finish.set()
         await second
 
