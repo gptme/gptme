@@ -264,3 +264,51 @@ class TestConcurrency:
 
         assert len(errors) == 0
         assert len(results) == 10
+
+
+class TestTurnBlockedOrdering:
+    """TURN_BLOCKED fires after register_pending and before the blocking wait."""
+
+    def test_emits_after_register_and_before_wait(self):
+        from gptme.hooks import HookType, register_hook, unregister_hook
+
+        current_conversation_id.set("conv-1")
+        current_session_id.set("sess-1")
+
+        observed: list[bool] = []
+
+        def record(_data):
+            # The pending confirmation must already exist when the sink runs,
+            # and resolving it here proves we ran before the blocking wait.
+            observed.append(bool(_pending_confirmations))
+            for tool_id in list(_pending_confirmations):
+                resolve_pending(tool_id, ConfirmationResult.confirm())
+
+        register_hook("order", HookType.TURN_BLOCKED, record)
+        try:
+            with (
+                patch(
+                    "gptme.hooks.server_confirm.check_auto_confirm",
+                    return_value=(False, None),
+                ),
+                # Emission runs on a daemon thread; a short wait makes a
+                # delivery failure fail promptly instead of hanging an hour.
+                patch("gptme.hooks.server_confirm.PENDING_WAIT_TIMEOUT_S", 5.0),
+                patch.dict(
+                    "sys.modules",
+                    {
+                        "gptme.server.api_v2_common": MagicMock(
+                            ToolPendingEvent=MagicMock()
+                        ),
+                        "gptme.server.api_v2_sessions": MagicMock(
+                            SessionManager=MagicMock()
+                        ),
+                    },
+                ),
+            ):
+                result = server_confirm_hook(_make_tool_use())
+        finally:
+            unregister_hook("order", HookType.TURN_BLOCKED)
+
+        assert result.action.name == "CONFIRM"
+        assert observed == [True], observed

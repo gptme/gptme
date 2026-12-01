@@ -32,6 +32,7 @@ from .events import append_compaction_event
 from .handlers import cmd_compact_handler
 from .resume import (
     _apply_native_compaction,
+    _checkpoint_fits,
     _resume_via_llm,
     build_checkpoint_prompt,
 )
@@ -188,13 +189,14 @@ def _has_pending_tool_calls(messages: list[Message]) -> bool:
 
 def _prune_attempts(now: float) -> None:
     """Drop cooldown/latch entries for conversations we no longer need to track."""
+    # Another conversation may prune the same keys before we remove them.
     # The failure latch is bounded independently: its keys need not overlap the
     # cooldown map, so it must not be gated behind the cooldown map's size.
     if len(_failed_summarize) > _MAX_TRACKED_CONVERSATIONS:
         for key in list(_failed_summarize)[
             : len(_failed_summarize) - _MAX_TRACKED_CONVERSATIONS
         ]:
-            del _failed_summarize[key]
+            _failed_summarize.pop(key, None)
     if len(_last_autocompact_attempt) <= _MAX_TRACKED_CONVERSATIONS:
         return
     # Prefer entries past the cooldown window; if that is not enough (a burst
@@ -202,13 +204,13 @@ def _prune_attempts(now: float) -> None:
     cutoff = now - _autocompact_min_interval
     for key, (last_time, _) in list(_last_autocompact_attempt.items()):
         if last_time < cutoff:
-            del _last_autocompact_attempt[key]
+            _last_autocompact_attempt.pop(key, None)
     overflow = len(_last_autocompact_attempt) - _MAX_TRACKED_CONVERSATIONS
     if overflow > 0:
         for key, _ in sorted(
             _last_autocompact_attempt.items(), key=lambda item: item[1][0]
         )[:overflow]:
-            del _last_autocompact_attempt[key]
+            _last_autocompact_attempt.pop(key, None)
 
 
 def _get_compacted_name(conversation_name: str) -> str:
@@ -419,6 +421,7 @@ def autocompact_hook(
                 logdir=manager.logdir,
                 keep_head=_get_keep_head(),
                 trim_target_ratio=TRIM_TARGET_RATIO,
+                source_logfile=manager.logfile,
             )
             compacted_msgs = provider.compress(messages, config).messages
 
@@ -540,7 +543,24 @@ def autocompact_hook(
             except Exception:
                 pass  # Config read is best-effort; use defaults if it fails
 
-            if checkpoint_turn is None:
+            m = get_default_model()
+            # A normal checkpoint turn uses prepare_messages' hard window
+            # limit. Route overflow directly through the chunked summarizer
+            # before that limit can discard early requirements. In-window
+            # checkpoints keep their normal tool-capable turn.
+            overflow = m is not None and not _checkpoint_fits(
+                [
+                    *prepare_messages(checkpoint_source, limit=False),
+                    Message(
+                        "user",
+                        build_checkpoint_prompt(
+                            compact_instructions, tool_capable=True
+                        ),
+                    ),
+                ],
+                m,
+            )
+            if checkpoint_turn is None and not overflow:
                 # Provider-native compaction before queuing the generic
                 # checkpoint turn: _resume_via_llm's native branch only runs
                 # when no checkpoint response is supplied, so queueing the

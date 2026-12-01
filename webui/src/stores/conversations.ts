@@ -77,6 +77,10 @@ export interface ConversationState {
   pendingGenerationPrompt?: string;
   // Terminal SSE/local-stop events invalidate late step HTTP acknowledgments.
   generationRevision?: number;
+  // A new generation invalidates approval reconciliation from the previous one.
+  toolGenerationRevision?: number;
+  // Shared tool/generation transitions invalidate delayed confirmation snapshots.
+  toolStateRevision?: number;
   connectionStatus: ConversationConnectionStatus;
   reconnectAttempt: number | null;
   reconnectMaxAttempts: number | null;
@@ -187,6 +191,12 @@ export function updateConversation(id: string, update: Partial<ConversationState
       hasMoreBefore: false,
       isWindowHydrated: false,
     });
+  }
+  if ('isGenerating' in update || 'pendingTool' in update || 'executingTool' in update) {
+    update = {
+      ...update,
+      toolStateRevision: (conversations$.get(id)?.toolStateRevision.peek() ?? 0) + 1,
+    };
   }
   // mergeIntoObservable treats an undefined value as "delete this key". `data`
   // is required, so a stray `{ data: undefined }` (e.g. an API call resolving
@@ -358,6 +368,7 @@ export function initConversation(
   options?: { needsInitialStep?: boolean; initialStepStream?: boolean; pendingModel?: string }
 ) {
   const initial: ConversationState = {
+    toolStateRevision: (conversations$.get(id)?.toolStateRevision.peek() ?? 0) + 1,
     data: data || {
       id,
       name: '',
@@ -474,6 +485,26 @@ export function replaceLog(id: string, log: Message[]) {
     conv.logRevision.set((revision) => revision + 1);
     conv.logOffset.set(0);
     conv.hasMoreBefore.set(false);
+    conv.isWindowHydrated.set(true);
+  });
+}
+
+/** Replace the displayed log while keeping explicit window metadata.
+ *  Used by the reconnect resync, which may splice a fresh server window onto
+ *  older pages the user already loaded. */
+export function replaceLogWindow(
+  id: string,
+  log: Message[],
+  logOffset: number,
+  hasMoreBefore: boolean
+) {
+  const conv = conversations$.get(id);
+  if (!conv) return;
+  batch(() => {
+    conv.data.log.set(log);
+    conv.logRevision.set((revision) => revision + 1);
+    conv.logOffset.set(logOffset);
+    conv.hasMoreBefore.set(hasMoreBefore);
     conv.isWindowHydrated.set(true);
   });
 }

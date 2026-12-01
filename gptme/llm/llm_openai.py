@@ -53,6 +53,7 @@ from .openai_responses import (
     ToolCallFunction,
     _content_to_responses_input,  # noqa: F401
     _extract_usage_token_counts,
+    _keep_calls_outside_fences,
     _messages_dicts_to_responses_input,
     _obj_get,
     _stream_responses_events,
@@ -512,6 +513,49 @@ def _prepare_messages_for_responses_api(
             replay = replay_responses_output(msg.content, captured)
             if replay is not None:
                 message["responses_items"] = replay
+    if not tools:
+        # Without tools, _handle_tools never turns ``@tool(call_id): ...`` text
+        # into function_call items, so a result keyed by call_id would be
+        # dropped as an orphan. Send unmatched results as labelled ``user``
+        # text instead: a ``system`` message becomes ``developer`` input or,
+        # at the start of a chunk, top-level ``instructions`` — which would
+        # give tool output (possibly echoing untrusted files) instruction
+        # priority over the request. A result that still pairs with a
+        # replayed native ``function_call`` keeps its native form. Count
+        # pending calls rather than collecting IDs, so a duplicate result for
+        # one call cannot hide the second result from the summary.
+        pending_calls: dict[str, int] = {}
+        for message in dicts:
+            if message["role"] == "assistant":
+                # Tool results follow the turn that issued the calls, so calls
+                # left pending from an earlier turn must not consume them: a
+                # reused call_id would otherwise pair a result with the wrong
+                # turn's call.
+                pending_calls.clear()
+                for item in message.get("responses_items", []):
+                    if item.get("type") == "function_call":
+                        replayed_id = item.get("call_id")
+                        if replayed_id:
+                            pending_calls[replayed_id] = (
+                                pending_calls.get(replayed_id, 0) + 1
+                            )
+                continue
+            result_call_id = message.get("call_id")
+            if message["role"] != "system" or not result_call_id:
+                continue
+            if pending_calls.get(result_call_id, 0):
+                pending_calls[result_call_id] -= 1
+                continue
+            message.pop("call_id")
+            message["role"] = "user"
+            content = message.get("content")
+            if isinstance(content, list):
+                message["content"] = [
+                    {"type": "text", "text": "Tool result:"},
+                    *content,
+                ]
+            else:
+                message["content"] = f"Tool result:\n{content or ''}"
     messages_dicts: Iterable[dict[str, Any]] = _process_msgs(dicts, model_meta)
 
     if tools:
@@ -1340,7 +1384,7 @@ def chat(
             success=not incomplete,
         )
 
-        result: list[str] = []
+        output_chunks: list[tuple[str, bool]] = []
         phases = ResponsesPhaseCapture()
         preserve_items = any(
             _obj_get(item, "type") == "message"
@@ -1353,12 +1397,14 @@ def chat(
             if item_type == "reasoning":
                 if reasoning_text := _extract_responses_reasoning(item):
                     logger.debug("Reasoning content: %s", reasoning_text)
-                    result.append(f"<think>\n{reasoning_text}\n</think>")
+                    output_chunks.append(
+                        (f"<think>\n{reasoning_text}\n</think>", False)
+                    )
             elif item_type == "function_call":
                 name = _obj_get(item, "name", "").strip()
                 call_id = _obj_get(item, "call_id", "").strip()
                 arguments = _obj_get(item, "arguments", "")
-                result.append(f"@{name}({call_id}): {arguments}")
+                output_chunks.append((f"@{name}({call_id}): {arguments}", True))
             elif item_type == "message":
                 parts: list[str] = []
                 for part in _obj_get(item, "content", []) or []:
@@ -1370,12 +1416,20 @@ def chat(
                 # Preserve intra-message content boundaries without inventing a
                 # newline between parts. Legacy unphased output is unchanged.
                 if parts:
-                    result.extend(["".join(parts)] if preserve_items else parts)
+                    output_chunks.extend(
+                        (part, False)
+                        for part in (["".join(parts)] if preserve_items else parts)
+                    )
 
-        if not result:
+        if not output_chunks:
             raise ValueError("Responses API returned no usable output items")
-        content = "\n".join(part for part in result if part)
-        return content, phases.metadata(metadata, content)
+        separator = "\n"
+        content = separator.join(
+            _keep_calls_outside_fences(
+                [(text, call) for text, call in output_chunks if text], separator
+            )
+        )
+        return content, phases.metadata(metadata, content, prose_separator=separator)
 
     from openai.types.chat import ChatCompletionMessageToolCall  # fmt: skip
 
@@ -2429,9 +2483,15 @@ def _stream_with_client(
                     "OpenAI chat stream ended without terminal finish_reason"
                 )
 
+        except GeneratorExit:
+            # Close the SDK response even when the caller stops before EOF.
+            try:
+                _stream_obj.close()
+            except Exception:
+                logger.debug("Error closing abandoned stream", exc_info=True)
+            raise
         except Exception:
-            # A provider/transport error mid-stream. GeneratorExit (consumer closed
-            # early) is a BaseException and deliberately not caught here.
+            # A provider/transport error mid-stream.
             stream_failed = True
             raise
         finally:

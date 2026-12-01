@@ -6,8 +6,8 @@ Implements strategic removal of content from conversations:
 2. Truncate largest tool results first (oh-my-opencode strategy)
 3. Extractive compression for long assistant messages
 
-Phase 0 replaces messages rather than deleting them so tool-call/result pairs
-stay provider-valid and later phases can still index into conversation.jsonl.
+Phase 0 replaces messages in place to preserve provider-valid tool-call/result
+pairs.
 """
 
 import logging
@@ -17,10 +17,10 @@ from pathlib import Path
 from ...context import strip_reasoning
 from ...llm.models import get_default_model, get_model
 from ...message import Message, len_tokens
+from ...util.context_measurement import measure_provider_overhead
 from ...util.master_context import (
-    MessageByteRange,
-    build_master_context_index,
     create_master_context_reference,
+    find_master_context_ranges,
 )
 from ...util.output_storage import (
     create_tool_result_summary,
@@ -39,8 +39,7 @@ logger = logging.getLogger(__name__)
 
 # Score threshold below which a tool output is eligible for pre-pass stubbing.
 # Messages that score below this AND exceed the minimum size are replaced in
-# place (never deleted — that would break tool-call pairing and master-context
-# index mapping used by Phases 2–3).
+# place to preserve tool-call pairing.
 _PRUNE_SCORE_THRESHOLD = 1.0
 
 # Minimum token size before a tool output is eligible for pre-pass pruning.
@@ -154,11 +153,9 @@ def prune_stale_tool_outputs(
     - Tool results that contain error/failure content.
     - Tool results whose paths are still referenced by later messages.
 
-    In-place replacement (not deletion) keeps tool-call/result pairs
-    provider-valid and preserves 1:1 index mapping into conversation.jsonl
-    for Phase 2/3 master-context references. Original content is saved under
-    ``logdir/tool-outputs/`` when ``logdir`` is set, so recovery does not
-    depend on conversation.jsonl surviving a later rewrite.
+    In-place replacement keeps tool-call/result pairs provider-valid and
+    preserves input positions for Phase 2/3 references. When ``logdir`` is set,
+    recovery uses the original content saved under ``logdir/tool-outputs/``.
 
     When ``for_estimate`` is set, the stub uses the recovery-path template
     without writing a file (logdir-shaped path when ``logdir`` is set,
@@ -337,6 +334,8 @@ def auto_compact_log(
     logdir: Path | None = None,
     keep_head: int = 0,
     target_ratio: float = 1.0,
+    *,
+    source_logfile: Path | None = None,
 ) -> Generator[Message, None, None]:
     """
     Auto-compact log for conversations with massive tool results.
@@ -351,10 +350,8 @@ def auto_compact_log(
     the largest outputs for truncation.
 
     Master Context Architecture:
-    The original conversation.jsonl serves as the master context - an append-only
-    log that is never compacted. When truncating content, we include byte range
-    references to the master context for exact recovery. This allows aggressive
-    compaction while preserving full context accessibility.
+    The persisted branch transcript serves as the master context. When
+    truncating content, we include byte range references for exact recovery.
 
     Args:
         log: List of messages to compact
@@ -376,18 +373,14 @@ def auto_compact_log(
             behaviour. Callers that compact on a budget trigger pass a lower
             value (see ``TRIM_TARGET_RATIO``) to leave hysteresis headroom so the
             next turns do not re-trigger immediately.
+        source_logfile: Transcript for the input's branch, defaulting to
+            ``logdir / "conversation.jsonl"`` when a log directory is available.
     """
 
-    # Build master context index for byte-range references
-    master_context_index: list[MessageByteRange] = []
-    master_logfile: Path | None = None
-    if logdir:
+    master_logfile = source_logfile
+    if master_logfile is None and logdir is not None:
         master_logfile = logdir / "conversation.jsonl"
-        if master_logfile.exists():
-            master_context_index = build_master_context_index(master_logfile)
-            logger.debug(
-                f"Built master context index with {len(master_context_index)} entries"
-            )
+    source_messages = log
 
     # get the token limit
     model = get_default_model() or get_model("gpt-4")
@@ -397,14 +390,26 @@ def auto_compact_log(
     # If we are below the configured limit and no safe projection applies, return as-is.
     tokens = len_tokens(log, model=model.model)
     initial_tokens = tokens  # preserved for final reduction_pct even after Phase 0
+    has_ui_only = any(m.ui_only for m in log)
+    visible_tokens = (
+        len_tokens([m for m in log if not m.ui_only], model=model.model)
+        if has_ui_only
+        else tokens
+    )
+    provider_overhead = measure_provider_overhead(log, model.full, model.model)
+    if provider_overhead >= limit:
+        # No amount of trimming can fit: don't destroy stored text trying.
+        # Summarization is the path that handles this.
+        provider_overhead = 0
+    effective_limit = limit - provider_overhead
 
     # Phase 0: Relevance-scored pruning of stale tool outputs.
     # Only when already over budget — same gate as estimate_compaction_savings —
     # so under-limit logs are returned unchanged. Stubs (does not delete) old,
-    # large, unreferenced tool outputs in place so tool-call pairing and
-    # master-context indices stay valid. Surviving content is kept verbatim.
+    # large, unreferenced tool outputs in place so tool-call pairing stays
+    # valid. Surviving content is kept verbatim.
     phase0_tokens_saved = 0
-    if tokens >= limit:
+    if visible_tokens >= effective_limit:
         # Record keep/drop decisions before the live pass mutates the log.
         if logdir is not None:
             shadow_prune_stale_tool_outputs(
@@ -425,6 +430,11 @@ def auto_compact_log(
                 f"({len(log)} messages remaining)"
             )
             tokens = len_tokens(log, model=model.model)
+            visible_tokens = (
+                len_tokens([m for m in log if not m.ui_only], model=model.model)
+                if has_ui_only
+                else tokens
+            )
 
     # Calculate message positions from end (for age-based reasoning stripping)
     log_length = len(log)
@@ -437,7 +447,7 @@ def auto_compact_log(
         and _has_reasoning_block(msg.content)
         for idx, msg in enumerate(log)
     )
-    needs_compacting = tokens >= limit
+    needs_compacting = visible_tokens >= effective_limit
 
     # Check if any messages need Phase 3 compression
     needs_phase3_compression = any(
@@ -463,8 +473,24 @@ def auto_compact_log(
         )
         return
 
+    # The phases preserve input positions while replacing message content.
+    master_ranges = (
+        find_master_context_ranges(master_logfile, source_messages)
+        if master_logfile is not None
+        else {}
+    )
+
     if needs_compacting:
-        logger.info(f"Auto-compacting log: {tokens} tokens exceeds limit of {limit}")
+        if provider_overhead > 0:
+            logger.info(
+                f"Auto-compacting log: {visible_tokens + provider_overhead} tokens "
+                f"({visible_tokens} stored + {provider_overhead} provider overhead) "
+                f"exceeds limit of {limit}"
+            )
+        else:
+            logger.info(
+                f"Auto-compacting log: {tokens} tokens exceeds limit of {limit}"
+            )
     if needs_reasoning_strip:
         logger.info(
             f"Stripping reasoning from messages beyond threshold {reasoning_strip_age_threshold}"
@@ -484,9 +510,17 @@ def auto_compact_log(
         if reasoning_strip_age_threshold is not None:
             distance_from_end = log_length - idx - 1
             if distance_from_end >= reasoning_strip_age_threshold:
-                stripped_content, reasoning_saved = strip_reasoning(
-                    msg.content, model.model
-                )
+                if output := (msg.metadata or {}).get("responses_output"):
+                    from ...llm.responses_phase import strip_responses_reasoning
+
+                    stripped_content = strip_responses_reasoning(msg.content, output)
+                    reasoning_saved = len_tokens(msg.content, model.model) - len_tokens(
+                        stripped_content, model.model
+                    )
+                else:
+                    stripped_content, reasoning_saved = strip_reasoning(
+                        msg.content, model.model
+                    )
                 if reasoning_saved > 0:
                     msg = msg.replace(content=stripped_content)
                     reasoning_tokens_saved += reasoning_saved
@@ -502,16 +536,23 @@ def auto_compact_log(
     # This achieves target reduction with minimal information loss
     tool_result_tokens_saved = 0
     compression_tokens_saved = 0
-    current_tokens = len_tokens(compacted_log, model.model)
+    current_tokens = (
+        len_tokens([m for m in compacted_log if not m.ui_only], model=model.model)
+        if has_ui_only
+        else len_tokens(compacted_log, model=model.model)
+    )
     # Hysteresis: aim below the trigger so a successful trim leaves headroom.
-    # target_ratio=1.0 keeps the pre-hysteresis behaviour for direct callers.
-    target_tokens = max(1, int(limit * target_ratio))
+    # Convert the request-token target into stored-text units by subtracting
+    # non-reclaimable provider overhead. target_ratio=1.0 keeps the
+    # pre-hysteresis behaviour for direct callers.
+    request_target = max(1, int(limit * target_ratio))
+    target_tokens = request_target - provider_overhead
 
     if current_tokens >= target_tokens:
         # Identify all candidate tool results for truncation (with original indices)
         candidates: list[tuple[int, int, Message]] = []  # (idx, tokens, msg)
         for idx, msg in enumerate(compacted_log):
-            if msg.pinned or idx < keep_head:
+            if msg.pinned or msg.ui_only or idx < keep_head:
                 continue
             if msg.role == "system":
                 msg_tokens = len_tokens(msg.content, model.model)
@@ -539,11 +580,7 @@ def auto_compact_log(
                 tool_name="autocompact",
             )
 
-            # Add master context reference for exact recovery
-            # Note: idx must match the message position in conversation.jsonl
-            # This is safe because Phases 0-2 preserve message positions (1:1 mapping)
-            if master_logfile and idx < len(master_context_index):
-                byte_range = master_context_index[idx]
+            if master_logfile is not None and (byte_range := master_ranges.get(idx)):
                 # Get first line as preview
                 preview = msg.content.split("\n")[0] if msg.content else None
                 master_ref = create_master_context_reference(
@@ -591,11 +628,9 @@ def auto_compact_log(
             compressed_tokens = len_tokens(compressed_content, model.model)
 
             if compressed_tokens < msg_tokens:
-                # Add master context reference for exact recovery
-                # Note: idx must match the message position in conversation.jsonl
-                # This is safe because Phases 0-3 preserve message positions (1:1 mapping)
-                if master_logfile and idx < len(master_context_index):
-                    byte_range = master_context_index[idx]
+                if master_logfile is not None and (
+                    byte_range := master_ranges.get(idx)
+                ):
                     # Get first line as preview
                     preview = msg.content.split("\n")[0] if msg.content else None
                     master_ref = create_master_context_reference(
@@ -619,13 +654,18 @@ def auto_compact_log(
 
     # Check if we're now within limits
     final_tokens = len_tokens(compacted_log, model.model)
+    final_visible_tokens = (
+        len_tokens([m for m in compacted_log if not m.ui_only], model=model.model)
+        if has_ui_only
+        else final_tokens
+    )
     total_saved = (
         phase0_tokens_saved
         + tool_result_tokens_saved
         + compression_tokens_saved
         + reasoning_tokens_saved
     )
-    if final_tokens <= limit:
+    if final_visible_tokens <= effective_limit:
         # Calculate reduction percentage against the original token count
         reduction_pct = (
             ((initial_tokens - final_tokens) / initial_tokens * 100)
@@ -683,7 +723,7 @@ def auto_compact_log(
         head_msgs = [m.replace(pinned=True) for m in compacted_log[:keep_head]]
         tail_msgs = compacted_log[keep_head:]
         head_tokens = len_tokens(head_msgs, model.model)
-        tail_limit = max(0, limit - head_tokens)
+        tail_limit = max(0, effective_limit - head_tokens)
         yield from head_msgs
         yield from reduce_log(tail_msgs, tail_limit)
     elif keep_head >= len(compacted_log):
@@ -697,4 +737,4 @@ def auto_compact_log(
         )
         yield from (m.replace(pinned=True) for m in compacted_log)
     else:
-        yield from reduce_log(compacted_log, limit)
+        yield from reduce_log(compacted_log, effective_limit)

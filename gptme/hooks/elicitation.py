@@ -199,6 +199,18 @@ def cli_elicit(request: ElicitationRequest) -> ElicitationResponse:
         return ElicitationResponse.cancel()
 
 
+def _emit_blocked(request: ElicitationRequest) -> None:
+    """Notify out-of-band sinks that terminal input is about to block.
+
+    Called at the actual input boundary, after any validation that may cancel
+    without asking, so a notification is never sent for a prompt that is never
+    shown. Form requests do not emit here: each field emits via its own ask.
+    """
+    from .types import emit_turn_blocked
+
+    emit_turn_blocked("elicitation", request.prompt)
+
+
 def _cli_text(request: ElicitationRequest) -> ElicitationResponse:
     """CLI handler for text elicitation."""
     prompt = request.prompt
@@ -206,6 +218,7 @@ def _cli_text(request: ElicitationRequest) -> ElicitationResponse:
     if default:
         prompt = f"{prompt} [{default}]"
     prompt = f"{prompt}: "
+    _emit_blocked(request)
     value = input(prompt).strip() or default
     return ElicitationResponse.text(value)
 
@@ -213,6 +226,7 @@ def _cli_text(request: ElicitationRequest) -> ElicitationResponse:
 def _cli_secret(request: ElicitationRequest) -> ElicitationResponse:
     """CLI handler for secret elicitation using getpass."""
     prompt = f"{request.prompt}: "
+    _emit_blocked(request)
     value = getpass.getpass(prompt)
     if not value and request.default is not None:
         value = str(request.default)
@@ -230,6 +244,7 @@ def _cli_choice(request: ElicitationRequest) -> ElicitationResponse:
         logger.warning("choice elicitation has a default outside its options")
         return ElicitationResponse.cancel()
 
+    _emit_blocked(request)
     try:
         import questionary
 
@@ -269,6 +284,7 @@ def _cli_multi_choice(request: ElicitationRequest) -> ElicitationResponse:
         logger.warning("multi_choice elicitation without options, falling back to text")
         return _cli_text(request)
 
+    _emit_blocked(request)
     try:
         import questionary
 
@@ -324,6 +340,7 @@ def _cli_confirmation(request: ElicitationRequest) -> ElicitationResponse:
         logger.warning("confirmation elicitation has an unsupported default")
         return ElicitationResponse.cancel()
 
+    _emit_blocked(request)
     try:
         import questionary
 

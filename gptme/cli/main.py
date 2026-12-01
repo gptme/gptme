@@ -29,7 +29,7 @@ import gptme
 from ..constants import MULTIPROMPT_SEPARATOR
 from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
-from .completion import complete_model, complete_tools
+from .completion import complete_model, complete_prompt, complete_tools
 
 # NOTE: keep module-level imports of the wider gptme package out of this file.
 # Importing gptme.cli.main should stay cheap: `gptme --help`, `--version`, and
@@ -41,6 +41,8 @@ from .completion import complete_model, complete_tools
 if TYPE_CHECKING:
     from collections.abc import Callable
     from types import FrameType
+
+    from click.shell_completion import CompletionItem
 
     from ..logmanager import ConversationMeta
     from ..profiles import Profile
@@ -101,6 +103,18 @@ class _DynamicHelpCommand(click.Command):
     """
 
     _help_expanded = False
+
+    def shell_complete(
+        self, ctx: click.Context, incomplete: str
+    ) -> list[CompletionItem]:
+        """Complete a dash token from gptme-util when the words dispatch to it."""
+        if incomplete.startswith("-"):
+            from .completion import complete_shortcut
+
+            delegated = complete_shortcut(ctx, incomplete)
+            if delegated is not None:
+                return delegated
+        return super().shell_complete(ctx, incomplete)
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         """Reject unknown leading options; keep utility arguments opaque to Click."""
@@ -286,7 +300,12 @@ class CommaSeparatedChoice(click.ParamType):
         | None = None,
         lenient_prefixes: list[str] | None = None,
         metavar: str | None = None,
+        tool_allowlist_semantics: bool = False,
     ):
+        # Option-specific leniency for `--tools`: MCP names are accepted before
+        # discovery, and a managed child may defer unknown bare names. An
+        # explicit flag keeps this off every other option of the same type.
+        self.tool_allowlist_semantics = tool_allowlist_semantics
         # Choices may be a zero-arg callable, resolved on first use, so that
         # expensive sources (tool discovery) don't run at CLI definition time.
         self._choices_src = choices
@@ -344,6 +363,18 @@ class CommaSeparatedChoice(click.ParamType):
             # Allow file paths (e.g. path/to/tool.py) to pass through
             if check.endswith(".py") or "/" in check or "\\" in check:
                 continue
+            # MCP tools are discovered only after configuration is loaded, so
+            # accept exact qualified names here, bare or additive
+            # (`+server.tool`). Additive syntax is not a widening path: a
+            # restricted subprocess child is only ever sent a replacement list.
+            from ..tools._allowlist import is_mcp_allowlist_entry
+
+            if (
+                self.tool_allowlist_semantics
+                and is_mcp_allowlist_entry(check)
+                and not any(c in check for c in "*?[")
+            ):
+                continue
             # Defer validation for lenient prefixes (e.g. "+tts" plugin tools)
             if matched_prefix in self.lenient_prefixes:
                 continue
@@ -353,6 +384,20 @@ class CommaSeparatedChoice(click.ParamType):
                 else set()
             )
             if check not in self._choice_set and check not in extra_choices:
+                # A managed subprocess child receives its allowlist from the
+                # parent, which cannot see this workspace's plugins or
+                # credentials (#5379). Defer unknown bare names to the child's
+                # own toolchain init, which skips tools it cannot find. Only
+                # the replacement list the parent sends is affected; an
+                # interactive `--tools` stays strict.
+                from ..tools._allowlist import tool_allowlist_deferral
+
+                if (
+                    matched_prefix is None
+                    and self.tool_allowlist_semantics
+                    and tool_allowlist_deferral()
+                ):
+                    continue
                 self.fail(
                     f"invalid choice: {part}. (choose from {', '.join(self.choices)})",
                     param,
@@ -641,6 +686,7 @@ def _same_env_executable(name: str) -> str | None:
     default=None,
     required=False,
     nargs=-1,
+    shell_complete=complete_prompt,
 )
 @click.option(
     "--name",
@@ -732,6 +778,7 @@ def _same_env_executable(name: str) -> str | None:
         # typos like '-shel' or 'hint:red-only' fail before tool loading.
         lenient_prefixes=["+"],
         metavar="TOOL",
+        tool_allowlist_semantics=True,
     ),
     help="Tools to allow. Comma-separated or repeated. Use '+tool' to add to defaults (e.g., '-t +subagent'). Use '-tool' to exclude from defaults (e.g., '-t=-browser'). Use 'none' to disable all tools. Supports .py file paths for custom tools (e.g., '-t path/to/tool.py'). See 'Available tools' above for the list.",
 )
@@ -867,6 +914,13 @@ def main(
     dispatch_suppressed = click.get_current_context().meta.get(
         "shortcut_dispatch_suppressed", False
     )
+    # Only an explicit --stream/--no-stream overrides a resumed conversation's
+    # saved setting; the click default is indistinguishable from "not given".
+    explicit_stream = (
+        stream
+        if ctx.get_parameter_source("stream") is not click.core.ParameterSource.DEFAULT
+        else None
+    )
 
     # Dispatch: `gptme search QUERY` → chats search (discoverability alias)
     if (
@@ -999,75 +1053,28 @@ def main(
     ):
         # Not provided by user, use None to indicate "use defaults"
         tool_allowlist_str = None
-    elif tool_allowlist and any(
-        t.strip().lower() == "none" for spec in tool_allowlist for t in spec.split(",")
-    ):
-        # --tools none: disable all tools
-        all_specs = [
-            t.strip() for spec in tool_allowlist for t in spec.split(",") if t.strip()
-        ]
-        non_none = [t for t in all_specs if t.lower() != "none"]
-        if non_none:
-            raise click.UsageError(
-                f"Cannot combine 'none' with other tools: {', '.join(non_none)}"
-            )
-        tool_allowlist_str = ""
     elif tool_allowlist:
-        # User provided tools - flatten any comma-separated values and join
-        tools_list: list[str] = []
-        for tool_spec in tool_allowlist:
-            # Each tool_spec might be comma-separated
-            tools_list.extend(t.strip() for t in tool_spec.split(",") if t.strip())
+        # Shared with TOOL_ALLOWLIST so both accept the same +tool/-tool/none syntax
+        from ..config.cli_setup import parse_tool_specs
 
-        # Check if any tool starts with '+' (additive syntax)
-        additive_mode = any(t.startswith("+") for t in tools_list)
-        # Check if any tool starts with '-' (exclusion syntax)
-        exclusion_mode = any(t.startswith("-") for t in tools_list)
-
-        if additive_mode and exclusion_mode:
-            raise click.UsageError(
-                "Cannot mix '+tool' (additive) and '-tool' (exclusion) syntax. "
-                "Use one or the other."
-            )
-
-        if additive_mode:
-            # Strip '+' prefix from all tools
-            additional_tools = [t.removeprefix("+") for t in tools_list]
-            # Filter out empty strings (e.g., from '+' alone)
-            additional_tools = [t for t in additional_tools if t]
-
-            if additional_tools:
-                # Prefix with '+' to signal additive mode to config layer
-                tool_allowlist_str = "+" + ",".join(additional_tools)
-            else:
-                # Just '+' means use defaults
-                tool_allowlist_str = None
-        elif exclusion_mode:
-            # Guard: bare tool names mixed with '-' exclusion tools is ambiguous
-            bare_tools = [t for t in tools_list if not t.startswith("-")]
-            if bare_tools:
-                raise click.UsageError(
-                    f"Cannot mix bare tool names ({', '.join(bare_tools)}) with '-tool' exclusion syntax. "
-                    "Prefix all tools with '-' to exclude them."
-                )
-            # Strip '-' prefix from all tools
-            excluded_tools = [t.removeprefix("-") for t in tools_list]
-            # Filter out empty strings
-            excluded_tools = [t for t in excluded_tools if t]
-
-            if excluded_tools:
-                # Prefix with '-' to signal exclusion mode to config layer
-                tool_allowlist_str = "-" + ",".join(excluded_tools)
-            else:
-                tool_allowlist_str = None
-        else:
-            # Normal mode - replace defaults with specified tools
-            tool_allowlist_str = ",".join(tools_list) if tools_list else None
+        try:
+            tool_allowlist_str = parse_tool_specs(tool_allowlist)
+        except ValueError as e:
+            raise click.UsageError(str(e)) from e
     else:
         # User explicitly provided empty list (e.g., no -t flags with multiple=True)
         tool_allowlist_str = None
 
     _validate_custom_tool_paths(tool_allowlist_str)
+
+    if not show_version:
+        try:
+            Path.cwd()
+        except FileNotFoundError as e:
+            raise click.UsageError(
+                "Current working directory no longer exists. "
+                "Change to an existing directory and retry."
+            ) from e
 
     if profile and not show_version:
         import cProfile
@@ -1138,7 +1145,11 @@ def main(
     from ..telemetry import init_telemetry, shutdown_telemetry
     from ..tools import init_tools
     from ..util.context import md_codeblock
-    from ..util.interrupt import handle_keyboard_interrupt, set_interruptible
+    from ..util.interrupt import (
+        CliTermination,
+        handle_keyboard_interrupt,
+        set_interruptible,
+    )
     from ..util.tokens import len_tokens
 
     # init logging
@@ -1260,7 +1271,7 @@ def main(
                     tool_format=tool_format,
                     prune_tool_output=prune_tool_output,
                     no_confirm=no_confirm or None,
-                    stream=stream,
+                    stream=explicit_stream,
                     interactive=interactive,
                     agent_path=Path(agent_path) if agent_path else None,
                     context_budget=context_budget,
@@ -1411,7 +1422,7 @@ def main(
             tool_format=tool_format,
             prune_tool_output=prune_tool_output,
             no_confirm=no_confirm or None,
-            stream=stream,
+            stream=explicit_stream,
             interactive=interactive,
             agent_path=Path(agent_path) if agent_path else None,
             allow_hosts=allow_hosts_list,
@@ -1429,8 +1440,22 @@ def main(
     # We pass the tool_allowlist CLI argument. If it's not provided, init_tools
     # will load it from the environment variable TOOL_ALLOWLIST or the chat config.
     logger.debug(f"Using tools: {config.chat.tools}")
+    # Check if we're opening an existing conversation (via --resume, --name, or pick)
+    # If so, skip generating initial messages (including expensive context_cmd)
+    # as they're already in the loaded log
+    log_file = logdir / "conversation.jsonl"
+    is_existing_conversation = log_file.exists() and log_file.stat().st_size > 0
+    # Resolve the persisted profile before loading tools: its read_only
+    # behavior restricts the toolset, not just the prompt.
+    if selected_profile is None and is_existing_conversation:
+        selected_profile = _resolve_resume_profile(config.chat.agent_profile)
+        if selected_profile:
+            logger.info(f"Using persisted agent profile: {selected_profile.name}")
     try:
-        tools = init_tools(config.chat.tools)
+        tools = init_tools(
+            config.chat.tools,
+            read_only=bool(selected_profile and selected_profile.behavior.read_only),
+        )
     except ValueError as e:
         raise click.UsageError(str(e)) from e
 
@@ -1442,12 +1467,6 @@ def main(
         agent_name=agent_name,
         interactive=interactive,
     )
-
-    # Check if we're opening an existing conversation (via --resume, --name, or pick)
-    # If so, skip generating initial messages (including expensive context_cmd)
-    # as they're already in the loaded log
-    log_file = logdir / "conversation.jsonl"
-    is_existing_conversation = log_file.exists() and log_file.stat().st_size > 0
 
     # Validate --output-format json and --non-interactive requirements early,
     # before the expensive get_prompt() call (which can take 10+ seconds).
@@ -1527,10 +1546,6 @@ def main(
         # persisted with the conversation, so a resume or interface switch keeps
         # the same identity without passing the flag again. ``resume_key`` makes
         # the application idempotent across resumes without content sniffing.
-        if selected_profile is None:
-            selected_profile = _resolve_resume_profile(config.chat.agent_profile)
-            if selected_profile:
-                logger.info(f"Using persisted agent profile: {selected_profile.name}")
         if selected_profile and selected_profile.system_prompt:
             resume_msgs = [
                 Message(
@@ -1578,7 +1593,7 @@ def main(
     # Default SIGTERM skips Python cleanup, leaving detached shell jobs alive.
     # Scope graceful termination to CLI chat; library/server hosts own signals.
     def handle_sigterm(signum: int, frame: FrameType | None) -> None:
-        raise SystemExit(128 + signum)
+        raise CliTermination(128 + signum)
 
     previous_sigterm = signal.getsignal(signal.SIGTERM)
     if previous_sigterm == signal.SIG_DFL:

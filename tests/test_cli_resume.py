@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path  # noqa: TC003
 
@@ -17,6 +18,7 @@ from gptme.cli.cmd_resume import (
     synthesize_prompt,
 )
 from gptme.cli.util import main as util_main
+from gptme.config import ChatConfig, MCPConfig, MCPServerConfig
 
 # ── fixtures ────────────────────────────────────────────────────────────
 
@@ -61,6 +63,19 @@ def populated_logs(logs_dir: Path) -> tuple[Path, list[Path]]:
     s1 = _make_session(logs_dir, "session-beta", task="Write tests", mtime_offset=-10)
     s2 = _make_session(logs_dir, "session-gamma", mtime_offset=-20)
     return logs_dir, [s0, s1, s2]
+
+
+@pytest.fixture()
+def many_sessions(logs_dir: Path) -> tuple[Path, list[Path]]:
+    """Create 25 sessions in reverse recency order with fixed, distinct mtimes."""
+    logs_dir.mkdir()
+    sessions = {}
+    for index in reversed(range(25)):
+        session = _make_session(logs_dir, f"session-{index:02}")
+        stamp = 1_700_000_000 - index
+        os.utime(session / "conversation.jsonl", (stamp, stamp))
+        sessions[index] = session
+    return logs_dir, [sessions[index] for index in range(25)]
 
 
 # ── unit tests ──────────────────────────────────────────────────────────
@@ -243,6 +258,49 @@ def test_resume_last_index(populated_logs: tuple[Path, list[Path]], monkeypatch)
     assert "session-beta" in result.output
 
 
+@pytest.mark.parametrize("last", [19, 20, 24])
+def test_resume_last_beyond_display_limit(
+    many_sessions: tuple[Path, list[Path]],
+    monkeypatch: pytest.MonkeyPatch,
+    last: int,
+) -> None:
+    logs_dir, sessions = many_sessions
+    monkeypatch.setattr("gptme.cli.cmd_resume._get_logs_dir", lambda: logs_dir)
+    result = CliRunner().invoke(resume, ["--last", str(last), "--output", "json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["session"] == str(sessions[last])
+
+
+def test_resume_list_keeps_display_limit(
+    many_sessions: tuple[Path, list[Path]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logs_dir, sessions = many_sessions
+    monkeypatch.setattr("gptme.cli.cmd_resume._get_logs_dir", lambda: logs_dir)
+    assert _list_sessions(logs_dir) == sessions[:20]
+    result = CliRunner().invoke(resume, ["--list", "--last", "24"])
+    assert result.exit_code == 0, result.output
+    rows = [line for line in result.output.splitlines() if line.startswith("  [")]
+    assert len(rows) == 20
+    assert all(
+        session.name in row for session, row in zip(sessions[:20], rows, strict=True)
+    )
+    assert sessions[20].name not in result.output
+
+
+@pytest.mark.parametrize("last", [-1, 25])
+def test_resume_last_out_of_range_uses_full_count(
+    many_sessions: tuple[Path, list[Path]],
+    monkeypatch: pytest.MonkeyPatch,
+    last: int,
+) -> None:
+    logs_dir, _ = many_sessions
+    monkeypatch.setattr("gptme.cli.cmd_resume._get_logs_dir", lambda: logs_dir)
+    result = CliRunner().invoke(resume, ["--last", str(last)])
+    assert result.exit_code != 0
+    assert isinstance(result.exception, SystemExit)
+    assert f"Only 25 session(s) available; requested index {last}." in result.output
+
+
 def test_resume_explicit_session(populated_logs: tuple[Path, list[Path]], monkeypatch):
     logs_dir, sessions = populated_logs
     monkeypatch.setattr("gptme.cli.cmd_resume._get_logs_dir", lambda: logs_dir)
@@ -297,6 +355,90 @@ def test_resume_output_json(populated_logs: tuple[Path, list[Path]], monkeypatch
     assert "last_active" in data
     assert "has_task" in data
     assert isinstance(data["tools_used"], list)
+
+
+@pytest.mark.parametrize(
+    ("config", "expected_name"),
+    [
+        pytest.param(
+            '[[mcp.servers]]\nname = "wiki-server"\n',
+            "actual-session",
+            id="nested-name",
+        ),
+        pytest.param('name = "hello\\tworld"\n', "hello\tworld", id="escaped-name"),
+        pytest.param(
+            'name = "My Session"\n[[mcp.servers]]\nname = "wiki-server"\n',
+            "My Session",
+            id="top-level-name",
+        ),
+        pytest.param(
+            'name = "Legacy"\n[chat]\nname = "Canonical"\n',
+            "Canonical",
+            id="chat-name-takes-precedence",
+        ),
+        pytest.param(
+            'name = "Legacy"\n[chat]\nname = ""\n',
+            "Legacy",
+            id="empty-chat-name-uses-legacy",
+        ),
+        pytest.param(
+            'name = "Legacy"\n[chat]\nname = 123\n',
+            "Legacy",
+            id="non-string-chat-name-uses-legacy",
+        ),
+        pytest.param(
+            'name = "Legacy"\nchat = "not a table"\n',
+            "Legacy",
+            id="non-table-chat-uses-legacy",
+        ),
+        pytest.param('name = ""\n', "actual-session", id="empty-name"),
+        pytest.param("name = 123\n", "actual-session", id="non-string-name"),
+        pytest.param("[broken\n", "actual-session", id="malformed-config"),
+        pytest.param(None, "actual-session", id="missing-config"),
+    ],
+)
+def test_resume_session_name_from_toml(
+    logs_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    config: str | None,
+    expected_name: str,
+) -> None:
+    session = _make_session(logs_dir, "run-autonomous-actual-session")
+    if config is not None:
+        (session / "config.toml").write_text(config, encoding="utf-8")
+    monkeypatch.setattr("gptme.cli.cmd_resume._get_logs_dir", lambda: logs_dir)
+    runner = CliRunner()
+
+    metadata = runner.invoke(resume, ["--output", "json"])
+    assert metadata.exit_code == 0, metadata.output
+    assert json.loads(metadata.output)["name"] == expected_name
+
+    listing = runner.invoke(resume, ["--list"])
+    assert listing.exit_code == 0, listing.output
+    assert f"  {expected_name}  (no_user_msg)" in listing.output
+
+    prompt = runner.invoke(util_main, ["resume"])
+    assert prompt.exit_code == 0, prompt.output
+    assert f"[SESSION: {expected_name}]" in prompt.output
+
+
+def test_resume_session_name_from_saved_chat_config(
+    logs_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = _make_session(logs_dir, "run-autonomous-actual-session")
+    name = 'Saved "Chat"\twith a \\ backslash'
+    ChatConfig(
+        _logdir=session,
+        name=name,
+        workspace=session,
+        mcp=MCPConfig(servers=[MCPServerConfig(name="wiki-server")]),
+    ).save()
+    monkeypatch.setattr("gptme.cli.cmd_resume._get_logs_dir", lambda: logs_dir)
+
+    result = CliRunner().invoke(resume, ["--output", "json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["name"] == name
 
 
 def test_resume_invoked_via_util_subcommand(

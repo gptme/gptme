@@ -721,20 +721,14 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_parallel_tool_calls": True,  # Gemini parallel function calling
             "preferred_edit_format": "diff",
         },
-        "moonshotai/kimi-k2": {
-            "context": 262_144,
-            "max_output": 262_144,
-            "price_input": 0.38,
-            "price_output": 1.52,
-            "supports_vision": True,
-            "preferred_edit_format": "diff",
-        },
+        # Text-only: OpenRouter lists input "text" for kimi-k2-0905
+        # (vision arrived with kimi-k2.5). Verified 2026-11-29.
+        # The unpinned moonshotai/kimi-k2 alias was delisted 2026-11-30.
         "moonshotai/kimi-k2-0905": {
             "context": 262_144,
             "max_output": 262_144,
             "price_input": 0.38,
             "price_output": 1.52,
-            "supports_vision": True,
             "preferred_edit_format": "diff",
         },
         # https://openrouter.ai/deepseek/deepseek-v4-pro (pricing verified 2026-05-30)
@@ -823,6 +817,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_output": 0.5,
             "price_cache_read": 0.03,  # OpenRouter catalog, 2026-10-03
             "supports_reasoning": True,
+            "supports_vision": True,  # OpenRouter input: text+image+video, 2026-11-29
             "supports_parallel_tool_calls": True,
             "preferred_edit_format": "diff",
         },

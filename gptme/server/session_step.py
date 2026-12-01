@@ -10,6 +10,8 @@ handlers in api_v2_sessions.py.
 import asyncio
 import atexit
 import contextvars
+import hashlib
+import json
 import logging
 import os
 import re
@@ -39,7 +41,12 @@ from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
 from ..util.workspace import set_workspace_cwd
-from .api_v2_common import ConfigChangedEvent, ErrorEvent, msg2dict
+from .api_v2_common import (
+    ConfigChangedEvent,
+    ErrorEvent,
+    _redact_conversation_config,
+    msg2dict,
+)
 from .session_models import (
     ConversationSession,
     SessionManager,
@@ -286,9 +293,25 @@ def _run_health_check() -> None:
                 acp_runtime.process_pid,
             )
             # Null out acp_runtime before remove_session so it doesn't
-            # spawn a close_acp_runtime_bg thread for an already-dead process.
+            # spawn a close_acp_runtime_bg thread for an already-dead process,
+            # but still release the runtime: its dedicated loop thread would
+            # otherwise outlive the session.
             session.acp_runtime = None
-            SessionManager.remove_session(session_id)
+            try:
+                SessionManager.remove_session(session_id)
+            finally:
+                # Release only after removal, so no /step can reach the
+                # session while the runtime is being shut down. A failed
+                # removal must still release it: the runtime is already
+                # detached, so no later check would find it.
+                try:
+                    acp_runtime.terminate_subprocess_sync(timeout=1.0)
+                except Exception:
+                    logger.debug(
+                        "Failed to release dead ACP runtime for session %s",
+                        session_id,
+                        exc_info=True,
+                    )
 
 
 def _cleanup_all_acp_sessions() -> None:
@@ -556,7 +579,7 @@ def _try_auto_name_and_notify(
     if name:
         config_event: ConfigChangedEvent = {
             "type": "config_changed",
-            "config": config.to_dict(),
+            "config": _redact_conversation_config(config.to_dict()),
             "changed_fields": ["name"],
         }
         SessionManager.add_event(conversation_id, config_event)
@@ -624,6 +647,214 @@ def _iter_text_from_acp_update(update: Any) -> Iterable[str]:
                 block_text = getattr(block, "text", None)
                 if isinstance(block_text, str):
                     yield block_text
+
+
+def _is_voice_call_turn(m: Message) -> bool:
+    return bool((m.metadata or {}).get("voice_call"))
+
+
+def _is_acp_text_turn(m: Message) -> bool:
+    return not m.ui_only and not _is_voice_call_turn(m)
+
+
+def _acp_prompts(messages: list[Message]) -> list[Message]:
+    """User messages ACP may prompt with.
+
+    Voice-call transcripts are excluded: they were answered on the call, and
+    their replies say nothing about the text prompts around them.
+    """
+    return [m for m in messages if m.role == "user" and _is_acp_text_turn(m)]
+
+
+def _acp_prompt_with_history(messages: list[Message], prompt: Message) -> str:
+    """Frame the visible prefix as context for the first new ACP turn."""
+    history: list[dict[str, str]] = []
+    for message in messages:
+        if message is prompt:
+            break
+        if (
+            message.role in ("user", "assistant")
+            and not message.hide
+            and not message.ui_only
+            and not _is_voice_call_turn(message)
+        ):
+            history.append({"role": message.role, "content": message.content})
+    else:
+        return prompt.content
+    if not history:
+        return prompt.content
+
+    recent = []
+    remaining = 16_000
+    for entry in reversed(history[-24:]):
+        content = entry["content"]
+        if not remaining:
+            break
+        recent.append({**entry, "content": content[-remaining:]})
+        remaining -= min(len(content), remaining)
+    return (
+        "Previous conversation for reference only. Do not repeat old requests "
+        "or actions. Respond to the current request below.\n"
+        + json.dumps(list(reversed(recent)), ensure_ascii=False)
+        + "\n\nCurrent request:\n"
+        + prompt.content
+    )
+
+
+def _acp_prompt_key(m: Message) -> str:
+    """Timestamp plus a digest of the content, the base of a prompt's ID.
+
+    Timestamps alone collide (client-supplied on create, back-to-back
+    ``datetime.now()``, second-resolution imports), so identical timestamps
+    are told apart by content and, for byte-identical prompts, by ordinal.
+    ``surrogatepass`` keeps a stored lone surrogate encodable: JSON accepts
+    such a string, and the scan must not abort on one.
+    """
+    digest = hashlib.sha256(
+        m.content.encode("utf-8", errors="surrogatepass")
+    ).hexdigest()[:16]
+    return f"{m.timestamp.isoformat()}#{digest}"
+
+
+def _acp_reply_ids(messages: list[Message]) -> set[str]:
+    """Prompt IDs that ACP replies in ``messages`` still reference."""
+    return {
+        tagged
+        for m in messages
+        if m.role == "assistant"
+        and isinstance(tagged := (m.metadata or {}).get("acp_answered_user_id"), str)
+    }
+
+
+def _acp_prompt_ids(prompts: list[Message], taken: Iterable[str] = ()) -> list[str]:
+    """Stable identity per prompt.
+
+    The identity is persisted on the message (``metadata["acp_prompt_id"]``)
+    before a reply is tagged with it, so editing the prompt text afterwards
+    leaves the reply's tag resolvable. Prompts still lacking a stored ID get
+    the same deterministic timestamp+content+ordinal value, which is then
+    persisted by ``_assign_acp_prompt_ids``. Unlike a list position, the ID
+    survives deleting an older prompt, including one with the same timestamp
+    but different content.
+    """
+    # Reserve every stored identity first, including prompts later in the log:
+    # deletion or insertion must not let an untagged prompt claim a survivor's ID.
+    # ``taken`` adds IDs that replies still reference (see ``_acp_reply_ids``):
+    # a deleted prompt's ID stays taken while a reply points at it, or a new
+    # prompt with the same text and timestamp would inherit its answer.
+    reserved = set(taken) | {
+        stored
+        for m in prompts
+        if isinstance(stored := (m.metadata or {}).get("acp_prompt_id"), str) and stored
+    }
+    seen: dict[str, int] = {}
+    ids = []
+    for m in prompts:
+        key = _acp_prompt_key(m)
+        ordinal = seen.get(key, 0)
+        seen[key] = ordinal + 1
+        stored = (m.metadata or {}).get("acp_prompt_id")
+        if isinstance(stored, str) and stored:
+            ids.append(stored)
+        else:
+            while (prompt_id := f"{key}#{ordinal}") in reserved:
+                ordinal += 1
+            seen[key] = ordinal + 1
+            reserved.add(prompt_id)
+            ids.append(prompt_id)
+    return ids
+
+
+def _assign_acp_prompt_ids(messages: list[Message]) -> tuple[list[Message], bool]:
+    """Return ``messages`` with every ACP prompt's identity persisted.
+
+    Called under the conversation reservation before the answered cursor is
+    derived, so the identity a reply will be tagged with is already durable
+    and survives a later content edit. The second element reports whether any
+    message changed. Changed prompts are replaced rather than mutated: the
+    log's append detection compares message identity, so an in-place metadata
+    edit would never be rewritten to the transcript.
+    """
+    prompts = _acp_prompts(messages)
+    prompt_ids = {
+        id(m): pid
+        for m, pid in zip(prompts, _acp_prompt_ids(prompts, _acp_reply_ids(messages)))
+    }
+    changed = False
+    updated: list[Message] = []
+    for m in messages:
+        prompt_id = prompt_ids.get(id(m))
+        if prompt_id is None or (m.metadata or {}).get("acp_prompt_id") == prompt_id:
+            updated.append(m)
+            continue
+        updated.append(
+            replace(m, metadata={**(m.metadata or {}), "acp_prompt_id": prompt_id})
+        )
+        changed = True
+    return updated, changed
+
+
+def _set_acp_prompt_sent(manager: LogManager, prompt_id: str, sent: bool) -> None:
+    """Set or remove the ``acp_prompt_sent`` mark on one prompt (caller writes)."""
+    messages = list(manager.log.messages)
+    for i, m in enumerate(messages):
+        if m.role != "user" or (m.metadata or {}).get("acp_prompt_id") != prompt_id:
+            continue
+        metadata = (m.metadata or {}).copy()
+        if sent:
+            metadata["acp_prompt_sent"] = True
+        else:
+            metadata.pop("acp_prompt_sent", None)
+        messages[i] = replace(m, metadata=metadata)
+    manager.log = manager.log.replace(messages=messages)
+
+
+def _acp_answered_indices(messages: list[Message]) -> set[int]:
+    """Prompt positions answered according to the log, including non-prefixes.
+
+    ACP replies record the ID (see ``_acp_prompt_ids``) of the prompt they
+    answer. An untagged assistant reply (a normal step, or an ACP reply from an
+    older log) answers every prompt before it. Voice-call replies answer none.
+    A prompt still marked ``acp_prompt_sent`` was interrupted mid-run and counts
+    as done: the agent may already have executed it.
+    """
+    position = {
+        prompt_id: i
+        for i, prompt_id in enumerate(
+            _acp_prompt_ids(_acp_prompts(messages), _acp_reply_ids(messages))
+        )
+    }
+    answered: set[int] = set()
+    prompts_seen = 0
+    for m in messages:
+        if not _is_acp_text_turn(m):
+            continue
+        if m.role == "user":
+            if (m.metadata or {}).get("acp_prompt_sent"):
+                answered.add(prompts_seen)
+            prompts_seen += 1
+        elif m.role == "assistant":
+            tagged = (m.metadata or {}).get("acp_answered_user_id")
+            if isinstance(tagged, str):
+                # A deleted prompt leaves nothing to mark answered.
+                if tagged in position:
+                    answered.add(position[tagged])
+            else:
+                answered.update(range(prompts_seen))
+    return answered
+
+
+def _acp_answered_cursor(messages: list[Message]) -> int:
+    """Last consecutively answered prompt (-1 if the first is pending).
+
+    This compatibility cursor is informational; pending selection uses the
+    full set so a reply to a later prompt cannot hide an earlier gap.
+    """
+    answered = _acp_answered_indices(messages)
+    cursor = -1
+    while cursor + 1 in answered:
+        cursor += 1
+    return cursor
 
 
 async def _acp_step(
@@ -760,7 +991,7 @@ async def _acp_step(
                     SessionManager.retry_deferred_watch_wakes(conversation_id)
             raise
 
-        user_messages = [m for m in manager.log.messages if m.role == "user"]
+        user_messages = _acp_prompts(manager.log.messages)
         if not user_messages:
             error_event: ErrorEvent = {
                 "type": "error",
@@ -778,26 +1009,6 @@ async def _acp_step(
                     SessionManager.add_event(conversation_id, {"type": "step_complete"})
             return
 
-        next_user_index = session.acp_last_user_msg_index + 1
-        pending_user_messages = user_messages[next_user_index:]
-        if not pending_user_messages:
-            duplicate_error_event: ErrorEvent = {
-                "type": "error",
-                "error": "No new user message to process",
-            }
-            SessionManager.add_event(conversation_id, duplicate_error_event)
-            # Release the reservation and emit step_complete (matching the
-            # in-process step() early-exit paths and the documented
-            # contract) under step_lock so this can't race a new reservation.
-            with session.step_lock:
-                if session.step_seq == my_step_seq:
-                    session.generating = False
-                    session.generating_since = None
-                    SessionManager.add_event(conversation_id, {"type": "step_complete"})
-            return
-
-        SessionManager.add_event(conversation_id, {"type": "generation_started"})
-
         stream_tokens: list[str] = []
 
         async def _on_acp_update(_session_id: str, update: Any) -> None:
@@ -811,25 +1022,118 @@ async def _acp_step(
                     {"type": "generation_progress", "token": chunk},
                 )
 
-        acp_runtime.set_on_update(_on_acp_update)
-
+        # Everything from here on runs inside the cleanup boundary that
+        # releases the generating reservation, so a failure while deriving the
+        # cursor cannot leave the conversation stuck as "generating".
         try:
-            final_msg: Message | None = None
-
-            for absolute_index, user_msg in enumerate(
-                pending_user_messages,
-                start=next_user_index,
-            ):
-                text, _raw = await acp_runtime.prompt(
-                    user_msg.content, max_tokens=effective_max_tokens
+            # Replies live in the shared log, so the log is the authority on
+            # which prompts are done. Persist each prompt's identity before any
+            # reply is tagged with it, so a later text edit cannot orphan the
+            # tag. Re-derive the cursor on every step: a fresh session
+            # (reconnect, restart) or a stale tab must not re-prompt a turn
+            # another session answered, and a positional in-session cursor goes
+            # stale when an older message is deleted, so it must never outrank
+            # the log.
+            # Load and save under the conversation lock other writers use, so
+            # a turn saved (e.g. a voice-call transcript) after this step's
+            # earlier load is not dropped by the rewrite that persists IDs.
+            with SessionManager.conversation_lock(conversation_id):
+                with session.step_lock:
+                    if session.step_seq != my_step_seq:
+                        return
+                    # Install the streaming callback only while this step owns
+                    # the reservation; the runtime's callback is shared with any
+                    # replacement step.
+                    acp_runtime.set_on_update(_on_acp_update)
+                manager = LogManager.load(conversation_id, lock=False)
+                messages, ids_changed = _assign_acp_prompt_ids(manager.log.messages)
+                if ids_changed:
+                    manager.log = manager.log.replace(messages=messages)
+                    manager.write()
+                user_messages = _acp_prompts(manager.log.messages)
+                session.acp_last_user_msg_index = _acp_answered_cursor(
+                    manager.log.messages
                 )
-                final_text = "".join(stream_tokens) if stream_tokens else text
-                stream_tokens.clear()
-                msg = Message("assistant", final_text)
-                _append_and_notify(manager, session, msg)
-                manager.write()
-                session.acp_last_user_msg_index = absolute_index
-                final_msg = msg
+                transcript = manager.log.messages
+                answered_indices = _acp_answered_indices(transcript)
+            pending_user_messages = [
+                (i, m) for i, m in enumerate(user_messages) if i not in answered_indices
+            ]
+            if not pending_user_messages:
+                duplicate_error_event: ErrorEvent = {
+                    "type": "error",
+                    "error": "No new user message to process",
+                }
+                SessionManager.add_event(conversation_id, duplicate_error_event)
+                return
+
+            SessionManager.add_event(conversation_id, {"type": "generation_started"})
+
+            final_msg: Message | None = None
+            prompt_ids = _acp_prompt_ids(user_messages)
+
+            for absolute_index, user_msg in pending_user_messages:
+                prompt_id = prompt_ids[absolute_index]
+                # Mark the prompt as sent before the agent can act on it. An
+                # interrupt can start a replacement step while prompt() is still
+                # awaiting, so marking afterwards would be too late.
+                with (
+                    SessionManager.conversation_lock(conversation_id),
+                    session.step_lock,
+                ):
+                    if session.step_seq != my_step_seq:
+                        return
+                    manager = LogManager.load(conversation_id, lock=False)
+                    _set_acp_prompt_sent(manager, prompt_id, True)
+                    manager.write()
+                prompt = (
+                    _acp_prompt_with_history(transcript, user_msg)
+                    if session.acp_send_history
+                    else user_msg.content
+                )
+                try:
+                    text, _raw = await acp_runtime.prompt(
+                        prompt, max_tokens=effective_max_tokens
+                    )
+                except Exception:
+                    # A prompt that failed on its own is retried by a later step;
+                    # one whose step was interrupted keeps the mark.
+                    with (
+                        SessionManager.conversation_lock(conversation_id),
+                        session.step_lock,
+                    ):
+                        if session.step_seq == my_step_seq:
+                            manager = LogManager.load(conversation_id, lock=False)
+                            _set_acp_prompt_sent(manager, prompt_id, False)
+                            manager.write()
+                    raise
+                # Commit only while this epoch still owns the step. Interrupts
+                # take these locks too, so revocation cannot slip between the
+                # ownership check and the durable answered marker. Reload to
+                # preserve other writers' turns saved while prompt() awaited.
+                with (
+                    SessionManager.conversation_lock(conversation_id),
+                    session.step_lock,
+                ):
+                    if session.step_seq != my_step_seq:
+                        return
+                    manager = LogManager.load(conversation_id, lock=False)
+                    final_text = "".join(stream_tokens) if stream_tokens else text
+                    stream_tokens.clear()
+                    # The tagged reply now records that this prompt is done.
+                    _set_acp_prompt_sent(manager, prompt_id, False)
+                    msg = Message(
+                        "assistant",
+                        final_text,
+                        metadata={"acp_answered_user_id": prompt_id},
+                    )
+                    _append_and_notify(manager, session, msg)
+                    manager.write()
+                    session.acp_last_user_msg_index = _acp_answered_cursor(
+                        manager.log.messages
+                    )
+                    session.acp_send_history = False
+                    final_msg = msg
 
             if post_msgs := trigger_hook(
                 HookType.TURN_POST,
@@ -878,14 +1182,16 @@ async def _acp_step(
                 conversation_id, {"type": "error", "error": str(e)}
             )
         finally:
-            acp_runtime.set_on_update(None)
             # A replacement step (interrupt + /step) bumps session.step_seq
             # before this worker's finally runs; a stale worker must not clear
             # the new step's generating flag or emit a stale step_complete.
             # Compare-and-clear and the event are atomic under step_lock, so a
             # new reservation can't slip in between them.
+            # The same holds for the shared streaming callback: once replaced,
+            # it belongs to the new step and clearing it would cut off its reply.
             released = False
             with session.step_lock:
+                acp_runtime.clear_on_update(_on_acp_update)
                 if session.step_seq == my_step_seq:
                     session.generating = False
                     session.generating_since = None
@@ -919,6 +1225,9 @@ def _start_acp_step_thread(
             session.generating = True
             session.generating_since = datetime.now(tz=timezone.utc)
             if step_seq is None:
+                # A stale in-process worker must not release this ACP step's
+                # reservation after its own step() released and re-raised.
+                session.step_seq += 1
                 step_seq = session.step_seq
     session.last_error = None
 
@@ -1423,7 +1732,12 @@ def step(
         # smaller view stays active on revocation on purpose: it is the one
         # proven to fit the provider, and the epoch owner (not this step) may
         # already have switched views, so restoring here could clobber it.
-        with session.step_lock:
+        #
+        # Hold conversation_lock as well: this manager was loaded before a
+        # long generation, so the append must serialize with resume/A2A writers
+        # that may have appended meanwhile. The lock order matches the rest of
+        # this module (conversation_lock outer, step_lock inner).
+        with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq != my_step_seq or session.interrupted:
                 raise InterruptedError("Epoch replaced before reply commit")
             _append_and_notify(manager, session, msg)
@@ -1439,31 +1753,36 @@ def step(
             for generation_post_msg in generation_post_msgs:
                 logger.debug(f"Generation post hook yielded: {generation_post_msg}")
 
-        # Trigger TURN_POST hook (turn.post - after message processing completes)
+        # Trigger TURN_POST hook (turn.post - after message processing completes).
+        # trigger_hook is a generator: advance it outside conversation_lock so a
+        # slow hook (e.g. pre-commit) does not block interrupt/A2A requests, and
+        # lock only each append. Consuming it incrementally lets later hooks see
+        # earlier hooks' output.
         checkpoint_requested = False
-        if post_msgs := trigger_hook(
-            HookType.TURN_POST,
-            manager=manager,
-        ):
-            for hook_msg in post_msgs:
+        for hook_msg in trigger_hook(HookType.TURN_POST, manager=manager):
+            # Appends must serialize with resume/A2A writers like the reply above.
+            with SessionManager.conversation_lock(conversation_id):
                 _append_and_notify(manager, session, hook_msg)
-                if hook_msg.role == "user" and "compaction_checkpoint_view" in (
-                    hook_msg.metadata or {}
-                ):
-                    checkpoint_requested = True
-                    # Remember whether the interrupted task still owed a
-                    # response. The request message is excluded from the
-                    # compacted view, so the step that completes the
-                    # checkpoint turn reads this flag to resume the task.
-                    session.checkpoint_needs_continuation = bool(
-                        (hook_msg.metadata or {}).get(
-                            "compaction_checkpoint_needs_continuation"
-                        )
+            if hook_msg.role == "user" and "compaction_checkpoint_view" in (
+                hook_msg.metadata or {}
+            ):
+                checkpoint_requested = True
+                # Remember whether the interrupted task still owed a
+                # response. The request message is excluded from the
+                # compacted view, so the step that completes the
+                # checkpoint turn reads this flag to resume the task.
+                session.checkpoint_needs_continuation = bool(
+                    (hook_msg.metadata or {}).get(
+                        "compaction_checkpoint_needs_continuation"
                     )
+                )
 
         # Streamed tokens/message_added are provisional. Completion acknowledges
         # the transcript, including hook output, only after its barrier succeeds.
-        manager.write(sync=True)
+        # Hold conversation_lock so the durability barrier cannot interleave
+        # with a resume/A2A append that arrived during generation.
+        with SessionManager.conversation_lock(conversation_id):
+            manager.write(sync=True)
         logger.debug("Generation complete")
         SessionManager.add_event(
             conversation_id,
@@ -1487,38 +1806,46 @@ def step(
         # With break_on_tooluse=False, a single assistant message may contain
         # multiple tool uses that must execute serially.
         first_auto_id: str | None = None
-        for tooluse in tooluses:
-            # Create a tool execution record
-            tool_id = str(uuid.uuid4())
+        # An interrupt can land after the reply commits (auto-naming above makes
+        # an LLM call). It revokes this epoch and clears pending_tools, so check
+        # and register under one lock hold: approvals registered afterwards would
+        # block every later /step and rerun.
+        with session.step_lock:
+            if session.step_seq != my_step_seq or session.interrupted:
+                return
+            for tooluse in tooluses:
+                # Create a tool execution record
+                tool_id = str(uuid.uuid4())
 
-            tool_exec = ToolExecution(
-                tool_id=tool_id,
-                tooluse=tooluse,
-                workspace=workspace,
-                auto_confirm=session.auto_confirm_count > 0 or auto_confirm,
-                branch=branch,
-                assistant_msg_timestamp=msg.timestamp,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                top_p=top_p,
-            )
-            session.pending_tools[tool_id] = tool_exec
+                tool_exec = ToolExecution(
+                    tool_id=tool_id,
+                    tooluse=tooluse,
+                    workspace=workspace,
+                    auto_confirm=session.auto_confirm_count > 0 or auto_confirm,
+                    branch=branch,
+                    assistant_msg_timestamp=msg.timestamp,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    top_p=top_p,
+                    step_seq=my_step_seq,
+                )
+                session.pending_tools[tool_id] = tool_exec
 
-            # Notify about pending tool
-            SessionManager.add_event(
-                conversation_id,
-                {
-                    "type": "tool_pending",
-                    **tool_exec.to_pending_dict(),
-                },
-            )
+                # Notify about pending tool
+                SessionManager.add_event(
+                    conversation_id,
+                    {
+                        "type": "tool_pending",
+                        **tool_exec.to_pending_dict(),
+                    },
+                )
 
-            # Track the first auto-confirm tool; decrement counter for all
-            if tool_exec.auto_confirm:
-                if session.auto_confirm_count > 0:
-                    session.auto_confirm_count -= 1
-                if first_auto_id is None:
-                    first_auto_id = tool_id
+                # Track the first auto-confirm tool; decrement counter for all
+                if tool_exec.auto_confirm:
+                    if session.auto_confirm_count > 0:
+                        session.auto_confirm_count -= 1
+                    if first_auto_id is None:
+                        first_auto_id = tool_id
 
         # A tool-free response ends the invocation only after prior tools have
         # drained. TURN_POST and generation_complete happen before this boundary.
@@ -1616,7 +1943,10 @@ def step(
             error_message = str(e) or "Generation failed"
             session.last_error = error_message
             try:
-                _persist_generation_error(manager, session, error_message)
+                # Same stale manager as the reply commit: serialize with
+                # resume/A2A writers.
+                with SessionManager.conversation_lock(conversation_id):
+                    _persist_generation_error(manager, session, error_message)
             except Exception:
                 logger.exception("Failed to persist generation error message")
             SessionManager.add_event(
@@ -1749,7 +2079,16 @@ def start_tool_execution(
                     tool_exec = session.pending_tools.pop(current_tool_id, None)
                     if tool_exec is not None:
                         session.remember_handled_tool(current_tool_id)
+                        # Adopt a tool queued under an older epoch (e.g. one
+                        # approved after an interrupt), but never steal one a
+                        # newer generation owns: it must stay tagged with that
+                        # epoch so the newer reply waits for its result.
+                        if tool_exec.step_seq is None or tool_exec.step_seq <= my_seq:
+                            tool_exec.step_seq = my_seq
                         session._executing_tools.add(current_tool_id)
+                        session._executing_tool_epochs[current_tool_id] = (
+                            tool_exec.step_seq
+                        )
                 if tool_exec is None:
                     logger.warning(
                         f"Tool {current_tool_id} not found in pending tools "
@@ -1820,6 +2159,7 @@ def start_tool_execution(
                     logger.info(f"Tool {current_tool_id} executing")
                 except BaseException:
                     session._executing_tools.discard(current_tool_id)
+                    session._executing_tool_epochs.pop(current_tool_id, None)
                     raise
 
                 claimed_tool_id = current_tool_id
@@ -1952,10 +2292,15 @@ def start_tool_execution(
                             },
                         )
 
-                    # Chain to next pending auto-confirm tool (serial execution)
+                    # Chain to the next pending auto-confirm tool (serial
+                    # execution). Only tools this worker's epoch may own: a
+                    # newer generation's tool must not be pulled into an older
+                    # chain, or that generation's reply would miss its result.
                     next_auto_id: str | None = None
                     for tid, texec in list(session.pending_tools.items()):
-                        if texec.auto_confirm:
+                        if texec.auto_confirm and (
+                            texec.step_seq is None or texec.step_seq <= my_seq
+                        ):
                             next_auto_id = tid
                             break
 
@@ -1971,6 +2316,7 @@ def start_tool_execution(
                     # bookkeeping state as quiescent.
                     with SessionManager.conversation_lock(conversation_id):
                         session._executing_tools.discard(claimed_tool_id)
+                        session._executing_tool_epochs.pop(claimed_tool_id, None)
 
             # Compact after tool results, before the continuation provider call.
             # Serialize with the same conversation lock as tool-result appends
@@ -2001,15 +2347,40 @@ def start_tool_execution(
             start_continuation = False
             continuation_seq: int | None = None
             with SessionManager.conversation_lock(conversation_id), session.step_lock:
-                owns_reservation = not reserved or session.step_seq == my_seq
-                if session.interrupted or not owns_reservation:
+                # A worker only owns the current generation epoch while the
+                # ``step_seq`` it captured at queue time is still current.
+                # ``interrupted`` alone is not enough: an interrupt bumps
+                # ``step_seq``, but a later turn (A2A ``SendMessage`` or /step)
+                # clears ``interrupted``. Without the epoch check a tool queued
+                # before that interrupt would then elect a continuation on top
+                # of the newer turn, replaying an answer the client already saw
+                # (or resurrecting a task that was reported completed).
+                owns_epoch = session.step_seq == my_seq
+                # Only outstanding tools from *this* epoch block the reply.
+                # A tool left over from an older epoch is already excluded by
+                # ``owns_epoch`` when it finishes, so waiting on it here would
+                # drop the current epoch's reply (e.g. a /rerun that finishes
+                # while a manually approved tool from the previous turn still
+                # runs).
+                # An untagged tool predates epoch tracking; treat it as ours so
+                # a legacy/out-of-band pending tool still blocks the reply
+                # rather than being silently skipped.
+                own_pending = any(
+                    tool.step_seq is None or tool.step_seq == my_seq
+                    for tool in session.pending_tools.values()
+                )
+                own_executing = any(
+                    seq == my_seq for seq in session._executing_tool_epochs.values()
+                )
+                quiescent = not own_pending and not own_executing
+                if session.interrupted or not owns_epoch:
                     logger.debug(
                         "Skipping tool continuation: interrupted=%s, seq %d→%d",
                         session.interrupted,
                         my_seq,
                         session.step_seq,
                     )
-                elif not session.pending_tools and not session._executing_tools:
+                elif quiescent:
                     if reserved or (
                         not SessionManager.conversation_generating(conversation_id)
                         and not SessionManager.command_is_active(conversation_id)
@@ -2138,6 +2509,7 @@ def _start_step_thread(
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
+    new_user_turn: bool = False,
 ) -> bool:
     """Start a step unless another operation has already reserved it.
 
@@ -2146,24 +2518,59 @@ def _start_step_thread(
     route). It is passed into ``step()`` so the finally block's compare-and-clear
     uses the epoch sampled under the lock rather than inside the spawned thread
     (where a delay could cause it to see a later epoch).
+
+    ``new_user_turn`` marks a fresh user request (A2A ``SendMessage``). Like the
+    /step route, it clears a previous interrupt when it reserves; otherwise
+    ``step()`` would see the stale flag, return before releasing, and leave the
+    session stuck generating. It also drops unanswered manual approvals the
+    new turn supersedes, so a late WebUI approval cannot start a second reply.
+    Tool continuations leave it False so an interrupt still stops them.
     """
 
     # Direct callers (tool continuations and A2A) share /step's atomic
     # check-and-reserve protocol. The /step route reserves before setup and
     # identifies that reservation explicitly to avoid rejecting itself.
+    claimed_seq: int | None = None
     if not reserved:
         with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if SessionManager.conversation_generating(
                 conversation_id
             ) or SessionManager.command_is_active(conversation_id):
                 return False
+            superseded = False
+            if new_user_turn:
+                # Lazy import: api_v2_sessions imports this module at load time.
+                from .api_v2_sessions import (
+                    _discard_pending_approvals,
+                    _has_queued_execution,
+                )
+
+                # Same guarantee as /step and /rerun: the discard helper's
+                # caller must have ruled out queued executions (auto-confirm
+                # or approved-but-unclaimed tools). Refuse rather than drop
+                # work already owed.
+                if _has_queued_execution(conversation_id):
+                    return False
+                # Requires conversation_lock, which this block holds.
+                superseded = _discard_pending_approvals(conversation_id)
             session.generating = True
             session.generating_since = datetime.now(tz=timezone.utc)
+            # Claim a fresh epoch under the lock, like every other reservation
+            # path. Reusing the previous epoch would let a worker that already
+            # released it (e.g. step()'s release-then-re-raise paths) mistake
+            # this reservation for its own and clear it.
+            if new_user_turn:
+                session.interrupted = False
             # Capture the epoch under the lock so step() doesn't need to sample
             # session.step_seq inside the thread (where a delay could give it
             # a stale or replacement epoch).
             if step_seq is None:
-                step_seq = session.step_seq
+                session.step_seq += 1
+                step_seq = claimed_seq = session.step_seq
+            if superseded:
+                from .api_v2_sessions import _publish_tool_state
+
+                _publish_tool_state(conversation_id)
     session.last_error = None
 
     def step_thread() -> None:
@@ -2189,9 +2596,48 @@ def _start_step_thread(
                 top_p=top_p,
             )
         except Exception as e:
-            with session.step_lock:
+            released = False
+            with SessionManager.conversation_lock(conversation_id), session.step_lock:
                 if session.step_seq == step_seq:
                     session.finish_skill_turn("failed", error_type=type(e).__name__)
+                    # step() raised before its own finally could release the
+                    # reservation; otherwise the conversation stays wedged
+                    # (409 on every write) until interrupt or the stale sweep.
+                    # Mirror that finally: a failed checkpoint chain must not
+                    # resume after an unrelated turn, and deferred wakes retry.
+                    if session.generating:
+                        session.checkpoint_needs_continuation = False
+                        # Some exceptions stringify to "", which would make
+                        # last_error falsy (task reports COMPLETED/SUBMITTED)
+                        # and emit an empty webui error. Mirror step()'s own
+                        # failure path so both always carry a message.
+                        error_message = str(e) or "Generation failed"
+                        session.last_error = error_message
+                        # Publish the error before best-effort disk I/O: A2A
+                        # must observe failure even if persistence stalls past
+                        # its deadline. Keep the reservation until I/O finishes,
+                        # so step_complete doesn't launch queued work into locks
+                        # still held by this crash handler.
+                        SessionManager.add_event(
+                            conversation_id, {"type": "error", "error": error_message}
+                        )
+                        try:
+                            manager = LogManager.load(
+                                conversation_id, branch=branch, lock=False
+                            )
+                            _persist_generation_error(manager, session, error_message)
+                        except Exception:
+                            logger.exception("Failed to persist step thread error")
+                        session.generating = False
+                        session.generating_since = None
+                        # No blocking cleanup remains. Publish under step_lock
+                        # so a replacement cannot reserve before this event.
+                        SessionManager.add_event(
+                            conversation_id, {"type": "step_complete"}
+                        )
+                        released = True
+            if released:
+                SessionManager.retry_deferred_watch_wakes(conversation_id)
             raise
 
     # Propagate ContextVars (model, config) from the caller into the step thread.
@@ -2214,6 +2660,10 @@ def _start_step_thread(
         # clear the replacement's reservation.
         with session.step_lock:
             if step_seq is None or session.step_seq == step_seq:
+                if claimed_seq is not None:
+                    # Roll back the epoch this call claimed so idle workers of
+                    # the previous epoch keep their ownership, as /step does.
+                    session.step_seq -= 1
                 session.generating = False
                 session.generating_since = None
         raise

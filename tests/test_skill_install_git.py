@@ -9,7 +9,10 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
+from pytest_mock import MockerFixture
 
+from gptme.cli.cmd_skills import skills
 from gptme.lessons import installer
 from gptme.lessons.index import LessonIndex
 
@@ -87,6 +90,41 @@ def install_local(tmp_path: Path, name: str, extra: str) -> Path:
     (src / extra).write_text("user data")
     assert installer.install_skill(str(src))[0]
     return installer.get_skills_dir() / name
+
+
+def test_git_clone_separates_positionals(tmp_path: Path, mocker: MockerFixture) -> None:
+    repo = make_repo(tmp_path / "repo", {"SKILL.md": skill_md("whole")})
+    run = mocker.spy(installer.subprocess, "run")
+
+    ok, msg = installer.install_skill(repo.as_uri())
+
+    assert ok, msg
+    clone = next(
+        call.args[0] for call in run.call_args_list if call.args[0][1] == "clone"
+    )
+    assert clone[-3:-1] == ["--", repo.as_uri()]
+
+
+def test_sparse_checkout_separates_fragment(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    repo = make_repo(
+        tmp_path / "repo",
+        {"README.md": "Skill repository\n", "-sample/SKILL.md": skill_md("sample")},
+    )
+    run = mocker.spy(installer.subprocess, "run")
+    source = f"{repo.as_uri()}#-sample"
+
+    result = CliRunner().invoke(skills, ["install", source])
+
+    sparse_calls = [
+        call.args[0][2:]
+        for call in run.call_args_list
+        if call.args[0][1] == "sparse-checkout"
+    ]
+    assert sparse_calls == [["set", "--", "-sample"]]
+    assert result.exit_code == 0, result.output
+    assert installer.get_manifest().skills["sample"].source == source
 
 
 @pytest.mark.parametrize("suffix", ["", "#.", "#scripts/.."])

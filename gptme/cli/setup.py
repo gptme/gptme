@@ -7,6 +7,7 @@ import shlex
 import shutil
 from pathlib import Path
 
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.syntax import Syntax
@@ -123,27 +124,50 @@ def _install_click_completions(shell: str) -> None:
         "zsh": data_home / "zsh/completions",
     }
     directory = directories[shell]
-    # ACP is a stdio transport with no CLI options. The others use argparse,
-    # not Click. Do not install scripts that would run them during completion.
-    non_click = {"gptme-acp", "gptme-eval-trends", "gptme-convert", "gptme-wut"}
-    scripts = {
-        ep.name: _generate_click_completion(shell, ep.name)
-        for ep in importlib.metadata.distribution("gptme").entry_points
-        if ep.group == "console_scripts" and ep.name not in non_click
-    }
+    # ACP is a stdio transport with no CLI options. Argparse CLIs get static
+    # scripts generated from their parsers: a Click script would run them on Tab.
+    from .argparse_completion import (
+        ARGPARSE_MARKER,
+        ARGPARSE_PARSERS,
+        generate_argparse_completion,
+        load_parser,
+    )
+
+    def destination_for(name: str) -> Path:
+        if shell == "zsh":
+            return directory / f"_{name}"
+        return directory / (name + (".fish" if shell == "fish" else ""))
+
+    scripts: dict[str, str | None] = {}
+    skipped: list[str] = []
+    for ep in importlib.metadata.distribution("gptme").entry_points:
+        if ep.group != "console_scripts" or ep.name == "gptme-acp":
+            continue
+        if ep.name in ARGPARSE_PARSERS:
+            parser = load_parser(ep.name)
+            if parser is None:
+                skipped.append(ep.name)
+            else:
+                scripts[ep.name] = generate_argparse_completion(shell, ep.name, parser)
+        else:
+            scripts[ep.name] = _generate_click_completion(shell, ep.name)
     updates: dict[Path, str] = {}
     for name, script in scripts.items():
         if script is None:
             console.print(f"[red]❌ Unsupported completion shell: {shell}[/red]")
             return
-        filename = (
-            f"_{name}"
-            if shell == "zsh"
-            else name + (".fish" if shell == "fish" else "")
-        )
-        destination = directory / filename
+        destination = destination_for(name)
         if not destination.exists() or destination.read_text() != script:
             updates[destination] = script
+    # A script this installer generated earlier would keep completing a CLI
+    # whose parser can no longer be loaded. The user may have edited it since,
+    # so it is reported rather than deleted: the header only says where the
+    # file started, not that the current content is ours.
+    stale = [
+        path
+        for path in map(destination_for, skipped)
+        if path.is_file() and ARGPARSE_MARKER in path.read_text()
+    ]
     if updates:
         if not Confirm.ask(
             f"Install/update {shell} completions for all gptme CLIs?", default=True
@@ -157,8 +181,17 @@ def _install_click_completions(shell: str) -> None:
                 destination.unlink()
             destination.write_text(script)
     console.print(
-        f"[green]✅ {shell.capitalize()} completions up to date[/green] [dim]({path_with_tilde(directory)})[/dim]"
+        f"[green]✅ {shell.capitalize()} completions up to date[/green] [dim]({escape(str(path_with_tilde(directory)))})[/dim]"
     )
+    if skipped:
+        console.print(
+            f"   [yellow]Skipped {', '.join(sorted(skipped))}: optional dependencies not installed[/yellow]"
+        )
+        for path in stale:
+            console.print(
+                f"   [yellow]Existing completion left in place: {escape(str(path_with_tilde(path)))}[/yellow]"
+                " [dim](delete it if it is stale)[/dim]"
+            )
     if shell == "zsh":
         console.print(
             "   Add this to ~/.zshrc before compinit, if not already present:"
@@ -415,14 +448,14 @@ def _configure_extra_features(features: dict[str, str]):
 
         if Confirm.ask(f"  Enable {description.lower()}?", default=current_enabled):
             if not current_enabled:
-                set_config_value(f"env.{env_var}", "1")
+                set_config_value(f"env.{env_var.removeprefix('GPTME_')}", "1")
                 console.print(f"  [green]✅ Enabled {description.lower()}[/green]")
                 changes_made = True
             else:
                 console.print("  [blue]ℹ️  Already enabled[/blue]")
         else:
             if current_enabled:
-                set_config_value(f"env.{env_var}", "0")
+                set_config_value(f"env.{env_var.removeprefix('GPTME_')}", "0")
                 console.print(f"  [red]❌ Disabled {description.lower()}[/red]")
                 changes_made = True
             else:
@@ -788,12 +821,14 @@ def ask_for_api_key(require_default_model: bool = False):  # pragma: no cover
     _show_api_key_sources()
     # Save to config
     api_key, provider, env_var = _prompt_api_key()
-    set_config_value(f"env.{env_var}", api_key)
+    # Secrets go to the owner-only config.local.toml, never the shared config.
+    set_config_value(f"env.{env_var}", api_key, local=True)
+    _, local_config_path = get_user_config_paths()
 
     console.print(
         Panel.fit(
             f"[green]✅ Successfully set up {provider} API key![/green]\n"
-            f"[dim]API key saved to config at {config_path}[/dim]",
+            f"[dim]API key saved to config at {local_config_path}[/dim]",
             border_style="green",
         )
     )

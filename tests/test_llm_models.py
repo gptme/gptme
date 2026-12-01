@@ -234,16 +234,16 @@ def test_get_model_openrouter_with_subprovider_suffix():
     like 'openrouter/moonshotai/kimi-k2@moonshotai' were not found in static MODELS.
     """
     # Test without suffix (should work)
-    model_no_suffix = get_model("openrouter/moonshotai/kimi-k2")
+    model_no_suffix = get_model("openrouter/moonshotai/kimi-k2-0905")
     assert model_no_suffix.provider == "openrouter"
-    assert model_no_suffix.model == "moonshotai/kimi-k2"
+    assert model_no_suffix.model == "moonshotai/kimi-k2-0905"
     assert model_no_suffix.context == 262_144
 
     # Test with suffix (this was the bug - would return fallback 128k context)
-    model_with_suffix = get_model("openrouter/moonshotai/kimi-k2@moonshotai")
+    model_with_suffix = get_model("openrouter/moonshotai/kimi-k2-0905@moonshotai")
     assert model_with_suffix.provider == "openrouter"
     assert (
-        model_with_suffix.model == "moonshotai/kimi-k2@moonshotai"
+        model_with_suffix.model == "moonshotai/kimi-k2-0905@moonshotai"
     )  # preserves original name
     assert model_with_suffix.context == 262_144  # should match the non-suffix version
 
@@ -297,6 +297,16 @@ def test_gpt_6_1_sol_registered(provider):
     assert meta["price_input"] == 2
     assert meta["price_output"] == 10
     assert get_model(f"{provider}/gpt-6.1-sol").context == 1_050_000
+
+
+@pytest.mark.parametrize("provider", ["openai", "openai-subscription"])
+def test_gpt_6_2_sol_registered(provider):
+    """Without an entry, GPT-6.2 Sol falls back to another model's $5/$30 metadata."""
+    meta = get_model(f"{provider}/gpt-6.2-sol")
+    assert meta.model == "gpt-6.2-sol"
+    assert meta.context == 1_050_000
+    assert (meta.price_input, meta.price_output) == (2, 10)
+    assert meta.price_cache_read == 0.10
 
 
 @pytest.mark.parametrize("provider", sorted(RECOMMENDED_MODELS))
