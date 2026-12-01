@@ -906,8 +906,8 @@ def _exists(prompt: str) -> bool:
 
 
 def _strip_trailing_punctuation(word: str) -> str:
-    """Drop trailing ``?.,!`` (the long-standing trim for quoted text and URLs)."""
-    return word.rstrip("?").rstrip(".").rstrip(",").rstrip("!")
+    """Drop trailing ``?.,!`` in any order (``url?!`` and ``url!?`` both lose both)."""
+    return word.rstrip("?.,!")
 
 
 def _strip_trailing_prose_punctuation(word: str) -> str:
