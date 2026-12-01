@@ -392,6 +392,35 @@ class TestCompleteHookVerification:
         assert discovered is not None
         assert discovered.argv == ("pytest", "-x", "-q")
 
+    def test_auto_discovery_skips_noop_tox(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("GPTME_VERIFY_COMPLETION", raising=False)
+        monkeypatch.setenv("GPTME_VERIFY_COMPLETION_AUTO", "1")
+        (tmp_path / "tox.ini").write_text("[tox]\nenvlist = py\n")
+        messages = [
+            _user("implement it"),
+            _assistant("```save src/example.py\nvalue = 1\n```"),
+            _system("saved"),
+            *self._COMPLETE_MSG[1:],
+        ]
+
+        with (
+            patch(
+                "gptme.tools.complete.get_confirmation",
+                return_value=ConfirmationResult.confirm(),
+            ) as confirm,
+            patch(
+                "gptme.tools.complete._run_verify_cmd",
+                return_value=subprocess.CompletedProcess(
+                    ["tox"], 0, stdout="", stderr=""
+                ),
+            ) as run,
+            pytest.raises(SessionCompleteException),
+        ):
+            list(complete_hook(messages, workspace=tmp_path))
+
+        confirm.assert_not_called()
+        run.assert_not_called()
+
     def test_explicit_command_beats_workspace_script_and_discovery(
         self, monkeypatch, tmp_path
     ):

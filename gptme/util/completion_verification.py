@@ -14,6 +14,7 @@ import stat
 import sys
 import tempfile
 from dataclasses import dataclass, field, replace
+from itertools import islice, product
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -25,7 +26,7 @@ else:
     import tomli as tomllib
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
 _DOCUMENTATION_SUFFIXES = frozenset({".md", ".mdx", ".rst"})
 _FIRST_CLASS_WRITERS = frozenset({"save", "append", "patch", "morph"})
@@ -444,30 +445,67 @@ def _pytest_config(workspace: Path) -> Path | None:
     return None
 
 
-def _tox_default_env_has_commands(text: str) -> bool:
-    parser = configparser.RawConfigParser(interpolation=None)
+_TOX_SECTION_REF = re.compile(r"\{\[([^\[\]{}\n]+)\]([\w.-]+)(?::([^{}\n]*))?\}")
+
+
+def _resolve_tox_envlist(
+    parser: configparser.RawConfigParser, envlist: str
+) -> str | None:
+    """Expand static tox section references without consulting the environment."""
+    # Bound both cyclic references and amplification by repeated references.
+    for _ in range(128):
+        match = _TOX_SECTION_REF.search(envlist)
+        if match is None:
+            return envlist
+        section, option, fallback = match.groups()
+        value = parser.get(section, option, fallback=fallback)
+        if value is None or len(envlist) - len(match[0]) + len(value) > 65_536:
+            return None
+        envlist = envlist[: match.start()] + value + envlist[match.end() :]
+    return None
+
+
+def _tox_env_names(envlist: str) -> Iterator[str]:
+    """Read literal env names and simple brace matrices from an INI env list."""
+    for entry in re.finditer(r"(?:[^,{}\n]+|\{[^{}\n]+\})+", envlist):
+        parts = re.split(r"\{([^{}]+)\}", entry[0].strip())
+        choices = [part.split(",") for part in parts]
+        for variant in product(*choices):
+            yield "".join(part.strip() for part in variant)
+
+
+def _tox_ini_has_commands(text: str) -> bool:
+    parser = configparser.RawConfigParser(inline_comment_prefixes=("#",))
     try:
         parser.read_string(text)
     except configparser.Error:
         return False
-    # [testenv:py] inherits each command key from [testenv] unless it sets its
-    # own; tox runs commands_pre and commands_post as checks too.
-    for option in ("commands_pre", "commands", "commands_post"):
-        for section in ("testenv:py", "testenv"):
-            if parser.has_option(section, option):
-                if parser.get(section, option).strip():
-                    return True
-                break
+
+    envlist = _resolve_tox_envlist(
+        parser,
+        parser.get(
+            "tox", "env_list", fallback=parser.get("tox", "envlist", fallback="")
+        ),
+    )
+    if envlist is None:
+        return False
+    # Bare tox runs the default env list (or py), not additional named envs.
+    # Bound expansion so discovery remains cheap even for large brace matrices.
+    envs = islice(_tox_env_names(envlist if envlist.strip(", \n\t") else "py"), 1024)
+    # Inspect static INI values; tox resolves environment substitutions and factors at runtime.
+    for env in envs:
+        if not re.fullmatch(r"[\w.-]+", env):
+            continue
+        for key in ("commands", "commands_pre", "commands_post"):
+            base = parser.get("testenv", key, fallback=parser.defaults().get(key, ""))
+            if parser.get(f"testenv:{env}", key, fallback=base).strip():
+                return True
     return False
 
 
 def _has_tox_config(name: str, text: str) -> bool:
     if name == "tox.ini":
-        # tox 4 also accepts a tox.ini without [tox]. Bare `tox` then runs only the
-        # implicit `py` env, so only [testenv] or [testenv:py] give it commands; a
-        # lone [testenv:lint] would pass without running anything.
-        # A [testenv] that only lists deps has nothing to run, so require commands.
-        return _ini_has_section(text, "tox") or _tox_default_env_has_commands(text)
+        return _tox_ini_has_commands(text)
     if name == "pyproject.toml":
         return _toml_has_table(text, "tool", "tox")
     return _ini_has_section(text, "tox", "tox:tox")
