@@ -458,6 +458,20 @@ def find_imported_server(config: Config, name: str) -> ImportedServer | None:
     )
 
 
+# Names loaded from another client's config this process. Their args/env hold
+# values expanded from the environment (possibly credentials), so anything that
+# shows server details must hide them even after the server joins config.mcp.
+_loaded_from_import: set[str] = set()
+
+
+def mark_loaded(name: str) -> None:
+    _loaded_from_import.add(name)
+
+
+def was_imported(name: str) -> bool:
+    return name in _loaded_from_import
+
+
 def enabled_copy(server: MCPServerConfig) -> MCPServerConfig:
     """A fresh, enabled copy that can be added to a config layer for connecting."""
     return replace(

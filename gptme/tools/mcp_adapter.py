@@ -680,12 +680,13 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
     # Loading one adds a session-local, enabled copy to user.mcp below; it is
     # never written to a config file.
     if not server_config:
-        from ..mcp.imports import enabled_copy, find_imported_server
+        from ..mcp.imports import enabled_copy, find_imported_server, mark_loaded
 
         imported = find_imported_server(config, name)
         if imported is not None:
             logger.info(f"Loading MCP server '{name}' from {imported.source}")
             server_config = enabled_copy(imported.config)
+            mark_loaded(name)
 
     # A fully-specified override (command or url) is enough to invent a
     # session-local server. Do that before a registry lookup so the documented

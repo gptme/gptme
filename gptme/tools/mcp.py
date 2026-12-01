@@ -18,7 +18,6 @@ Once loaded, server tools are available as ``<server-name>.<tool-name>``.
 import json
 from collections.abc import Generator
 from logging import getLogger
-from pathlib import Path
 from typing import cast
 
 from ..hooks import confirm
@@ -58,32 +57,23 @@ def _get_local_server_info(name: str) -> str | None:
     """
     from ..config import get_config
     from ..mcp.display import redact_url
+    from ..mcp.imports import find_imported_server, was_imported
 
     config = get_config()
     local_server = next((s for s in config.mcp.servers if s.name == name), None)
     origin = "configured locally"
+    # Imported args can hold credentials expanded from the environment
+    # (``--token=${TOKEN}``), and this text is saved in the conversation, so
+    # only count them, both before and after the server is loaded.
+    hide_args = was_imported(name)
 
     if not local_server:
-        from ..mcp.imports import find_imported_server
-
         imported = find_imported_server(config, name)
         if imported is None:
             return None
-        # Imported args/env can hold resolved credentials (``--token=${TOKEN}``),
-        # and this text is saved in the conversation, so show only the command.
-        server = imported.config
-        result = (
-            f"# {server.name} (from {imported.source}, not started; "
-            f"`/mcp load {name}` starts it)\n\n"
-            f"**Type:** {'HTTP' if server.is_http else 'stdio'}\n\n"
-        )
-        if server.is_http:
-            result += f"**URL:** {redact_url(server.url)}\n"
-        else:
-            result += f"**Command:** {Path(server.command).name}\n"
-            if server.args:
-                result += f"**Args:** {len(server.args)} (hidden)\n"
-        return result
+        local_server = imported.config
+        origin = f"from {imported.source}, not started; `/mcp load {name}` starts it"
+        hide_args = True
 
     result = f"# {local_server.name} ({origin})\n\n"
     result += f"**Type:** {'HTTP' if local_server.is_http else 'stdio'}\n"
@@ -96,7 +86,10 @@ def _get_local_server_info(name: str) -> str | None:
     else:
         result += f"**Command:** {local_server.command}\n"
         if local_server.args:
-            result += f"**Args:** {', '.join(local_server.args)}\n"
+            if hide_args:
+                result += f"**Args:** {len(local_server.args)} (hidden)\n"
+            else:
+                result += f"**Args:** {', '.join(local_server.args)}\n"
 
     return result
 

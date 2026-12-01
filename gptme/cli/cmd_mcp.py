@@ -262,7 +262,8 @@ def mcp_info(server_name: str):
         else:
             click.echo(f"   Command: {server.command}")
             if server.args:
-                click.echo(f"   Args: {' '.join(server.args)}")
+                # expanded from the environment; may hold credentials
+                click.echo(f"   Args: {len(server.args)} (hidden)")
             if server.env:
                 click.echo(f"   Environment: {len(server.env)} variables")
         click.echo()
@@ -364,7 +365,8 @@ def mcp_serve(tools: str | None, workspace: str | None, log_level: str) -> None:
     Connect this server to Claude Desktop, Cursor, or any MCP-compatible client.
 
     \b
-    Claude Desktop config (~/.claude/claude_desktop_config.json):
+    Claude Desktop config (claude_desktop_config.json; on macOS in
+    ~/Library/Application Support/Claude/):
         {
           "mcpServers": {
             "gptme": {

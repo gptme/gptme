@@ -360,6 +360,23 @@ def test_model_visible_info_hides_imported_args(isolated_home: Path):
     assert "sekrit" not in info
     assert "srv" in info
 
+    # Still hidden once loaded, when the server is part of config.mcp.
+    from gptme.mcp.imports import _loaded_from_import, enabled_copy, mark_loaded
+
+    loaded = enabled_copy(
+        MCPServerConfig(name="s", command="srv", args=["--token=sekrit"])
+    )
+    config.user.mcp = MCPConfig(enabled=True, servers=[loaded])
+    mark_loaded("s")
+    try:
+        with patch("gptme.config.get_config", return_value=config):
+            info = _get_local_server_info("s")
+        assert info is not None
+        assert "sekrit" not in info
+        assert "1 (hidden)" in info
+    finally:
+        _loaded_from_import.discard("s")
+
 
 def test_cli_test_overrides_project_disabled_mcp(isolated_home: Path):
     from dataclasses import replace
