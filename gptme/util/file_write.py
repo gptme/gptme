@@ -176,3 +176,69 @@ def write_text_preserving_original(path: Path, content: str, *, newline: str) ->
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def write_private_text(path: Path, content: str) -> None:
+    """Replace ``path`` with ``content`` at mode 0600, never exposing a partial file.
+
+    The bytes go to a sibling temp file created exclusively at 0600 (mkstemp),
+    then ``os.replace`` swaps it in. A failed write leaves the previous file
+    intact and is never readable by other users, unlike ``write_text`` followed
+    by ``chmod``. A symlinked ``path`` stays a link and its target is replaced.
+
+    On Windows the new file takes the folder's ACL, not a custom one set on the
+    old file.
+
+    Where replacing is impossible but the existing file is writable (a single
+    file bind-mounted into a container: EBUSY; a link into a directory the user
+    cannot write: EACCES), the file is overwritten in place instead, after
+    restricting it to 0600. That fallback is not atomic, but the original bytes
+    are restored if the write fails partway. Other errors, such as ENOSPC,
+    raise and leave the previous file intact.
+    """
+    import tempfile
+
+    path = path.resolve()
+    try:
+        fd, name = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
+    except OSError as exc:
+        if exc.errno in _NO_REPLACE_ERRNOS and path.is_file():
+            _overwrite_private_in_place(path, content)
+            return
+        raise
+    temporary = Path(name)
+    try:
+        try:
+            stream = os.fdopen(fd, "w", encoding="utf-8")
+        except BaseException:
+            os.close(fd)
+            raise
+        with stream:
+            stream.write(content)
+        try:
+            os.replace(temporary, path)
+        except OSError as exc:
+            if exc.errno not in _NO_REPLACE_ERRNOS or not path.is_file():
+                raise
+            _overwrite_private_in_place(path, content)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+# Replacing the file is impossible here, but writing into it may still work.
+_NO_REPLACE_ERRNOS = frozenset(
+    {errno.EACCES, errno.EPERM, errno.EROFS, errno.EBUSY, errno.EXDEV}
+)
+
+
+def _overwrite_private_in_place(path: Path, content: str) -> None:
+    """Restrict ``path`` to 0600, then overwrite it without truncating first.
+
+    The fallback is used when the file cannot be replaced (a bind mount, a link
+    into an unwritable directory). It is not atomic, but ``_rewrite_in_place``
+    keeps the original bytes and restores them if writing fails partway, so a
+    disk-full or I/O error cannot leave invalid JSON behind after the provider
+    has already spent the old refresh token.
+    """
+    os.chmod(path, 0o600)
+    _rewrite_in_place(path, path.stat(), content.encode("utf-8"))
