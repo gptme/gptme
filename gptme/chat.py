@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import cast
 
+from .codeblock import find_unterminated_heredocs
 from .commands import execute_cmd
 from .config import ChatConfig, get_config, require_workspace_exists
 from .constants import (
@@ -1149,6 +1150,27 @@ def _process_message_conversation(
     return interrupted
 
 
+def _warn_unterminated_heredocs(msg: Message) -> None:
+    """Log once when an unterminated heredoc made the parser drop code blocks.
+
+    Dropping them is accepted behaviour (gptme/gptme#5287); this only makes
+    the loss visible. Checked on the complete reply, never while streaming,
+    where an open heredoc is just an unfinished message.
+    """
+    if get_tool_format() == "xml":
+        return
+    if not (losses := find_unterminated_heredocs(msg.content)):
+        return
+    first = losses[0]
+    logger.warning(
+        "Unterminated heredoc (<<%s) in the %s block at line %d of the reply: "
+        "that block and every later code block in it were not run",
+        first.delimiter,
+        first.lang,
+        first.line,
+    )
+
+
 def _trigger_turn_post(manager: "LogManager") -> None:
     """Trigger post-process hooks after message processing completes (turn.post).
 
@@ -1795,6 +1817,7 @@ def step(
             # before a potentially long-running tool blocks the thread.
             if on_before_tool_execution is not None:
                 on_before_tool_execution(msg_response)
+            _warn_unterminated_heredocs(msg_response)
             tool_output_iter = execute_msg(
                 msg_response,
                 log=log,
