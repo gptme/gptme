@@ -1704,6 +1704,26 @@ class TestCommandSubstitution:
         """$(...) can synthesize a sensitive path after literal validation."""
         assert not is_allowlisted('cat "$(echo /etc/passwd)"')
 
+    def test_value_reevaluating_expansion_not_allowlisted(self):
+        """A value planted in ``$_`` must not be re-evaluated without a prompt.
+
+        ``${var@P}`` prompt-expands the value and ``${!var}`` / ``$[...]``
+        evaluate it as an array subscript; both perform the command
+        substitution that sat inert inside the earlier single quotes.
+        """
+        assert not is_allowlisted("echo '$(id)' && echo \"${_@P}\"")
+        assert not is_allowlisted("echo 'a[$(id)]' && echo \"${!_}\"")
+        assert not is_allowlisted("echo 'a[$(id)]' && echo $[_]")
+        assert not is_allowlisted("echo 'a[$(id)]' && echo ${a[$_]}")
+        # A backslash-newline after ``$`` is removed before parsing
+        for prefix in ("{_@P}", "[_]", "(id)"):
+            assert not is_allowlisted(f"echo '$(id)' && cat <<EOF\n$\\\n{prefix}\nEOF")
+            assert not is_allowlisted(f'echo "$\\\n{prefix}"')
+        # Plain references and literal or escaped forms still auto-approve
+        assert is_allowlisted("ls ${HOME}")
+        assert is_allowlisted("echo '${_@P}'")
+        assert is_allowlisted(r"echo \${_@P}")
+
     def test_dollar_paren_in_single_quotes_allowlisted(self):
         """$(...) inside single quotes is literal, not command substitution."""
         assert is_allowlisted("echo '$(date)'")
