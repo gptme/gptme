@@ -22,6 +22,7 @@ from ..message import Message, MessageMetadata
 from ..sandbox import SandboxConfig, build_env, wrap_shell_cmd
 from ..util.completion_verification import (
     ApprovedBind,
+    UnsafeManifestError,
     VerificationCommand,
     approved_execution_argv,
     discover_verification_command,
@@ -699,6 +700,17 @@ def _complete_hook(
                         raise SessionCompleteException(
                             "Session completed via complete tool"
                         ) from None
+                    except UnsafeManifestError as exc:
+                        # Fail closed: nothing ran, so this is not a pass.
+                        logger.warning("Completion verification refused: %s", exc)
+                        yield Message(
+                            "system",
+                            f"{_VERIFY_FAILED_MARKER}: verification refused: {exc}\n"
+                            f"Command: `{verify_cmd}`\n\n"
+                            f"Please fix the issue and call complete again.",
+                            quiet=False,
+                        )
+                        return
                     except subprocess.TimeoutExpired:
                         timeout = _env_int(
                             "GPTME_VERIFY_COMPLETION_TIMEOUT", _DEFAULT_VERIFY_TIMEOUT

@@ -40,7 +40,10 @@ from gptme.tools.complete import (
     stuck_detect_hook,
     tool,
 )
-from gptme.util.completion_verification import VerificationCommand
+from gptme.util.completion_verification import (
+    UnsafeManifestError,
+    VerificationCommand,
+)
 
 if TYPE_CHECKING:
     from gptme.hooks import StopPropagation
@@ -413,6 +416,17 @@ class TestCompleteHookVerification:
 
         run.assert_called_once()
         assert run.call_args.args[0] == "echo explicit"
+
+    def test_unsafe_manifest_refuses_instead_of_accepting(self, monkeypatch, tmp_path):
+        """A manifest that cannot take the approved bytes is not a pass."""
+        monkeypatch.setenv("GPTME_VERIFY_COMPLETION", "cargo test")
+        with patch("gptme.tools.complete._run_verify_cmd") as run:
+            run.side_effect = UnsafeManifestError("not a regular file: Cargo.toml")
+            messages = list(complete_hook(self._COMPLETE_MSG, workspace=tmp_path))
+
+        (message,) = messages
+        assert isinstance(message, Message)
+        assert "verification refused: not a regular file" in message.content
 
     def test_workspace_script_beats_discovery(self, monkeypatch, tmp_path):
         """An executable repository verifier remains above inferred runners."""

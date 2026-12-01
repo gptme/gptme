@@ -14,6 +14,7 @@ import pytest
 
 from gptme.tools.base import ToolUse
 from gptme.util.completion_verification import (
+    UnsafeManifestError,
     VerificationCommand,
     approved_execution_argv,
     classify_authoring_tool_use,
@@ -496,7 +497,10 @@ def _tox_config(name: str, exit_code: int) -> str:
     # A non-default env name matters: tox reads [tox:tox]'s env_list only from a
     # file named setup.cfg, so a renamed copy silently falls back to the empty
     # default `py` env and exits 0. `check` exposes that fail-open.
-    command = f"python -c 'import sys; sys.exit({exit_code})'"
+    # The marker proves the command ran: a bare non-zero exit would also come
+    # from tox rejecting the config before running anything.
+    script = f"import sys; open('ran-{exit_code}', 'w'); sys.exit({exit_code})"
+    command = f'python -c "{script}"'
     if name == "tox.ini":
         return (
             "[tox]\nenv_list = check\n"
@@ -513,7 +517,7 @@ def _tox_config(name: str, exit_code: int) -> str:
         "[tool.tox.env_run_base]\n"
         'package = "skip"\n'
         "[tool.tox.env.check]\n"
-        f'commands = [["python", "-c", "import sys; sys.exit({exit_code})"]]\n'
+        f'commands = [["python", "-c", "{script}"]]\n'
     )
 
 
@@ -549,9 +553,90 @@ def test_real_tox_runs_approved_failing_config(tmp_path: Path, name: str) -> Non
         )
     finally:
         restore_approved_snapshots(bind)
-    assert result.returncode != 0, (
-        f"{name}: approved failing config exited 0\n{result.stdout}\n{result.stderr}"
+    output = f"{result.stdout}\n{result.stderr}"
+    assert (tmp_path / "ran-3").exists(), (
+        f"{name}: approved command never ran\n{output}"
     )
+    assert result.returncode != 0, f"{name}: failing config exited 0\n{output}"
+
+
+def _approved_cargo(tmp_path: Path) -> tuple[Path, VerificationCommand, Path]:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cargo = workspace / "Cargo.toml"
+    cargo.write_text("[package]\nname = 'demo'\nversion = '0.1.0'\n")
+    command = discover_verification_command(workspace)
+    assert command is not None
+    (tmp_path / "snap").mkdir()
+    return cargo, command, tmp_path / "snap"
+
+
+@pytest.mark.timeout(5)
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_manifest_swap_refuses_fifo_without_blocking(tmp_path: Path) -> None:
+    cargo, command, snapshot_dir = _approved_cargo(tmp_path)
+    cargo.unlink()
+    os.mkfifo(cargo)
+    with pytest.raises(UnsafeManifestError, match="not a regular file"):
+        approved_execution_argv(command, snapshot_dir, cargo.parent)
+    assert stat.S_ISFIFO(os.lstat(cargo).st_mode)
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+def test_manifest_swap_refuses_symlink_and_leaves_target(
+    tmp_path: Path, requires_symlinks: None, dangling: bool
+) -> None:
+    cargo, command, snapshot_dir = _approved_cargo(tmp_path)
+    outside = tmp_path / "outside.toml"
+    if not dangling:
+        outside.write_text("keep\n")
+    cargo.unlink()
+    cargo.symlink_to(outside)
+    with pytest.raises(UnsafeManifestError, match="not a regular file"):
+        approved_execution_argv(command, snapshot_dir, cargo.parent)
+    assert cargo.is_symlink()
+    if dangling:
+        assert not outside.exists()
+    else:
+        assert outside.read_text() == "keep\n"
+
+
+def test_manifest_swap_creates_then_removes_missing_manifest(tmp_path: Path) -> None:
+    cargo, command, snapshot_dir = _approved_cargo(tmp_path)
+    approved = cargo.read_bytes()
+    cargo.unlink()
+    _argv, bind = approved_execution_argv(command, snapshot_dir, cargo.parent)
+    assert cargo.read_bytes() == approved
+    restore_approved_snapshots(bind)
+    assert not cargo.exists()
+
+
+def test_manifest_restore_does_not_write_through_symlink(
+    tmp_path: Path, requires_symlinks: None
+) -> None:
+    """A child that swaps in a link to identical bytes must not get a write."""
+    cargo, command, snapshot_dir = _approved_cargo(tmp_path)
+    approved = cargo.read_bytes()
+    cargo.write_text("[package]\nname = 'edited'\nversion = '0.1.0'\n")
+    _argv, bind = approved_execution_argv(command, snapshot_dir, cargo.parent)
+    outside = tmp_path / "outside.toml"
+    outside.write_bytes(approved)
+    cargo.unlink()
+    cargo.symlink_to(outside)
+    restore_approved_snapshots(bind)
+    assert cargo.is_symlink()
+    assert outside.read_bytes() == approved
+
+
+@pytest.mark.timeout(5)
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_manifest_restore_leaves_fifo_without_blocking(tmp_path: Path) -> None:
+    cargo, command, snapshot_dir = _approved_cargo(tmp_path)
+    _argv, bind = approved_execution_argv(command, snapshot_dir, cargo.parent)
+    cargo.unlink()
+    os.mkfifo(cargo)
+    restore_approved_snapshots(bind)
+    assert stat.S_ISFIFO(os.lstat(cargo).st_mode)
 
 
 def test_approved_cargo_swaps_manifest_then_restores(tmp_path: Path) -> None:
