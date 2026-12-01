@@ -13,7 +13,7 @@ import { useMessageChainType } from '@/utils/messageUtils';
 import { useApi } from '@/contexts/ApiContext';
 import { useSettings } from '@/contexts/SettingsContext';
 import { ObservableHint, type Observable } from '@legendapp/state';
-import { Memo, useObservable, useObserveEffect } from '@legendapp/state/react';
+import { Computed, Memo, useObservable, useObserveEffect } from '@legendapp/state/react';
 import * as smd from '@/utils/smd';
 import { customRenderer, type CustomRenderer } from '@/utils/markdownRenderer';
 import { processNestedCodeBlocks } from '@/utils/markdownUtils';
@@ -667,8 +667,10 @@ const ChatMessageComponent: FC<Props> = ({
       `;
   });
 
+  // `Computed`, not `Memo`: `Memo` ignores prop changes, which would freeze
+  // every prop below (step roles and saved-log neighbours arrive after mount).
   return (
-    <Memo>
+    <Computed>
       {() => {
         return (
           <div className={`role-${message$.role.get()} ${wrapperClasses$.get()}`}>
@@ -882,8 +884,10 @@ const ChatMessageComponent: FC<Props> = ({
                         </>
                       )}
                     </div>
-                    {/* Failed message indicator */}
-                    <Memo>
+                    {/* Failed message indicator. `Computed`, not `Memo`: the saved-log
+                        neighbours arrive as new props after mount (step roles,
+                        appended rows), and `Memo` ignores prop changes. */}
+                    <Computed>
                       {() => {
                         const msg = message$.get() as Message;
                         const failed = msg._status === 'failed';
@@ -915,7 +919,7 @@ const ChatMessageComponent: FC<Props> = ({
                           </div>
                         );
                       }}
-                    </Memo>
+                    </Computed>
                   </div>
                 </div>
               </div>
@@ -923,7 +927,7 @@ const ChatMessageComponent: FC<Props> = ({
           </div>
         );
       }}
-    </Memo>
+    </Computed>
   );
 };
 
