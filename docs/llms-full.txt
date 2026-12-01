@@ -21378,7 +21378,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 308,827 source lines · 432,195 test lines · generated 2026-12-01T15:11:04+00:00
+Profile: **monorepo** · 308,827 source lines · 432,203 test lines · generated 2026-12-01T15:50:09+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21442,7 +21442,7 @@ Counts exclude prose and configuration files.
 | Desktop | 3,232 | 267 | 8% | 2026-11-29 |
 | docs | 472 | 0 | 0% | 2026-12-01 |
 | .github | 88 | 0 | 0% | 2026-12-01 |
-| Tests | 0 | 376,054 | 100% | 2026-12-01 |
+| Tests | 0 | 376,062 | 100% | 2026-12-01 |
 
 # Trend (weekly git samples)
 
@@ -21455,7 +21455,7 @@ Counts exclude prose and configuration files.
 | 2026-W46 | b4420fea79 | 284,215 | 365,853 | `gptme/tui/app.py` (5,447) |
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
-| 2026-W49 | b2133224c2 | 308,827 | 432,195 | `gptme/tui/app.py` (5,872) |
+| 2026-W49 | 80debf0c40 | 308,827 | 432,203 | `gptme/tui/app.py` (5,872) |
 
 
    :parser: myst_parser.parsers.docutils_
