@@ -198,7 +198,8 @@ def test_runtime_prompt_returns_streamed_text_when_response_has_none(
 
 def test_runtime_prompt_text_survives_callback_replacement(monkeypatch, tmp_path):
     """A replacement step swaps ``on_update`` mid-prompt; the interrupted
-    prompt still returns its full text, and the new callback sees the rest."""
+    prompt still returns its full text, but its tail is not forwarded to the
+    new callback, where it would read as the replacement's own progress."""
     import gptme.server.acp_session_runtime as mod
 
     created: list[_StreamingOnlyClient] = []
@@ -223,10 +224,10 @@ def test_runtime_prompt_text_survives_callback_replacement(monkeypatch, tmp_path
 
     text, _raw = _run(runtime.prompt("hi there"))
     assert text == "hello world"
-    # The pre-replacement update reached the original callback; the rest went
-    # to the replacement, and none was lost from the prompt's own buffer.
+    # The pre-replacement update reached the original callback; the rest stays
+    # in the prompt's own buffer and never reaches the replacement.
     assert forwarded == ["hello"]
-    assert replacement_calls == [" world"]
+    assert replacement_calls == []
 
 
 class _OverlappedClient(_DummyClient):
@@ -3694,12 +3695,12 @@ def test_acp_step_revoked_while_queued_leaves_prompt_unsent(
 def test_acp_step_replacement_reply_excludes_interrupted_prompt_tail(
     monkeypatch, client: FlaskClient, tmp_path
 ):
-    """The tail of a revoked prompt's stream is forwarded to the replacement
-    step's callback. The replacement must still save only its own reply.
+    """A revoked prompt's stream tail arrives after the replacement step has
+    installed its callback. The replacement must still save only its own reply.
 
     Prompts are serialized on the runtime, so the replacement's prompt is only
     sent once the interrupted one returns; its step callback is installed
-    earlier, which is what routes the tail to it."""
+    earlier, while the interrupted prompt is still streaming."""
     import asyncio
 
     import gptme.server.session_step as sessions_mod

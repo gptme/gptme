@@ -1165,8 +1165,8 @@ async def _acp_step(
                     # filled while streaming. Both survive the step callback
                     # being handed to a replacement, which is what makes this
                     # safe for a revoked step. The step's own callback cannot be
-                    # used for the answer: an interrupted prompt's remaining
-                    # chunks are forwarded to it after the swap.
+                    # used for the answer: a replacement installs its own
+                    # callback, and the runtime stops forwarding to this one.
                     final_text = text
                     if revoked:
                         metadata: MessageMetadata = {

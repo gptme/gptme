@@ -279,6 +279,11 @@ class AcpSessionRuntime:
         # returns only ``stop_reason`` (the reply itself arrives as streaming
         # updates), so a step-owned buffer would be truncated or empty.
         self._stream_buffers: list[list[str]] = []
+        # The step callback installed when the in-flight prompt was sent. A
+        # replacement step installs its own callback before its prompt can
+        # start; the interrupted prompt's remaining updates must not reach it
+        # as progress of the new generation.
+        self._stream_owner: Any | None = None
         # Serializes prompts on the runtime loop. ACP session updates carry no
         # prompt id, so chunks can only be attributed correctly while a single
         # prompt is actually in flight; without this, an interrupt's
@@ -780,6 +785,7 @@ class AcpSessionRuntime:
                     raise AcpPromptNotSent
                 with self._callback_lock:
                     self._stream_buffers.append(buffer)
+                    self._stream_owner = self._on_update
                     client.set_on_update(self._dispatch_update)
                 resp = await client.prompt(
                     self._session_id, message, max_tokens=max_tokens
@@ -809,7 +815,12 @@ class AcpSessionRuntime:
             if chunks and self._stream_buffers:
                 # ``_prompt_lock`` keeps this to the one prompt in flight.
                 self._stream_buffers[0].extend(chunks)
-            callback = self._on_update
+            # Forward only to the step that sent this prompt: after an
+            # interrupt the text is still collected for the revoked reply, but
+            # it is not the replacement generation's progress.
+            callback = (
+                self._on_update if self._on_update is self._stream_owner else None
+            )
         if callback is not None:
             result = callback(session_id, update)
             if inspect.isawaitable(result):
