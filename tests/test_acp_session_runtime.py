@@ -3983,3 +3983,43 @@ def test_revoked_reply_follows_its_prompt_in_untagged_full_history(
     assert [m.content for m in manager.log] == ["summary", "q0", "a0", "q1"]
     manager.switch_to_master()
     assert [m.content for m in manager.log] == ["early", "q0", "a0", "q1"]
+
+
+def test_revoked_reply_survives_its_prompt_being_compacted_out_of_the_view(
+    tmp_path: Path, monkeypatch
+):
+    """A later compaction can summarise the prompt out of the view while the
+    branch still holds it. The reply must be saved after it in the branch, and
+    the view must not get it after the newer question."""
+    from gptme.logmanager import Log, LogManager
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager
+    from gptme.server.session_step import (
+        _assign_acp_prompt_ids,
+        _save_revoked_acp_reply,
+    )
+
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    monkeypatch.setattr(SessionManager, "add_event", lambda *a, **k: None)
+    manager = LogManager(logdir=tmp_path / "logs" / "conv")
+    manager.append(Message("user", "early"))
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.switch_view("compacted-001")
+    messages, _ = _assign_acp_prompt_ids(manager.log.messages)
+    manager.log = manager.log.replace(messages=messages)
+    prompt_id = (messages[1].metadata or {})["acp_prompt_id"]
+    q1 = Message("user", "q1")
+    manager.append(q1)
+    manager.create_view("compacted-002", Log([Message("system", "summary2"), q1]))
+    manager.switch_view("compacted-002")
+
+    reply = Message("assistant", "a0", metadata={"acp_answered_user_id": prompt_id})
+    _save_revoked_acp_reply(
+        manager, cast(Any, SimpleNamespace(conversation_id="conv")), prompt_id, reply
+    )
+
+    assert [m.content for m in manager.log] == ["summary2", "q1"]
+    manager.switch_to_master()
+    assert [m.content for m in manager.log] == ["early", "q0", "a0", "q1"]

@@ -1102,21 +1102,30 @@ class LogManager:
         self.write()
         self._write_event_log(eventlog.EVENT_MESSAGE_EDIT)
 
-    def insert_after(self, match: Callable[[Message], bool], msg: Message) -> None:
+    def insert_after(
+        self,
+        match: Callable[[Message], bool],
+        msg: Message,
+        *,
+        append_if_missing: bool = True,
+    ) -> None:
         """Insert ``msg`` right after the first message ``match`` selects.
 
         Like ``append``, this writes every stored copy of the current branch
         (the branch, its active compacted view and its lossless archive), so
         the message survives switching views. A copy with no matching message
-        gets ``msg`` appended at its end.
+        gets ``msg`` appended at its end, or is left unchanged when
+        ``append_if_missing`` is false.
         """
         msg = self._store_message_files(msg)
 
         def inserted(log: Log) -> Log:
             messages = list(log.messages)
-            index = next(
-                (i + 1 for i, m in enumerate(messages) if match(m)), len(messages)
-            )
+            index = next((i + 1 for i, m in enumerate(messages) if match(m)), None)
+            if index is None:
+                if not append_if_missing:
+                    return log
+                index = len(messages)
             messages.insert(index, msg)
             return log.replace(messages=messages)
 

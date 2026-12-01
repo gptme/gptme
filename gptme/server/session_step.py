@@ -789,8 +789,21 @@ def _save_revoked_acp_reply(
         None,
     )
     if prompt_index is None:
-        logger.info("Dropping reply to deleted ACP prompt %s", prompt_id)
-        manager.write()
+        # A compaction can summarise the prompt out of the view while the
+        # branch still holds it, untagged (IDs are saved only in the view).
+        # Its ID is ``<key>#<ordinal>``, so match that copy by the key. The
+        # view gets no copy of the reply: it would follow a newer prompt there.
+        id_key = prompt_id.rpartition("#")[0]
+
+        def in_history(m: Message) -> bool:
+            return _is_acp_prompt(m, prompt_id, id_key)
+
+        if not any(in_history(m) for m in manager.full_log.messages):
+            logger.info("Dropping reply to deleted ACP prompt %s", prompt_id)
+            manager.write()
+            return
+        manager.insert_after(in_history, msg, append_if_missing=False)
+        _emit_conversation_edited(manager, session, len(manager.log.messages))
         return
     if not any(m.role == "user" for m in messages[prompt_index + 1 :]):
         _append_and_notify(manager, session, msg)
@@ -802,15 +815,25 @@ def _save_revoked_acp_reply(
         # Prompt IDs are saved only in the active log, so under a compacted
         # view the branch copy holds this prompt untagged: match it there by
         # the timestamp+content key its ID was derived from.
-        if m.role != "user":
-            return False
-        stored = (m.metadata or {}).get("acp_prompt_id")
-        if stored:
-            return stored == prompt_id
-        return _acp_prompt_key(m) == prompt_key
+        return _is_acp_prompt(m, prompt_id, prompt_key)
 
     manager.insert_after(is_prompt, msg)
-    insert_at = prompt_index + 1
+    _emit_conversation_edited(manager, session, prompt_index + 1)
+
+
+def _is_acp_prompt(m: Message, prompt_id: str, prompt_key: str) -> bool:
+    """Whether ``m`` is the prompt ``prompt_id``, tagged or untagged by ``prompt_key``."""
+    if m.role != "user":
+        return False
+    stored = (m.metadata or {}).get("acp_prompt_id")
+    if stored:
+        return stored == prompt_id
+    return _acp_prompt_key(m) == prompt_key
+
+
+def _emit_conversation_edited(
+    manager: LogManager, session: ConversationSession, insert_at: int
+) -> None:
     if session.conversation_id is None:
         raise ValueError("Server sessions must have conversation_id")
     log_dict = manager.to_dict(branches=True)
