@@ -957,7 +957,7 @@ def conversation_stats(
         total_cache_read_tokens += conv.total_cache_read_tokens
         daily_cost[day] = daily_cost.get(day, 0.0) + conv.total_cost
 
-    if total_conversations == 0:
+    if total_conversations == 0 and not as_json:
         if since:
             print(f"No conversations found since {since}.")
         else:
