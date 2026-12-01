@@ -301,3 +301,81 @@ def test_load_imported_server(isolated_home: Path):
     assert (loaded.command, loaded.args) == ("their-cmd", ["--x"])
     # loading enables MCP for the session even if [mcp] enabled = false
     assert config.mcp.enabled
+
+
+def test_skipped_definition_still_claims_its_name(isolated_home: Path, tmp_path: Path):
+    """A local server that can't be imported must not let the user-scope or
+    another client's server with the same name start in its place."""
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": {
+                "db": {"command": "user-db"},
+                "off": {"command": "user-off"},
+            },
+            "projects": {
+                str(workspace): {
+                    "mcpServers": {"db": {"command": "x", "args": ["${UNSET}"]}},
+                    "disabledMcpServers": ["off"],
+                }
+            },
+        },
+    )
+    _write_json(
+        isolated_home / ".cursor" / "mcp.json",
+        {"mcpServers": {"db": {"command": "cursor-db"}, "off": {"command": "c"}}},
+    )
+    assert discover_servers(None, workspace, env={}) == []
+
+
+def test_codex_missing_header_variable_skips_server(isolated_home: Path):
+    path = isolated_home / ".codex" / "config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        """
+[mcp_servers.remote]
+url = "https://example.com/mcp"
+env_http_headers = { "Authorization" = "UNSET_AUTH" }
+"""
+    )
+    assert discover_servers(["codex"], None, env={}) == []
+
+
+def test_model_visible_info_hides_imported_args(isolated_home: Path):
+    from gptme.tools.mcp import _get_local_server_info
+
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "/opt/bin/srv", "args": ["--token=${T}"]}}},
+    )
+    config = _config_with([])
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch.dict("os.environ", {"T": "sekrit"}),
+    ):
+        info = _get_local_server_info("s")
+    assert info is not None
+    assert "sekrit" not in info
+    assert "srv" in info
+
+
+def test_cli_test_overrides_project_disabled_mcp(isolated_home: Path):
+    from dataclasses import replace
+
+    from gptme.cli.cmd_mcp import _config_for_imported
+    from gptme.config.models import ProjectConfig
+    from gptme.mcp.imports import ImportedServer
+
+    config = _config_with([])
+    config.project = ProjectConfig(mcp=MCPConfig(enabled=False))
+    imported = ImportedServer(
+        MCPServerConfig(name="s", enabled=False, command="c"), "claude-code", "test"
+    )
+    client_config = _config_for_imported(config, imported)
+    assert client_config.mcp.enabled
+    assert [s.name for s in client_config.mcp.servers] == ["s"]
+    # the original config is untouched
+    assert config.project.mcp is not None and not config.project.mcp.enabled
+    assert replace(config).mcp.servers == []

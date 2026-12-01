@@ -18,6 +18,7 @@ Once loaded, server tools are available as ``<server-name>.<tool-name>``.
 import json
 from collections.abc import Generator
 from logging import getLogger
+from pathlib import Path
 from typing import cast
 
 from ..hooks import confirm
@@ -68,8 +69,21 @@ def _get_local_server_info(name: str) -> str | None:
         imported = find_imported_server(config, name)
         if imported is None:
             return None
-        local_server = imported.config
-        origin = f"from {imported.source}, not started; `/mcp load {name}` starts it"
+        # Imported args/env can hold resolved credentials (``--token=${TOKEN}``),
+        # and this text is saved in the conversation, so show only the command.
+        server = imported.config
+        result = (
+            f"# {server.name} (from {imported.source}, not started; "
+            f"`/mcp load {name}` starts it)\n\n"
+            f"**Type:** {'HTTP' if server.is_http else 'stdio'}\n\n"
+        )
+        if server.is_http:
+            result += f"**URL:** {redact_url(server.url)}\n"
+        else:
+            result += f"**Command:** {Path(server.command).name}\n"
+            if server.args:
+                result += f"**Args:** {len(server.args)} (hidden)\n"
+        return result
 
     result = f"# {local_server.name} ({origin})\n\n"
     result += f"**Type:** {'HTTP' if local_server.is_http else 'stdio'}\n"

@@ -185,20 +185,35 @@ def _server_from_entry(
     )
 
 
+# A reader returns every server name it defines. ``None`` marks a name that is
+# defined but not importable (disabled, unset variable, unsupported transport):
+# it still claims the name, so a lower scope or client with the same name can't
+# take its place and silently start a different command or URL.
+_Found = list[tuple[str, "ImportedServer | None"]]
+
+
 def _servers_from_table(
     table: Any, env: dict[str, str], skip: Iterable[str] = ()
-) -> list[MCPServerConfig]:
+) -> list[tuple[str, MCPServerConfig | None]]:
     if not isinstance(table, dict):
         return []
     skipped = set(skip)
-    servers = []
-    for name, entry in table.items():
-        if name in skipped:
-            continue
-        server = _server_from_entry(str(name), entry, env)
-        if server is not None:
-            servers.append(server)
-    return servers
+    return [
+        (
+            str(name),
+            None if name in skipped else _server_from_entry(str(name), entry, env),
+        )
+        for name, entry in table.items()
+    ]
+
+
+def _wrap(
+    servers: list[tuple[str, MCPServerConfig | None]], client: str, source: str
+) -> _Found:
+    return [
+        (name, ImportedServer(server, client, source) if server else None)
+        for name, server in servers
+    ]
 
 
 # --- per-client readers -----------------------------------------------------
@@ -211,15 +226,13 @@ def _claude_code_config_path(env: dict[str, str]) -> Path:
     return Path.home() / ".claude.json"
 
 
-def _read_claude_code(
-    workspace: Path | None, env: dict[str, str]
-) -> list[ImportedServer]:
+def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
     path = _claude_code_config_path(env)
     data = _load_json(path)
     if not isinstance(data, dict):
         return []
     shown = _tilde(path)
-    found: list[ImportedServer] = []
+    found: _Found = []
 
     project: dict = {}
     if workspace is not None:
@@ -238,13 +251,16 @@ def _read_claude_code(
         ("user", data.get("mcpServers")),
     ):
         found.extend(
-            ImportedServer(server, "claude-code", f"Claude Code ({scope}, {shown})")
-            for server in _servers_from_table(table, env, disabled)
+            _wrap(
+                _servers_from_table(table, env, disabled),
+                "claude-code",
+                f"Claude Code ({scope}, {shown})",
+            )
         )
     return found
 
 
-def _read_codex(workspace: Path | None, env: dict[str, str]) -> list[ImportedServer]:
+def _read_codex(workspace: Path | None, env: dict[str, str]) -> _Found:
     home = env.get("CODEX_HOME")
     path = (Path(home).expanduser() if home else Path.home() / ".codex") / (
         "config.toml"
@@ -256,30 +272,37 @@ def _read_codex(workspace: Path | None, env: dict[str, str]) -> list[ImportedSer
     if not isinstance(table, dict):
         return []
     shown = _tilde(path)
-    found = []
+    found: _Found = []
     for name, entry in table.items():
+        name = str(name)
         if not isinstance(entry, dict) or entry.get("enabled") is False:
+            found.append((name, None))
             continue
         headers = _str_dict(entry.get("http_headers"))
-        missing = None
-        for header, var in _str_dict(entry.get("env_http_headers")).items():
-            if var in env:
-                headers[header] = env[var]
+        # Header values from env vars are credentials as often as not: if one
+        # is unset, skip the server rather than connect without it.
+        header_vars = dict(_str_dict(entry.get("env_http_headers")))
         token_var = entry.get("bearer_token_env_var")
         if token_var:
-            if str(token_var) in env:
-                headers["Authorization"] = f"Bearer {env[str(token_var)]}"
-            else:
-                missing = str(token_var)
+            header_vars["Authorization"] = str(token_var)
+        missing = [var for var in header_vars.values() if var not in env]
         if missing:
-            logger.debug(f"Skipping Codex MCP server {name!r}: ${missing} is not set")
+            logger.debug(
+                f"Skipping Codex MCP server {name!r}: ${missing[0]} is not set"
+            )
+            found.append((name, None))
             continue
+        for header, var in header_vars.items():
+            headers[header] = env[var]
+        if token_var:
+            headers["Authorization"] = f"Bearer {env[str(token_var)]}"
         command = str(entry.get("command") or "")
         url = str(entry.get("url") or "")
         if not command and not url:
+            found.append((name, None))
             continue
         server = MCPServerConfig(
-            name=str(name),
+            name=name,
             enabled=False,
             command=command,
             args=_str_list(entry.get("args")),
@@ -287,20 +310,19 @@ def _read_codex(workspace: Path | None, env: dict[str, str]) -> list[ImportedSer
             url=url,
             headers=headers,
         )
-        found.append(ImportedServer(server, "codex", f"Codex ({shown})"))
+        found.append((name, ImportedServer(server, "codex", f"Codex ({shown})")))
     return found
 
 
-def _read_cursor(workspace: Path | None, env: dict[str, str]) -> list[ImportedServer]:
+def _read_cursor(workspace: Path | None, env: dict[str, str]) -> _Found:
     path = Path.home() / ".cursor" / "mcp.json"
     data = _load_json(path)
     if not isinstance(data, dict):
         return []
     shown = _tilde(path)
-    return [
-        ImportedServer(server, "cursor", f"Cursor ({shown})")
-        for server in _servers_from_table(data.get("mcpServers"), env)
-    ]
+    return _wrap(
+        _servers_from_table(data.get("mcpServers"), env), "cursor", f"Cursor ({shown})"
+    )
 
 
 def _claude_desktop_config_path() -> Path:
@@ -314,22 +336,21 @@ def _claude_desktop_config_path() -> Path:
     return base / "Claude" / "claude_desktop_config.json"
 
 
-def _read_claude_desktop(
-    workspace: Path | None, env: dict[str, str]
-) -> list[ImportedServer]:
+def _read_claude_desktop(workspace: Path | None, env: dict[str, str]) -> _Found:
     path = _claude_desktop_config_path()
     data = _load_json(path)
     if not isinstance(data, dict):
         return []
     shown = _tilde(path)
-    return [
-        ImportedServer(server, "claude-desktop", f"Claude Desktop ({shown})")
-        for server in _servers_from_table(data.get("mcpServers"), env)
-    ]
+    return _wrap(
+        _servers_from_table(data.get("mcpServers"), env),
+        "claude-desktop",
+        f"Claude Desktop ({shown})",
+    )
 
 
 # Order sets precedence when two clients define the same server name.
-CLIENTS: dict[str, Callable[[Path | None, dict[str, str]], list[ImportedServer]]] = {
+CLIENTS: dict[str, Callable[[Path | None, dict[str, str]], _Found]] = {
     "claude-code": _read_claude_code,
     "codex": _read_codex,
     "cursor": _read_cursor,
@@ -380,8 +401,10 @@ def discover_servers(
 ) -> list[ImportedServer]:
     """Read MCP servers from other clients' config files.
 
-    Returns at most one entry per name: the first client in :data:`CLIENTS`
-    order wins. gptme's own MCP server is skipped. Every returned config has
+    Returns at most one entry per name: the first definition in :data:`CLIENTS`
+    order (and, within Claude Code, local before user scope) owns the name. If
+    that definition can't be imported, the name is skipped rather than taken
+    from a later definition. gptme's own MCP server is skipped the same way. Every returned config has
     ``enabled=False`` so nothing starts unless explicitly loaded.
     """
     env = dict(os.environ) if env is None else env
@@ -396,12 +419,12 @@ def discover_servers(
         except Exception as e:  # never let a foreign config break gptme
             logger.debug(f"Failed to read MCP servers from {client}: {e}")
             continue
-        for imported in found:
-            name = imported.config.name
-            if name in seen or _is_gptme_server(imported.config):
+        for name, imported in found:
+            if name in seen:
                 continue
             seen.add(name)
-            result.append(imported)
+            if imported is not None and not _is_gptme_server(imported.config):
+                result.append(imported)
     return result
 
 

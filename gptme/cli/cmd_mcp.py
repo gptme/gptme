@@ -85,6 +85,16 @@ def _config_for_imported(config: Config, imported: ImportedServer) -> Config:
         enabled=True,
         servers=[*user_mcp.servers, enabled_copy(imported.config)],
     )
+    # A project or chat layer that declares `enabled = false` would still win
+    # in Config.mcp; testing a named server is an explicit request to start it.
+    if config.project is not None and config.project.mcp is not None:
+        client_config.project = replace(
+            config.project, mcp=replace(config.project.mcp, enabled=True)
+        )
+    if config.chat is not None and config.chat.mcp is not None:
+        client_config.chat = replace(
+            config.chat, mcp=replace(config.chat.mcp, enabled=True)
+        )
     return client_config
 
 
