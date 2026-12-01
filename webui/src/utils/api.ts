@@ -3026,19 +3026,30 @@ export class ApiClient {
     if (issuer.protocol !== 'https:' && !(plaintextServer && issuer.protocol === 'http:')) {
       throw new Error('Voice gateway ticket URL must use https');
     }
-    const response = await fetch(issuer.toString(), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(this.authHeader ? { Authorization: this.authHeader } : {}),
-      },
-      body: JSON.stringify({ conversationId, provider }),
-    });
-    const body = (await response.json().catch(() => null)) as {
-      url?: string;
-      ticket?: string;
-      error?: string;
-    } | null;
+    // A stalled issuer must not leave the call connecting with the mic open.
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15_000);
+    let response: Response;
+    let body: { url?: string; ticket?: string; error?: string } | null;
+    try {
+      response = await fetch(issuer.toString(), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(this.authHeader ? { Authorization: this.authHeader } : {}),
+        },
+        body: JSON.stringify({ conversationId, provider }),
+        signal: controller.signal,
+      });
+      body = await response.json().catch(() => null);
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+      throw new Error('Voice gateway did not respond in time');
+    } finally {
+      clearTimeout(timeoutId);
+    }
+    // Headers arrived but the body stalled until the deadline.
+    if (controller.signal.aborted) throw new Error('Voice gateway did not respond in time');
     if (!response.ok || !body?.url || !body.ticket) {
       throw new Error(body?.error || `Voice gateway refused the call (HTTP ${response.status})`);
     }
