@@ -6389,6 +6389,24 @@ def mcp_conv_config_file(tmp_path, monkeypatch):
     return config_file
 
 
+@pytest.fixture
+def mcp_empty_user_config(tmp_path, monkeypatch):
+    """Pin the user config to a file without MCP servers.
+
+    ``ChatConfig.save()`` strips secrets owned by a matching global server, so a
+    test that seeds a conversation-only server must not depend on the ambient
+    user config: an environment that defines ``search``/``remote`` would strip
+    the seeded values. Empty config keeps these tests hermetic.
+    """
+    import gptme.config.user as user_mod
+
+    config_file = tmp_path / "no-mcp-config.toml"
+    config_file.write_text("")
+    monkeypatch.setattr(user_mod, "config_path", str(config_file))
+    monkeypatch.setattr("gptme.config.core.reload_config", lambda: None)
+    return config_file
+
+
 def _assert_conv_mcp_redacted(config: dict) -> None:
     servers = {srv["name"]: srv for srv in config["mcp"]["servers"]}
     assert servers["search"]["env"] == {"SEARCH_API_KEY": "***", "REGION": "eu"}
@@ -6512,7 +6530,9 @@ def test_v2_conversation_config_patch_empty_mcp_does_not_disable_inherited(
     assert any(s.name == "search" for s in merged.mcp.servers)
 
 
-def test_v2_conversation_config_redacts_stored_mcp_secrets(client: FlaskClient):
+def test_v2_conversation_config_redacts_stored_mcp_secrets(
+    client: FlaskClient, mcp_empty_user_config
+):
     """Conversation config endpoints mask stored MCP secrets.
 
     GET and PATCH must not return those secrets (env or headers) in plaintext,
@@ -6572,7 +6592,7 @@ def test_v2_conversation_config_redacts_stored_mcp_secrets(client: FlaskClient):
     ],
 )
 def test_v2_conversation_config_patch_keeps_secret_only_for_same_destination(
-    client: FlaskClient, server, field, value
+    client: FlaskClient, mcp_empty_user_config, server, field, value
 ):
     """A ``***`` secret is not restored onto a server whose endpoint changed."""
     from gptme.dirs import get_logs_dir
@@ -6874,7 +6894,7 @@ def test_v2_conversation_config_patch_reordered_duplicates_keep_own_secrets(
 
 @pytest.mark.parametrize("args", [1, "mcp-search", [1]])
 def test_v2_conversation_config_patch_rejects_invalid_args_with_kept_secret(
-    client: FlaskClient, args
+    client: FlaskClient, mcp_empty_user_config, args
 ):
     """Non-list ``args`` next to a kept secret is a 400, not a 500."""
     conversation_id = create_conversation(client)["conversation_id"]
@@ -6920,7 +6940,7 @@ def test_v2_conversation_config_patch_rejected_restore_creates_no_workspace(
 
 
 def test_v2_conversation_step_config_changed_event_redacts_mcp_secrets(
-    client: FlaskClient,
+    client: FlaskClient, mcp_empty_user_config
 ):
     """The model/effort ``config_changed`` event must not carry MCP secrets."""
     from gptme.server.api_v2_sessions import SessionManager
@@ -6963,7 +6983,9 @@ def test_v2_conversation_step_config_changed_event_redacts_mcp_secrets(
     _assert_conv_mcp_redacted(event["config"])
 
 
-def test_auto_name_config_changed_event_redacts_mcp_secrets(client: FlaskClient):
+def test_auto_name_config_changed_event_redacts_mcp_secrets(
+    client: FlaskClient, mcp_empty_user_config
+):
     """The auto-naming ``config_changed`` event must not carry MCP secrets."""
     from gptme.dirs import get_logs_dir
     from gptme.server import session_step

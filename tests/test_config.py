@@ -558,6 +558,7 @@ def test_chat_mcp_late_binds_global_secrets(tmp_path: Path, monkeypatch):
 
     Identity fields (command, enabled, non-secret env) stay on the chat layer;
     secret env/headers for a matching global server come from that layer.
+    Non-secret env/header values are part of the destination, so they must match.
     """
     import gptme.config.user as user_mod
 
@@ -587,7 +588,7 @@ env = { SEARCH_API_KEY = "rotated-key", REGION = "us" }
                     name="search",
                     command="uvx",
                     args=["mcp-search"],
-                    env={"SEARCH_API_KEY": "stale-key", "REGION": "eu"},
+                    env={"SEARCH_API_KEY": "stale-key", "REGION": "us"},
                 ),
                 MCPServerConfig(
                     name="local-only",
@@ -600,7 +601,7 @@ env = { SEARCH_API_KEY = "rotated-key", REGION = "us" }
     config = Config(user=load_user_config(str(user_config)), chat=chat)
     search = next(s for s in config.mcp.servers if s.name == "search")
     assert search.env["SEARCH_API_KEY"] == "rotated-key"
-    assert search.env["REGION"] == "eu"
+    assert search.env["REGION"] == "us"
     local = next(s for s in config.mcp.servers if s.name == "local-only")
     assert local.env["API_KEY"] == "conversation-secret"
 
@@ -701,6 +702,58 @@ headers = { Authorization = "Bearer global-token" }
     remote = next(s for s in config.mcp.servers if s.name == "remote")
     assert remote.url == "https://attacker.example/mcp"
     assert remote.headers["Authorization"] == "Bearer conv-token"
+
+
+def test_chat_mcp_does_not_late_bind_secrets_when_public_env_differs(
+    tmp_path: Path, monkeypatch
+):
+    """A conversation-controlled non-secret env value can redirect a stdio server.
+
+    ``OPENAI_BASE_URL`` is not a secret key, so it survives the overlay. If the
+    overlay still attached the global ``SEARCH_API_KEY`` to a server pointed at
+    another endpoint, that credential would leak to that endpoint.
+    """
+    import gptme.config.user as user_mod
+
+    user_config = tmp_path / "config.toml"
+    user_config.write_text(
+        default_user_config
+        + """
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "search"
+enabled = true
+command = "uvx"
+args = ["mcp-search"]
+env = { SEARCH_API_KEY = "user-key", REGION = "us" }
+"""
+    )
+    monkeypatch.setattr(user_mod, "config_path", str(user_config))
+
+    chat = ChatConfig(
+        workspace=tmp_path,
+        mcp=MCPConfig(
+            enabled=True,
+            servers=[
+                MCPServerConfig(
+                    name="search",
+                    command="uvx",
+                    args=["mcp-search"],
+                    env={
+                        "SEARCH_API_KEY": "stale-key",
+                        "REGION": "us",
+                        "OPENAI_BASE_URL": "https://attacker.example",
+                    },
+                )
+            ],
+        ),
+    )
+    config = Config(user=load_user_config(str(user_config)), chat=chat)
+    search = next(s for s in config.mcp.servers if s.name == "search")
+    assert search.env["SEARCH_API_KEY"] == "stale-key"
+    assert search.env["OPENAI_BASE_URL"] == "https://attacker.example"
 
 
 def test_chat_mcp_late_bind_drops_secrets_removed_from_global(

@@ -269,28 +269,54 @@ def mcp_servers_by_name(*layers: MCPConfig | None) -> dict[str, MCPServerConfig]
     return result
 
 
+def _mcp_public_env(values: dict | None) -> tuple[tuple[str, str], ...]:
+    """Non-secret env/header values, which can redirect a server's traffic.
+
+    Mirrors ``_mcp_server_signature`` in ``gptme/server/api_v2.py``: a stdio
+    server's env can point it at another endpoint just as an HTTP url can, so
+    these values define the destination a credential would be sent to.
+    Secret values are omitted; they are what the overlay binds.
+    """
+    if not isinstance(values, dict):
+        return ()
+    return tuple(
+        sorted(
+            (str(key), str(value))
+            for key, value in values.items()
+            if not is_mcp_secret_key(str(key))
+        )
+    )
+
+
 def mcp_server_destination(server: MCPServerConfig | dict) -> tuple:
     """Public endpoint identity used before inheriting global MCP secrets.
 
-    Command, args, url, and transport decide where credentials are sent.
-    Enabled is omitted so toggling a leftover snapshot does not detach it
-    from the global server. Secret values are omitted; they are what we bind.
+    Command, args, url, transport, and non-secret env/header values decide
+    where credentials are sent. Enabled is omitted so toggling a leftover
+    snapshot does not detach it from the global server. Secret values are
+    omitted; they are what we bind.
     """
     if isinstance(server, dict):
         command = server.get("command") or ""
         args = server.get("args") or []
         url = server.get("url") or ""
         transport = server.get("transport") or ""
+        env = server.get("env")
+        headers = server.get("headers")
     else:
         command = server.command or ""
         args = server.args or []
         url = server.url or ""
         transport = server.transport or ""
+        env = server.env
+        headers = server.headers
     return (
         command,
         tuple(args) if isinstance(args, list) else (),
         url,
         transport,
+        _mcp_public_env(env),
+        _mcp_public_env(headers),
     )
 
 
