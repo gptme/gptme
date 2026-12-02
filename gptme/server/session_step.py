@@ -680,10 +680,17 @@ def _acp_prompt_id_key(prompt_id: str) -> str | None:
     ``_acp_prompt_ids`` appends an ordinal to the key (``<key>#<n>``), so the
     key is recoverable even when no stored copy carries the ID. Returns
     ``None`` for an ID that does not have that shape, rather than matching a
-    truncated key against every prompt.
+    truncated key against every prompt. The key itself is
+    ``<timestamp>#<16-hex-digit content digest>``, so the digest is validated
+    too: a timestamp or content fragment can never be mistaken for it.
     """
     key, sep, ordinal = prompt_id.rpartition("#")
-    return key if sep and ordinal.isdigit() else None
+    if not sep or not ordinal.isdigit():
+        return None
+    _timestamp, sep, digest = key.rpartition("#")
+    if not sep or len(digest) != 16 or any(c not in "0123456789abcdef" for c in digest):
+        return None
+    return key
 
 
 def _acp_reply_ids(messages: list[Message]) -> set[str]:
@@ -880,9 +887,12 @@ def _set_acp_prompt_sent(manager: LogManager, prompt_id: str, sent: bool) -> Non
         return copy
 
     manager.map_logs(collect, write=False)
-    # Only a fallback: a tagged copy is authoritative, and its key set is
-    # already ordinal-free, so the derived key would add no information.
-    fallback_key = None if keys else _acp_prompt_id_key(prompt_id)
+    # Match a copy whose prompt is untagged even when another copy carries the
+    # ID: the copy reached here may be the only one that survives a later view
+    # switch, so it must be marked on its own. The derived key names the same
+    # prompt as ``keys`` (a stored ID is that key plus an ordinal), so this is
+    # not a looser match.
+    fallback_key = _acp_prompt_id_key(prompt_id)
 
     def mark(copy: list[Message]) -> list[Message]:
         counts = Counter((m.timestamp, m.content) for m in copy if m.role == "user")

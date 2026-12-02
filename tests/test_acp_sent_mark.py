@@ -133,3 +133,23 @@ def test_sent_mark_ignores_a_prompt_id_without_the_key_shape(tmp_path: Path):
     session_step._set_acp_prompt_sent(manager, "old", True)
 
     assert "acp_prompt_sent" not in _meta(manager)[0]
+
+
+def test_sent_mark_is_idempotent(manager: LogManager):
+    session_step._set_acp_prompt_sent(manager, "old#0", True)
+    session_step._set_acp_prompt_sent(manager, "old#0", True)
+    manager.switch_to_master()
+    (meta,) = _meta(manager)
+    assert meta.get("acp_prompt_sent") is True
+
+    session_step._set_acp_prompt_sent(manager, "old#0", False)
+    session_step._set_acp_prompt_sent(manager, "old#0", False)
+    assert "acp_prompt_sent" not in _meta(manager)[0]
+
+
+def test_prompt_id_key_rejects_a_non_key_suffix():
+    assert session_step._acp_prompt_id_key("old#0") is None
+    assert session_step._acp_prompt_id_key("2026-01-01T00:00:00#nothex#0") is None
+    assert session_step._acp_prompt_id_key(
+        "2026-01-01T00:00:00#0123456789abcdef#2"
+    ) == ("2026-01-01T00:00:00#0123456789abcdef")
