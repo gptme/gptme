@@ -156,6 +156,7 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
     """Return the command a wrapper runs, or None if it cannot be determined."""
     value_options = _WRAPPER_VALUE_OPTIONS[name]
     no_run = _WRAPPER_NO_RUN_FLAGS.get(name, set())
+    watch_exec = False
     i = 0
     while i < len(args):
         arg = args[i]
@@ -165,6 +166,8 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
         if not arg.startswith("-") or arg == "-":
             break
         if arg.startswith("--"):
+            if name == "watch" and arg == "--exec":
+                watch_exec = True
             i += 2 if arg in _WRAPPER_LONG_VALUE else 1
             continue
         if name == "nice" and arg[1:].isdigit():
@@ -174,6 +177,8 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
         # rest of the word (`sudo -uroot`) or, if last, the next word.
         step = 1
         for pos, letter in enumerate(arg[1:], start=1):
+            if name == "watch" and letter == "x":
+                watch_exec = True
             if letter in no_run:
                 return None
             if f"-{letter}" in value_options:
@@ -190,6 +195,10 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
     ):
         positionals = 0  # `taskset -c 0 cmd` has a CPU list, not a mask
     rest = args[i + positionals :]
+    if name == "watch" and rest and not watch_exec:
+        # Default watch joins its argv and runs it through a shell; -x/--exec
+        # runs the argv directly instead.
+        return ["sh", "-c", " ".join(rest)]
     if name == "parallel":
         # Input sources (`::: a b`, `:::: file`) are arguments, not the command.
         for index, word in enumerate(rest):
@@ -204,7 +213,7 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
     return rest or None
 
 
-_COMMAND_STRING_FLAG = re.compile(r"-[A-Za-z]*c")
+_COMMAND_STRING_FLAG = re.compile(r"-[A-Za-z]*?c(.*)", re.DOTALL)
 
 
 def _command_string(args: list[str]) -> str | None:
@@ -212,12 +221,14 @@ def _command_string(args: list[str]) -> str | None:
     for index, arg in enumerate(args):
         if arg == "--":
             return None
-        if arg == "--command" or (
-            _COMMAND_STRING_FLAG.fullmatch(arg) and not arg.startswith("--")
-        ):
+        if arg == "--command":
             return args[index + 1] if index + 1 < len(args) else None
         if arg.startswith("--command="):
             return arg.split("=", 1)[1]
+        if not arg.startswith("--") and (match := _COMMAND_STRING_FLAG.fullmatch(arg)):
+            if attached := match.group(1):
+                return attached
+            return args[index + 1] if index + 1 < len(args) else None
     return None
 
 
