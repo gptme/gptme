@@ -540,3 +540,92 @@ def test_nesting_past_the_depth_limit_fails_closed() -> None:
     assert credential_output_reason(_nested_bash(10, "env")) is not None
     # Too deep to inspect is refused even when the payload is harmless.
     assert credential_output_reason(_nested_bash(10, "echo hi")) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "su -s/bin/zsh -c 'typeset API_KEY'",
+        "su --shell=/bin/zsh -c 'typeset API_KEY'",
+        "su --sh /bin/zsh -c 'typeset API_KEY'",
+        "su -s /bin/fish -c env",
+        "su -s/bin/fish -c env",
+        "su -s /usr/bin/env root",
+        "su --session-command env",
+        "su --session-command=env root",
+        "su --sess env",
+        "su root -- -c env",
+        "su - root -c env",
+        "su -c env -- root",
+        "su root <<< env",
+        "su --unknown-option root",
+        "runuser -u nobody env",
+        "runuser -u nobody -- printenv",
+        "runuser --user=nobody env",
+        "runuser -s/bin/fish -c env",
+        "sudo --shell env",
+        "script --comm=env /dev/null",
+        "watch -q 1 env",
+        "watch -q1 env",
+        "watch --equexit 1 env",
+        "watch -d env",
+        "watch -dpermanent env",
+        "watch --int 1 env",
+        "watch -x env",
+        "watch --unknown-option 1 env",
+        "watch -Z env",
+        "parallel ::: env",
+        "parallel -j2 ::: true printenv",
+        "parallel {} ::: env",
+        "parallel -I @@ @@ ::: env",
+        "parallel --colsep , env ::: a",
+        "parallel --colsep=, env ::: a",
+        "parallel -C , env ::: a",
+        "parallel --unknown-option x env ::: a",
+        "parallel --arg-sep ,, env ,, a",
+        "parallel ::: echo ::: env",
+        "parallel <<< env",
+        "parallel -q bash -c env ::: a",
+        "parallel bash -c ::: env",
+        "parallel -q bash -c ::: env",
+        "parallel sh -c {} ::: env",
+        "parallel '{} ; env' ::: true",
+        "parallel {1} ::: env",
+    ],
+)
+def test_strict_wrapper_parsing_refuses(command):
+    assert credential_output_reason(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "su",
+        "su - postgres",
+        "su - postgres -c 'psql -l'",
+        "su -s/bin/bash -c 'echo ready' nobody",
+        "su --session-command='echo ready' nobody",
+        "su root -- script.sh",
+        "su --help",
+        "runuser -u nobody -- ls -la",
+        "runuser -u nobody id",
+        "watch -n 5 date",
+        "watch -q 3 -d 'ls | wc -l'",
+        "watch --differences=permanent df -h",
+        "watch -x echo env",
+        "watch --version",
+        "parallel echo ::: env",
+        "parallel ::: 'echo a' 'echo b'",
+        "parallel {} --version ::: ls cat",
+        "parallel :::: commands.txt",
+        "parallel --colsep , echo ::: a,b",
+        "parallel -j 4 --halt now,fail=1 gzip ::: a b",
+        "cat urls.txt | parallel -j8 curl -sO",
+        "cat commands.txt | parallel {}",
+        "parallel {} :::: commands.txt",
+        "parallel echo {} ::: '$API_KEY'",
+        "parallel bash -c ::: 'echo ready'",
+    ],
+)
+def test_strict_wrapper_parsing_allows(command):
+    assert credential_output_reason(command) is None
