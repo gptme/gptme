@@ -1578,6 +1578,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         conversation$?.generationRevision.peek() === revision
       ) {
         stopUnsettledRef.current = false;
+        stopRequestedRef.current = false;
         void api.refreshEventState(conversationId)?.catch((refreshError) => {
           console.error('Error refreshing tool approvals after failed Stop:', refreshError);
         });

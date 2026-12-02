@@ -857,6 +857,16 @@ describe('useConversation', () => {
       })
     );
     expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('still-pending');
+    await act(async () => {
+      await result.current.confirmTool('confirm');
+    });
+    act(() => {
+      eventHandlers!.onToolExecuting!('still-pending');
+      eventHandlers!.onToolComplete!('still-pending', 1, true);
+      eventHandlers!.onMessageStart!();
+    });
+    // The failed Stop must not cancel the recovered turn's continuation.
+    expect(interruptGenerationApi).toHaveBeenCalledTimes(1);
   });
 
   it('reconciles outstanding approvals when rerun and its fallback fail', async () => {
