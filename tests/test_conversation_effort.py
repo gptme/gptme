@@ -843,6 +843,54 @@ def test_acp_model_only_switch_clears_unrepresentable_effort(client):
     assert saved["model"] == "openai/gpt-4o"
 
 
+def test_acp_step_without_model_keeps_effort_on_server_default(client):
+    """An ACP step must not clear the saved effort based on the server default.
+
+    With neither a requested nor a saved model the ACP subprocess resolves its
+    own model, so the server default is not what runs.
+    """
+    from unittest.mock import MagicMock, patch
+
+    from gptme.server.session_models import SessionManager
+
+    cid = "effort-acp-no-model"
+    # No model and no default: the effort is saved without a capability check.
+    with patch("gptme.server.api_v2.get_default_model", return_value=None):
+        response = client.put(
+            f"/api/v2/conversations/{cid}",
+            json={
+                "prompt": "test",
+                "config": {"chat": {"reasoning_effort": "high"}},
+            },
+        )
+    assert response.status_code == 200, response.get_json()
+    sid = response.get_json()["session_id"]
+    session = SessionManager.get_session(sid)
+    assert session is not None
+    session.use_acp = True
+    session.acp_runtime = MagicMock()
+
+    def dispatch(**kwargs):
+        session.generating = False
+
+    with (
+        patch("gptme.server.api_v2_sessions.get_default_model") as default,
+        patch(
+            "gptme.server.api_v2_sessions._start_acp_step_thread",
+            side_effect=dispatch,
+        ),
+    ):
+        default.return_value.full = "openai/gpt-4o"
+        response = client.post(
+            f"/api/v2/conversations/{cid}/step",
+            json={"session_id": sid},
+        )
+    assert response.status_code == 200, response.get_json()
+    # gpt-4o cannot carry "high", but it is not the ACP subprocess's model, so
+    # the conversation-wide effort is left untouched.
+    assert _saved_effort(client, cid) == "high"
+
+
 def test_acp_explicit_effort_still_rejected(client):
     from gptme.server.session_models import SessionManager
 

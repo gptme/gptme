@@ -649,8 +649,12 @@ def api_conversation_step(conversation_id: str):
                 # so clients that never set it are not stuck on a 400.
                 if effort_provided:
                     return flask.jsonify({"error": str(exc)}), 400
-                chat_config.reasoning_effort = ""
-                effort_reset = True
+                # On an ACP step with neither a requested nor a saved model the
+                # subprocess resolves its own model, so the server default is not
+                # what runs. Do not mutate shared state based on it.
+                if not (use_acp or session.use_acp) or model or chat_config.model:
+                    chat_config.reasoning_effort = ""
+                    effort_reset = True
         changed_fields = []
         if model_changed:
             chat_config.model = model
