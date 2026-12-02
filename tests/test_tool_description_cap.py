@@ -8,6 +8,7 @@ from an MCP server, so the cap belongs at the shared rendering/serialization
 layer, not per provider.
 """
 
+import logging
 import re
 import xml.etree.ElementTree as ET
 
@@ -16,6 +17,7 @@ from gptme.llm.llm_openai import _spec2tool as _openai_spec2tool
 from gptme.llm.models.types import ModelMeta
 from gptme.llm.openai_responses import _tool_spec_to_responses_tool
 from gptme.tools.base import (
+    LONG_TOOL_DESCRIPTION_NOTICE,
     MAX_TOOL_DESCRIPTION_LENGTH,
     ToolFormat,
     ToolSpec,
@@ -129,3 +131,42 @@ class TestSystemPromptRendererCap:
         for tool_format in formats:
             prompt = spec.get_tool_prompt(examples=False, tool_format=tool_format)
             assert "Executes shell commands" in prompt
+
+
+class TestComplexDescriptionsKeptWhole:
+    """Real MCP servers ship 1-3k char descriptions (goldfish: 1.4-2.5k).
+
+    Those must reach the model whole on every provider path: a mid-sentence
+    cut drops the routing guidance that tells the model when to use the tool.
+    """
+
+    DESC = "Routing guidance. " * 150  # 2700 chars
+
+    def test_all_paths_keep_description(self):
+        spec = ToolSpec(name="mcp_demo", desc=self.DESC)
+        openai_tool = _openai_spec2tool(spec, _openai_model())
+        assert openai_tool["function"]["description"] == self.DESC
+        assert _tool_spec_to_responses_tool(spec)["description"] == self.DESC
+        assert _anthropic_spec2tool(spec)["description"] == self.DESC
+        formats: tuple[ToolFormat, ...] = ("tool", "markdown", "xml")
+        for tool_format in formats:
+            prompt = spec.get_tool_prompt(examples=False, tool_format=tool_format)
+            assert self.DESC.strip() in prompt
+
+    def test_no_warning_for_complex_description(self, caplog):
+        with caplog.at_level(logging.WARNING):
+            assert truncate_tool_description(self.DESC, "mcp_demo") == self.DESC
+        assert "Truncating" not in caplog.text
+
+    def test_long_description_noted_once(self, caplog):
+        desc = "x" * (LONG_TOOL_DESCRIPTION_NOTICE + 1)
+        with caplog.at_level(logging.INFO, logger="gptme.tools.base"):
+            truncate_tool_description(desc, "noted_once_demo")
+            truncate_tool_description(desc, "noted_once_demo")
+        assert caplog.text.count("noted_once_demo") == 1
+
+    def test_xml_long_description_noted(self, caplog):
+        desc = "y" * (LONG_TOOL_DESCRIPTION_NOTICE + 1)
+        with caplog.at_level(logging.INFO, logger="gptme.tools.base"):
+            assert truncate_tool_description_xml(desc, "xml_noted_demo") == desc
+        assert "xml_noted_demo" in caplog.text

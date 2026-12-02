@@ -552,6 +552,8 @@ def truncate_tool_description_xml(
     """
     escaped = xml_escape(description)
     if len(escaped) <= limit:
+        if len(escaped) > LONG_TOOL_DESCRIPTION_NOTICE:
+            _note_long_description(tool_name, len(escaped))
         return escaped
     logger.warning(
         "Description for tool `%s` is too long when XML-escaped (%d > %d chars). Truncating...",
