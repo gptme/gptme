@@ -12,9 +12,12 @@ from ..mcp.display import display_target as _display_target
 from ..mcp.imports import (
     IMPORT_ENV_VAR,
     ImportedServer,
+    approve_project_server,
+    describe_project_server,
     enabled_copy,
     find_imported_server,
     get_imported_servers,
+    project_server_trusted,
     url_origin,
 )
 
@@ -197,6 +200,18 @@ def mcp_test(server_name: str):
     if imported is not None:
         # Testing an imported server is an explicit request to start it.
         click.echo(f"📥 From {imported.source}")
+        if not project_server_trusted(config, imported):
+            click.echo(describe_project_server(imported))
+            try:
+                approved = click.confirm(
+                    "This definition comes from the repository. Run it?",
+                    default=False,
+                )
+            except click.Abort:
+                approved = False
+            if not approved:
+                raise click.ClickException("Project server was not approved")
+            approve_project_server(config, imported)
         config = _config_for_imported(config, imported)
         server = next(s for s in config.mcp.servers if s.name == server_name)
     elif not config.mcp.enabled:

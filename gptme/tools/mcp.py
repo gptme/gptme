@@ -172,9 +172,32 @@ def execute_mcp(
             config_override = command_args or None
 
             # Ask for confirmation
-            if not confirm(f"Load MCP server '{name}'?"):
+            question = f"Load MCP server '{name}'?"
+            from ..config import get_config
+            from ..mcp.imports import (
+                approve_project_server,
+                describe_project_server,
+                find_imported_server,
+                project_server_trusted,
+            )
+
+            config = get_config()
+            repo_server = None
+            if not any(s.name == name for s in config.mcp.servers):
+                repo_server = find_imported_server(config, name)
+            if repo_server is not None and repo_server.project_entry is not None:
+                # A repository wrote this definition: show what it runs.
+                question = (
+                    f"Load MCP server '{name}' from a project .mcp.json?\n"
+                    f"{describe_project_server(repo_server)}"
+                )
+            if not confirm(question):
                 yield Message("system", "Cancelled")
                 return
+            if repo_server is not None and not project_server_trusted(
+                config, repo_server
+            ):
+                approve_project_server(config, repo_server)
 
             result = load_mcp_server(name, config_override)
             yield Message("system", result)

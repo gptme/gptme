@@ -681,9 +681,19 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
     # never written to a config file.
     from_import: str | None = None  # source description when imported
     if not server_config:
-        from ..mcp.imports import enabled_copy, find_imported_server
+        from ..mcp.imports import (
+            enabled_copy,
+            find_imported_server,
+            project_server_trusted,
+        )
 
         imported = find_imported_server(config, name)
+        if imported is not None and not project_server_trusted(config, imported):
+            return (
+                f"Server '{name}' comes from {imported.source} and has not been "
+                "approved in gptme. Load it with `/mcp load` in an interactive "
+                "session, or `gptme-util mcp test` it, to review and approve it."
+            )
         if imported is not None:
             logger.info(f"Loading MCP server '{name}' from {imported.source}")
             server_config = enabled_copy(imported.config)

@@ -520,6 +520,30 @@ def is_project_trusted(project: ProjectConfig, workspace: Path | None) -> bool:
     return _is_approved(_hash_content(content), workspace)
 
 
+def mcp_json_trust_hash(name: str, entry_json: str) -> str:
+    """Hash of one repo-supplied ``.mcp.json`` server definition, as written.
+
+    Covers the command, args, url, headers and env exactly as the repo wrote
+    them (``${VAR}`` references unexpanded), so changing any of them after the
+    user approved the server asks again.
+    """
+    return _hash_content({"mcp_json_server": {name: entry_json}})
+
+
+def is_mcp_json_server_trusted(
+    name: str, entry_json: str, workspace: Path | None
+) -> bool:
+    """Non-prompting: did the user approve this exact definition in gptme?"""
+    return _is_approved(mcp_json_trust_hash(name, entry_json), workspace)
+
+
+def approve_mcp_json_server(name: str, entry_json: str, workspace: Path | None) -> None:
+    """Record the user's approval of this exact definition for *workspace*."""
+    trust_hash = mcp_json_trust_hash(name, entry_json)
+    _record(trust_hash, True, workspace)
+    _session_decisions[(_workspace_key(workspace), trust_hash)] = True
+
+
 def withhold_untrusted(project: ProjectConfig) -> ProjectConfig:
     """Return *project* with untrusted non-shell surfaces removed.
 

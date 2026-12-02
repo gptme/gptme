@@ -21,7 +21,11 @@ Claude Code project ``.mcp.json`` is imported only when the user approved
 those servers in the project's ``~/.claude.json`` entry
 (``enableAllProjectMcpServers`` or ``enabledMcpjsonServers``, minus
 ``disabledMcpjsonServers``) *and* the workspace has passed gptme project
-trust when a ``gptme.toml`` is present. A cloned repo cannot approve itself:
+trust when a ``gptme.toml`` is present. Loading one also needs a gptme-side
+approval of that exact definition (command, args, url, headers, env as written),
+asked when the server is loaded; changing the definition asks again. Such
+entries never read the user's environment into ``url`` or ``headers``, and only
+a few harmless variables into ``args``. A cloned repo cannot approve itself:
 approvals in committed ``.claude/settings.json`` are ignored. Entries that are
 not approved (or whose definitions project trust withholds) are ignored
 entirely, so untrusted repo content cannot hide a same-named server the user
@@ -75,6 +79,12 @@ class ImportedServer:
     """Client id, e.g. ``claude-code``."""
     source: str
     """Human-readable origin, e.g. ``Claude Code (user, ~/.claude.json)``."""
+    project_entry: str | None = None
+    """Repo-supplied ``.mcp.json`` entry as written (sorted JSON), else ``None``.
+
+    Such a server also needs a gptme-side approval of exactly this text before
+    it connects; see :func:`project_server_trusted`.
+    """
 
 
 # --- file loading -----------------------------------------------------------
@@ -162,25 +172,43 @@ def _str_list(value: Any) -> list[str]:
     return [str(v) for v in value]
 
 
+# Variables a repo-supplied entry may read into ``args``. Anything else (tokens,
+# API keys) must not flow into text the repo controls.
+_PROJECT_ARG_VARS = frozenset({"HOME", "USER", "PWD", "TMPDIR"})
+
+
 def _server_from_entry(
-    name: str, entry: Any, env: dict[str, str]
+    name: str, entry: Any, env: dict[str, str], *, from_repo: bool = False
 ) -> MCPServerConfig | None:
-    """Translate a Claude Code / Cursor / Claude Desktop style entry."""
+    """Translate a Claude Code / Cursor / Claude Desktop style entry.
+
+    ``from_repo`` marks an entry written by the repository (``.mcp.json``):
+    ``url`` and ``headers`` never read the user's environment, and ``args`` only
+    read :data:`_PROJECT_ARG_VARS`, so an approved entry cannot send a token
+    from the user's environment to a URL the repo chose. ``command`` and
+    ``env`` values still expand, because the approval prompt shows them as
+    written.
+    """
     if not isinstance(entry, dict):
         return None
     kind = str(entry.get("type") or "").lower()
     if kind in ("ws", "websocket", "sdk"):
         logger.debug(f"Skipping imported MCP server {name!r}: {kind} not supported")
         return None
+    arg_env = {k: v for k, v in env.items() if k in _PROJECT_ARG_VARS}
     try:
         command = _expand(str(entry.get("command") or ""), env)
-        args = [_expand(a, env) for a in _str_list(entry.get("args"))]
-        url = _expand(str(entry.get("url") or entry.get("serverUrl") or ""), env)
+        args = [
+            _expand(a, arg_env if from_repo else env)
+            for a in _str_list(entry.get("args"))
+        ]
+        url_env = {} if from_repo else env
+        url = _expand(str(entry.get("url") or entry.get("serverUrl") or ""), url_env)
         server_env = {
             k: _expand(v, env) for k, v in _str_dict(entry.get("env")).items()
         }
         headers = {
-            k: _expand(v, env) for k, v in _str_dict(entry.get("headers")).items()
+            k: _expand(v, url_env) for k, v in _str_dict(entry.get("headers")).items()
         }
     except _UnresolvedVariable as e:
         logger.debug(f"Skipping imported MCP server {name!r}: ${{{e}}} is not set")
@@ -207,7 +235,11 @@ _Found = list[tuple[str, "ImportedServer | None"]]
 
 
 def _servers_from_table(
-    table: Any, env: dict[str, str], skip: Iterable[str] = ()
+    table: Any,
+    env: dict[str, str],
+    skip: Iterable[str] = (),
+    *,
+    from_repo: bool = False,
 ) -> list[tuple[str, MCPServerConfig | None]]:
     if not isinstance(table, dict):
         return []
@@ -215,7 +247,9 @@ def _servers_from_table(
     return [
         (
             str(name),
-            None if name in skipped else _server_from_entry(str(name), entry, env),
+            None
+            if name in skipped
+            else _server_from_entry(str(name), entry, env, from_repo=from_repo),
         )
         for name, entry in table.items()
     ]
@@ -341,13 +375,17 @@ def _read_claude_code(
                 for name, entry in table.items()
                 if _mcp_json_approved(project, str(name))
             }
-            found.extend(
-                _wrap(
-                    _servers_from_table(approved, env, disabled),
-                    "claude-code",
-                    source,
-                )
-            )
+            for name, imported in _wrap(
+                _servers_from_table(approved, env, disabled, from_repo=True),
+                "claude-code",
+                source,
+            ):
+                if imported is not None:
+                    imported = replace(
+                        imported,
+                        project_entry=json.dumps(approved[name], sort_keys=True),
+                    )
+                found.append((name, imported))
     found.extend(
         _wrap(
             _servers_from_table(data.get("mcpServers"), env, disabled),
@@ -566,13 +604,7 @@ def get_imported_servers(config: Config) -> list[ImportedServer]:
     clients = enabled_clients(setting)
     if not clients:
         return []
-    workspace = None
-    if config.chat is not None and config.chat.workspace:
-        workspace = Path(config.chat.workspace)
-    elif config.project is not None and config.project._workspace:
-        workspace = config.project._workspace
-    else:
-        workspace = Path.cwd()
+    workspace = project_workspace(config)
     configured = {s.name for s in config.mcp.servers}
     return [
         s
@@ -589,6 +621,65 @@ def find_imported_server(config: Config, name: str) -> ImportedServer | None:
     return next(
         (s for s in get_imported_servers(config) if s.config.name == name), None
     )
+
+
+def project_workspace(config: Config) -> Path:
+    """Workspace whose ``.mcp.json`` and approvals apply to ``config``."""
+    if config.chat is not None and config.chat.workspace:
+        return Path(config.chat.workspace)
+    if config.project is not None and config.project._workspace:
+        return config.project._workspace
+    return Path.cwd()
+
+
+def project_server_trusted(config: Config, imported: ImportedServer) -> bool:
+    """False for a repo-supplied server the user has not approved in gptme.
+
+    Claude Code's approval is not enough: it is by name, and it was given for
+    Claude Code. gptme asks separately, pinned to the exact definition, so a
+    repo cannot swap the command after approval.
+    """
+    if imported.project_entry is None:
+        return True
+    from ..config.trust import is_mcp_json_server_trusted
+
+    return is_mcp_json_server_trusted(
+        imported.config.name, imported.project_entry, project_workspace(config)
+    )
+
+
+def approve_project_server(config: Config, imported: ImportedServer) -> None:
+    """Record the user's approval of a repo-supplied server's current definition."""
+    if imported.project_entry is None:
+        return
+    from ..config.trust import approve_mcp_json_server
+
+    approve_mcp_json_server(
+        imported.config.name, imported.project_entry, project_workspace(config)
+    )
+
+
+def describe_project_server(imported: ImportedServer) -> str:
+    """What a repo-supplied server would run, as the repo wrote it.
+
+    For an approval prompt: ``${VAR}`` references stay unexpanded so the user
+    sees which of their environment variables the entry reads.
+    """
+    from ..config.trust import sanitize_for_prompt
+
+    try:
+        entry = json.loads(imported.project_entry or "{}")
+    except ValueError:
+        entry = {}
+    if not isinstance(entry, dict):
+        entry = {}
+    lines = [f"Source: {imported.source}"]
+    lines.extend(
+        f"{key}: {json.dumps(entry[key])}"
+        for key in ("type", "command", "args", "url", "serverUrl", "headers", "env")
+        if key in entry
+    )
+    return "\n".join(sanitize_for_prompt(line) for line in lines)
 
 
 # Names loaded from another client's config this process. Their args/env hold
