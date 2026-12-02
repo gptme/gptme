@@ -248,7 +248,7 @@ def _bound_verifier_output(output: str) -> str:
     return f"{output[:head]}\n... [{omitted} characters omitted] ...\n{output[-tail:]}"
 
 
-# Set by a make recipe that launched gptme. Inherited by a discovered runner,
+# Set by a make recipe that launched gptme. Inherited by a verifier,
 # MAKEFLAGS (-n, -i) makes a failing test target exit 0, and MAKELEVEL makes
 # the runner's own make look recursive to ``ran_nothing``.
 _PARENT_MAKE_ENV = ("MAKEFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "MFLAGS")
@@ -326,10 +326,6 @@ def _run_verify_cmd(
                     )
             command = wrap_shell_cmd(sandbox, list(argv))
             process_env = build_env(sandbox)
-            if process_env is None:
-                process_env = dict(os.environ)
-            for name in _PARENT_MAKE_ENV:
-                process_env.pop(name, None)
             shell = False
         except BaseException:
             _cleanup_verify_snapshot(snapshot_dir, None, bind)
@@ -351,6 +347,14 @@ def _run_verify_cmd(
     else:
         command = cmd
         shell = True
+
+    if argv is not None or script_content is not None:
+        # Explicit operator commands keep their environment; repository verifiers
+        # must not silently skip tests or ignore their failures under parent make.
+        if process_env is None:
+            process_env = dict(os.environ)
+        for name in _PARENT_MAKE_ENV:
+            process_env.pop(name, None)
 
     try:
         proc = subprocess.Popen(
