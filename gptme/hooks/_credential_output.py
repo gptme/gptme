@@ -216,11 +216,22 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
 _COMMAND_STRING_FLAG = re.compile(r"-[A-Za-z]*?c(.*)", re.DOTALL)
 
 
-def _command_string(args: list[str]) -> str | None:
+def _command_string(args: list[str], *, wrapper: str) -> str | None:
     """Return the operand of a `-c`/`--command` option, if one is present."""
+    lock_seen = False
+    skip_value = False
     for index, arg in enumerate(args):
+        if skip_value:
+            skip_value = False
+            continue
         if arg == "--":
             return None
+        if wrapper == "flock" and not arg.startswith("-"):
+            if lock_seen:
+                # The child command starts here; its options are not flock's.
+                return None
+            lock_seen = True
+            continue
         if arg == "--command":
             return args[index + 1] if index + 1 < len(args) else None
         if arg.startswith("--command="):
@@ -229,6 +240,8 @@ def _command_string(args: list[str]) -> str | None:
             if attached := match.group(1):
                 return attached
             return args[index + 1] if index + 1 < len(args) else None
+        if wrapper == "flock":
+            skip_value = arg in {"-w", "-E", "--timeout", "--conflict-exit-code"}
     return None
 
 
@@ -253,7 +266,10 @@ def _unwrap(words: list[str]) -> list[str]:
     """Unwrap command/builtin/exec/sudo/env and other runner prefixes."""
     while words:
         name, args = PurePosixPath(words[0]).name, words[1:]
-        if name in _STRING_WRAPPERS and (script := _command_string(args)) is not None:
+        if (
+            name in _STRING_WRAPPERS
+            and (script := _command_string(args, wrapper=name)) is not None
+        ):
             return ["sh", "-c", script]
         if name == "find":
             actions = _find_exec_commands(args)

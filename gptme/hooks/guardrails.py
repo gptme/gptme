@@ -331,13 +331,20 @@ def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool]]:
 # `$(< file)` and `` `< file` `` read a file without a command word. Inside a
 # double-quoted string the whole substitution is one shell word, so the token
 # scan below never sees the path as its own operand.
-_SUBSTITUTION_READ = re.compile(r"(?:\$\(|`)\s*<\s*(\"[^\"]*\"|'[^']*'|[^\s)`]+)")
+_SUBSTITUTION_READ = re.compile(
+    r"(?:\$\(|`)\s*<\s*((?:\"[^\"]*\"|'[^']*'|[^\s)`\"'])+)"
+)
 
 
 def _substitution_read_secret(cmd: str, workspace: Path | None) -> str | None:
+    import shlex
+
     for match in _SUBSTITUTION_READ.finditer(cmd):
         operand = match.group(1)
-        token = operand.strip("'\"")
+        try:
+            token = shlex.split(operand)[0]
+        except (ValueError, IndexError):
+            token = operand.strip("'\"")
         if _is_secret_path(token, workspace) or _links_to_secret(operand, workspace):
             return operand
     return None

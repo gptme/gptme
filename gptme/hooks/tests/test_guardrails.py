@@ -272,6 +272,8 @@ class TestSubstitutionRead:
             "x=$(< ~/.ssh/id_rsa)",
             'echo "$(<~/.ssh/id_rsa)"',
             'echo "$(< "$HOME/.ssh/id_rsa")"',
+            'echo "$(< "$HOME"/.ssh/id_rsa)"',
+            'echo "$(< ~/".ssh"/id_rsa)"',
             "echo `< ~/.ssh/id_rsa`",
         ],
     )
