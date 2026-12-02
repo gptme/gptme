@@ -36,11 +36,13 @@ Set ``GPTME_MCP_IMPORT`` to control discovery:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import platform
 import re
+from collections import Counter
 from dataclasses import dataclass, replace
 from itertools import zip_longest
 from pathlib import Path
@@ -329,7 +331,8 @@ def _read_claude_code_plugins(
     if not isinstance(enabled, dict) or not isinstance(records, dict):
         return []
     skipped = set(disabled)
-    found: _Found = []
+    # (plugin id, raw "plugin:a:b" name, env for the server, definition)
+    servers: list[tuple[str, str, dict[str, str], Any]] = []
     for plugin_id, on in enabled.items():
         root = _claude_code_plugin_root(records.get(plugin_id)) if on is True else None
         if root is None:
@@ -350,26 +353,39 @@ def _read_claude_code_plugins(
             logger.debug(f"Failed to read MCP servers from plugin {plugin_id}: {e}")
             continue
         for key, entry in table.items():
-            # The same namespacing as Claude Code's tool names, which keeps a
-            # plugin from taking a name the user configured. Its raw form
-            # ("plugin:a:b") is what the user's disabledMcpServers lists.
-            name = re.sub(r"[^a-zA-Z0-9_-]", "_", f"plugin_{plugin}_{key}")
-            server = None
-            if f"plugin:{plugin}:{key}" not in skipped:
-                server = _server_from_entry(name, entry, {**env, **plugin_env})
-            if server is not None and server.command:
-                server.env = {**plugin_env, **server.env}
-            found.extend(
-                _wrap(
-                    [(name, server)], "claude-code", f"Claude Code (plugin {plugin_id})"
-                )
-            )
+            servers.append((plugin_id, f"plugin:{plugin}:{key}", plugin_env, entry))
+
+    # The same namespacing as Claude Code's tool names, which keeps a plugin from
+    # taking a name the user configured. The raw form, which is what the user's
+    # disabledMcpServers lists, has colons that the XML tool format can't carry.
+    def safe(raw: str) -> str:
+        return re.sub(r"[^a-zA-Z0-9_-]", "_", raw)
+
+    uses = Counter(safe(raw) for _, raw, _, _ in servers)
+    found: _Found = []
+    for plugin_id, raw, plugin_env, entry in servers:
+        name = safe(raw)
+        if uses[name] > 1:
+            # Every server sharing a name gets a suffix, so which one a name
+            # means does not depend on the order plugins were enabled in.
+            digest = hashlib.sha256(f"{plugin_id}:{raw}".encode()).hexdigest()
+            name = f"{name}_{digest[:6]}"
+        server = None
+        if raw not in skipped:
+            server = _server_from_entry(name, entry, {**env, **plugin_env})
+        if server is not None and server.command:
+            server.env = {**plugin_env, **server.env}
+        found.extend(
+            _wrap([(name, server)], "claude-code", f"Claude Code (plugin {plugin_id})")
+        )
     return found
 
 
 def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
     path = _claude_code_config_path(env)
-    data = _load_json(path)
+    # No file means no servers of its own, but plugins are configured elsewhere.
+    # An unreadable one hides the disabled list, so nothing is imported.
+    data = _load_json(path) if path.exists() else {}
     if not isinstance(data, dict):
         return []
     shown = _tilde(path)

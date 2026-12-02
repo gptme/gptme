@@ -937,8 +937,6 @@ def _install_plugin(
     )
     data["plugins"][plugin_id] = [{"scope": scope, "installPath": str(root)}]
     _write_json(installed, data)
-    if not (claude_dir.parent / ".claude.json").exists():
-        _write_json(claude_dir.parent / ".claude.json", {})
     imports._file_cache.clear()
     return root
 
@@ -1100,3 +1098,42 @@ def test_broken_claude_code_plugin_keeps_user_servers(
         "mine",
         "plugin_ok_s",
     ]
+
+
+def test_claude_code_plugins_with_unreadable_claude_json(
+    isolated_home: Path, tmp_path: Path
+):
+    _install_plugin(isolated_home / ".claude", mcp={"s": {"command": "x"}})
+    # missing: plugins are still found
+    assert _names(discover_servers(["claude-code"], tmp_path, env={})) == [
+        "plugin_db_s"
+    ]
+    # broken: the disabled list is unknown, so nothing is imported
+    (isolated_home / ".claude.json").write_text("{")
+    assert discover_servers(["claude-code"], tmp_path, env={}) == []
+
+
+def test_claude_code_plugin_name_collisions_stay_distinct(
+    isolated_home: Path, tmp_path: Path
+):
+    claude = isolated_home / ".claude"
+    _install_plugin(claude, "a_b@m", mcp={"c": {"command": "one"}})
+    _install_plugin(claude, "a@m", mcp={"b_c": {"command": "two"}})
+    _install_plugin(claude, "a@other", mcp={"b_c": {"command": "three"}})
+    _install_plugin(claude, "solo@m", mcp={"s": {"command": "four"}})
+
+    found = discover_servers(["claude-code"], tmp_path, env={})
+
+    assert [s.config.command for s in found] == ["one", "two", "three", "four"]
+    assert len(set(_names(found))) == 4
+    assert all(n.startswith("plugin_a_b_c_") for n in _names(found)[:3])
+    assert _names(found)[3] == "plugin_solo_s"
+
+    # names do not depend on the order plugins were enabled in
+    before = {s.config.command: s.config.name for s in found}
+    settings = json.loads((claude / "settings.json").read_text())
+    settings["enabledPlugins"] = dict(reversed(settings["enabledPlugins"].items()))
+    _write_json(claude / "settings.json", settings)
+    imports._file_cache.clear()
+    again = discover_servers(["claude-code"], tmp_path, env={})
+    assert {s.config.command: s.config.name for s in again} == before
