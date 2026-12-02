@@ -261,6 +261,51 @@ class TestFindSecretPathInCmd:
 # ---------------------------------------------------------------------------
 
 
+class TestSubstitutionRead:
+    """`$(< file)` reads a file with no command word, quoted or not."""
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            'echo "$(< ~/.ssh/id_rsa)"',
+            "echo $(< ~/.ssh/id_rsa)",
+            "x=$(< ~/.ssh/id_rsa)",
+            'echo "$(<~/.ssh/id_rsa)"',
+            'echo "$(< "$HOME/.ssh/id_rsa")"',
+            'echo "$(< "$HOME"/.ssh/id_rsa)"',
+            'echo "$(< ~/".ssh"/id_rsa)"',
+            "echo `< ~/.ssh/id_rsa`",
+        ],
+    )
+    def test_secret_substitution_read_found(self, cmd):
+        assert _find_secret_path_in_cmd(cmd) is not None
+
+    def test_plain_substitution_read_allowed(self):
+        assert _find_secret_path_in_cmd('echo "$(< ./notes.txt)"') is None
+
+
+class TestFailClosed:
+    def test_internal_error_blocks_in_enforce_mode(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("synthetic parser failure")
+
+        monkeypatch.setattr("gptme.hooks.guardrails._shell_text_block_reason", boom)
+        result = guardrail_hook(_make_tool_use("shell", "ls"), preview="ls")
+        assert isinstance(result, ConfirmationResult)
+        assert result.action == ConfirmAction.SKIP
+
+    def test_internal_error_only_logs_in_shadow_mode(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("synthetic parser failure")
+
+        monkeypatch.setattr("gptme.hooks.guardrails._shell_text_block_reason", boom)
+        assert guardrail_hook(_make_tool_use("shell", "ls"), preview="ls") is None
+
+
 class TestGuardrailHookShadowMode:
     """In shadow mode, dangerous operations are logged but allowed (returns None)."""
 

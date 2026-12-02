@@ -1565,3 +1565,99 @@ def test_quoted_operator_only_name_is_still_checked(
 ) -> None:
     (linked_workspace / name).symlink_to("notes.txt")
     assert _find_secret_path_in_cmd(f"base64 '{name}'", linked_workspace) is not None
+
+
+@pytest.mark.parametrize(
+    ("command", "expected_shares"),
+    [
+        # A plain file operand costs no scan budget, so the directory keeps all
+        # of it instead of half.
+        ("grep -r TOKEN config README.md", [1]),
+        ("grep -r TOKEN config nested", [2, 1]),
+    ],
+)
+def test_only_directory_operands_take_a_share_of_the_scan_budget(
+    secret_tree: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    expected_shares: list[int],
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    (secret_tree / "README.md").write_text("synthetic readme\n")
+    seen: list[int] = []
+    real = _secret_reach._check_with_share
+
+    def record(*args, **kwargs):
+        seen.append(kwargs["operands_left"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(_secret_reach, "_check_with_share", record)
+    _find_secret_path_in_cmd(command)
+    assert seen[: len(expected_shares)] == expected_shares
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'echo "$(< .env)"',
+        "echo $(< .env)",
+        "echo '' \"$(< .env)\"",
+        "echo 'x' $(< .env)",
+        'echo "\'" $(< .env)',
+        # Single quotes do not make it text: a nested shell runs the script.
+        "bash -c 'echo \"$(< .env)\"'",
+        "echo '$(< .env)'",
+    ],
+)
+def test_substitution_read_is_refused_whatever_the_quoting(
+    secret_tree: Path, command: str
+) -> None:
+    assert _find_secret_path_in_cmd(command) is not None
+
+
+@pytest.mark.parametrize("operand", ["'$ROOT'", r"\$ROOT"])
+def test_literal_dollar_directory_keeps_its_scan_share(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operand: str
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ROOT", str(tmp_path / "missing"))
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 4)
+    big = tmp_path / "big"
+    big.mkdir()
+    for index in range(4):
+        (big / f"harmless{index}.txt").write_text("no match\n")
+    literal = tmp_path / "$ROOT"
+    literal.mkdir()
+    (literal / "notes.txt").write_text("no match\n")
+    (literal / ".env").write_text("TOKEN=synthetic\n")
+
+    # Order the real entries so the secret is second, beyond a starved share.
+    real_scandir = os.scandir
+
+    class OrderedScan:
+        def __init__(self, path):
+            with real_scandir(path) as entries:
+                self.entries = iter(
+                    sorted(entries, key=lambda entry: entry.name == ".env")
+                )
+
+        def __enter__(self):
+            return self.entries
+
+        def __exit__(self, *_args):
+            pass
+
+    monkeypatch.setattr(_secret_reach.os, "scandir", OrderedScan)
+    assert _find_secret_path_in_cmd(f"grep -r TOKEN big {operand}") is not None
+
+
+def test_substitution_read_resolves_concatenated_quoted_link(
+    linked_workspace: Path,
+) -> None:
+    assert (
+        _find_secret_path_in_cmd('echo "$(< "./notes".txt)"', linked_workspace)
+        is not None
+    )

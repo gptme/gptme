@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+from gptme.hooks._credential_output import credential_output_reason
 from gptme.hooks.guardrails import guardrail_hook
 from gptme.tools.base import ToolUse
 
@@ -218,6 +219,17 @@ from gptme.tools.base import ToolUse
         # The ANSI-C quoting spelling parses as `ansi_c_string`, not `string`.
         "bash --rcfile 'a<<<b' 2>&1 <<< env",
         "bash --rcfile $'a<<<b' 2>&1 <<< printenv",
+        # Every `find` action runs, not only the first; wrapper long options
+        # take a separate value; an overridden here-string never hides the
+        # command substitutions among the shell's own arguments.
+        "find . -maxdepth 0 -exec true \\; -exec env \\;",
+        "find . -maxdepth 0 -exec echo hi {} + -exec printenv {} +",
+        'find . -maxdepth 0 -exec echo "$API_KEY" \\; -exec true \\;',
+        'find . -maxdepth 0 -exec true \\; -exec printf "%s" "$API_KEY" \\;',
+        "watch --interval 1 env",
+        "taskset --cpu-list 0 env",
+        'bash --rcfile "$(printenv)" 2>&1 <<< : <<< :',
+        'bash --rcfile "$(env)" 2>&1 <<< : 2>&1 <<< :',
         # Wrappers that run their operand.
         "command -p env",
         "exec -a foo env",
@@ -368,6 +380,10 @@ def test_credential_output_is_blocked(command, monkeypatch):
         "set +x",
         "zsh -c 'setopt extendedglob'",
         "zsh -c 'unsetopt xtrace'",
+        "find . -maxdepth 0 -exec true \\; -exec echo hi \\;",
+        "watch --interval 1 echo hi",
+        "taskset --cpu-list 0 true",
+        "bash --rcfile harmless.rc <<< : <<< :",
         "bash <<< 'echo hi'",
         "cat <<< 'env'",
         "bash 2>&1 <<< 'echo hi'",
@@ -430,3 +446,97 @@ def test_no_sensitive_value_in_reason_or_shadow_log(monkeypatch, caplog):
     assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is None
     assert "Credential output blocked" in caplog.text
     assert "987654321" not in caplog.text
+
+
+def _nested_bash(depth: int, command: str) -> str:
+    import shlex
+
+    for _ in range(depth):
+        command = "bash -c " + shlex.quote(command)
+    return command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "stdbuf -oL env",
+        "stdbuf -o L env",
+        "setsid env",
+        "setsid -w env",
+        "chrt 10 env",
+        "chrt -f 10 env",
+        "ionice -c3 env",
+        "taskset 0x3 env",
+        "taskset -c 0 env",
+        "taskset --cpu-list=0 env",
+        "taskset --cpu-list=0 printenv",
+        "flock /tmp/lock env",
+        "flock -n /tmp/lock env",
+        "flock -c env /tmp/lock",
+        "flock /tmp/lock -c env",
+        "flock /tmp/lock bash -xc 'echo hi'",
+        "flock /tmp/lock bash -xc 'test -n \"$API_KEY\"'",
+        "doas env",
+        "doas -u root env",
+        "su -c env",
+        "su -cenv",
+        "su -s /bin/zsh -c 'typeset API_KEY'",
+        "runuser --shell=/bin/zsh -c 'typeset API_KEY'",
+        "su -l root -c env",
+        "runuser -u nobody -- env",
+        "runuser nobody -c env",
+        "script -qc env /dev/null",
+        "script -q -cenv /dev/null",
+        "script -qcenv /dev/null",
+        "watch env",
+        "watch 'env; true'",
+        "watch -n 1 'true; printenv'",
+        "watch --exec env",
+        "watch -x env",
+        "watch -n 1 env",
+        "parallel env ::: a",
+        "parallel 'true; printenv' ::: a",
+        "parallel -j2 env ::: a b",
+        "find . -exec env \\;",
+        "find . -name x -execdir printenv {} +",
+        "eval env",
+        'eval "bash -c env"',
+    ],
+)
+def test_runner_wrappers_do_not_hide_a_dump(command: str) -> None:
+    assert credential_output_reason(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "stdbuf -oL echo hi",
+        "chrt 10 echo hi",
+        "ionice -p 1",
+        "taskset 0x3 echo hi",
+        "taskset -c 0 echo hi",
+        "taskset --cpu-list=0 echo hi",
+        "flock -n /tmp/lock echo hi",
+        "flock /tmp/lock bash -c 'echo hi'",
+        "flock /tmp/lock grep -c env notes.txt",
+        "su -c 'echo hi'",
+        "su '-cecho hi'",
+        "script -q '-cecho hi' /dev/null",
+        "watch -n 1 echo hi",
+        "watch 'echo hi; true'",
+        "watch --exec printf '%s' 'env; true'",
+        "watch -x printf '%s' 'env; true'",
+        "parallel echo ::: a b",
+        "find . -name x -exec echo {} \\;",
+        "eval echo hi",
+    ],
+)
+def test_runner_wrappers_around_benign_commands_pass(command: str) -> None:
+    assert credential_output_reason(command) is None
+
+
+def test_nesting_past_the_depth_limit_fails_closed() -> None:
+    assert credential_output_reason(_nested_bash(2, "env")) is not None
+    assert credential_output_reason(_nested_bash(10, "env")) is not None
+    # Too deep to inspect is refused even when the payload is harmless.
+    assert credential_output_reason(_nested_bash(10, "echo hi")) is not None

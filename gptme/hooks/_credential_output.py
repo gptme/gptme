@@ -75,13 +75,34 @@ _WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
     "nice": {"-n"},
     "timeout": {"-s", "-k"},
     "xargs": {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"},
+    # Runners that exec their operand: priority/affinity/locking/privilege
+    # wrappers and parallel/watch loops.
+    "stdbuf": {"-i", "-o", "-e"},
+    "setsid": set(),
+    "chrt": {"-T", "-P", "-D"},
+    "ionice": {"-c", "-n", "-P", "-u"},
+    "taskset": {"-c"},
+    "flock": {"-w", "-E"},
+    "doas": {"-u", "-C"},
+    "runuser": {"-u", "-g", "-G", "-s", "-w"},
+    "watch": {"-n"},
+    "parallel": {"-j", "-n", "-N", "-a", "-S", "-L", "-P", "-I", "-d"},
 }
+# Positional words a wrapper takes before the command (`chrt 10 cmd`,
+# `taskset 0x1 cmd`, `flock lockfile cmd`).
+_WRAPPER_POSITIONALS = {"chrt": 1, "taskset": 1, "flock": 1}
+# Wrappers whose `-c`/`--command` operand is a shell command string
+# (`su -c env`, `script -qc env /dev/null`, `flock -c env lock`). They unwrap
+# to `sh -c STRING` so the nested-shell check covers the string.
+_STRING_WRAPPERS = {"su", "runuser", "script", "flock"}
 # `sudo -k`/`-K` only clear cached credentials; they still run a following
 # command, so they are flags rather than no-run options. With no command the
 # unwrap yields nothing and `sudo -k` stays allowed.
 _WRAPPER_NO_RUN_FLAGS: dict[str, set[str]] = {
     "command": {"v", "V"},
     "sudo": {"e", "l", "v", "V"},
+    "chrt": {"p", "m"},
+    "ionice": {"p", "P", "u"},
 }
 # Long options taking a separate value word; `--opt=value` is always one word
 # and any other long option is a flag. Missing a value-taking option makes its
@@ -115,6 +136,19 @@ _WRAPPER_LONG_VALUE = {
     "--max-chars",
     "--max-lines",
     "--process-slot-var",
+    # watch / taskset / ionice / flock / stdbuf / runuser / parallel
+    "--interval",
+    "--cpu-list",
+    "--class",
+    "--classdata",
+    "--timeout",
+    "--conflict-exit-code",
+    "--input",
+    "--error",
+    "--shell",
+    "--supp-group",
+    "--jobs",
+    "--sshlogin",
 }
 
 
@@ -122,6 +156,7 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
     """Return the command a wrapper runs, or None if it cannot be determined."""
     value_options = _WRAPPER_VALUE_OPTIONS[name]
     no_run = _WRAPPER_NO_RUN_FLAGS.get(name, set())
+    watch_exec = False
     i = 0
     while i < len(args):
         arg = args[i]
@@ -131,6 +166,8 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
         if not arg.startswith("-") or arg == "-":
             break
         if arg.startswith("--"):
+            if name == "watch" and arg == "--exec":
+                watch_exec = True
             i += 2 if arg in _WRAPPER_LONG_VALUE else 1
             continue
         if name == "nice" and arg[1:].isdigit():
@@ -140,6 +177,8 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
         # rest of the word (`sudo -uroot`) or, if last, the next word.
         step = 1
         for pos, letter in enumerate(arg[1:], start=1):
+            if name == "watch" and letter == "x":
+                watch_exec = True
             if letter in no_run:
                 return None
             if f"-{letter}" in value_options:
@@ -147,7 +186,27 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
                     step = 2
                 break
         i += step
-    rest = args[i:]
+    positionals = _WRAPPER_POSITIONALS.get(name, 0)
+    if name == "taskset" and any(
+        word == "--cpu-list"
+        or word.startswith("--cpu-list=")
+        or (word.startswith("-") and not word.startswith("--") and "c" in word)
+        for word in args[:i]
+    ):
+        positionals = 0  # `taskset -c 0 cmd` has a CPU list, not a mask
+    rest = args[i + positionals :]
+    if name == "watch" and rest and not watch_exec:
+        # Default watch joins its argv and runs it through a shell; -x/--exec
+        # runs the argv directly instead.
+        return ["sh", "-c", " ".join(rest)]
+    if name == "parallel":
+        # Input sources (`::: a b`, `:::: file`) are arguments, not the command.
+        for index, word in enumerate(rest):
+            if word in {":::", "::::", ":::+", "::::+"}:
+                rest = rest[:index]
+                break
+        if rest:
+            return ["sh", "-c", " ".join(rest)]
     if name == "timeout" and rest and _TIMEOUT_DURATION.fullmatch(rest[0]):
         # DURATION is required and always starts with a number (`5`, `0.5s`,
         # `.5s`, `1h30m`). Without one timeout rejects the invocation, so keep
@@ -156,10 +215,81 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
     return rest or None
 
 
+_COMMAND_STRING_FLAG = re.compile(r"-[A-Za-z]*?c(.*)", re.DOTALL)
+
+
+def _command_string(args: list[str], *, wrapper: str) -> str | None:
+    """Return the operand of a `-c`/`--command` option, if one is present."""
+    lock_seen = False
+    skip_value = False
+    for index, arg in enumerate(args):
+        if skip_value:
+            skip_value = False
+            continue
+        if arg == "--":
+            return None
+        if wrapper == "flock" and not arg.startswith("-"):
+            if lock_seen:
+                # The child command starts here; its options are not flock's.
+                return None
+            lock_seen = True
+            continue
+        if arg == "--command":
+            return args[index + 1] if index + 1 < len(args) else None
+        if arg.startswith("--command="):
+            return arg.split("=", 1)[1]
+        if not arg.startswith("--") and (match := _COMMAND_STRING_FLAG.fullmatch(arg)):
+            if attached := match.group(1):
+                return attached
+            return args[index + 1] if index + 1 < len(args) else None
+        if wrapper == "flock":
+            skip_value = arg in {"-w", "-E", "--timeout", "--conflict-exit-code"}
+    return None
+
+
+def _find_exec_commands(args: list[str]) -> list[list[str]]:
+    """Return the command of every `find -exec ... ;` (or `+`) action."""
+    commands: list[list[str]] = []
+    index = 0
+    while index < len(args):
+        if args[index] in {"-exec", "-execdir", "-ok", "-okdir"}:
+            command: list[str] = []
+            index += 1
+            while index < len(args) and args[index] not in {";", "+"}:
+                command.append(args[index])
+                index += 1
+            if command:
+                commands.append(command)
+        index += 1
+    return commands
+
+
 def _unwrap(words: list[str]) -> list[str]:
     """Unwrap command/builtin/exec/sudo/env and other runner prefixes."""
     while words:
         name, args = PurePosixPath(words[0]).name, words[1:]
+        if (
+            name in _STRING_WRAPPERS
+            and (script := _command_string(args, wrapper=name)) is not None
+        ):
+            selected_shell = "sh"
+            if name in {"su", "runuser"}:
+                for index, arg in enumerate(args):
+                    if arg in {"-c", "--command", "--"}:
+                        break
+                    if arg in {"-s", "--shell"} and index + 1 < len(args):
+                        selected_shell = args[index + 1]
+                    elif arg.startswith("--shell="):
+                        selected_shell = arg.split("=", 1)[1]
+            return [selected_shell, "-c", script]
+        if name == "find":
+            actions = _find_exec_commands(args)
+            if len(actions) == 1:
+                words = actions[0]
+                continue
+            # Several actions all run: stop here so the caller checks each one
+            # (`find . -exec true \; -exec env \;`), rather than keeping the first.
+            return words
         if name in _WRAPPER_VALUE_OPTIONS:
             inner = _unwrap_wrapper(name, args)
             if inner is None:
@@ -277,6 +407,12 @@ def _command_reason(words: list[str], depth: int, shell: str) -> str | None:
     if not words:
         return None
     name, args = PurePosixPath(words[0]).name, words[1:]
+    if name == "find":
+        # `_unwrap` leaves a find with several actions intact: every action runs.
+        for action in _find_exec_commands(args):
+            if reason := _command_reason(_unwrap(action), depth, shell):
+                return reason
+        return None
     if name == "env":
         return None if args in [["--help"], ["--version"]] else _REASON
     if name == "printenv":
@@ -298,6 +434,9 @@ def _command_reason(words: list[str], depth: int, shell: str) -> str | None:
         )
     if name == "set" and not args:
         return _REASON
+    if name == "eval" and args:
+        # eval joins its operands and runs the result as shell code.
+        return credential_output_reason(" ".join(args), depth + 1, shell=shell)
     if name in {"typeset", "declare"} and depth == 0:
         # Top-level text (a tmux pane, a user's shell) may run under zsh,
         # where `typeset`/`declare` are the same builtin: `NAME` prints the
@@ -513,18 +652,20 @@ def credential_output_reason(
     shell -c and shell-fed heredocs. Does not resolve sourced files or scripts.
     """
     if depth > 8:
-        return None
+        # Nesting this deep is not a real command: refuse rather than let
+        # `bash -c` x10 around `env` pass unchecked.
+        return _REASON
     # Already a shell runtime dependency; load lazily to preserve CLI startup.
     from ..tools.shell import _parse_bash
 
     root = _parse_bash(command.encode())
     pending = [root]
     # tree-sitter Node wrappers are ephemeral, so identity is by span.
-    skip: set[tuple[int, int, str]] = set()
+    # Commands whose own here-string was overridden by a later one: only that
+    # check is skipped, never their arguments (`--rcfile "$(printenv)"` runs).
+    herestring_overridden: set[tuple[int, int, str]] = set()
     while pending:
         node = pending.pop()
-        if (node.start_byte, node.end_byte, node.type) in skip:
-            continue
         if node.type == "variable_assignment":
             name = node.child_by_field_name("name")
             if name and name.text == b"BASH_XTRACEFD":
@@ -538,11 +679,24 @@ def credential_output_reason(
             words = _unwrap(raw_words)
             if reason := _command_reason(words, depth, shell):
                 return reason
-            if words and PurePosixPath(words[0]).name in {"echo", "printf"}:
+            # A find with several actions stays one `find` word; each action is
+            # a command of its own, so `-exec echo "$API_KEY" \\; -exec true \\;`
+            # still prints the value.
+            actions = (
+                [_unwrap(action) for action in _find_exec_commands(words[1:])]
+                if words and PurePosixPath(words[0]).name == "find"
+                else [words]
+            )
+            if any(
+                action and PurePosixPath(action[0]).name in {"echo", "printf"}
+                for action in actions
+            ):
                 if _prints_secret_expansion(node):
                     return _REASON
-            if reason := _herestring_reason(node, words, depth):
-                return reason
+            span = (node.start_byte, node.end_byte, node.type)
+            if span not in herestring_overridden:
+                if reason := _herestring_reason(node, words, depth):
+                    return reason
         if node.type == "redirected_statement":
             body = node.child_by_field_name("body")
             words = _unwrap(_command_words_only(_words(body))) if body else []
@@ -568,7 +722,9 @@ def credential_output_reason(
                     # overridden and must not decide on its own. Let the raw
                     # recovery below judge the last operand instead.
                     if len(_herestring_offsets(node)) > 1 and body is not None:
-                        skip.add((body.start_byte, body.end_byte, body.type))
+                        herestring_overridden.add(
+                            (body.start_byte, body.end_byte, body.type)
+                        )
                     # tree-sitter-bash drops the `<<<` operator when it follows
                     # another redirect: `bash 2>&1 <<< env` parses as an ERROR
                     # plus a plain file_redirect, so the here-string never
