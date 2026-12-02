@@ -789,6 +789,54 @@ describe('useConversation', () => {
     expect(conv$.executingTool.get()?.tooluse.content).toBe('pwd');
   });
 
+  it('keeps a running tool when an announced sibling starts', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => {
+      eventHandlers!.onToolPending!('running', { tool: 'shell', content: 'make' }, false);
+      eventHandlers!.onToolExecuting!('running');
+      eventHandlers!.onToolPending!('auto', { tool: 'shell', content: 'pwd' }, true);
+      eventHandlers!.onToolPending!('manual', { tool: 'shell', content: 'ls' }, false);
+      eventHandlers!.onToolExecuting!('auto');
+    });
+    expect(conv$.executingTool.get()?.id).toBe('running');
+    expect(conv$.pendingTool.get()?.id).toBe('manual');
+  });
+
+  it('asks again for a tool whose Skip failed after a sibling card appeared', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => {
+      eventHandlers!.onToolPending!('a', { tool: 'shell', content: 'a' }, false);
+      eventHandlers!.onToolPending!('b', { tool: 'shell', content: 'b' }, false);
+    });
+    let fail!: (error: Error) => void;
+    confirmToolApi.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject;
+      })
+    );
+    let skipping!: Promise<void>;
+    act(() => {
+      skipping = result.current.confirmTool('skip');
+    });
+    act(() => eventHandlers!.onToolComplete!('auto-sibling', 1, true));
+    expect(conv$.pendingTool.get()?.id).toBe('b');
+    await act(async () => {
+      fail(new Error('offline'));
+      await skipping;
+    });
+    expect(conv$.pendingTool.get()?.id).toBe('b');
+    act(() => {
+      eventHandlers!.onToolExecuting!('b');
+      eventHandlers!.onToolComplete!('b', 1, true);
+    });
+    expect(conv$.pendingTool.get()?.id).toBe('a');
+    expect(conv$.pendingTool.get()?.tooluse.content).toBe('a');
+  });
+
   it('clears a duplicate approval without clearing a newer pending tool', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());

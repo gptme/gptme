@@ -691,9 +691,10 @@ export function useConversation(conversationId: string, serverId?: string) {
                 // Move from pending to executing (generating stays false - tools can't be interrupted)
                 setPendingTool(conversationId, null, null);
                 setExecutingTool(conversationId, toolId, pendingTool.tooluse, Date.now());
-              } else if (announcedTool) {
+              } else if (announcedTool && !conversation$?.executingTool.peek()) {
+                // Never replace a tool that still runs: its output would be dropped.
                 setExecutingTool(conversationId, toolId, announcedTool.tooluse, Date.now());
-              } else {
+              } else if (!announcedTool) {
                 console.warn(
                   '[useConversation] No matching pending tool found for executing tool:',
                   toolId
@@ -1413,6 +1414,8 @@ export function useConversation(conversationId: string, serverId?: string) {
       dropAnnouncedTool(conversationId, pendingTool.id);
     }
     const confirmedToolId = pendingTool.id;
+    // A copy: the store merges the next card into this object in place.
+    const skippedTool = { id: pendingTool.id, tooluse: { ...pendingTool.tooluse } };
     const toolGenerationRevision = conversation$?.toolGenerationRevision.peek();
     const revision = conversation$?.toolStateRevision.peek();
     const generationRevision = conversation$?.generationRevision.peek();
@@ -1426,6 +1429,12 @@ export function useConversation(conversationId: string, serverId?: string) {
       conversation$?.serverId.peek() === owner &&
       conversation$?.streamClientGeneration.peek() === clientGeneration;
     const isCurrent = () => conversation$?.toolStateRevision.peek() === revision && ownsTurn();
+    const restoreSkippedTool = () => {
+      const others = (conversation$?.announcedTools?.peek() ?? []).filter(
+        (tool) => tool.id !== confirmedToolId
+      );
+      setAnnouncedTools(conversationId, [{ ...skippedTool, auto: false }, ...others]);
+    };
     const refreshApprovals = () => {
       void api.refreshEventState(conversationId)?.catch((error) => {
         console.error('Error refreshing tool approvals:', error);
@@ -1504,6 +1513,8 @@ export function useConversation(conversationId: string, serverId?: string) {
         // Still preserve the rejection contract for non-Skip approvals.
         if (!isCurrent()) {
           if (action !== 'skip') throw error;
+          // The server still holds this tool, even if a sibling's card is up now.
+          if (ownsTurn()) restoreSkippedTool();
           if (ownsTurn() && !conversation$?.pendingTool.peek()) refreshApprovals();
           return;
         }
@@ -1515,12 +1526,9 @@ export function useConversation(conversationId: string, serverId?: string) {
         if (action === 'skip') {
           setGenerating(conversationId, false);
           if (conversation$?.pendingTool.get()?.id !== confirmedToolId) {
-            setPendingTool(conversationId, pendingTool.id, pendingTool.tooluse);
+            setPendingTool(conversationId, skippedTool.id, skippedTool.tooluse);
           }
-          setAnnouncedTools(conversationId, [
-            { ...pendingTool, auto: false },
-            ...(conversation$?.announcedTools?.peek() ?? []),
-          ]);
+          restoreSkippedTool();
         }
 
         const { title, description } = getApiErrorPresentation(error, {
