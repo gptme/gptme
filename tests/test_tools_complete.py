@@ -1371,12 +1371,17 @@ class TestAutoReplyHook:
                     "```save out.txt\nline 1\nline 2\nline 3 of a"
                 ),
             ),
+            ("markdown", "Writing:\n   ```save out.txt\nline 1\nline 2"),
             (
                 "tool",
                 (
                     "Rewriting the file.\n"
                     '@save(call_1): {"path": "out.txt", "content": "line 1\\nline 2\\nline 3 of a'
                 ),
+            ),
+            (
+                "xml",
+                'Rewriting the file.\n<tool-use>\n<save args="out.txt">\nline 1\nline 2',
             ),
         ],
     )
