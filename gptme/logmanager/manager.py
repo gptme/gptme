@@ -492,6 +492,7 @@ class LogManager:
 
         # Load view branches (compacted views stored in views/ directory)
         self._views: dict[str, Log] = {}
+        self._view_branches = self._load_view_branches()
         views_dir = self.logdir / "views"
         if views_dir.exists():
             for file in views_dir.glob("*.jsonl"):
@@ -1158,11 +1159,12 @@ class LogManager:
         """Apply ``fn`` to the messages of every stored copy of the current branch.
 
         The copies are the branch, its lossless archive and its compacted
-        views. Views do not record the branch they project, so an inactive
-        view is updated only when the current branch is main and main is the
-        only user branch (every view is then main's); edit/undo backup
-        branches are ignored for that check, and running on a backup itself
-        must not rewrite main's views. Otherwise only the active view is.
+        views. An inactive view is updated when it was created on the current
+        branch. For a view stored before the creating branch was recorded,
+        that is only known when the current branch is main and main is the
+        only user branch (edit/undo backup branches are ignored for that
+        check); otherwise such a view is left alone. The active view is always
+        updated.
         Writing through ``self.log`` alone reaches only the active view, so
         a change made under a view would be lost when the conversation later
         runs on full history.
@@ -1185,26 +1187,24 @@ class LogManager:
 
         branch = self.current_branch
         self._branches[branch] = updated(self._branches[branch])
-        # A named branch can own views too (/compact trim), so only while on
-        # main, with main as the sole user branch, are all stored views known
-        # to be copies of it. Edit/undo backups are snapshots, not extra user
-        # branches, but they remain selectable: running here on a backup must
-        # not rewrite main's views.
+        # A named branch can own views too (/compact trim), and so can a
+        # selected edit/undo backup. Views without a recorded branch predate
+        # the record: they are known to be main's only while on main with main
+        # as the sole user branch.
         user_branches = {
             name
             for name in self._branches
             if not _is_backup_branch(name, self._branches)
         }
-        views = (
-            list(self._views)
-            if branch == "main" and user_branches == {"main"}
-            else [self.current_view]
-            if self.current_view is not None
-            else []
-        )
+        sole_main = branch == "main" and user_branches == {"main"}
+        views = [
+            name
+            for name in self._views
+            if name == self.current_view
+            or self._view_branches.get(name, branch if sole_main else None) == branch
+        ]
         for name in views:
-            if name in self._views:
-                self._views[name] = updated(self._views[name])
+            self._views[name] = updated(self._views[name])
         if self._lossless_log is not None and branch == "main":
             self._lossless_log = updated(self._lossless_log)
         if branch in self._branch_lossless_logs:
@@ -1567,6 +1567,8 @@ class LogManager:
     def create_view(self, name: str, log: Log | list[Message]) -> None:
         """Create a new view branch with compacted content.
 
+        The view belongs to the current branch; see :meth:`map_logs`.
+
         Args:
             name: View name (e.g., 'compacted-001')
             log: The compacted log to store
@@ -1579,6 +1581,9 @@ class LogManager:
         views_dir = self.logdir / "views"
         views_dir.mkdir(parents=True, exist_ok=True)
         view_path = views_dir / f"{name}.jsonl"
+        # Owner first: a view without one is treated as possibly main's.
+        self._view_branches[name] = self.current_branch
+        self._persist_view_branches()
         self._views[name] = log.write_jsonl(view_path)
         logger.info(f"Created view branch: {name} ({len(log)} messages)")
 
@@ -1603,6 +1608,32 @@ class LogManager:
         self._persist_current_view()
         # log getter now returns branch when current_view is None
         logger.info("Switched to master branch")
+
+    def _view_branches_path(self) -> Path:
+        return self.logdir / "views" / ".branches.json"
+
+    def _load_view_branches(self) -> dict[str, str]:
+        """The branch each stored view was created on, where recorded."""
+        try:
+            data = json.loads(self._view_branches_path().read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as e:
+            logger.warning("Could not read view branches: %s", e)
+            return {}
+        if not isinstance(data, dict):
+            logger.warning("Ignoring invalid view branches: %r", data)
+            return {}
+        return {k: v for k, v in data.items() if isinstance(v, str)}
+
+    def _persist_view_branches(self) -> None:
+        path = self._view_branches_path()
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            tmp.write_text(json.dumps(self._view_branches), encoding="utf-8")
+            tmp.replace(path)
+        except OSError as e:
+            logger.warning("Could not persist view branches: %s", e)
 
     def _current_view_marker(self) -> Path:
         return self.logdir / "views" / ".current"

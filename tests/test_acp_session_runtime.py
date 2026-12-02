@@ -4131,11 +4131,12 @@ def test_acp_prompt_sent_clear_is_saved_with_the_reply(tmp_path, monkeypatch):
     assert (q0.metadata or {}).get("acp_prompt_sent") is True
 
 
+@pytest.mark.parametrize("owner", ["other", None])
 def test_acp_prompt_ids_leave_views_alone_when_another_branch_exists(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, owner
 ):
-    """Views do not record their branch, so with a named branch present an
-    inactive view may be that branch's and must not be changed from main."""
+    """With a named branch present, an inactive view that is that branch's, or
+    that has no recorded branch, must not be changed from main."""
     import gptme.server.session_step as sessions_mod
     from gptme.logmanager import Log
     from gptme.message import Message
@@ -4145,6 +4146,10 @@ def test_acp_prompt_ids_leave_views_alone_when_another_branch_exists(
     manager.append(q0)
     manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
     manager._branches["other"] = Log([q0])
+    if owner:
+        manager._view_branches["compacted-001"] = owner
+    else:
+        del manager._view_branches["compacted-001"]
     manager.switch_to_master()
 
     sessions_mod._persist_acp_prompt_ids(manager)
