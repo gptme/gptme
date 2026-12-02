@@ -21,7 +21,7 @@ import type { PendingElicitation } from '@/stores/conversations';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
 import { isLocalUrl, withLocalAddressSpace } from '@/utils/addressSpace';
 import { type Observable } from '@legendapp/state';
-import { observable } from '@legendapp/state';
+import { batch, observable } from '@legendapp/state';
 import {
   initConversation,
   setGenerating,
@@ -146,7 +146,6 @@ function mergeAuthoritativeLogPrefix(conversationId: string, snapshot: Message[]
 /** Per-conversation reconnect resync state (see ApiClient.resyncLogAfterReconnect). */
 interface LogResync {
   rerun: boolean;
-  full: boolean;
   epoch: number;
   running: Promise<void>;
   /** Timeouts already retried by this resync loop (bounded). */
@@ -172,9 +171,7 @@ const RECONNECT_RESYNC_MAX_TIMEOUT_RETRIES = 2;
 
 /**
  * Merge a fresh server window into the local log after an event-stream
- * reconnect. Messages persisted while the stream was down are never replayed
- * (the server starts the new stream at its current event count), so the
- * snapshot is the only way to recover them.
+ * reconnect. The snapshot recovers persisted changes that replay missed.
  *
  * - When the local log contains the snapshot's first message at the same
  *   server index (`localOffset + anchor === snapshot start`), older pages the
@@ -733,6 +730,9 @@ export class ApiClient {
   // `epoch` is bumped by closeEventStream: a request started under an older
   // epoch no longer owns the conversation (it may now be open on another server).
   private logResyncs = new Map<string, LogResync>();
+  // A replay gap outlives a failed fetch. A new gap gets a new token so an
+  // older in-flight snapshot cannot mark it recovered.
+  private pendingFullLogResyncs = new Map<string, symbol>();
   // In-flight resync requests, so closeEventStream can cancel one whose stream
   // is gone instead of letting it run to its own deadline.
   private logResyncAborts = new Map<string, AbortController>();
@@ -1846,6 +1846,7 @@ export class ApiClient {
   closeEventStream(conversationId: string): void {
     this.eventCallbacks.delete(conversationId);
     this.eventCursors.delete(conversationId);
+    this.pendingFullLogResyncs.delete(conversationId);
     const resync = this.logResyncs.get(conversationId);
     if (resync) {
       // The in-flight and queued resyncs belong to the closed stream.
@@ -2149,18 +2150,17 @@ export class ApiClient {
     conversationId: string,
     { full = false }: { full?: boolean } = {}
   ): Promise<void> {
+    if (full) this.pendingFullLogResyncs.set(conversationId, Symbol());
     // Serialize per conversation. Concurrent requests would read the same
     // logRevision, and the first write would make the second (possibly newer)
     // snapshot look stale. A reconnect during a resync re-runs it afterwards.
     const active = this.logResyncs.get(conversationId);
     if (active) {
       active.rerun = true;
-      active.full ||= full;
       return active.running;
     }
     const entry: LogResync = {
       rerun: false,
-      full,
       epoch: 0,
       running: Promise.resolve(),
       timeouts: 0,
@@ -2187,8 +2187,12 @@ export class ApiClient {
 
   private async resyncLogOnce(conversationId: string, entry: LogResync): Promise<void> {
     const state = conversations$.get(conversationId);
-    // A branch view shows branches[branch], not the main log this window holds.
-    if (!state?.peek() || state.currentBranch.peek() !== 'main') return;
+    if (!state?.peek()) return;
+    const branch = state.currentBranch.peek();
+    const full = this.pendingFullLogResyncs.get(conversationId);
+    // A normal refresh is for the main log window. A replay gap also needs
+    // fresh branch histories, without switching the user's selected branch.
+    if (!full && branch !== 'main') return;
     const revision = currentLogRevision(conversationId);
     const epoch = entry.epoch;
     // Copy: legend-state replaces rows inside the live array in place.
@@ -2211,7 +2215,7 @@ export class ApiClient {
     try {
       data = await this.getConversation(
         conversationId,
-        entry.full ? undefined : { limit: RECONNECT_RESYNC_LIMIT },
+        full ? undefined : { limit: RECONNECT_RESYNC_LIMIT },
         { detached: true, signal: abort.signal }
       );
     } catch (error) {
@@ -2233,12 +2237,13 @@ export class ApiClient {
         this.logResyncAborts.delete(conversationId);
       }
     }
+    const snapshot = branch === 'main' ? data?.log : data?.branches?.[branch];
     if (
       entry.epoch !== epoch ||
       !state.peek() ||
       currentLogRevision(conversationId) !== revision ||
-      state.currentBranch.peek() !== 'main' ||
-      !Array.isArray(data?.log)
+      state.currentBranch.peek() !== branch ||
+      !Array.isArray(snapshot)
     ) {
       return;
     }
@@ -2252,39 +2257,48 @@ export class ApiClient {
       anchor >= 0
         ? local.length - 1 - anchor
         : Math.max(0, local.length - lengthAtStart - (offsetAtStart - state.logOffset.peek()));
-    const { log, window } = mergeReconnectSnapshot(local, data.log as Message[], {
+    const mergeOptions = {
       generating: state.isGenerating.peek(),
       localOffset: state.logOffset.peek(),
-      snapshotOffset: data.before ?? 0,
-      snapshotHasMore: data.has_more ?? false,
       arrivedCount,
       pendingAtStart,
       startRows: logAtStart,
+    };
+    const { log, window } = mergeReconnectSnapshot(local, snapshot, {
+      ...mergeOptions,
+      snapshotOffset: branch === 'main' ? (data.before ?? 0) : 0,
+      snapshotHasMore: branch === 'main' && (data.has_more ?? false),
     });
-    // Branch arrays are full histories: setCurrentBranch restores them at
-    // offset zero. Never put the paginated display window in branches.main.
-    if (data.branches?.main) {
-      const main = mergeReconnectSnapshot(local, data.branches.main, {
-        generating: state.isGenerating.peek(),
-        localOffset: state.logOffset.peek(),
-        snapshotOffset: 0,
-        snapshotHasMore: false,
-        arrivedCount,
-        pendingAtStart,
-        startRows: logAtStart,
-      }).log;
-      updateBranches(conversationId, { ...data.branches, main });
-    }
-    const logOffset = window ? window.logOffset : state.logOffset.peek();
-    const hasMoreBefore = window ? window.hasMoreBefore : state.hasMoreBefore.peek();
-    if (
+    const unchanged =
       !window &&
       log.length === local.length &&
-      log.every((entry, index) => JSON.stringify(entry) === JSON.stringify(local[index]))
-    ) {
-      return;
+      log.every((entry, index) => JSON.stringify(entry) === JSON.stringify(local[index]));
+    batch(() => {
+      // Branch arrays are full histories: never put the paginated display
+      // window in branches.main. Keep live rows in the selected branch.
+      if (Array.isArray(data.branches?.[branch])) {
+        const branchLog =
+          branch === 'main'
+            ? mergeReconnectSnapshot(local, data.branches.main, {
+                ...mergeOptions,
+                snapshotOffset: 0,
+                snapshotHasMore: false,
+              }).log
+            : log;
+        updateBranches(conversationId, { ...data.branches, [branch]: branchLog });
+      }
+      if (!unchanged) {
+        replaceLogWindow(
+          conversationId,
+          log,
+          window?.logOffset ?? state.logOffset.peek(),
+          window?.hasMoreBefore ?? state.hasMoreBefore.peek()
+        );
+      }
+    });
+    if (full && !data.has_more && this.pendingFullLogResyncs.get(conversationId) === full) {
+      this.pendingFullLogResyncs.delete(conversationId);
     }
-    replaceLogWindow(conversationId, log, logOffset, hasMoreBefore);
   }
 
   /**

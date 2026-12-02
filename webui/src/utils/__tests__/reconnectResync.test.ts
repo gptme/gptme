@@ -131,6 +131,71 @@ describe('resyncLogAfterReconnect (#5145)', () => {
     expect(state().data.branches.main.get()).toEqual(fresh);
   });
 
+  it('refreshes both branch histories without leaving the selected branch after a replay gap', async () => {
+    const edited = { ...user, content: 'edited during outage' };
+    const branches = { main: [edited, reply], alt: [edited, toolOutput] };
+    updateConversationData(
+      ID,
+      response([user, reply], { branches: { main: [user, reply], alt: [user, toolOutput] } })
+    );
+    setCurrentBranch(ID, 'alt');
+    const get = jest
+      .spyOn(client, 'getConversation')
+      .mockResolvedValue(response(branches.main, { branches }));
+
+    await client.resyncLogAfterReconnect(ID, { full: true });
+
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get.mock.calls[0][1]).toBeUndefined();
+    expect(state().currentBranch.get()).toBe('alt');
+    expect(state().data.log.get()).toEqual(branches.alt);
+    expect(state().data.branches.get()).toEqual(branches);
+    setCurrentBranch(ID, 'main');
+    expect(state().data.log.get()).toEqual(branches.main);
+  });
+
+  it('keeps a replay gap pending after a failed full fetch until the next reconnect fixes it', async () => {
+    const edited = { ...user, content: 'edited during outage' };
+    replaceLog(ID, [user, reply]);
+    const get = jest
+      .spyOn(client, 'getConversation')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementation(async (_id, params) =>
+        params ? response([reply], { has_more: true, before: 1 }) : response([edited, reply])
+      );
+
+    await expect(client.resyncLogAfterReconnect(ID, { full: true })).rejects.toThrow('offline');
+    expect(get).toHaveBeenCalledTimes(1);
+    await client.resyncLogAfterReconnect(ID);
+    expect(get.mock.calls[1][1]).toBeUndefined();
+    expect(state().data.log.get()).toEqual([edited, reply]);
+
+    await client.resyncLogAfterReconnect(ID);
+    expect(get.mock.calls[2][1]).toEqual({ limit: 50 });
+  });
+
+  it('does not let an in-flight full fetch satisfy a newer replay gap', async () => {
+    const edited = { ...user, content: 'edited during second outage' };
+    let finishFirst!: () => void;
+    const get = jest
+      .spyOn(client, 'getConversation')
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishFirst = () => resolve(response([user]));
+          })
+      )
+      .mockResolvedValueOnce(response([edited]));
+
+    const first = client.resyncLogAfterReconnect(ID, { full: true });
+    const second = client.resyncLogAfterReconnect(ID, { full: true });
+    finishFirst();
+    await Promise.all([first, second]);
+
+    expect(get.mock.calls.map(([, params]) => params)).toEqual([undefined, undefined]);
+    expect(state().data.log.get()).toEqual([edited]);
+  });
+
   it('keeps the live assistant when generation is still running', async () => {
     replaceLog(ID, [user, streaming]);
     setGenerating(ID, true);
@@ -272,7 +337,7 @@ describe('resyncLogAfterReconnect (#5145)', () => {
         })
     );
 
-    const first = client.resyncLogAfterReconnect(ID);
+    const first = client.resyncLogAfterReconnect(ID, { full: true });
     const second = client.resyncLogAfterReconnect(ID);
     client.closeEventStream(ID);
     releaseFirst();

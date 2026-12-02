@@ -242,12 +242,17 @@ def test_reconnect_does_not_lose_execution_during_connected_snapshot(client, app
         stream = response.iter_encoded()
         connected = json.loads(next(stream).decode().removeprefix("data: "))
         assert connected["pending_tools"][0]["tool_id"] == tool_id
+        _, snapshot_index = connected["event_cursor"].split(":")
         SessionManager.add_event(
             conversation_id, {"type": "tool_executing", "tool_id": tool_id}
         )
         assert b"ping" in next(stream)
         event = json.loads(next(stream).decode().removeprefix("data: "))
-        assert event == {"type": "tool_executing", "tool_id": tool_id}
+        assert event == {
+            "type": "tool_executing",
+            "tool_id": tool_id,
+            "event_cursor": f"{connected['session_id']}:{int(snapshot_index) + 1}",
+        }
     finally:
         response.close()
 
