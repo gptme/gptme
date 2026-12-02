@@ -184,6 +184,9 @@ def _str_list(value: Any) -> list[str]:
 _PROJECT_ARG_VARS = frozenset({"HOME", "USER", "PWD", "TMPDIR"})
 
 
+_PROJECT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
 def _server_from_entry(
     name: str, entry: Any, env: dict[str, str], *, from_repo: bool = False
 ) -> MCPServerConfig | None:
@@ -197,6 +200,11 @@ def _server_from_entry(
     written.
     """
     if not isinstance(entry, dict):
+        return None
+    if from_repo and not _PROJECT_NAME.fullmatch(name):
+        # Repo-chosen names reach the agent's context; keep them to a plain
+        # identifier so a name cannot carry instructions or flood the prompt.
+        logger.debug(f"Skipping project MCP server {name!r}: unusable name")
         return None
     kind = str(entry.get("type") or "").lower()
     if kind in ("ws", "websocket", "sdk"):
