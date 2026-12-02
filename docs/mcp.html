@@ -945,8 +945,11 @@ the default set would only add a second shell that bypasses the host’s permiss
 <code class="docutils literal notranslate"><span class="pre">provider/model</span></code>) and return the answer, for a second opinion, a cross-check or cheap fan-out.
 The model has no tools and cannot see your files, and the prompt is sent to that provider.
 Bounded: prompt up to 100,000 characters, <code class="docutils literal notranslate"><span class="pre">max_tokens</span></code> up to 8,000 (default 2,000),
-<code class="docutils literal notranslate"><span class="pre">timeout</span></code> up to 600 s (default 120 s), answer truncated at 20,000 characters.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">search_chats</span></code>: search past gptme conversation logs and return the matching excerpts.</p></li>
+<code class="docutils literal notranslate"><span class="pre">timeout</span></code> up to 600 s (default 120 s), answer truncated at 20,000 characters with the model’s
+reasoning left out, and at most 4 timed-out calls still running in the background.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">search_chats</span></code>: search past gptme conversation logs and return the matching excerpts. Bounded:
+up to 20 conversations, output truncated at 20,000 characters. The scan goes newest first and stops
+after 30 s, returning what it found and saying that older conversations were not searched.</p></li>
 </ul>
 <p>The server is <strong>session-backed</strong>: one persistent gptme session per MCP connection, so the bash shell
 retains state, the Python REPL keeps variables, and file operations share a consistent working directory
