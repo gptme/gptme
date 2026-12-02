@@ -5,6 +5,9 @@ from pathlib import Path
 
 import pytest
 
+# gptme.server needs the server extra; skip instead of failing collection.
+pytest.importorskip("flask", reason="gptme.server needs the server extra")
+
 import gptme.server.session_step as session_step
 from gptme.logmanager import Log, LogManager
 from gptme.message import Message
@@ -55,6 +58,25 @@ def test_sent_mark_is_cleared_from_untagged_prompt(manager: LogManager):
     assert "acp_prompt_sent" not in _meta(manager)[0]
     manager.switch_to_master()
     assert "acp_prompt_sent" not in _meta(manager)[0]
+
+
+def test_sent_mark_does_not_touch_a_different_stored_id(manager: LogManager):
+    """One timestamp+content match is still left alone if its stored ID differs."""
+    manager.switch_to_master()
+    branch = manager._branches["main"]
+    prompt = next(m for m in branch.messages if m.role == "user")
+    other = replace(prompt, metadata={"acp_prompt_id": "other#0"})
+    manager._branches["main"] = branch.replace(
+        messages=[other if m is prompt else m for m in branch.messages]
+    )
+    manager.switch_view("compacted-001")
+
+    session_step._set_acp_prompt_sent(manager, "old#0", True)
+
+    manager.switch_to_master()
+    (meta,) = _meta(manager)
+    assert meta.get("acp_prompt_id") == "other#0"
+    assert "acp_prompt_sent" not in meta
 
 
 def test_sent_mark_leaves_ambiguous_and_tagged_prompts_alone(manager: LogManager):
