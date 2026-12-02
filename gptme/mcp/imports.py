@@ -85,6 +85,13 @@ class ImportedServer:
     Such a server also needs a gptme-side approval of exactly this text before
     it connects; see :func:`project_server_trusted`.
     """
+    project_dir: Path | None = None
+    """Directory holding the ``.mcp.json``, or ``None`` for non-repo servers.
+
+    Approvals are keyed by this, not by the workspace: ``/mcp load`` run from a
+    subdirectory must find the approval given at the repo root, and a nested
+    checkout must not share the root's.
+    """
 
 
 # --- file loading -----------------------------------------------------------
@@ -384,6 +391,7 @@ def _read_claude_code(
                     imported = replace(
                         imported,
                         project_entry=json.dumps(approved[name], sort_keys=True),
+                        project_dir=project_dir,
                     )
                 found.append((name, imported))
     found.extend(
@@ -632,6 +640,16 @@ def project_workspace(config: Config) -> Path:
     return Path.cwd()
 
 
+def _project_server_key(config: Config, imported: ImportedServer) -> Path:
+    """Directory an approval for *imported* is stored under.
+
+    The ``.mcp.json``'s own directory, so approving from a subdirectory and
+    loading from the repo root agree. Falls back to the workspace for callers
+    that built an :class:`ImportedServer` without one.
+    """
+    return imported.project_dir or project_workspace(config)
+
+
 def project_server_trusted(config: Config, imported: ImportedServer) -> bool:
     """False for a repo-supplied server the user has not approved in gptme.
 
@@ -644,7 +662,9 @@ def project_server_trusted(config: Config, imported: ImportedServer) -> bool:
     from ..config.trust import is_mcp_json_server_trusted
 
     return is_mcp_json_server_trusted(
-        imported.config.name, imported.project_entry, project_workspace(config)
+        imported.config.name,
+        imported.project_entry,
+        _project_server_key(config, imported),
     )
 
 
@@ -655,7 +675,9 @@ def approve_project_server(config: Config, imported: ImportedServer) -> None:
     from ..config.trust import approve_mcp_json_server
 
     approve_mcp_json_server(
-        imported.config.name, imported.project_entry, project_workspace(config)
+        imported.config.name,
+        imported.project_entry,
+        _project_server_key(config, imported),
     )
 
 

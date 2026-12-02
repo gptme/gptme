@@ -102,6 +102,15 @@ class ConfirmAction(str, Enum):
     EDIT = "edit"  # Edit content and execute
 
 
+# Hooks that answer a confirmation by asking a person. A registered hook that
+# is not listed here (an auto-approve allowlist, the auto-confirm hook) answers
+# without asking anyone, so its "yes" is not consent for a decision that
+# outlives the process.
+HUMAN_CONFIRM_HOOKS = frozenset(
+    {"cli_confirm", "server_confirm", "tui_confirm", "acp_permission"}
+)
+
+
 @dataclass
 class ConfirmationResult:
     """Result of a tool confirmation request.
@@ -110,11 +119,24 @@ class ConfirmationResult:
         action: The action to take (confirm, skip, edit)
         edited_content: If action is EDIT, the edited content
         message: Optional message to include (e.g., "skipped by user")
+        answered_by: Name of the hook that answered, or ``None`` for the
+            no-hook default. Set by :func:`get_confirmation`, not by hooks.
     """
 
     action: ConfirmAction
     edited_content: str | None = None
     message: str | None = None
+    answered_by: str | None = None
+
+    @property
+    def is_human(self) -> bool:
+        """True when a person answered, rather than an auto-confirm default.
+
+        Callers that save a lasting decision (a stored approval) must require
+        this: ``confirm()`` returns True with no human input in non-interactive
+        and auto-confirm modes.
+        """
+        return self.answered_by in HUMAN_CONFIRM_HOOKS
 
     @classmethod
     def confirm(cls) -> "ConfirmationResult":
@@ -265,13 +287,16 @@ def get_confirmation(
                 continue
 
             if isinstance(result, ConfirmationResult):
-                return result
+                return replace(result, answered_by=hook.name)
             if isinstance(result, bool):
                 # Backward compatibility: simple boolean return
-                return (
-                    ConfirmationResult.confirm()
-                    if result
-                    else ConfirmationResult.skip("Declined by user")
+                return replace(
+                    (
+                        ConfirmationResult.confirm()
+                        if result
+                        else ConfirmationResult.skip("Declined by user")
+                    ),
+                    answered_by=hook.name,
                 )
             logger.warning(
                 f"Confirmation hook '{hook.name}' returned unexpected type: {type(result)}"

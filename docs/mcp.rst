@@ -90,7 +90,12 @@ without any extra setup. It reads:
   ``.claude/settings.json`` are ignored, so a clone cannot approve itself.
   Entries that are not approved (or whose definitions project trust withholds)
   are ignored entirely, so a cloned repo cannot hide a same-named server you
-  configured elsewhere.
+  configured elsewhere. Loading a project ``.mcp.json`` server asks a second
+  time in gptme, pinned to that exact definition (command, args, url, headers
+  and env as written), so a repo that changes the command asks again. That
+  approval is saved only when a person answers the prompt: in a non-interactive
+  or auto-confirm run, ``/mcp load`` refuses instead of recording it, so a model
+  cannot grant a repo server lasting trust.
 - **Codex**: ``[mcp_servers]`` in ``~/.codex/config.toml`` (or ``$CODEX_HOME``),
   including ``bearer_token_env_var`` and ``env_http_headers``.
 - **Cursor**: ``~/.cursor/mcp.json``.

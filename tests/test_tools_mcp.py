@@ -11,6 +11,7 @@ Tests cover:
 from unittest.mock import MagicMock, patch
 
 from gptme.config import Config, MCPConfig, MCPServerConfig
+from gptme.hooks.confirm import ConfirmAction, ConfirmationResult
 from gptme.tools.mcp import (
     _cmd_mcp_info,
     _cmd_mcp_list,
@@ -88,14 +89,20 @@ class TestExecuteMcpDispatch:
         assert "Usage" in msgs[0].content
 
     @patch("gptme.tools.mcp.load_mcp_server")
-    @patch("gptme.tools.mcp.confirm", return_value=True)
+    @patch(
+        "gptme.tools.mcp.get_confirmation",
+        return_value=ConfirmationResult(action=ConfirmAction.CONFIRM),
+    )
     def test_load_confirmed(self, _, mock_load):
         mock_load.return_value = "Server sqlite loaded"
         msgs = list(execute_mcp("load sqlite", None, None))
         assert len(msgs) == 1
         assert "loaded" in msgs[0].content
 
-    @patch("gptme.tools.mcp.confirm", return_value=False)
+    @patch(
+        "gptme.tools.mcp.get_confirmation",
+        return_value=ConfirmationResult.skip(),
+    )
     def test_load_cancelled(self, _):
         msgs = list(execute_mcp("load sqlite", None, None))
         assert len(msgs) == 1

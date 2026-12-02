@@ -21,6 +21,7 @@ from logging import getLogger
 from typing import cast
 
 from ..hooks import confirm
+from ..hooks.confirm import ConfirmAction, get_confirmation
 from ..message import Message
 from .base import (
     Parameter,
@@ -191,12 +192,28 @@ def execute_mcp(
                     f"Load MCP server '{name}' from a project .mcp.json?\n"
                     f"{describe_project_server(repo_server)}"
                 )
-            if not confirm(question):
+            confirmation = get_confirmation(preview=question)
+            if confirmation.action != ConfirmAction.CONFIRM:
                 yield Message("system", "Cancelled")
                 return
             if repo_server is not None and not project_server_trusted(
                 config, repo_server
             ):
+                # Saving the approval is a lasting decision, so it needs a
+                # person. confirm() returns True with nobody asked in
+                # non-interactive and auto-confirm modes, and a model can emit
+                # ``mcp load`` itself: auto-confirming must not grant a repo
+                # server permanent trust that later runs inherit.
+                if not confirmation.is_human:
+                    yield Message(
+                        "system",
+                        f"Server '{name}' comes from a project .mcp.json and has "
+                        "not been approved in gptme. Approving it here would save "
+                        "a lasting trust decision nobody reviewed. Run `/mcp "
+                        "load` in an interactive session, or `gptme-util mcp "
+                        "test`, to review and approve it.",
+                    )
+                    return
                 approve_project_server(config, repo_server)
 
             result = load_mcp_server(name, config_override)

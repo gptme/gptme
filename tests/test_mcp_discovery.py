@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from gptme.hooks.confirm import ConfirmationResult
 from gptme.mcp.registry import (
     MCPRegistry,
     MCPServerInfo,
@@ -462,8 +463,11 @@ def test_execute_mcp_load_no_server_name():
 
 def test_execute_mcp_load_cancelled():
     """Test load command when user cancels confirmation."""
-    # Patch the hook-based confirm function to return False (user cancels)
-    with patch("gptme.tools.mcp.confirm", return_value=False):
+    # Patch the hook-based confirmation to skip (user cancels)
+    with patch(
+        "gptme.tools.mcp.get_confirmation",
+        return_value=ConfirmationResult.skip(),
+    ):
         messages = list(execute_mcp("load test-server", None, None))
 
         assert len(messages) == 1

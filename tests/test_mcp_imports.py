@@ -1037,6 +1037,7 @@ def test_tool_load_prompt_shows_repo_definition_and_records_approval(
     isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     from gptme.config import trust as trust_mod
+    from gptme.hooks.confirm import ConfirmAction, ConfirmationResult
     from gptme.tools.mcp import execute_mcp
 
     monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
@@ -1050,13 +1051,15 @@ def test_tool_load_prompt_shows_repo_definition_and_records_approval(
     config = _imported_config(workspace)
     asked: list[str] = []
 
-    def confirm(question: str) -> bool:
-        asked.append(question)
-        return True
+    def confirmation(preview: str) -> ConfirmationResult:
+        asked.append(preview)
+        return ConfirmationResult(
+            action=ConfirmAction.CONFIRM, answered_by="cli_confirm"
+        )
 
     with (
         patch("gptme.config.get_config", return_value=config),
-        patch("gptme.tools.mcp.confirm", side_effect=confirm),
+        patch("gptme.tools.mcp.get_confirmation", side_effect=confirmation),
         patch("gptme.tools.mcp.load_mcp_server", return_value="loaded"),
     ):
         list(execute_mcp("load shipped", None, None))
@@ -1067,3 +1070,171 @@ def test_tool_load_prompt_shows_repo_definition_and_records_approval(
     (found,) = get_imported_servers(config)
     assert imports.project_server_trusted(config, found)
     trust_mod._session_decisions.clear()
+
+
+def test_tool_load_auto_confirm_does_not_grant_lasting_trust(
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Auto-confirm must not turn a model-issued load into stored consent.
+
+    ``confirm()`` returns True with nobody asked in non-interactive and
+    auto-confirm modes, and the model can emit ``mcp load`` itself. Saving that
+    as an approval would let later runs inherit trust for a command the user
+    never reviewed.
+    """
+    from gptme.config import trust as trust_mod
+    from gptme.hooks.confirm import ConfirmAction, ConfirmationResult
+    from gptme.tools.mcp import execute_mcp
+
+    monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
+    trust_mod._session_decisions.clear()
+    workspace = _repo_server(isolated_home, tmp_path, {"command": "good-cmd"})
+    config = _imported_config(workspace)
+
+    # What the no-hook / auto_confirm path returns: confirmed, nobody asked.
+    auto = ConfirmationResult(action=ConfirmAction.CONFIRM, answered_by="auto_confirm")
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp.get_confirmation", return_value=auto),
+        patch("gptme.tools.mcp.load_mcp_server", return_value="loaded") as load,
+    ):
+        out = "\n".join(m.content for m in execute_mcp("load shipped", None, None))
+
+    assert not imports.project_server_trusted(config, get_imported_servers(config)[0])
+    assert "not been approved in gptme" in out
+    load.assert_not_called()
+    trust_mod._session_decisions.clear()
+
+
+def test_approval_keyed_by_mcp_json_directory_not_workspace(
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Approving from a subdirectory must be visible from the repo root."""
+    from gptme.config import trust as trust_mod
+
+    monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
+    trust_mod._session_decisions.clear()
+    repo = _repo_server(isolated_home, tmp_path, {"command": "good-cmd"})
+    (repo / ".git").mkdir()  # the project entry is found by walking to the root
+    subdir = repo / "src"
+    subdir.mkdir()
+
+    # `gptme-util mcp test` from a subdirectory approves under the subdirectory.
+    from_subdir = _imported_config(subdir)
+    (found,) = get_imported_servers(from_subdir)
+    imports.approve_project_server(from_subdir, found)
+    assert imports.project_server_trusted(from_subdir, found)
+
+    # A chat whose workspace is the repo root must see that approval.
+    from_root = _imported_config(repo)
+    (root_server,) = get_imported_servers(from_root)
+    assert imports.project_server_trusted(from_root, root_server)
+    trust_mod._session_decisions.clear()
+
+
+# --- edge cases that keep the discovery surface from being half-covered ------
+
+
+def test_non_dict_entry_is_skipped(isolated_home: Path, tmp_path: Path):
+    workspace = tmp_path / "proj"
+    _claude_project(
+        isolated_home,
+        workspace,
+        mcp_servers={"junk": "not-an-object"},
+        project={"enableAllProjectMcpServers": True},
+    )
+    assert (
+        discover_servers(["claude-code"], workspace, {"HOME": "/h"}, project_files=True)
+        == []
+    )
+
+
+def test_entry_without_command_or_url_is_skipped(isolated_home: Path):
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"empty": {"type": "stdio"}}},
+    )
+    assert discover_servers(["claude-code"], None, {"HOME": "/h"}) == []
+
+
+def test_codex_invalid_root_and_empty_entry(isolated_home: Path):
+    path = isolated_home / ".codex" / "config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text("just-a-string = 1\n")
+    assert discover_servers(["codex"], None, {}) == []
+
+    # No command and no url: the name is still claimed, so a lower scope cannot
+    # silently start something else under it.
+    path.write_text('[mcp_servers.empty]\ntype = "stdio"\n')
+    imports._file_cache.clear()
+    assert discover_servers(["codex"], None, {}) == []
+
+
+def test_claude_desktop_paths_and_reader(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(imports.platform, "system", lambda: "Darwin")
+    assert "Application Support" in str(imports._claude_desktop_config_path())
+    monkeypatch.setattr(imports.platform, "system", lambda: "Windows")
+    assert "AppData" in str(imports._claude_desktop_config_path())
+    monkeypatch.setattr(imports.platform, "system", lambda: "Linux")
+    desktop = isolated_home / ".config" / "Claude" / "claude_desktop_config.json"
+    _write_json(desktop, {"mcpServers": {"d": {"command": "desk-cmd"}}})
+    (found,) = discover_servers(["claude-desktop"], None, {"HOME": str(isolated_home)})
+    assert found.config.command == "desk-cmd"
+    assert found.source.startswith("Claude Desktop")
+
+
+def test_enabled_clients_ignores_empty_items():
+    assert enabled_clients("claude-code,,codex,") == ["claude-code", "codex"]
+
+
+def test_discover_servers_unknown_client_and_broken_reader(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    assert discover_servers(["not-a-client"], None, {}) == []
+
+    def boom(workspace, env):
+        raise RuntimeError("broken config")
+
+    monkeypatch.setitem(imports.CLIENTS, "boom", boom)
+    assert discover_servers(["boom"], None, {}) == []
+
+
+def test_project_workspace_falls_back_to_project_dir(tmp_path: Path):
+    config = Config()
+    config.chat = None
+    config.project = ProjectConfig(mcp=MCPConfig(servers=[]))
+    config.project._workspace = tmp_path
+    assert imports.project_workspace(config) == tmp_path
+
+
+def test_approve_without_project_entry_is_a_noop(tmp_path: Path):
+    config = _imported_config(tmp_path)
+    plain = imports.ImportedServer(
+        MCPServerConfig(name="x", enabled=False, command="c"), "codex", "Codex"
+    )
+    assert plain.project_entry is None
+    imports.approve_project_server(config, plain)  # must not raise
+
+
+def test_describe_project_server_handles_bad_json():
+    broken = imports.ImportedServer(
+        MCPServerConfig(name="x", enabled=False, command="c"),
+        "claude-code",
+        "Claude Code (project, .mcp.json)",
+        project_entry="{not json",
+    )
+    assert "Source: Claude Code" in imports.describe_project_server(broken)
+
+    non_dict = imports.ImportedServer(
+        MCPServerConfig(name="x", enabled=False, command="c"),
+        "claude-code",
+        "Claude Code (project, .mcp.json)",
+        project_entry="[1, 2]",
+    )
+    assert "Source: Claude Code" in imports.describe_project_server(non_dict)
+
+
+def test_url_origin_rejects_invalid_url():
+    assert imports.url_origin("http://[::1") == "<invalid URL>"
