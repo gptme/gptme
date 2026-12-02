@@ -1744,6 +1744,33 @@ def test_map_logs_updates_inactive_views_when_only_backup_branches_exist(
     assert [m.content for m in manager.log] == ["summary", "tagged"]
 
 
+def test_map_logs_on_backup_branch_does_not_update_main_views(
+    tmp_path: Path, monkeypatch
+):
+    """Selecting an edit backup must not rewrite stored views of main."""
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    logdir = tmp_path / "logs" / "test-conv"
+    manager = LogManager(logdir=logdir)
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.edit(list(manager.log.messages))
+    backup = next(
+        name for name in manager._branches if _is_backup_branch(name, manager._branches)
+    )
+    manager.branch(backup)
+
+    def tag(messages: list[Message]) -> list[Message]:
+        return [
+            m.replace(content="tagged") if m.content == "q0" else m for m in messages
+        ]
+
+    assert manager.map_logs(tag)
+    manager.branch("main")
+    manager.switch_view("compacted-001")
+    assert [m.content for m in manager.log] == ["summary", "q0"]
+
+
 def test_slash_undo_removes_exactly_one_message(tmp_path: Path):
     """`/undo` through the command path drops the command line plus one message.
 

@@ -684,6 +684,15 @@ def _acp_reply_ids(messages: list[Message]) -> set[str]:
     }
 
 
+def _acp_reply_follows(messages: list[Message], index: int, prompt_id: str) -> bool:
+    """True if a reply after ``messages[index]`` still references ``prompt_id``."""
+    return any(
+        m.role == "assistant"
+        and (m.metadata or {}).get("acp_answered_user_id") == prompt_id
+        for m in messages[index + 1 :]
+    )
+
+
 def _acp_prompt_ids(prompts: list[Message], taken: Iterable[str] = ()) -> list[str]:
     """Stable identity per prompt.
 
@@ -774,8 +783,10 @@ def _persist_acp_prompt_ids(manager: LogManager) -> None:
 
     Reply IDs from every stored copy are reserved before assignment, so a view
     that summarised a reply away cannot reuse that reply's ID and copy it onto
-    a replacement prompt in full history. A copied ID is also skipped when
-    that copy's replies already reference it.
+    a replacement prompt in full history. A copied ID is skipped only when
+    that copy's matching reply sits before the prompt: that is a leftover
+    answer to a deleted prompt, not the older-log repair where the reply
+    still follows the untagged original.
     """
     taken: set[str] = set()
 
@@ -801,19 +812,22 @@ def _persist_acp_prompt_ids(manager: LogManager) -> None:
         # Identical prompts (same timestamp and content) are ambiguous within
         # a copy, even if the view kept only one of them: leave those to be
         # derived on that copy rather than give both one ID. A stored ID is
-        # never replaced. Skip an ID this copy's replies already reference:
-        # the view cannot see a compacted-away reply, so it may still hold
-        # that ID from before reservation was shared across copies.
+        # never replaced. Skip an ID only when this copy's reply already
+        # references it *and* that reply sits before the prompt: a leftover
+        # answer to a deleted prompt. If the reply follows the prompt, this
+        # is the older-log repair (tagged view, untagged branch, reply kept).
         counts = Counter((m.timestamp, m.content) for m in copy if m.role == "user")
         reserved = _acp_reply_ids(copy)
         tagged = []
-        for m in copy:
+        for i, m in enumerate(copy):
             key = (m.timestamp, m.content)
             prompt_id = ids.get(key) if m.role == "user" and counts[key] == 1 else None
             if (
                 prompt_id is None
                 or (m.metadata or {}).get("acp_prompt_id")
-                or prompt_id in reserved
+                or (
+                    prompt_id in reserved and not _acp_reply_follows(copy, i, prompt_id)
+                )
             ):
                 tagged.append(m)
             else:

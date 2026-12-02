@@ -1159,11 +1159,13 @@ class LogManager:
 
         The copies are the branch, its lossless archive and its compacted
         views. Views do not record the branch they project, so an inactive
-        view is updated only when main is the only user branch (every view is
-        then main's); edit/undo backup branches are ignored for that check.
-        Otherwise only the active view is. Writing through ``self.log``
-        alone reaches only the active view, so a change made under a view
-        would be lost when the conversation later runs on full history.
+        view is updated only when the current branch is main and main is the
+        only user branch (every view is then main's); edit/undo backup
+        branches are ignored for that check, and running on a backup itself
+        must not rewrite main's views. Otherwise only the active view is.
+        Writing through ``self.log`` alone reaches only the active view, so
+        a change made under a view would be lost when the conversation later
+        runs on full history.
         ``fn`` gets one copy's messages and returns them, reusing the
         message objects it leaves alone. No backup branch is saved. Writes
         when ``write`` is true, and returns whether anything changed.
@@ -1183,9 +1185,11 @@ class LogManager:
 
         branch = self.current_branch
         self._branches[branch] = updated(self._branches[branch])
-        # A named branch can own views too (/compact trim), so only with main
-        # as the sole user branch are all stored views known to be copies of
-        # it. Edit/undo backups are snapshots, not extra user branches.
+        # A named branch can own views too (/compact trim), so only while on
+        # main, with main as the sole user branch, are all stored views known
+        # to be copies of it. Edit/undo backups are snapshots, not extra user
+        # branches, but they remain selectable: running here on a backup must
+        # not rewrite main's views.
         user_branches = {
             name
             for name in self._branches
@@ -1193,7 +1197,7 @@ class LogManager:
         }
         views = (
             list(self._views)
-            if user_branches == {"main"}
+            if branch == "main" and user_branches == {"main"}
             else [self.current_view]
             if self.current_view is not None
             else []
