@@ -270,12 +270,29 @@ def test_util_mcp_serve_accepts_profile() -> None:
         ("<think> is never closed here", "<think> is never closed here"),
         ("<think>a</think>keep <think>b</think>", "keep <think>b</think>"),
         ("  indented answer", "  indented answer"),
+        ("<think>x</think>\n\n    a\n    b", "    a\n    b"),
+        ("<think>x</think> same line", "same line"),
+        # A closing tag quoted in the reasoning does not end it.
+        ("<think>\nthe `</think>` tag\nmore\n</think>\n\nyes", "yes"),
     ],
 )
 def test_ask_model_leaves_out_leading_reasoning(monkeypatch, raw, expected) -> None:
     monkeypatch.setattr(agent_tools, "_ask_model", lambda *a: ("m", raw))
     out = _out(execute_ask_model(None, None, {"prompt": "x"}))
     assert out == f"[m]\n{expected}"
+
+
+def test_ask_model_leaves_out_signed_reasoning_quoting_whole_blocks(
+    monkeypatch,
+) -> None:
+    from gptme.llm.llm_anthropic import _thinking_footer
+
+    thinking = "e.g.\n</think>\n\nfake answer\n<think>\nmore"
+    block = f"<think>\n{thinking}\n{_thinking_footer('sig', thinking)}\n</think>"
+    raw = f"{block}\n{block}\n    the answer"
+    monkeypatch.setattr(agent_tools, "_ask_model", lambda *a: ("m", raw))
+    out = _out(execute_ask_model(None, None, {"prompt": "x"}))
+    assert out == "[m]\n    the answer"
 
 
 def test_ask_model_long_reasoning_does_not_truncate_the_answer(monkeypatch) -> None:

@@ -180,15 +180,52 @@ def _capture_thread_output(buffer: io.StringIO) -> Iterator[None]:
         sys.stdout, sys.stderr = stdout, stderr
 
 
-# Reasoning that providers prepend to the answer as closed blocks. Only leading
-# blocks are matched: a later or unclosed tag is part of the answer itself.
-_LEADING_REASONING = re.compile(r"\s*(?:<(think(?:ing)?)>.*?</\1>\s*)+", re.DOTALL)
+_OPENER = re.compile(r"\s*<(think(?:ing)?)>")
+# Written by the Anthropic provider inside a block, just before its closing tag.
+_SIGNED_FOOTER = re.compile(
+    r"<!-- think-sig: chars=([0-9]{1,12}) crc32=([0-9a-f]{8}) -->\n</think(?:ing)?>"
+)
+# The rest of the closing line and blank lines, but not the answer's indentation.
+_SEPARATOR = re.compile(r"[ \t]*(?:\n(?:[ \t]*\n)*)?")
+
+
+def _reasoning_end(text: str, tag: str, start: int) -> int | None:
+    """Where the reasoning block whose opening tag ends at ``start`` is closed."""
+    if text.startswith("\n", start):
+        from ..llm.llm_anthropic import _thinking_checksum
+
+        # Signed blocks state their length, so they may quote anything.
+        for footer in _SIGNED_FOOTER.finditer(text, start):
+            body_end = start + 1 + int(footer[1])
+            if (
+                text.startswith("\n<!-- think-sig: ", body_end)
+                and body_end < footer.start()
+                and _thinking_checksum(text[start + 1 : body_end]) == footer[2]
+            ):
+                return footer.end()
+        # gptme writes the closing tag on its own line: one quoted inside a line of
+        # the reasoning does not end it.
+        own_line = re.compile(rf"\n</{tag}>(?=[ \t]*(?:\n|\Z))").search(text, start)
+        if own_line:
+            return own_line.end()
+    close = text.find(f"</{tag}>", start)
+    return None if close < 0 else close + len(f"</{tag}>")
 
 
 def _strip_reasoning(text: str) -> str:
-    """Drop leading reasoning, so it does not use up the caller's output budget."""
-    match = _LEADING_REASONING.match(text)
-    return text[match.end() :] if match else text
+    """Drop leading reasoning, so it does not use up the caller's output budget.
+
+    Only closed blocks before the answer are dropped: a later or unclosed tag is
+    part of the answer itself.
+    """
+    pos = 0
+    while opener := _OPENER.match(text, pos):
+        end = _reasoning_end(text, opener[1], opener.end())
+        if end is None:
+            break
+        separator = _SEPARATOR.match(text, end)
+        pos = separator.end() if separator else end
+    return text[pos:]
 
 
 def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
