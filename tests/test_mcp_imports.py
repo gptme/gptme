@@ -377,15 +377,16 @@ def test_model_visible_info_hides_imported_args(isolated_home: Path):
         MCPServerConfig(name="s", command="srv", args=["--token=sekrit"])
     )
     config.user.mcp = MCPConfig(enabled=True, servers=[loaded])
-    mark_loaded("s")
+    mark_loaded("s", "Claude Code (user, test)")
     try:
         with patch("gptme.config.get_config", return_value=config):
             info = _get_local_server_info("s")
         assert info is not None
         assert "sekrit" not in info
         assert "1 (hidden)" in info
+        assert "loaded from Claude Code (user, test)" in info
     finally:
-        _loaded_from_import.discard("s")
+        _loaded_from_import.pop("s", None)
 
 
 def test_cli_test_overrides_project_disabled_mcp(isolated_home: Path):
@@ -460,8 +461,10 @@ def test_claude_code_project_lookup_stops_at_git_root(
     parent = tmp_path / "home-ish"
     repo = parent / "other-repo"
     (repo / ".git").mkdir(parents=True)
-    plain = parent / "not-a-repo"
-    plain.mkdir()
+    # its own repo root, so the result can't depend on whether pytest's temp
+    # dir happens to sit inside some other git checkout
+    plain = parent / "sibling-repo"
+    (plain / ".git").mkdir(parents=True)
     _write_json(
         isolated_home / ".claude.json",
         {
@@ -509,3 +512,34 @@ def test_model_visible_info_hides_imported_url_path(isolated_home: Path):
     assert info is not None
     assert "sekrit" not in info
     assert "host.example" in info
+
+
+def test_failed_imported_load_scrubs_error(isolated_home: Path):
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": {
+                "h": {
+                    "type": "http",
+                    "url": "https://host.example/${K}/mcp",
+                    "headers": {"Authorization": "Bearer ${K}"},
+                }
+            }
+        },
+    )
+    config = _config_with([], enabled=False)
+    client = MagicMock()
+    client.connect.side_effect = RuntimeError(
+        "Client error '401 Unauthorized' for url "
+        "'https://host.example/supersekrit/mcp' (Bearer supersekrit)"
+    )
+    with (
+        patch.dict("os.environ", {"K": "supersekrit"}),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch("gptme.mcp.client.MCPClient", return_value=client),
+    ):
+        result = load_mcp_server("h")
+    assert "Failed to load server 'h'" in result
+    assert "supersekrit" not in result
+    assert "host.example" in result

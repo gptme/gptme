@@ -679,7 +679,7 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
     # Then servers discovered in other MCP clients (Claude Code, Codex, ...).
     # Loading one adds a session-local, enabled copy to user.mcp below; it is
     # never written to a config file.
-    from_import = False
+    from_import: str | None = None  # source description when imported
     if not server_config:
         from ..mcp.imports import enabled_copy, find_imported_server
 
@@ -687,7 +687,7 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
         if imported is not None:
             logger.info(f"Loading MCP server '{name}' from {imported.source}")
             server_config = enabled_copy(imported.config)
-            from_import = True
+            from_import = imported.source
 
     # A fully-specified override (command or url) is enough to invent a
     # session-local server. Do that before a registry lookup so the documented
@@ -849,7 +849,7 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
             # back, and the name must not stay marked for a later definition.
             from ..mcp.imports import mark_loaded
 
-            mark_loaded(name)
+            mark_loaded(name, from_import)
         if new_specs:
             from gptme.tools import (  # lazy import avoids circular
                 extend_tools_cache,
@@ -915,8 +915,13 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
         if previous_user_mcp is None:
             config.user.mcp = None
         set_config(config)
-        logger.error(f"Failed to load server '{name}': {e}")
-        return f"Failed to load server '{name}': {e}"
+        message = str(e)
+        if from_import:
+            from ..mcp.imports import scrub
+
+            message = scrub(message, server_config)
+        logger.error(f"Failed to load server '{name}': {message}")
+        return f"Failed to load server '{name}': {message}"
 
 
 def unload_mcp_server(name: str) -> str:

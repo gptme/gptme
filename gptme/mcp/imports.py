@@ -493,15 +493,37 @@ def find_imported_server(config: Config, name: str) -> ImportedServer | None:
 # Names loaded from another client's config this process. Their args/env hold
 # values expanded from the environment (possibly credentials), so anything that
 # shows server details must hide them even after the server joins config.mcp.
-_loaded_from_import: set[str] = set()
+_loaded_from_import: dict[str, str] = {}
 
 
-def mark_loaded(name: str) -> None:
-    _loaded_from_import.add(name)
+def mark_loaded(name: str, source: str) -> None:
+    _loaded_from_import[name] = source
 
 
 def was_imported(name: str) -> bool:
     return name in _loaded_from_import
+
+
+def imported_source(name: str) -> str | None:
+    """Where a server loaded this process was imported from, if it was."""
+    return _loaded_from_import.get(name)
+
+
+def scrub(text: str, server: MCPServerConfig) -> str:
+    """Remove an imported server's expanded values from model-visible text.
+
+    Error messages (httpx status errors, process failures) can quote the URL,
+    arguments or header/env values, which may hold another client's secrets.
+    """
+    if server.url:
+        text = text.replace(server.url, url_origin(server.url))
+    secrets = [*server.args, *server.env.values(), *server.headers.values()]
+    for value in sorted(set(secrets), key=len, reverse=True):
+        # short values ("-y", "1") are flags, not credentials, and replacing
+        # them would mangle the message
+        if len(value) >= 8:
+            text = text.replace(value, "***")
+    return text
 
 
 def url_origin(url: str) -> str:

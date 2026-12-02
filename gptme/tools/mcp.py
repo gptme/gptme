@@ -57,7 +57,12 @@ def _get_local_server_info(name: str) -> str | None:
     """
     from ..config import get_config
     from ..mcp.display import redact_url
-    from ..mcp.imports import find_imported_server, url_origin, was_imported
+    from ..mcp.imports import (
+        find_imported_server,
+        imported_source,
+        url_origin,
+        was_imported,
+    )
 
     config = get_config()
     local_server = next((s for s in config.mcp.servers if s.name == name), None)
@@ -66,6 +71,8 @@ def _get_local_server_info(name: str) -> str | None:
     # (``--token=${TOKEN}``), and this text is saved in the conversation, so
     # only count them, both before and after the server is loaded.
     hide_args = was_imported(name)
+    if source := imported_source(name):
+        origin = f"loaded from {source}"
 
     if not local_server:
         imported = find_imported_server(config, name)
