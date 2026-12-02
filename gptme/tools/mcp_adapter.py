@@ -76,12 +76,30 @@ def get_mcp_clients() -> dict[str, MCPClient]:
 
 
 def clear_mcp_clients() -> None:
-    """Clear the global MCP client registry.
+    """Close configured MCP clients and clear their registry.
 
-    Called by capabilities export before a fresh collection run so that stale
-    clients from a prior connection are not misreported as connected.
+    Capabilities export refreshes configured connections while preserving
+    servers explicitly loaded into the current session.
     """
-    _mcp_clients.clear()
+    _close_client_registry(_mcp_clients)
+
+
+def close_mcp_clients() -> None:
+    """Close all MCP clients owned by the CLI or TUI session."""
+    clear_mcp_clients()
+    _close_client_registry(_dynamic_servers)
+    _dynamic_server_tool_names.clear()
+
+
+def _close_client_registry(clients: dict[str, MCPClient]) -> None:
+    for name, client in list(clients.items()):
+        try:
+            client.close()
+        except Exception:
+            logger.warning("Failed to close MCP client for %s", name, exc_info=True)
+        finally:
+            if clients.get(name) is client:
+                del clients[name]
 
 
 def _get_mcp_client(server_name: str) -> MCPClient | None:
@@ -172,11 +190,7 @@ def _restart_mcp_client(server_name: str, config: Config) -> MCPClient:
     if old_client is not None:
         try:
             # Clean up the old client
-            if old_client.stack:
-                old_client.loop.run_until_complete(
-                    old_client.stack.__aexit__(None, None, None)
-                )
-            old_client.loop.close()
+            old_client.close()
             logger.debug(f"Closed old MCP client for {server_name}")
         except Exception as e:
             logger.warning(f"Error closing old MCP client for {server_name}: {e}")

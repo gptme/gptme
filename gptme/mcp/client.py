@@ -7,7 +7,7 @@ import ssl
 import threading
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import AsyncExitStack
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import urlparse
 
 import anyio
@@ -43,10 +43,10 @@ ElicitationCallback = Callable[
 
 logger = logging.getLogger(__name__)
 
-# Upper bound for close() waiting on an in-flight _run_async() after it has
-# requested cancellation. ACP session cancel must not hang if a tool call
-# never returns.
+# Bound close() waits for the in-flight operation and for transport teardown.
 MCP_CLOSE_TIMEOUT_S = 5.0
+_T = TypeVar("_T")
+_Connection = tuple[types.ListToolsResult, ClientSession]
 
 # The MCP handshake is quick, except when the HTTP transport has to run the
 # OAuth flow first: the browser round-trip happens inside initialize(), so that
@@ -390,8 +390,9 @@ class MCPClient:
         self._op_lock = threading.Lock()
         self._closing = threading.Event()
         # Set while close() or Ctrl-C interrupts an in-flight call. close()
-        # clears it before stack aexit so queued callbacks cannot cancel cleanup.
+        # clears it before transport teardown so queued callbacks cannot cancel it.
         self._interrupt_ops = threading.Event()
+        self._operation: Coroutine[Any, Any, Any] | None = None
         # Don't call asyncio.set_event_loop() — each client owns its own loop
         # and uses it exclusively via self.loop.run_until_complete() in _run_async().
         # Setting it as the thread-global loop would cause multiple MCPClient
@@ -405,6 +406,8 @@ class MCPClient:
         self._tool_transport_failed = False
         self.tools: types.ListToolsResult | None = None
         self.stack: AsyncExitStack | None = None
+        self._connection_task: asyncio.Task[None] | None = None
+        self._stop_connection = asyncio.Event()
         self.roots: list[types.Root] = []
         self._elicitation_callback: ElicitationCallback | None = None
         # Per-client circuit breaker, keyed by server name after connect().
@@ -414,15 +417,16 @@ class MCPClient:
         # owns a loopback listener, so close() has to release it.
         self._oauth_provider: OAuthHandler | None = None
 
-    def _cancel_running_tasks(self) -> None:
-        """Cancel tasks on the private loop. Must run on that loop's thread."""
+    def _cancel_operation(self) -> None:
+        """Cancel the active request without interrupting transport teardown."""
         if not self._interrupt_ops.is_set():
             return
         for task in asyncio.all_tasks(self.loop):
-            if not task.done():
+            if task.get_coro() is self._operation:
                 task.cancel()
+                break
 
-    def _run_async(self, coro):
+    def _run_async(self, coro: Coroutine[Any, Any, _T]) -> _T:
         """Run a coroutine in the event loop.
 
         Handles KeyboardInterrupt gracefully to avoid killing the MCP server
@@ -431,9 +435,9 @@ class MCPClient:
         """
         with self._op_lock:
             if self._closing.is_set() or self.loop.is_closed():
-                if hasattr(coro, "close"):
-                    coro.close()
+                coro.close()
                 raise RuntimeError("MCP client is closed")
+            self._operation = coro
             try:
                 logger.debug(f"_run_async start - Loop ID: {id(self.loop)}")
                 result = self.loop.run_until_complete(coro)
@@ -448,10 +452,7 @@ class MCPClient:
                 # Mark this as a user cancellation before tasks unwind, so an
                 # interrupted HTTP connection cannot start a fresh TLS probe.
                 self._interrupt_ops.set()
-                # Cancel any pending tasks in the event loop
-                for task in asyncio.all_tasks(self.loop):
-                    if not task.done():
-                        task.cancel()
+                self._cancel_operation()
                 # Give tasks a chance to clean up
                 try:
                     self.loop.run_until_complete(asyncio.sleep(0.1))
@@ -469,6 +470,53 @@ class MCPClient:
                 else:
                     logger.error(f"Unexpected MCP error: {e}")
                 raise
+            finally:
+                self._operation = None
+
+    async def _open_connection(
+        self, setup: Callable[[], Coroutine[Any, Any, _Connection]]
+    ) -> _Connection:
+        # The SDK uses AnyIO cancel scopes. The task that enters them must
+        # stay alive and exit them itself, even across run_until_complete calls.
+        await self._close_connection()
+        self._stop_connection = asyncio.Event()
+        ready: asyncio.Future[_Connection] = self.loop.create_future()
+
+        async def maintain_connection() -> None:
+            try:
+                connection = await setup()
+                if not ready.done():
+                    ready.set_result(connection)
+                    await self._stop_connection.wait()
+            except (asyncio.CancelledError, Exception) as exc:
+                if not ready.done():
+                    ready.set_exception(exc)
+                else:
+                    raise
+            finally:
+                await self._close_stack()
+
+        task = self._connection_task = self.loop.create_task(maintain_connection())
+        try:
+            return await ready
+        except asyncio.CancelledError:
+            if ready.cancelled():
+                task.cancel()
+            raise
+
+    async def _close_stack(self) -> None:
+        if self.stack is not None:
+            stack, self.stack = self.stack, None
+            async with asyncio.timeout(MCP_CLOSE_TIMEOUT_S):
+                await stack.aclose()
+
+    async def _close_connection(self) -> None:
+        if self._connection_task is None:
+            await self._close_stack()
+            return
+        self._stop_connection.set()
+        task, self._connection_task = self._connection_task, None
+        await task
 
     async def _read_stderr(self, stderr):
         """Read stderr without blocking the main flow"""
@@ -530,7 +578,14 @@ class MCPClient:
         return self._elicitation_callback is not None
 
     async def _setup_stdio_connection(
-        self, server_params
+        self, server_params: StdioServerParameters
+    ) -> _Connection:
+        return await self._open_connection(
+            lambda: self._initialize_stdio_connection(server_params)
+        )
+
+    async def _initialize_stdio_connection(
+        self, server_params: StdioServerParameters
     ) -> tuple[types.ListToolsResult, ClientSession]:
         """Set up stdio connection and maintain it"""
         self.stack = AsyncExitStack()
@@ -568,12 +623,21 @@ class MCPClient:
             return (self.tools, self.session)
         except BaseException:
             self._read_stream = None
-            if self.stack:
-                await self.stack.__aexit__(None, None, None)
-                self.stack = None
+            await self._close_stack()
             raise
 
     async def _setup_http_connection(
+        self,
+        url: str,
+        headers: dict,
+        use_sse: bool = False,
+        auth: httpx.Auth | None = None,
+    ) -> _Connection:
+        return await self._open_connection(
+            lambda: self._initialize_http_connection(url, headers, use_sse, auth)
+        )
+
+    async def _initialize_http_connection(
         self,
         url: str,
         headers: dict,
@@ -628,14 +692,12 @@ class MCPClient:
             # Calling that "MCP client is closed" sends the user to debug the
             # wrong thing, so describe the real situation instead. The URL is
             # deliberately omitted: it may carry credentials.
-            if self.stack:
-                try:
-                    await self.stack.__aexit__(None, None, None)
-                except (asyncio.CancelledError, Exception):
-                    logger.debug(
-                        "MCP HTTP stack cleanup failed after cancel", exc_info=True
-                    )
-                self.stack = None
+            try:
+                await self._close_stack()
+            except (asyncio.CancelledError, Exception):
+                logger.debug(
+                    "MCP HTTP stack cleanup failed after cancel", exc_info=True
+                )
             if self._closing.is_set():
                 raise RuntimeError("MCP client is closed") from None
             if user_interrupted or self._interrupt_ops.is_set():
@@ -665,9 +727,7 @@ class MCPClient:
                 "SSE), and that any required auth headers are configured."
             ) from None
         except Exception:
-            if self.stack:
-                await self.stack.__aexit__(None, None, None)
-                self.stack = None
+            await self._close_stack()
             raise
 
     def connect(self, server_name: str) -> tuple[types.ListToolsResult, ClientSession]:
@@ -752,9 +812,9 @@ class MCPClient:
         """
         self._closing.set()
         self._interrupt_ops.set()
-        if not self.loop.is_closed() and self.loop.is_running():
+        if not self.loop.is_closed():
             try:
-                self.loop.call_soon_threadsafe(self._cancel_running_tasks)
+                self.loop.call_soon_threadsafe(self._cancel_operation)
             except RuntimeError:
                 pass
 
@@ -767,8 +827,12 @@ class MCPClient:
                 return
             self._interrupt_ops.clear()
             try:
-                if self.stack is not None and not self.loop.is_closed():
-                    self.loop.run_until_complete(self.stack.__aexit__(None, None, None))
+                if not self.loop.is_closed() and (
+                    self._connection_task is not None or self.stack is not None
+                ):
+                    self.loop.run_until_complete(self._close_connection())
+            except TimeoutError:
+                logger.warning("MCP client transport close timed out")
             except (asyncio.CancelledError, Exception):
                 logger.debug("MCP stack close raised", exc_info=True)
             finally:

@@ -222,6 +222,9 @@ def main(
             "Install with: pipx install 'gptme[tui]'"
         ) from e
 
+    from ..tools.mcp_adapter import close_mcp_clients
+
+    click.get_current_context().call_on_close(close_mcp_clients)
     init_logging(verbose)
     # quiet: suppress terminal printing from core machinery; the TUI renders
     # messages itself (streaming via on_token, results via step() yields)

@@ -3954,6 +3954,7 @@ class GptmeApp(App):
 
         Called after the app has exited, so hook output reaches the terminal.
         """
+        from ..tools.mcp_adapter import close_mcp_clients
 
         def run_hooks() -> None:
             if msgs := trigger_hook(
@@ -3965,12 +3966,15 @@ class GptmeApp(App):
                     self.manager.append(msg)
 
         try:
-            # cost tracking and other session state live in the chat context
-            self._chat_ctx.run(run_hooks)
-        except RuntimeError:
-            # a generation thread that outlived the app still holds the context
-            logger.warning("Skipping session-end hooks: generation still running")
-        self.manager.write(sync=True)
+            try:
+                # cost tracking and other session state live in the chat context
+                self._chat_ctx.run(run_hooks)
+            except RuntimeError:
+                # a generation thread that outlived the app still holds the context
+                logger.warning("Skipping session-end hooks: generation still running")
+            self.manager.write(sync=True)
+        finally:
+            close_mcp_clients()
 
     def _render_history(self) -> None:
         chat = self.query_one("#chat", VerticalScroll)

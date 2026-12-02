@@ -332,9 +332,12 @@ def open_web(url: str) -> None:
 
 
 def _cleanup_before_handover() -> None:
-    """Run atexit handlers (releasing the LogManager lock) and flush output."""
+    """Close MCP clients, release the conversation lock and flush output."""
     import atexit
 
+    from .mcp_adapter import close_mcp_clients
+
+    close_mcp_clients()
     try:
         atexit._run_exitfuncs()
     except Exception as e:

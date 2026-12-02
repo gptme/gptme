@@ -1,7 +1,10 @@
 """Tests for the Textual TUI (requires the `tui` extra)."""
 
+import json
+import os
 import signal
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -2503,6 +2506,68 @@ def test_restart_runs_session_end_before_reexec(tmp_path, monkeypatch):
     )
     _finish_session(app, "conv")
     assert order == ["end", ("restart", "conv")]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX process-liveness checks")
+@pytest.mark.timeout(30)
+def test_configured_mcp_server_stops_before_conversation_saved(
+    tmp_path: Path, isolate_user_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from gptme.tools import clear_tools
+    from gptme.tools.mcp_adapter import _mcp_clients
+    from gptme.tui import main as tui_main
+
+    pid_file = tmp_path / "pid"
+    server = tmp_path / "server.py"
+    server.write_text(
+        "import os, sys, threading\n"
+        "from pathlib import Path\n"
+        "from mcp.server.fastmcp import FastMCP\n"
+        "Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+        "FastMCP('sticky').run('stdio')\n"
+        "threading.Event().wait()  # Stay alive after stdin EOF.\n"
+    )
+    isolate_user_config.write_text(
+        "[mcp]\nenabled = true\nauto_start = true\n"
+        "[[mcp.servers]]\nname = 'sticky'\nenabled = true\n"
+        f"command = {json.dumps(sys.executable)}\n"
+        f"args = {json.dumps([str(server), str(pid_file)])}\n"
+    )
+    clear_tools()
+    monkeypatch.setattr("gptme.init._init_done", False)
+    monkeypatch.setattr("gptme.init.init_model", lambda *_: None)
+    monkeypatch.setattr(GptmeApp, "run", lambda self: None)
+    monkeypatch.setattr(tui_main, "get_prompt", lambda *args, **kwargs: [])
+
+    def check_saved(message: str) -> None:
+        if message.startswith("Conversation saved:"):
+            pid = int(pid_file.read_text())
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                pytest.fail("Configured MCP server still alive at Conversation saved")
+        print(message)
+
+    monkeypatch.setattr(tui_main, "print", check_saved, raising=False)
+    try:
+        result = CliRunner(capture="fd").invoke(
+            tui_main.main, ["--name", "mcp-shutdown", "--workspace", str(tmp_path)]
+        )
+        assert result.exit_code == 0, result.output
+        assert "Conversation saved: mcp-shutdown" in result.output
+        assert "sticky" not in _mcp_clients
+    finally:
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if client := _mcp_clients.pop("sticky", None):
+            client.close()
 
 
 def test_normal_exit_runs_session_end_without_reexec(tmp_path, monkeypatch):
