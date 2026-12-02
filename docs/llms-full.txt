@@ -16264,14 +16264,14 @@ release from the same SHA. Failed, pending or unavailable CI still blocks it.
 Dev tags have detached version-bump commits: use their parent master SHA rather
 than the dev tag itself.
 
-If master has advanced beyond the selected source, the stable version/changelog
-commit is published by tag only; master is neither rewound nor rebased into the
-release. With an unchanged master, the usual fast-forward version bump remains.
+The version/changelog commit is published by tag only: master requires the merge
+queue, so the release never pushes to it, whether or not it has advanced beyond
+the selected source.
 The selected source supplies build/bump/changelog tooling, so it must contain
 any required release fixes. This input does not automatically search for a green
 commit or bypass CI, and a successful dispatch is not proof of publication.
 
-After a tag-only stable release, open a docs PR with the tagged
+After a stable release, open a docs PR with the tagged
 ``docs/releases/vX.Y.Z.md`` file and add it to the toctree in
 ``docs/changelog.rst`` in newest-first order. The website builds from master
 and needs both the page and its index entry.
@@ -21398,7 +21398,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 310,993 source lines · 435,954 test lines · generated 2026-12-02T11:51:15+00:00
+Profile: **monorepo** · 310,970 source lines · 435,966 test lines · generated 2026-12-02T13:19:21+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21407,7 +21407,7 @@ Counts exclude prose and configuration files.
 | Lines | File | Group | Changes |
 |---:|---|---|---:|
 | 5,873 | `gptme/tui/app.py` | Core | 67 |
-| 4,921 | `gptme/server/api_v2.py` | Server | 29 |
+| 4,921 | `gptme/server/api_v2.py` | Server | 28 |
 | 4,228 | `gptme/tools/shell.py` | Tools | 38 |
 | 3,496 | `gptme/llm/llm_openai.py` | LLM | 43 |
 | 3,102 | `webui/src/utils/api.ts` | Web UI | 20 |
@@ -21432,7 +21432,7 @@ Counts exclude prose and configuration files.
 | Score | Lines | Changes | File |
 |---:|---:|---:|---|
 | 48430 | 5,873 | 67 | `gptme/tui/app.py` |
-| 26953 | 4,921 | 29 | `gptme/server/api_v2.py` |
+| 26500 | 4,921 | 28 | `gptme/server/api_v2.py` |
 | 26404 | 4,228 | 38 | `gptme/tools/shell.py` |
 | 23190 | 3,496 | 43 | `gptme/llm/llm_openai.py` |
 | 20824 | 2,916 | 50 | `gptme/server/session_step.py` |
@@ -21457,12 +21457,12 @@ Counts exclude prose and configuration files.
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
 | Server | 22,461 | 0 | 0% | 2026-12-02 |
 | LLM | 16,734 | 0 | 0% | 2026-12-02 |
-| scripts | 9,189 | 0 | 0% | 2026-11-29 |
+| scripts | 9,166 | 0 | 0% | 2026-12-02 |
 | site | 3,238 | 130 | 4% | 2026-12-01 |
 | Desktop | 3,232 | 267 | 8% | 2026-12-01 |
 | docs | 472 | 0 | 0% | 2026-12-02 |
-| .github | 88 | 0 | 0% | 2026-12-01 |
-| Tests | 0 | 379,379 | 100% | 2026-12-02 |
+| .github | 88 | 0 | 0% | 2026-12-02 |
+| Tests | 0 | 379,391 | 100% | 2026-12-02 |
 
 # Trend (weekly git samples)
 
@@ -21475,7 +21475,7 @@ Counts exclude prose and configuration files.
 | 2026-W46 | b4420fea79 | 284,215 | 365,853 | `gptme/tui/app.py` (5,447) |
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
-| 2026-W49 | 112ced63be | 310,993 | 435,954 | `gptme/tui/app.py` (5,873) |
+| 2026-W49 | e2d124a906 | 310,970 | 435,966 | `gptme/tui/app.py` (5,873) |
 
 
    :parser: myst_parser.parsers.docutils_
