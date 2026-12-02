@@ -674,6 +674,18 @@ def _acp_prompt_key(m: Message) -> str:
     return f"{m.timestamp.isoformat()}#{digest}"
 
 
+def _acp_prompt_id_key(prompt_id: str) -> str | None:
+    """The timestamp+content key an ACP prompt ID was built from.
+
+    ``_acp_prompt_ids`` appends an ordinal to the key (``<key>#<n>``), so the
+    key is recoverable even when no stored copy carries the ID. Returns
+    ``None`` for an ID that does not have that shape, rather than matching a
+    truncated key against every prompt.
+    """
+    key, sep, ordinal = prompt_id.rpartition("#")
+    return key if sep and ordinal.isdigit() else None
+
+
 def _acp_reply_ids(messages: list[Message]) -> set[str]:
     """Prompt IDs that ACP replies in ``messages`` still reference."""
     return {
@@ -852,7 +864,10 @@ def _set_acp_prompt_sent(manager: LogManager, prompt_id: str, sent: bool) -> Non
 
     A copy whose prompt could not be given the ID (see
     ``_persist_acp_prompt_ids``) is matched by timestamp and content instead,
-    when only one of its prompts matches.
+    when only one of its prompts matches. If no copy carries the stored ID at
+    all (the ID was derived but never persisted, or compaction dropped the
+    tagged copy), the timestamp+content key embedded in the ID identifies the
+    prompt, so the mark still reaches it instead of silently doing nothing.
     """
     keys: set[tuple[datetime, str]] = set()
 
@@ -865,6 +880,9 @@ def _set_acp_prompt_sent(manager: LogManager, prompt_id: str, sent: bool) -> Non
         return copy
 
     manager.map_logs(collect, write=False)
+    # Only a fallback: a tagged copy is authoritative, and its key set is
+    # already ordinal-free, so the derived key would add no information.
+    fallback_key = None if keys else _acp_prompt_id_key(prompt_id)
 
     def mark(copy: list[Message]) -> list[Message]:
         counts = Counter((m.timestamp, m.content) for m in copy if m.role == "user")
@@ -875,7 +893,14 @@ def _set_acp_prompt_sent(manager: LogManager, prompt_id: str, sent: bool) -> Non
             metadata = m.metadata or {}
             stored = metadata.get("acp_prompt_id")
             key = (m.timestamp, m.content)
-            untagged = stored is None and key in keys and counts[key] == 1
+            untagged = (
+                stored is None
+                and counts[key] == 1
+                and (
+                    key in keys
+                    or (fallback_key is not None and _acp_prompt_key(m) == fallback_key)
+                )
+            )
             if stored != prompt_id and not untagged:
                 return m
             if bool(metadata.get("acp_prompt_sent")) == sent:

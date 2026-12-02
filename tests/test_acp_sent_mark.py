@@ -97,3 +97,39 @@ def test_sent_mark_leaves_ambiguous_and_tagged_prompts_alone(manager: LogManager
     assert _meta(manager)[0].get("acp_prompt_sent") is True
     manager.switch_to_master()
     assert not any(m.get("acp_prompt_sent") for m in _meta(manager))
+
+
+def test_sent_mark_reaches_prompt_when_no_copy_has_the_id(tmp_path: Path):
+    """No stored ID anywhere: the ID's timestamp+content key still identifies it."""
+    manager = LogManager(logdir=tmp_path / "logs" / "acp-untagged")
+    prompt = Message("user", "q")
+    manager.append(prompt)
+    prompt_id = session_step._acp_prompt_ids([prompt])[0]
+    assert session_step._acp_prompt_id_key(prompt_id) == session_step._acp_prompt_key(
+        prompt
+    )
+
+    session_step._set_acp_prompt_sent(manager, prompt_id, True)
+    manager.write()
+
+    reloaded = LogManager.load(manager.logdir, lock=False)
+    (meta,) = _meta(reloaded)
+    assert meta.get("acp_prompt_id") is None
+    assert meta.get("acp_prompt_sent") is True
+    assert session_step._acp_answered_indices(reloaded.log.messages) == {0}
+
+    session_step._set_acp_prompt_sent(reloaded, prompt_id, False)
+    reloaded.write()
+    assert (
+        "acp_prompt_sent" not in _meta(LogManager.load(manager.logdir, lock=False))[0]
+    )
+
+
+def test_sent_mark_ignores_a_prompt_id_without_the_key_shape(tmp_path: Path):
+    """An unrecognised ID shape must not match by a truncated key."""
+    manager = LogManager(logdir=tmp_path / "logs" / "acp-bad-id")
+    manager.append(Message("user", "q"))
+
+    session_step._set_acp_prompt_sent(manager, "old", True)
+
+    assert "acp_prompt_sent" not in _meta(manager)[0]
