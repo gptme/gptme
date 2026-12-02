@@ -247,18 +247,16 @@ jobs:
           fi
 
           # Fail closed: the source commit must have a Test run behind it. A
-          # commit that reached master outside the merge queue (a deploy-key
-          # version bump, an admin-bypass push, a direct revert) has no
-          # merge_group run, and test.yml no longer runs on push — so a
-          # "some check succeeded" verdict would release it with only Lint and
-          # Docs behind it. TEST_RUNS counts Test check runs from the suites
+          # commit that reached master outside the merge queue (an admin-bypass
+          # push, a direct revert) has no merge_group run, and test.yml no longer
+          # runs on push — so a "some check succeeded" verdict would release it
+          # with only Lint and Docs behind it. TEST_RUNS counts Test check runs from the suites
           # judged above, so a run can never be counted without its result
           # being read — including a manual run that is queued or still pending.
           if [ "${TEST_RUNS:-0}" -eq 0 ]; then
             echo "No Test run on HEAD — skipping release (no judged Test check run)."
-            echo "The release workflow's own version-bump commit reaches master outside"
-            echo "the merge queue, so it carries no Test run: pass source_ref at the"
-            echo "queue-tested commit behind the dev tag to cut a stable release from it."
+            echo "Commits that reach master outside the merge queue carry no Test run:"
+            echo "pass source_ref at a queue-tested commit to cut a release from it."
             echo "should_release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -374,12 +372,8 @@ jobs:
   # the GitHub release via publish_release.sh.
   #
   # Uses the `release` environment's SSH_PRIVATE_KEY (a read-write deploy
-  # key) for git pushes, so the version-bump commit and tag can bypass the
-  # branch ruleset that blocks direct pushes to master (deploy keys are a
-  # bypass actor on the ruleset; GITHUB_TOKEN is not). Note: unlike
-  # GITHUB_TOKEN pushes, deploy-key pushes trigger `push` workflows (Lint,
-  # Docs) on the version-bump commit. Test has no push trigger, so that commit
-  # carries no Test run and the pre-flight check refuses it as a release source.
+  # key) to push the tag. The version-bump commit is published by tag only and
+  # never reaches master, which requires the merge queue and status checks.
   prepare:
     name: Create release
     needs: check
@@ -394,8 +388,8 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
-          # Clone over SSH and persist the deploy key so the pushes in
-          # publish_release.sh (branch + tag) authenticate with it.
+          # Clone over SSH and persist the deploy key so the push in
+          # publish_release.sh (tag only) authenticates with it.
           ssh-key: ${{ secrets.SSH_PRIVATE_KEY }}
 
       - name: Check out verified release source
