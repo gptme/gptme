@@ -82,7 +82,7 @@ def test_late_ctrl_c_during_cleanup_unwinds(monkeypatch: pytest.MonkeyPatch) -> 
     assert cleaned == [True]
 
 
-def test_late_ctrl_c_at_interpreter_exit_is_immediate(
+def test_late_ctrl_c_at_interpreter_exit_runs_atexit_then_exits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class HardExit(Exception):
@@ -91,31 +91,19 @@ def test_late_ctrl_c_at_interpreter_exit_is_immediate(
     def fake_exit(code: int) -> None:
         raise HardExit(code)
 
+    ran: list[bool] = []
     monkeypatch.setattr(tui_main, "SHUTDOWN_SIGINT_GRACE_S", 0.0)
     monkeypatch.setattr(tui_main.os, "_exit", fake_exit)
+    monkeypatch.setattr(tui_main.atexit, "_run_exitfuncs", lambda: ran.append(True))
     tui_main._quiet_sigint_at_exit()
     with pytest.raises(HardExit) as exc:
         os.kill(os.getpid(), signal.SIGINT)
     assert exc.value.args == (130,)
-
-
-def test_off_main_thread_is_a_no_op() -> None:
-    """Embedded callers off the main thread can't set handlers; nothing breaks."""
-    import threading
-
-    previous = signal.getsignal(signal.SIGINT)
-    ran: list[bool] = []
-
-    def worker() -> None:
-        with tui_main._quiet_sigint_during_shutdown():
-            ran.append(True)
-        tui_main._quiet_sigint_at_exit()
-
-    t = threading.Thread(target=worker)
-    t.start()
-    t.join(timeout=10)
+    assert ran == [True]  # atexit cleanup ran before the hard exit
+    # A second press (e.g. while those callbacks run) exits without rerunning them.
+    with pytest.raises(HardExit):
+        os.kill(os.getpid(), signal.SIGINT)
     assert ran == [True]
-    assert signal.getsignal(signal.SIGINT) is previous
 
 
 SHUTDOWN_WITH_WORKER = textwrap.dedent(
@@ -200,3 +188,32 @@ def test_hand_back_to_default_action(monkeypatch: pytest.MonkeyPatch) -> None:
     handler(signal.SIGINT, None)
     assert kills == [(os.getpid(), signal.SIGINT)]
     assert signal.getsignal(signal.SIGINT) == signal.SIG_DFL
+
+
+def test_hand_back_handles_non_python_previous(monkeypatch: pytest.MonkeyPatch) -> None:
+    """signal.signal() returns None for a handler installed outside Python."""
+    kills: list[tuple[int, int]] = []
+    monkeypatch.setattr(tui_main.os, "kill", lambda pid, sig: kills.append((pid, sig)))
+    handler = tui_main._handing_back_sigint(None, start=-1e9)
+    handler(signal.SIGINT, None)  # must not raise TypeError
+    assert kills == [(os.getpid(), signal.SIGINT)]
+    assert signal.getsignal(signal.SIGINT) == signal.SIG_DFL
+
+
+def test_off_main_thread_is_a_no_op() -> None:
+    """Embedded callers off the main thread can't set handlers; nothing breaks."""
+    import threading
+
+    previous = signal.getsignal(signal.SIGINT)
+    ran: list[bool] = []
+
+    def worker() -> None:
+        with tui_main._quiet_sigint_during_shutdown():
+            ran.append(True)
+        tui_main._quiet_sigint_at_exit()
+
+    t = threading.Thread(target=worker)
+    t.start()
+    t.join(timeout=10)
+    assert ran == [True]
+    assert signal.getsignal(signal.SIGINT) is previous

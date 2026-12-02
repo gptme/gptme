@@ -103,18 +103,35 @@ def _shutdown_sigint_handler(*, hard: bool) -> Callable[[int, object], None]:
 
     A later press during session-end cleanup raises ``SystemExit(130)``, so
     ``finally`` blocks and atexit cleanup still run. During interpreter
-    finalization (``hard``) that cleanup has already run and an exception would
-    only print "Exception ignored in ...", so the process exits at once.
+    shutdown (``hard``: installed before Python joins leftover threads, when
+    atexit callbacks have *not* run yet) an exception would only print
+    "Exception ignored in ...". There a late press runs the atexit callbacks
+    itself, flushes stdio and exits; a further press while those callbacks
+    run exits at once.
     """
     start = time.monotonic()
+    exiting = False
 
     def handler(signum: int, frame: object) -> None:
+        nonlocal exiting
         if time.monotonic() - start < SHUTDOWN_SIGINT_GRACE_S:
             return
-        print("\nInterrupted during shutdown.", file=sys.stderr, flush=True)
-        if hard:
-            os._exit(130)
-        raise SystemExit(130)
+        if not hard:
+            print("\nInterrupted during shutdown.", file=sys.stderr, flush=True)
+            raise SystemExit(130)
+        if not exiting:
+            exiting = True
+            print("\nInterrupted during shutdown.", file=sys.stderr, flush=True)
+            try:
+                atexit._run_exitfuncs()  # locks, child processes, log flushes
+            except BaseException:
+                pass
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except Exception:
+                pass
+        os._exit(130)
 
     return handler
 
@@ -154,6 +171,11 @@ def _handing_back_sigint(previous: Any, start: float) -> Callable[[int, Any], No
     ``previous`` and lets it handle the press, so in-process callers of
     ``main()`` get their own Ctrl+C behavior back.
     """
+
+    if previous is None:
+        # Installed outside Python (a C extension, an embedding host): it
+        # can't be reinstalled from here, so fall back to the default action.
+        previous = signal.SIG_DFL
 
     def handler(signum: int, frame: Any) -> None:
         if time.monotonic() - start < SHUTDOWN_SIGINT_GRACE_S:
