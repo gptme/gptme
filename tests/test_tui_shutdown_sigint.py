@@ -5,6 +5,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import time
 from collections.abc import Iterator
 
 import pytest
@@ -17,8 +18,11 @@ _real_register_shutdown_hook = tui_main._register_shutdown_hook
 
 @pytest.fixture(autouse=True)
 def _restore_sigint(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    # Don't leave a shutdown hook in the test process.
+    # Don't leave a shutdown hook or atexit marker in the test process.
     monkeypatch.setattr(tui_main, "_register_shutdown_hook", lambda fn: None)
+    monkeypatch.setattr(tui_main.atexit, "register", lambda *a, **k: None)
+    monkeypatch.setattr(tui_main, "_atexit_started", False)
+    monkeypatch.setattr(tui_main, "_session_cleanup_ended", None)
     previous = signal.getsignal(signal.SIGINT)
     try:
         yield
@@ -95,6 +99,7 @@ def test_late_ctrl_c_at_interpreter_exit_runs_atexit_then_exits(
     monkeypatch.setattr(tui_main, "SHUTDOWN_SIGINT_GRACE_S", 0.0)
     monkeypatch.setattr(tui_main.os, "_exit", fake_exit)
     monkeypatch.setattr(tui_main.atexit, "_run_exitfuncs", lambda: ran.append(True))
+    monkeypatch.setattr(tui_main, "_session_cleanup_ended", time.monotonic())
     tui_main._quiet_sigint_at_exit()
     with pytest.raises(HardExit) as exc:
         os.kill(os.getpid(), signal.SIGINT)
@@ -180,7 +185,11 @@ def test_shutdown_hook_falls_back_to_atexit(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(threading, "_register_atexit", too_late)
     monkeypatch.setattr(tui_main.atexit, "register", registered.append)
     _real_register_shutdown_hook(tui_main._quiet_sigint_at_exit)
-    assert registered == [tui_main._quiet_sigint_at_exit]
+    # The marker is registered after the hook, so (LIFO) it runs first.
+    assert registered == [
+        tui_main._quiet_sigint_at_exit,
+        tui_main._mark_atexit_started,
+    ]
 
 
 def test_hand_back_to_default_action(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -220,3 +229,38 @@ def test_off_main_thread_is_a_no_op() -> None:
     t.join(timeout=10)
     assert ran == [True]
     assert signal.getsignal(signal.SIGINT) is previous
+
+
+def test_hard_exit_skips_atexit_once_python_runs_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A press during the atexit phase must not rerun callbacks."""
+
+    class HardExit(Exception):
+        pass
+
+    def fake_exit(code: int) -> None:
+        raise HardExit(code)
+
+    ran: list[bool] = []
+    monkeypatch.setattr(tui_main, "SHUTDOWN_SIGINT_GRACE_S", 0.0)
+    monkeypatch.setattr(tui_main.os, "_exit", fake_exit)
+    monkeypatch.setattr(tui_main.atexit, "_run_exitfuncs", lambda: ran.append(True))
+    monkeypatch.setattr(tui_main, "_session_cleanup_ended", time.monotonic())
+    tui_main._quiet_sigint_at_exit()
+    tui_main._mark_atexit_started()  # Python's atexit phase has begun
+    with pytest.raises(HardExit):
+        os.kill(os.getpid(), signal.SIGINT)
+    assert ran == []
+
+
+def test_exit_hook_leaves_long_running_host_alone() -> None:
+    """A host that called main() in-process and kept running owns its exit."""
+
+    def host_handler(signum: int, frame: object) -> None:
+        pass
+
+    signal.signal(signal.SIGINT, host_handler)
+    tui_main._session_cleanup_ended = time.monotonic() - 3600  # an hour ago
+    tui_main._quiet_sigint_at_exit()
+    assert signal.getsignal(signal.SIGINT) is host_handler

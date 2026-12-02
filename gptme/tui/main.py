@@ -96,6 +96,18 @@ def _print_history(manager: LogManager, limit: int = 50) -> None:
 SHUTDOWN_SIGINT_GRACE_S = 2.0
 
 _exit_handler_registered = False
+# When session-end cleanup last finished, and whether Python's atexit phase
+# has begun. The shutdown hook acts only if the interpreter starts exiting
+# within _EXIT_HOOK_WINDOW_S of cleanup (the standalone command); a host
+# that called main() in-process and kept running owns its own exit.
+_session_cleanup_ended: float | None = None
+_atexit_started = False
+_EXIT_HOOK_WINDOW_S = 5.0
+
+
+def _mark_atexit_started() -> None:
+    global _atexit_started
+    _atexit_started = True
 
 
 def _shutdown_sigint_handler(*, hard: bool) -> Callable[[int, object], None]:
@@ -122,10 +134,14 @@ def _shutdown_sigint_handler(*, hard: bool) -> Callable[[int, object], None]:
         if not exiting:
             exiting = True
             print("\nInterrupted during shutdown.", file=sys.stderr, flush=True)
-            try:
-                atexit._run_exitfuncs()  # locks, child processes, log flushes
-            except BaseException:
-                pass
+            # Run atexit cleanup (locks, child processes, log flushes) only if
+            # Python has not started it: re-entering would rerun callbacks
+            # that already finished and the one that is stuck.
+            if not _atexit_started:
+                try:
+                    atexit._run_exitfuncs()
+                except BaseException:
+                    pass
             # Flushing can block (a worker holding stdout's lock on a stuck
             # pipe); only this first press does it. Any further press skips
             # straight to the exit below, so there is always a way out.
@@ -140,6 +156,13 @@ def _shutdown_sigint_handler(*, hard: bool) -> Callable[[int, object], None]:
 
 
 def _quiet_sigint_at_exit() -> None:
+    ended = _session_cleanup_ended
+    if ended is None or time.monotonic() - ended > _EXIT_HOOK_WINDOW_S:
+        return  # a host kept running after main(); leave its handler alone
+    if not _atexit_started:
+        # atexit runs callbacks last-in first-out, so this marker runs first
+        # once the atexit phase begins.
+        atexit.register(_mark_atexit_started)
     try:
         signal.signal(signal.SIGINT, _shutdown_sigint_handler(hard=True))
     except ValueError:  # atexit from a non-main thread; leave as is
@@ -162,6 +185,9 @@ def _register_shutdown_hook(fn: Callable[[], None]) -> None:
         except RuntimeError:  # interpreter already shutting down
             pass
     atexit.register(fn)
+    # Registered after fn, so it runs before fn (last-in first-out): by the
+    # time fn installs its handler, the atexit phase is known to be running.
+    atexit.register(_mark_atexit_started)
 
 
 def _handing_back_sigint(previous: Any, start: float) -> Callable[[int, Any], None]:
@@ -210,7 +236,7 @@ def _quiet_sigint_during_shutdown() -> Iterator[None]:
     shutdown (thread joins and finalization). All are Python-level handlers
     (unlike SIG_IGN), so they reset on exec and /restart starts normally.
     """
-    global _exit_handler_registered
+    global _exit_handler_registered, _session_cleanup_ended
     start = time.monotonic()
     try:
         previous = signal.signal(signal.SIGINT, _shutdown_sigint_handler(hard=False))
@@ -223,6 +249,7 @@ def _quiet_sigint_during_shutdown() -> Iterator[None]:
     try:
         yield
     finally:
+        _session_cleanup_ended = time.monotonic()
         signal.signal(signal.SIGINT, _handing_back_sigint(previous, start))
 
 
