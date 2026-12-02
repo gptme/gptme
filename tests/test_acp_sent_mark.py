@@ -1,6 +1,7 @@
 """The ``acp_prompt_sent`` mark reaches copies that hold no stored prompt ID."""
 
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -153,3 +154,20 @@ def test_prompt_id_key_rejects_a_non_key_suffix():
     assert session_step._acp_prompt_id_key(
         "2026-01-01T00:00:00#0123456789abcdef#2"
     ) == ("2026-01-01T00:00:00#0123456789abcdef")
+
+
+def test_sent_mark_matches_a_microsecond_timestamp(tmp_path: Path):
+    """The ID embeds the same ``isoformat()`` the copy recomputes, tz included."""
+    manager = LogManager(logdir=tmp_path / "logs" / "acp-micro")
+    prompt = Message(
+        "user",
+        "q",
+        timestamp=datetime(2026, 1, 1, 12, 0, 0, 123456, tzinfo=timezone.utc),
+    )
+    manager.append(prompt)
+    prompt_id = session_step._acp_prompt_ids([prompt])[0]
+    assert prompt_id.startswith("2026-01-01T12:00:00.123456+00:00#")
+
+    session_step._set_acp_prompt_sent(manager, prompt_id, True)
+
+    assert _meta(manager)[0].get("acp_prompt_sent") is True

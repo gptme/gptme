@@ -681,14 +681,18 @@ def _acp_prompt_id_key(prompt_id: str) -> str | None:
     key is recoverable even when no stored copy carries the ID. Returns
     ``None`` for an ID that does not have that shape, rather than matching a
     truncated key against every prompt. The key itself is
-    ``<timestamp>#<16-hex-digit content digest>``, so the digest is validated
-    too: a timestamp or content fragment can never be mistaken for it.
+    ``<timestamp>#<16-hex-digit content digest>``; both parts are validated so
+    an ID that merely ends in ``#<digits>`` cannot match a truncated key.
     """
     key, sep, ordinal = prompt_id.rpartition("#")
     if not sep or not ordinal.isdigit():
         return None
-    _timestamp, sep, digest = key.rpartition("#")
+    timestamp, sep, digest = key.rpartition("#")
     if not sep or len(digest) != 16 or any(c not in "0123456789abcdef" for c in digest):
+        return None
+    try:
+        datetime.fromisoformat(timestamp)
+    except ValueError:
         return None
     return key
 
