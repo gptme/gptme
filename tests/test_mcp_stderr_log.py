@@ -180,3 +180,49 @@ def test_follows_log_rotated_by_another_session(state_dir: Path) -> None:
     errlog.writer.write("after\n")
     _drain(errlog)
     assert "after" in log.read_text()
+
+
+def test_concurrent_rotation_race_keeps_logging(
+    state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another session renaming the oversized log first must not stop ours."""
+    monkeypatch.setattr(mcp_client, "MCP_STDERR_LOG_MAX_BYTES", 200)
+    state_dir.mkdir(parents=True)
+    log = state_dir / "race.log"
+    log.write_text("x" * 300)
+    real_replace = Path.replace
+
+    def raced_replace(self: Path, target: Any) -> Path:
+        real_replace(self, target)  # the other session wins the rename
+        raise FileNotFoundError(self)
+
+    monkeypatch.setattr(Path, "replace", raced_replace)
+    errlog = _StdioServerErrlog("race")
+    errlog.writer.write("ours\n")
+    _drain(errlog)
+    assert "ours" in log.read_text()
+    assert (state_dir / "race.log.1").read_text() == "x" * 300
+
+
+def test_log_reopened_after_transient_failure(
+    state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_client, "_STDERR_REOPEN_INTERVAL_S", 0.0)
+    real_open = _StdioServerErrlog._open
+    calls = [0]
+
+    def flaky_open(self: _StdioServerErrlog) -> Any:
+        calls[0] += 1
+        if calls[0] == 1:
+            self._last_open_attempt = time.monotonic()
+            return None  # first attempt fails
+        return real_open(self)
+
+    monkeypatch.setattr(_StdioServerErrlog, "_open", flaky_open)
+    errlog = _StdioServerErrlog("flaky")
+    errlog.writer.write("lost\n")
+    errlog.writer.flush()
+    time.sleep(0.2)
+    errlog.writer.write("recovered\n")
+    _drain(errlog)
+    assert "recovered" in (state_dir / "flaky.log").read_text()

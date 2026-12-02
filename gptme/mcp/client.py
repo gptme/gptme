@@ -6,6 +6,7 @@ import re
 import socket
 import ssl
 import threading
+import time
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import AsyncExitStack
 from datetime import datetime, timezone
@@ -388,6 +389,8 @@ _STDERR_READ_CHUNK_BYTES = 64 * 1024
 # How long close() or a failed connect waits for the pump to log a stopped
 # server's last output (often the error worth reading) before moving on.
 MCP_STDERR_DRAIN_TIMEOUT_S = 1.0
+# After the log could not be opened, how often the pump tries again.
+_STDERR_REOPEN_INTERVAL_S = 5.0
 
 
 def get_stdio_server_errlog_path(server_name: str) -> Path:
@@ -415,6 +418,8 @@ class _StdioServerErrlog:
     def __init__(self, server_name: str) -> None:
         self.server_name = server_name
         self.path = get_stdio_server_errlog_path(server_name)
+        self._warned = False
+        self._last_open_attempt = 0.0
         read_fd, write_fd = os.pipe()
         self.writer: TextIO = os.fdopen(write_fd, "w", encoding="utf-8")
         self._reader = os.fdopen(read_fd, "rb")
@@ -448,18 +453,25 @@ class _StdioServerErrlog:
         return (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino)
 
     def _open(self) -> BinaryIO | None:
+        self._last_open_attempt = time.monotonic()
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             if (
                 self.path.exists()
                 and self.path.stat().st_size > MCP_STDERR_LOG_MAX_BYTES
             ):
-                self.path.replace(self.path.with_name(self.path.name + ".1"))
+                try:
+                    self.path.replace(self.path.with_name(self.path.name + ".1"))
+                except FileNotFoundError:
+                    pass  # another session sharing this log rotated it first
             return open(self.path, "ab")
         except OSError as e:
-            logger.warning(
-                f"{self.server_name}: cannot write MCP stderr log ({e}); discarding"
-            )
+            if not self._warned:
+                self._warned = True
+                logger.warning(
+                    f"{self.server_name}: cannot write MCP stderr log ({e}); "
+                    "discarding until it can be opened"
+                )
             return None
 
     def _pump(self) -> None:
@@ -480,7 +492,16 @@ class _StdioServerErrlog:
                 lambda: self._reader.read1(_STDERR_READ_CHUNK_BYTES), b""
             ):
                 if out is None:
-                    continue  # keep draining so the server never blocks
+                    # Keep draining so the server never blocks, and retry the
+                    # log now and then in case the problem was transient.
+                    if (
+                        time.monotonic() - self._last_open_attempt
+                        < _STDERR_REOPEN_INTERVAL_S
+                    ):
+                        continue
+                    out = self._open()
+                    if out is None:
+                        continue
                 try:
                     if self._stale(out):
                         out.close()
