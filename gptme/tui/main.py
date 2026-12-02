@@ -1,10 +1,13 @@
 """Entry point for the gptme TUI (``gptme-tui``)."""
 
+import atexit
 import logging
 import os
 import signal
 import sys
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -88,19 +91,19 @@ def _print_history(manager: LogManager, limit: int = 50) -> None:
 
 
 # Ctrl+C presses this soon after the TUI quits are treated as reflexive and
-# ignored; a later press means shutdown is stuck, so it exits at once.
+# ignored; a later press means shutdown is stuck and ends the process.
 SHUTDOWN_SIGINT_GRACE_S = 2.0
 
+_exit_handler_registered = False
 
-def _quiet_sigint_during_shutdown() -> None:
-    """Keep extra Ctrl+C presses from breaking gptme-tui's shutdown.
 
-    While the app runs, Textual reads Ctrl+C as a key. Once ``app.run()``
-    returns the terminal is back in cooked mode, so further presses raise
-    KeyboardInterrupt in whatever teardown code is running: session-end hooks
-    get cut short, and during interpreter finalization a traceback is printed.
-    A Python-level handler (unlike SIG_IGN) resets on exec, so /restart starts
-    the new process with normal Ctrl+C handling.
+def _shutdown_sigint_handler(*, hard: bool) -> Callable[[int, object], None]:
+    """A SIGINT handler that ignores presses within the grace period.
+
+    A later press during session-end cleanup raises ``SystemExit(130)``, so
+    ``finally`` blocks and atexit cleanup still run. During interpreter
+    finalization (``hard``) that cleanup has already run and an exception would
+    only print "Exception ignored in ...", so the process exits at once.
     """
     start = time.monotonic()
 
@@ -108,12 +111,49 @@ def _quiet_sigint_during_shutdown() -> None:
         if time.monotonic() - start < SHUTDOWN_SIGINT_GRACE_S:
             return
         print("\nInterrupted during shutdown.", file=sys.stderr, flush=True)
-        os._exit(130)
+        if hard:
+            os._exit(130)
+        raise SystemExit(130)
 
+    return handler
+
+
+def _quiet_sigint_at_exit() -> None:
     try:
-        signal.signal(signal.SIGINT, handler)
-    except ValueError:  # not the main thread (e.g. embedded); leave as is
+        signal.signal(signal.SIGINT, _shutdown_sigint_handler(hard=True))
+    except ValueError:  # atexit from a non-main thread; leave as is
         pass
+
+
+@contextmanager
+def _quiet_sigint_during_shutdown() -> Iterator[None]:
+    """Keep extra Ctrl+C presses from breaking gptme-tui's shutdown.
+
+    While the app runs, Textual reads Ctrl+C as a key. Once ``app.run()``
+    returns the terminal is back in cooked mode, so the extra presses people
+    make while quitting raise KeyboardInterrupt in teardown: session-end hooks
+    get cut short, and during interpreter finalization Python prints an
+    "Exception ignored in WeakSet._remove" traceback.
+
+    Inside the block (session-end cleanup) a quiet handler is active, and the
+    previous handler is restored on exit, so in-process callers of ``main()``
+    get their own Ctrl+C handling back. An atexit hook re-installs a quiet
+    handler for interpreter finalization only. Both are Python-level handlers
+    (unlike SIG_IGN), so they reset on exec and /restart starts normally.
+    """
+    global _exit_handler_registered
+    try:
+        previous = signal.signal(signal.SIGINT, _shutdown_sigint_handler(hard=False))
+    except ValueError:  # not the main thread (e.g. embedded); leave as is
+        yield
+        return
+    if not _exit_handler_registered:
+        atexit.register(_quiet_sigint_at_exit)
+        _exit_handler_registered = True
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
 
 
 def _finish_session(app: "GptmeApp", conversation_name: str) -> None:
@@ -329,11 +369,11 @@ def main(
         app.run(inline=True, inline_no_clear=True, mouse=False)
     else:
         app.run()
-    _quiet_sigint_during_shutdown()
-    # SESSION_END before re-exec: _do_restart never returns
-    _finish_session(app, logdir.name)
-    print(f"Conversation saved: {logdir.name}")
-    print(f"Resume with: gptme-tui -n {logdir.name}  (or gptme -r in the CLI)")
+    with _quiet_sigint_during_shutdown():
+        # SESSION_END before re-exec: _do_restart never returns
+        _finish_session(app, logdir.name)
+        print(f"Conversation saved: {logdir.name}")
+        print(f"Resume with: gptme-tui -n {logdir.name}  (or gptme -r in the CLI)")
     sys.exit(0)
 
 
