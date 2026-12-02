@@ -1,5 +1,6 @@
 """A stdio MCP server's stderr goes to a bounded log file, never the terminal."""
 
+import io
 import sys
 import textwrap
 from pathlib import Path
@@ -138,3 +139,20 @@ def test_unwritable_log_is_drained_and_discarded(
     errlog.writer.flush()
     _drain(errlog)
     assert "cannot write MCP stderr log" in caplog.text
+
+
+def test_failing_log_writes_still_drain(
+    state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A log that opens but cannot be written (disk full) must not stop the pump."""
+
+    class FullDisk(io.BytesIO):
+        def write(self, b: Any) -> int:
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(_StdioServerErrlog, "_open", lambda self: FullDisk())
+    errlog = _StdioServerErrlog("full")
+    # Far more than a pipe buffer: a dead pump would block this write forever.
+    errlog.writer.write("x" * (256 * 1024))
+    errlog.writer.flush()
+    _drain(errlog)

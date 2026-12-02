@@ -444,14 +444,16 @@ class _StdioServerErrlog:
 
     def _pump(self) -> None:
         out = self._open()
-        if out is not None:
-            # Sessions running the same server share this log; mark ours.
-            stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            out.write(
-                f"--- {stamp} gptme pid {os.getpid()} started server ---\n".encode()
-            )
-            out.flush()
         try:
+            if out is not None:
+                # Sessions running the same server share this log; mark ours.
+                stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                header = f"--- {stamp} gptme pid {os.getpid()} started server ---\n"
+                try:
+                    out.write(header.encode())
+                    out.flush()
+                except OSError:  # e.g. disk full: keep draining regardless
+                    logger.debug("MCP stderr log write failed", exc_info=True)
             # Fixed-size chunks, not lines: a server that never writes a newline
             # (\r progress bars, binary noise) must not grow memory or skip the cap.
             for chunk in iter(
