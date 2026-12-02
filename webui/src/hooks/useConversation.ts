@@ -539,7 +539,14 @@ export function useConversation(conversationId: string, serverId?: string) {
             onStepComplete: () => {
               // A step can end at a manual-confirmation pause. The next model
               // call belongs to the same prompt and starts without stepForPrompt.
-              if (!conversation$?.pendingTool.peek() && !conversation$?.executingTool.peek()) {
+              // A delayed completion of the original step is not a Stop
+              // acknowledgment. Keep failed-Stop recovery eligible until the
+              // interrupt request or a newer server event settles it.
+              if (
+                !stopUnsettledRef.current &&
+                !conversation$?.pendingTool.peek() &&
+                !conversation$?.executingTool.peek()
+              ) {
                 conversation$?.disconnectedGenerationPrompt.set(undefined);
                 conversation$?.generationRevision.set((value) => (value ?? 0) + 1);
                 const pending = conversation$?.pendingGenerationPrompt.peek();
@@ -1772,6 +1779,9 @@ export function useConversation(conversationId: string, serverId?: string) {
         try {
           conv$.disconnectedGenerationPrompt.set(undefined);
           conv$.generationPrompt.set(rerunOwner);
+          // Stay busy before removing the old card, or ChatInput can flush a
+          // queued prompt and supersede this rerun before its tools arrive.
+          setGenerating(conversationId, true);
           // Reruns announce a new batch without a generation_started event.
           setPendingTool(conversationId, null, null);
           setAnnouncedTools(conversationId, []);

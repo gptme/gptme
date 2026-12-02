@@ -835,13 +835,48 @@ describe('useConversation', () => {
     expect(conv$.announcedTools!.get()?.map((tool) => tool.id)).toEqual(['second']);
   });
 
+  it('stays busy while a rerun replaces the approval batch', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => eventHandlers!.onToolPending!('old', { tool: 'shell' }, false));
+    let finish!: () => void;
+    rerunTools.mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)));
+    let rerunning!: Promise<void>;
+    act(() => {
+      rerunning = result.current.rerunFromMessage(0);
+    });
+    // ChatInput flushes its queued prompt when all three of these are absent.
+    expect(conv$.pendingTool.get()).toBeNull();
+    expect(conv$.executingTool.get()).toBeNull();
+    expect(conv$.isGenerating.get()).toBe(true);
+    await act(async () => {
+      eventHandlers!.onToolPending!('replacement', { tool: 'shell' }, false);
+      finish();
+      await rerunning;
+    });
+    expect(conv$.pendingTool.get()?.id).toBe('replacement');
+    expect(interruptGenerationApi).not.toHaveBeenCalled();
+  });
+
   it('reconciles outstanding approvals when Stop fails', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
     act(() => eventHandlers!.onToolPending!('still-pending', { tool: 'shell' }, false));
-    interruptGenerationApi.mockRejectedValueOnce(new Error('Network error'));
+    let failStop!: (error: Error) => void;
+    interruptGenerationApi.mockReturnValueOnce(
+      new Promise<void>((_resolve, reject) => (failStop = reject))
+    );
+    let stopping!: Promise<void>;
+    act(() => {
+      stopping = result.current.interruptGeneration();
+      // The original step can finish its approval pause after local Stop hid
+      // the card. That completion is not an acknowledgment of the Stop request.
+      eventHandlers!.onStepComplete!();
+    });
     await act(async () => {
-      await result.current.interruptGeneration();
+      failStop(new Error('Network error'));
+      await stopping;
     });
     expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
     act(() =>
