@@ -5073,34 +5073,33 @@ Auto-discovery never writes config. Use ``gptme providers add`` (or a
     gptme providers list
     gptme providers list --json
 
-Remote cloud gateways
----------------------
+Remote endpoints
+----------------
 
-Any OpenAI-compatible cloud API gateway works as a named ``[[providers]]`` entry.
-This is useful when you want access to many open-weight models without running
-local hardware.
-
-**Example — DemonRoute** (1,100+ open-weight models, prepaid, no overdraft):
+Any OpenAI-compatible remote endpoint works as a named ``[[providers]]`` entry,
+for example a model gateway run by your organisation:
 
 .. code-block:: toml
 
     [[providers]]
-    name = "demonroute"
-    base_url = "https://api.demonroute.com/v1"
-    api_key_env = "DEMONROUTE_API_KEY"
-    default_model = "dphn/Dolphin-Mistral-24B-Venice-Edition"
+    name = "mygateway"
+    base_url = "https://llm.example.com/v1"
+    api_key_env = "MYGATEWAY_API_KEY"
+    default_model = "my-model"
 
 .. code-block:: sh
 
-    DEMONROUTE_API_KEY="your-key" gptme "hello" -m demonroute/dphn/Dolphin-Mistral-24B-Venice-Edition
+    MYGATEWAY_API_KEY="your-key" gptme "hello" -m mygateway/my-model
 
-DemonRoute supports ``POST /v1/chat/completions`` with streaming and ``GET /v1/models``
-for discovery. It is chat/text only (no embeddings). See `demonroute.com/integrations
-<https://demonroute.com/integrations>`_ for available models and pricing.
+.. warning::
 
-A community plugin ``gptme-provider-demonroute`` (with per-model ``ModelMeta``
-including accurate context and pricing) can be installed once published — see
-:doc:`providers-integration` for the plugin path.
+   A provider sees everything gptme sends it, including your code, command output
+   and any secrets in them, and its responses decide which commands gptme proposes
+   to run. Only use an operator you would trust with that access.
+
+This page does not list hosted gateways, because a listing would read as an
+endorsement. To share an integration for one, publish a provider plugin: see
+:doc:`providers-integration`.
 
 vLLM and OpenAI-compatible servers
 -----------------------------------
@@ -16274,7 +16273,15 @@ commit or bypass CI, and a successful dispatch is not proof of publication.
 After a stable release, open a docs PR with the tagged
 ``docs/releases/vX.Y.Z.md`` file and add it to the toctree in
 ``docs/changelog.rst`` in newest-first order. The website builds from master
-and needs both the page and its index entry.
+and needs both the page and its index entry. In the same PR, prepend a dated
+entry to the ``README.md`` News section with a release link and a short,
+user-facing summary. Bob owns this release-docs follow-up, including News.
+
+``tests/test_readme_news.py`` checks that the first News entry links to a
+stable release at least as recent as the newest stable release notes in
+``docs/releases/``. It runs in the existing no-API test suite, without network
+access; adding release notes without refreshing News fails CI. Release notes
+remain the detailed source of truth, so no separate NEWS file is needed.
 
 Android release signing
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -21398,7 +21405,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 311,525 source lines · 436,557 test lines · generated 2026-12-02T23:03:46+00:00
+Profile: **monorepo** · 311,525 source lines · 436,585 test lines · generated 2026-12-02T23:37:31+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21462,7 +21469,7 @@ Counts exclude prose and configuration files.
 | Desktop | 3,232 | 267 | 8% | 2026-12-01 |
 | docs | 472 | 0 | 0% | 2026-12-02 |
 | .github | 88 | 0 | 0% | 2026-12-02 |
-| Tests | 0 | 379,937 | 100% | 2026-12-02 |
+| Tests | 0 | 379,965 | 100% | 2026-12-02 |
 
 # Trend (weekly git samples)
 
@@ -21475,7 +21482,7 @@ Counts exclude prose and configuration files.
 | 2026-W46 | b4420fea79 | 284,215 | 365,853 | `gptme/tui/app.py` (5,447) |
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
-| 2026-W49 | eb81f9c7a5 | 311,525 | 436,557 | `gptme/tui/app.py` (5,873) |
+| 2026-W49 | 7b2c581af1 | 311,525 | 436,585 | `gptme/tui/app.py` (5,873) |
 
 
    :parser: myst_parser.parsers.docutils_
