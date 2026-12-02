@@ -107,8 +107,8 @@ jobs:
           COMMITS_SINCE_TAG=0
           if [ -n "$LAST_TAG" ]; then
             # Use merge-base to handle dev tags on detached commits correctly.
-            # For dev tags (one commit off master), this finds the master commit
-            # they branched from. For stable tags (on master), it's the tag itself.
+            # Dev tags and stable tags since v0.36.0 are one commit off master, so
+            # this finds the master commit they branched from.
             BASE=$(git merge-base "${LAST_TAG}" HEAD 2>/dev/null || echo "")
             if [ -n "$BASE" ]; then
               COMMITS_SINCE_TAG=$(git rev-list "${BASE}..HEAD" --count)
@@ -595,49 +595,29 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        # Verify a workflow_dispatch run actually registered after triggering.
-        # `gh workflow run` is fire-and-forget and exits 0 even when the run
-        # never starts (e.g. workflow file syntax error on the target branch,
-        # missing workflow_dispatch trigger). Without this check a release can
-        # silently ship the PyPI package with no binaries/installers built.
-        # Returns 0 if any workflow_dispatch run created at or after
-        # TRIGGER_TIME registers within ~30s, else 1. Including recently-
-        # completed runs avoids a misleading "no run registered" error when
-        # the triggered workflow starts and fast-fails before the first poll.
-        verify_triggered() {
-          local workflow="$1"
-          echo "Verifying ${workflow} run started..."
-          for i in 1 2 3 4 5 6; do
-            count="$(gh run list --workflow="${workflow}" --event=workflow_dispatch \
-              --limit 5 --json status,createdAt | \
-              jq --arg since "${TRIGGER_TIME}" \
-              '[.[] | select(.status != "completed" or .createdAt >= $since)] | length')"
-            if [ "${count:-0}" -gt 0 ]; then
-              echo "✓ ${workflow} run registered (attempt ${i}/6)"
-              return 0
-            fi
-            # Don't sleep after the final attempt — nothing follows it.
-            if [ "${i}" -lt 6 ]; then
-              echo "Waiting for ${workflow} run to register... (${i}/6)"
-              sleep 5
-            fi
-          done
-          echo "::error::${workflow} was triggered but no active run registered within ~30s"
-          return 1
+        # Dispatch a workflow and check that it created a run. `gh workflow run`
+        # prints the new run's URL, so use that instead of searching `gh run list`:
+        # the listing can lag, and that failed the v0.39.0 release job after
+        # everything was published, for a Tauri run that had started.
+        # Without any check a release can silently ship the PyPI package with
+        # no binaries/installers built.
+        trigger() {
+          local workflow="$1" out
+          echo "Triggering ${workflow} for ${TAG}..."
+          out="$(gh workflow run "${workflow}" -f tag="${TAG}")" || {
+            echo "::error::Failed to trigger ${workflow}"
+            return 1
+          }
+          echo "${out}"
+          if ! grep -qE '/actions/runs/[0-9]+' <<< "${out}"; then
+            echo "::error::${workflow} was dispatched but no run URL was returned; check the Actions tab before re-triggering it"
+            return 1
+          fi
         }
 
-        # Capture time before dispatching so verify_triggered can distinguish
-        # runs created by this dispatch from pre-existing completed runs.
-        TRIGGER_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-
-        echo "Triggering Build workflow for ${TAG}..."
-        gh workflow run build.yml -f tag="${TAG}"
-        echo "Triggering Tauri workflow for ${TAG}..."
-        gh workflow run tauri.yml -f tag="${TAG}"
-
-        # Check both even if the first fails, so the job reports every missing
-        # trigger in one run (set -eo pipefail would otherwise stop at the first).
+        # Trigger both even if the first fails, so the job reports every missing
+        # trigger in one run (set -e would otherwise stop at the first).
         rc=0
-        verify_triggered build.yml || rc=1
-        verify_triggered tauri.yml || rc=1
+        trigger build.yml || rc=1
+        trigger tauri.yml || rc=1
         exit "${rc}"
