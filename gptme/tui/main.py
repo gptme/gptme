@@ -110,6 +110,15 @@ def _mark_atexit_started() -> None:
     _atexit_started = True
 
 
+def _note_interrupted() -> None:
+    """Tell the user, best effort: stderr may be a broken pipe or closed, and
+    the exit that follows must happen regardless."""
+    try:
+        print("\nInterrupted during shutdown.", file=sys.stderr, flush=True)
+    except Exception:
+        pass
+
+
 def _shutdown_sigint_handler(*, hard: bool) -> Callable[[int, object], None]:
     """A SIGINT handler that ignores presses within the grace period.
 
@@ -129,11 +138,11 @@ def _shutdown_sigint_handler(*, hard: bool) -> Callable[[int, object], None]:
         if time.monotonic() - start < SHUTDOWN_SIGINT_GRACE_S:
             return
         if not hard:
-            print("\nInterrupted during shutdown.", file=sys.stderr, flush=True)
+            _note_interrupted()
             raise SystemExit(130)
         if not exiting:
             exiting = True
-            print("\nInterrupted during shutdown.", file=sys.stderr, flush=True)
+            _note_interrupted()
             # Run atexit cleanup (locks, child processes, log flushes) only if
             # Python has not started it: re-entering would rerun callbacks
             # that already finished and the one that is stuck.

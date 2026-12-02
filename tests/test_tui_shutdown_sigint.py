@@ -264,3 +264,31 @@ def test_exit_hook_leaves_long_running_host_alone() -> None:
     tui_main._session_cleanup_ended = time.monotonic() - 3600  # an hour ago
     tui_main._quiet_sigint_at_exit()
     assert signal.getsignal(signal.SIGINT) is host_handler
+
+
+@pytest.mark.parametrize("hard", [False, True])
+def test_broken_stderr_does_not_stop_the_exit(
+    monkeypatch: pytest.MonkeyPatch, hard: bool
+) -> None:
+    class HardExit(Exception):
+        pass
+
+    def fake_exit(code: int) -> None:
+        raise HardExit(code)
+
+    class BrokenStderr:
+        def write(self, s: str) -> int:
+            raise BrokenPipeError
+
+        def flush(self) -> None:
+            raise BrokenPipeError
+
+    monkeypatch.setattr(tui_main, "SHUTDOWN_SIGINT_GRACE_S", 0.0)
+    monkeypatch.setattr(tui_main.os, "_exit", fake_exit)
+    monkeypatch.setattr(tui_main.atexit, "_run_exitfuncs", lambda: None)
+    monkeypatch.setattr(tui_main.sys, "stderr", BrokenStderr())
+    handler = tui_main._shutdown_sigint_handler(hard=hard)
+    expected = HardExit if hard else SystemExit
+    with pytest.raises(expected) as exc:
+        handler(signal.SIGINT, None)
+    assert exc.value.args == (130,) or getattr(exc.value, "code", None) == 130
