@@ -108,8 +108,8 @@ from .api_v2_common import (
     _MCP_SECRET_KEY_RE,
     _REDACT_SENTINEL,
     _abs_to_rel_workspace,
+    _conversation_config_response,
     _default_conversation_tools,
-    _redact_conversation_config,
     _redact_mcp_secret_values,
     _resolve_requested_tools,
     _tools_unset,
@@ -718,15 +718,16 @@ _config_write_lock = threading.Lock()
 
 
 def _mcp_patch_is_inherit_default(mcp: MCPConfig | None) -> bool:
-    """Whether a PATCH mcp block is the webui empty-form default.
+    """Whether a PATCH mcp block leaves the user/project MCP config in effect.
 
-    New conversations no longer snapshot global MCP (#5467). Saving unrelated
-    conversation settings used to send ``enabled=false, servers=[]``, which
-    would persist an override that disables inherited user/project MCP.
+    A conversation without a stored ``[mcp]`` inherits (#5467). A block that
+    declares ``enabled`` is an explicit choice, so ``enabled=false`` disables
+    inherited MCP (#5490). A block that declares nothing to override must not
+    end that inheritance.
     """
     if mcp is None:
         return True
-    return not mcp.enabled and not mcp.auto_start and not mcp.servers
+    return not mcp.enabled_declared and not mcp.auto_start and not mcp.servers
 
 
 def _global_mcp_servers(workspace: Path | None) -> dict[str, MCPServerConfig]:
@@ -3459,7 +3460,8 @@ def _conversation_not_found(conversation_id: str):
     description=(
         "Return the stored chat config for a conversation. Secret-looking MCP "
         "env/header values are redacted as `***`; sending `***` back in a PATCH "
-        "keeps the stored value."
+        "keeps the stored value. `inherited_mcp` is the read-only user/project "
+        "state in effect when the conversation has no `mcp` of its own."
     ),
     responses={200: ConversationConfigResponse, 404: ErrorResponse},
     tags=["conversations"],
@@ -3474,7 +3476,7 @@ def api_conversation_config(conversation_id: str):
     chat_config_path = logdir / "config.toml"
     if chat_config_path.exists():
         chat_config = ChatConfig.from_logdir(logdir)
-        return flask.jsonify(_redact_conversation_config(chat_config.to_dict()))
+        return flask.jsonify(_conversation_config_response(chat_config))
     return (
         flask.jsonify({"error": f"Chat config not found: {conversation_id}"}),
         404,
@@ -3489,6 +3491,8 @@ def api_conversation_config(conversation_id: str):
     summary="Update conversation config",
     description=(
         "Partially update a conversation's chat config (model, tools, workspace, ...). "
+        "Omit `mcp` to keep following the user/project MCP config; send "
+        "`mcp.enabled=false` to disable MCP for this conversation. "
         "Rejected with 409 while a generation is in progress."
     ),
     request_body=ConversationConfigPatchRequest,
@@ -3626,6 +3630,9 @@ def api_conversation_config_patch(conversation_id: str):
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
 
+        # Read-only in responses; a client may echo it back with the config.
+        req_json.pop("inherited_mcp", None)
+
         # Create and set config
         req_json["_logdir"] = logdir  # Pass logdir for "@log" workspace resolution
         try:
@@ -3739,7 +3746,7 @@ def api_conversation_config_patch(conversation_id: str):
             {
                 "status": "ok",
                 "message": "Chat config updated",
-                "config": _redact_conversation_config(chat_config.to_dict()),
+                "config": _conversation_config_response(chat_config),
                 "tools": [t.name for t in tools],
             }
         )

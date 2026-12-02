@@ -51,7 +51,7 @@ from .acp_session_runtime import (
 from .api_v2_common import (
     ConfigChangedEvent,
     ErrorEvent,
-    _redact_conversation_config,
+    _conversation_config_response,
     msg2dict,
 )
 from .session_models import (
@@ -586,7 +586,7 @@ def _try_auto_name_and_notify(
     if name:
         config_event: ConfigChangedEvent = {
             "type": "config_changed",
-            "config": _redact_conversation_config(config.to_dict()),
+            "config": _conversation_config_response(config),
             "changed_fields": ["name"],
         }
         SessionManager.add_event(conversation_id, config_event)

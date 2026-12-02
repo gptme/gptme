@@ -193,4 +193,72 @@ describe('useConversationSettings submit', () => {
     });
     expect(updateChatConfig).not.toHaveBeenCalled();
   });
+
+  describe('when inheriting global MCP', () => {
+    const inherited_mcp = {
+      enabled: true,
+      auto_start: false,
+      servers: [{ name: 'search', enabled: true }],
+    };
+    const mount = async () => {
+      const { mcp: _mcp, ...rest } = makeConfig();
+      const config = { ...rest, inherited_mcp } as ChatConfig;
+      conversations$.set(
+        new Map([
+          ['c1', observable({ id: 'c1', data: { id: 'c1', log: [] }, chatConfig: config })],
+        ]) as never
+      );
+      const { result } = renderHook(() => useConversationSettings('c1'));
+      await waitFor(() => expect(result.current.form.getValues('mcp.enabled')).toBe(true));
+      return result;
+    };
+
+    it('submits an explicit disable when the switch is turned off', async () => {
+      const result = await mount();
+      act(() => result.current.form.setValue('mcp.enabled', false));
+      await act(async () => {
+        await result.current.form.handleSubmit(result.current.onSubmit)();
+      });
+
+      expect(updateChatConfig.mock.calls[0][1].mcp).toEqual({
+        enabled: false,
+        auto_start: false,
+        servers: [],
+      });
+      const saved = conversations$.get('c1')?.chatConfig.peek();
+      expect(saved?.mcp.enabled).toBe(false);
+      expect(saved).not.toHaveProperty('inherited_mcp');
+    });
+
+    it('omits mcp after the switch is toggled back', async () => {
+      const result = await mount();
+      act(() => result.current.form.setValue('mcp.enabled', false));
+      act(() => result.current.form.setValue('mcp.enabled', true));
+      await act(async () => {
+        await result.current.form.handleSubmit(result.current.onSubmit)();
+      });
+
+      expect(updateChatConfig.mock.calls[0][1]).not.toHaveProperty('mcp');
+    });
+
+    it('reloads the inherited state after a workspace change', async () => {
+      const reloaded = {
+        ...makeConfig(),
+        mcp: undefined,
+        inherited_mcp: { ...inherited_mcp, enabled: false },
+      };
+      const getChatConfig = jest.fn().mockResolvedValue(reloaded);
+      mockedUseApi.mockReturnValue({
+        api: { updateChatConfig, getConversation, getChatConfig } as never,
+      } as never);
+      const result = await mount();
+      act(() => result.current.form.setValue('chat.workspace', '/tmp/other'));
+      await act(async () => {
+        await result.current.form.handleSubmit(result.current.onSubmit)();
+      });
+
+      expect(getChatConfig).toHaveBeenCalledWith('c1');
+      await waitFor(() => expect(result.current.form.getValues('mcp.enabled')).toBe(false));
+    });
+  });
 });

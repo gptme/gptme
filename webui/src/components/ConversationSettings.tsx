@@ -348,6 +348,7 @@ export const ConversationSettings: FC<ConversationSettingsProps> = ({
                 form={form}
                 serverFields={serverFields}
                 isSubmitting={isSubmitting}
+                inherited={chatConfig?.mcp == null ? chatConfig?.inherited_mcp : undefined}
               />
 
               {/* Sampling parameters */}

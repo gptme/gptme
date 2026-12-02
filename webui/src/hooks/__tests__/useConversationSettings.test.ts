@@ -327,4 +327,56 @@ describe('conversation settings round trip', () => {
       ],
     });
   });
+
+  describe('when inheriting global MCP', () => {
+    const makeInheriting = (): ChatConfig => {
+      const { mcp: _mcp, ...config } = makeConfig();
+      return {
+        ...config,
+        inherited_mcp: {
+          enabled: true,
+          auto_start: true,
+          servers: [{ name: 'search', enabled: true }],
+        },
+      } as ChatConfig;
+    };
+
+    it('shows the inherited switches without copying inherited servers', () => {
+      expect(chatConfigToFormValues(makeInheriting()).mcp).toEqual({
+        enabled: true,
+        auto_start: true,
+        servers: [],
+      });
+    });
+
+    it('omits mcp on an unrelated save', () => {
+      const original = makeInheriting();
+      const values = chatConfigToFormValues(original);
+      values.chat.name = 'renamed';
+
+      const config = formValuesToChatConfig(formSchema.parse(values), original);
+
+      expect(config).not.toHaveProperty('mcp');
+      expect(config.inherited_mcp).toEqual(original.inherited_mcp);
+    });
+
+    it('sends an explicit disable when the switch is turned off', () => {
+      const original = makeInheriting();
+      const values = chatConfigToFormValues(original);
+      values.mcp.enabled = false;
+
+      const config = formValuesToChatConfig(formSchema.parse(values), original);
+
+      expect(config.mcp).toEqual({ enabled: false, auto_start: true, servers: [] });
+      expect(config).not.toHaveProperty('inherited_mcp');
+      expect(chatConfigToFormValues(config).mcp.enabled).toBe(false);
+    });
+
+    it('keeps a stored override over the inherited state', () => {
+      const original = makeInheriting();
+      original.mcp = { enabled: false, auto_start: false, servers: [] };
+
+      expect(chatConfigToFormValues(original).mcp.enabled).toBe(false);
+    });
+  });
 });
