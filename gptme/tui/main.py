@@ -5,6 +5,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -125,6 +126,24 @@ def _quiet_sigint_at_exit() -> None:
         pass
 
 
+def _register_shutdown_hook(fn: Callable[[], None]) -> None:
+    """Run ``fn`` when the interpreter starts shutting down.
+
+    Python joins non-daemon threads (a generation thread outliving the app,
+    subagent workers) *before* running atexit callbacks, so an atexit hook
+    would leave that wait unprotected. threading's private hook runs before
+    the join; concurrent.futures relies on it the same way.
+    """
+    register = getattr(threading, "_register_atexit", None)
+    if register is not None:
+        try:
+            register(fn)
+            return
+        except RuntimeError:  # interpreter already shutting down
+            pass
+    atexit.register(fn)
+
+
 @contextmanager
 def _quiet_sigint_during_shutdown() -> Iterator[None]:
     """Keep extra Ctrl+C presses from breaking gptme-tui's shutdown.
@@ -137,8 +156,8 @@ def _quiet_sigint_during_shutdown() -> Iterator[None]:
 
     Inside the block (session-end cleanup) a quiet handler is active, and the
     previous handler is restored on exit, so in-process callers of ``main()``
-    get their own Ctrl+C handling back. An atexit hook re-installs a quiet
-    handler for interpreter finalization only. Both are Python-level handlers
+    get their own Ctrl+C handling back. A shutdown hook re-installs a quiet
+    handler for interpreter shutdown only (thread joins and finalization). Both are Python-level handlers
     (unlike SIG_IGN), so they reset on exec and /restart starts normally.
     """
     global _exit_handler_registered
@@ -148,7 +167,7 @@ def _quiet_sigint_during_shutdown() -> Iterator[None]:
         yield
         return
     if not _exit_handler_registered:
-        atexit.register(_quiet_sigint_at_exit)
+        _register_shutdown_hook(_quiet_sigint_at_exit)
         _exit_handler_registered = True
     try:
         yield

@@ -2,6 +2,9 @@
 
 import os
 import signal
+import subprocess
+import sys
+import textwrap
 from collections.abc import Iterator
 
 import pytest
@@ -11,8 +14,8 @@ from gptme.tui import main as tui_main
 
 @pytest.fixture(autouse=True)
 def _restore_sigint(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    # Don't leave an atexit hook in the test process.
-    monkeypatch.setattr(tui_main.atexit, "register", lambda fn: fn)
+    # Don't leave a shutdown hook in the test process.
+    monkeypatch.setattr(tui_main, "_register_shutdown_hook", lambda fn: None)
     previous = signal.getsignal(signal.SIGINT)
     try:
         yield
@@ -94,3 +97,35 @@ def test_off_main_thread_is_a_no_op() -> None:
     t.join(timeout=10)
     assert ran == [True]
     assert signal.getsignal(signal.SIGINT) is previous
+
+
+SHUTDOWN_WITH_WORKER = textwrap.dedent(
+    """
+    import sys, threading, time
+    from gptme.tui import main as tui_main
+
+    # A non-daemon worker that outlives main(): Python joins it at shutdown,
+    # before atexit callbacks run.
+    threading.Thread(target=time.sleep, args=(1.5,)).start()
+    with tui_main._quiet_sigint_during_shutdown():
+        pass
+    print("exiting", flush=True)
+    sys.exit(0)
+    """
+)
+
+
+def test_ctrl_c_while_joining_threads_is_quiet() -> None:
+    """End to end: a reflexive Ctrl+C during the thread join prints nothing."""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", SHUTDOWN_WITH_WORKER],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdout is not None
+    assert proc.stdout.readline().strip() == "exiting"
+    proc.send_signal(signal.SIGINT)  # lands while the worker is being joined
+    _, err = proc.communicate(timeout=30)
+    assert proc.returncode == 0, err
+    assert "Traceback" not in err and "KeyboardInterrupt" not in err
