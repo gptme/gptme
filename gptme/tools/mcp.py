@@ -69,10 +69,11 @@ def _get_local_server_info(name: str) -> str | None:
     config = get_config()
     local_server = next((s for s in config.mcp.servers if s.name == name), None)
     origin = "configured locally"
-    # Imported args can hold credentials expanded from the environment
-    # (``--token=${TOKEN}``), and this text is saved in the conversation, so
-    # only count them, both before and after the server is loaded.
-    hide_args = was_imported(name)
+    # Imported command/args can hold credentials expanded from the environment
+    # (``/bin/run --token=${TOKEN}``), and this text is saved in the
+    # conversation, so hide the values, both before and after the server is
+    # loaded. The approval prompt shows the definition as written.
+    hide_imported = was_imported(name)
     if source := imported_source(name):
         origin = f"loaded from {source}"
 
@@ -82,7 +83,7 @@ def _get_local_server_info(name: str) -> str | None:
             return None
         local_server = imported.config
         origin = f"from {imported.source}, not started; `/mcp load {name}` starts it"
-        hide_args = True
+        hide_imported = True
 
     result = f"# {local_server.name} ({origin})\n\n"
     result += f"**Type:** {'HTTP' if local_server.is_http else 'stdio'}\n"
@@ -90,15 +91,20 @@ def _get_local_server_info(name: str) -> str | None:
 
     if local_server.is_http:
         url = (
-            url_origin(local_server.url) if hide_args else redact_url(local_server.url)
+            url_origin(local_server.url)
+            if hide_imported
+            else redact_url(local_server.url)
         )
         result += f"**URL:** {url}\n"
         if local_server.headers:
             result += f"**Headers:** {len(local_server.headers)} configured\n"
     else:
-        result += f"**Command:** {local_server.command}\n"
+        if hide_imported:
+            result += "**Command:** (hidden)\n"
+        else:
+            result += f"**Command:** {local_server.command}\n"
         if local_server.args:
-            if hide_args:
+            if hide_imported:
                 result += f"**Args:** {len(local_server.args)} (hidden)\n"
             else:
                 result += f"**Args:** {', '.join(local_server.args)}\n"

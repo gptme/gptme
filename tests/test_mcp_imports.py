@@ -368,7 +368,9 @@ def test_model_visible_info_hides_imported_args(isolated_home: Path):
         info = _get_local_server_info("s")
     assert info is not None
     assert "sekrit" not in info
-    assert "srv" in info
+    # The expanded command can itself carry the secret, so it is hidden too.
+    assert "/opt/bin/srv" not in info
+    assert "**Command:** (hidden)" in info
 
     # Still hidden once loaded, when the server is part of config.mcp.
     from gptme.mcp.imports import _loaded_from_import, enabled_copy, mark_loaded

@@ -202,6 +202,14 @@ def mcp_test(server_name: str):
         click.echo(f"📥 From {imported.source}")
         if not project_server_trusted(config, imported):
             click.echo(describe_project_server(imported))
+            # Saving this approval is a lasting decision: only a person at a
+            # terminal can make it. ``click.confirm`` reads piped stdin, so a
+            # non-interactive process could otherwise approve a repo-supplied
+            # definition with "y\n".
+            if not sys.stdin.isatty():
+                raise click.ClickException(
+                    "Project server approval requires an interactive terminal"
+                )
             try:
                 approved = click.confirm(
                     "This definition comes from the repository. Run it?",

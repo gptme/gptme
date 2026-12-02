@@ -730,6 +730,11 @@ def mark_loaded(name: str, source: str) -> None:
     _loaded_from_import[name] = source
 
 
+def clear_loaded(name: str) -> None:
+    """Forget that ``name`` was loaded from an import (e.g. on unload)."""
+    _loaded_from_import.pop(name, None)
+
+
 def was_imported(name: str) -> bool:
     return name in _loaded_from_import
 

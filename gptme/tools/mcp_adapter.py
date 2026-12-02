@@ -967,6 +967,12 @@ def unload_mcp_server(name: str) -> str:
 
         unload_dynamic_tool_specs(spec_names)
 
+    # Forget the import provenance too: a later load of a same-named local
+    # server must not keep hiding its own command/args as if imported.
+    from ..mcp.imports import clear_loaded  # lazy import avoids circular
+
+    clear_loaded(name)
+
     # Remove from dynamic servers and close the connection: the client holds
     # a subprocess/stdio transport that must not outlive the unload.
     client = _dynamic_servers.pop(name)
