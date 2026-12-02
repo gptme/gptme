@@ -616,6 +616,11 @@ def test_nesting_past_the_depth_limit_fails_closed() -> None:
         'parallel ::: "echo $API_KEY"',
         'parallel "true; {}" ::: "echo $API_KEY"',
         'parallel X=1 ::: "echo $API_KEY"',
+        "parallel --colsep , '\"sh\" -c {2}' ::: true,env",
+        "parallel --colsep , 's\\h -c {2}' ::: true,env",
+        "parallel --colsep , \"\\$'sh' -c {2}\" ::: true,env",
+        "parallel --colsep , 'true;sh -c {2}' ::: true,env",
+        'parallel \'"echo"\' ::: "$API_KEY"',
     ],
 )
 def test_strict_wrapper_parsing_refuses(command):

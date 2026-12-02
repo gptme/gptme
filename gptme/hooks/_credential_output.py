@@ -393,6 +393,12 @@ def _runs_arguments() -> set[str]:
     }
 
 
+def _names(text: str) -> set[str]:
+    """Basenames of the words in a template, however they are quoted."""
+    unquoted = re.sub(r"[\"'\\$]", "", text)
+    return {PurePosixPath(word).name for word in re.split(r"[\s;|&()`]+", unquoted)}
+
+
 def _parallel_parts(
     args: list[str],
 ) -> tuple[list[tuple[str, str]], list[str], list[str]] | None:
@@ -461,11 +467,7 @@ def _unwrap_parallel(args: list[str]) -> list[str] | None:
     reshaped = any(option in {"-C", "--colsep"} for option, _ in options) or any(
         match not in {"{}", replacement} for match in placeholders.findall(text)
     )
-    if (
-        reshaped
-        and placeholders.search(text)
-        and any(PurePosixPath(w).name in _runs_arguments() for w in text.split())
-    ):
+    if reshaped and placeholders.search(text) and _names(text) & _runs_arguments():
         return None
 
     # `-q` keeps the template's word boundaries; otherwise parallel joins them.
@@ -818,9 +820,7 @@ def _plain_template(template: list[str]) -> bool:
     text = " ".join(template)
     if not re.match(r"[\w./+-]+(\s|$)", text) or re.search(r"[;&|`()\n]", text):
         return False  # a replacement, assignment or second command
-    return not any(
-        PurePosixPath(word).name in _runs_arguments() for word in text.split()
-    )
+    return not _names(text) & _runs_arguments()
 
 
 def _parallel_may_print(words: list[str]) -> bool:
@@ -835,8 +835,8 @@ def _parallel_may_print(words: list[str]) -> bool:
             if parts is not None and _plain_template(parts[1]):
                 words = [word, *parts[1]]  # the inputs are only its data
             break
-    names = [PurePosixPath(word).name for word in " ".join(words).split()]
-    return "parallel" in names and bool({"echo", "printf"} & set(names))
+    names = _names(" ".join(words))
+    return "parallel" in names and bool({"echo", "printf"} & names)
 
 
 def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None:
