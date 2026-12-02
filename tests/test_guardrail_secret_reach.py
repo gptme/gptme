@@ -1614,3 +1614,41 @@ def test_substitution_read_is_refused_whatever_the_quoting(
     secret_tree: Path, command: str
 ) -> None:
     assert _find_secret_path_in_cmd(command) is not None
+
+
+@pytest.mark.parametrize("operand", ["'$ROOT'", r"\$ROOT"])
+def test_literal_dollar_directory_keeps_its_scan_share(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operand: str
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ROOT", str(tmp_path / "missing"))
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 4)
+    big = tmp_path / "big"
+    big.mkdir()
+    for index in range(4):
+        (big / f"harmless{index}.txt").write_text("no match\n")
+    literal = tmp_path / "$ROOT"
+    literal.mkdir()
+    (literal / "notes.txt").write_text("no match\n")
+    (literal / ".env").write_text("TOKEN=synthetic\n")
+
+    # Order the real entries so the secret is second, beyond a starved share.
+    real_scandir = os.scandir
+
+    class OrderedScan:
+        def __init__(self, path):
+            with real_scandir(path) as entries:
+                self.entries = iter(
+                    sorted(entries, key=lambda entry: entry.name == ".env")
+                )
+
+        def __enter__(self):
+            return self.entries
+
+        def __exit__(self, *_args):
+            pass
+
+    monkeypatch.setattr(_secret_reach.os, "scandir", OrderedScan)
+    assert _find_secret_path_in_cmd(f"grep -r TOKEN big {operand}") is not None

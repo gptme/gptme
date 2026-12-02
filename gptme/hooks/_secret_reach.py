@@ -1077,8 +1077,10 @@ def find_secret_reach(
             operands_left = sum(
                 1
                 for later in files[index:]
-                if any(glob.has_magic(p) for p in patterns.get(later, ()))
-                or os.path.isdir(anchor(normalize(later)))
+                if any(
+                    glob.has_magic(pattern) or os.path.isdir(anchor(pattern))
+                    for pattern in patterns.get(later, [normalize(later)])
+                )
             )
             if operand in patterns:
                 # Deduplicate: one raw word can be both the grep pattern and a

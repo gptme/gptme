@@ -184,6 +184,7 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
     positionals = _WRAPPER_POSITIONALS.get(name, 0)
     if name == "taskset" and any(
         word == "--cpu-list"
+        or word.startswith("--cpu-list=")
         or (word.startswith("-") and not word.startswith("--") and "c" in word)
         for word in args[:i]
     ):
