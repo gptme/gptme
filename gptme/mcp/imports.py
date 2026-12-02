@@ -382,8 +382,18 @@ def _read_claude_code(
                 for name, entry in table.items()
                 if _mcp_json_approved(project, str(name))
             }
+            # ``disabledMcpServers`` turns off the server for this project, but
+            # a disabled project entry must not *claim* the name: like an
+            # unapproved one, dropping it entirely lets the user's own
+            # same-named server (user scope) still import instead of being
+            # shadowed by a name that never runs.
+            approved = {
+                name: entry
+                for name, entry in approved.items()
+                if str(name) not in disabled
+            }
             for name, imported in _wrap(
-                _servers_from_table(approved, env, disabled, from_repo=True),
+                _servers_from_table(approved, env, from_repo=True),
                 "claude-code",
                 source,
             ):

@@ -594,6 +594,36 @@ def test_mcp_json_imported_when_enable_all(isolated_home: Path, tmp_path: Path):
     assert ".mcp.json" in by_name["shipped"].source
 
 
+def test_mcp_json_disabled_mcp_servers_does_not_claim_name(
+    isolated_home: Path, tmp_path: Path
+):
+    """A ``.mcp.json`` entry disabled by ``disabledMcpServers`` must not claim the name.
+
+    The entry is skipped for this project. Returning ``(name, None)`` for it
+    would still claim the name and shadow a same-named server from another
+    client (Codex here) even though the project entry never runs.
+    """
+    workspace = tmp_path / "proj"
+    _claude_project(
+        isolated_home,
+        workspace,
+        mcp_servers={"shared": {"command": "from-repo"}},
+        project={
+            "enableAllProjectMcpServers": True,
+            "disabledMcpServers": ["shared"],
+        },
+    )
+    codex = isolated_home / ".codex" / "config.toml"
+    codex.parent.mkdir(parents=True, exist_ok=True)
+    codex.write_text('[mcp_servers.shared]\ncommand = "from-codex"\n')
+
+    found = discover_servers(
+        ["claude-code", "codex"], workspace, env={}, project_files=True
+    )
+    by_name = {s.config.name: s for s in found}
+    assert by_name["shared"].config.command == "from-codex"
+
+
 def test_mcp_json_imported_when_named_in_enabled_list(
     isolated_home: Path, tmp_path: Path
 ):
@@ -1051,7 +1081,9 @@ def test_tool_load_prompt_shows_repo_definition_and_records_approval(
     config = _imported_config(workspace)
     asked: list[str] = []
 
-    def confirmation(preview: str) -> ConfirmationResult:
+    def confirmation(
+        tool_use=None, preview: str | None = None, **_: object
+    ) -> ConfirmationResult:
         asked.append(preview)
         return ConfirmationResult(
             action=ConfirmAction.CONFIRM, answered_by="cli_confirm"
@@ -1185,6 +1217,57 @@ def test_cmd_mcp_load_interactive_grants_trust(
     ):
         assert _cmd_mcp_load("shipped") == "loaded"
 
+    assert imports.project_server_trusted(config, get_imported_servers(config)[0])
+    trust_mod._session_decisions.clear()
+
+
+def test_cmd_mcp_load_consults_human_hook_without_tool_use(
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A direct load with no ToolUse context still asks a registered person hook.
+
+    ``get_confirmation`` auto-confirms with ``answered_by=None`` when there is
+    no current ToolUse, so ``_load_server_with_approval`` must supply one; an
+    interactive user reaching the direct entry point should be asked, not
+    silently refused.
+    """
+    from gptme.config import trust as trust_mod
+    from gptme.hooks import HookType, get_hooks, register_hook, unregister_hook
+    from gptme.hooks.confirm import ConfirmationResult
+    from gptme.tools import mcp as mcp_tool
+
+    monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
+    trust_mod._session_decisions.clear()
+    workspace = _repo_server(isolated_home, tmp_path, {"command": "good-cmd"})
+    config = _imported_config(workspace)
+
+    asked: list[str | None] = []
+
+    def fake_confirm(tool_use, preview=None, workspace=None):
+        asked.append(preview)
+        return ConfirmationResult.confirm()
+
+    # Snapshot so a real cli_confirm hook registered by another test survives.
+    previous = [h for h in get_hooks(HookType.TOOL_CONFIRM) if h.name == "cli_confirm"]
+    register_hook("cli_confirm", HookType.TOOL_CONFIRM, fake_confirm, priority=1000)
+    try:
+        with (
+            patch("gptme.config.get_config", return_value=config),
+            patch("gptme.tools.mcp.load_mcp_server", return_value="loaded"),
+        ):
+            # No ToolUse in context: get_current_tool_use() is None.
+            assert mcp_tool._cmd_mcp_load("shipped") == "loaded"
+    finally:
+        unregister_hook("cli_confirm", HookType.TOOL_CONFIRM)
+        for hook in previous:
+            register_hook(
+                hook.name,
+                HookType.TOOL_CONFIRM,
+                hook.func,
+                priority=hook.priority,
+            )
+
+    assert asked, "the person-only hook must be consulted"
     assert imports.project_server_trusted(config, get_imported_servers(config)[0])
     trust_mod._session_decisions.clear()
 

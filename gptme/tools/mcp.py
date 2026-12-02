@@ -28,6 +28,7 @@ from .base import (
     ToolFormat,
     ToolSpec,
     ToolUse,
+    get_current_tool_use,
 )
 from .mcp_adapter import (
     add_mcp_root,
@@ -131,7 +132,16 @@ def _load_server_with_approval(name: str, config_override: dict | None) -> str:
             f"Load MCP server '{name}' from a project .mcp.json?\n"
             f"{describe_project_server(repo_server)}"
         )
-    confirmation = get_confirmation(preview=question)
+    # ``get_confirmation`` short-circuits to an unattributed auto-confirm when
+    # there is no current ToolUse in context, so it would never consult an
+    # interactive hook. The tool-block path sets that context, but a direct
+    # entry point (``_cmd_mcp_load``) may not: supply a synthetic ToolUse so a
+    # person can still approve, while the no-hook/auto-confirm default keeps
+    # ``is_human`` false and cannot grant lasting trust.
+    confirmation = get_confirmation(
+        tool_use=get_current_tool_use() or ToolUse("mcp", [], f"load {name}"),
+        preview=question,
+    )
     if confirmation.action != ConfirmAction.CONFIRM:
         return "Cancelled"
     if repo_server is not None and not project_server_trusted(config, repo_server):
