@@ -4,7 +4,7 @@ import io
 import os
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
@@ -30,7 +30,7 @@ def _no_errlog_file():
     """Keep connect() from opening a server stderr log in the real state dir."""
     with patch(
         "gptme.mcp.client._open_stdio_server_errlog",
-        side_effect=lambda name: io.StringIO(),
+        side_effect=lambda name: MagicMock(writer=io.StringIO()),
     ):
         yield
 

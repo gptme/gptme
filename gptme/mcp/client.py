@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import logging
 import os
 import re
@@ -8,7 +9,7 @@ import threading
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import AsyncExitStack
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, BinaryIO, TextIO
 from urllib.parse import urlparse
 
 import anyio
@@ -379,34 +380,89 @@ def content_item_text(
     return str(item)
 
 
-# A stdio server's stderr log is rotated once it grows past this, keeping one
-# previous generation, so chatty servers cannot fill the disk.
+# A stdio server's stderr log is rotated whenever it grows past this, keeping
+# one previous generation, so a chatty long-running server cannot fill the disk.
 MCP_STDERR_LOG_MAX_BYTES = 5 * 1024 * 1024
 
 
 def get_stdio_server_errlog_path(server_name: str) -> Path:
     """Path of the file a stdio MCP server's stderr is written to."""
     safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", server_name) or "server"
+    if safe_name != server_name:
+        # Distinct names must not share (and rotate) one log: "a/b" vs "a?b".
+        digest = hashlib.sha256(server_name.encode()).hexdigest()[:8]
+        safe_name = f"{safe_name}-{digest}"
     return get_state_dir() / "mcp" / f"{safe_name}.log"
 
 
-def _open_stdio_server_errlog(server_name: str) -> TextIO:
-    """Open the file a stdio MCP server's stderr is written to.
+class _StdioServerErrlog:
+    """Pump a stdio server's stderr into a size-bounded log file.
 
-    The server process inherits this file as its stderr. Passing the terminal
-    (the SDK default) lets server logging paint over the TUI and clutter the
-    CLI, so send it to a per-server log under the state dir instead.
+    The server gets the write end of a pipe as its stderr. Handing it the
+    terminal (the SDK default) lets server logging paint over the TUI and
+    clutter the CLI; handing it a plain file would let it grow without bound,
+    since the server keeps writing for as long as it runs. A daemon thread
+    copies the pipe into the log and rotates it past MCP_STDERR_LOG_MAX_BYTES.
+    The thread ends when every write end is closed: ours right after spawn
+    (close_writer), the server's when it exits.
     """
-    path = get_stdio_server_errlog_path(server_name)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists() and path.stat().st_size > MCP_STDERR_LOG_MAX_BYTES:
-            path.replace(path.with_suffix(".log.1"))
-        errlog = open(path, "a", encoding="utf-8")
-    except OSError as e:
-        logger.warning(f"{server_name}: cannot open MCP stderr log ({e}); discarding")
-        return open(os.devnull, "w", encoding="utf-8")
-    logger.debug(f"{server_name}: server stderr -> {path}")
+
+    def __init__(self, server_name: str) -> None:
+        self.server_name = server_name
+        self.path = get_stdio_server_errlog_path(server_name)
+        read_fd, write_fd = os.pipe()
+        self.writer: TextIO = os.fdopen(write_fd, "w", encoding="utf-8")
+        self._reader = os.fdopen(read_fd, "rb")
+        self._thread = threading.Thread(
+            target=self._pump, name=f"mcp-stderr-{server_name}", daemon=True
+        )
+        self._thread.start()
+
+    def close_writer(self) -> None:
+        """Drop our copy of the write end; the server keeps its own."""
+        try:
+            self.writer.close()
+        except OSError:
+            pass
+
+    def _open(self) -> BinaryIO | None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            if (
+                self.path.exists()
+                and self.path.stat().st_size > MCP_STDERR_LOG_MAX_BYTES
+            ):
+                self.path.replace(self.path.with_name(self.path.name + ".1"))
+            return open(self.path, "ab")
+        except OSError as e:
+            logger.warning(
+                f"{self.server_name}: cannot write MCP stderr log ({e}); discarding"
+            )
+            return None
+
+    def _pump(self) -> None:
+        out = self._open()
+        try:
+            for line in self._reader:
+                if out is None:
+                    continue  # keep draining so the server never blocks
+                try:
+                    out.write(line)
+                    out.flush()
+                    if out.tell() > MCP_STDERR_LOG_MAX_BYTES:
+                        out.close()
+                        out = self._open()
+                except OSError:
+                    logger.debug("MCP stderr log write failed", exc_info=True)
+        finally:
+            if out is not None:
+                out.close()
+            self._reader.close()
+
+
+def _open_stdio_server_errlog(server_name: str) -> _StdioServerErrlog:
+    errlog = _StdioServerErrlog(server_name)
+    logger.debug(f"{server_name}: server stderr -> {errlog.path}")
     return errlog
 
 
@@ -446,8 +502,8 @@ class MCPClient:
         # OAuth handler for the connected server, if the flow was enabled. It
         # owns a loopback listener, so close() has to release it.
         self._oauth_provider: OAuthHandler | None = None
-        # File a stdio server's stderr goes to; closed in close().
-        self._errlog: TextIO | None = None
+        # Where a stdio server's stderr goes; released in close().
+        self._errlog: _StdioServerErrlog | None = None
 
     def _cancel_running_tasks(self) -> None:
         """Cancel tasks on the private loop. Must run on that loop's thread."""
@@ -507,10 +563,7 @@ class MCPClient:
 
     def _close_errlog(self) -> None:
         if self._errlog is not None:
-            try:
-                self._errlog.close()
-            except OSError:
-                pass
+            self._errlog.close_writer()
             self._errlog = None
 
     async def _list_roots_callback(
@@ -768,17 +821,18 @@ class MCPClient:
                 command=server.command, args=server.args, env=env
             )
             self._close_errlog()
-            self._errlog = _open_stdio_server_errlog(server_name)
+            errlog = self._errlog = _open_stdio_server_errlog(server_name)
             try:
                 tools, session = self._run_async(
-                    self._setup_stdio_connection(params, errlog=self._errlog)
+                    self._setup_stdio_connection(params, errlog=errlog.writer)
                 )
             except Exception:
-                logger.info(
-                    f"{server_name}: server stderr is in "
-                    f"{get_stdio_server_errlog_path(server_name)}"
-                )
+                logger.info(f"{server_name}: server stderr is in {errlog.path}")
                 raise
+            finally:
+                # The server holds its own copy now; once it exits, the pump
+                # sees EOF and stops.
+                errlog.close_writer()
 
         # Create a per-server circuit breaker (default: 5 failures / 30s cooldown).
         self._circuit_breaker = CircuitBreaker(name=f"mcp:{server_name}")

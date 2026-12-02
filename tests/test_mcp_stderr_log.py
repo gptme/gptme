@@ -1,4 +1,4 @@
-"""A stdio MCP server's stderr goes to a log file, never the terminal."""
+"""A stdio MCP server's stderr goes to a bounded log file, never the terminal."""
 
 import sys
 import textwrap
@@ -10,7 +10,11 @@ import pytest
 
 from gptme.config import MCPServerConfig
 from gptme.mcp import client as mcp_client
-from gptme.mcp.client import MCPClient, _open_stdio_server_errlog
+from gptme.mcp.client import (
+    MCPClient,
+    _StdioServerErrlog,
+    get_stdio_server_errlog_path,
+)
 
 SERVER = textwrap.dedent(
     """
@@ -29,41 +33,78 @@ SERVER = textwrap.dedent(
 )
 
 
-def test_errlog_name_is_sanitized(tmp_path: Path, monkeypatch) -> None:
+@pytest.fixture
+def state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    with _open_stdio_server_errlog("../evil name") as f:
-        path = Path(f.name)
-    assert path.parent == tmp_path / "gptme" / "mcp"
-    assert path.name == ".._evil_name.log"
+    return tmp_path / "gptme" / "mcp"
+
+
+def _drain(errlog: _StdioServerErrlog) -> None:
+    errlog.close_writer()
+    errlog._thread.join(timeout=10)
+    assert not errlog._thread.is_alive()
+
+
+def test_errlog_name_is_sanitized(state_dir: Path) -> None:
+    path = get_stdio_server_errlog_path("../evil name")
+    assert path.parent == state_dir
+    assert path.name.startswith(".._evil_name-") and path.suffix == ".log"
+
+
+def test_distinct_names_get_distinct_logs(state_dir: Path) -> None:
+    assert get_stdio_server_errlog_path("a/b") != get_stdio_server_errlog_path("a?b")
+    assert get_stdio_server_errlog_path("goldfish").name == "goldfish.log"
+
+
+def test_errlog_rotates_while_running(
+    state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_client, "MCP_STDERR_LOG_MAX_BYTES", 100)
+    errlog = _StdioServerErrlog("chatty")
+    for i in range(50):
+        errlog.writer.write(f"line {i:04d} of server chatter\n")
+    errlog.writer.flush()
+    _drain(errlog)
+    log = state_dir / "chatty.log"
+    rotated = state_dir / "chatty.log.1"
+    assert rotated.exists()
+    # Each generation stays near the cap: at most one line past it.
+    assert log.stat().st_size <= 100 + 40
+    assert rotated.stat().st_size <= 100 + 40
+    assert "line 0049" in log.read_text()
+
+
+def test_errlog_rotates_large_existing_log(
+    state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_client, "MCP_STDERR_LOG_MAX_BYTES", 10)
+    state_dir.mkdir(parents=True)
+    (state_dir / "big.log").write_text("x" * 20)
+    errlog = _StdioServerErrlog("big")
+    errlog.writer.write("new\n")
+    _drain(errlog)
+    assert (state_dir / "big.log").read_text() == "new\n"
+    assert (state_dir / "big.log.1").read_text() == "x" * 20
 
 
 @pytest.mark.timeout(60)
 def test_stdio_server_stderr_goes_to_log(
-    tmp_path: Path, monkeypatch, capfd: pytest.CaptureFixture[str]
+    tmp_path: Path, state_dir: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     script = tmp_path / "server.py"
     script.write_text(SERVER)
     server = MCPServerConfig(name="fixture", command=sys.executable, args=[str(script)])
     config: Any = SimpleNamespace(mcp=SimpleNamespace(enabled=True, servers=[server]))
     client = MCPClient(config)
+    errlog = None
     try:
         tools, _ = client.connect("fixture")
         assert [t.name for t in tools.tools] == ["ping"]
+        errlog = client._errlog
     finally:
         client.close()
+    assert errlog is not None
+    errlog._thread.join(timeout=10)  # server exited, so the pump sees EOF
+    assert not errlog._thread.is_alive()
     assert "[fixture-mcp]" not in capfd.readouterr().err
-    log = (tmp_path / "gptme" / "mcp" / "fixture.log").read_text()
-    assert "[fixture-mcp] starting" in log
-
-
-def test_errlog_rotates_when_large(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    monkeypatch.setattr(mcp_client, "MCP_STDERR_LOG_MAX_BYTES", 10)
-    log = tmp_path / "gptme" / "mcp" / "big.log"
-    log.parent.mkdir(parents=True)
-    log.write_text("x" * 20)
-    with _open_stdio_server_errlog("big") as f:
-        f.write("new")
-    assert log.read_text() == "new"
-    assert (log.parent / "big.log.1").read_text() == "x" * 20
+    assert "[fixture-mcp] starting" in (state_dir / "fixture.log").read_text()
