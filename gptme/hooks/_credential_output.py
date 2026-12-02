@@ -7,6 +7,8 @@ positions so quoted documentation and ordinary heredoc data are not commands.
 
 import re
 import shlex
+from collections.abc import Callable
+from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -28,6 +30,10 @@ _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
 # It never begins with another letter.
 _TIMEOUT_DURATION = re.compile(r"(?:\+?[.0-9][0-9A-Za-z.]*|inf(?:inity)?)")
 _REASON = "Credential output blocked: shell tracing or variable-value dump."
+_UNPARSED_REASON = (
+    "Credential output blocked: cannot tell what su/runuser/watch/parallel would "
+    "run (unrecognized option or shell). Use a simpler invocation."
+)
 
 
 _REDIRECT_WORDS = frozenset(
@@ -64,6 +70,7 @@ def _words(node: "Node") -> list[str]:
 # Wrappers that run their operand as a command. Each maps option words that
 # take a separate value; any other option word is a flag. Options that make the
 # wrapper not run its operand (``command -v``, ``sudo -l``) stop the unwrap.
+# su, runuser, watch and parallel are parsed strictly instead (see below).
 _WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
     "command": set(),
     "builtin": set(),
@@ -76,7 +83,7 @@ _WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
     "timeout": {"-s", "-k"},
     "xargs": {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"},
     # Runners that exec their operand: priority/affinity/locking/privilege
-    # wrappers and parallel/watch loops.
+    # wrappers.
     "stdbuf": {"-i", "-o", "-e"},
     "setsid": set(),
     "chrt": {"-T", "-P", "-D"},
@@ -84,17 +91,14 @@ _WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
     "taskset": {"-c"},
     "flock": {"-w", "-E"},
     "doas": {"-u", "-C"},
-    "runuser": {"-u", "-g", "-G", "-s", "-w"},
-    "watch": {"-n"},
-    "parallel": {"-j", "-n", "-N", "-a", "-S", "-L", "-P", "-I", "-d"},
 }
 # Positional words a wrapper takes before the command (`chrt 10 cmd`,
 # `taskset 0x1 cmd`, `flock lockfile cmd`).
 _WRAPPER_POSITIONALS = {"chrt": 1, "taskset": 1, "flock": 1}
 # Wrappers whose `-c`/`--command` operand is a shell command string
-# (`su -c env`, `script -qc env /dev/null`, `flock -c env lock`). They unwrap
-# to `sh -c STRING` so the nested-shell check covers the string.
-_STRING_WRAPPERS = {"su", "runuser", "script", "flock"}
+# (`script -qc env /dev/null`, `flock -c env lock`). They unwrap to
+# `sh -c STRING` so the nested-shell check covers the string.
+_STRING_WRAPPERS = {"script", "flock"}
 # `sudo -k`/`-K` only clear cached credentials; they still run a following
 # command, so they are flags rather than no-run options. With no command the
 # unwrap yields nothing and `sudo -k` stays allowed.
@@ -136,8 +140,7 @@ _WRAPPER_LONG_VALUE = {
     "--max-chars",
     "--max-lines",
     "--process-slot-var",
-    # watch / taskset / ionice / flock / stdbuf / runuser / parallel
-    "--interval",
+    # taskset / ionice / flock / stdbuf
     "--cpu-list",
     "--class",
     "--classdata",
@@ -145,10 +148,6 @@ _WRAPPER_LONG_VALUE = {
     "--conflict-exit-code",
     "--input",
     "--error",
-    "--shell",
-    "--supp-group",
-    "--jobs",
-    "--sshlogin",
 }
 
 
@@ -156,7 +155,6 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
     """Return the command a wrapper runs, or None if it cannot be determined."""
     value_options = _WRAPPER_VALUE_OPTIONS[name]
     no_run = _WRAPPER_NO_RUN_FLAGS.get(name, set())
-    watch_exec = False
     i = 0
     while i < len(args):
         arg = args[i]
@@ -166,8 +164,6 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
         if not arg.startswith("-") or arg == "-":
             break
         if arg.startswith("--"):
-            if name == "watch" and arg == "--exec":
-                watch_exec = True
             i += 2 if arg in _WRAPPER_LONG_VALUE else 1
             continue
         if name == "nice" and arg[1:].isdigit():
@@ -177,8 +173,6 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
         # rest of the word (`sudo -uroot`) or, if last, the next word.
         step = 1
         for pos, letter in enumerate(arg[1:], start=1):
-            if name == "watch" and letter == "x":
-                watch_exec = True
             if letter in no_run:
                 return None
             if f"-{letter}" in value_options:
@@ -195,24 +189,311 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
     ):
         positionals = 0  # `taskset -c 0 cmd` has a CPU list, not a mask
     rest = args[i + positionals :]
-    if name == "watch" and rest and not watch_exec:
-        # Default watch joins its argv and runs it through a shell; -x/--exec
-        # runs the argv directly instead.
-        return ["sh", "-c", " ".join(rest)]
-    if name == "parallel":
-        # Input sources (`::: a b`, `:::: file`) are arguments, not the command.
-        for index, word in enumerate(rest):
-            if word in {":::", "::::", ":::+", "::::+"}:
-                rest = rest[:index]
-                break
-        if rest:
-            return ["sh", "-c", " ".join(rest)]
     if name == "timeout" and rest and _TIMEOUT_DURATION.fullmatch(rest[0]):
         # DURATION is required and always starts with a number (`5`, `0.5s`,
         # `.5s`, `1h30m`). Without one timeout rejects the invocation, so keep
         # the command word rather than dropping it as a duration.
         rest = rest[1:]
     return rest or None
+
+
+def _parse_options(
+    args: list[str],
+    *,
+    short_flags: str,
+    short_values: str,
+    long_flags: frozenset[str],
+    long_values: frozenset[str],
+    abbreviate: bool,
+    permute: bool,
+    short_optional: str = "",
+    long_optional: frozenset[str] = frozenset(),
+) -> tuple[list[tuple[str, str]], list[str]] | None:
+    """Split argv into (options, operands), or None for anything not listed.
+
+    An option missing from the tables may or may not take the next word, so the
+    command cannot be located: callers refuse instead of guessing. With
+    ``permute`` options may follow operands (GNU getopt); otherwise the first
+    operand ends them.
+    """
+    options: list[tuple[str, str]] = []
+    operands: list[str] = []
+    long_known = long_flags | long_values | long_optional
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            return options, operands + args[i + 1 :]
+        if arg == "-" or not arg.startswith("-"):
+            if not permute:
+                return options, args[i:]
+            operands.append(arg)
+            i += 1
+            continue
+        i += 1
+        if arg.startswith("--"):
+            option, equals, value = arg.partition("=")
+            if option not in long_known:
+                matches = [known for known in long_known if known.startswith(option)]
+                if not abbreviate or len(matches) != 1:
+                    return None
+                option = matches[0]
+            if option in long_values and not equals:
+                if i == len(args):
+                    return None
+                value = args[i]
+                i += 1
+            options.append((option, value))
+            continue
+        for pos, letter in enumerate(arg[1:], start=1):
+            attached = arg[pos + 1 :]
+            if letter in short_values:
+                if not attached:
+                    if i == len(args):
+                        return None
+                    attached = args[i]
+                    i += 1
+                options.append((f"-{letter}", attached))
+                break
+            if letter in short_optional:
+                options.append((f"-{letter}", attached))
+                break
+            if letter not in short_flags:
+                return None
+            options.append((f"-{letter}", ""))
+    return options, operands
+
+
+_SU_LONG_FLAGS = frozenset(
+    "--fast --login --preserve-environment --pty --no-pty --help --version".split()
+)
+_SU_LONG_VALUES = frozenset(
+    "--command --session-command --group --supp-group --shell "
+    "--whitelist-environment".split()
+)
+
+
+def _unwrap_su(args: list[str], *, runuser: bool) -> list[str] | None:
+    """Return what su/runuser runs, or None if that cannot be determined."""
+    command = _read_su(args, runuser=runuser, permute=True)
+    # POSIXLY_CORRECT ends su's options at the user, so a later `-c` is the
+    # shell's. It can be set anywhere in the environment: check both readings.
+    posix = _read_su(args, runuser=runuser, permute=False)
+    if command is None or posix is None:
+        return None
+    if command == posix or not posix:
+        return command
+    if not command:
+        return posix
+    return ["sh", "-c", f"{shlex.join(command)}\n{shlex.join(posix)}"]
+
+
+def _read_su(args: list[str], *, runuser: bool, permute: bool) -> list[str] | None:
+    """Return what su/runuser runs under one option-parsing mode."""
+    parsed = _parse_options(
+        args,
+        short_flags="flmpPThV",
+        short_values="cgGswu" if runuser else "cgGsw",
+        long_flags=_SU_LONG_FLAGS,
+        long_values=_SU_LONG_VALUES | ({"--user"} if runuser else set()),
+        abbreviate=True,
+        permute=permute,
+    )
+    if parsed is None:
+        return None
+    options, operands = parsed
+    shell = "sh"
+    command = None
+    direct = False
+    for option, value in options:
+        if option in {"-s", "--shell"}:
+            shell = value
+        elif option in {"-c", "--command", "--session-command"}:
+            command = value
+        elif option in {"-u", "--user"}:
+            direct = True
+    if PurePosixPath(shell).name not in _SHELLS:
+        # An unknown shell runs code this policy cannot read (`-s /usr/bin/env`).
+        return None
+    if command is not None:
+        return [shell, "-c", command]
+    if {option for option, _ in options} & {"-h", "-V", "--help", "--version"}:
+        return []
+    if direct:
+        return operands  # `runuser -u USER cmd` runs the argv itself
+    if operands[:1] == ["-"]:
+        operands = operands[1:]
+    # The first operand is the user; later words are arguments to the shell.
+    return [shell, *operands[1:]]
+
+
+_WATCH_LONG_FLAGS = frozenset(
+    "--beep --color --no-color --errexit --follow --chgexit --precise --no-rerun "
+    "--no-title --no-wrap --no-linewrap --exec --help --version".split()
+)
+_WATCH_LONG_VALUES = frozenset("--interval --equexit --shotsdir".split())
+
+
+def _unwrap_watch(args: list[str]) -> list[str] | None:
+    """Return what watch runs, or None if that cannot be determined."""
+    parsed = _parse_options(
+        args,
+        short_flags="bcCefgprtwxhv",
+        short_values="nqs",
+        short_optional="d",
+        long_flags=_WATCH_LONG_FLAGS,
+        long_values=_WATCH_LONG_VALUES,
+        long_optional=frozenset({"--differences"}),
+        abbreviate=True,
+        permute=False,
+    )
+    if parsed is None:
+        return None
+    options, command = parsed
+    names = {option for option, _ in options}
+    if names & {"-h", "-v", "--help", "--version"} or not command:
+        return []
+    if names & {"-x", "--exec"}:
+        return command
+    # Default watch joins its argv and runs it through a shell.
+    return ["sh", "-c", " ".join(command)]
+
+
+# GNU parallel's option set is large; this lists the common ones. Anything else
+# (including `--arg-sep`, which moves the input separator, and `--header`, which
+# adds named replacement strings) is refused.
+_PARALLEL_LONG_FLAGS = frozenset(
+    "--bar --eta --progress --dry-run --dryrun --keep-order --keeporder --ungroup "
+    "--group --line-buffer --linebuffer --lb --will-cite --no-notice --verbose "
+    "--null --quote --no-run-if-empty --xargs --pipe --spreadstdin --pipepart "
+    "--pipe-part --link --tag --silent --interactive --exit --shuf --resume "
+    "--resume-failed --retry-failed --tty --tmux --round-robin --files --cat "
+    "--fifo --compress --noswap --plain --show-limits --bg --fg --wait "
+    "--semaphore --cleanup --nonall --onall --help --version".split()
+)
+_PARALLEL_LONG_VALUES = frozenset(
+    "--jobs --max-procs --max-args --max-replace-args --arg-file --sshlogin "
+    "--sshloginfile --slf --max-lines --delimiter --max-chars --colsep --delay "
+    "--timeout --retries --halt --halt-on-error --joblog --results --res "
+    "--workdir --wd --tmpdir --tempdir --env --block --block-size --nice --load "
+    "--memfree --memsuspend --tagstring --return --transferfile --tf "
+    "--basefile --bf --trc --termseq --recstart --recend --profile --trim "
+    "--id --semaphorename --semaphoretimeout".split()
+)
+_PARALLEL_SOURCES = frozenset({":::", "::::", ":::+", "::::+"})
+# `{}`, `{.}`, `{/}`, `{//}`, `{/.}`, `{#}`, `{%}` and positional `{2}`, `{-1.}`.
+_PARALLEL_REPLACEMENT = r"\{(?:#|%|-?\d*(?://|/\.|/|\.)?)\}"
+
+
+def _runs_arguments() -> set[str]:
+    """Names of commands that execute (some of) their arguments."""
+    return {"eval", "env", "find", *_SHELLS, *_WRAPPER_VALUE_OPTIONS} | {
+        *_STRING_WRAPPERS,
+        *_STRICT_WRAPPERS,
+    }
+
+
+def _names(text: str) -> set[str]:
+    """Basenames of the words in a template, however they are quoted."""
+    unquoted = re.sub(r"[\"'\\$]", "", text)
+    return {PurePosixPath(word).name for word in re.split(r"[\s;|&()`]+", unquoted)}
+
+
+def _parallel_parts(
+    args: list[str],
+) -> tuple[list[tuple[str, str]], list[str], list[str]] | None:
+    """Split GNU parallel's argv into (options, template, input sources)."""
+    parsed = _parse_options(
+        args,
+        short_flags="0kuqrmXtpxvhV",
+        short_values="jnNaSLPIdsECJ",
+        short_optional="iel",
+        long_flags=_PARALLEL_LONG_FLAGS,
+        long_values=_PARALLEL_LONG_VALUES,
+        abbreviate=False,
+        permute=False,
+    )
+    if parsed is None:
+        return None
+    options, words = parsed
+    start = next(
+        (i for i, word in enumerate(words) if word in _PARALLEL_SOURCES), len(words)
+    )
+    return options, words[:start], words[start:]
+
+
+def _unwrap_parallel(args: list[str]) -> list[str] | None:
+    """Return what GNU parallel runs, or None if that cannot be determined."""
+    parts = _parallel_parts(args)
+    if parts is None:
+        return None
+    options, template, sources = parts
+    replacement = "{}"
+    for option, value in options:
+        if option in {"-h", "-V", "--help", "--version"}:
+            return []
+        if option in {"-I", "-i"} and value:
+            replacement = value
+    separators = [word for word in sources if word in _PARALLEL_SOURCES]
+    inputs: list[str] = []  # literal inputs; `::::` operands name files
+    literal = False
+    for word in sources:
+        if word in _PARALLEL_SOURCES:
+            literal = word in {":::", ":::+"}
+        elif literal:
+            inputs.append(word)
+    if not template or template[0].startswith(("{", replacement)):
+        # The inputs are the commands.
+        if template not in ([], [replacement]) and (
+            template[0] != replacement or separators != [":::"]
+        ):
+            return None
+        if not sources:
+            return ["sh"]  # stdin supplies them
+        if all(word.startswith("::::") for word in separators):
+            return []  # files supply them; scripts are not inspected
+        if separators != [":::"]:
+            return None  # combined sources: the command cannot be told
+        text = " ".join(template) or replacement
+        return ["sh", "-c", "\n".join(text.replace(replacement, w) for w in inputs)]
+
+    text = " ".join(template)
+    if "{=" in text:
+        return None  # a Perl expression computes the replacement
+    placeholders = re.compile(f"{re.escape(replacement)}|{_PARALLEL_REPLACEMENT}")
+
+    # Columns and transforms (`{2}`, `{.}`) are not modelled. That is harmless
+    # for data, but not where the template can run the result as a command.
+    reshaped = any(option in {"-C", "--colsep"} for option, _ in options) or any(
+        match not in {"{}", replacement} for match in placeholders.findall(text)
+    )
+    if reshaped and placeholders.search(text) and _names(text) & _runs_arguments():
+        return None
+
+    # `-q` keeps the template's word boundaries; otherwise parallel joins them.
+    quote = any(option in {"-q", "--quote"} for option, _ in options)
+
+    def line(word: str) -> str:
+        """The command for one input: substituted, or appended to the template."""
+        if quote:
+            argv = [placeholders.sub(lambda _: word, part) for part in template]
+            return shlex.join(argv if argv != template else [*template, word])
+        quoted = shlex.quote(word)
+        substituted, count = placeholders.subn(lambda _: quoted, text)
+        return substituted if count else f"{text} {quoted}"
+
+    # Check the template alone, and with each input (`parallel bash -c ::: env`).
+    alone = shlex.join(template) if quote else text
+    return ["sh", "-c", "\n".join([alone, *map(line, inputs)])]
+
+
+# Wrappers whose options must all be understood: None means refuse.
+_STRICT_WRAPPERS: dict[str, Callable[[list[str]], list[str] | None]] = {
+    "su": partial(_unwrap_su, runuser=False),
+    "runuser": partial(_unwrap_su, runuser=True),
+    "watch": _unwrap_watch,
+    "parallel": _unwrap_parallel,
+}
 
 
 _COMMAND_STRING_FLAG = re.compile(r"-[A-Za-z]*?c(.*)", re.DOTALL)
@@ -234,10 +515,12 @@ def _command_string(args: list[str], *, wrapper: str) -> str | None:
                 return None
             lock_seen = True
             continue
-        if arg == "--command":
+        option, equals, value = arg.partition("=")
+        # getopt accepts abbreviations; `--com` is unambiguous for both tools.
+        if option.startswith("--com") and "--command".startswith(option):
+            if equals:
+                return value
             return args[index + 1] if index + 1 < len(args) else None
-        if arg.startswith("--command="):
-            return arg.split("=", 1)[1]
         if not arg.startswith("--") and (match := _COMMAND_STRING_FLAG.fullmatch(arg)):
             if attached := match.group(1):
                 return attached
@@ -272,16 +555,13 @@ def _unwrap(words: list[str]) -> list[str]:
             name in _STRING_WRAPPERS
             and (script := _command_string(args, wrapper=name)) is not None
         ):
-            selected_shell = "sh"
-            if name in {"su", "runuser"}:
-                for index, arg in enumerate(args):
-                    if arg in {"-c", "--command", "--"}:
-                        break
-                    if arg in {"-s", "--shell"} and index + 1 < len(args):
-                        selected_shell = args[index + 1]
-                    elif arg.startswith("--shell="):
-                        selected_shell = arg.split("=", 1)[1]
-            return [selected_shell, "-c", script]
+            return ["sh", "-c", script]
+        if name in _STRICT_WRAPPERS:
+            inner = _STRICT_WRAPPERS[name](args)
+            if inner is None:
+                return words  # `_command_reason` refuses it
+            words = inner
+            continue
         if name == "find":
             actions = _find_exec_commands(args)
             if len(actions) == 1:
@@ -407,6 +687,8 @@ def _command_reason(words: list[str], depth: int, shell: str) -> str | None:
     if not words:
         return None
     name, args = PurePosixPath(words[0]).name, words[1:]
+    if name in _STRICT_WRAPPERS and _STRICT_WRAPPERS[name](args) is None:
+        return _UNPARSED_REASON
     if name == "find":
         # `_unwrap` leaves a find with several actions intact: every action runs.
         for action in _find_exec_commands(args):
@@ -531,6 +813,30 @@ def _prints_secret_expansion(node: "Node") -> bool:
                 return True
         pending.extend(child.named_children)
     return False
+
+
+def _plain_template(template: list[str]) -> bool:
+    """True when a parallel template is one ordinary command with data inputs."""
+    text = " ".join(template)
+    if not re.match(r"[\w./+-]+(\s|$)", text) or re.search(r"[;&|`()\n]", text):
+        return False  # a replacement, assignment or second command
+    return not _names(text) & _runs_arguments()
+
+
+def _parallel_may_print(words: list[str]) -> bool:
+    """True when `parallel` may hand its expanded inputs to echo/printf.
+
+    The outer shell expands `parallel echo ::: "$API_KEY"` before parallel
+    runs, which the rebuilt (quoted) command line no longer shows.
+    """
+    for index, word in enumerate(words):
+        if PurePosixPath(word).name == "parallel":
+            parts = _parallel_parts(words[index + 1 :])
+            if parts is not None and _plain_template(parts[1]):
+                words = [word, *parts[1]]  # the inputs are only its data
+            break
+    names = _names(" ".join(words))
+    return "parallel" in names and bool({"echo", "printf"} & names)
 
 
 def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None:
@@ -690,7 +996,7 @@ def credential_output_reason(
             if any(
                 action and PurePosixPath(action[0]).name in {"echo", "printf"}
                 for action in actions
-            ):
+            ) or _parallel_may_print(raw_words):
                 if _prints_secret_expansion(node):
                     return _REASON
             span = (node.start_byte, node.end_byte, node.type)
