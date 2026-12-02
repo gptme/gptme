@@ -2194,6 +2194,23 @@ def api_conversation_put(conversation_id: str):
     except ValueError as exc:
         return flask.jsonify({"error": str(exc)}), 400
 
+    # A secret supplied at creation for a server the user/project config owns
+    # would be stripped on save (see _mcp_secret_override_error).
+    if request_config.mcp is not None:
+        try:
+            project = get_project_config(request_config.workspace)
+        except OSError:
+            project = None
+        mcp_override_error = _mcp_secret_override_error(
+            request_config.mcp,
+            None,
+            mcp_servers_by_name(
+                project.mcp if project else None, load_user_config().mcp
+            ),
+        )
+        if mcp_override_error:
+            return flask.jsonify({"error": mcp_override_error}), 400
+
     # Create the log directory atomically to avoid TOCTOU race
     try:
         logdir.mkdir(parents=True)
@@ -3594,16 +3611,15 @@ def api_conversation_config_patch(conversation_id: str):
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
 
-        if _mcp_patch_is_inherit_default(request_config.mcp):
-            stored_mcp = ChatConfig.from_logdir(logdir, create_workspace=False).mcp
-            if stored_mcp is None:
-                request_config.mcp = None
+        stored_mcp = ChatConfig.from_logdir(logdir, create_workspace=False).mcp
+        if _mcp_patch_is_inherit_default(request_config.mcp) and stored_mcp is None:
+            request_config.mcp = None
 
         if request_config.mcp is not None:
             project = get_project_config(request_config.workspace)
             mcp_override_error = _mcp_secret_override_error(
                 request_config.mcp,
-                ChatConfig.from_logdir(logdir, create_workspace=False).mcp,
+                stored_mcp,
                 mcp_servers_by_name(
                     project.mcp if project else None, load_user_config().mcp
                 ),

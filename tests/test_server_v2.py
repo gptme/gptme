@@ -6577,6 +6577,36 @@ def test_v2_conversation_config_patch_rejects_inherited_secret_override(
     assert stored.mcp.servers[0].env["SEARCH_API_KEY"] == "conv-key"
 
 
+def test_v2_new_conversation_rejects_inherited_secret_override(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """Creation refuses a secret the user/project config owns instead of dropping it."""
+    response = client.put(
+        "/api/v2/conversations/test-put-mcp-override",
+        json={
+            "messages": [],
+            "config": {
+                "chat": {"name": "conv"},
+                "mcp": {
+                    "enabled": True,
+                    "servers": [
+                        {
+                            "name": "search",
+                            "command": "uvx",
+                            "args": ["mcp-search"],
+                            "env": {"SEARCH_API_KEY": "conv-key", "REGION": "eu"},
+                        }
+                    ],
+                },
+            },
+        },
+    )
+    assert response.status_code == 400, response.get_json()
+    body = response.get_json()
+    assert isinstance(body, dict)
+    assert "SEARCH_API_KEY" in body["error"]
+
+
 def test_v2_conversation_config_redacts_stored_mcp_secrets(
     client: FlaskClient, mcp_empty_user_config
 ):
