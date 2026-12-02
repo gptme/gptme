@@ -1652,3 +1652,12 @@ def test_literal_dollar_directory_keeps_its_scan_share(
 
     monkeypatch.setattr(_secret_reach.os, "scandir", OrderedScan)
     assert _find_secret_path_in_cmd(f"grep -r TOKEN big {operand}") is not None
+
+
+def test_substitution_read_resolves_concatenated_quoted_link(
+    linked_workspace: Path,
+) -> None:
+    assert (
+        _find_secret_path_in_cmd('echo "$(< "./notes".txt)"', linked_workspace)
+        is not None
+    )

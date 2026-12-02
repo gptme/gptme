@@ -205,6 +205,8 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
             if word in {":::", "::::", ":::+", "::::+"}:
                 rest = rest[:index]
                 break
+        if rest:
+            return ["sh", "-c", " ".join(rest)]
     if name == "timeout" and rest and _TIMEOUT_DURATION.fullmatch(rest[0]):
         # DURATION is required and always starts with a number (`5`, `0.5s`,
         # `.5s`, `1h30m`). Without one timeout rejects the invocation, so keep
@@ -270,7 +272,16 @@ def _unwrap(words: list[str]) -> list[str]:
             name in _STRING_WRAPPERS
             and (script := _command_string(args, wrapper=name)) is not None
         ):
-            return ["sh", "-c", script]
+            selected_shell = "sh"
+            if name in {"su", "runuser"}:
+                for index, arg in enumerate(args):
+                    if arg in {"-c", "--command", "--"}:
+                        break
+                    if arg in {"-s", "--shell"} and index + 1 < len(args):
+                        selected_shell = args[index + 1]
+                    elif arg.startswith("--shell="):
+                        selected_shell = arg.split("=", 1)[1]
+            return [selected_shell, "-c", script]
         if name == "find":
             actions = _find_exec_commands(args)
             if len(actions) == 1:

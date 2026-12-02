@@ -345,7 +345,7 @@ def _substitution_read_secret(cmd: str, workspace: Path | None) -> str | None:
             token = shlex.split(operand)[0]
         except (ValueError, IndexError):
             token = operand.strip("'\"")
-        if _is_secret_path(token, workspace) or _links_to_secret(operand, workspace):
+        if _is_secret_path(token, workspace) or _links_to_secret(token, workspace):
             return operand
     return None
 
