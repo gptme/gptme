@@ -12,10 +12,13 @@ import logging
 import re
 import xml.etree.ElementTree as ET
 
+import pytest
+
 from gptme.llm.llm_anthropic import _spec2tool as _anthropic_spec2tool
 from gptme.llm.llm_openai import _spec2tool as _openai_spec2tool
 from gptme.llm.models.types import ModelMeta
 from gptme.llm.openai_responses import _tool_spec_to_responses_tool
+from gptme.tools import base as tools_base
 from gptme.tools.base import (
     LONG_TOOL_DESCRIPTION_NOTICE,
     MAX_TOOL_DESCRIPTION_LENGTH,
@@ -26,6 +29,12 @@ from gptme.tools.base import (
 )
 
 LONG = "A" * (MAX_TOOL_DESCRIPTION_LENGTH + 500)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_long_description_notes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The once-per-tool notice is process-global; give each test a clean slate."""
+    monkeypatch.setattr(tools_base, "_noted_long_descriptions", set())
 
 
 def _openai_model() -> ModelMeta:
