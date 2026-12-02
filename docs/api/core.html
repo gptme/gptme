@@ -1153,11 +1153,14 @@ gets <code class="docutils literal notranslate"><span class="pre">msg</span></co
 <dd><p>Apply <code class="docutils literal notranslate"><span class="pre">fn</span></code> to the messages of every stored copy of the current branch.</p>
 <p>The copies are the branch, its lossless archive and its compacted
 views. Views do not record the branch they project, so an inactive
-view is updated only when main is the only branch (every view is then
-main’s); otherwise only the active view is. Writing through
-<code class="docutils literal notranslate"><span class="pre">self.log</span></code> alone reaches only the active view, so a change made
-under a view would be lost when the conversation later runs on full
-history. <code class="docutils literal notranslate"><span class="pre">fn</span></code> gets one copy’s messages and returns them, reusing the
+view is updated only when the current branch is main and main is the
+only user branch (every view is then main’s); edit/undo backup
+branches are ignored for that check, and running on a backup itself
+must not rewrite main’s views. Otherwise only the active view is.
+Writing through <code class="docutils literal notranslate"><span class="pre">self.log</span></code> alone reaches only the active view, so
+a change made under a view would be lost when the conversation later
+runs on full history.
+<code class="docutils literal notranslate"><span class="pre">fn</span></code> gets one copy’s messages and returns them, reusing the
 message objects it leaves alone. No backup branch is saved. Writes
 when <code class="docutils literal notranslate"><span class="pre">write</span></code> is true, and returns whether anything changed.</p>
 </dd></dl>
