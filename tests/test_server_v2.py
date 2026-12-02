@@ -6563,6 +6563,47 @@ def test_v2_conversation_config_patch_disables_inherited_mcp(
     assert Config.from_logdir(logdir).mcp.enabled is False
 
 
+def test_v2_conversation_config_patch_switch_override_keeps_inherited_servers(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """A switch-only override must not silently drop inherited servers.
+
+    The webui sends the whole ``mcp`` block when any switch changes, and
+    inherited servers are listed read-only so the form carries no server rows.
+    Storing that block verbatim would end inheritance with an empty server
+    list even though the user only toggled a switch.
+    """
+    from gptme.config import Config
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    logdir = get_logs_dir() / conversation_id
+    assert Config.from_logdir(logdir).mcp.enabled is True
+
+    response = client.patch(
+        url, json={"mcp": {"enabled": True, "auto_start": True, "servers": []}}
+    )
+    assert response.status_code == 200, response.get_json()
+
+    merged = Config.from_logdir(logdir)
+    assert merged.mcp.enabled is True
+    assert merged.mcp.auto_start is True
+    assert {server.name for server in merged.mcp.servers} == {"search", "remote"}
+
+    # The same holds for the webui's "auto-start off" payload: the stored
+    # block has no servers of its own, so the effective config still merges the
+    # inherited ones.
+    response = client.patch(
+        url, json={"mcp": {"enabled": True, "auto_start": False, "servers": []}}
+    )
+    assert response.status_code == 200, response.get_json()
+    merged = Config.from_logdir(logdir)
+    assert merged.mcp.enabled is True
+    assert merged.mcp.auto_start is False
+    assert {server.name for server in merged.mcp.servers} == {"search", "remote"}
+
+
 def test_v2_conversation_config_reports_inherited_mcp(
     client: FlaskClient, mcp_conv_config_file
 ):
