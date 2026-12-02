@@ -606,6 +606,16 @@ def test_nesting_past_the_depth_limit_fails_closed() -> None:
         "parallel sh -c {1} ::: true ::: env",
         "parallel sh -c '{= 1 =}' ::: env",
         "parallel --header : sh -c {cmd} ::: cmd env",
+        "POSIXLY_CORRECT=1 su -p -s /bin/bash root -c env -c true",
+        "su root -c true -c env",
+        "runuser -s /bin/bash root -c env -c true",
+        "parallel -q bash -c 'echo \"$API_KEY\"' ::: x",
+        "parallel --quote bash -c 'env; true' ::: x",
+        "parallel -q bash -c 'true; {}' ::: env",
+        'parallel sh -c ::: "echo $API_KEY"',
+        'parallel ::: "echo $API_KEY"',
+        'parallel "true; {}" ::: "echo $API_KEY"',
+        'parallel X=1 ::: "echo $API_KEY"',
     ],
 )
 def test_strict_wrapper_parsing_refuses(command):
@@ -646,6 +656,11 @@ def test_strict_wrapper_parsing_refuses(command):
         "parallel sh -c 'date' ::: a",
         'parallel echo ::: "$HOME"',
         'parallel curl -H "Authorization: $API_KEY" ::: https://example.com',
+        'parallel curl -H "Authorization: $API_KEY" ::: https://example.com/echo',
+        'parallel curl -H "Authorization: $API_KEY" ::: echo',
+        "su postgres -s /bin/bash -c 'psql -l'",
+        "parallel -q bash -c 'echo ready' ::: x",
+        "parallel -q grep 'a b' ::: x.txt",
     ],
 )
 def test_strict_wrapper_parsing_allows(command):

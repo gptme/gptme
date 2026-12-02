@@ -275,6 +275,21 @@ _SU_LONG_VALUES = frozenset(
 
 def _unwrap_su(args: list[str], *, runuser: bool) -> list[str] | None:
     """Return what su/runuser runs, or None if that cannot be determined."""
+    command = _read_su(args, runuser=runuser, permute=True)
+    # POSIXLY_CORRECT ends su's options at the user, so a later `-c` is the
+    # shell's. It can be set anywhere in the environment: check both readings.
+    posix = _read_su(args, runuser=runuser, permute=False)
+    if command is None or posix is None:
+        return None
+    if command == posix or not posix:
+        return command
+    if not command:
+        return posix
+    return ["sh", "-c", f"{shlex.join(command)}\n{shlex.join(posix)}"]
+
+
+def _read_su(args: list[str], *, runuser: bool, permute: bool) -> list[str] | None:
+    """Return what su/runuser runs under one option-parsing mode."""
     parsed = _parse_options(
         args,
         short_flags="flmpPThV",
@@ -282,7 +297,7 @@ def _unwrap_su(args: list[str], *, runuser: bool) -> list[str] | None:
         long_flags=_SU_LONG_FLAGS,
         long_values=_SU_LONG_VALUES | ({"--user"} if runuser else set()),
         abbreviate=True,
-        permute=True,
+        permute=permute,
     )
     if parsed is None:
         return None
@@ -301,7 +316,6 @@ def _unwrap_su(args: list[str], *, runuser: bool) -> list[str] | None:
         # An unknown shell runs code this policy cannot read (`-s /usr/bin/env`).
         return None
     if command is not None:
-        # Even beside `--help`: under POSIXLY_CORRECT a later one is the shell's.
         return [shell, "-c", command]
     if {option for option, _ in options} & {"-h", "-V", "--help", "--version"}:
         return []
@@ -379,8 +393,10 @@ def _runs_arguments() -> set[str]:
     }
 
 
-def _unwrap_parallel(args: list[str]) -> list[str] | None:
-    """Return what GNU parallel runs, or None if that cannot be determined."""
+def _parallel_parts(
+    args: list[str],
+) -> tuple[list[tuple[str, str]], list[str], list[str]] | None:
+    """Split GNU parallel's argv into (options, template, input sources)."""
     parsed = _parse_options(
         args,
         short_flags="0kuqrmXtpxvhV",
@@ -394,16 +410,24 @@ def _unwrap_parallel(args: list[str]) -> list[str] | None:
     if parsed is None:
         return None
     options, words = parsed
+    start = next(
+        (i for i, word in enumerate(words) if word in _PARALLEL_SOURCES), len(words)
+    )
+    return options, words[:start], words[start:]
+
+
+def _unwrap_parallel(args: list[str]) -> list[str] | None:
+    """Return what GNU parallel runs, or None if that cannot be determined."""
+    parts = _parallel_parts(args)
+    if parts is None:
+        return None
+    options, template, sources = parts
     replacement = "{}"
     for option, value in options:
         if option in {"-h", "-V", "--help", "--version"}:
             return []
         if option in {"-I", "-i"} and value:
             replacement = value
-    start = next(
-        (i for i, word in enumerate(words) if word in _PARALLEL_SOURCES), len(words)
-    )
-    template, sources = words[:start], words[start:]
     separators = [word for word in sources if word in _PARALLEL_SOURCES]
     inputs: list[str] = []  # literal inputs; `::::` operands name files
     literal = False
@@ -444,14 +468,21 @@ def _unwrap_parallel(args: list[str]) -> list[str] | None:
     ):
         return None
 
+    # `-q` keeps the template's word boundaries; otherwise parallel joins them.
+    quote = any(option in {"-q", "--quote"} for option, _ in options)
+
     def line(word: str) -> str:
         """The command for one input: substituted, or appended to the template."""
+        if quote:
+            argv = [placeholders.sub(lambda _: word, part) for part in template]
+            return shlex.join(argv if argv != template else [*template, word])
         quoted = shlex.quote(word)
         substituted, count = placeholders.subn(lambda _: quoted, text)
         return substituted if count else f"{text} {quoted}"
 
     # Check the template alone, and with each input (`parallel bash -c ::: env`).
-    return ["sh", "-c", "\n".join([text, *map(line, inputs)])]
+    alone = shlex.join(template) if quote else text
+    return ["sh", "-c", "\n".join([alone, *map(line, inputs)])]
 
 
 # Wrappers whose options must all be understood: None means refuse.
@@ -782,12 +813,28 @@ def _prints_secret_expansion(node: "Node") -> bool:
     return False
 
 
+def _plain_template(template: list[str]) -> bool:
+    """True when a parallel template is one ordinary command with data inputs."""
+    text = " ".join(template)
+    if not re.match(r"[\w./+-]+(\s|$)", text) or re.search(r"[;&|`()\n]", text):
+        return False  # a replacement, assignment or second command
+    return not any(
+        PurePosixPath(word).name in _runs_arguments() for word in text.split()
+    )
+
+
 def _parallel_may_print(words: list[str]) -> bool:
     """True when `parallel` may hand its expanded inputs to echo/printf.
 
     The outer shell expands `parallel echo ::: "$API_KEY"` before parallel
     runs, which the rebuilt (quoted) command line no longer shows.
     """
+    for index, word in enumerate(words):
+        if PurePosixPath(word).name == "parallel":
+            parts = _parallel_parts(words[index + 1 :])
+            if parts is not None and _plain_template(parts[1]):
+                words = [word, *parts[1]]  # the inputs are only its data
+            break
     names = [PurePosixPath(word).name for word in " ".join(words).split()]
     return "parallel" in names and bool({"echo", "printf"} & set(names))
 
