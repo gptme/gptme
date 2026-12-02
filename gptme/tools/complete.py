@@ -968,6 +968,21 @@ def _unparsed_fence_hint(content: str) -> str:
     )
 
 
+def _ends_in_open_fence(content: str) -> bool:
+    """Whether the text ends inside a fenced code block.
+
+    A fence closes at a line of at least as many backticks and nothing else, so
+    a closed block earlier in the reply doesn't hide a cut-off one at its end.
+    """
+    open_ticks = 0
+    for ticks, rest in re.findall(r"(?m)^(`{3,})(.*)$", content):
+        if not open_ticks:
+            open_ticks = len(ticks)
+        elif len(ticks) >= open_ticks and not rest.strip():
+            open_ticks = 0
+    return open_ticks > 0
+
+
 def _cut_off_call_hint(content: str) -> str:
     """Explain a zero-tool-call reply that ends inside an unfinished tool call.
 
@@ -976,12 +991,9 @@ def _cut_off_call_hint(content: str) -> str:
     close. Neither parses, so nothing ran, and the generic nudge gives the model
     no reason to split up the oversized call.
     """
-    from ..codeblock import Codeblock
     from .base import find_json_end, get_tool_format, toolcall_re
 
-    if len(re.findall(r"(?m)^`{3,}", content)) == 1 and not (
-        Codeblock.iter_from_markdown(content)
-    ):
+    if _ends_in_open_fence(content):
         what = "a code block that has no closing fence"
     elif get_tool_format() == "tool" and any(
         find_json_end(content, match.start(3)) is None

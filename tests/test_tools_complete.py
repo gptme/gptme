@@ -1365,6 +1365,13 @@ class TestAutoReplyHook:
                 "Rewriting the file.\n\n```save out.txt\nline 1\nline 2\nline 3 of a",
             ),
             (
+                "markdown",
+                (
+                    "Plan:\n```text\nstep 1\n```\n\nNow writing.\n\n"
+                    "```save out.txt\nline 1\nline 2\nline 3 of a"
+                ),
+            ),
+            (
                 "tool",
                 (
                     "Rewriting the file.\n"
