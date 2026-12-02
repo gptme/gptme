@@ -614,6 +614,20 @@ class TestMCPServe:
             tool_names=["shell", "ipython"], workspace=None
         )
 
+    def test_serve_with_agent_profile(self, mocker):
+        """Test that --profile agent exposes the coding-agent tool set."""
+        mock_server = Mock()
+        mock_create = mocker.patch(
+            "gptme.mcp.server.GptmeMCPServer", return_value=mock_server
+        )
+
+        runner = CliRunner()
+        result = runner.invoke(main, ["mcp", "serve", "--profile", "agent"])
+        assert result.exit_code == 0
+        mock_create.assert_called_once_with(
+            tool_names=["ask_model", "search_chats"], workspace=None
+        )
+
     def test_serve_with_workspace(self, mocker, tmp_path):
         """Test that --workspace is passed to the server."""
         mock_server = Mock()
