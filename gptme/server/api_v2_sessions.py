@@ -649,8 +649,16 @@ def api_conversation_step(conversation_id: str):
                 # so clients that never set it are not stuck on a 400.
                 if effort_provided:
                     return flask.jsonify({"error": str(exc)}), 400
-                chat_config.reasoning_effort = ""
-                effort_reset = True
+                # ACP does not consume the conversation's reasoning effort: the
+                # transport never receives chat_config.reasoning_effort. So an
+                # inherited effort the server-default model cannot represent is
+                # not a reason to clear the conversation-wide setting here.
+                # Clear only when the step or the conversation pins a model (or
+                # the step is non-ACP), where the saved effort would be invalid
+                # for the model that actually runs.
+                if not (use_acp or session.use_acp) or model or chat_config.model:
+                    chat_config.reasoning_effort = ""
+                    effort_reset = True
         changed_fields = []
         if model_changed:
             chat_config.model = model
