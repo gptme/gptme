@@ -117,8 +117,10 @@ def test_off_main_thread_is_a_no_op() -> None:
 
 SHUTDOWN_WITH_WORKER = textwrap.dedent(
     """
-    import signal, sys, threading, time
+    import signal, sys, threading
     from gptme.tui import main as tui_main
+
+    tui_main.SHUTDOWN_SIGINT_GRACE_S = float(sys.argv[1])
 
     def ready():
         # threading runs these hooks in reverse registration order, so this
@@ -128,8 +130,10 @@ SHUTDOWN_WITH_WORKER = textwrap.dedent(
 
     threading._register_atexit(ready)
     # A non-daemon worker that outlives main(): Python joins it at shutdown,
-    # before atexit callbacks run.
-    threading.Thread(target=time.sleep, args=(1.5,)).start()
+    # before atexit callbacks run. It blocks until the parent closes stdin,
+    # which the parent does only after sending SIGINT, so the signal always
+    # lands during the join.
+    threading.Thread(target=sys.stdin.read).start()
     with tui_main._quiet_sigint_during_shutdown():
         pass
     sys.exit(0)
@@ -137,10 +141,18 @@ SHUTDOWN_WITH_WORKER = textwrap.dedent(
 )
 
 
-def test_ctrl_c_while_joining_threads_is_quiet() -> None:
-    """End to end: a reflexive Ctrl+C during the thread join prints nothing."""
+@pytest.mark.parametrize(
+    ("grace", "returncode"),
+    [
+        (60.0, 0),  # reflexive press inside the grace period: ignored
+        (0.0, 130),  # late press: shutdown looks stuck, exit at once
+    ],
+)
+def test_ctrl_c_while_joining_threads_is_quiet(grace: float, returncode: int) -> None:
+    """End to end: Ctrl+C while Python joins a worker at exit prints nothing."""
     proc = subprocess.Popen(
-        [sys.executable, "-c", SHUTDOWN_WITH_WORKER],
+        [sys.executable, "-c", SHUTDOWN_WITH_WORKER, str(grace)],
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -149,6 +161,6 @@ def test_ctrl_c_while_joining_threads_is_quiet() -> None:
     # Sent only once the shutdown hook has run, while the worker is joined.
     assert proc.stdout.readline().strip() == "joining"
     proc.send_signal(signal.SIGINT)
-    _, err = proc.communicate(timeout=30)
-    assert proc.returncode == 0, err
+    _, err = proc.communicate(timeout=30)  # closes stdin, releasing the worker
+    assert proc.returncode == returncode, err
     assert "Traceback" not in err and "KeyboardInterrupt" not in err
