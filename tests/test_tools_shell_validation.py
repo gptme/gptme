@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from gptme.tools.shell_flags import flags_permitted
 from gptme.tools.shell_validation import (
     _find_heredoc_regions,
     _find_quotes,
@@ -961,19 +962,35 @@ class TestSensitiveArgs:
     @pytest.mark.parametrize(
         "cmd",
         [
-            "cat x\\ # ~/.ssh/id_rsa",
-            "head x\\ # ~/.netrc",
-            "cat x\\ # /etc/shadow",
-            "grep -r x\\ # ~",
-            "cat \\;# /etc/shadow",
+            # A forbidden *flag* hidden behind the literal ``#``: bash runs it,
+            # so the splitter must not truncate the line before it. These are
+            # the cases the ``_split_lines`` fix actually changes — reverting
+            # that hunk makes every one of them fail.
+            "sort x\\ # -o payload.sh data.txt",
+            "sort x\\ # --output=payload.sh data.txt",
+            "sort x\\ # --compress-program=sh data.txt",
+            "tree .\\ # -o payload.sh",
+            "find . x\\ # -fprint payload.txt",
+            "rg pat\\ # --pre sh",
         ],
     )
-    def test_hash_after_escaped_separator_is_not_a_comment(self, cmd):
+    def test_forbidden_flag_after_escaped_separator_is_not_allowlisted(self, cmd):
         """Bash starts a comment only at a word start; ``x\\ #`` is one word."""
+        assert not flags_permitted(cmd)
+        assert not is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        ["cat x\\ # ~/.ssh/id_rsa", "cat \\;# /etc/shadow"],
+    )
+    def test_operand_after_escaped_separator_is_not_allowlisted(self, cmd):
+        """End-to-end: the operand is still validated, not dropped as a comment."""
         assert not is_allowlisted(cmd)
 
     def test_real_comment_still_ignored(self):
         assert is_allowlisted("cat notes.txt # ~/.ssh/id_rsa")
+        # A genuine comment may name forbidden flags without forcing a prompt.
+        assert flags_permitted("sort notes.txt # -o payload.sh")
 
     # #3806: relative paths bypass sensitive-path check via cd + semicolon
     def test_cd_ssh_semicolon_cat_not_allowlisted(self):
