@@ -1,7 +1,9 @@
 """CLI commands for MCP (Model Context Protocol) server management."""
 
+import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import click
 
@@ -117,15 +119,63 @@ def _echo_imported(imported: list[ImportedServer]) -> None:
     click.echo(f"   Set {IMPORT_ENV_VAR}=0 to stop importing them.")
 
 
+def _list_payload(config: Config) -> dict[str, Any]:
+    """Structured listing of configured and imported MCP servers.
+
+    Names, types and sources only. Commands, args, env, headers and URLs are
+    omitted so another client's secrets never leave the process. Connection
+    health is left to ``mcp test``: this payload is for scripting and the
+    webui, which must not spawn servers as a side effect of listing them.
+    """
+    imported = get_imported_servers(config)
+    return {
+        "enabled": bool(config.mcp.enabled),
+        "servers": [
+            {
+                "name": server.name,
+                "type": "http" if server.is_http else "stdio",
+                "enabled": bool(server.enabled),
+                "origin": "configured",
+                "sources": _server_sources(config, server.name),
+            }
+            for server in config.mcp.servers
+        ],
+        "imported": [
+            {
+                "name": entry.config.name,
+                "type": "http" if entry.config.is_http else "stdio",
+                "origin": "imported",
+                "client": entry.client,
+                "source": entry.source,
+            }
+            for entry in imported
+        ],
+    }
+
+
 @mcp.command("list")
-def mcp_list():
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print configured and imported servers as JSON. "
+    "Names and sources only; does not connect.",
+)
+def mcp_list(as_json: bool):
     """List MCP servers and check their connection health.
 
     Servers configured in other MCP clients (Claude Code, Codex, Cursor,
     Claude Desktop) are listed too, without connecting to them.
+
+    ``--json`` is a read-only listing (no connection tests, no prompts) for
+    scripting and the webui.
     """
 
     config = Config.from_workspace(Path.cwd())
+    if as_json:
+        click.echo(json.dumps(_list_payload(config), indent=2))
+        return
+
     imported = get_imported_servers(config)
 
     if not config.mcp.enabled:
