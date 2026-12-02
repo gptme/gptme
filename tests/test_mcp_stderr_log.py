@@ -123,3 +123,18 @@ def test_stdio_server_stderr_goes_to_log(
     assert not errlog._thread.is_alive()
     assert "[fixture-mcp]" not in capfd.readouterr().err
     assert "[fixture-mcp] starting" in (state_dir / "fixture.log").read_text()
+
+
+def test_unwritable_log_is_drained_and_discarded(
+    state_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The log directory path is a file, so the log cannot be opened.
+    state_dir.parent.mkdir(parents=True)
+    state_dir.write_text("not a directory")
+    errlog = _StdioServerErrlog("blocked")
+    # Far more than a pipe buffer: the pump must keep draining, or the
+    # writer (the server) would block.
+    errlog.writer.write("x" * (256 * 1024))
+    errlog.writer.flush()
+    _drain(errlog)
+    assert "cannot write MCP stderr log" in caplog.text
