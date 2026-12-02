@@ -11,10 +11,10 @@
 <meta property="og:type" content="website" />
 <meta property="og:url" content="https://gptme.org/docs/cli/gptme-mcp-server.html" />
 <meta property="og:site_name" content="gptme" />
-<meta property="og:description" content="Expose gptme tools as an MCP server over stdio. Connect this server to Claude Desktop, Cursor, or any MCP-compatible client. Claude Desktop config (~/.claude/claude_desktop_config.json):,{, “mcpSer..." />
+<meta property="og:description" content="Expose gptme tools as an MCP server over stdio. Connect this server to Claude Desktop, Cursor, or any MCP-compatible client. For a coding agent such as Claude Code, use--profile agent. Claude Deskt..." />
 <meta property="og:image" content="https://gptme.org/media/logo.png" />
 <meta property="og:image:alt" content="gptme logo" />
-<meta name="description" content="Expose gptme tools as an MCP server over stdio. Connect this server to Claude Desktop, Cursor, or any MCP-compatible client. Claude Desktop config (~/.claude/claude_desktop_config.json):,{, “mcpSer..." />
+<meta name="description" content="Expose gptme tools as an MCP server over stdio. Connect this server to Claude Desktop, Cursor, or any MCP-compatible client. For a coding agent such as Claude Code, use--profile agent. Claude Deskt..." />
 
     <title>gptme-mcp-server &#8212; gptme</title>
   
@@ -647,7 +647,8 @@
   <section id="gptme-mcp-server">
 <h1>gptme-mcp-server<a class="headerlink" href="#gptme-mcp-server" title="Link to this heading">#</a></h1>
 <p>Expose gptme tools as an MCP server over stdio.</p>
-<p>Connect this server to Claude Desktop, Cursor, or any MCP-compatible client.</p>
+<p>Connect this server to Claude Desktop, Cursor, or any MCP-compatible client.
+For a coding agent such as Claude Code, use <code class="docutils literal notranslate"><span class="pre">--profile</span> <span class="pre">agent</span></code>.</p>
 <div class="line-block">
 <div class="line">Claude Desktop config (~/.claude/claude_desktop_config.json):</div>
 <div class="line-block">
@@ -673,9 +674,20 @@
 </div>
 <p class="rubric">Options</p>
 <dl class="std option">
+<dt class="sig sig-object std" id="cmdoption-gptme-mcp-server-profile">
+<span class="sig-name descname"><span class="pre">--profile</span></span><span class="sig-prename descclassname"> <span class="pre">&lt;profile&gt;</span></span><a class="headerlink" href="#cmdoption-gptme-mcp-server-profile" title="Link to this definition">#</a></dt>
+<dd><p>Tool preset. ‘default’ (shell,ipython,save,append,read) suits clients without a shell, like Claude Desktop. ‘agent’ (ask_model,search_chats) suits coding agents like Claude Code, Codex and Cursor, which already have their own shell and file tools.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Options<span class="colon">:</span></dt>
+<dd class="field-odd"><p>default | agent</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="std option">
 <dt class="sig sig-object std" id="cmdoption-gptme-mcp-server-tools">
 <span class="sig-name descname"><span class="pre">--tools</span></span><span class="sig-prename descclassname"> <span class="pre">&lt;TOOLS&gt;</span></span><a class="headerlink" href="#cmdoption-gptme-mcp-server-tools" title="Link to this definition">#</a></dt>
-<dd><p>Comma-separated list of tools to expose. Default: shell,ipython,save,append,read</p>
+<dd><p>Comma-separated list of tools to expose; overrides –profile.</p>
 </dd></dl>
 
 <dl class="std option">

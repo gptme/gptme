@@ -929,9 +929,24 @@ gptme-util<span class="w"> </span>mcp<span class="w"> </span>serve<span class="w
 </div>
 <p>Options:</p>
 <ul class="simple">
-<li><p><code class="docutils literal notranslate"><span class="pre">--tools</span></code>: Comma-separated tool names to expose. Default: <code class="docutils literal notranslate"><span class="pre">shell,ipython,save,append,read</span></code>. <code class="docutils literal notranslate"><span class="pre">subagent</span></code> and <code class="docutils literal notranslate"><span class="pre">mcp</span></code> are always excluded.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">--profile</span></code>: Tool preset. <code class="docutils literal notranslate"><span class="pre">default</span></code> exposes <code class="docutils literal notranslate"><span class="pre">shell,ipython,save,append,read</span></code>, which suits clients without a shell such as Claude Desktop. <code class="docutils literal notranslate"><span class="pre">agent</span></code> exposes <code class="docutils literal notranslate"><span class="pre">ask_model,search_chats</span></code> for coding agents (Claude Code, Codex, Cursor), which already have their own shell and file tools; see below.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">--tools</span></code>: Comma-separated tool names to expose; overrides <code class="docutils literal notranslate"><span class="pre">--profile</span></code>. <code class="docutils literal notranslate"><span class="pre">subagent</span></code> and <code class="docutils literal notranslate"><span class="pre">mcp</span></code> are always excluded.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">--workspace</span> <span class="pre">DIR</span></code>: Working directory for all tool operations (default: current directory).</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">--log-level</span></code>: Log level sent to stderr (<code class="docutils literal notranslate"><span class="pre">DEBUG</span></code>, <code class="docutils literal notranslate"><span class="pre">INFO</span></code>, <code class="docutils literal notranslate"><span class="pre">WARNING</span></code>, <code class="docutils literal notranslate"><span class="pre">ERROR</span></code>).</p></li>
+</ul>
+<p><strong>For coding agents.</strong> Claude Code, Codex and Cursor already have a shell and file tools, so
+the default set would only add a second shell that bypasses the host’s permission rules. Use the
+<code class="docutils literal notranslate"><span class="pre">agent</span></code> profile instead, which exposes things they cannot do:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>claude<span class="w"> </span>mcp<span class="w"> </span>add<span class="w"> </span>gptme<span class="w"> </span>--<span class="w"> </span>gptme-mcp-server<span class="w"> </span>--profile<span class="w"> </span>agent
+</pre></div>
+</div>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">ask_model</span></code>: run one prompt through any model gptme is configured for (<code class="docutils literal notranslate"><span class="pre">model</span></code> as
+<code class="docutils literal notranslate"><span class="pre">provider/model</span></code>) and return the answer, for a second opinion, a cross-check or cheap fan-out.
+The model has no tools and cannot see your files, and the prompt is sent to that provider.
+Bounded: prompt up to 100,000 characters, <code class="docutils literal notranslate"><span class="pre">max_tokens</span></code> up to 8,000 (default 2,000),
+<code class="docutils literal notranslate"><span class="pre">timeout</span></code> up to 600 s (default 120 s), answer truncated at 20,000 characters.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">search_chats</span></code>: search past gptme conversation logs and return the matching excerpts.</p></li>
 </ul>
 <p>The server is <strong>session-backed</strong>: one persistent gptme session per MCP connection, so the bash shell
 retains state, the Python REPL keeps variables, and file operations share a consistent working directory

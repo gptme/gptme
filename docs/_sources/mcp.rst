@@ -290,11 +290,28 @@ Running the server manually:
 
 Options:
 
-- ``--tools``: Comma-separated tool names to expose. Default: ``shell,ipython,save,append,read``. ``subagent`` and ``mcp`` are always excluded.
+- ``--profile``: Tool preset. ``default`` exposes ``shell,ipython,save,append,read``, which suits clients without a shell such as Claude Desktop. ``agent`` exposes ``ask_model,search_chats`` for coding agents (Claude Code, Codex, Cursor), which already have their own shell and file tools; see below.
+
+- ``--tools``: Comma-separated tool names to expose; overrides ``--profile``. ``subagent`` and ``mcp`` are always excluded.
 
 - ``--workspace DIR``: Working directory for all tool operations (default: current directory).
 
 - ``--log-level``: Log level sent to stderr (``DEBUG``, ``INFO``, ``WARNING``, ``ERROR``).
+
+**For coding agents.** Claude Code, Codex and Cursor already have a shell and file tools, so
+the default set would only add a second shell that bypasses the host's permission rules. Use the
+``agent`` profile instead, which exposes things they cannot do:
+
+.. code-block:: bash
+
+    claude mcp add gptme -- gptme-mcp-server --profile agent
+
+- ``ask_model``: run one prompt through any model gptme is configured for (``model`` as
+  ``provider/model``) and return the answer, for a second opinion, a cross-check or cheap fan-out.
+  The model has no tools and cannot see your files, and the prompt is sent to that provider.
+  Bounded: prompt up to 100,000 characters, ``max_tokens`` up to 8,000 (default 2,000),
+  ``timeout`` up to 600 s (default 120 s), answer truncated at 20,000 characters.
+- ``search_chats``: search past gptme conversation logs and return the matching excerpts.
 
 The server is **session-backed**: one persistent gptme session per MCP connection, so the bash shell
 retains state, the Python REPL keeps variables, and file operations share a consistent working directory

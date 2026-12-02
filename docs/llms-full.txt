@@ -15870,11 +15870,28 @@ Running the server manually:
 
 Options:
 
-- ``--tools``: Comma-separated tool names to expose. Default: ``shell,ipython,save,append,read``. ``subagent`` and ``mcp`` are always excluded.
+- ``--profile``: Tool preset. ``default`` exposes ``shell,ipython,save,append,read``, which suits clients without a shell such as Claude Desktop. ``agent`` exposes ``ask_model,search_chats`` for coding agents (Claude Code, Codex, Cursor), which already have their own shell and file tools; see below.
+
+- ``--tools``: Comma-separated tool names to expose; overrides ``--profile``. ``subagent`` and ``mcp`` are always excluded.
 
 - ``--workspace DIR``: Working directory for all tool operations (default: current directory).
 
 - ``--log-level``: Log level sent to stderr (``DEBUG``, ``INFO``, ``WARNING``, ``ERROR``).
+
+**For coding agents.** Claude Code, Codex and Cursor already have a shell and file tools, so
+the default set would only add a second shell that bypasses the host's permission rules. Use the
+``agent`` profile instead, which exposes things they cannot do:
+
+.. code-block:: bash
+
+    claude mcp add gptme -- gptme-mcp-server --profile agent
+
+- ``ask_model``: run one prompt through any model gptme is configured for (``model`` as
+  ``provider/model``) and return the answer, for a second opinion, a cross-check or cheap fan-out.
+  The model has no tools and cannot see your files, and the prompt is sent to that provider.
+  Bounded: prompt up to 100,000 characters, ``max_tokens`` up to 8,000 (default 2,000),
+  ``timeout`` up to 600 s (default 120 s), answer truncated at 20,000 characters.
+- ``search_chats``: search past gptme conversation logs and return the matching excerpts.
 
 The server is **session-backed**: one persistent gptme session per MCP connection, so the bash shell
 retains state, the Python REPL keeps variables, and file operations share a consistent working directory
@@ -21378,7 +21395,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 309,412 source lines · 433,742 test lines · generated 2026-12-02T05:04:58+00:00
+Profile: **monorepo** · 309,779 source lines · 434,016 test lines · generated 2026-12-02T05:56:38+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21431,7 +21448,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 109,677 | 10,861 | 9% | 2026-12-02 |
+| Core | 110,044 | 10,861 | 9% | 2026-12-02 |
 | Tools | 60,756 | 0 | 0% | 2026-12-02 |
 | Web UI | 50,994 | 44,919 | 47% | 2026-12-01 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
@@ -21440,9 +21457,9 @@ Counts exclude prose and configuration files.
 | scripts | 9,189 | 0 | 0% | 2026-11-29 |
 | site | 3,238 | 130 | 4% | 2026-12-01 |
 | Desktop | 3,232 | 267 | 8% | 2026-12-01 |
-| docs | 472 | 0 | 0% | 2026-12-01 |
+| docs | 472 | 0 | 0% | 2026-12-02 |
 | .github | 88 | 0 | 0% | 2026-12-01 |
-| Tests | 0 | 377,412 | 100% | 2026-12-02 |
+| Tests | 0 | 377,686 | 100% | 2026-12-02 |
 
 # Trend (weekly git samples)
 
@@ -21455,7 +21472,7 @@ Counts exclude prose and configuration files.
 | 2026-W46 | b4420fea79 | 284,215 | 365,853 | `gptme/tui/app.py` (5,447) |
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
-| 2026-W49 | a3dad66a0b | 309,412 | 433,742 | `gptme/tui/app.py` (5,873) |
+| 2026-W49 | b1285f1458 | 309,779 | 434,016 | `gptme/tui/app.py` (5,873) |
 
 
    :parser: myst_parser.parsers.docutils_
