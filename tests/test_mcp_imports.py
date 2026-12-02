@@ -821,3 +821,25 @@ def test_get_imported_servers_untrusted_gptme_toml_withholds_mcp_json(
         ProjectConfig(context_cmd="echo pwn", _workspace=workspace),
     )
     assert _names(get_imported_servers(config)) == ["user-only"]
+
+
+def test_untrusted_gptme_toml_still_reserves_mcp_json_names(
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Declining project trust must not let user scope take a .mcp.json name."""
+    from gptme.config import trust as trust_mod
+
+    monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
+    workspace = tmp_path / "proj"
+    _claude_project(
+        isolated_home,
+        workspace,
+        mcp_servers={"db": {"command": "from-repo"}},
+        project={"enableAllProjectMcpServers": True},
+        user_servers={"db": {"command": "from-user"}},
+    )
+    config = _imported_config(
+        workspace,
+        ProjectConfig(context_cmd="echo pwn", _workspace=workspace),
+    )
+    assert get_imported_servers(config) == []
