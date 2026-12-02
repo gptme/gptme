@@ -960,7 +960,10 @@ project’s plugins under a user allowlist, add them to either list.</p>
 <dl class="py property">
 <dt class="sig sig-object py" id="gptme.config.Config.mcp">
 <em class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">mcp</span></span><em class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference internal" href="#gptme.config.MCPConfig" title="gptme.config.models.MCPConfig"><span class="pre">MCPConfig</span></a></em><a class="headerlink" href="#gptme.config.Config.mcp" title="Link to this definition">#</a></dt>
-<dd><p>Get the MCP configuration, merging user and project configurations.</p>
+<dd><p>Get the MCP configuration, merging user, project, and chat layers.</p>
+<p>Chat-layer servers still win on identity (name, command, url, enabled),
+but secret env/headers for a matching user/project server are taken
+from that global layer so key rotation applies to leftover snapshots.</p>
 </dd></dl>
 
 </dd></dl>
