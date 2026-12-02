@@ -1,0 +1,72 @@
+"""The ``acp_prompt_sent`` mark reaches copies that hold no stored prompt ID."""
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+import gptme.server.session_step as session_step
+from gptme.logmanager import Log, LogManager
+from gptme.message import Message
+
+
+def _meta(manager: LogManager) -> list[dict]:
+    return [dict(m.metadata or {}) for m in manager.log.messages if m.role == "user"]
+
+
+@pytest.fixture
+def manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LogManager:
+    """A tagged view over an untagged branch holding a stale reply.
+
+    The branch's reply references the ID before the prompt, so
+    ``_persist_acp_prompt_ids`` does not copy the ID onto the branch's prompt.
+    """
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    manager = LogManager(logdir=tmp_path / "logs" / "acp-sent")
+    prompt = Message("user", "q")
+    manager.append(
+        Message("assistant", "stale", metadata={"acp_answered_user_id": "old#0"})
+    )
+    manager.append(prompt)
+    tagged = replace(prompt, metadata={"acp_prompt_id": "old#0"})
+    manager.create_view("compacted-001", Log([Message("system", "sum"), tagged]))
+    manager.switch_view("compacted-001")
+    session_step._persist_acp_prompt_ids(manager)
+    return manager
+
+
+def test_sent_mark_reaches_untagged_prompt(manager: LogManager):
+    session_step._set_acp_prompt_sent(manager, "old#0", True)
+    manager.write()
+    # the server stops before the reply is saved; the next run is on full history
+    reloaded = LogManager.load(manager.logdir, lock=False)
+    reloaded.switch_to_master()
+
+    (meta,) = _meta(reloaded)
+    assert meta.get("acp_prompt_id") is None
+    assert meta.get("acp_prompt_sent") is True
+    # done, so it is not sent again
+    assert session_step._acp_answered_indices(reloaded.log.messages) == {0}
+
+
+def test_sent_mark_is_cleared_from_untagged_prompt(manager: LogManager):
+    session_step._set_acp_prompt_sent(manager, "old#0", True)
+    session_step._set_acp_prompt_sent(manager, "old#0", False)
+    assert "acp_prompt_sent" not in _meta(manager)[0]
+    manager.switch_to_master()
+    assert "acp_prompt_sent" not in _meta(manager)[0]
+
+
+def test_sent_mark_leaves_ambiguous_and_tagged_prompts_alone(manager: LogManager):
+    manager.switch_to_master()
+    prompt = next(m for m in manager.log.messages if m.role == "user")
+    other = replace(prompt, metadata={"acp_prompt_id": "other#0"})
+    # identical prompts: which one was sent is unknown
+    manager._branches["main"] = manager._branches["main"].append(other)
+    manager.switch_view("compacted-001")
+
+    session_step._set_acp_prompt_sent(manager, "old#0", True)
+
+    assert _meta(manager)[0].get("acp_prompt_sent") is True
+    manager.switch_to_master()
+    assert not any(m.get("acp_prompt_sent") for m in _meta(manager))

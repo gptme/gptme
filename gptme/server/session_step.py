@@ -849,22 +849,47 @@ def _set_acp_prompt_sent(manager: LogManager, prompt_id: str, sent: bool) -> Non
     view, so the mark survives a switch to full history. It does not write:
     clearing the mark must be saved together with the reply it gives way to,
     or a crash between the two writes leaves neither and the prompt runs again.
+
+    A copy whose prompt could not be given the ID (see
+    ``_persist_acp_prompt_ids``) is matched by timestamp and content instead,
+    when only one of its prompts matches.
     """
+    keys: set[tuple[datetime, str]] = set()
 
-    def update(m: Message) -> Message:
-        metadata = m.metadata or {}
-        if m.role != "user" or metadata.get("acp_prompt_id") != prompt_id:
-            return m
-        if bool(metadata.get("acp_prompt_sent")) == sent:
-            return m
-        new = metadata.copy()
-        if sent:
-            new["acp_prompt_sent"] = True
-        else:
-            new.pop("acp_prompt_sent", None)
-        return replace(m, metadata=new)
+    def collect(copy: list[Message]) -> list[Message]:
+        keys.update(
+            (m.timestamp, m.content)
+            for m in copy
+            if m.role == "user" and (m.metadata or {}).get("acp_prompt_id") == prompt_id
+        )
+        return copy
 
-    manager.update_messages(update, write=False)
+    manager.map_logs(collect, write=False)
+
+    def mark(copy: list[Message]) -> list[Message]:
+        counts = Counter((m.timestamp, m.content) for m in copy if m.role == "user")
+
+        def update(m: Message) -> Message:
+            if m.role != "user":
+                return m
+            metadata = m.metadata or {}
+            stored = metadata.get("acp_prompt_id")
+            key = (m.timestamp, m.content)
+            untagged = stored is None and key in keys and counts[key] == 1
+            if stored != prompt_id and not untagged:
+                return m
+            if bool(metadata.get("acp_prompt_sent")) == sent:
+                return m
+            new = metadata.copy()
+            if sent:
+                new["acp_prompt_sent"] = True
+            else:
+                new.pop("acp_prompt_sent", None)
+            return replace(m, metadata=new)
+
+        return [update(m) for m in copy]
+
+    manager.map_logs(mark, write=False)
 
 
 def _save_revoked_acp_reply(
