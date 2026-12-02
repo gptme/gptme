@@ -664,6 +664,74 @@ env = { SEARCH_API_KEY = "user-key", REGION = "eu" }
     assert merged_search.env["SEARCH_API_KEY"] == "user-key"
 
 
+def test_chat_mcp_save_survives_an_unreadable_global_config(
+    tmp_path: Path, monkeypatch
+):
+    """A broken workspace config must not make every save (and GET) fail.
+
+    ``ChatConfig.save()`` runs on every conversation GET via
+    ``load_or_create(...).save()``. Stripping inherited secrets needs the
+    project/user config, so an unreadable one must degrade to writing the file
+    as-is instead of raising.
+    """
+    import gptme.config.chat as chat_mod
+
+    def _raise(*args, **kwargs):
+        raise OSError("gptme.toml: Permission denied")
+
+    monkeypatch.setattr(chat_mod, "get_project_config", _raise)
+
+    logdir = tmp_path / "chat"
+    logdir.mkdir()
+    chat = ChatConfig(
+        _logdir=logdir,
+        workspace=logdir / "workspace",
+        mcp=MCPConfig(
+            enabled=True,
+            servers=[
+                MCPServerConfig(
+                    name="search",
+                    command="uvx",
+                    env={"SEARCH_API_KEY": "stored-key"},
+                )
+            ],
+        ),
+    )
+    chat.save()  # must not raise
+    assert "stored-key" in (logdir / "config.toml").read_text()
+
+
+def test_chat_mcp_save_skips_global_config_when_no_secret_is_stored(
+    tmp_path: Path, monkeypatch
+):
+    """No secret to strip means no user/project config load on save."""
+    import gptme.config.chat as chat_mod
+
+    calls: list[str] = []
+
+    def _count(*args, **kwargs):
+        calls.append("loaded")
+        raise AssertionError("global config must not be loaded")
+
+    monkeypatch.setattr(chat_mod, "get_project_config", _count)
+
+    logdir = tmp_path / "chat"
+    logdir.mkdir()
+    chat = ChatConfig(
+        _logdir=logdir,
+        workspace=logdir / "workspace",
+        mcp=MCPConfig(
+            enabled=True,
+            servers=[
+                MCPServerConfig(name="plain", command="uvx", env={"REGION": "eu"})
+            ],
+        ),
+    )
+    chat.save()
+    assert calls == []
+    assert "REGION" in (logdir / "config.toml").read_text()
+
+
 def test_chat_mcp_does_not_late_bind_secrets_to_a_different_destination(
     tmp_path: Path, monkeypatch
 ):

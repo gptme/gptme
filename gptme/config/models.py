@@ -351,6 +351,28 @@ def overlay_mcp_secrets(
     return replace(server, env=env, headers=headers)
 
 
+def mcp_dict_has_secret_values(mcp_dict: dict) -> bool:
+    """Whether a raw ``[mcp]`` dict stores any secret env/header value.
+
+    ``ChatConfig.save()`` strips inherited secrets by loading the user and
+    project config. Skip that work, and its failure modes, when there is
+    nothing that could be stripped.
+    """
+    servers = mcp_dict.get("servers")
+    if not isinstance(servers, list):
+        return False
+    for srv in servers:
+        if not isinstance(srv, dict):
+            continue
+        for field_name in ("env", "headers"):
+            values = srv.get(field_name)
+            if isinstance(values, dict) and any(
+                is_mcp_secret_key(str(key)) for key in values
+            ):
+                return True
+    return False
+
+
 def strip_inherited_mcp_secrets_dict(
     mcp_dict: dict, global_by_name: dict[str, MCPServerConfig]
 ) -> dict:

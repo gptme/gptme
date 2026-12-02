@@ -68,6 +68,7 @@ from ..commands import handle_cmd
 from ..config import get_project_config
 from ..config.models import (
     MCPConfig,
+    MCPServerConfig,
     is_mcp_secret_key,
     mcp_server_destination,
     mcp_servers_by_name,
@@ -728,6 +729,23 @@ def _mcp_patch_is_inherit_default(mcp: MCPConfig | None) -> bool:
     return not mcp.enabled and not mcp.auto_start and not mcp.servers
 
 
+def _global_mcp_servers(workspace: Path | None) -> dict[str, MCPServerConfig]:
+    """User/project MCP servers by name, tolerating an unreadable config.
+
+    A broken workspace ``gptme.toml`` must not turn a settings save into a 500.
+    The override check then simply sees no global server, so the save behaves as
+    it did before the check existed.
+    """
+    try:
+        project = get_project_config(workspace)
+        return mcp_servers_by_name(
+            project.mcp if project else None, load_user_config().mcp
+        )
+    except (OSError, ValueError) as error:
+        logger.warning("Could not load global MCP config: %s", error)
+        return {}
+
+
 def _mcp_secret_override_error(
     request_mcp: MCPConfig | None,
     stored_mcp: MCPConfig | None,
@@ -746,30 +764,40 @@ def _mcp_secret_override_error(
     """
     if request_mcp is None:
         return None
-    stored_by_name = {
-        srv.name: srv for srv in (stored_mcp.servers if stored_mcp else [])
-    }
+    # Several saved servers may share a name (a pre-existing conversation, or a
+    # PUT body). Comparing only the last one made an unchanged echo of the
+    # first row look like an override and returned 400 on a plain settings save.
+    stored_by_name: dict[str, list[MCPServerConfig]] = {}
+    for stored_srv in stored_mcp.servers if stored_mcp else []:
+        stored_by_name.setdefault(stored_srv.name, []).append(stored_srv)
     for srv in request_mcp.servers:
         source = global_by_name.get(srv.name)
         if source is None or mcp_server_destination(srv) != mcp_server_destination(
             source
         ):
             continue
-        stored = stored_by_name.get(srv.name)
+        candidates = [
+            stored_srv
+            for stored_srv in stored_by_name.get(srv.name, [])
+            if mcp_server_destination(stored_srv) == mcp_server_destination(srv)
+        ]
         for field_name in ("env", "headers"):
             values = getattr(srv, field_name) or {}
-            original = getattr(stored, field_name, {}) or {}
             for key, value in values.items():
                 if not is_mcp_secret_key(str(key)):
                     continue
-                if value != original.get(key):
-                    return (
-                        f"mcp server '{srv.name}': {field_name}.{key} would be "
-                        "discarded, because secret env/headers of a server that "
-                        "matches the user/project config are managed there. "
-                        "Change it in the global config, or rename the server "
-                        "to keep a conversation-only credential."
-                    )
+                if any(
+                    value == (getattr(stored_srv, field_name) or {}).get(key)
+                    for stored_srv in candidates
+                ):
+                    continue
+                return (
+                    f"mcp server '{srv.name}': {field_name}.{key} would be "
+                    "discarded, because secret env/headers of a server that "
+                    "matches the user/project config are managed there. "
+                    "Change it in the global config, or rename the server "
+                    "to keep a conversation-only credential."
+                )
     return None
 
 
@@ -2197,16 +2225,10 @@ def api_conversation_put(conversation_id: str):
     # A secret supplied at creation for a server the user/project config owns
     # would be stripped on save (see _mcp_secret_override_error).
     if request_config.mcp is not None:
-        try:
-            project = get_project_config(request_config.workspace)
-        except OSError:
-            project = None
         mcp_override_error = _mcp_secret_override_error(
             request_config.mcp,
             None,
-            mcp_servers_by_name(
-                project.mcp if project else None, load_user_config().mcp
-            ),
+            _global_mcp_servers(request_config.workspace),
         )
         if mcp_override_error:
             return flask.jsonify({"error": mcp_override_error}), 400
@@ -3616,13 +3638,10 @@ def api_conversation_config_patch(conversation_id: str):
             request_config.mcp = None
 
         if request_config.mcp is not None:
-            project = get_project_config(request_config.workspace)
             mcp_override_error = _mcp_secret_override_error(
                 request_config.mcp,
                 stored_mcp,
-                mcp_servers_by_name(
-                    project.mcp if project else None, load_user_config().mcp
-                ),
+                _global_mcp_servers(request_config.workspace),
             )
             if mcp_override_error:
                 return flask.jsonify({"error": mcp_override_error}), 400

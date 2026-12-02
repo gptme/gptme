@@ -6577,6 +6577,57 @@ def test_v2_conversation_config_patch_rejects_inherited_secret_override(
     assert stored.mcp.servers[0].env["SEARCH_API_KEY"] == "conv-key"
 
 
+def test_v2_conversation_config_patch_allows_duplicate_name_echo(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """An unchanged settings save must not 400 when saved servers share a name.
+
+    The conversation has two ``search`` servers with their own credentials and
+    a global ``search`` matches the first. Restoring the redacted echo gives
+    each row its own stored value, so the override check must compare against
+    all saved servers with that name, not just the last one.
+    """
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    (logdir / "config.toml").write_text(
+        """\
+[mcp]
+enabled = true
+auto_start = false
+
+[[mcp.servers]]
+name = "search"
+enabled = true
+command = "uvx"
+args = ["mcp-search"]
+env = { SEARCH_API_KEY = "conv-one", REGION = "eu" }
+
+[[mcp.servers]]
+name = "search"
+enabled = true
+command = "uvx"
+args = ["mcp-search"]
+env = { SEARCH_API_KEY = "conv-two", REGION = "eu" }
+"""
+    )
+
+    payload = client.get(f"/api/v2/conversations/{conversation_id}/config").get_json()
+    payload["chat"]["name"] = "renamed after duplicate echo"
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json=payload
+    )
+    assert response.status_code == 200, response.get_json()
+
+    # Both rows survive; their inherited credentials are managed globally, so
+    # save() strips them. The point of the test is that the save is accepted.
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    assert [s.name for s in stored.mcp.servers] == ["search", "search"]
+    assert all(s.env["REGION"] == "eu" for s in stored.mcp.servers)
+
+
 def test_v2_new_conversation_rejects_inherited_secret_override(
     client: FlaskClient, mcp_conv_config_file
 ):
