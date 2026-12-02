@@ -25,6 +25,7 @@ from mcp.client.streamable_http import (
 from gptme.circuit_breaker import CircuitBreaker
 from gptme.config import Config, get_config
 
+from .imports import needs_scrub, scrub_error
 from .oauth import (
     DEFAULT_FLOW_TIMEOUT_S,
     OAUTH_ENV_VAR,
@@ -407,6 +408,7 @@ class MCPClient:
         self.stack: AsyncExitStack | None = None
         self.roots: list[types.Root] = []
         self._elicitation_callback: ElicitationCallback | None = None
+        self._server_name = ""  # set by connect()
         # Per-client circuit breaker, keyed by server name after connect().
         # The breaker protects call_tool() calls from hammering a broken server.
         self._circuit_breaker: CircuitBreaker | None = None
@@ -465,9 +467,14 @@ class MCPClient:
                 raise MCPInterruptedError("MCP operation interrupted by user") from None
             except Exception as e:
                 if _is_connection_error(e):
-                    logger.info(f"MCP connection error (will retry): {e}")
+                    logger.info(
+                        "MCP connection error (will retry): "
+                        f"{scrub_error(e, self._server_name)}"
+                    )
                 else:
-                    logger.error(f"Unexpected MCP error: {e}")
+                    logger.error(
+                        f"Unexpected MCP error: {scrub_error(e, self._server_name)}"
+                    )
                 raise
 
     async def _read_stderr(self, stderr):
@@ -508,7 +515,9 @@ class MCPClient:
             result = await self._elicitation_callback(params)
             return result
         except Exception as e:
-            logger.error(f"Elicitation callback error: {e}")
+            logger.error(
+                f"Elicitation callback error: {scrub_error(e, self._server_name)}"
+            )
             return types.ErrorData(code=-32000, message=str(e))
 
     def set_elicitation_callback(self, callback: ElicitationCallback | None) -> None:
@@ -633,7 +642,8 @@ class MCPClient:
                     await self.stack.__aexit__(None, None, None)
                 except (asyncio.CancelledError, Exception):
                     logger.debug(
-                        "MCP HTTP stack cleanup failed after cancel", exc_info=True
+                        "MCP HTTP stack cleanup failed after cancel",
+                        exc_info=not needs_scrub(self._server_name),
                     )
                 self.stack = None
             if self._closing.is_set():
@@ -672,6 +682,7 @@ class MCPClient:
 
     def connect(self, server_name: str) -> tuple[types.ListToolsResult, ClientSession]:
         """Connect to an MCP server by name"""
+        self._server_name = server_name
         if not self.config.mcp.enabled:
             raise RuntimeError("MCP is not enabled in config")
 
@@ -736,7 +747,10 @@ class MCPClient:
             tools, session = self._run_async(self._setup_stdio_connection(params))
 
         # Create a per-server circuit breaker (default: 5 failures / 30s cooldown).
-        self._circuit_breaker = CircuitBreaker(name=f"mcp:{server_name}")
+        self._circuit_breaker = CircuitBreaker(
+            name=f"mcp:{server_name}",
+            format_error=lambda e: scrub_error(e, server_name),
+        )
         logger.info(f"{server_name}: {len(tools.tools)} tools")
         logger.debug(f"Tools: {tools}")
         return tools, session
@@ -770,7 +784,10 @@ class MCPClient:
                 if self.stack is not None and not self.loop.is_closed():
                     self.loop.run_until_complete(self.stack.__aexit__(None, None, None))
             except (asyncio.CancelledError, Exception):
-                logger.debug("MCP stack close raised", exc_info=True)
+                logger.debug(
+                    "MCP stack close raised",
+                    exc_info=not needs_scrub(self._server_name),
+                )
             finally:
                 self.stack = None
                 self.session = None

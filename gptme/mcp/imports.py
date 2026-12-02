@@ -41,6 +41,7 @@ from dataclasses import dataclass, replace
 from itertools import zip_longest
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote, unquote, urlsplit
 
 import tomllib
 
@@ -509,20 +510,84 @@ def imported_source(name: str) -> str | None:
     return _loaded_from_import.get(name)
 
 
+# the bounded scheme keeps matching linear on long server-supplied messages
+_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,30}://[^\s'\"<>`]+")
+
+# Shorter values ("-y", "mcp", "v1") are flags or route names, not credentials,
+# and replacing them would mangle the message.
+_MIN_SECRET_LEN = 8
+
+
+def _url_components(url: str) -> list[str]:
+    """The parts of ``url`` that can carry a credential on their own."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return []
+    values = [*parts.path.split("/"), parts.fragment]
+    userinfo, sep, _ = parts.netloc.rpartition("@")
+    if sep:
+        values += [userinfo, *userinfo.split(":", 1)]
+    for pair in parts.query.split("&"):
+        values.append(pair.partition("=")[2] or pair)
+    return values
+
+
+def _secret_values(server: MCPServerConfig) -> set[str]:
+    values = [*server.args, *server.env.values(), *server.headers.values()]
+    # the token in "Bearer <token>", "--key=<token>" or a cookie can be quoted alone
+    values += [part for v in values for part in re.split(r"[\s=;,]+", v)]
+    # only URLs are split on "/": file paths and package names stay readable
+    urls = [server.url, *(v for v in values if "://" in v)]
+    values += [part for url in urls for part in _url_components(url)]
+    return {
+        form
+        for v in values
+        if len(v) >= _MIN_SECRET_LEN
+        for form in (v, unquote(v), quote(v, safe=""))
+    }
+
+
 def scrub(text: str, server: MCPServerConfig) -> str:
-    """Remove an imported server's expanded values from model-visible text.
+    """Remove an imported server's expanded values from an error message.
 
     Error messages (httpx status errors, process failures) can quote the URL,
     arguments or header/env values, which may hold another client's secrets.
+    The quoted URL need not match the configured one (normalized host, added
+    slash, redirect target), so every URL is cut to its origin, and each
+    credential-sized component is also masked wherever it appears.
     """
+
+    def to_origin(m: re.Match[str]) -> str:
+        url = m.group(0).rstrip(".,;:)]}")
+        return url_origin(url) + m.group(0)[len(url) :]
+
     if server.url:
         text = text.replace(server.url, url_origin(server.url))
-    secrets = [*server.args, *server.env.values(), *server.headers.values()]
-    for value in sorted(set(secrets), key=len, reverse=True):
-        # short values ("-y", "1") are flags, not credentials, and replacing
-        # them would mangle the message
-        if len(value) >= 8:
-            text = text.replace(value, "***")
+    text = _URL_RE.sub(to_origin, text)
+    for value in sorted(_secret_values(server), key=len, reverse=True):
+        text = text.replace(value, "***")
+    return text
+
+
+# Imported definitions that were made connectable this process, by name. Filled
+# before the first connection attempt and never cleared: a failed load, or an
+# unload followed by another load, can still raise errors quoting these values.
+_scrub_registry: dict[str, list[MCPServerConfig]] = {}
+
+
+def needs_scrub(name: str) -> bool:
+    return name in _scrub_registry
+
+
+def scrub_error(error: object, name: str) -> str:
+    """``str(error)``, scrubbed if ``name`` was imported from another client.
+
+    Use this for every MCP error that reaches a message or a log.
+    """
+    text = str(error)
+    for server in _scrub_registry.get(name, []):
+        text = scrub(text, server)
     return text
 
 
@@ -533,8 +598,6 @@ def url_origin(url: str) -> str:
     a secret there, and ``${VAR}`` may have been expanded into it), which
     ``redact_url`` does not touch.
     """
-    from urllib.parse import urlsplit
-
     try:
         parts = urlsplit(url)
         host = parts.hostname or ""
@@ -549,11 +612,18 @@ def url_origin(url: str) -> str:
 
 
 def enabled_copy(server: MCPServerConfig) -> MCPServerConfig:
-    """A fresh, enabled copy that can be added to a config layer for connecting."""
-    return replace(
+    """A fresh, enabled copy that can be added to a config layer for connecting.
+
+    Also registers the server for :func:`scrub_error`.
+    """
+    copy = replace(
         server,
         enabled=True,
         args=list(server.args),
         env=dict(server.env),
         headers=dict(server.headers),
     )
+    # both: a load override edits the copy, and a failed load restores it
+    known = _scrub_registry.setdefault(server.name, [])
+    known.extend(s for s in (server, copy) if s not in known)
+    return copy

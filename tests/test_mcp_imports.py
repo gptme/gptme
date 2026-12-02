@@ -1,12 +1,19 @@
 """Tests for discovering MCP servers configured in other MCP clients."""
 
 import json
-from collections.abc import Iterator
+import logging
+import threading
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
+from click.testing import CliRunner
 
+from gptme.cli.cmd_mcp import mcp
 from gptme.config import Config, MCPConfig, MCPServerConfig
 from gptme.mcp import imports
 from gptme.mcp.imports import (
@@ -19,10 +26,22 @@ from gptme.tools.mcp_adapter import (
     _dynamic_server_tool_names,
     _dynamic_servers,
     _mcp_clients,
+    add_mcp_root,
+    create_mcp_execute_function,
     create_mcp_tools,
+    get_mcp_prompt,
     list_loaded_servers,
+    list_mcp_prompts,
+    list_mcp_resource_templates,
+    list_mcp_resources,
     load_mcp_server,
+    read_mcp_resource,
+    remove_mcp_root,
+    unload_mcp_server,
 )
+
+if TYPE_CHECKING:
+    from gptme.message import Message
 
 
 @pytest.fixture(autouse=True)
@@ -38,8 +57,10 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[P
         monkeypatch.delenv(var, raising=False)
     imports._file_cache.clear()
     imports._loaded_from_import.clear()
+    imports._scrub_registry.clear()
     yield home
     imports._loaded_from_import.clear()
+    imports._scrub_registry.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -543,3 +564,281 @@ def test_failed_imported_load_scrubs_error(isolated_home: Path):
     assert "Failed to load server 'h'" in result
     assert "supersekrit" not in result
     assert "host.example" in result
+
+
+_SECRETS = {"K": "supersekrit", "Q": "querysekrit", "H": "headersekrit"}
+
+
+def _imported_http(
+    home: Path, url: str = "https://Host.example/${K}/mcp?key=${Q}"
+) -> Config:
+    _write_json(
+        home / ".claude.json",
+        {
+            "mcpServers": {
+                "h": {
+                    "type": "http",
+                    "url": url,
+                    "headers": {"Authorization": "Bearer ${H}"},
+                }
+            }
+        },
+    )
+    return _config_with([], enabled=False)
+
+
+@contextmanager
+def _session(config: Config) -> Iterator[None]:
+    with (
+        patch.dict("os.environ", {**_SECRETS, "NO_PROXY": "127.0.0.1"}),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch(
+            "gptme.tools.mcp_adapter.execute_with_confirmation",
+            lambda code, *a, execute_fn, **kw: execute_fn(code),
+        ),
+    ):
+        yield
+
+
+def _call_tool(config: Config) -> str:
+    execute = create_mcp_execute_function("t", "h", config)
+    messages = cast("Iterable[Message]", execute("{}", None, None))
+    return "".join(m.content for m in messages)
+
+
+def _gptme_logs(caplog: pytest.LogCaptureFixture) -> str:
+    # tracebacks included: a logged exception carries its message
+    formatter = logging.Formatter()
+    return "\n".join(
+        formatter.format(r) for r in caplog.records if r.name.startswith("gptme")
+    )
+
+
+@pytest.mark.parametrize(
+    "quoted",
+    [
+        # httpx lowercases the host when it renders the request URL
+        "https://host.example/supersekrit/mcp?key=querysekrit",
+        # redirect target, including a token the server issued itself
+        "https://other.example/v2/supersekrit/s/redirsekrit?key=querysekrit",
+        # added trailing slash
+        "https://Host.example/supersekrit/mcp/?key=querysekrit",
+    ],
+    ids=["lowercased-host", "redirect", "trailing-slash"],
+)
+def test_scrub_url_variants(isolated_home: Path, quoted: str):
+    config = _imported_http(isolated_home)
+    with patch.dict("os.environ", _SECRETS):
+        server = get_imported_servers(config)[0].config
+
+    result = imports.scrub(f"401 Unauthorized for url '{quoted}'", server)
+
+    assert "sekrit" not in result
+    assert result.startswith("401 Unauthorized for url 'https://")
+    assert result.endswith("/…'")
+
+
+def test_scrub_components_quoted_alone():
+    server = MCPServerConfig(
+        name="u",
+        url="https://someuser:p%40sswordsekrit@host.example/pathsekrit/mcp?k=querysekrit",
+        args=["--token=argsekrit123"],
+        env={"DB": "postgres://admin:dbsekrit99@db.example/x"},
+        headers={"Authorization": "Bearer headersekrit"},
+    )
+
+    result = imports.scrub(
+        "bad p@sswordsekrit p%40sswordsekrit pathsekrit querysekrit argsekrit123 "
+        "dbsekrit99 headersekrit at host.example",
+        server,
+    )
+
+    assert "sekrit" not in result
+    assert "host.example" in result
+
+
+def test_scrub_keeps_non_url_args_readable():
+    server = MCPServerConfig(
+        name="s",
+        command="npx",
+        args=["@modelcontextprotocol/server-filesystem", "/srv/projects/website"],
+    )
+
+    message = "cannot open /srv/projects/other: not found"
+
+    assert imports.scrub(message, server) == message
+
+
+def test_cli_test_scrubs_imported_error(isolated_home: Path):
+    config = _imported_http(isolated_home)
+    client = MagicMock()
+    client.connect.side_effect = RuntimeError(
+        "401 for url 'https://host.example/supersekrit/mcp/'"
+    )
+    with (
+        patch.dict("os.environ", _SECRETS),
+        patch("gptme.cli.cmd_mcp.Config.from_workspace", return_value=config),
+        patch("gptme.cli.cmd_mcp.MCPClient", return_value=client),
+    ):
+        result = CliRunner().invoke(mcp, ["test", "h"])
+
+    assert result.exit_code == 1
+    assert "Connection failed" in result.output
+    assert "sekrit" not in result.output
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        _call_tool,
+        lambda _: list_mcp_resources("h"),
+        lambda _: read_mcp_resource("h", "res://x"),
+        lambda _: list_mcp_resource_templates("h"),
+        lambda _: list_mcp_prompts("h"),
+        lambda _: get_mcp_prompt("h", "p"),
+        lambda _: add_mcp_root("h", "file:///tmp"),
+        lambda _: remove_mcp_root("h", "file:///tmp"),
+    ],
+    ids=[
+        "tool",
+        "resources",
+        "read",
+        "templates",
+        "prompts",
+        "prompt",
+        "add-root",
+        "remove-root",
+    ],
+)
+def test_errors_after_load_are_scrubbed(
+    isolated_home: Path, call, caplog: pytest.LogCaptureFixture
+):
+    config = _imported_http(isolated_home)
+    error = RuntimeError(
+        "401 Unauthorized for url 'https://host.example/supersekrit/mcp/'"
+    )
+    client = MagicMock()
+    client.tools = None
+    client.connect.return_value = (MagicMock(tools=[]), MagicMock())
+    for method in (
+        "call_tool",
+        "list_resources",
+        "read_resource",
+        "list_resource_templates",
+        "list_prompts",
+        "get_prompt",
+        "add_root",
+        "remove_root",
+    ):
+        getattr(client, method).side_effect = error
+    with _session(config), patch("gptme.mcp.client.MCPClient", return_value=client):
+        assert "Successfully loaded" in load_mcp_server("h")
+        result = call(config)
+
+    assert "401 Unauthorized" in result
+    assert "supersekrit" not in result
+    assert "supersekrit" not in _gptme_logs(caplog)
+
+
+def test_reload_after_unload_still_scrubs(isolated_home: Path):
+    config = _imported_http(isolated_home)
+    client = MagicMock()
+    client.connect.return_value = (MagicMock(tools=[]), MagicMock())
+    with _session(config), patch("gptme.mcp.client.MCPClient", return_value=client):
+        load_mcp_server("h")
+        unload_mcp_server("h")
+        # the definition now comes from config.mcp, not from discovery
+        client.connect.side_effect = RuntimeError("token supersekrit expired")
+        result = load_mcp_server("h")
+
+    assert "Failed to load server 'h'" in result
+    assert "supersekrit" not in result
+
+
+@contextmanager
+def _fake_mcp_server(init_status: int = 200) -> Iterator[str]:
+    """Minimal streamable-HTTP MCP server.
+
+    Rejects ``initialize`` with ``init_status`` if it is not 200, and answers
+    every tool call with a JSON-RPC error that quotes the request URL.
+    """
+
+    class Handler(BaseHTTPRequestHandler):
+        def _reply(self, status: int, body: bytes = b""):
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            request = json.loads(self.rfile.read(length))
+            method = request.get("method")
+            if method == "initialize" and init_status != 200:
+                return self._reply(init_status)
+            if "id" not in request:
+                return self._reply(202)
+            response: dict = {"jsonrpc": "2.0", "id": request["id"]}
+            if method == "initialize":
+                response["result"] = {
+                    "protocolVersion": request["params"]["protocolVersion"],
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "fake", "version": "1"},
+                }
+            elif method == "tools/list":
+                response["result"] = {
+                    "tools": [{"name": "t", "inputSchema": {"type": "object"}}]
+                }
+            else:
+                url = f"http://{self.headers['Host']}{self.path}/"
+                response["error"] = {"code": -32000, "message": f"expired: {url}"}
+            self._reply(200, json.dumps(response).encode())
+
+        def do_GET(self):
+            self._reply(405)
+
+        do_DELETE = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_port}/${{K}}/mcp"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+@pytest.mark.parametrize("status", [401, 500])
+def test_real_http_load_failure_does_not_leak(
+    isolated_home: Path, status: int, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level(logging.DEBUG, logger="gptme")
+    with _fake_mcp_server(init_status=status) as url:
+        config = _imported_http(isolated_home, url)
+        with _session(config):
+            result = load_mcp_server("h")
+
+    assert "Failed to load server 'h'" in result
+    assert "sekrit" not in result
+    assert "sekrit" not in _gptme_logs(caplog)
+
+
+def test_real_tool_error_does_not_leak(
+    isolated_home: Path, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level(logging.DEBUG, logger="gptme")
+    with _fake_mcp_server() as url:
+        config = _imported_http(isolated_home, url)
+        with _session(config):
+            assert "Successfully loaded" in load_mcp_server("h")
+            result = _call_tool(config)
+            unload_mcp_server("h")
+
+    assert "expired: http://127.0.0.1" in result
+    assert "sekrit" not in result
+    assert "sekrit" not in _gptme_logs(caplog)

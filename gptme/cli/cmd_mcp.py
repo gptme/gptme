@@ -15,6 +15,7 @@ from ..mcp.imports import (
     enabled_copy,
     find_imported_server,
     get_imported_servers,
+    scrub_error,
     url_origin,
 )
 
@@ -227,7 +228,7 @@ def mcp_test(server_name: str):
             click.echo(f"   • {tool.name}: {tool.description or 'No description'}")
 
     except Exception as e:
-        click.echo(f"❌ Connection failed: {e}")
+        click.echo(f"❌ Connection failed: {scrub_error(e, server_name)}")
         sys.exit(1)
     finally:
         if client is not None:
