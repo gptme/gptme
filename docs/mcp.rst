@@ -82,7 +82,12 @@ without any extra setup. It reads:
 - **Claude Code**: user-scope servers in ``~/.claude.json`` (or
   ``$CLAUDE_CONFIG_DIR/.claude.json``) and local-scope servers for the current
   workspace. Servers you disabled for the project in Claude Code's ``/mcp`` are
-  skipped.
+  skipped. Project ``.mcp.json`` servers are imported when you have approved
+  them in that project's ``~/.claude.json`` entry
+  (``enableAllProjectMcpServers`` or ``enabledMcpjsonServers``, minus
+  ``disabledMcpjsonServers``). If the workspace has a ``gptme.toml``, it must
+  also have passed project trust. Approvals in a committed
+  ``.claude/settings.json`` are ignored, so a clone cannot approve itself.
 - **Codex**: ``[mcp_servers]`` in ``~/.codex/config.toml`` (or ``$CODEX_HOME``),
   including ``bearer_token_env_var`` and ``env_http_headers``.
 - **Cursor**: ``~/.cursor/mcp.json``.
@@ -107,9 +112,9 @@ Some things do not carry over:
   gptme does not read other clients' stored tokens.
 - **claude.ai connectors** (Gmail, Google Drive, ...) belong to your claude.ai
   account rather than a local config file, so they cannot be imported.
-- **Project files** a repository can ship, such as Claude Code's
-  ``.mcp.json`` or Cursor's ``.cursor/mcp.json``, are not imported. Use a
-  ``gptme.toml`` ``[mcp]`` section, which goes through project trust.
+- **Cursor project files.** Cursor's ``.cursor/mcp.json`` is not imported
+  (there is no equivalent user-owned approval list). Use a ``gptme.toml``
+  ``[mcp]`` section, which goes through project trust.
 - Claude Code plugin servers, WebSocket servers and ``headersHelper`` are not
   supported yet.
 

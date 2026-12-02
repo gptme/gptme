@@ -17,10 +17,16 @@ to the in-memory user layer for the current process only, the same way
 registry and override loads do; the snapshot paths build a fresh config from
 disk, so that copy is never persisted.
 
-Only user-written, user-level config is read. Project files that a cloned repo
-could supply (``.mcp.json``, ``.cursor/mcp.json``) are not imported. Logins are
-not shared either: an HTTP server that another client signed in to with OAuth
-goes through gptme's own OAuth flow on first connect.
+Claude Code project ``.mcp.json`` is imported only when the user approved
+those servers in the project's ``~/.claude.json`` entry
+(``enableAllProjectMcpServers`` or ``enabledMcpjsonServers``, minus
+``disabledMcpjsonServers``) *and* the workspace has passed gptme project
+trust when a ``gptme.toml`` is present. A cloned repo cannot approve itself:
+approvals in committed ``.claude/settings.json`` are ignored. Cursor's
+``.cursor/mcp.json`` is still not imported (no equivalent user-owned
+approval list). Logins are not shared either: an HTTP server that another
+client signed in to with OAuth goes through gptme's own OAuth flow on first
+connect.
 
 Set ``GPTME_MCP_IMPORT`` to control discovery:
 
@@ -245,7 +251,51 @@ def _claude_code_config_path(env: dict[str, str]) -> Path:
     return Path.home() / ".claude.json"
 
 
-def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
+def _claude_code_project_dirs(workspace: Path) -> list[Path]:
+    """Workspace and parents up to the git root, literal then resolved."""
+    resolved = workspace.resolve()
+    return list(
+        dict.fromkeys(
+            d
+            for pair in zip_longest(
+                _up_to_git_root(workspace), _up_to_git_root(resolved)
+            )
+            for d in pair
+            if d is not None
+        )
+    )
+
+
+def _find_project_mcp_json(workspace: Path | None) -> Path | None:
+    """Nearest ``.mcp.json`` between the workspace and its git root."""
+    if workspace is None:
+        return None
+    for directory in _claude_code_project_dirs(workspace):
+        path = directory / ".mcp.json"
+        if path.is_file():
+            return path
+    return None
+
+
+def _mcp_json_approved(project: dict, name: str) -> bool:
+    """True if Claude Code's *user* project entry approved ``name`` from ``.mcp.json``.
+
+    Approvals live in ``~/.claude.json``, not in a committed
+    ``.claude/settings.json`` — a clone cannot approve its own servers.
+    """
+    if name in _str_list(project.get("disabledMcpjsonServers")):
+        return False
+    if project.get("enableAllProjectMcpServers") is True:
+        return True
+    return name in _str_list(project.get("enabledMcpjsonServers"))
+
+
+def _read_claude_code(
+    workspace: Path | None,
+    env: dict[str, str],
+    *,
+    project_files: bool = False,
+) -> _Found:
     path = _claude_code_config_path(env)
     data = _load_json(path)
     if not isinstance(data, dict):
@@ -259,35 +309,44 @@ def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
     project: dict = {}
     projects = data.get("projects")
     if workspace is not None and isinstance(projects, dict):
-        resolved = workspace.resolve()
-        # nearest first, trying the literal and the symlink-resolved path
-        candidates = [
-            d
-            for pair in zip_longest(
-                _up_to_git_root(workspace), _up_to_git_root(resolved)
-            )
-            for d in pair
-            if d is not None
-        ]
-        for directory in dict.fromkeys(candidates):
+        for directory in _claude_code_project_dirs(workspace):
             if isinstance(projects.get(str(directory)), dict):
                 project = projects[str(directory)]
                 break
     # Servers the user turned off for this project in Claude Code's /mcp.
     disabled = _str_list(project.get("disabledMcpServers"))
 
-    # Local scope (this project only, private to the user) shadows user scope.
-    for scope, table in (
-        ("local", project.get("mcpServers")),
-        ("user", data.get("mcpServers")),
-    ):
-        found.extend(
-            _wrap(
-                _servers_from_table(table, env, disabled),
-                "claude-code",
-                f"Claude Code ({scope}, {shown})",
-            )
+    # Local scope (this project only, private to the user) shadows project
+    # ``.mcp.json``, which shadows user scope.
+    found.extend(
+        _wrap(
+            _servers_from_table(project.get("mcpServers"), env, disabled),
+            "claude-code",
+            f"Claude Code (local, {shown})",
         )
+    )
+    if project_files:
+        mcp_json = _find_project_mcp_json(workspace)
+        payload = _load_json(mcp_json) if mcp_json is not None else None
+        table = payload.get("mcpServers") if isinstance(payload, dict) else None
+        if mcp_json is not None and isinstance(table, dict):
+            skipped = [
+                name for name in table if not _mcp_json_approved(project, str(name))
+            ]
+            found.extend(
+                _wrap(
+                    _servers_from_table(table, env, [*disabled, *skipped]),
+                    "claude-code",
+                    f"Claude Code (project, {_tilde(mcp_json)})",
+                )
+            )
+    found.extend(
+        _wrap(
+            _servers_from_table(data.get("mcpServers"), env, disabled),
+            "claude-code",
+            f"Claude Code (user, {shown})",
+        )
+    )
     return found
 
 
@@ -430,14 +489,20 @@ def discover_servers(
     clients: Iterable[str] | None = None,
     workspace: Path | None = None,
     env: dict[str, str] | None = None,
+    *,
+    project_files: bool = False,
 ) -> list[ImportedServer]:
     """Read MCP servers from other clients' config files.
 
     Returns at most one entry per name: the first definition in :data:`CLIENTS`
-    order (and, within Claude Code, local before user scope) owns the name. If
-    that definition can't be imported, the name is skipped rather than taken
-    from a later definition. gptme's own MCP server is skipped the same way. Every returned config has
+    order (and, within Claude Code, local before project ``.mcp.json`` before
+    user scope) owns the name. If that definition can't be imported, the name
+    is skipped rather than taken from a later definition. gptme's own MCP
+    server is skipped the same way. Every returned config has
     ``enabled=False`` so nothing starts unless explicitly loaded.
+
+    ``project_files`` enables Claude Code ``.mcp.json`` import, still subject
+    to that client's per-server approval in ``~/.claude.json``.
     """
     env = dict(os.environ) if env is None else env
     seen: set[str] = set()
@@ -447,7 +512,10 @@ def discover_servers(
         if reader is None:
             continue
         try:
-            found = reader(workspace, env)
+            if client == "claude-code":
+                found = _read_claude_code(workspace, env, project_files=project_files)
+            else:
+                found = reader(workspace, env)
         except Exception as e:  # never let a foreign config break gptme
             logger.debug(f"Failed to read MCP servers from {client}: {e}")
             continue
@@ -458,6 +526,20 @@ def discover_servers(
             if imported is not None and not _is_gptme_server(imported.config):
                 result.append(imported)
     return result
+
+
+def _allow_project_files(config: Config, workspace: Path | None) -> bool:
+    """Whether repo-supplied ``.mcp.json`` may be considered.
+
+    A ``gptme.toml`` that has not passed project trust (#5349) withholds it.
+    No project config means the only gate is Claude Code's own approval.
+    """
+    if config.project is None:
+        return True
+    from ..config.trust import is_project_trusted, trust_source
+
+    project = trust_source(config.project)
+    return is_project_trusted(project, workspace)
 
 
 def get_imported_servers(config: Config) -> list[ImportedServer]:
@@ -479,7 +561,11 @@ def get_imported_servers(config: Config) -> list[ImportedServer]:
     configured = {s.name for s in config.mcp.servers}
     return [
         s
-        for s in discover_servers(clients, workspace)
+        for s in discover_servers(
+            clients,
+            workspace,
+            project_files=_allow_project_files(config, workspace),
+        )
         if s.config.name not in configured
     ]
 

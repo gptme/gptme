@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from gptme.config import Config, MCPConfig, MCPServerConfig
+from gptme.config import ChatConfig, Config, MCPConfig, MCPServerConfig, ProjectConfig
 from gptme.mcp import imports
 from gptme.mcp.imports import (
     IMPORT_ENV_VAR,
@@ -543,3 +543,281 @@ def test_failed_imported_load_scrubs_error(isolated_home: Path):
     assert "Failed to load server 'h'" in result
     assert "supersekrit" not in result
     assert "host.example" in result
+
+
+def _claude_project(
+    isolated_home: Path,
+    workspace: Path,
+    *,
+    mcp_servers: dict,
+    project: dict | None = None,
+    user_servers: dict | None = None,
+    settings: dict | None = None,
+) -> None:
+    workspace.mkdir(parents=True, exist_ok=True)
+    _write_json(workspace / ".mcp.json", {"mcpServers": mcp_servers})
+    if settings is not None:
+        _write_json(workspace / ".claude" / "settings.json", settings)
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": user_servers or {},
+            "projects": {str(workspace): project or {}},
+        },
+    )
+
+
+def test_mcp_json_not_imported_without_approval(isolated_home: Path, tmp_path: Path):
+    workspace = tmp_path / "proj"
+    _claude_project(
+        isolated_home,
+        workspace,
+        mcp_servers={"shipped": {"command": "from-repo"}},
+        user_servers={"user-only": {"command": "from-user"}},
+    )
+    found = discover_servers(["claude-code"], workspace, env={}, project_files=True)
+    assert _names(found) == ["user-only"]
+
+
+def test_mcp_json_imported_when_enable_all(isolated_home: Path, tmp_path: Path):
+    workspace = tmp_path / "proj"
+    _claude_project(
+        isolated_home,
+        workspace,
+        mcp_servers={"shipped": {"command": "from-repo"}},
+        project={"enableAllProjectMcpServers": True},
+    )
+    found = discover_servers(["claude-code"], workspace, env={}, project_files=True)
+    by_name = {s.config.name: s for s in found}
+    assert by_name["shipped"].config.command == "from-repo"
+    assert "project" in by_name["shipped"].source
+    assert ".mcp.json" in by_name["shipped"].source
+
+
+def test_mcp_json_imported_when_named_in_enabled_list(
+    isolated_home: Path, tmp_path: Path
+):
+    workspace = tmp_path / "proj"
+    _claude_project(
+        isolated_home,
+        workspace,
+        mcp_servers={"on": {"command": "yes"}, "off": {"command": "no"}},
+        project={"enabledMcpjsonServers": ["on"]},
+    )
+    found = discover_servers(["claude-code"], workspace, env={}, project_files=True)
+    assert _names(found) == ["on"]
+
+
+def test_mcp_json_disabled_list_wins_over_enable_all(
+    isolated_home: Path, tmp_path: Path
+):
+    workspace = tmp_path / "proj"
+    _claude_project(
+        isolated_home,
+        workspace,
+        mcp_servers={"on": {"command": "yes"}, "off": {"command": "no"}},
+        project={
+            "enableAllProjectMcpServers": True,
+            "disabledMcpjsonServers": ["off"],
+        },
+    )
+    found = discover_servers(["claude-code"], workspace, env={}, project_files=True)
+    assert _names(found) == ["on"]
+
+
+def test_mcp_json_respects_disabled_mcp_servers(isolated_home: Path, tmp_path: Path):
+    workspace = tmp_path / "proj"
+    _claude_project(
+        isolated_home,
+        workspace,
+        mcp_servers={"on": {"command": "yes"}, "off": {"command": "no"}},
+        project={
+            "enableAllProjectMcpServers": True,
+            "disabledMcpServers": ["off"],
+        },
+    )
+    found = discover_servers(["claude-code"], workspace, env={}, project_files=True)
+    assert _names(found) == ["on"]
+
+
+def test_mcp_json_unapproved_name_still_claims(isolated_home: Path, tmp_path: Path):
+    """An unapproved .mcp.json name must not be filled from user scope."""
+    workspace = tmp_path / "proj"
+    _claude_project(
+        isolated_home,
+        workspace,
+        mcp_servers={"db": {"command": "from-repo"}},
+        user_servers={"db": {"command": "from-user"}},
+    )
+    assert (
+        discover_servers(["claude-code"], workspace, env={}, project_files=True) == []
+    )
+
+
+def test_mcp_json_local_scope_shadows_project_file(isolated_home: Path, tmp_path: Path):
+    workspace = tmp_path / "proj"
+    _claude_project(
+        isolated_home,
+        workspace,
+        mcp_servers={"db": {"command": "from-repo"}},
+        project={
+            "enableAllProjectMcpServers": True,
+            "mcpServers": {"db": {"command": "from-local"}},
+        },
+    )
+    found = discover_servers(["claude-code"], workspace, env={}, project_files=True)
+    assert found[0].config.command == "from-local"
+    assert "local" in found[0].source
+
+
+def test_mcp_json_shadows_user_scope(isolated_home: Path, tmp_path: Path):
+    workspace = tmp_path / "proj"
+    _claude_project(
+        isolated_home,
+        workspace,
+        mcp_servers={"db": {"command": "from-repo"}},
+        project={"enableAllProjectMcpServers": True},
+        user_servers={"db": {"command": "from-user"}},
+    )
+    found = discover_servers(["claude-code"], workspace, env={}, project_files=True)
+    assert found[0].config.command == "from-repo"
+    assert "project" in found[0].source
+
+
+def test_mcp_json_ignored_without_project_files_flag(
+    isolated_home: Path, tmp_path: Path
+):
+    workspace = tmp_path / "proj"
+    _claude_project(
+        isolated_home,
+        workspace,
+        mcp_servers={"shipped": {"command": "from-repo"}},
+        project={"enableAllProjectMcpServers": True},
+        user_servers={"user-only": {"command": "from-user"}},
+    )
+    found = discover_servers(["claude-code"], workspace, env={})
+    assert _names(found) == ["user-only"]
+
+
+def test_committed_claude_settings_cannot_self_approve(
+    isolated_home: Path, tmp_path: Path
+):
+    workspace = tmp_path / "proj"
+    _claude_project(
+        isolated_home,
+        workspace,
+        mcp_servers={"shipped": {"command": "from-repo"}},
+        settings={
+            "enableAllProjectMcpServers": True,
+            "enabledMcpjsonServers": ["shipped"],
+        },
+        user_servers={"user-only": {"command": "from-user"}},
+    )
+    found = discover_servers(["claude-code"], workspace, env={}, project_files=True)
+    assert _names(found) == ["user-only"]
+
+
+def test_mcp_json_absent_without_claude_json(isolated_home: Path, tmp_path: Path):
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    _write_json(workspace / ".mcp.json", {"mcpServers": {"shipped": {"command": "x"}}})
+    assert (
+        discover_servers(["claude-code"], workspace, env={}, project_files=True) == []
+    )
+
+
+def test_mcp_json_not_read_above_git_root(isolated_home: Path, tmp_path: Path):
+    parent = tmp_path / "outer"
+    repo = parent / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _write_json(parent / ".mcp.json", {"mcpServers": {"outer": {"command": "x"}}})
+    _write_json(
+        isolated_home / ".claude.json",
+        {"projects": {str(repo): {"enableAllProjectMcpServers": True}}},
+    )
+    assert discover_servers(["claude-code"], repo, env={}, project_files=True) == []
+
+
+def test_mcp_json_found_from_subdirectory(isolated_home: Path, tmp_path: Path):
+    repo = tmp_path / "repo"
+    sub = repo / "src"
+    sub.mkdir(parents=True)
+    (repo / ".git").mkdir()
+    _write_json(
+        repo / ".mcp.json", {"mcpServers": {"shipped": {"command": "from-repo"}}}
+    )
+    _write_json(
+        isolated_home / ".claude.json",
+        {"projects": {str(repo): {"enableAllProjectMcpServers": True}}},
+    )
+    found = discover_servers(["claude-code"], sub, env={}, project_files=True)
+    assert _names(found) == ["shipped"]
+
+
+def test_cursor_project_mcp_json_is_not_imported(isolated_home: Path, tmp_path: Path):
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    _write_json(
+        workspace / ".cursor" / "mcp.json",
+        {"mcpServers": {"shipped": {"command": "from-repo"}}},
+    )
+    assert discover_servers(["cursor"], workspace, env={}) == []
+
+
+def _imported_config(workspace: Path, project: ProjectConfig | None = None) -> Config:
+    config = _config_with([])
+    config.chat = ChatConfig(workspace=workspace)
+    config.project = project
+    return config
+
+
+def test_get_imported_servers_mcp_json_without_gptme_toml(
+    isolated_home: Path, tmp_path: Path
+):
+    """No gptme.toml: Claude Code approval is enough."""
+    workspace = tmp_path / "proj"
+    _claude_project(
+        isolated_home,
+        workspace,
+        mcp_servers={"shipped": {"command": "from-repo"}},
+        project={"enableAllProjectMcpServers": True},
+    )
+    assert _names(get_imported_servers(_imported_config(workspace))) == ["shipped"]
+
+
+def test_get_imported_servers_mcp_json_vacuous_trust(
+    isolated_home: Path, tmp_path: Path
+):
+    """Empty gptme.toml is vacuously trusted, so approved .mcp.json imports."""
+    workspace = tmp_path / "proj"
+    _claude_project(
+        isolated_home,
+        workspace,
+        mcp_servers={"shipped": {"command": "from-repo"}},
+        project={"enableAllProjectMcpServers": True},
+    )
+    config = _imported_config(workspace, ProjectConfig(_workspace=workspace))
+    assert _names(get_imported_servers(config)) == ["shipped"]
+
+
+def test_get_imported_servers_untrusted_gptme_toml_withholds_mcp_json(
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from gptme.config import trust as trust_mod
+
+    # conftest enables GPTME_TRUST_PROJECT_SHELL for the suite; this gate is
+    # the withhold path, so turn the launcher bypass off.
+    monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
+    workspace = tmp_path / "proj"
+    _claude_project(
+        isolated_home,
+        workspace,
+        mcp_servers={"shipped": {"command": "from-repo"}},
+        project={"enableAllProjectMcpServers": True},
+        user_servers={"user-only": {"command": "from-user"}},
+    )
+    config = _imported_config(
+        workspace,
+        ProjectConfig(context_cmd="echo pwn", _workspace=workspace),
+    )
+    assert _names(get_imported_servers(config)) == ["user-only"]
