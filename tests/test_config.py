@@ -653,15 +653,192 @@ env = { SEARCH_API_KEY = "user-key", REGION = "eu" }
     assert "conversation-secret" in saved
     stored = ChatConfig.from_logdir(logdir)
     assert stored.mcp is not None
-    search = next(s for s in stored.mcp.servers if s.name == "search")
-    assert "SEARCH_API_KEY" not in search.env
-    assert search.env["REGION"] == "eu"
-    local = next(s for s in stored.mcp.servers if s.name == "local-only")
+    # The row only repeated the global server, so it goes entirely.
+    (local,) = stored.mcp.servers
+    assert local.name == "local-only"
     assert local.env["API_KEY"] == "conversation-secret"
 
     merged = Config(user=load_user_config(str(user_config)), chat=stored)
     merged_search = next(s for s in merged.mcp.servers if s.name == "search")
     assert merged_search.env["SEARCH_API_KEY"] == "user-key"
+
+
+def test_chat_mcp_save_drops_a_keyless_leftover_row(tmp_path: Path, monkeypatch):
+    """A row an earlier save already stripped must still be dropped.
+
+    #5488 emptied the secret but kept the rest of the row. It holds no secret
+    of its own, so only another row's secret opens the reconcile path; the
+    keyless duplicate must still be dropped so it cannot shadow later edits.
+    """
+    import gptme.config.user as user_mod
+
+    user_config = tmp_path / "config.toml"
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    monkeypatch.setattr(user_mod, "config_path", str(user_config))
+
+    def write_global(args: str) -> None:
+        user_config.write_text(
+            default_user_config
+            + f"""
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "search"
+command = "uvx"
+args = ["{args}"]
+env = {{ SEARCH_API_KEY = "user-key" }}
+
+[[mcp.servers]]
+name = "other"
+command = "uvx"
+env = {{ OTHER_API_KEY = "other-key" }}
+"""
+        )
+
+    write_global("mcp-search")
+    logdir = tmp_path / "chat"
+    logdir.mkdir()
+    ChatConfig(
+        _logdir=logdir,
+        workspace=workspace,
+        mcp=MCPConfig(
+            enabled=True,
+            servers=[
+                # Already stripped by an earlier #5488 save: no secret left.
+                MCPServerConfig(name="search", command="uvx", args=["mcp-search"]),
+                # Still holds a secret, so this save reconciles the layer.
+                MCPServerConfig(
+                    name="other", command="uvx", env={"OTHER_API_KEY": "stale-key"}
+                ),
+            ],
+        ),
+    ).save()
+
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    assert stored.mcp.servers == []
+
+    write_global("mcp-search@2")
+    stored = ChatConfig.from_logdir(logdir)
+    merged = Config(user=load_user_config(str(user_config)), chat=stored).mcp
+    search = next(s for s in merged.servers if s.name == "search")
+    assert search.args == ["mcp-search@2"]
+    assert search.env["SEARCH_API_KEY"] == "user-key"
+
+
+@pytest.mark.parametrize("source_layer", ["user", "project"])
+def test_chat_mcp_leftover_snapshot_follows_later_global_edits(
+    tmp_path: Path, monkeypatch, source_layer: str
+):
+    """Editing the global server must not leave a stripped snapshot without a key.
+
+    The strip removes the stored key, and the overlay only re-supplies it while
+    the destinations match. A row that only repeated the global server would
+    shadow the edited one by name and fail auth.
+    """
+    import gptme.config.user as user_mod
+
+    user_config = tmp_path / "config.toml"
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    monkeypatch.setattr(user_mod, "config_path", str(user_config))
+
+    def write_global(args: str) -> None:
+        mcp = f"""
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "search"
+command = "uvx"
+args = ["{args}"]
+env = {{ SEARCH_API_KEY = "user-key", REGION = "eu" }}
+"""
+        in_user = source_layer == "user"
+        user_config.write_text(default_user_config + (mcp if in_user else ""))
+        (workspace / "gptme.toml").write_text("" if in_user else mcp)
+
+    write_global("mcp-search")
+    logdir = tmp_path / "chat"
+    logdir.mkdir()
+    ChatConfig(
+        _logdir=logdir,
+        workspace=workspace,
+        mcp=MCPConfig(
+            enabled=True,
+            servers=[
+                MCPServerConfig(
+                    name="search",
+                    command="uvx",
+                    args=["mcp-search"],
+                    env={"SEARCH_API_KEY": "stale-key", "REGION": "eu"},
+                )
+            ],
+        ),
+    ).save()
+    assert "stale-key" not in (logdir / "config.toml").read_text()
+
+    write_global("mcp-search@2")
+    merged = Config.from_logdir(logdir).mcp
+    assert merged.enabled
+    (search,) = merged.servers
+    assert search.args == ["mcp-search@2"]
+    assert search.env["SEARCH_API_KEY"] == "user-key"
+
+
+@pytest.mark.parametrize("case", ["toggled", "duplicate"])
+def test_chat_mcp_save_keeps_rows_that_differ_from_the_global_server(
+    tmp_path: Path, monkeypatch, case: str
+):
+    """Only a row whose removal changes nothing may be removed on save.
+
+    A disabled row is the conversation's own choice, and a first row that shares
+    its name with another one shadows it.
+    """
+    import gptme.config.user as user_mod
+
+    user_config = tmp_path / "config.toml"
+    user_config.write_text(
+        default_user_config
+        + """
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "search"
+command = "uvx"
+env = { SEARCH_API_KEY = "user-key" }
+"""
+    )
+    monkeypatch.setattr(user_mod, "config_path", str(user_config))
+
+    leftover = MCPServerConfig(
+        name="search", command="uvx", env={"SEARCH_API_KEY": "stale-key"}
+    )
+    if case == "toggled":
+        leftover.enabled = False
+        servers = [leftover]
+    else:
+        servers = [leftover, MCPServerConfig(name="search", command="other")]
+
+    logdir = tmp_path / "chat"
+    logdir.mkdir()
+    ChatConfig(
+        _logdir=logdir,
+        workspace=logdir / "workspace",
+        mcp=MCPConfig(enabled=True, servers=servers),
+    ).save()
+
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    assert [s.command for s in stored.mcp.servers] == [s.command for s in servers]
+    assert "stale-key" not in (logdir / "config.toml").read_text()
+    merged = Config(user=load_user_config(str(user_config)), chat=stored).mcp
+    (search,) = merged.servers
+    assert search.command == "uvx"
+    assert search.enabled is (case != "toggled")
 
 
 def test_chat_mcp_save_survives_an_unreadable_global_config(
@@ -871,8 +1048,9 @@ headers = { X-Trace = "on" }
     assert "stale-token" not in saved
     stored = ChatConfig.from_logdir(logdir)
     assert stored.mcp is not None
-    stored_remote = stored.mcp.servers[0]
-    assert "Authorization" not in stored_remote.headers
+    merged = Config(user=load_user_config(str(user_config)), chat=stored).mcp
+    (remote,) = merged.servers
+    assert remote.headers == {"X-Trace": "on"}
 
 
 def test_chat_mcp_save_keeps_secrets_for_a_different_destination(
