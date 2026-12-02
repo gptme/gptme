@@ -59,7 +59,8 @@ def test_distinct_names_get_distinct_logs(state_dir: Path) -> None:
 def test_errlog_rotates_while_running(
     state_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(mcp_client, "MCP_STDERR_LOG_MAX_BYTES", 100)
+    monkeypatch.setattr(mcp_client, "MCP_STDERR_LOG_MAX_BYTES", 200)
+    monkeypatch.setattr(mcp_client, "_STDERR_READ_CHUNK_BYTES", 32)
     errlog = _StdioServerErrlog("chatty")
     for i in range(50):
         errlog.writer.write(f"line {i:04d} of server chatter\n")
@@ -68,23 +69,37 @@ def test_errlog_rotates_while_running(
     log = state_dir / "chatty.log"
     rotated = state_dir / "chatty.log.1"
     assert rotated.exists()
-    # Each generation stays near the cap: at most one line past it.
-    assert log.stat().st_size <= 100 + 40
-    assert rotated.stat().st_size <= 100 + 40
+    # Each generation stays within one chunk of the cap.
+    assert log.stat().st_size <= 200 + 32
+    assert rotated.stat().st_size <= 200 + 32
     assert "line 0049" in log.read_text()
+
+
+def test_newline_free_stream_is_bounded(
+    state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_client, "MCP_STDERR_LOG_MAX_BYTES", 100)
+    monkeypatch.setattr(mcp_client, "_STDERR_READ_CHUNK_BYTES", 16)
+    errlog = _StdioServerErrlog("progress")
+    errlog.writer.write("\r50%" * 400)  # 1600 bytes, no newline
+    errlog.writer.flush()
+    _drain(errlog)
+    for name in ("progress.log", "progress.log.1"):
+        assert (state_dir / name).stat().st_size <= 100 + 16 + 80
 
 
 def test_errlog_rotates_large_existing_log(
     state_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(mcp_client, "MCP_STDERR_LOG_MAX_BYTES", 10)
+    monkeypatch.setattr(mcp_client, "MCP_STDERR_LOG_MAX_BYTES", 200)
     state_dir.mkdir(parents=True)
-    (state_dir / "big.log").write_text("x" * 20)
+    (state_dir / "big.log").write_text("x" * 300)
     errlog = _StdioServerErrlog("big")
     errlog.writer.write("new\n")
     _drain(errlog)
-    assert (state_dir / "big.log").read_text() == "new\n"
-    assert (state_dir / "big.log.1").read_text() == "x" * 20
+    fresh = (state_dir / "big.log").read_text()
+    assert fresh.startswith("--- ") and fresh.endswith("started server ---\nnew\n")
+    assert (state_dir / "big.log.1").read_text() == "x" * 300
 
 
 @pytest.mark.timeout(60)

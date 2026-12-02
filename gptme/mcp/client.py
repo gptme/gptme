@@ -8,6 +8,7 @@ import ssl
 import threading
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import AsyncExitStack
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO
 from urllib.parse import urlparse
@@ -383,6 +384,7 @@ def content_item_text(
 # A stdio server's stderr log is rotated whenever it grows past this, keeping
 # one previous generation, so a chatty long-running server cannot fill the disk.
 MCP_STDERR_LOG_MAX_BYTES = 5 * 1024 * 1024
+_STDERR_READ_CHUNK_BYTES = 64 * 1024
 
 
 def get_stdio_server_errlog_path(server_name: str) -> Path:
@@ -442,12 +444,23 @@ class _StdioServerErrlog:
 
     def _pump(self) -> None:
         out = self._open()
+        if out is not None:
+            # Sessions running the same server share this log; mark ours.
+            stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            out.write(
+                f"--- {stamp} gptme pid {os.getpid()} started server ---\n".encode()
+            )
+            out.flush()
         try:
-            for line in self._reader:
+            # Fixed-size chunks, not lines: a server that never writes a newline
+            # (\r progress bars, binary noise) must not grow memory or skip the cap.
+            for chunk in iter(
+                lambda: self._reader.read1(_STDERR_READ_CHUNK_BYTES), b""
+            ):
                 if out is None:
                     continue  # keep draining so the server never blocks
                 try:
-                    out.write(line)
+                    out.write(chunk)
                     out.flush()
                     if out.tell() > MCP_STDERR_LOG_MAX_BYTES:
                         out.close()
