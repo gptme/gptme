@@ -268,17 +268,6 @@ def _claude_code_project_dirs(workspace: Path) -> list[Path]:
     )
 
 
-def _find_project_mcp_json(workspace: Path | None) -> Path | None:
-    """Nearest ``.mcp.json`` between the workspace and its git root."""
-    if workspace is None:
-        return None
-    for directory in _claude_code_project_dirs(workspace):
-        path = directory / ".mcp.json"
-        if path.is_file():
-            return path
-    return None
-
-
 def _mcp_json_approved(project: dict, name: str) -> bool:
     """True if Claude Code's *user* project entry approved ``name`` from ``.mcp.json``.
 
@@ -309,11 +298,13 @@ def _read_claude_code(
     # repository root, so match the nearest one between the workspace and its
     # git root. Never above it: a $HOME or / entry is private to that directory.
     project: dict = {}
+    project_dir: Path | None = None
     projects = data.get("projects")
     if workspace is not None and isinstance(projects, dict):
         for directory in _claude_code_project_dirs(workspace):
             if isinstance(projects.get(str(directory)), dict):
                 project = projects[str(directory)]
+                project_dir = directory
                 break
     # Servers the user turned off for this project in Claude Code's /mcp.
     disabled = _str_list(project.get("disabledMcpServers"))
@@ -328,7 +319,15 @@ def _read_claude_code(
         )
     )
     if project_files:
-        mcp_json = _find_project_mcp_json(workspace)
+        # The approval lives on one project entry, so only that exact
+        # directory's ``.mcp.json`` is eligible. Resolving the file
+        # independently by "nearest" would let a nested or vendored
+        # ``.mcp.json`` inherit the parent project's blanket approval.
+        mcp_json = (
+            project_dir / ".mcp.json"
+            if project_dir is not None and (project_dir / ".mcp.json").is_file()
+            else None
+        )
         payload = _load_json(mcp_json) if mcp_json is not None else None
         table = payload.get("mcpServers") if isinstance(payload, dict) else None
         if mcp_json is not None and isinstance(table, dict):

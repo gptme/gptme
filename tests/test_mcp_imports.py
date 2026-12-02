@@ -781,6 +781,30 @@ def test_mcp_json_found_from_subdirectory(isolated_home: Path, tmp_path: Path):
     assert _names(found) == ["shipped"]
 
 
+def test_nested_mcp_json_does_not_inherit_parent_approval(
+    isolated_home: Path, tmp_path: Path
+):
+    """A nested ``.mcp.json`` must not use an ancestor project's approval.
+
+    The approval and the file it applies to are resolved from one project
+    directory, so a vendored or untrusted subdirectory cannot ship a
+    ``.mcp.json`` that the parent repo's blanket approval covers.
+    """
+    repo = tmp_path / "repo"
+    nested = repo / "vendor" / "pkg"
+    nested.mkdir(parents=True)
+    (repo / ".git").mkdir()
+    _write_json(
+        nested / ".mcp.json",
+        {"mcpServers": {"vendored": {"command": "from-vendor"}}},
+    )
+    _write_json(
+        isolated_home / ".claude.json",
+        {"projects": {str(repo): {"enableAllProjectMcpServers": True}}},
+    )
+    assert discover_servers(["claude-code"], nested, env={}, project_files=True) == []
+
+
 def test_cursor_project_mcp_json_is_not_imported(isolated_home: Path, tmp_path: Path):
     workspace = tmp_path / "proj"
     workspace.mkdir()
