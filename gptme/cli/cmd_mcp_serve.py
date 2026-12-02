@@ -67,14 +67,19 @@ def main(
 
     real_stdin, real_stdout = capture_stdio_transport()
 
-    from ..mcp.server import PROFILES, GptmeMCPServer
+    from ..mcp.server import DEFAULT_TOOLS, PROFILES, GptmeMCPServer
 
-    tool_names = list(PROFILES[profile])
+    # The default profile keeps the historical contract: leave tool_names as
+    # None so the server resolves DEFAULT_TOOLS itself. Only a non-default
+    # profile pins an explicit list.
+    tool_names: list[str] | None = (
+        None if profile == "default" else list(PROFILES[profile])
+    )
     if tools:
         tool_names = [t.strip() for t in tools.split(",") if t.strip()]
 
     click.echo(
-        f"Starting gptme MCP server (tools: {','.join(tool_names)})",
+        f"Starting gptme MCP server (tools: {','.join(tool_names or DEFAULT_TOOLS)})",
         err=True,
     )
 
