@@ -592,6 +592,12 @@ def test_nesting_past_the_depth_limit_fails_closed() -> None:
         "parallel '{} ; env' ::: true",
         "parallel {1} ::: env",
         "parallel sh -c {1} ::: env",
+        "parallel sh -c {.} ::: env.txt",
+        "parallel sh -c {/} ::: /x/env",
+        "parallel --colsep , sh -c {2} ::: true,env",
+        "parallel --colsep , sh -c {} ::: env,x",
+        "su -c env --help",
+        "POSIXLY_CORRECT=1 su root -c env --help",
         "parallel sh -c {-1} ::: env",
         "parallel sh -c {.} ::: env",
         "parallel sh -c {1} ::: true ::: env",
@@ -633,6 +639,8 @@ def test_strict_wrapper_parsing_refuses(command):
         "parallel bash -c ::: 'echo ready'",
         "parallel echo {1} {2} ::: a ::: b",
         "parallel gzip -c {} '>' {.}.gz ::: a b",
+        "parallel --colsep , cp {1} {2} ::: a,b",
+        "parallel sh -c 'date' ::: a",
     ],
 )
 def test_strict_wrapper_parsing_allows(command):

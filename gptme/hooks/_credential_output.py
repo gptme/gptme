@@ -291,8 +291,6 @@ def _unwrap_su(args: list[str], *, runuser: bool) -> list[str] | None:
     command = None
     direct = False
     for option, value in options:
-        if option in {"-h", "-V", "--help", "--version"}:
-            return []
         if option in {"-s", "--shell"}:
             shell = value
         elif option in {"-c", "--command", "--session-command"}:
@@ -303,7 +301,10 @@ def _unwrap_su(args: list[str], *, runuser: bool) -> list[str] | None:
         # An unknown shell runs code this policy cannot read (`-s /usr/bin/env`).
         return None
     if command is not None:
+        # Even beside `--help`: under POSIXLY_CORRECT a later one is the shell's.
         return [shell, "-c", command]
+    if {option for option, _ in options} & {"-h", "-V", "--help", "--version"}:
+        return []
     if direct:
         return operands  # `runuser -u USER cmd` runs the argv itself
     if operands[:1] == ["-"]:
@@ -370,6 +371,14 @@ _PARALLEL_SOURCES = frozenset({":::", "::::", ":::+", "::::+"})
 _PARALLEL_REPLACEMENT = r"\{(?:#|%|-?\d*(?://|/\.|/|\.)?)\}"
 
 
+def _runs_arguments() -> set[str]:
+    """Names of commands that execute (some of) their arguments."""
+    return {"eval", "env", "find", *_SHELLS, *_WRAPPER_VALUE_OPTIONS} | {
+        *_STRING_WRAPPERS,
+        *_STRICT_WRAPPERS,
+    }
+
+
 def _unwrap_parallel(args: list[str]) -> list[str] | None:
     """Return what GNU parallel runs, or None if that cannot be determined."""
     parsed = _parse_options(
@@ -422,6 +431,18 @@ def _unwrap_parallel(args: list[str]) -> list[str] | None:
     if "{=" in text:
         return None  # a Perl expression computes the replacement
     placeholders = re.compile(f"{re.escape(replacement)}|{_PARALLEL_REPLACEMENT}")
+
+    # Columns and transforms (`{2}`, `{.}`) are not modelled. That is harmless
+    # for data, but not where the template can run the result as a command.
+    reshaped = any(option in {"-C", "--colsep"} for option, _ in options) or any(
+        match not in {"{}", replacement} for match in placeholders.findall(text)
+    )
+    if (
+        reshaped
+        and placeholders.search(text)
+        and any(PurePosixPath(w).name in _runs_arguments() for w in text.split())
+    ):
+        return None
 
     def line(word: str) -> str:
         """The command for one input: substituted, or appended to the template."""
