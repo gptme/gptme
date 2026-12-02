@@ -358,7 +358,11 @@ def strip_inherited_mcp_secrets_dict(
 
     Used when persisting a conversation ``config.toml`` so leftover snapshots
     stop retaining rotated or removed API keys. Servers with a different
-    destination keep their own secrets.
+    destination keep their own secrets. Because a stored secret cannot be
+    told apart from an inherited copy, a conversation that wants its own
+    credential for a global server uses a different server name; a PATCH that
+    tries to set one on the matching server is refused (see
+    ``_mcp_secret_override_error`` in ``gptme/server/api_v2.py``).
     """
     servers = mcp_dict.get("servers")
     if not isinstance(servers, list):

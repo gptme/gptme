@@ -6530,6 +6530,53 @@ def test_v2_conversation_config_patch_empty_mcp_does_not_disable_inherited(
     assert any(s.name == "search" for s in merged.mcp.servers)
 
 
+def test_v2_conversation_config_patch_rejects_inherited_secret_override(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """A conversation-local secret on a global server is refused, not dropped.
+
+    Secret env/headers of a server that matches the user/project config are
+    managed there, so a value supplied here would be silently discarded on
+    save. The PATCH says so instead. A distinct server name is conversation-only
+    and keeps its own credential.
+    """
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    base_mcp: dict = {
+        "enabled": True,
+        "auto_start": False,
+        "servers": [
+            {
+                "name": "search",
+                "enabled": True,
+                "command": "uvx",
+                "args": ["mcp-search"],
+                "env": {"SEARCH_API_KEY": "conv-key", "REGION": "eu"},
+            }
+        ],
+    }
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json={"mcp": base_mcp}
+    )
+    assert response.status_code == 400, response.get_json()
+    error = response.get_json()
+    assert isinstance(error, dict)
+    assert "SEARCH_API_KEY" in error["error"]
+    assert ChatConfig.from_logdir(get_logs_dir() / conversation_id).mcp is None
+
+    # Same destination and secret, different name: conversation-only, kept.
+    base_mcp["servers"][0]["name"] = "search-conv"
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json={"mcp": base_mcp}
+    )
+    assert response.status_code == 200, response.get_json()
+    stored = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
+    assert stored.mcp is not None
+    assert stored.mcp.servers[0].name == "search-conv"
+    assert stored.mcp.servers[0].env["SEARCH_API_KEY"] == "conv-key"
+
+
 def test_v2_conversation_config_redacts_stored_mcp_secrets(
     client: FlaskClient, mcp_empty_user_config
 ):

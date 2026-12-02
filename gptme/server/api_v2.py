@@ -66,7 +66,12 @@ from gptme.prompts import get_prompt
 
 from ..commands import handle_cmd
 from ..config import get_project_config
-from ..config.models import MCPConfig
+from ..config.models import (
+    MCPConfig,
+    is_mcp_secret_key,
+    mcp_server_destination,
+    mcp_servers_by_name,
+)
 from ..config.user import (
     _parse_mcp_config,
     get_default_model_source,
@@ -721,6 +726,51 @@ def _mcp_patch_is_inherit_default(mcp: MCPConfig | None) -> bool:
     if mcp is None:
         return True
     return not mcp.enabled and not mcp.auto_start and not mcp.servers
+
+
+def _mcp_secret_override_error(
+    request_mcp: MCPConfig | None,
+    stored_mcp: MCPConfig | None,
+    global_by_name: dict,
+) -> str | None:
+    """Reject a conversation-local secret on a server the global config owns.
+
+    Conversation servers that match a user/project server by name and
+    destination inherit its secret env/headers (#5467): values stored here are
+    dropped on save and replaced at runtime, because a stored secret cannot be
+    told apart from an inherited leftover. That used to happen silently, so a
+    changed secret value is refused with guidance instead.
+
+    Echoing the stored value (a ``***`` restore, or an unchanged save) is not
+    an override, so only a *changed* value is refused.
+    """
+    if request_mcp is None:
+        return None
+    stored_by_name = {
+        srv.name: srv for srv in (stored_mcp.servers if stored_mcp else [])
+    }
+    for srv in request_mcp.servers:
+        source = global_by_name.get(srv.name)
+        if source is None or mcp_server_destination(srv) != mcp_server_destination(
+            source
+        ):
+            continue
+        stored = stored_by_name.get(srv.name)
+        for field_name in ("env", "headers"):
+            values = getattr(srv, field_name) or {}
+            original = getattr(stored, field_name, {}) or {}
+            for key, value in values.items():
+                if not is_mcp_secret_key(str(key)):
+                    continue
+                if value != original.get(key):
+                    return (
+                        f"mcp server '{srv.name}': {field_name}.{key} would be "
+                        "discarded, because secret env/headers of a server that "
+                        "matches the user/project config are managed there. "
+                        "Change it in the global config, or rename the server "
+                        "to keep a conversation-only credential."
+                    )
+    return None
 
 
 def _mcp_config_response(mcp: MCPConfig) -> dict:
@@ -3548,6 +3598,18 @@ def api_conversation_config_patch(conversation_id: str):
             stored_mcp = ChatConfig.from_logdir(logdir, create_workspace=False).mcp
             if stored_mcp is None:
                 request_config.mcp = None
+
+        if request_config.mcp is not None:
+            project = get_project_config(request_config.workspace)
+            mcp_override_error = _mcp_secret_override_error(
+                request_config.mcp,
+                ChatConfig.from_logdir(logdir, create_workspace=False).mcp,
+                mcp_servers_by_name(
+                    project.mcp if project else None, load_user_config().mcp
+                ),
+            )
+            if mcp_override_error:
+                return flask.jsonify({"error": mcp_override_error}), 400
 
         # Enforce workspace containment: a PATCH must not *redirect* the agent of
         # an existing conversation outside the conversation's logdir.
