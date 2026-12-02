@@ -597,6 +597,9 @@ def test_nesting_past_the_depth_limit_fails_closed() -> None:
         "parallel --colsep , sh -c {2} ::: true,env",
         "parallel --colsep , sh -c {} ::: env,x",
         "su -c env --help",
+        'parallel echo ::: "$API_KEY"',
+        'nice parallel -j2 printf "%s" ::: a "$API_KEY"',
+        "parallel sh -c 'echo {}' ::: \"$API_KEY\"",
         "POSIXLY_CORRECT=1 su root -c env --help",
         "parallel sh -c {-1} ::: env",
         "parallel sh -c {.} ::: env",
@@ -641,6 +644,8 @@ def test_strict_wrapper_parsing_refuses(command):
         "parallel gzip -c {} '>' {.}.gz ::: a b",
         "parallel --colsep , cp {1} {2} ::: a,b",
         "parallel sh -c 'date' ::: a",
+        'parallel echo ::: "$HOME"',
+        'parallel curl -H "Authorization: $API_KEY" ::: https://example.com',
     ],
 )
 def test_strict_wrapper_parsing_allows(command):

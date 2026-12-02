@@ -782,6 +782,16 @@ def _prints_secret_expansion(node: "Node") -> bool:
     return False
 
 
+def _parallel_may_print(words: list[str]) -> bool:
+    """True when `parallel` may hand its expanded inputs to echo/printf.
+
+    The outer shell expands `parallel echo ::: "$API_KEY"` before parallel
+    runs, which the rebuilt (quoted) command line no longer shows.
+    """
+    names = [PurePosixPath(word).name for word in " ".join(words).split()]
+    return "parallel" in names and bool({"echo", "printf"} & set(names))
+
+
 def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None:
     """Check shell code fed to a shell through a here-string (`bash <<< 'env'`)."""
     if not words or PurePosixPath(words[0]).name not in _SHELLS:
@@ -939,7 +949,7 @@ def credential_output_reason(
             if any(
                 action and PurePosixPath(action[0]).name in {"echo", "printf"}
                 for action in actions
-            ):
+            ) or _parallel_may_print(raw_words):
                 if _prints_secret_expansion(node):
                     return _REASON
             span = (node.start_byte, node.end_byte, node.type)
