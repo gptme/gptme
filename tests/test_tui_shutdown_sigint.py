@@ -100,10 +100,13 @@ def test_late_ctrl_c_at_interpreter_exit_runs_atexit_then_exits(
         os.kill(os.getpid(), signal.SIGINT)
     assert exc.value.args == (130,)
     assert ran == [True]  # atexit cleanup ran before the hard exit
-    # A second press (e.g. while those callbacks run) exits without rerunning them.
+    # A second press (cleanup stuck) exits without rerunning it or flushing.
+    flushed: list[bool] = []
+    monkeypatch.setattr(tui_main.sys.stdout, "flush", lambda: flushed.append(True))
     with pytest.raises(HardExit):
         os.kill(os.getpid(), signal.SIGINT)
     assert ran == [True]
+    assert flushed == []
 
 
 SHUTDOWN_WITH_WORKER = textwrap.dedent(

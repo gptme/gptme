@@ -106,8 +106,8 @@ def _shutdown_sigint_handler(*, hard: bool) -> Callable[[int, object], None]:
     shutdown (``hard``: installed before Python joins leftover threads, when
     atexit callbacks have *not* run yet) an exception would only print
     "Exception ignored in ...". There a late press runs the atexit callbacks
-    itself, flushes stdio and exits; a further press while those callbacks
-    run exits at once.
+    itself, flushes stdio and exits; a further press while that cleanup is
+    stuck exits at once, without touching stdio.
     """
     start = time.monotonic()
     exiting = False
@@ -126,11 +126,14 @@ def _shutdown_sigint_handler(*, hard: bool) -> Callable[[int, object], None]:
                 atexit._run_exitfuncs()  # locks, child processes, log flushes
             except BaseException:
                 pass
-        for stream in (sys.stdout, sys.stderr):
-            try:
-                stream.flush()
-            except Exception:
-                pass
+            # Flushing can block (a worker holding stdout's lock on a stuck
+            # pipe); only this first press does it. Any further press skips
+            # straight to the exit below, so there is always a way out.
+            for stream in (sys.stdout, sys.stderr):
+                try:
+                    stream.flush()
+                except Exception:
+                    pass
         os._exit(130)
 
     return handler
