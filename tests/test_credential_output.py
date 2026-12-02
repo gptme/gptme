@@ -656,7 +656,6 @@ def test_strict_wrapper_parsing_refuses(command):
         "parallel --plain --colsep , echo ::: a,b",
         "parallel --plain -j 4 --halt now,fail=1 gzip ::: a b",
         "cat urls.txt | parallel --plain -j8 curl -sO",
-        "cat commands.txt | parallel --plain {}",
         "parallel --plain {} :::: commands.txt",
         "parallel --plain echo {} ::: '$API_KEY'",
         "parallel --plain bash -c ::: 'echo ready'",
@@ -674,4 +673,83 @@ def test_strict_wrapper_parsing_refuses(command):
     ],
 )
 def test_strict_wrapper_parsing_allows(command):
+    assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo env | bash",
+        "echo env | zsh -",
+        "echo env | bash -s -- arg",
+        "echo env | bash /dev/stdin",
+        "echo env | bash <&0",
+        "echo env | bash < /dev/stdin",
+        "echo env | bash > out",
+        "echo env | bash 2>&1 | cat",
+        "echo env | env bash",
+        "echo env | sudo bash -s",
+        "echo env | sudo -s",
+        "echo env | sudo -u root -i",
+        "echo env | doas -s",
+        "echo env | su",
+        "echo env | su - root",
+        "echo env | runuser root",
+        "echo env | parallel --plain",
+        "echo env | parallel --plain {}",
+        "cat commands.txt | parallel --plain {}",
+        "echo env | parallel --plain --pipe bash",
+        "echo env | script -q /dev/null",
+        r"echo env | find . -maxdepth 0 -exec bash \;",
+        "echo env | bash -c bash",
+        "echo env | su root -c sh",
+        "echo env | eval bash",
+        "echo env | { bash; }",
+        "echo env | while read x; do bash; done",
+        "echo env | bash -s xargs",
+        "echo env | echo $(bash)",
+        "echo env > >(bash)",
+        "bash < <(echo env)",
+        "cat <<EOF | bash\nenv\nEOF\n",
+        "true | bash <<EOF\nenv\nEOF\n",
+        "bash /dev/stdin <<< env",
+        "echo env | source /dev/stdin",
+        "echo env | . /dev/stdin",
+    ],
+)
+def test_shell_reading_code_from_pipe_is_refused(command):
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash",
+        "su - root",
+        "sudo -s",
+        "script -q /dev/null",
+        "bash | cat",
+        "bash script.sh",
+        "echo hi | bash script.sh",
+        "echo hi | bash -c cat",
+        "echo hi | su root -c cat",
+        "echo hi | script -qc cat /dev/null",
+        "echo pw | sudo -S true",
+        "echo hi | sudo -l",
+        "echo hi | bash --version",
+        "bash < cmds.sh",
+        "echo hi | bash < cmds.sh",
+        "echo hi | { bash; } < cmds.sh",
+        "echo hi | bash <<< 'echo ok'",
+        "echo hi | bash <<EOF\necho ok\nEOF\n",
+        "bash <<EOF | cat\necho hi\nEOF\n",
+        "echo hi | cat && bash",
+        "echo hi | grep bash",
+        "ls | xargs bash",
+        "ls *.sh | parallel bash",
+        "cat list | parallel gzip",
+        "yes | parallel echo",
+    ],
+)
+def test_pipes_that_do_not_feed_shell_code_are_allowed(command):
     assert credential_output_reason(command) is None

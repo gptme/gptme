@@ -34,6 +34,12 @@ _UNPARSED_REASON = (
     "Credential output blocked: cannot tell what su/runuser/watch/parallel would "
     "run (unrecognized option or shell). Use a simpler invocation."
 )
+_STDIN_SHELL_REASON = (
+    "Credential output blocked: a shell reading its commands from a pipe runs "
+    "code that cannot be checked. Pass the command with -c or use a script file."
+)
+# Spellings of "the file this process already has on stdin".
+_STDIN_PATHS = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
 
 
 _REDIRECT_WORDS = frozenset(
@@ -750,19 +756,134 @@ def _shell_options(args: list[str]) -> tuple[bool, str | None, bool]:
             stdin_mode = arg.startswith("-")
         i += 1 + consumed
     script = args[i] if command_string and i < len(args) else None
-    return False, script, not command_string and (stdin_mode or i == len(args))
+    # `i` passes the end when `-o` has no name (`set -o`).
+    reads_stdin = stdin_mode or i >= len(args) or args[i] in _STDIN_PATHS
+    return False, script, not command_string and reads_stdin
 
 
-def _command_reason(words: list[str], depth: int, shell: str) -> str | None:
+def _runs_stdin_as_code(words: list[str]) -> bool:
+    """True when the unwrapped command starts a shell that takes code from stdin."""
+    name, args = PurePosixPath(words[0]).name, words[1:]
+    if args in [["--help"], ["--version"]]:
+        return False
+    if name in _SHELLS:
+        return _shell_options(args)[2]
+    if words[0] in {"source", "."}:  # `PurePosixPath(".").name` is empty
+        return bool(args) and args[0] in _STDIN_PATHS
+    if name in {"sudo", "doas"}:
+        # Still wrapped, so there is no command: `-s`/`-i` start a shell.
+        shell_flags = {"s", "i"} if name == "sudo" else {"s"}
+        wanted = False
+        for arg in args:
+            if arg in {"--shell", "--login"}:
+                wanted = True
+            if not arg.startswith("-") or arg.startswith("--"):
+                continue
+            for letter in arg[1:]:
+                if letter in _WRAPPER_NO_RUN_FLAGS.get(name, set()):
+                    return False
+                if f"-{letter}" in _WRAPPER_VALUE_OPTIONS[name]:
+                    break
+                wanted |= letter in shell_flags
+        return wanted
+    if name == "script":
+        # Without `-c` (unwrapped earlier) script starts an interactive shell.
+        if "--" in args:
+            command = _unwrap(args[args.index("--") + 1 :])
+            return bool(command) and _runs_stdin_as_code(command)
+        return not {"-h", "-V"} & set(args)
+    return False
+
+
+def _keeps_stdin(words: list[str]) -> bool:
+    """False when a runner in front of the shell gives it something else to read.
+
+    xargs and `parallel TEMPLATE` consume the pipe themselves and turn it into
+    arguments; `parallel --pipe` forwards it, and `parallel` without a template
+    runs the lines as commands.
+    """
+    for index, word in enumerate(words):
+        name = PurePosixPath(word).name
+        if name in _SHELLS:
+            break
+        if name == "xargs":
+            return False
+        if name == "parallel":
+            parts = _parallel_parts(words[index + 1 :])
+            if parts is None:
+                break
+            options, template, _ = parts
+            forwards = {"--pipe", "--spreadstdin", "--pipepart", "--pipe-part"}
+            if {option for option, _ in options} & forwards:
+                break
+            return not template or template[0].startswith("{")
+    return True
+
+
+def _stdin_after(redirects: list["Node"], piped: bool) -> bool:
+    """Whether stdin still carries unchecked code once `redirects` apply.
+
+    A file, heredoc or here-string replaces the pipe (the latter two are
+    inspected as code elsewhere). `< <(cmd)` is a pipe of its own.
+    """
+    for redirect in redirects:
+        descriptor = next(
+            (c.text for c in redirect.children if c.type == "file_descriptor"), None
+        )
+        if descriptor not in {None, b"0"}:
+            continue
+        if redirect.type in {"heredoc_redirect", "herestring_redirect"}:
+            piped = False
+        elif redirect.type == "file_redirect" and any(
+            c.type in {"<", "<>"} for c in redirect.children
+        ):
+            targets = [
+                c for c in redirect.named_children if c.type != "file_descriptor"
+            ]
+            if not targets:
+                continue
+            target = targets[0]
+            if target.type == "process_substitution":
+                piped = True
+            elif (target.text or b"").decode() not in _STDIN_PATHS:
+                piped = False
+    return piped
+
+
+def _last_command(node: "Node") -> "Node":
+    """The command a redirect hoisted over a pipeline or list really belongs to."""
+    while node.type in {"pipeline", "list"} and node.named_children:
+        node = node.named_children[-1]
+    return node
+
+
+def _child_stdin(node: "Node", piped: bool) -> list[tuple["Node", bool]]:
+    """Pair each child with whether its stdin is a pipe."""
+    children = node.named_children
+    if node.type == "pipeline":
+        # `cat <<EOF | bash` parses the pipeline inside the heredoc redirect,
+        # without its left-hand side: every element there reads a pipe.
+        hoisted = node.parent is not None and node.parent.type == "heredoc_redirect"
+        return [(c, piped or hoisted or i > 0) for i, c in enumerate(children)]
+    if node.type == "process_substitution" and node.children[0].type == ">(":
+        piped = True
+    return [(c, piped) for c in children]
+
+
+def _command_reason(
+    words: list[str], depth: int, shell: str, piped: bool = False
+) -> str | None:
     if not words:
         return None
     name, args = PurePosixPath(words[0]).name, words[1:]
     if name in _STRICT_WRAPPERS and _STRICT_WRAPPERS[name](args) is None:
         return _UNPARSED_REASON
+    if piped and _runs_stdin_as_code(words):
+        return _STDIN_SHELL_REASON
     if name == "find":
         # `_unwrap` leaves a find with several actions intact: every action runs.
         for action in _find_exec_commands(args):
-            if reason := _command_reason(_unwrap(action), depth, shell):
+            if reason := _command_reason(_unwrap(action), depth, shell, piped):
                 return reason
         return None
     if name == "env":
@@ -788,7 +909,9 @@ def _command_reason(words: list[str], depth: int, shell: str) -> str | None:
         return _REASON
     if name == "eval" and args:
         # eval joins its operands and runs the result as shell code.
-        return credential_output_reason(" ".join(args), depth + 1, shell=shell)
+        return credential_output_reason(
+            " ".join(args), depth + 1, shell=shell, piped=piped
+        )
     if name in {"typeset", "declare"} and depth == 0:
         # Top-level text (a tmux pane, a user's shell) may run under zsh,
         # where `typeset`/`declare` are the same builtin: `NAME` prints the
@@ -858,7 +981,7 @@ def _command_reason(words: list[str], depth: int, shell: str) -> str | None:
         if xtrace:
             return _REASON
         if script and name in _SHELLS:
-            return credential_output_reason(script, depth + 1, shell=name)
+            return credential_output_reason(script, depth + 1, shell=name, piped=piped)
     return None
 
 
@@ -1019,13 +1142,15 @@ def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
 
 
 def credential_output_reason(
-    command: str, depth: int = 0, shell: str = "bash"
+    command: str, depth: int = 0, shell: str = "bash", piped: bool = False
 ) -> str | None:
     """Return a static refusal reason, never matched source or variable values.
 
     Covers literal shell options, env/printenv, shell state dumps, sensitive
     variable expansions passed to echo/printf, nested command substitutions,
-    shell -c and shell-fed heredocs. Does not resolve sourced files or scripts.
+    shell -c and shell-fed heredocs. A shell taking its code from a pipe is
+    refused. Does not resolve sourced files or scripts. `piped` says the whole
+    command already reads a pipe.
     """
     if depth > 8:
         # Nesting this deep is not a real command: refuse rather than let
@@ -1035,13 +1160,17 @@ def credential_output_reason(
     from ..tools.shell import _parse_bash
 
     root = _parse_bash(command.encode())
-    pending = [root]
+    pending = [(root, piped)]
+    # Statements whose redirect tree-sitter hoisted above the command it feeds.
+    redirected: dict[tuple[int, int, str], list[Node]] = {}
     # tree-sitter Node wrappers are ephemeral, so identity is by span.
     # Commands whose own here-string was overridden by a later one: only that
     # check is skipped, never their arguments (`--rcfile "$(printenv)"` runs).
     herestring_overridden: set[tuple[int, int, str]] = set()
     while pending:
-        node = pending.pop()
+        node, piped = pending.pop()
+        if redirects := redirected.get((node.start_byte, node.end_byte, node.type)):
+            piped = _stdin_after(redirects, piped)
         if node.type == "variable_assignment":
             name = node.child_by_field_name("name")
             if name and name.text == b"BASH_XTRACEFD":
@@ -1053,7 +1182,10 @@ def credential_output_reason(
                 if any(arg.startswith("BASH_XTRACEFD=") for arg in raw_words[1:]):
                     return _REASON
             words = _unwrap(raw_words)
-            if reason := _command_reason(words, depth, shell):
+            feeds_code = _stdin_after(node.named_children, piped) and _keeps_stdin(
+                raw_words
+            )
+            if reason := _command_reason(words, depth, shell, feeds_code):
                 return reason
             # A find with several actions stays one `find` word; each action is
             # a command of its own, so `-exec echo "$API_KEY" \\; -exec true \\;`
@@ -1075,6 +1207,11 @@ def credential_output_reason(
                     return reason
         if node.type == "redirected_statement":
             body = node.child_by_field_name("body")
+            if body is not None:
+                body = _last_command(body)
+                redirected[(body.start_byte, body.end_byte, body.type)] = [
+                    c for c in node.named_children if c.type.endswith("_redirect")
+                ]
             words = _unwrap(_command_words_only(_words(body))) if body else []
             if words and PurePosixPath(words[0]).name in _SHELLS:
                 _, _, stdin_code = _shell_options(words[1:])
@@ -1108,5 +1245,5 @@ def credential_output_reason(
                     # from the raw statement text instead.
                     if reason := _herestring_raw_reason(node, depth, shell=child_shell):
                         return reason
-        pending.extend(node.named_children)
+        pending.extend(_child_stdin(node, piped))
     return None
