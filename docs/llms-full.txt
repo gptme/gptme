@@ -3333,7 +3333,7 @@ Here is an example:
     # Optional: set a default model (formal alternative to the MODEL env var)
     #default = "anthropic/claude-sonnet-4-6"
     # Optional: curate favorites shown prominently in model pickers (e.g. web UI)
-    #favorites = ["anthropic/claude-sonnet-4-6", "openai/gpt-4o", "openrouter/google/gemini-2.0-flash"]
+    #favorites = ["anthropic/claude-sonnet-4-6", "openai/gpt-4o", "openrouter/google/gemini-3.8-flash"]
 
 The ``user`` section configures user identity:
 
@@ -21398,7 +21398,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 310,970 source lines · 435,966 test lines · generated 2026-12-02T13:19:21+00:00
+Profile: **monorepo** · 310,972 source lines · 435,967 test lines · generated 2026-12-02T14:17:51+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21456,13 +21456,13 @@ Counts exclude prose and configuration files.
 | Web UI | 51,059 | 45,137 | 47% | 2026-12-02 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
 | Server | 22,461 | 0 | 0% | 2026-12-02 |
-| LLM | 16,734 | 0 | 0% | 2026-12-02 |
+| LLM | 16,736 | 0 | 0% | 2026-12-02 |
 | scripts | 9,166 | 0 | 0% | 2026-12-02 |
 | site | 3,238 | 130 | 4% | 2026-12-01 |
 | Desktop | 3,232 | 267 | 8% | 2026-12-01 |
 | docs | 472 | 0 | 0% | 2026-12-02 |
 | .github | 88 | 0 | 0% | 2026-12-02 |
-| Tests | 0 | 379,391 | 100% | 2026-12-02 |
+| Tests | 0 | 379,392 | 100% | 2026-12-02 |
 
 # Trend (weekly git samples)
 
@@ -21475,7 +21475,7 @@ Counts exclude prose and configuration files.
 | 2026-W46 | b4420fea79 | 284,215 | 365,853 | `gptme/tui/app.py` (5,447) |
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
-| 2026-W49 | e2d124a906 | 310,970 | 435,966 | `gptme/tui/app.py` (5,873) |
+| 2026-W49 | d64ad698d5 | 310,972 | 435,967 | `gptme/tui/app.py` (5,873) |
 
 
    :parser: myst_parser.parsers.docutils_
