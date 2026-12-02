@@ -1506,6 +1506,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 (session) => session.conversation_id === conversationId && session.generating
               )
             );
+            showNextApproval(conversationId);
           }
         }
       } catch (error) {

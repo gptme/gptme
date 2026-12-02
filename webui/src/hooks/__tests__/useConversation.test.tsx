@@ -804,6 +804,21 @@ describe('useConversation', () => {
     expect(conv$.pendingTool.get()?.id).toBe('manual');
   });
 
+  it('shows the rest of a batch after a Skip another viewer already made', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => {
+      eventHandlers!.onToolPending!('a', { tool: 'shell' }, false);
+      eventHandlers!.onToolPending!('b', { tool: 'shell' }, false);
+    });
+    primaryClient.getSessions = jest.fn().mockResolvedValue([]);
+    confirmToolApi.mockResolvedValueOnce(duplicate);
+    await act(async () => {
+      await result.current.confirmTool('skip');
+    });
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('b');
+  });
+
   it('asks again for a tool whose Skip failed after a sibling card appeared', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
