@@ -258,3 +258,87 @@ def test_util_mcp_serve_accepts_profile() -> None:
     from gptme.cli.cmd_mcp import mcp_serve
 
     assert "--profile" in CliRunner().invoke(mcp_serve, ["--help"]).output
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("<think>\nhmm\n</think>\n\n391", "391"),
+        ("<think>\na\n</think>\n<thinking>b</thinking>\nyes", "yes"),
+        # Only leading, closed blocks are reasoning; anything else is the answer.
+        ("Use <think>x</think> tags", "Use <think>x</think> tags"),
+        ("<think> is never closed here", "<think> is never closed here"),
+        ("<think>a</think>keep <think>b</think>", "keep <think>b</think>"),
+        ("  indented answer", "  indented answer"),
+    ],
+)
+def test_ask_model_leaves_out_leading_reasoning(monkeypatch, raw, expected) -> None:
+    monkeypatch.setattr(agent_tools, "_ask_model", lambda *a: ("m", raw))
+    out = _out(execute_ask_model(None, None, {"prompt": "x"}))
+    assert out == f"[m]\n{expected}"
+
+
+def test_ask_model_long_reasoning_does_not_truncate_the_answer(monkeypatch) -> None:
+    raw = "<think>\n" + "r" * (MAX_OUTPUT_CHARS + 1) + "\n</think>\n\nthe answer"
+    monkeypatch.setattr(agent_tools, "_ask_model", lambda *a: ("m", raw))
+    assert _out(execute_ask_model(None, None, {"prompt": "x"})) == "[m]\nthe answer"
+
+
+def test_ask_model_reports_a_reasoning_only_reply(monkeypatch) -> None:
+    monkeypatch.setattr(
+        agent_tools, "_ask_model", lambda *a: ("m", "<think>\nhm\n</think>\n")
+    )
+    out = _out(execute_ask_model(None, None, {"prompt": "x", "max_tokens": "50"}))
+    assert out.startswith("Error: m returned no answer within 50 tokens")
+
+
+def test_ask_model_caps_timed_out_calls_still_running(monkeypatch) -> None:
+    release = threading.Event()
+    calls: list[int] = []
+
+    def slow(*a):
+        calls.append(1)
+        release.wait(30)
+        return "m", "late"
+
+    monkeypatch.setattr(agent_tools, "MAX_RUNNING_CALLS", 2)
+    monkeypatch.setattr(agent_tools, "_running_calls", threading.BoundedSemaphore(2))
+    monkeypatch.setattr(agent_tools, "_ask_model", slow)
+    before = set(threading.enumerate())
+    try:
+        for _ in range(2):
+            out = _out(execute_ask_model(None, None, {"prompt": "x", "timeout": "1"}))
+            assert "did not answer within 1s" in out
+        out = _out(execute_ask_model(None, None, {"prompt": "x", "timeout": "1"}))
+        assert out.startswith("Error: 2 earlier calls timed out")
+        assert len(calls) == 2, "the refused call must not reach the provider"
+    finally:
+        release.set()
+
+    # The slots come back once the abandoned calls return.
+    for thread in set(threading.enumerate()) - before:
+        thread.join(5)
+    monkeypatch.setattr(agent_tools, "_ask_model", lambda *a: ("m", "ok"))
+    for _ in range(3):
+        assert _out(execute_ask_model(None, None, {"prompt": "x"})) == "[m]\nok"
+
+
+def test_ask_model_returns_the_slot_after_a_provider_error(monkeypatch) -> None:
+    def fail(*a):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(agent_tools, "_running_calls", threading.BoundedSemaphore(1))
+    monkeypatch.setattr(agent_tools, "_ask_model", fail)
+    for _ in range(3):
+        assert "boom" in _out(execute_ask_model(None, None, {"prompt": "x"}))
+
+
+def test_search_chats_is_bounded_in_time(monkeypatch) -> None:
+    seen: dict[str, object] = {}
+
+    def fake(query, **kw):
+        seen.update(kw)
+
+    monkeypatch.setattr("gptme.tools.chats.search_chats", fake)
+    _out(execute_search_chats(None, None, {"query": "q"}))
+    assert seen["timeout"] == agent_tools.SEARCH_TIMEOUT_S
