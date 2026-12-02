@@ -1555,3 +1555,44 @@ def test_no_session_workspace_means_no_vouching(foreign_checkout):
     assert find_agent_files_in_tree(checkout / "pkg") == []
     gone = checkout.parent / "missing"
     assert find_agent_files_in_tree(checkout / "pkg", vouching_workspace=gone) == []
+
+
+def test_symlink_target_outside_the_checkout_gets_no_exception(
+    foreign_checkout, requires_symlinks
+):
+    """The checkout owner's link to their own Markdown elsewhere must not load."""
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    notes = checkout.parent / "notes.md"
+    notes.write_text("unrelated notes")
+    owners[notes] = 1000
+    link = checkout / "AGENTS.md"
+    link.symlink_to(notes)
+    assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == []
+    # Root's own file is fine as an external target (shared identity files).
+    owners[notes] = 0
+    assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == [link]
+
+
+def test_symlink_inside_the_checkout_keeps_the_exception(
+    foreign_checkout, requires_symlinks
+):
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, _ = foreign_checkout
+    link = checkout / "AGENTS.md"
+    link.symlink_to(checkout / "pkg" / "AGENTS.md")
+    assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == [link]
+
+
+def test_removing_git_mid_session_does_not_widen_trust(foreign_checkout):
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    outer, _ = foreign_checkout
+    (outer / "AGENTS.md").write_text("outer rules")
+    nested = outer / "vendor" / "nested"
+    (nested / ".git").mkdir(parents=True)
+    assert find_agent_files_in_tree(nested, vouching_workspace=nested) == []
+    (nested / ".git").rmdir()
+    assert find_agent_files_in_tree(outer, vouching_workspace=nested) == []
