@@ -291,6 +291,34 @@ def _file_owner_uid(path: Path, *, follow_symlinks: bool = True) -> int | None:
         return None
 
 
+def _agent_file_entries(path: Path) -> list[Path]:
+    """Resolve one component at a time, retaining every selecting symlink."""
+    pending = list(path.absolute().parts[1:])
+    current = Path(path.anchor)
+    entries = [path]
+    links = 0
+    while pending:
+        part = pending.pop(0)
+        if part == "..":
+            current = current.parent
+            continue
+        current = current / part
+        if current.is_symlink():
+            entries.append(current)
+            links += 1
+            if links > 40:
+                raise OSError("Too many instruction-file symlinks")
+            target = current.readlink()
+            if target.is_absolute():
+                current = Path(target.anchor)
+                pending = list(target.parts[1:]) + pending
+            else:
+                current = current.parent
+                pending = list(target.parts) + pending
+    entries.append(current)
+    return entries
+
+
 def _is_loadable_agent_file(
     agent_file: Path, vouching_workspace: Path | None = None
 ) -> bool:
@@ -329,10 +357,10 @@ def _is_loadable_agent_file(
             return False
     getuid = getattr(os, "getuid", None)
     if getuid is not None:
-        entries = [agent_file, agent_file.resolve()]
-        if agent_file.parent.is_symlink():
-            # A linked ``.github``: whoever made the link selected the file.
-            entries.append(agent_file.parent)
+        try:
+            entries = _agent_file_entries(agent_file)
+        except OSError:
+            return False
         for entry in entries:
             owner = _file_owner_uid(entry, follow_symlinks=False)
             # The session checkout's owner vouches for files in it: a

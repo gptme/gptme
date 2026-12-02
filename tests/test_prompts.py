@@ -1436,7 +1436,7 @@ def foreign_checkout(tmp_path: Path, monkeypatch):
     (checkout / ".git").mkdir()
     (sub / "AGENTS.md").write_text("pkg rules")
     (sub / "main.py").write_text("x = 1")
-    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "elsewhere-home")
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path.resolve())
     monkeypatch.setattr(os, "getuid", lambda: 0)
     owners: dict[Path, int] = {}
 
@@ -1629,3 +1629,50 @@ def test_linked_github_directory_in_a_shared_parent_is_skipped(
     owners[link] = 0
     found = find_agent_files_in_tree(checkout, vouching_workspace=checkout)
     assert link / "copilot-instructions.md" in found
+
+
+def test_intermediate_symlink_owner_cannot_select_instructions(
+    foreign_checkout, requires_symlinks
+):
+    """Checking only AGENTS.md and the final target loses the middle link."""
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    identity = checkout.parent / "identity.md"
+    identity.write_text("root's identity")
+    owners[identity] = 0
+    redirect = checkout.parent / "redirect"
+    redirect.symlink_to(identity)
+    owners[redirect] = 1001
+    agent_file = checkout / "AGENTS.md"
+    agent_file.symlink_to(redirect)
+
+    assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == []
+    owners[redirect] = 0
+    assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == [
+        agent_file
+    ]
+
+
+def test_intermediate_directory_symlink_owner_is_checked(
+    foreign_checkout, requires_symlinks
+):
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    identity_dir = checkout.parent / "identity"
+    identity_dir.mkdir()
+    identity = identity_dir / "rules.md"
+    identity.write_text("root's rules")
+    owners[identity_dir] = 0
+    redirect = checkout.parent / "redirect"
+    redirect.symlink_to(identity_dir, target_is_directory=True)
+    owners[redirect] = 1001
+    agent_file = checkout / "AGENTS.md"
+    agent_file.symlink_to(redirect / "rules.md")
+
+    assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == []
+    owners[redirect] = 0
+    assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == [
+        agent_file
+    ]
