@@ -971,14 +971,17 @@ export function useConversation(conversationId: string, serverId?: string) {
                   setGenerating(conversationId, false);
                 }
               }
-              // The server starts a reconnected stream at its current event
-              // count, so anything persisted during the outage is never
-              // replayed. Re-fetch the log to recover it (#5145).
-              // A retried first attempt is a reconnect too: the handshake can
-              // arrive long after the load, so events persisted in between are
-              // missing even though this page never saw an earlier handshake.
-              if (handshakes++ > 0 || (state.reconnectAttempt ?? 0) > 0) {
-                api.resyncLogAfterReconnect(conversationId).catch((error) => {
+              // A first handshake after retries may also have missed edits
+              // between the original load and the successful connection.
+              const reconnecting = handshakes++ > 0 || (state.reconnectAttempt ?? 0) > 0;
+              if (reconnecting) {
+                // The latest window also catches saved appends made outside the
+                // SSE session. A replay gap can hide changes anywhere in the log.
+                const resync =
+                  state.resumed === false
+                    ? api.resyncLogAfterReconnect(conversationId, { full: true })
+                    : api.resyncLogAfterReconnect(conversationId);
+                resync.catch((error) => {
                   console.warn('[useConversation] Failed to re-sync log after reconnect:', error);
                 });
               }

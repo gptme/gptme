@@ -27,6 +27,7 @@ from ..llm.models import get_default_model, get_model
 from ..logmanager import LogManager
 from ..message import Message
 from .api_v2_common import (
+    EventType,
     _redact_conversation_config,
     _validate_branch,
     _validate_conversation_id,
@@ -205,6 +206,18 @@ sessions_api = flask.Blueprint("sessions_api", __name__)
                 " different conversation returns 403."
             ),
         },
+        {
+            "name": "cursor",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": (
+                "Last event_cursor received on this session. Retained events are"
+                " replayed before the connected snapshot, which reports whether"
+                " replay succeeded in resumed. Send an empty cursor on the first"
+                " subscription to opt in to gap detection."
+            ),
+        },
     ],
     tags=["sessions"],
 )
@@ -245,6 +258,8 @@ def api_conversation_events(conversation_id: str):
             ), 403
         session = session_obj
 
+    cursor = request.args.get("cursor")
+
     # Generate event stream
     def generate_events() -> Generator[str, None, None]:
         nonlocal session
@@ -263,6 +278,22 @@ def api_conversation_events(conversation_id: str):
             # older owner when a peer submitted a newer prompt during an outage.
             with SessionManager.conversation_lock(conversation_id):
                 last_event_index = session.events_count
+                replay: list[EventType] = []
+                resumed = False
+                cursor_session, _, cursor_index = (cursor or "").partition(":")
+                if (
+                    cursor_session == session.id
+                    and cursor_index.isascii()
+                    and cursor_index.isdecimal()
+                    and len(cursor_index) <= 20
+                ):
+                    requested_index = int(cursor_index)
+                    retained, last_event_index = session.read_events(requested_index)
+                    # The batch's actual start differs if the cursor was trimmed
+                    # or points past the end. A suffix alone cannot fill that gap.
+                    resumed = last_event_index - len(retained) == requested_index
+                    if resumed:
+                        replay = retained
                 manager = LogManager.load(conversation_id, lock=False)
                 latest_user = next(
                     (
@@ -275,6 +306,8 @@ def api_conversation_events(conversation_id: str):
                 connected_event = {
                     "type": "connected",
                     "session_id": session.id,
+                    "event_cursor": f"{session.id}:{last_event_index}",
+                    "resumed": resumed,
                     "generating": SessionManager.conversation_generating(
                         conversation_id
                     ),
@@ -293,6 +326,10 @@ def api_conversation_events(conversation_id: str):
                     # elicit_pending is emitted once; replay unanswered ones.
                     "pending_elicitations": list_pending_elicitations(conversation_id),
                 }
+            # Replay before the authoritative tool/generation snapshot so
+            # older state transitions cannot overwrite the current state.
+            for index, event in enumerate(replay, last_event_index - len(replay) + 1):
+                yield _encode_stream_event(session.id, index, event)
             yield f"data: {flask.json.dumps(connected_event)}\n\n"
 
             # Send immediate ping to ensure connection is established right away
@@ -309,9 +346,15 @@ def api_conversation_events(conversation_id: str):
                 # Check if there are new events
                 # Atomic read: batch and next index come from one lock hold, so a
                 # concurrent trim can't desync them.
-                new_events, last_event_index = session.read_events(last_event_index)
-                for event in new_events:
-                    yield f"data: {flask.json.dumps(event)}\n\n"
+                new_events, next_event_index = session.read_events(last_event_index)
+                batch_start = next_event_index - len(new_events)
+                if cursor is not None and batch_start != last_event_index:
+                    # A cursor-aware reader fell behind the buffer. Reconnect
+                    # from the last delivered cursor to recover the snapshot.
+                    break
+                for index, event in enumerate(new_events, batch_start + 1):
+                    yield _encode_stream_event(session.id, index, event)
+                last_event_index = next_event_index
 
                 # Wait a bit before checking again
                 yield f"data: {flask.json.dumps({'type': 'ping'})}\n\n"
@@ -347,6 +390,11 @@ def api_conversation_events(conversation_id: str):
             "X-Accel-Buffering": "no",  # Disable buffering in nginx
         },
     )
+
+
+def _encode_stream_event(session_id: str, index: int, event: EventType) -> str:
+    data = {**event, "event_cursor": f"{session_id}:{index}"}
+    return f"data: {flask.json.dumps(data)}\n\n"
 
 
 def _publish_tool_state(conversation_id: str) -> None:

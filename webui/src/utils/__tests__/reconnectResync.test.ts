@@ -108,6 +108,29 @@ describe('resyncLogAfterReconnect (#5145)', () => {
     expect(state().data.log.get()).toEqual([user, reply, toolOutput]);
   });
 
+  it('refreshes an edited message outside the latest window when the reconnect cursor expired', async () => {
+    const history: Message[] = Array.from({ length: 55 }, (_, index) => ({
+      role: 'user',
+      content: `message ${index}`,
+      timestamp: new Date(Date.UTC(2026, 10, 24, 10, 0, index)).toISOString(),
+    }));
+    const fresh = [{ ...history[0], content: 'edited during outage' }, ...history.slice(1)];
+    replaceLog(ID, history);
+    const get = jest
+      .spyOn(client, 'getConversation')
+      .mockResolvedValue(response(fresh, { branches: { main: fresh } }));
+
+    await client.resyncLogAfterReconnect(ID, { full: true });
+
+    expect(get).toHaveBeenCalledWith(
+      ID,
+      undefined,
+      expect.objectContaining({ detached: true, signal: expect.any(AbortSignal) })
+    );
+    expect(state().data.log.get()).toEqual(fresh);
+    expect(state().data.branches.main.get()).toEqual(fresh);
+  });
+
   it('keeps the live assistant when generation is still running', async () => {
     replaceLog(ID, [user, streaming]);
     setGenerating(ID, true);

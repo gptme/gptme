@@ -146,6 +146,7 @@ function mergeAuthoritativeLogPrefix(conversationId: string, snapshot: Message[]
 /** Per-conversation reconnect resync state (see ApiClient.resyncLogAfterReconnect). */
 interface LogResync {
   rerun: boolean;
+  full: boolean;
   epoch: number;
   running: Promise<void>;
   /** Timeouts already retried by this resync loop (bounded). */
@@ -721,6 +722,7 @@ export class ApiClient {
   public sessions$: Observable<Map<string, string>> = observable(new Map()); // Map conversation IDs to session IDs
   public userInfo$: Observable<UserInfo | null> = observable<UserInfo | null>(null);
   private eventSources: Map<string, EventSource> = new Map(); // Map conversation IDs to EventSource instances
+  private eventCursors = new Map<string, string>();
   private eventStreamTimers: Map<string, { reconnectTimer?: number; sessionIdTimeout?: number }> =
     new Map();
   // Callbacks of every stream the app still wants open, so a stream that died
@@ -1364,6 +1366,8 @@ export class ApiClient {
          *  initial load and the handshake, even though it is the first
          *  handshake this page sees. */
         reconnectAttempt?: number;
+        /** Whether the server replayed all missed events. Absent on older servers. */
+        resumed?: boolean;
         pendingTools: Array<{
           tool_id: string;
           tooluse: ToolUse;
@@ -1509,6 +1513,9 @@ export class ApiClient {
       console.log(`[ApiClient] Reusing existing session ID for SSE: ${existingSessionId}`);
     }
 
+    // An empty cursor opts in to gap detection even on the initial connection.
+    url.searchParams.set('cursor', this.eventCursors.get(conversationId) ?? '');
+
     // Wait for the cookie setup to complete before deciding auth method.
     // This eliminates the race condition where SSE connects before cookie is set.
     if (this.authCookiePromise) {
@@ -1565,6 +1572,11 @@ export class ApiClient {
       if (!isCurrentEventSource()) return;
       try {
         const data = JSON.parse(event.data);
+        if (typeof data.event_cursor === 'string') {
+          this.eventCursors.set(conversationId, data.event_cursor);
+        } else if (data.type === 'connected') {
+          this.eventCursors.delete(conversationId);
+        }
 
         // Skip logging pings to avoid console spam
         //if (data.type !== 'ping') {
@@ -1684,6 +1696,7 @@ export class ApiClient {
                 generating: data.generating ?? false,
                 latestUserTimestamp: data.latest_user_timestamp ?? undefined,
                 reconnectAttempt: Math.max(reconnectAttempt, resumeAttempt),
+                resumed: data.resumed,
                 pendingTools: data.pending_tools ?? [],
                 // Absent on servers that predate the replay: leave state alone.
                 pendingElicitations: Array.isArray(data.pending_elicitations)
@@ -1832,6 +1845,7 @@ export class ApiClient {
   /** The app no longer wants events for this conversation. */
   closeEventStream(conversationId: string): void {
     this.eventCallbacks.delete(conversationId);
+    this.eventCursors.delete(conversationId);
     const resync = this.logResyncs.get(conversationId);
     if (resync) {
       // The in-flight and queued resyncs belong to the closed stream.
@@ -2126,21 +2140,31 @@ export class ApiClient {
   }
 
   /**
-   * Re-fetch the latest log window after the event stream reconnects and merge
-   * it into the local log, recovering messages persisted during the outage.
+   * Recover persisted messages after reconnect. An expired cursor needs a
+   * full log because the missing events may include changes to older rows.
    * A local edit/delete while the request is in flight already returned an
    * authoritative log, so the snapshot is discarded in that case.
    */
-  async resyncLogAfterReconnect(conversationId: string): Promise<void> {
+  async resyncLogAfterReconnect(
+    conversationId: string,
+    { full = false }: { full?: boolean } = {}
+  ): Promise<void> {
     // Serialize per conversation. Concurrent requests would read the same
     // logRevision, and the first write would make the second (possibly newer)
     // snapshot look stale. A reconnect during a resync re-runs it afterwards.
     const active = this.logResyncs.get(conversationId);
     if (active) {
       active.rerun = true;
+      active.full ||= full;
       return active.running;
     }
-    const entry: LogResync = { rerun: false, epoch: 0, running: Promise.resolve(), timeouts: 0 };
+    const entry: LogResync = {
+      rerun: false,
+      full,
+      epoch: 0,
+      running: Promise.resolve(),
+      timeouts: 0,
+    };
     this.logResyncs.set(conversationId, entry);
     entry.running = (async () => {
       try {
@@ -2187,7 +2211,7 @@ export class ApiClient {
     try {
       data = await this.getConversation(
         conversationId,
-        { limit: RECONNECT_RESYNC_LIMIT },
+        entry.full ? undefined : { limit: RECONNECT_RESYNC_LIMIT },
         { detached: true, signal: abort.signal }
       );
     } catch (error) {
