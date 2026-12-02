@@ -198,6 +198,48 @@ def test_stable_publish_never_pushes_master(
         assert not (repo / "unreleased").exists()
 
 
+@pytest.mark.parametrize("dirty", [False, True])
+def test_consecutive_local_stable_releases(
+    repo: Path, tmp_path: Path, dirty: bool
+) -> None:
+    master = git(repo, "rev-parse", "HEAD")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in {
+        "uv": "sed -n 's/^version = \"\\(.*\\)\"/\\1/p' pyproject.toml\n",
+        "gh": 'if [ "$1 $2" = "release view" ]; then exit 1; fi\n',
+    }.items():
+        executable = bin_dir / name
+        executable.write_text("#!/bin/bash\n" + body)
+        executable.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    for version in ("0.36.0", "0.37.0"):
+        (repo / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n')
+        git(repo, "commit", "-am", "release bump")
+        git(repo, "tag", f"v{version}")
+        if dirty:
+            (repo / "pyproject.toml").write_text("uncommitted edit")
+            # The version read by the publisher comes from a clean build config.
+            (bin_dir / "uv").write_text(f"#!/bin/bash\necho {version}\n")
+        result = subprocess.run(
+            ["bash", str(PUBLISH)],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert git(repo, "ls-remote", "origin", f"refs/tags/v{version}")
+        if dirty:
+            # An edit the reset would overwrite is kept, with a warning.
+            assert (repo / "pyproject.toml").read_text() == "uncommitted edit"
+            assert f"git reset --keep v{version}^" in result.stderr
+            return
+        assert git(repo, "rev-parse", "master") == master
+        assert git(repo, "status", "--porcelain") == ""
+
+
 @pytest.mark.parametrize(
     ("release_type", "checks_ci"), [("minor", True), ("patch", True), ("dev", False)]
 )

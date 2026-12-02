@@ -145,5 +145,15 @@ else
     echo "  [dry-run] gh release create ${TAG} ..."
 fi
 
+# --- Step 3: Drop the bump commit from a local branch ---
+
+# Local `make release*` bumps on the current branch (CI runs detached). The tag
+# keeps that commit; leaving it on the branch would make it the next release's
+# parent, which is not on master. --keep refuses to touch uncommitted changes.
+if [ "$DRY_RUN" = "false" ] && BRANCH=$(git symbolic-ref -q --short HEAD); then
+    git reset --keep HEAD^ ||
+        echo "Warning: could not drop the release commit from ${BRANCH}; run 'git reset --keep ${TAG}^' before the next release." >&2
+fi
+
 echo "✓ Release published: ${TAG}"
 echo "  https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/releases/tag/${TAG}"
