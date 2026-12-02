@@ -11,12 +11,14 @@ import asyncio
 import atexit
 import contextvars
 import hashlib
+import json
 import logging
 import os
 import re
 import threading
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import replace
@@ -40,6 +42,12 @@ from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
 from ..util.workspace import set_workspace_cwd
+from .acp_session_runtime import (
+    AcpPromptNotSent,
+)
+from .acp_session_runtime import (
+    iter_text_from_acp_update as _iter_text_from_acp_update,
+)
 from .api_v2_common import (
     ConfigChangedEvent,
     ErrorEvent,
@@ -599,57 +607,12 @@ def close_acp_runtime_bg(acp_runtime: "AcpSessionRuntime") -> None:
     t.start()
 
 
-def _iter_text_from_acp_update(update: Any) -> Iterable[str]:
-    """Yield best-effort text chunks from ACP session_update payloads."""
-    if update is None:
-        return
-
-    # Direct text payloads
-    if isinstance(update, str):
-        yield update
-        return
-
-    if isinstance(update, dict):
-        if isinstance(update.get("text"), str):
-            yield update["text"]
-            return
-
-        # Common shape: {message: {content: [{text: ...}]}}
-        message = update.get("message")
-        if isinstance(message, dict):
-            content = message.get("content")
-            if isinstance(content, list):
-                for block in content:
-                    if isinstance(block, dict) and isinstance(block.get("text"), str):
-                        yield block["text"]
-                return
-
-        # Alternate shape: {content: [{text: ...}]}
-        content = update.get("content")
-        if isinstance(content, list):
-            for block in content:
-                if isinstance(block, dict) and isinstance(block.get("text"), str):
-                    yield block["text"]
-            return
-
-    # Dataclass/object-style fallbacks
-    text = getattr(update, "text", None)
-    if isinstance(text, str):
-        yield text
-        return
-
-    message = getattr(update, "message", None)
-    if message is not None:
-        msg_content = getattr(message, "content", None)
-        if isinstance(msg_content, list):
-            for block in msg_content:
-                block_text = getattr(block, "text", None)
-                if isinstance(block_text, str):
-                    yield block_text
-
-
 def _is_voice_call_turn(m: Message) -> bool:
     return bool((m.metadata or {}).get("voice_call"))
+
+
+def _is_acp_text_turn(m: Message) -> bool:
+    return not m.ui_only and not _is_voice_call_turn(m)
 
 
 def _acp_prompts(messages: list[Message]) -> list[Message]:
@@ -658,7 +621,42 @@ def _acp_prompts(messages: list[Message]) -> list[Message]:
     Voice-call transcripts are excluded: they were answered on the call, and
     their replies say nothing about the text prompts around them.
     """
-    return [m for m in messages if m.role == "user" and not _is_voice_call_turn(m)]
+    return [m for m in messages if m.role == "user" and _is_acp_text_turn(m)]
+
+
+def _acp_prompt_with_history(messages: list[Message], prompt: Message) -> str:
+    """Frame the visible prefix as context for the first new ACP turn."""
+    history: list[dict[str, str]] = []
+    for message in messages:
+        if message is prompt:
+            break
+        if (
+            message.role in ("user", "assistant")
+            and not message.hide
+            and not message.ui_only
+            and not _is_voice_call_turn(message)
+        ):
+            history.append({"role": message.role, "content": message.content})
+    else:
+        return prompt.content
+    if not history:
+        return prompt.content
+
+    recent = []
+    remaining = 16_000
+    for entry in reversed(history[-24:]):
+        content = entry["content"]
+        if not remaining:
+            break
+        recent.append({**entry, "content": content[-remaining:]})
+        remaining -= min(len(content), remaining)
+    return (
+        "Previous conversation for reference only. Do not repeat old requests "
+        "or actions. Respond to the current request below.\n"
+        + json.dumps(list(reversed(recent)), ensure_ascii=False)
+        + "\n\nCurrent request:\n"
+        + prompt.content
+    )
 
 
 def _acp_prompt_key(m: Message) -> str:
@@ -684,6 +682,15 @@ def _acp_reply_ids(messages: list[Message]) -> set[str]:
         if m.role == "assistant"
         and isinstance(tagged := (m.metadata or {}).get("acp_answered_user_id"), str)
     }
+
+
+def _acp_reply_follows(messages: list[Message], index: int, prompt_id: str) -> bool:
+    """True if a reply after ``messages[index]`` still references ``prompt_id``."""
+    return any(
+        m.role == "assistant"
+        and (m.metadata or {}).get("acp_answered_user_id") == prompt_id
+        for m in messages[index + 1 :]
+    )
 
 
 def _acp_prompt_ids(prompts: list[Message], taken: Iterable[str] = ()) -> list[str]:
@@ -725,7 +732,9 @@ def _acp_prompt_ids(prompts: list[Message], taken: Iterable[str] = ()) -> list[s
     return ids
 
 
-def _assign_acp_prompt_ids(messages: list[Message]) -> tuple[list[Message], bool]:
+def _assign_acp_prompt_ids(
+    messages: list[Message], taken: Iterable[str] = ()
+) -> tuple[list[Message], bool]:
     """Return ``messages`` with every ACP prompt's identity persisted.
 
     Called under the conversation reservation before the answered cursor is
@@ -734,11 +743,18 @@ def _assign_acp_prompt_ids(messages: list[Message]) -> tuple[list[Message], bool
     message changed. Changed prompts are replaced rather than mutated: the
     log's append detection compares message identity, so an in-place metadata
     edit would never be rewritten to the transcript.
+
+    ``taken`` adds IDs that other stored copies' replies still reference, so a
+    compacted view cannot assign (and then copy) an ID that full history
+    already uses for a deleted prompt's reply.
     """
     prompts = _acp_prompts(messages)
     prompt_ids = {
         id(m): pid
-        for m, pid in zip(prompts, _acp_prompt_ids(prompts, _acp_reply_ids(messages)))
+        for m, pid in zip(
+            prompts,
+            _acp_prompt_ids(prompts, set(taken) | _acp_reply_ids(messages)),
+        )
     }
     changed = False
     updated: list[Message] = []
@@ -754,19 +770,161 @@ def _assign_acp_prompt_ids(messages: list[Message]) -> tuple[list[Message], bool
     return updated, changed
 
 
+def _persist_acp_prompt_ids(manager: LogManager) -> None:
+    """Assign ACP prompt IDs on the active log and store them in every copy.
+
+    IDs are derived from the active log (possibly a compacted view). Writing
+    them through ``manager.log`` would tag only the view: on full history the
+    untagged prompt would then be re-derived to the next ordinal, because its
+    reply already reserves the original ID, and read as unanswered. Prompts
+    in the other copies are matched by timestamp and content, since each copy
+    holds its own message objects. This runs even when no ID is new: logs
+    saved before IDs were copied can hold a tagged view and an untagged branch.
+
+    Reply IDs from every stored copy are reserved before assignment, so a view
+    that summarised a reply away cannot reuse that reply's ID and copy it onto
+    a replacement prompt in full history. A copied ID is skipped only when
+    that copy's matching reply sits before the prompt: that is a leftover
+    answer to a deleted prompt, not the older-log repair where the reply
+    still follows the untagged original.
+    """
+    taken: set[str] = set()
+
+    def collect_reply_ids(copy: list[Message]) -> list[Message]:
+        taken.update(_acp_reply_ids(copy))
+        return copy
+
+    manager.map_logs(collect_reply_ids, write=False)
+    messages, changed = _assign_acp_prompt_ids(manager.log.messages, taken)
+    if changed:
+        # The active log gets its IDs by position, as before.
+        manager.log = manager.log.replace(messages=messages)
+    keys = Counter((m.timestamp, m.content) for m in messages if m.role == "user")
+    ids = {
+        (m.timestamp, m.content): (m.metadata or {})["acp_prompt_id"]
+        for m in messages
+        if m.role == "user"
+        and (m.metadata or {}).get("acp_prompt_id")
+        and keys[(m.timestamp, m.content)] == 1
+    }
+
+    def tag(copy: list[Message]) -> list[Message]:
+        # Identical prompts (same timestamp and content) are ambiguous within
+        # a copy, even if the view kept only one of them: leave those to be
+        # derived on that copy rather than give both one ID. A stored ID is
+        # never replaced. Skip an ID only when this copy's reply already
+        # references it *and* that reply sits before the prompt: a leftover
+        # answer to a deleted prompt. If the reply follows the prompt, this
+        # is the older-log repair (tagged view, untagged branch, reply kept).
+        counts = Counter((m.timestamp, m.content) for m in copy if m.role == "user")
+        reserved = _acp_reply_ids(copy)
+        tagged = []
+        for i, m in enumerate(copy):
+            key = (m.timestamp, m.content)
+            prompt_id = ids.get(key) if m.role == "user" and counts[key] == 1 else None
+            if (
+                prompt_id is None
+                or (m.metadata or {}).get("acp_prompt_id")
+                or (
+                    prompt_id in reserved and not _acp_reply_follows(copy, i, prompt_id)
+                )
+            ):
+                tagged.append(m)
+            else:
+                tagged.append(
+                    replace(
+                        m, metadata={**(m.metadata or {}), "acp_prompt_id": prompt_id}
+                    )
+                )
+        return tagged
+
+    if not manager.map_logs(tag) and changed:
+        manager.write()
+
+
 def _set_acp_prompt_sent(manager: LogManager, prompt_id: str, sent: bool) -> None:
-    """Set or remove the ``acp_prompt_sent`` mark on one prompt (caller writes)."""
-    messages = list(manager.log.messages)
-    for i, m in enumerate(messages):
-        if m.role != "user" or (m.metadata or {}).get("acp_prompt_id") != prompt_id:
-            continue
-        metadata = (m.metadata or {}).copy()
+    """Set or remove the ``acp_prompt_sent`` mark on one prompt (caller writes).
+
+    Updates every stored copy of the branch, not only the active compacted
+    view, so the mark survives a switch to full history. It does not write:
+    clearing the mark must be saved together with the reply it gives way to,
+    or a crash between the two writes leaves neither and the prompt runs again.
+    """
+
+    def update(m: Message) -> Message:
+        metadata = m.metadata or {}
+        if m.role != "user" or metadata.get("acp_prompt_id") != prompt_id:
+            return m
+        if bool(metadata.get("acp_prompt_sent")) == sent:
+            return m
+        new = metadata.copy()
         if sent:
-            metadata["acp_prompt_sent"] = True
+            new["acp_prompt_sent"] = True
         else:
-            metadata.pop("acp_prompt_sent", None)
-        messages[i] = replace(m, metadata=metadata)
-    manager.log = manager.log.replace(messages=messages)
+            new.pop("acp_prompt_sent", None)
+        return replace(m, metadata=new)
+
+    manager.update_messages(update, write=False)
+
+
+def _save_revoked_acp_reply(
+    manager: LogManager,
+    session: ConversationSession,
+    prompt_id: str,
+    msg: Message,
+) -> None:
+    """Save an interrupted step's reply next to the prompt it answers.
+
+    The interrupted prompt can return after the user has moved on. Appending
+    its reply at the end would place it after a newer prompt, where anything
+    reading the log by position takes it as that prompt's answer. Insert it
+    directly after its prompt instead, and drop it if the prompt was deleted.
+    """
+    messages = list(manager.log.messages)
+    prompt_index = next(
+        (
+            i
+            for i, m in enumerate(messages)
+            if m.role == "user" and (m.metadata or {}).get("acp_prompt_id") == prompt_id
+        ),
+        None,
+    )
+    if prompt_index is None:
+        logger.info("Dropping reply to deleted ACP prompt %s", prompt_id)
+        manager.write()
+        return
+    if not any(m.role == "user" for m in messages[prompt_index + 1 :]):
+        _append_and_notify(manager, session, msg)
+        manager.write()
+        return
+    prompt_key = _acp_prompt_key(messages[prompt_index])
+
+    def is_prompt(m: Message) -> bool:
+        # Prompt IDs are copied to other logs, but a copy can still hold this
+        # prompt untagged (ambiguous duplicates, or a reply already using the
+        # ID): match it there by the timestamp+content key its ID came from.
+        if m.role != "user":
+            return False
+        stored = (m.metadata or {}).get("acp_prompt_id")
+        if stored:
+            return stored == prompt_id
+        return _acp_prompt_key(m) == prompt_key
+
+    manager.insert_after(is_prompt, msg)
+    insert_at = prompt_index + 1
+    if session.conversation_id is None:
+        raise ValueError("Server sessions must have conversation_id")
+    log_dict = manager.to_dict(branches=True)
+    SessionManager.add_event(
+        session.conversation_id,
+        {
+            "type": "conversation_edited",
+            "index": insert_at,
+            "truncated": False,
+            "log": log_dict.get("log", []),
+            "branches": log_dict.get("branches", {}),
+        },
+    )
 
 
 def _acp_answered_indices(messages: list[Message]) -> set[int]:
@@ -775,8 +933,11 @@ def _acp_answered_indices(messages: list[Message]) -> set[int]:
     ACP replies record the ID (see ``_acp_prompt_ids``) of the prompt they
     answer. An untagged assistant reply (a normal step, or an ACP reply from an
     older log) answers every prompt before it. Voice-call replies answer none.
-    A prompt still marked ``acp_prompt_sent`` was interrupted mid-run and counts
-    as done: the agent may already have executed it.
+    A prompt still marked ``acp_prompt_sent`` counts as done: the agent may
+    already have executed it, so it is never sent twice. While its step runs,
+    the mark clears when the reply is saved, even if the step was interrupted
+    meanwhile. It survives without a reply only if ``prompt()`` failed after
+    its step was interrupted, or the server stopped before the reply was saved.
     """
     position = {
         prompt_id: i
@@ -787,14 +948,13 @@ def _acp_answered_indices(messages: list[Message]) -> set[int]:
     answered: set[int] = set()
     prompts_seen = 0
     for m in messages:
-        if _is_voice_call_turn(m):
+        if not _is_acp_text_turn(m):
             continue
         if m.role == "user":
             if (m.metadata or {}).get("acp_prompt_sent"):
                 answered.add(prompts_seen)
             prompts_seen += 1
-        elif m.role == "assistant" and not m.ui_only:
-            # A ui_only status message is display-only, not a reply.
+        elif m.role == "assistant":
             tagged = (m.metadata or {}).get("acp_answered_user_id")
             if isinstance(tagged, str):
                 # A deleted prompt leaves nothing to mark answered.
@@ -970,14 +1130,16 @@ async def _acp_step(
                     SessionManager.add_event(conversation_id, {"type": "step_complete"})
             return
 
-        stream_tokens: list[str] = []
-
         async def _on_acp_update(_session_id: str, update: Any) -> None:
             # Best-effort bridge: forward ACP session_update text chunks to SSE.
+            # This callback is shared with a replacement step while an
+            # interrupted prompt is still streaming, so it must not collect the
+            # reply text: those chunks belong to the prompt that is finishing,
+            # not to this step's answer. ``prompt()`` returns the text the
+            # runtime attributed to the prompt it sent.
             for chunk in _iter_text_from_acp_update(update):
                 if not chunk:
                     continue
-                stream_tokens.append(chunk)
                 SessionManager.add_event(
                     conversation_id,
                     {"type": "generation_progress", "token": chunk},
@@ -1007,15 +1169,13 @@ async def _acp_step(
                     # replacement step.
                     acp_runtime.set_on_update(_on_acp_update)
                 manager = LogManager.load(conversation_id, lock=False)
-                messages, ids_changed = _assign_acp_prompt_ids(manager.log.messages)
-                if ids_changed:
-                    manager.log = manager.log.replace(messages=messages)
-                    manager.write()
+                _persist_acp_prompt_ids(manager)
                 user_messages = _acp_prompts(manager.log.messages)
                 session.acp_last_user_msg_index = _acp_answered_cursor(
                     manager.log.messages
                 )
-                answered_indices = _acp_answered_indices(manager.log.messages)
+                transcript = manager.log.messages
+                answered_indices = _acp_answered_indices(transcript)
             pending_user_messages = [
                 (i, m) for i, m in enumerate(user_messages) if i not in answered_indices
             ]
@@ -1034,22 +1194,41 @@ async def _acp_step(
 
             for absolute_index, user_msg in pending_user_messages:
                 prompt_id = prompt_ids[absolute_index]
-                # Mark the prompt as sent before the agent can act on it. An
-                # interrupt can start a replacement step while prompt() is still
-                # awaiting, so marking afterwards would be too late.
-                with (
-                    SessionManager.conversation_lock(conversation_id),
-                    session.step_lock,
-                ):
+                with session.step_lock:
                     if session.step_seq != my_step_seq:
                         return
-                    manager = LogManager.load(conversation_id, lock=False)
-                    _set_acp_prompt_sent(manager, prompt_id, True)
-                    manager.write()
+
+                def _mark_sent(prompt_id: str = prompt_id) -> bool:
+                    # Mark the prompt as sent before the agent can act on it,
+                    # but only once it is really being sent: the runtime runs
+                    # this after the prompt lock, which an interrupted prompt
+                    # can hold for its whole turn. A mark set while queued
+                    # would outlive a restart or a second interrupt and the
+                    # prompt would be skipped though the agent never saw it.
+                    with (
+                        SessionManager.conversation_lock(conversation_id),
+                        session.step_lock,
+                    ):
+                        if session.step_seq != my_step_seq:
+                            return False
+                        manager = LogManager.load(conversation_id, lock=False)
+                        _set_acp_prompt_sent(manager, prompt_id, True)
+                        manager.write()
+                        return True
+
+                prompt = (
+                    _acp_prompt_with_history(transcript, user_msg)
+                    if session.acp_send_history
+                    else user_msg.content
+                )
                 try:
                     text, _raw = await acp_runtime.prompt(
-                        user_msg.content, max_tokens=effective_max_tokens
+                        prompt, max_tokens=effective_max_tokens, on_send=_mark_sent
                     )
+                except AcpPromptNotSent:
+                    # Revoked while queued: nothing was sent or marked, so the
+                    # owning step sends this prompt.
+                    return
                 except Exception:
                     # A prompt that failed on its own is retried by a later step;
                     # one whose step was interrupted keeps the mark.
@@ -1066,27 +1245,46 @@ async def _acp_step(
                 # take these locks too, so revocation cannot slip between the
                 # ownership check and the durable answered marker. Reload to
                 # preserve other writers' turns saved while prompt() awaited.
+                #
+                # A revoked step still saves the reply it got. The agent has
+                # already acted on the prompt, and the replacement step skips a
+                # prompt marked sent, so dropping the reply would lose the turn
+                # silently, and re-sending it would run its tools twice. The
+                # revoked step starts nothing else and leaves the reservation
+                # and completion events to the step that owns them.
                 with (
                     SessionManager.conversation_lock(conversation_id),
                     session.step_lock,
                 ):
-                    if session.step_seq != my_step_seq:
-                        return
+                    revoked = session.step_seq != my_step_seq
                     manager = LogManager.load(conversation_id, lock=False)
-                    final_text = "".join(stream_tokens) if stream_tokens else text
-                    stream_tokens.clear()
+                    # ``prompt()`` returns the text the runtime attributed to
+                    # this prompt: the response text, or the buffer the runtime
+                    # filled while streaming. Both survive the step callback
+                    # being handed to a replacement, which is what makes this
+                    # safe for a revoked step. The step's own callback cannot be
+                    # used for the answer: a replacement installs its own
+                    # callback, and the runtime stops forwarding to this one.
+                    final_text = text
+                    if revoked:
+                        metadata: MessageMetadata = {
+                            "acp_answered_user_id": prompt_id,
+                            "acp_interrupted": True,
+                        }
+                    else:
+                        metadata = {"acp_answered_user_id": prompt_id}
                     # The tagged reply now records that this prompt is done.
                     _set_acp_prompt_sent(manager, prompt_id, False)
-                    msg = Message(
-                        "assistant",
-                        final_text,
-                        metadata={"acp_answered_user_id": prompt_id},
-                    )
+                    msg = Message("assistant", final_text, metadata=metadata)
+                    if revoked:
+                        _save_revoked_acp_reply(manager, session, prompt_id, msg)
+                        return
                     _append_and_notify(manager, session, msg)
                     manager.write()
                     session.acp_last_user_msg_index = _acp_answered_cursor(
                         manager.log.messages
                     )
+                    session.acp_send_history = False
                     final_msg = msg
 
             # Hooks can run long enough for an interrupt to replace this step.
@@ -1717,40 +1915,45 @@ def step(
         # trigger_hook is a generator: advance it outside conversation_lock so a
         # slow hook (e.g. pre-commit) does not block interrupt/A2A requests, and
         # lock only each append. Consuming it incrementally lets later hooks see
-        # earlier hooks' output.
+        # earlier hooks' output. An interrupt can replace this step while a hook
+        # runs, so ownership is re-checked under the same hold as each write.
         checkpoint_requested = False
         for hook_msg in trigger_hook(HookType.TURN_POST, manager=manager):
             # Appends must serialize with resume/A2A writers like the reply above.
-            with SessionManager.conversation_lock(conversation_id):
+            with SessionManager.conversation_lock(conversation_id), session.step_lock:
+                if session.step_seq != my_step_seq or session.interrupted:
+                    return
                 _append_and_notify(manager, session, hook_msg)
-            if hook_msg.role == "user" and "compaction_checkpoint_view" in (
-                hook_msg.metadata or {}
-            ):
-                checkpoint_requested = True
-                # Remember whether the interrupted task still owed a
-                # response. The request message is excluded from the
-                # compacted view, so the step that completes the
-                # checkpoint turn reads this flag to resume the task.
-                session.checkpoint_needs_continuation = bool(
-                    (hook_msg.metadata or {}).get(
-                        "compaction_checkpoint_needs_continuation"
+                if hook_msg.role == "user" and "compaction_checkpoint_view" in (
+                    hook_msg.metadata or {}
+                ):
+                    checkpoint_requested = True
+                    # Remember whether the interrupted task still owed a
+                    # response. The request message is excluded from the
+                    # compacted view, so the step that completes the
+                    # checkpoint turn reads this flag to resume the task.
+                    session.checkpoint_needs_continuation = bool(
+                        (hook_msg.metadata or {}).get(
+                            "compaction_checkpoint_needs_continuation"
+                        )
                     )
-                )
 
         # Streamed tokens/message_added are provisional. Completion acknowledges
         # the transcript, including hook output, only after its barrier succeeds.
         # Hold conversation_lock so the durability barrier cannot interleave
         # with a resume/A2A append that arrived during generation.
-        with SessionManager.conversation_lock(conversation_id):
+        with SessionManager.conversation_lock(conversation_id), session.step_lock:
+            if session.step_seq != my_step_seq or session.interrupted:
+                return
             manager.write(sync=True)
-        logger.debug("Generation complete")
-        SessionManager.add_event(
-            conversation_id,
-            {
-                "type": "generation_complete",
-                "message": msg2dict(msg, manager.workspace, manager.logdir),
-            },
-        )
+            logger.debug("Generation complete")
+            SessionManager.add_event(
+                conversation_id,
+                {
+                    "type": "generation_complete",
+                    "message": msg2dict(msg, manager.workspace, manager.logdir),
+                },
+            )
 
         # Auto-generate display name AFTER signaling generation_complete,
         # so the event isn't blocked by a potentially slow LLM call.
@@ -2651,9 +2854,14 @@ def resolve_hook_confirmation(
         edited_content: Content for edit action
     """
     try:
-        from ..hooks.server_confirm import resolve_pending
+        from ..hooks.server_confirm import get_pending, resolve_pending
     except ImportError:
         return  # Hook module not available
+
+    # The normal server flow confirms tools before the worker runs them, so no
+    # hook-based confirmation is pending; that is expected, not a miss.
+    if get_pending(tool_id) is None:
+        return
 
     # Convert HTTP action to ConfirmationResult
     if action == "confirm" or action == "auto":

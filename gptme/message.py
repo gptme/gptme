@@ -302,9 +302,14 @@ class MessageMetadata(TypedDict, total=False):
     # Not a position: deleting an older message must not shift it.
     acp_answered_user_id: str
     # Set on a user prompt while ACP is running it, and removed when its reply is
-    # saved or the prompt fails. It stays after an interrupt (or a crash), so a
-    # command the agent may already have executed is not sent again.
+    # saved (also by a step interrupted meanwhile) or the prompt fails. It stays
+    # when the prompt fails after its step was interrupted, or the server stops
+    # before the reply is saved, so a command the agent may already have
+    # executed is not sent again.
     acp_prompt_sent: bool
+    # Set on an ACP reply saved by a step that was interrupted while the agent
+    # was answering: the turn happened, but its step no longer owned the session.
+    acp_interrupted: bool
     # Effective reasoning effort level applied to the request (e.g. "high"),
     # set only when ``GPTME_THINKING_EFFORT`` (or a model ``:level`` suffix)
     # actually shaped the request. Absent means the provider default applied.

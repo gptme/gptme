@@ -2998,12 +2998,66 @@ export class ApiClient {
     );
   }
 
-  /** WebSocket URL for a voice ticket (same host as the API). */
-  voiceWebSocketUrl(session: VoiceSessionTicket): string {
+  /**
+   * WebSocket URL for a voice session: on the API's own host, or on the shared
+   * voice gateway when the server is in gateway mode.
+   */
+  async voiceWebSocketUrl(session: VoiceSessionTicket, conversationId: string): Promise<string> {
+    if (session.mode === 'gateway') {
+      return await this.gatewayVoiceUrl(session.ticket_url, session.provider, conversationId);
+    }
     // Concatenate (not resolve) so a baseUrl with a path prefix is kept.
     const url = new URL(`${this.baseUrl.replace(/\/$/, '')}${session.path}`, window.location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     url.searchParams.set('ticket', session.ticket);
+    return url.toString();
+  }
+
+  /** Redeem a gateway-mode session with the ticket issuer the server named. */
+  private async gatewayVoiceUrl(
+    ticketUrl: string,
+    provider: string,
+    conversationId: string
+  ): Promise<string> {
+    // Never downgrade: the server token and the call's audio may only travel in
+    // plaintext if this server connection already does.
+    const plaintextServer = this.baseUrl.startsWith('http:');
+    const issuer = new URL(ticketUrl);
+    if (issuer.protocol !== 'https:' && !(plaintextServer && issuer.protocol === 'http:')) {
+      throw new Error('Voice gateway ticket URL must use https');
+    }
+    // A stalled issuer must not leave the call connecting with the mic open.
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15_000);
+    let response: Response;
+    let body: { url?: string; ticket?: string; error?: string } | null;
+    try {
+      response = await fetch(issuer.toString(), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(this.authHeader ? { Authorization: this.authHeader } : {}),
+        },
+        body: JSON.stringify({ conversationId, provider }),
+        signal: controller.signal,
+      });
+      body = await response.json().catch(() => null);
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+      throw new Error('Voice gateway did not respond in time');
+    } finally {
+      clearTimeout(timeoutId);
+    }
+    // Headers arrived but the body stalled until the deadline.
+    if (controller.signal.aborted) throw new Error('Voice gateway did not respond in time');
+    if (!response.ok || !body?.url || !body.ticket) {
+      throw new Error(body?.error || `Voice gateway refused the call (HTTP ${response.status})`);
+    }
+    const url = new URL(body.url);
+    if (url.protocol !== 'wss:' && !(plaintextServer && url.protocol === 'ws:')) {
+      throw new Error('Voice gateway URL must use wss');
+    }
+    url.searchParams.set('ticket', body.ticket);
     return url.toString();
   }
 }

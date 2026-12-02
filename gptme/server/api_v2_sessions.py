@@ -608,12 +608,18 @@ def api_conversation_step(conversation_id: str):
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
             chat_config.reasoning_effort = effort_config.reasoning_effort or ""
+        model_changed = bool(model) and model != chat_config.model
+        effort_reset = False
         if (use_acp or session.use_acp) and chat_config.reasoning_effort:
-            return flask.jsonify(
-                {
-                    "error": "Reasoning effort selection is not supported by the ACP transport; select Default."
-                }
-            ), 400
+            # Only an explicit selection conflicts with the transport. An
+            # inherited effort is left saved for clients on other transports
+            # (validation below still clears it if the new model cannot carry it).
+            if effort_provided:
+                return flask.jsonify(
+                    {
+                        "error": "Reasoning effort selection is not supported by the ACP transport; select Default."
+                    }
+                ), 400
         effective_model = model or chat_config.model
         if not effective_model:
             default = get_default_model()
@@ -629,17 +635,35 @@ def api_conversation_step(conversation_id: str):
         if effective_model:
             from ..llm.models.effort import validate_reasoning_effort
 
+            # Resolve the model first: an unresolvable model is a request error that
+            # an effort reset cannot fix, so it must not be swallowed by the reset path.
             try:
-                validate_reasoning_effort(
-                    get_model(effective_model), chat_config.reasoning_effort
-                )
+                resolved_model = get_model(effective_model)
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
+            try:
+                validate_reasoning_effort(resolved_model, chat_config.reasoning_effort)
+            except ValueError as exc:
+                # An explicit selection is always validated strictly. An inherited
+                # one is cleared when it is unrepresentable for the resolved model,
+                # so clients that never set it are not stuck on a 400.
+                if effort_provided:
+                    return flask.jsonify({"error": str(exc)}), 400
+                # ACP does not consume the conversation's reasoning effort: the
+                # transport never receives chat_config.reasoning_effort. So an
+                # inherited effort the server-default model cannot represent is
+                # not a reason to clear the conversation-wide setting here.
+                # Clear only when the step or the conversation pins a model (or
+                # the step is non-ACP), where the saved effort would be invalid
+                # for the model that actually runs.
+                if not (use_acp or session.use_acp) or model or chat_config.model:
+                    chat_config.reasoning_effort = ""
+                    effort_reset = True
         changed_fields = []
-        if model and model != chat_config.model:
+        if model_changed:
             chat_config.model = model
             changed_fields.append("model")
-        if effort_provided:
+        if effort_provided or effort_reset:
             changed_fields.append("reasoning_effort")
         if changed_fields:
             chat_config.save()
@@ -664,6 +688,7 @@ def api_conversation_step(conversation_id: str):
 
             session.use_acp = True
             session.acp_runtime = AcpSessionRuntime(workspace=chat_config.workspace)
+            session.acp_send_history = True
         # Only now that the request is valid: a rejected step keeps approvals.
         superseded = _discard_pending_approvals(conversation_id)
         session.generating = True

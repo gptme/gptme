@@ -234,16 +234,16 @@ def test_get_model_openrouter_with_subprovider_suffix():
     like 'openrouter/moonshotai/kimi-k2@moonshotai' were not found in static MODELS.
     """
     # Test without suffix (should work)
-    model_no_suffix = get_model("openrouter/moonshotai/kimi-k2")
+    model_no_suffix = get_model("openrouter/moonshotai/kimi-k2-0905")
     assert model_no_suffix.provider == "openrouter"
-    assert model_no_suffix.model == "moonshotai/kimi-k2"
+    assert model_no_suffix.model == "moonshotai/kimi-k2-0905"
     assert model_no_suffix.context == 262_144
 
     # Test with suffix (this was the bug - would return fallback 128k context)
-    model_with_suffix = get_model("openrouter/moonshotai/kimi-k2@moonshotai")
+    model_with_suffix = get_model("openrouter/moonshotai/kimi-k2-0905@moonshotai")
     assert model_with_suffix.provider == "openrouter"
     assert (
-        model_with_suffix.model == "moonshotai/kimi-k2@moonshotai"
+        model_with_suffix.model == "moonshotai/kimi-k2-0905@moonshotai"
     )  # preserves original name
     assert model_with_suffix.context == 262_144  # should match the non-suffix version
 
@@ -514,6 +514,19 @@ def test_kimi_k3_metadata():
     assert model.supports_strict_tools is True
     assert model.price_input == 3.0
     assert model.price_output == 15.0
+
+
+def test_moonshot_kimi_k2_is_text_only():
+    """Direct Moonshot kimi-k2 is text-only; vision arrived with kimi-k2.5 (#5471)."""
+    k2 = get_model("moonshot/kimi-k2")
+    assert k2.supports_vision is False
+
+    # Same 0905-era snapshot on OpenRouter (unpinned kimi-k2 was delisted).
+    assert get_model("openrouter/moonshotai/kimi-k2-0905").supports_vision is False
+
+    # Later K2/K3 entries remain multimodal.
+    assert get_model("moonshot/kimi-k2.6").supports_vision is True
+    assert get_model("moonshot/kimi-k3").supports_vision is True
 
 
 def test_mistral_large_4_openrouter_metadata():

@@ -22,12 +22,15 @@ from ..message import Message, MessageMetadata
 from ..sandbox import SandboxConfig, build_env, wrap_shell_cmd
 from ..util.completion_verification import (
     ApprovedBind,
+    UnsafeManifestError,
     VerificationCommand,
     approved_execution_argv,
     discover_verification_command,
     episode_has_authoring_mutation,
     fingerprints_match,
+    ran_nothing,
     restore_approved_snapshots,
+    unsnapshotted_sources_match,
     uses_approved_snapshot,
 )
 from .base import ToolSpec, ToolUse
@@ -294,6 +297,10 @@ def _run_verify_cmd(
     if argv is not None:
         try:
             if discovered is not None and uses_approved_snapshot(discovered):
+                # Files the runner reads live (make includes) are not in the
+                # snapshot, so they must still match what was approved.
+                if not unsnapshotted_sources_match(discovered):
+                    raise StaleManifestError(discovered.display)
                 snapshot_dir = tempfile.mkdtemp(
                     prefix=".gptme-verify-manifest-",
                     dir=str(workspace) if workspace is not None else None,
@@ -694,6 +701,17 @@ def _complete_hook(
                         raise SessionCompleteException(
                             "Session completed via complete tool"
                         ) from None
+                    except UnsafeManifestError as exc:
+                        # Fail closed: nothing ran, so this is not a pass.
+                        logger.warning("Completion verification refused: %s", exc)
+                        yield Message(
+                            "system",
+                            f"{_VERIFY_FAILED_MARKER}: verification refused: {exc}\n"
+                            f"Command: `{verify_cmd}`\n\n"
+                            f"Please fix the issue and call complete again.",
+                            quiet=False,
+                        )
+                        return
                     except subprocess.TimeoutExpired:
                         timeout = _env_int(
                             "GPTME_VERIFY_COMPLETION_TIMEOUT", _DEFAULT_VERIFY_TIMEOUT
@@ -711,6 +729,26 @@ def _complete_hook(
                             quiet=False,
                         )
                         return
+                    nothing_reason = (
+                        ran_nothing(
+                            discovered,
+                            result.returncode,
+                            result.stdout + result.stderr,
+                        )
+                        if discovered is not None
+                        else None
+                    )
+                    if nothing_reason is not None:
+                        # Not a pass, and not something the agent can fix.
+                        logger.warning(
+                            "Completion verification ran nothing (%s); "
+                            "closing unverified: %s",
+                            nothing_reason,
+                            verify_cmd,
+                        )
+                        raise SessionCompleteException(
+                            "Session completed via complete tool"
+                        )
                     if result.returncode != 0:
                         output = _bound_verifier_output(
                             (result.stdout + result.stderr).strip()

@@ -289,9 +289,8 @@ def _create_task_conversation(task_id: str, user_text: str) -> ConversationSessi
     manager = LogManager.load(logdir=logdir, initial_msgs=msgs, create=True)
     manager.write()
 
-    if not chat_config.mcp:
-        config = Config.from_workspace(chat_config.workspace)
-        chat_config.mcp = config.mcp
+    # Omit chat.mcp unless the request set it; do not copy global MCP secrets
+    # into the per-task config.toml (#5467).
     chat_config.save()
 
     session = SessionManager.create_session(task_id)

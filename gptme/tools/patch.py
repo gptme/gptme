@@ -106,9 +106,11 @@ class Patch:
     updated: str
 
     def apply(self, content: str) -> str:
-        # Normalize only the replacement: model-emitted CRLF/lone CR must not
-        # create mixed line endings, while the file's own lone CRs are content.
-        updated = normalize_patch_text(self.updated)
+        # ORIGINAL with a trailing content CR identifies a literal replacement.
+        # Otherwise the closing marker can leave the CR from its preceding CRLF.
+        updated = self.updated
+        if "\r\n" not in self.original and not self.original.endswith("\r"):
+            updated = normalize_patch_text(updated.removesuffix("\r"))
         # Fast path: try exact match first (backward compatible)
         first_match = content.find(self.original)
         if first_match != -1:

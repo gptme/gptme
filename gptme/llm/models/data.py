@@ -721,15 +721,9 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_parallel_tool_calls": True,  # Gemini parallel function calling
             "preferred_edit_format": "diff",
         },
-        # Text-only: OpenRouter lists input "text" for kimi-k2 and kimi-k2-0905
+        # Text-only: OpenRouter lists input "text" for kimi-k2-0905
         # (vision arrived with kimi-k2.5). Verified 2026-11-29.
-        "moonshotai/kimi-k2": {
-            "context": 262_144,
-            "max_output": 262_144,
-            "price_input": 0.38,
-            "price_output": 1.52,
-            "preferred_edit_format": "diff",
-        },
+        # The unpinned moonshotai/kimi-k2 alias was delisted 2026-11-30.
         "moonshotai/kimi-k2-0905": {
             "context": 262_144,
             "max_output": 262_144,
@@ -864,12 +858,14 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_vision": True,
             "preferred_edit_format": "diff",
         },
+        # Text-only: same 0905-era K2 snapshot as openrouter/moonshotai/kimi-k2-0905
+        # (vision arrived with kimi-k2.5). Moonshot-pinned OpenRouter image request
+        # rejected 2026-12-02: "No endpoints found that support image input".
         "kimi-k2": {
             "context": 262_144,
             "max_output": 262_144,
             "price_input": 0.38,
             "price_output": 1.52,
-            "supports_vision": True,
             "preferred_edit_format": "diff",
         },
     },

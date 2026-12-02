@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import cast
 
+from .codeblock import find_unterminated_heredocs
 from .commands import execute_cmd
 from .config import ChatConfig, get_config, require_workspace_exists
 from .constants import (
@@ -1138,8 +1139,10 @@ def _process_message_conversation(
                 (m.content for m in reversed(manager.log) if m.role == "assistant"),
                 "",
             )
+            # A native call to a tool that isn't runnable still gets an error
+            # result (execute_msg), which the model needs to see.
             has_runnable = any(
-                tooluse.is_runnable
+                tooluse.is_runnable or tooluse.call_id
                 for tooluse in ToolUse.iter_from_content(last_content)
             )
         if not has_runnable:
@@ -1147,6 +1150,27 @@ def _process_message_conversation(
 
     _trigger_turn_post(manager)
     return interrupted
+
+
+def _warn_unterminated_heredocs(msg: Message) -> None:
+    """Log once when an unterminated heredoc made the parser drop code blocks.
+
+    Dropping them is accepted behaviour (gptme/gptme#5287); this only makes
+    the loss visible. Checked on the complete reply, never while streaming,
+    where an open heredoc is just an unfinished message.
+    """
+    if get_tool_format() == "xml":
+        return
+    if not (losses := find_unterminated_heredocs(msg.content)):
+        return
+    first = losses[0]
+    logger.warning(
+        "Unterminated heredoc (<<%s) in the %s block at line %d of the reply: "
+        "that block and every later code block in it were not run",
+        first.delimiter,
+        first.lang,
+        first.line,
+    )
 
 
 def _trigger_turn_post(manager: "LogManager") -> None:
@@ -1219,13 +1243,18 @@ def _close_interrupted_tool_calls(manager: LogManager, *, quiet: bool = False) -
 
 
 def _has_pending_tooluse(log: Log) -> bool:
-    """True if the latest assistant message contains a runnable tool use."""
+    """True if the latest assistant message has a tool use whose result the model needs.
+
+    That is a runnable tool use, or any native call: one to a tool that isn't
+    runnable is answered with an error result.
+    """
     last_content = next(
         (m.content for m in reversed(log) if m.role == "assistant"),
         "",
     )
     return any(
-        tooluse.is_runnable for tooluse in ToolUse.iter_from_content(last_content)
+        tooluse.is_runnable or tooluse.call_id
+        for tooluse in ToolUse.iter_from_content(last_content)
     )
 
 
@@ -1795,6 +1824,7 @@ def step(
             # before a potentially long-running tool blocks the thread.
             if on_before_tool_execution is not None:
                 on_before_tool_execution(msg_response)
+            _warn_unterminated_heredocs(msg_response)
             tool_output_iter = execute_msg(
                 msg_response,
                 log=log,

@@ -24,7 +24,7 @@ if os.name == "nt":
         import msvcrt as _msvcrt
     except ImportError:
         pass
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
@@ -348,6 +348,19 @@ _current_log_var: ContextVar["LogManager | None"] = ContextVar(
 )
 
 
+def _is_backup_branch(name: str, branches: Iterable[str]) -> bool:
+    """True for ``{parent}-{edit|undo}-{n}`` when ``parent`` is in ``branches``.
+
+    ``LogManager._save_backup_branch`` names snapshots that way. They are not
+    user-created branches, and must not block updating main's stored views.
+    """
+    for kind in ("edit", "undo"):
+        parent, found, suffix = name.rpartition(f"-{kind}-")
+        if found and parent in branches and suffix.isdigit():
+            return True
+    return False
+
+
 class LogManager:
     """Manages a conversation log.
 
@@ -479,6 +492,7 @@ class LogManager:
 
         # Load view branches (compacted views stored in views/ directory)
         self._views: dict[str, Log] = {}
+        self._view_branches = self._load_view_branches()
         views_dir = self.logdir / "views"
         if views_dir.exists():
             for file in views_dir.glob("*.jsonl"):
@@ -1102,47 +1116,137 @@ class LogManager:
         self.write()
         self._write_event_log(eventlog.EVENT_MESSAGE_EDIT)
 
-    def revise(self, match: Callable[[Message], bool], content: str) -> bool:
-        """Set the content of the messages ``match`` selects, in place.
+    def insert_after(self, match: Callable[[Message], bool], msg: Message) -> None:
+        """Insert ``msg`` right after the first message ``match`` selects.
 
-        For a revised transcript (a longer final text for an utterance that
-        was already posted), not a user edit: no backup branch is saved.
-        Every stored copy of the current branch is updated (the active
-        compacted view, the branch and its lossless archive), so switching
-        views afterwards keeps the revision. Returns whether anything changed.
+        Like ``append``, this writes every stored copy of the current branch
+        (the branch, its active compacted view and its lossless archive), so
+        the message survives switching views. A copy with no matching message
+        gets ``msg`` appended at its end.
+        """
+        msg = self._store_message_files(msg)
+
+        def inserted(log: Log) -> Log:
+            messages = list(log.messages)
+            index = next(
+                (i + 1 for i, m in enumerate(messages) if match(m)), len(messages)
+            )
+            messages.insert(index, msg)
+            return log.replace(messages=messages)
+
+        branch = self.current_branch
+        self._branches[branch] = inserted(self._branches[branch])
+        if self.current_view is not None and self.current_view in self._views:
+            self._views[self.current_view] = inserted(self._views[self.current_view])
+        if self._lossless_log is not None and branch == "main":
+            self._lossless_log = inserted(self._lossless_log)
+        if branch in self._branch_lossless_logs:
+            self._branch_lossless_logs[branch] = inserted(
+                self._branch_lossless_logs[branch]
+            )
+        self.write()
+        self._write_event_log(
+            eventlog.EVENT_MESSAGE_EDIT,
+            messages=self._branches[branch].messages,
+        )
+
+    def map_logs(
+        self,
+        fn: Callable[[list[Message]], list[Message]],
+        *,
+        write: bool = True,
+    ) -> bool:
+        """Apply ``fn`` to the messages of every stored copy of the current branch.
+
+        The copies are the branch, its lossless archive and its compacted
+        views. An inactive view is updated when it was created on the current
+        branch. For a view stored before the creating branch was recorded,
+        that is only known when the current branch is main and main is the
+        only user branch (edit/undo backup branches are ignored for that
+        check); otherwise such a view is left alone. The active view is always
+        updated.
+        Writing through ``self.log`` alone reaches only the active view, so
+        a change made under a view would be lost when the conversation later
+        runs on full history.
+        ``fn`` gets one copy's messages and returns them, reusing the
+        message objects it leaves alone. No backup branch is saved. Writes
+        when ``write`` is true, and returns whether anything changed.
         """
 
         changed = False
 
-        def revised(log: Log) -> Log:
+        def updated(log: Log) -> Log:
             nonlocal changed
-            messages = [
-                msg.replace(content=content)
-                if match(msg) and msg.content != content
-                else msg
-                for msg in log.messages
-            ]
-            if all(new is old for new, old in zip(messages, log.messages)):
+            messages = fn(list(log.messages))
+            if len(messages) == len(log.messages) and all(
+                new is old for new, old in zip(messages, log.messages)
+            ):
                 return log
             changed = True
             return log.replace(messages=messages)
 
         branch = self.current_branch
-        self._branches[branch] = revised(self._branches[branch])
-        if self.current_view is not None:
-            self._views[self.current_view] = revised(self._views[self.current_view])
+        self._branches[branch] = updated(self._branches[branch])
+        # A named branch can own views too (/compact trim), and so can a
+        # selected edit/undo backup. Views without a recorded branch predate
+        # the record: they are known to be main's only while on main with main
+        # as the sole user branch.
+        user_branches = {
+            name
+            for name in self._branches
+            if not _is_backup_branch(name, self._branches)
+        }
+        sole_main = branch == "main" and user_branches == {"main"}
+        views = [
+            name
+            for name in self._views
+            if name == self.current_view
+            or self._view_branches.get(name, branch if sole_main else None) == branch
+        ]
+        for name in views:
+            self._views[name] = updated(self._views[name])
         if self._lossless_log is not None and branch == "main":
-            self._lossless_log = revised(self._lossless_log)
+            self._lossless_log = updated(self._lossless_log)
         if branch in self._branch_lossless_logs:
-            self._branch_lossless_logs[branch] = revised(
+            self._branch_lossless_logs[branch] = updated(
                 self._branch_lossless_logs[branch]
             )
-        if changed:
+        if changed and write:
             self.write()
+        return changed
+
+    def update_messages(
+        self, update: Callable[[Message], Message], *, write: bool = True
+    ) -> bool:
+        """Apply ``update`` to each message of every stored copy (see ``map_logs``).
+
+        ``update`` returns its argument unchanged to leave a message alone.
+        """
+        return self.map_logs(
+            lambda messages: [update(m) for m in messages], write=write
+        )
+
+    def revise(self, match: Callable[[Message], bool], content: str) -> bool:
+        """Set the content of the messages ``match`` selects, in place.
+
+        For a revised transcript (a longer final text for an utterance that
+        was already posted), not a user edit: no backup branch is saved.
+        Every stored copy of the current branch is updated (see
+        ``update_messages``), so switching views afterwards keeps the
+        revision. Returns whether anything changed.
+        """
+        changed = self.update_messages(
+            lambda msg: (
+                msg.replace(content=content)
+                if match(msg) and msg.content != content
+                else msg
+            )
+        )
+        if changed:
             # The event log sits beside the branch file: record the branch.
             self._write_event_log(
                 eventlog.EVENT_MESSAGE_EDIT,
-                messages=self._branches[branch].messages,
+                messages=self._branches[self.current_branch].messages,
             )
         return changed
 
@@ -1463,6 +1567,8 @@ class LogManager:
     def create_view(self, name: str, log: Log | list[Message]) -> None:
         """Create a new view branch with compacted content.
 
+        The view belongs to the current branch; see :meth:`map_logs`.
+
         Args:
             name: View name (e.g., 'compacted-001')
             log: The compacted log to store
@@ -1475,6 +1581,11 @@ class LogManager:
         views_dir = self.logdir / "views"
         views_dir.mkdir(parents=True, exist_ok=True)
         view_path = views_dir / f"{name}.jsonl"
+        # Owner first: a view without one is treated as possibly main's.
+        # Re-read it: another manager may have created views since we loaded.
+        self._view_branches |= self._load_view_branches()
+        self._view_branches[name] = self.current_branch
+        self._persist_view_branches()
         self._views[name] = log.write_jsonl(view_path)
         logger.info(f"Created view branch: {name} ({len(log)} messages)")
 
@@ -1499,6 +1610,32 @@ class LogManager:
         self._persist_current_view()
         # log getter now returns branch when current_view is None
         logger.info("Switched to master branch")
+
+    def _view_branches_path(self) -> Path:
+        return self.logdir / "views" / ".branches.json"
+
+    def _load_view_branches(self) -> dict[str, str]:
+        """The branch each stored view was created on, where recorded."""
+        try:
+            data = json.loads(self._view_branches_path().read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as e:
+            logger.warning("Could not read view branches: %s", e)
+            return {}
+        if not isinstance(data, dict):
+            logger.warning("Ignoring invalid view branches: %r", data)
+            return {}
+        return {k: v for k, v in data.items() if isinstance(v, str)}
+
+    def _persist_view_branches(self) -> None:
+        path = self._view_branches_path()
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            tmp.write_text(json.dumps(self._view_branches), encoding="utf-8")
+            tmp.replace(path)
+        except OSError as e:
+            logger.warning("Could not persist view branches: %s", e)
 
     def _current_view_marker(self) -> Path:
         return self.logdir / "views" / ".current"
@@ -2046,18 +2183,25 @@ def _gen_read_jsonl(path: PathLike) -> Generator[Message, None, None]:
     # not make the conversation (and every listing that reads it) unreadable.
     with open(path, encoding="utf-8", errors="replace") as file:
         for line in file:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                message = _message_from_json_line(line, path, _file_mtime)
-            except json.JSONDecodeError:
-                logger.warning(f"Skipping malformed JSON line in {path}")
-                continue
-            except (ValueError, TypeError, AttributeError, KeyError) as e:
-                logger.warning(f"Skipping invalid message line in {path}: {e}")
-                continue
-            yield message
+            message = _parse_jsonl_message(line, path, _file_mtime)
+            if message is not None:
+                yield message
+
+
+def _parse_jsonl_message(
+    line: str, path: PathLike, file_mtime: datetime
+) -> Message | None:
+    """Parse a transcript line, skipping rows the log reader cannot use."""
+    line = line.strip()
+    if not line:
+        return None
+    try:
+        return _message_from_json_line(line, path, file_mtime)
+    except json.JSONDecodeError:
+        logger.warning(f"Skipping malformed JSON line in {path}")
+    except (ValueError, TypeError, AttributeError, KeyError) as e:
+        logger.warning(f"Skipping invalid message line in {path}: {e}")
+    return None
 
 
 def _message_from_json_line(line: str, path: PathLike, file_mtime: datetime) -> Message:

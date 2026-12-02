@@ -40,7 +40,10 @@ from gptme.tools.complete import (
     stuck_detect_hook,
     tool,
 )
-from gptme.util.completion_verification import VerificationCommand
+from gptme.util.completion_verification import (
+    UnsafeManifestError,
+    VerificationCommand,
+)
 
 if TYPE_CHECKING:
     from gptme.hooks import StopPropagation
@@ -392,6 +395,81 @@ class TestCompleteHookVerification:
         assert discovered is not None
         assert discovered.argv == ("pytest", "-x", "-q")
 
+    def test_auto_discovery_skips_noop_tox(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("GPTME_VERIFY_COMPLETION", raising=False)
+        monkeypatch.setenv("GPTME_VERIFY_COMPLETION_AUTO", "1")
+        (tmp_path / "tox.ini").write_text("[tox]\nenvlist = py\n")
+        messages = [
+            _user("implement it"),
+            _assistant("```save src/example.py\nvalue = 1\n```"),
+            _system("saved"),
+            *self._COMPLETE_MSG[1:],
+        ]
+
+        with (
+            patch(
+                "gptme.tools.complete.get_confirmation",
+                return_value=ConfirmationResult.confirm(),
+            ) as confirm,
+            patch(
+                "gptme.tools.complete._run_verify_cmd",
+                return_value=subprocess.CompletedProcess(
+                    ["tox"], 0, stdout="", stderr=""
+                ),
+            ) as run,
+            pytest.raises(SessionCompleteException),
+        ):
+            list(complete_hook(messages, workspace=tmp_path))
+
+        confirm.assert_not_called()
+        run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("config", "argv", "returncode", "output"),
+        [
+            ("pytest.ini", ("pytest", "-x", "-q"), 5, "no tests ran in 0.01s"),
+            ("Makefile", ("make", "test"), 0, "make: Nothing to be done for 'test'."),
+        ],
+    )
+    def test_auto_discovery_closes_unverified_when_runner_ran_nothing(
+        self, monkeypatch, tmp_path, config, argv, returncode, output
+    ):
+        """A runner that verified nothing is neither a pass nor a fix-me failure."""
+        monkeypatch.delenv("GPTME_VERIFY_COMPLETION", raising=False)
+        monkeypatch.setenv("GPTME_VERIFY_COMPLETION_AUTO", "1")
+        (tmp_path / config).write_text(
+            "[pytest]\n" if config == "pytest.ini" else "test:\n"
+        )
+        messages = [
+            _user("implement it"),
+            _assistant("```save src/example.py\nvalue = 1\n```"),
+            _system("saved"),
+            *self._COMPLETE_MSG[1:],
+        ]
+        emitted: list = []
+
+        with (
+            patch("gptme.util.completion_verification.shutil.which", return_value=None),
+            patch(
+                "gptme.tools.complete.get_confirmation",
+                return_value=ConfirmationResult.confirm(),
+            ),
+            patch(
+                "gptme.tools.complete._run_verify_cmd",
+                return_value=subprocess.CompletedProcess(
+                    list(argv), returncode, stdout=output, stderr=""
+                ),
+            ) as run,
+            pytest.raises(SessionCompleteException) as exc,
+        ):
+            # extend() keeps the items yielded before the hook raises.
+            emitted.extend(complete_hook(messages, workspace=tmp_path))
+
+        run.assert_called_once()
+        assert run.call_args.kwargs["discovered"].argv == argv
+        assert exc.value.outcome is None
+        assert not [m for m in emitted if _VERIFY_FAILED_MARKER in str(m)]
+
     def test_explicit_command_beats_workspace_script_and_discovery(
         self, monkeypatch, tmp_path
     ):
@@ -413,6 +491,17 @@ class TestCompleteHookVerification:
 
         run.assert_called_once()
         assert run.call_args.args[0] == "echo explicit"
+
+    def test_unsafe_manifest_refuses_instead_of_accepting(self, monkeypatch, tmp_path):
+        """A manifest that cannot take the approved bytes is not a pass."""
+        monkeypatch.setenv("GPTME_VERIFY_COMPLETION", "cargo test")
+        with patch("gptme.tools.complete._run_verify_cmd") as run:
+            run.side_effect = UnsafeManifestError("not a regular file: Cargo.toml")
+            messages = list(complete_hook(self._COMPLETE_MSG, workspace=tmp_path))
+
+        (message,) = messages
+        assert isinstance(message, Message)
+        assert "verification refused: not a regular file" in message.content
 
     def test_workspace_script_beats_discovery(self, monkeypatch, tmp_path):
         """An executable repository verifier remains above inferred runners."""

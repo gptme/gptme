@@ -862,6 +862,71 @@ def _local_exec_reason(
     return None
 
 
+def _has_top_level_search_or(query: str) -> bool:
+    """Ignore OR in quoted text or within an existing search group."""
+    depth = 0
+    found = False
+    for token in re.findall(r'"(?:\\.|[^"\\])*"|[^"\s()]+|[()"]', query, re.DOTALL):
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+        elif token == '"':
+            return False  # Leave malformed queries to gh.
+        elif token == "OR" and depth == 0:
+            found = True
+    return found and depth == 0
+
+
+def _group_list_search(cmd: list[str]) -> None:
+    """Group disjunctions before gh adds its repository and other qualifiers."""
+    positionals: list[str] = []
+    searches: list[tuple[int, str]] = []  # argv index and inline flag prefix
+    args = iter(range(1, len(cmd)))
+    for index in args:
+        arg = cmd[index]
+        if arg == "--":
+            break
+        if arg.startswith("--"):
+            flag, sep, _ = arg.partition("=")
+            if flag in ("--web", "--draft", "--help"):
+                continue
+            is_search = flag == "--search"
+            prefix = flag + sep if sep else ""
+        elif arg.startswith("-") and arg != "-":
+            # pflag allows boolean shorthands before a value-taking shorthand.
+            short = arg[1:].lstrip("wdh")
+            if not short or short.startswith("="):
+                continue
+            is_search = short[0] == "S"
+            size = len(arg) - len(short) + 1 + short[1:].startswith("=")
+            prefix = arg[:size] if len(short) > 1 else ""
+        else:
+            positionals.append(arg)
+            if len(positionals) == 1 and arg not in ("issue", "pr"):
+                return
+            if len(positionals) > 1 and (
+                len(positionals) > 2 or arg not in ("list", "ls")
+            ):
+                return
+            continue
+
+        value_index = index if prefix else next(args, None)
+        if is_search and value_index is not None:
+            searches.append((value_index, prefix))
+
+    if len(positionals) != 2:
+        return
+    for index, prefix in searches:
+        query = cmd[index][len(prefix) :]
+        if _has_top_level_search_or(query):
+            # Keep parentheses separate from qualifiers such as is:closed,
+            # which gh also inspects before it constructs the final query.
+            cmd[index] = f"{prefix}( {query} )"
+
+
 def _passthrough_gh(
     args: list[str] | None, code: str | None
 ) -> Generator[Message, None, None]:
@@ -887,6 +952,7 @@ def _passthrough_gh(
         )
         return
 
+    _group_list_search(cmd)
     logger.info("gh pass-through: %s", shlex.join(cmd))
     cwd = get_workspace_cwd()
     try:
@@ -1130,7 +1196,7 @@ def execute_gh(
     """Execute GitHub operations.
 
     Native handlers for high-value operations (issue view, pr view/status/checks/merge,
-    run view).  Everything else passes through to the gh CLI unchanged.
+    run view). Other commands pass through to the gh CLI.
     """
     # Structured ("tool"-format) callers supply the whole command as a single
     # ``command`` kwarg and leave ``args`` empty. Recover the positional args so

@@ -285,4 +285,46 @@ describe('conversation settings round trip', () => {
       '',
     ]);
   });
+
+  it('omits mcp when the loaded config had none and the form is still empty', () => {
+    const original = makeConfig();
+    delete (original as { mcp?: ChatConfig['mcp'] }).mcp;
+    const values = chatConfigToFormValues(original);
+
+    const config = formValuesToChatConfig(formSchema.parse(values), original);
+
+    expect(config.mcp).toBeUndefined();
+  });
+
+  it('persists mcp when the user enables it on a conversation that inherited global MCP', () => {
+    const original = makeConfig();
+    delete (original as { mcp?: ChatConfig['mcp'] }).mcp;
+    const values = chatConfigToFormValues(original);
+    values.mcp.enabled = true;
+    values.mcp.servers = [
+      {
+        name: 'local',
+        enabled: true,
+        command: 'uvx',
+        args: 'mcp-search',
+        env: [],
+      },
+    ];
+
+    const config = formValuesToChatConfig(formSchema.parse(values), original);
+
+    expect(config.mcp).toEqual({
+      enabled: true,
+      auto_start: false,
+      servers: [
+        {
+          name: 'local',
+          enabled: true,
+          command: 'uvx',
+          args: ['mcp-search'],
+          env: {},
+        },
+      ],
+    });
+  });
 });

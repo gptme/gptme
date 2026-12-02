@@ -13,7 +13,7 @@ import { useMessageChainType } from '@/utils/messageUtils';
 import { useApi } from '@/contexts/ApiContext';
 import { useSettings } from '@/contexts/SettingsContext';
 import { ObservableHint, type Observable } from '@legendapp/state';
-import { Memo, useObservable, useObserveEffect } from '@legendapp/state/react';
+import { Computed, Memo, useObservable, useObserveEffect } from '@legendapp/state/react';
 import * as smd from '@/utils/smd';
 import { customRenderer, type CustomRenderer } from '@/utils/markdownRenderer';
 import { processNestedCodeBlocks } from '@/utils/markdownUtils';
@@ -148,6 +148,65 @@ export function isSystemErrorContent(content: string | undefined): boolean {
   return (content ?? '').startsWith('Error');
 }
 
+/**
+ * The persisted step error a reloaded prompt failed with, if any.
+ *
+ * A refused turn (e.g. 402) marks the prompt `failed` only in client state;
+ * after a reload the log holds just the user message followed by the server's
+ * `Error: ...` system message, which renders behind a collapsed step row.
+ * Surface that error on the prompt again. Tool failures carry a call_id and
+ * follow an assistant message, so they are not mistaken for it.
+ *
+ * `next` is the next message in the *saved log*, not the next *visible* one:
+ * step grouping collapses the lone error into a "1 step — error" row, so a
+ * visible-neighbour lookup skips it and the reloaded prompt would stay blank.
+ *
+ * `after` is the log message following `next`. Retry keeps the saved error in
+ * history and appends the reply after it, so an assistant message there means
+ * the turn was answered and the old refusal is stale, not a current failure.
+ *
+ * Only the first non-empty line is returned: the persisted message can be a
+ * multi-line provider dump or traceback, and the inline indicator is a compact
+ * single-line row (the full text stays in the collapsed step). Whitespace in
+ * HTML collapses, so the whole dump would render as one run of text.
+ */
+export function persistedPromptError(
+  message: Message | StreamingMessage,
+  next: Message | StreamingMessage | undefined,
+  after?: Message | StreamingMessage | Array<Message | StreamingMessage> | undefined
+): string | undefined {
+  if (message.role !== 'user' || !next || next.role !== 'system' || next.call_id) {
+    return undefined;
+  }
+  // `\s*` skips blank lines, `\S` requires a first non-space char, and the
+  // negated newline class stops at the end of that line.
+  const match = /^Error:\s*(\S[^\r\n]*)/.exec(next.content ?? '');
+  const error = match?.[1].trim();
+  if (!error) return undefined;
+  // A retry that fails again appends another `Error:` system message, so the
+  // first message after this one is not necessarily the reply. Skip over
+  // consecutive non-`call_id` system errors and stop at the first other
+  // message: an assistant reply means the turn was answered; anything else
+  // (or running out) leaves the error standing.
+  const afterMessages = after === undefined ? [] : Array.isArray(after) ? after : [after];
+  for (const candidate of afterMessages) {
+    // Skip the consecutive `Error:` rows a retried-but-failed turn appends.
+    if (
+      candidate.role === 'system' &&
+      !candidate.call_id &&
+      isSystemErrorContent(candidate.content)
+    ) {
+      continue;
+    }
+    // A new user message means this turn ended unanswered; keep the error.
+    if (candidate.role === 'user') return error;
+    // An assistant reply, or any other step (tool result, notice), means the
+    // turn moved past the refusal, so the saved error is stale.
+    return undefined;
+  }
+  return error;
+}
+
 export function isSystemSuccessContent(content: string | undefined): boolean {
   const normalized = (content ?? '').toLowerCase();
   const firstThreeWords = normalized.split(/\s+/).slice(0, 3);
@@ -162,6 +221,14 @@ interface Props {
   message$: Observable<Message | StreamingMessage>;
   previousMessage$?: Observable<Message | undefined>;
   nextMessage$?: Observable<Message | undefined>;
+  /** Next message in the saved log, ignoring step grouping: a collapsed error
+   *  row is still the next saved message, though not the next visible one. */
+  nextLogMessage$?: Observable<Message | undefined>;
+  /** The saved-log messages after `nextLogMessage$`, used to tell whether the
+   *  turn has since been answered. A retry that fails again appends another
+   *  `Error:` system message, so this is the full tail and the helper skips
+   *  consecutive system errors before deciding. */
+  messagesAfterNextLog$?: Observable<Array<Message | StreamingMessage> | undefined>;
   conversationId: string;
   serverId?: string;
   agentAvatarUrl?: string;
@@ -190,6 +257,8 @@ const ChatMessageComponent: FC<Props> = ({
   message$,
   previousMessage$,
   nextMessage$,
+  nextLogMessage$,
+  messagesAfterNextLog$,
   conversationId,
   serverId,
   agentAvatarUrl,
@@ -598,8 +667,10 @@ const ChatMessageComponent: FC<Props> = ({
       `;
   });
 
+  // `Computed`, not `Memo`: `Memo` ignores prop changes, which would freeze
+  // every prop below (step roles and saved-log neighbours arrive after mount).
   return (
-    <Memo>
+    <Computed>
       {() => {
         return (
           <div className={`role-${message$.role.get()} ${wrapperClasses$.get()}`}>
@@ -813,16 +884,28 @@ const ChatMessageComponent: FC<Props> = ({
                         </>
                       )}
                     </div>
-                    {/* Failed message indicator */}
-                    <Memo>
+                    {/* Failed message indicator. `Computed`, not `Memo`: the saved-log
+                        neighbours arrive as new props after mount (step roles,
+                        appended rows), and `Memo` ignores prop changes. */}
+                    <Computed>
                       {() => {
                         const msg = message$.get() as Message;
-                        if (msg._status !== 'failed') return null;
+                        const failed = msg._status === 'failed';
+                        // After a reload only the persisted step error remains.
+                        const persistedError = failed
+                          ? undefined
+                          : persistedPromptError(
+                              msg,
+                              nextLogMessage$?.get(),
+                              messagesAfterNextLog$?.get()
+                            );
+                        if (!failed && !persistedError) return null;
                         return (
                           <div className="flex items-center gap-2 px-3 py-1 text-xs text-destructive">
                             <AlertCircle className="h-3 w-3" />
-                            <span>{msg._error || 'Failed to send'}</span>
-                            {onRetry && (
+                            <span>{msg._error || persistedError || 'Failed to send'}</span>
+                            {/* Retry resends a client-side failed prompt only */}
+                            {failed && onRetry && (
                               <Button
                                 variant="ghost"
                                 size="sm"
@@ -836,7 +919,7 @@ const ChatMessageComponent: FC<Props> = ({
                           </div>
                         );
                       }}
-                    </Memo>
+                    </Computed>
                   </div>
                 </div>
               </div>
@@ -844,7 +927,7 @@ const ChatMessageComponent: FC<Props> = ({
           </div>
         );
       }}
-    </Memo>
+    </Computed>
   );
 };
 

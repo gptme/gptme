@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextvars
+import json
 import sys
 import threading
 import time
@@ -150,6 +152,187 @@ def test_runtime_lifecycle_and_prompt(monkeypatch, tmp_path):
     _run(runtime.close())
     assert created[0].closed is True
     assert runtime.session_id is None
+
+
+class _StreamingOnlyClient(_DummyClient):
+    """Mimics the default ACP client: text streams, the response has no text."""
+
+    def __init__(self, workspace: Path, **kwargs: Any) -> None:
+        super().__init__(workspace, **kwargs)
+        self.during_prompt: Any = None
+
+    async def prompt(
+        self, session_id: str, message: str, max_tokens: int | None = None
+    ):
+        self.prompt_calls.append((session_id, message))
+        if self._on_update is not None:
+            await self._on_update(session_id, {"text": "hello"})
+        if self.during_prompt is not None:
+            self.during_prompt()
+        if self._on_update is not None:
+            await self._on_update(session_id, {"text": " world"})
+        return SimpleNamespace(stop_reason="end_turn")
+
+
+def test_runtime_prompt_returns_streamed_text_when_response_has_none(
+    monkeypatch, tmp_path
+):
+    """The default ACP client returns only ``stop_reason``; the reply arrives
+    as streaming updates, so ``prompt()`` must return what was streamed."""
+    import gptme.server.acp_session_runtime as mod
+
+    created: list[_StreamingOnlyClient] = []
+
+    def _factory(*args, **kwargs):
+        c = _StreamingOnlyClient(*args, **kwargs)
+        created.append(c)
+        return c
+
+    monkeypatch.setattr(mod, "GptmeAcpClient", _factory)
+    runtime = mod.AcpSessionRuntime(workspace=tmp_path)
+
+    text, raw = _run(runtime.prompt("hi there"))
+    assert text == "hello world"
+    assert raw.stop_reason == "end_turn"
+
+
+def test_runtime_prompt_text_survives_callback_replacement(monkeypatch, tmp_path):
+    """A replacement step swaps ``on_update`` mid-prompt; the interrupted
+    prompt still returns its full text, but its tail is not forwarded to the
+    new callback, where it would read as the replacement's own progress."""
+    import gptme.server.acp_session_runtime as mod
+
+    created: list[_StreamingOnlyClient] = []
+    forwarded: list[str] = []
+    replacement_calls: list[str] = []
+
+    def _factory(*args, **kwargs):
+        c = _StreamingOnlyClient(*args, **kwargs)
+        created.append(c)
+        return c
+
+    async def first_callback(_session_id: str, update: Any) -> None:
+        forwarded.append(update["text"])
+
+    async def replacement_callback(_session_id: str, update: Any) -> None:
+        replacement_calls.append(update["text"])
+
+    monkeypatch.setattr(mod, "GptmeAcpClient", _factory)
+    runtime = mod.AcpSessionRuntime(workspace=tmp_path, on_update=first_callback)
+    _run(runtime.start())
+    created[0].during_prompt = lambda: runtime.set_on_update(replacement_callback)
+
+    text, _raw = _run(runtime.prompt("hi there"))
+    assert text == "hello world"
+    # The pre-replacement update reached the original callback; the rest stays
+    # in the prompt's own buffer and never reaches the replacement.
+    assert forwarded == ["hello"]
+    assert replacement_calls == []
+
+
+class _OverlappedClient(_DummyClient):
+    """An agent still answering an interrupted prompt while the replacement
+    step sends its own: q0 streams, blocks, then streams its tail."""
+
+    def __init__(self, workspace: Path, **kwargs: Any) -> None:
+        super().__init__(workspace, **kwargs)
+        self.q0_started = threading.Event()
+        self.release_q0 = threading.Event()
+
+    async def prompt(
+        self, session_id: str, message: str, max_tokens: int | None = None
+    ):
+        self.prompt_calls.append((session_id, message))
+        assert self._on_update is not None
+        if message == "q0":
+            await self._on_update(session_id, {"text": "head "})
+            self.q0_started.set()
+            # Wait off the loop: the replacement must be free to run meanwhile.
+            assert await asyncio.to_thread(self.release_q0.wait, 5)
+            await self._on_update(session_id, {"text": "tail"})
+        else:
+            await self._on_update(session_id, {"text": "one"})
+        return SimpleNamespace(stop_reason="end_turn")
+
+
+def test_runtime_serializes_concurrent_prompts(monkeypatch, tmp_path):
+    """A replacement step can call prompt() while the interrupted prompt is
+    still awaiting. ACP session updates carry no prompt id, so the runtime
+    must serialize prompts: the replacement's reply may never contain the
+    interrupted prompt's tail, and the interrupted prompt keeps its own."""
+    import gptme.server.acp_session_runtime as mod
+
+    created: list[_OverlappedClient] = []
+
+    def _factory(*args, **kwargs):
+        c = _OverlappedClient(*args, **kwargs)
+        created.append(c)
+        return c
+
+    monkeypatch.setattr(mod, "GptmeAcpClient", _factory)
+    runtime = mod.AcpSessionRuntime(workspace=tmp_path)
+    _run(runtime.start())
+
+    loop = runtime._ensure_loop()
+    f0 = asyncio.run_coroutine_threadsafe(runtime.prompt("q0"), loop)
+    assert created[0].q0_started.wait(timeout=5)
+    f1 = asyncio.run_coroutine_threadsafe(runtime.prompt("q1"), loop)
+    done, _ = concurrent.futures.wait([f1], timeout=0.5)
+    assert not done, "replacement prompt returned while q0 still in flight"
+
+    created[0].release_q0.set()
+    text0, _raw0 = f0.result(timeout=5)
+    text1, _raw1 = f1.result(timeout=5)
+    assert text0 == "head tail"
+    assert text1 == "one"
+    # The replacement was not even sent until the interrupted prompt returned.
+    assert [m for _, m in created[0].prompt_calls] == ["q0", "q1"]
+
+
+class _QuietStartClient(_OverlappedClient):
+    """Like ``_OverlappedClient``, but q0 streams nothing before it blocks."""
+
+    async def prompt(
+        self, session_id: str, message: str, max_tokens: int | None = None
+    ):
+        self.prompt_calls.append((session_id, message))
+        assert self._on_update is not None
+        self.q0_started.set()
+        assert await asyncio.to_thread(self.release_q0.wait, 5)
+        await self._on_update(session_id, {"text": "late"})
+        return SimpleNamespace(stop_reason="end_turn")
+
+
+def test_runtime_cancelled_waiter_keeps_running_prompt_buffer(monkeypatch, tmp_path):
+    """Cancelling a prompt still waiting for the lock must not remove the
+    running prompt's buffer, even while both buffers are still empty."""
+    import gptme.server.acp_session_runtime as mod
+
+    created: list[_QuietStartClient] = []
+
+    def _factory(*args, **kwargs):
+        c = _QuietStartClient(*args, **kwargs)
+        created.append(c)
+        return c
+
+    monkeypatch.setattr(mod, "GptmeAcpClient", _factory)
+    runtime = mod.AcpSessionRuntime(workspace=tmp_path)
+    _run(runtime.start())
+
+    loop = runtime._ensure_loop()
+    f0 = asyncio.run_coroutine_threadsafe(runtime.prompt("q0"), loop)
+    assert created[0].q0_started.wait(timeout=5)
+    f1 = asyncio.run_coroutine_threadsafe(runtime.prompt("q1"), loop)
+    done, _ = concurrent.futures.wait([f1], timeout=0.2)
+    assert not done
+    f1.cancel()
+    with pytest.raises(concurrent.futures.CancelledError):
+        f1.result(timeout=5)
+
+    created[0].release_q0.set()
+    text0, _raw0 = f0.result(timeout=5)
+    assert text0 == "late"
+    assert [m for _, m in created[0].prompt_calls] == ["q0"]
 
 
 def test_runtime_lazy_start_on_prompt(monkeypatch, tmp_path):
@@ -2716,6 +2899,46 @@ def _questions_prompted(created, questions):
     return [call[1] for c in created for call in c.prompt_calls if call[1] in questions]
 
 
+def test_acp_skips_ui_only_user_messages_in_saved_conversation(
+    monkeypatch: pytest.MonkeyPatch, client: FlaskClient, tmp_path: Path
+) -> None:
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.server.api_v2_sessions import SessionManager
+    from gptme.server.session_step import _acp_step
+
+    sid = "sid-display-only-user"
+    conversation_id, session, created = _acp_session_over_log(
+        monkeypatch,
+        client,
+        tmp_path,
+        sid,
+        [],
+        seed_prompt_ids=False,
+    )
+    manager = LogManager.load(conversation_id, lock=False)
+    manager.append(Message("user", "first UI notice", ui_only=True))
+    manager.append(Message("user", "old question"))
+    manager.append(Message("assistant", "old answer"))
+    manager.append(Message("user", "second UI notice", ui_only=True))
+    manager.append(Message("user", "next question"))
+    manager.write()
+
+    try:
+        _run(_acp_step(conversation_id, session, tmp_path))
+        assert [text for c in created for _, text in c.prompt_calls] == [
+            "next question"
+        ]
+        saved = LogManager.load(conversation_id, lock=False).log.messages
+        notices = [m for m in saved if m.role == "user" and m.ui_only]
+        assert [m.content for m in notices] == ["first UI notice", "second UI notice"]
+        assert all("acp_prompt_id" not in (m.metadata or {}) for m in notices)
+    finally:
+        with SessionManager._lock:
+            SessionManager._sessions.pop(sid, None)
+            SessionManager._conversation_sessions[conversation_id].discard(sid)
+
+
 def test_acp_step_fresh_session_retries_prompt_whose_reply_failed(
     monkeypatch, client: FlaskClient, tmp_path
 ):
@@ -3341,11 +3564,11 @@ def test_acp_step_retries_gap_before_answered_prompt(
         _drop_acp_session(conversation_id, sid)
 
 
-def test_acp_step_interrupted_reply_is_not_saved_or_followed_by_next_prompt(
+def test_acp_step_interrupted_reply_is_saved_but_not_followed_by_next_prompt(
     monkeypatch, client: FlaskClient, tmp_path
 ):
-    """A revoked prompt result is not saved and starts nothing, and the next step
-    does not run the interrupted prompt a second time."""
+    """A revoked step keeps the reply its prompt produced, starts nothing else,
+    and the next step neither re-runs that prompt nor skips the unsent one."""
     import gptme.server.session_step as sessions_mod
     from gptme.logmanager import LogManager
 
@@ -3360,23 +3583,41 @@ def test_acp_step_interrupted_reply_is_not_saved_or_followed_by_next_prompt(
     original_prompt = _DummyClient.prompt
 
     async def interrupted_prompt(self, session_id, message, max_tokens=None):
-        response = await original_prompt(self, session_id, message, max_tokens)
+        # The default ACP client returns only ``stop_reason``; the reply text
+        # arrives as streaming updates. A text-bearing response here would hide
+        # a fix that falls back to an empty extraction.
+        await original_prompt(self, session_id, message, max_tokens)
         with session.step_lock:
             session.step_seq += 1
             session.generating = True
-        return response
+        return SimpleNamespace(stop_reason="end_turn")
 
     monkeypatch.setattr(_DummyClient, "prompt", interrupted_prompt)
     try:
         _run(sessions_mod._acp_step(conversation_id, session, tmp_path))
         messages = LogManager.load(conversation_id, lock=False).log.messages
-        assert not any((m.metadata or {}).get("acp_answered_user_id") for m in messages)
+        q0_id = next(
+            (m.metadata or {}).get("acp_prompt_id")
+            for m in messages
+            if m.role == "user" and m.content == "q0"
+        )
+        replies = [
+            m for m in messages if (m.metadata or {}).get("acp_answered_user_id")
+        ]
+        assert len(replies) == 1
+        assert (replies[0].metadata or {}).get("acp_answered_user_id") == q0_id
+        assert (replies[0].metadata or {}).get("acp_interrupted") is True
+        # The reply the agent produced is kept, not an empty placeholder.
+        assert replies[0].content == "hello world"
+        assert not any((m.metadata or {}).get("acp_prompt_sent") for m in messages)
         assert _questions_prompted(created, {"q0", "q1"}) == ["q0"]
+        # The replacement owns the reservation and the completion events.
         assert session.generating
         assert not any(
             e["type"] in {"generation_complete", "step_complete"}
             for e in session.events
         )
+        assert any(e["type"] == "message_added" for e in session.events)
         assert session.acp_runtime._on_update is None
         # A subsequent owner runs only the prompt that was never sent.
         monkeypatch.setattr(_DummyClient, "prompt", original_prompt)
@@ -3384,6 +3625,209 @@ def test_acp_step_interrupted_reply_is_not_saved_or_followed_by_next_prompt(
         assert _questions_prompted(created, {"q0", "q1"}) == ["q0", "q1"]
     finally:
         _drop_acp_session(conversation_id, sid)
+
+
+def test_acp_step_revoked_while_queued_leaves_prompt_unsent(
+    monkeypatch, client: FlaskClient, tmp_path
+):
+    """A replacement step interrupted while its prompt waits behind the
+    interrupted one never sends it, and leaves it unmarked for the next step."""
+    import asyncio
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import LogManager
+
+    sid = "sid-revoked-queued"
+    conversation_id, session, created = _acp_session_over_log(
+        monkeypatch,
+        client,
+        tmp_path,
+        sid,
+        [("user", "q0", None), ("user", "q1", None)],
+    )
+
+    async def scenario() -> list[str]:
+        first_started = threading.Event()
+        first_may_finish = threading.Event()
+        sent: list[str] = []
+
+        async def slow_prompt(self, session_id, message, max_tokens=None):
+            sent.append(message)
+            first_started.set()
+            while not first_may_finish.is_set():
+                await asyncio.sleep(0.01)
+            return SimpleNamespace(output=[_DummyBlock("zero")])
+
+        monkeypatch.setattr(_DummyClient, "prompt", slow_prompt)
+        first = asyncio.create_task(
+            sessions_mod._acp_step(conversation_id, session, tmp_path)
+        )
+        while not first_started.is_set():
+            await asyncio.sleep(0.01)
+        with session.step_lock:
+            session.step_seq += 1
+            session.generating = True
+        second = asyncio.create_task(
+            sessions_mod._acp_step(conversation_id, session, tmp_path)
+        )
+        await asyncio.sleep(0.1)
+        # A second interrupt revokes the replacement while it is queued.
+        with session.step_lock:
+            session.step_seq += 1
+        first_may_finish.set()
+        await first
+        await second
+        return sent
+
+    sent = _run(scenario())
+    assert sent == ["q0"]
+    messages = LogManager.load(conversation_id, lock=False).log.messages
+    q1 = next(m for m in messages if m.role == "user" and m.content == "q1")
+    assert not (q1.metadata or {}).get("acp_prompt_sent")
+    assert not any(
+        m.role == "assistant"
+        and (m.metadata or {}).get("acp_answered_user_id")
+        == (q1.metadata or {}).get("acp_prompt_id")
+        for m in messages
+    )
+
+
+def test_acp_step_replacement_reply_excludes_interrupted_prompt_tail(
+    monkeypatch, client: FlaskClient, tmp_path
+):
+    """A revoked prompt's stream tail arrives after the replacement step has
+    installed its callback. The replacement must still save only its own reply.
+
+    Prompts are serialized on the runtime, so the replacement's prompt is only
+    sent once the interrupted one returns; its step callback is installed
+    earlier, while the interrupted prompt is still streaming."""
+    import asyncio
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import LogManager
+
+    sid = "sid-revoked-tail"
+    conversation_id, session, created = _acp_session_over_log(
+        monkeypatch,
+        client,
+        tmp_path,
+        sid,
+        [("user", "q0", None), ("user", "q1", None)],
+    )
+
+    async def wait_for(event: threading.Event) -> None:
+        # The client's prompt coroutine runs on the runtime's own loop thread,
+        # so the gates must be thread-safe, not loop-bound.
+        while not event.is_set():
+            await asyncio.sleep(0.01)
+
+    async def scenario() -> None:
+        first_started = threading.Event()
+        first_may_finish = threading.Event()
+        second_started = threading.Event()
+        second_may_finish = threading.Event()
+
+        async def two_turn_prompt(self, session_id, message, max_tokens=None):
+            self.prompt_calls.append((session_id, message))
+            if message == "q0":
+                if self._on_update is not None:
+                    await self._on_update(session_id, {"text": "zero "})
+                first_started.set()
+                await wait_for(first_may_finish)
+                # This tail arrives after the replacement step installed its
+                # callback, so it is forwarded to the replacement step.
+                if self._on_update is not None:
+                    await self._on_update(session_id, {"text": "tail"})
+                return SimpleNamespace(stop_reason="end_turn")
+            second_started.set()
+            await wait_for(second_may_finish)
+            # The replacement's own reply, carried by the response.
+            return SimpleNamespace(output=[_DummyBlock("one")])
+
+        monkeypatch.setattr(_DummyClient, "prompt", two_turn_prompt)
+
+        first = asyncio.create_task(
+            sessions_mod._acp_step(conversation_id, session, tmp_path)
+        )
+        await wait_for(first_started)
+        # Interrupt + /step: the replacement reserves a new epoch.
+        with session.step_lock:
+            session.step_seq += 1
+            session.generating = True
+        second = asyncio.create_task(
+            sessions_mod._acp_step(conversation_id, session, tmp_path)
+        )
+        # The replacement's prompt waits behind the interrupted one: the
+        # agent still runs that turn, and updates carry no prompt id.
+        await asyncio.sleep(0.1)
+        assert not second_started.is_set()
+        # Queued is not sent: a restart now must still send q1 later.
+        queued = LogManager.load(conversation_id, lock=False).log.messages
+        assert not any(
+            (m.metadata or {}).get("acp_prompt_sent")
+            for m in queued
+            if m.content == "q1"
+        )
+        first_may_finish.set()
+        await first
+        await wait_for(second_started)
+        second_may_finish.set()
+        await second
+
+    try:
+        _run(scenario())
+        messages = LogManager.load(conversation_id, lock=False).log.messages
+        q0_id = next(
+            (m.metadata or {}).get("acp_prompt_id")
+            for m in messages
+            if m.role == "user" and m.content == "q0"
+        )
+        q1_id = next(
+            (m.metadata or {}).get("acp_prompt_id")
+            for m in messages
+            if m.role == "user" and m.content == "q1"
+        )
+        replies = {
+            (m.metadata or {}).get("acp_answered_user_id"): m
+            for m in messages
+            if (m.metadata or {}).get("acp_answered_user_id")
+        }
+        # The revoked step keeps the reply its prompt streamed, including the
+        # tail it produced after the callback swap.
+        assert replies[q0_id].content == "zero tail"
+        assert (replies[q0_id].metadata or {}).get("acp_interrupted") is True
+        # The replacement's answer is its own reply, not that tail again.
+        assert replies[q1_id].content == "one"
+        # q1 already followed q0, so the revoked reply sits directly after its
+        # own prompt instead of being appended after q1.
+        assert [m.content for m in messages if m.role in ("user", "assistant")] == [
+            "q0",
+            "zero tail",
+            "q1",
+            "one",
+        ]
+    finally:
+        _drop_acp_session(conversation_id, sid)
+
+
+def test_acp_answered_indices_mixed_tagged_and_untagged_replies():
+    """An untagged reply (a normal step) answers every earlier prompt, including
+    one before a tagged ACP reply; a later prompt stays pending."""
+    from gptme.message import Message
+    from gptme.server.session_step import _acp_answered_indices
+
+    messages = [
+        Message("user", "q0", metadata={"acp_prompt_id": "p0"}),
+        Message("user", "q1", metadata={"acp_prompt_id": "p1"}),
+        Message("assistant", "a1", metadata={"acp_answered_user_id": "p1"}),
+        Message("user", "q2", metadata={"acp_prompt_id": "p2"}),
+    ]
+    # q0 is a real gap before the tagged answer to q1.
+    assert _acp_answered_indices(messages) == {1}
+    mixed = [*messages, Message("assistant", "non-ACP reply")]
+    assert _acp_answered_indices(mixed) == {0, 1, 2}
+    pending = [*mixed, Message("user", "q3", metadata={"acp_prompt_id": "p3"})]
+    assert _acp_answered_indices(pending) == {0, 1, 2}
 
 
 @pytest.mark.parametrize("has_output", [False, True])
@@ -3460,3 +3904,438 @@ def test_acp_step_clears_sent_mark_unless_interrupted(
         assert _questions_prompted(created, {"q0"}) == ["q0"]
     finally:
         _drop_acp_session(conversation_id, sid)
+
+
+def test_acp_history_only_includes_recent_visible_text() -> None:
+    from gptme.message import Message
+    from gptme.server.session_step import _acp_prompt_with_history
+
+    prompt = Message("user", "Now answer this.")
+    messages = [
+        *(Message("user", f"turn {i}") for i in range(30)),
+        Message("assistant", "private", hide=True),
+        Message("assistant", "status", ui_only=True),
+        Message("user", "voice", metadata={"voice_call": {"call_sid": "fixture"}}),
+        prompt,
+        Message("assistant", "later turn"),
+    ]
+    framed = _acp_prompt_with_history(messages, prompt)
+    assert json.loads(framed.splitlines()[1]) == [
+        {"role": "user", "content": f"turn {i}"} for i in range(6, 30)
+    ]
+    assert framed.endswith(prompt.content)
+
+
+def test_acp_history_keeps_the_tail_within_the_character_budget() -> None:
+    from gptme.message import Message
+    from gptme.server.session_step import _acp_prompt_with_history
+
+    prompt = Message("user", "Now answer this.")
+    messages = [
+        Message("user", "old"),
+        Message("assistant", "discard" + "x" * 16_000),
+        Message("user", "recent"),
+        prompt,
+    ]
+    framed = _acp_prompt_with_history(messages, prompt)
+    assert json.loads(framed.splitlines()[1]) == [
+        {"role": "assistant", "content": "x" * 15_994},
+        {"role": "user", "content": "recent"},
+    ]
+
+
+def test_acp_history_requires_the_original_prompt_in_the_snapshot() -> None:
+    from gptme.message import Message
+    from gptme.server.session_step import _acp_prompt_with_history
+
+    prompt = Message("user", "Now answer this.")
+    assert (
+        _acp_prompt_with_history([Message("user", "later turn")], prompt)
+        == prompt.content
+    )
+
+
+def test_enabling_acp_hands_off_history_in_one_prompt(monkeypatch, client, tmp_path):
+    from gptme.server.api_v2_sessions import SessionManager
+    from gptme.server.session_step import _acp_step
+
+    sid = "sid-enable-acp-history"
+    conversation_id, session, clients = _acp_session_over_log(
+        monkeypatch,
+        client,
+        tmp_path,
+        sid,
+        [
+            ("user", "The previous run was for workspace Orion.", None),
+            ("system", "tool transcript should stay local", None),
+            ("assistant", "I recorded the Orion plan.", None),
+            ("user", "What was the workspace again?", None),
+            ("user", "What should I do next?", None),
+        ],
+    )
+    session.acp_send_history = True
+
+    try:
+        _run(_acp_step(conversation_id, session, tmp_path))
+        calls = [prompt for c in clients for _, prompt in c.prompt_calls]
+        assert len(calls) == 2
+        assert "The previous run was for workspace Orion." in calls[0]
+        assert "I recorded the Orion plan." in calls[0]
+        assert "tool transcript should stay local" not in calls[0]
+        assert calls[0].endswith("What was the workspace again?")
+        assert calls[1] == "What should I do next?"
+    finally:
+        with SessionManager._lock:
+            SessionManager._sessions.pop(sid, None)
+            SessionManager._conversation_sessions[conversation_id].discard(sid)
+
+
+def test_revoked_reply_follows_its_prompt_in_untagged_full_history(
+    tmp_path: Path, monkeypatch
+):
+    """On a compacted view the prompt ID is saved only in the view, so the
+    branch copy holds the prompt untagged. The reply must still land after it
+    there, not after the newer question."""
+    from gptme.logmanager import Log, LogManager
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager
+    from gptme.server.session_step import (
+        _assign_acp_prompt_ids,
+        _save_revoked_acp_reply,
+    )
+
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    monkeypatch.setattr(SessionManager, "add_event", lambda *a, **k: None)
+    manager = LogManager(logdir=tmp_path / "logs" / "conv")
+    manager.append(Message("user", "early"))
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.switch_view("compacted-001")
+    messages, _ = _assign_acp_prompt_ids(manager.log.messages)
+    manager.log = manager.log.replace(messages=messages)
+    prompt_id = (messages[1].metadata or {})["acp_prompt_id"]
+    manager.append(Message("user", "q1"))
+
+    reply = Message("assistant", "a0", metadata={"acp_answered_user_id": prompt_id})
+    _save_revoked_acp_reply(
+        manager, cast(Any, SimpleNamespace(conversation_id="conv")), prompt_id, reply
+    )
+
+    assert [m.content for m in manager.log] == ["summary", "q0", "a0", "q1"]
+    manager.switch_to_master()
+    assert [m.content for m in manager.log] == ["early", "q0", "a0", "q1"]
+
+
+def test_acp_prompt_ids_persist_beyond_compacted_view(tmp_path, monkeypatch):
+    """gptme/gptme#5453: an ID assigned under a compacted view reaches full history.
+
+    Before the fix the ID was written only to the view. On full history the
+    untagged prompt was re-derived to the next ordinal (its reply reserves the
+    original), so the prompt read as unanswered and would be answered twice.
+    """
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log, LogManager
+    from gptme.message import Message
+
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    manager = LogManager(logdir=tmp_path / "logs" / "acp-view")
+    manager.append(Message("user", "early"))
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.switch_view("compacted-001")
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (prompt_id,) = [
+        m.metadata["acp_prompt_id"]
+        for m in manager.log.messages
+        if m.content == "q0" and m.metadata
+    ]
+    sessions_mod._set_acp_prompt_sent(manager, prompt_id, True)
+    manager.append(
+        Message("assistant", "a0", metadata={"acp_answered_user_id": prompt_id})
+    )
+
+    manager.switch_to_master()
+    sessions_mod._persist_acp_prompt_ids(manager)
+    full = manager.log.messages
+    (q0_full,) = [m for m in full if m.content == "q0"]
+    assert (q0_full.metadata or {}).get("acp_prompt_id") == prompt_id
+    assert (q0_full.metadata or {}).get("acp_prompt_sent") is True
+    assert full.index(q0_full) in sessions_mod._acp_answered_indices(full)
+
+    # The tag is on disk too, not only in memory.
+    reloaded = LogManager.load(manager.logdir.name, lock=False)
+    reloaded.switch_to_master()
+    (q0_disk,) = [m for m in reloaded.log.messages if m.content == "q0"]
+    assert (q0_disk.metadata or {}).get("acp_prompt_id") == prompt_id
+
+
+def _acp_view_manager(tmp_path, monkeypatch, name="acp-copies"):
+    from gptme.logmanager import LogManager
+
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    return LogManager(logdir=tmp_path / "logs" / name)
+
+
+def _ids(messages, content):
+    return [
+        (m.metadata or {}).get("acp_prompt_id")
+        for m in messages
+        if m.content == content
+    ]
+
+
+def test_acp_prompt_id_not_copied_to_duplicates_outside_the_view(tmp_path, monkeypatch):
+    """Two identical prompts in full history, one kept by the view: neither
+    branch copy may take the kept prompt's ID, and a stored ID is never replaced."""
+    from datetime import datetime, timezone
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    ts = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    manager.append(
+        Message("user", "same", timestamp=ts, metadata={"acp_prompt_id": "old"})
+    )
+    later = Message("user", "same", timestamp=ts)
+    manager.append(later)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), later]))
+    manager.switch_view("compacted-001")
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (view_id,) = _ids(manager.log.messages, "same")
+    assert view_id
+    manager.switch_to_master()
+    assert _ids(manager.log.messages, "same") == ["old", None]
+
+
+def test_acp_prompt_ids_copied_when_none_is_new(tmp_path, monkeypatch):
+    """A log saved before IDs were copied: tagged view, untagged branch."""
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.switch_view("compacted-001")
+    messages, _ = sessions_mod._assign_acp_prompt_ids(manager.log.messages)
+    manager.log = manager.log.replace(messages=messages)
+    manager.write()
+    (prompt_id,) = _ids(manager.log.messages, "q0")
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    manager.switch_to_master()
+    assert _ids(manager.log.messages, "q0") == [prompt_id]
+
+
+def test_acp_prompt_ids_reach_inactive_views(tmp_path, monkeypatch):
+    """Running on full history tags the prompt in a stored view too, so
+    switching back to that view does not re-derive a different ID."""
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.switch_to_master()
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (prompt_id,) = _ids(manager.log.messages, "q0")
+    manager.switch_view("compacted-001")
+    assert _ids(manager.log.messages, "q0") == [prompt_id]
+
+
+def test_acp_prompt_sent_clear_is_saved_with_the_reply(tmp_path, monkeypatch):
+    """Clearing the sent mark must not reach disk before the reply does."""
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    manager.append(Message("user", "q0"))
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (prompt_id,) = _ids(manager.log.messages, "q0")
+    sessions_mod._set_acp_prompt_sent(manager, prompt_id, True)
+    manager.write()
+
+    sessions_mod._set_acp_prompt_sent(manager, prompt_id, False)
+    # A crash here must leave the prompt marked sent on disk.
+    reloaded = LogManager.load(manager.logdir.name, lock=False)
+    (q0,) = [m for m in reloaded.log.messages if m.content == "q0"]
+    assert (q0.metadata or {}).get("acp_prompt_sent") is True
+
+
+@pytest.mark.parametrize("owner", ["other", None])
+def test_acp_prompt_ids_leave_views_alone_when_another_branch_exists(
+    tmp_path, monkeypatch, owner
+):
+    """With a named branch present, an inactive view that is that branch's, or
+    that has no recorded branch, must not be changed from main."""
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager._branches["other"] = Log([q0])
+    if owner:
+        manager._view_branches["compacted-001"] = owner
+    else:
+        del manager._view_branches["compacted-001"]
+    manager.switch_to_master()
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    assert _ids(manager.log.messages, "q0")[0]
+    manager.switch_view("compacted-001")
+    assert _ids(manager.log.messages, "q0") == [None]
+
+
+def test_acp_prompt_ids_do_not_copy_reply_reserved_id_from_full_history(
+    tmp_path, monkeypatch
+):
+    """A compacted view must not reuse an ID that full history's replies hold.
+
+    Full history keeps a reply tagged for a deleted prompt. The replacement
+    prompt has the same timestamp and content; the view is ``[summary, X]``.
+    Deriving the ID from the view alone would assign the reserved ID and copy
+    it onto X, so the old reply would mark X answered.
+    """
+    from dataclasses import replace
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch, name="acp-reserved")
+    old = Message("user", "same")
+    manager.append(old)
+    sessions_mod._persist_acp_prompt_ids(manager)
+    tagged = next(m for m in manager.log.messages if m.content == "same")
+    (old_id,) = _ids(manager.log.messages, "same")
+    manager.append(
+        Message("assistant", "answered", metadata={"acp_answered_user_id": old_id})
+    )
+    replacement = replace(tagged, metadata=None)
+    manager.edit([m for m in manager.log.messages if m is not tagged])
+    manager.append(replacement)
+    manager.write()
+    manager.create_view(
+        "compacted-001", Log([Message("system", "summary"), replacement])
+    )
+    manager.switch_view("compacted-001")
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (view_id,) = _ids(manager.log.messages, "same")
+    assert view_id
+    assert view_id != old_id
+
+    manager.switch_to_master()
+    full = manager.log.messages
+    (x_full,) = [m for m in full if m.role == "user"]
+    assert (x_full.metadata or {}).get("acp_prompt_id") == view_id
+    assert full.index(x_full) not in sessions_mod._acp_answered_indices(full)
+
+
+def test_acp_prompt_ids_repair_untagged_prompt_that_already_has_a_reply(
+    tmp_path, monkeypatch
+):
+    """Older logs: tagged view, untagged branch, reply after the prompt.
+
+    Copying must still tag the branch prompt even though that copy's reply
+    already references the ID; otherwise the next full-history step assigns a
+    new ID and answers the request again.
+    """
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch, name="acp-repair-reply")
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.switch_view("compacted-001")
+    messages, _ = sessions_mod._assign_acp_prompt_ids(manager.log.messages)
+    manager.log = manager.log.replace(messages=messages)
+    manager.write()
+    (prompt_id,) = _ids(manager.log.messages, "q0")
+    manager.append(
+        Message("assistant", "a0", metadata={"acp_answered_user_id": prompt_id})
+    )
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    manager.switch_to_master()
+    full = manager.log.messages
+    (q0_full,) = [m for m in full if m.content == "q0"]
+    assert (q0_full.metadata or {}).get("acp_prompt_id") == prompt_id
+    assert full.index(q0_full) in sessions_mod._acp_answered_indices(full)
+
+
+def test_acp_prompt_ids_skip_copying_id_already_held_by_copy_replies(
+    tmp_path, monkeypatch
+):
+    """A leftover reply before a replacement must not give that replacement its ID."""
+    from dataclasses import replace
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch, name="acp-legacy-id")
+    old = Message("user", "same")
+    manager.append(old)
+    sessions_mod._persist_acp_prompt_ids(manager)
+    tagged = next(m for m in manager.log.messages if m.content == "same")
+    (old_id,) = _ids(manager.log.messages, "same")
+    manager.append(
+        Message("assistant", "answered", metadata={"acp_answered_user_id": old_id})
+    )
+    replacement = replace(tagged, metadata=None)
+    manager.edit([m for m in manager.log.messages if m is not tagged])
+    manager.append(replacement)
+    manager.write()
+    manager.create_view(
+        "compacted-001",
+        Log(
+            [
+                Message("system", "summary"),
+                replace(replacement, metadata={"acp_prompt_id": old_id}),
+            ]
+        ),
+    )
+    manager.switch_view("compacted-001")
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    manager.switch_to_master()
+    full = manager.log.messages
+    (x_full,) = [m for m in full if m.role == "user"]
+    assert (x_full.metadata or {}).get("acp_prompt_id") != old_id
+    assert full.index(x_full) not in sessions_mod._acp_answered_indices(full)
+
+
+def test_acp_prompt_ids_reach_inactive_views_after_edit_backup(tmp_path, monkeypatch):
+    """An edit backup branch must not stop tagging stored views of main."""
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch, name="acp-edit-backup")
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.edit(list(manager.log.messages))
+    manager.switch_to_master()
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (prompt_id,) = _ids(manager.log.messages, "q0")
+    manager.switch_view("compacted-001")
+    assert _ids(manager.log.messages, "q0") == [prompt_id]

@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import click
+import tomllib
 
 # ── helpers ────────────────────────────────────────────────────────────
 
@@ -47,14 +48,18 @@ def _list_sessions(logs_dir: Path, n: int | None = 20) -> list[Path]:
 
 def _session_name(session_dir: Path) -> str:
     """Extract human-readable name from config.toml or directory name."""
-    config = session_dir / "config.toml"
-    if config.exists():
-        for line in config.read_text(errors="replace").splitlines():
-            m = re.match(r'^name\s*=\s*"(.+)"', line.strip())
-            if m:
-                return m.group(1)
-    name = session_dir.name
-    return re.sub(r"^run-[a-z]+-", "", name)
+    try:
+        with (session_dir / "config.toml").open("rb") as config:
+            data = tomllib.load(config)
+        chat = data.get("chat")
+        name = chat.get("name") if isinstance(chat, dict) else None
+        if not isinstance(name, str) or not name:
+            name = data.get("name")
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        name = None
+    if isinstance(name, str) and name:
+        return name
+    return re.sub(r"^run-[a-z]+-", "", session_dir.name)
 
 
 def _task_from_user_content(content: str) -> str:
@@ -286,30 +291,7 @@ def resume(
         gptme -- "$(gptme-resume)"
         gptme-resume --last 1 --output json
     """
-    logs_dir = _get_logs_dir()
-
-    if not logs_dir.exists():
-        raise click.ClickException(f"gptme logs directory not found: {logs_dir}")
-
-    sessions = _list_sessions(logs_dir, n=20 if do_list else None)
-
-    if do_list:
-        if not sessions:
-            click.echo("No sessions found.", err=True)
-            return
-        click.echo(f"Recent sessions in {logs_dir}:")
-        for i, s in enumerate(sessions):
-            name = _session_name(s)
-            mtime = datetime.fromtimestamp(
-                (s / "conversation.jsonl").stat().st_mtime,
-                tz=timezone.utc,
-            ).strftime("%Y-%m-%d %H:%M")
-            has_task = _user_message(s) is not None
-            status = "has_task" if has_task else "no_user_msg"
-            click.echo(f"  [{i}] {mtime}  {name}  ({status})")
-        return
-
-    if session_path is not None:
+    if not do_list and session_path is not None:
         session_dir = Path(session_path)
         if not session_dir.exists():
             raise click.ClickException(f"Session directory not found: {session_path}")
@@ -318,6 +300,27 @@ def resume(
                 f"Not a valid gptme session (missing conversation.jsonl): {session_path}"
             )
     else:
+        logs_dir = _get_logs_dir()
+        if not logs_dir.exists():
+            raise click.ClickException(f"gptme logs directory not found: {logs_dir}")
+
+        sessions = _list_sessions(logs_dir, n=20 if do_list else None)
+        if do_list:
+            if not sessions:
+                click.echo("No sessions found.", err=True)
+                return
+            click.echo(f"Recent sessions in {logs_dir}:")
+            for i, s in enumerate(sessions):
+                name = _session_name(s)
+                mtime = datetime.fromtimestamp(
+                    (s / "conversation.jsonl").stat().st_mtime,
+                    tz=timezone.utc,
+                ).strftime("%Y-%m-%d %H:%M")
+                has_task = _user_message(s) is not None
+                status = "has_task" if has_task else "no_user_msg"
+                click.echo(f"  [{i}] {mtime}  {name}  ({status})")
+            return
+
         if not sessions:
             raise click.ClickException(
                 f"No sessions found in {logs_dir}. Run a gptme session first."

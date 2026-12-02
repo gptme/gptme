@@ -106,7 +106,7 @@ export const formValuesToChatConfig = (
       ) || {},
   }));
 
-  return {
+  const result: ChatConfig = {
     ...originalConfig,
     chat: {
       ...originalConfig.chat,
@@ -123,12 +123,24 @@ export const formValuesToChatConfig = (
       max_tokens: values.chat.max_tokens ?? null,
     },
     env: newEnv,
-    mcp: {
+  };
+
+  // New conversations omit [mcp] so they inherit user/project servers (#5467).
+  // Echoing the empty form default would persist enabled=false and disable that
+  // inheritance on an unrelated settings save.
+  const inheritingMcp =
+    originalConfig.mcp == null &&
+    !values.mcp.enabled &&
+    !values.mcp.auto_start &&
+    !(values.mcp.servers && values.mcp.servers.length);
+  if (!inheritingMcp) {
+    result.mcp = {
       enabled: values.mcp.enabled,
       auto_start: values.mcp.auto_start,
       servers: newMcpServers || [],
-    },
-  };
+    };
+  }
+  return result;
 };
 
 export const useConversationSettings = (conversationId: string) => {
