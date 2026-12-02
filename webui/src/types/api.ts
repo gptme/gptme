@@ -204,6 +204,13 @@ export interface McpConfig {
   servers: McpServerConfig[];
 }
 
+/** User/project MCP state a conversation follows; names and switches only. */
+export interface InheritedMcpConfig {
+  enabled: boolean;
+  auto_start: boolean;
+  servers: Pick<McpServerConfig, 'name' | 'enabled'>[];
+}
+
 export interface ChatConfig {
   chat: {
     name: string | null;
@@ -223,4 +230,6 @@ export interface ChatConfig {
   };
   env: Record<string, string>;
   mcp: McpConfig;
+  // Read-only. Set by the server when the conversation has no `mcp` of its own.
+  inherited_mcp?: InheritedMcpConfig;
 }

@@ -2,6 +2,7 @@
 Common types and utilities for the gptme server API.
 """
 
+import logging
 import os
 from pathlib import Path
 from typing import Literal, TypedDict
@@ -9,10 +10,13 @@ from typing import Literal, TypedDict
 import flask
 from typing_extensions import NotRequired
 
+from ..config import ChatConfig, Config, get_project_config, load_user_config
 from ..config.models import MCP_SECRET_KEY_RE
 from ..message import Message
 from ..util.conversation_ids import conversation_id_error
 from ..util.uri import URI, is_uri
+
+logger = logging.getLogger(__name__)
 
 _MAX_ID_LENGTH = 255  # Linux NAME_MAX: 255 UTF-8 bytes for a single path component
 _BRANCH_SUFFIX_LEN = len(
@@ -51,6 +55,39 @@ def _redact_conversation_config(config: dict) -> dict:
             for field_name in ("env", "headers"):
                 if isinstance(srv.get(field_name), dict):
                     srv[field_name] = _redact_mcp_secret_values(srv[field_name])
+    return config
+
+
+def _inherited_mcp(workspace: Path | None) -> dict | None:
+    """Effective user/project MCP state for a conversation without its own.
+
+    Only names and switches are returned: clients show this read-only, so no
+    command, env or header value needs to leave the server. ``None`` means the
+    config could not be read; that must not fail a conversation config request.
+    """
+    try:
+        mcp = Config(user=load_user_config(), project=get_project_config(workspace)).mcp
+    except (OSError, ValueError) as error:
+        logger.warning("Could not load inherited MCP config: %s", error)
+        return None
+    return {
+        "enabled": mcp.enabled,
+        "auto_start": mcp.auto_start,
+        "servers": [{"name": srv.name, "enabled": srv.enabled} for srv in mcp.servers],
+    }
+
+
+def _conversation_config_response(chat_config: ChatConfig) -> dict:
+    """Serialize a conversation config for API responses and events.
+
+    Secrets are redacted. A conversation without a stored ``[mcp]`` follows the
+    user/project config, so ``inherited_mcp`` reports what that resolves to.
+    """
+    config = _redact_conversation_config(chat_config.to_dict())
+    if chat_config.mcp is None:
+        inherited = _inherited_mcp(chat_config.workspace)
+        if inherited is not None:
+            config["inherited_mcp"] = inherited
     return config
 
 

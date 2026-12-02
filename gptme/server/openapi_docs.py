@@ -795,6 +795,13 @@ class ConversationConfigResponse(BaseModel):
     chat: ChatConfig = Field(..., description="Chat settings")
     env: dict[str, str] | None = Field(None, description="Environment overrides")
     mcp: dict[str, Any] | None = Field(None, description="MCP server configuration")
+    inherited_mcp: dict[str, Any] | None = Field(
+        None,
+        description=(
+            "Read-only user/project MCP state (switches and server names), set "
+            "when the conversation has no `mcp` of its own"
+        ),
+    )
 
 
 class ConversationConfigPatchRequest(BaseModel):

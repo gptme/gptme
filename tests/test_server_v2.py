@@ -6506,20 +6506,20 @@ def test_v2_conversation_follows_rotated_global_mcp_secrets(
     assert search.env["REGION"] == "eu"
 
 
-def test_v2_conversation_config_patch_empty_mcp_does_not_disable_inherited(
-    client: FlaskClient, mcp_conv_config_file
+@pytest.mark.parametrize(
+    "body", [{}, {"mcp": None}, {"mcp": {}}, {"mcp": {"servers": []}}]
+)
+def test_v2_conversation_config_patch_without_mcp_choice_keeps_inheriting(
+    client: FlaskClient, mcp_conv_config_file, body
 ):
-    """The webui empty MCP form must not persist an override that disables MCP."""
+    """An unrelated save must not persist an override that disables MCP."""
     from gptme.config import Config
     from gptme.dirs import get_logs_dir
 
     conversation_id = create_conversation(client)["conversation_id"]
     response = client.patch(
         f"/api/v2/conversations/{conversation_id}/config",
-        json={
-            "chat": {"name": "renamed"},
-            "mcp": {"enabled": False, "auto_start": False, "servers": []},
-        },
+        json={"chat": {"name": "renamed"}, **body},
     )
     assert response.status_code == 200, response.get_json()
     stored = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
@@ -6528,6 +6528,118 @@ def test_v2_conversation_config_patch_empty_mcp_does_not_disable_inherited(
     merged = Config.from_logdir(get_logs_dir() / conversation_id)
     assert merged.mcp.enabled is True
     assert any(s.name == "search" for s in merged.mcp.servers)
+
+
+@pytest.mark.parametrize(
+    "mcp",
+    [
+        {"enabled": False},
+        {"enabled": False, "servers": []},
+        {"enabled": False, "auto_start": False, "servers": []},
+    ],
+)
+def test_v2_conversation_config_patch_disables_inherited_mcp(
+    client: FlaskClient, mcp_conv_config_file, mcp
+):
+    """Declaring enabled=false turns off MCP the conversation inherits (#5490)."""
+    from gptme.config import Config
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    logdir = get_logs_dir() / conversation_id
+    assert Config.from_logdir(logdir).mcp.enabled is True
+
+    response = client.patch(url, json={"mcp": mcp})
+    assert response.status_code == 200, response.get_json()
+    data = response.get_json()
+    assert data["config"]["mcp"]["enabled"] is False
+    assert "inherited_mcp" not in data["config"]
+    assert Config.from_logdir(logdir).mcp.enabled is False
+
+    # A later unrelated save must not bring inherited MCP back.
+    response = client.patch(url, json={"chat": {"name": "renamed"}})
+    assert response.status_code == 200, response.get_json()
+    assert Config.from_logdir(logdir).mcp.enabled is False
+
+
+def test_v2_conversation_config_patch_switch_override_keeps_inherited_servers(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """A switch-only override must not silently drop inherited servers.
+
+    The webui sends the whole ``mcp`` block when any switch changes, and
+    inherited servers are listed read-only so the form carries no server rows.
+    Storing that block verbatim would end inheritance with an empty server
+    list even though the user only toggled a switch.
+    """
+    from gptme.config import Config
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    logdir = get_logs_dir() / conversation_id
+    assert Config.from_logdir(logdir).mcp.enabled is True
+
+    response = client.patch(
+        url, json={"mcp": {"enabled": True, "auto_start": True, "servers": []}}
+    )
+    assert response.status_code == 200, response.get_json()
+
+    merged = Config.from_logdir(logdir)
+    assert merged.mcp.enabled is True
+    assert merged.mcp.auto_start is True
+    assert {server.name for server in merged.mcp.servers} == {"search", "remote"}
+
+    # The same holds for the webui's "auto-start off" payload: the stored
+    # block has no servers of its own, so the effective config still merges the
+    # inherited ones.
+    response = client.patch(
+        url, json={"mcp": {"enabled": True, "auto_start": False, "servers": []}}
+    )
+    assert response.status_code == 200, response.get_json()
+    merged = Config.from_logdir(logdir)
+    assert merged.mcp.enabled is True
+    assert merged.mcp.auto_start is False
+    assert {server.name for server in merged.mcp.servers} == {"search", "remote"}
+
+
+def test_v2_conversation_config_reports_inherited_mcp(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """Clients see the effective state, without commands or credentials."""
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    config = client.get(url).get_json()
+    assert config["inherited_mcp"] == {
+        "enabled": True,
+        "auto_start": False,
+        "servers": [
+            {"name": "search", "enabled": True},
+            {"name": "remote", "enabled": True},
+        ],
+    }
+
+    # Echoing the whole response back is an unrelated save, not an override.
+    response = client.patch(url, json=config)
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["config"]["inherited_mcp"] == config["inherited_mcp"]
+    assert ChatConfig.from_logdir(get_logs_dir() / conversation_id).mcp is None
+
+
+def test_conversation_config_response_tolerates_unreadable_config(tmp_path):
+    """A broken config must not fail conversation config requests."""
+    from gptme.server import api_v2_common
+
+    with unittest.mock.patch.object(
+        api_v2_common, "load_user_config", side_effect=ValueError("bad")
+    ):
+        config = api_v2_common._conversation_config_response(
+            ChatConfig(workspace=tmp_path)
+        )
+    assert "inherited_mcp" not in config
 
 
 def test_v2_conversation_config_patch_rejects_inherited_secret_override(
