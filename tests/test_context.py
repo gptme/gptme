@@ -1336,3 +1336,17 @@ def test_codeblock_stripper_strips_indented_fences():
     content = "  ```\n@src/private.py\n  ```\n@src/outer.py\n"
     refs = _iter_discovered_paths(content, auto_include=False)
     assert [ref.path for ref in refs] == ["src/outer.py"]
+
+
+def test_codeblock_stripper_treats_tab_indented_fence_as_content():
+    """A tab-indented backtick line is block content, not a closing fence.
+
+    A tab expands to four columns, so Markdown keeps ``\\t`` ``` inside the
+    block. If the stripper accepted it as a closer it would end the block early
+    and expose ``@src/private.py`` as an attachment request.
+    """
+    from gptme.util.context import _iter_discovered_paths
+
+    content = "```\n\t```\n@src/private.py\n```\n@src/outer.py\n"
+    refs = _iter_discovered_paths(content, auto_include=False)
+    assert [ref.path for ref in refs] == ["src/outer.py"]

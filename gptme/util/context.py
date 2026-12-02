@@ -961,10 +961,13 @@ def _iter_discovered_paths(
     # reference between them. A longer closing fence is allowed, and the closing
     # line may end in CRLF — without the optional ``\r`` the block is not
     # stripped at all and its ``@path`` lines are treated as attachment requests.
-    # CommonMark allows up to three spaces of indentation before either fence.
+    # CommonMark allows up to three *spaces* of indentation before either
+    # fence. A tab expands to four columns, so a tab-indented backtick line is
+    # block content, not a fence — matching it as a closer would end the block
+    # early and expose the ``@path`` lines that follow it.
     re_codeblock = (
-        r"(?m)^[ \t]{0,3}(`{3,})[^\n]*\n"
-        r"(?:[^\n]*\n)*?[ \t]{0,3}\1`*[ \t]*\r?$"
+        r"(?m)^ {0,3}(`{3,})[^\n]*\n"
+        r"(?:[^\n]*\n)*? {0,3}\1`*[ \t]*\r?$"
     )
     assert re.match(re_codeblock, md_codeblock("test", "test")), (
         "Code block regex should match the md_codeblock format"
