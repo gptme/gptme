@@ -11,6 +11,9 @@ import pytest
 
 from gptme.tui import main as tui_main
 
+# The autouse fixture stubs this out; keep the real one for its own tests.
+_real_register_shutdown_hook = tui_main._register_shutdown_hook
+
 
 @pytest.fixture(autouse=True)
 def _restore_sigint(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
@@ -164,3 +167,36 @@ def test_ctrl_c_while_joining_threads_is_quiet(grace: float, returncode: int) ->
     _, err = proc.communicate(timeout=30)  # closes stdin, releasing the worker
     assert proc.returncode == returncode, err
     assert "Traceback" not in err and "KeyboardInterrupt" not in err
+
+
+def test_shutdown_hook_runs_before_thread_join(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    registered: list[object] = []
+    monkeypatch.setattr(threading, "_register_atexit", registered.append)
+    monkeypatch.setattr(tui_main.atexit, "register", _fail_exit)
+    _real_register_shutdown_hook(tui_main._quiet_sigint_at_exit)
+    assert registered == [tui_main._quiet_sigint_at_exit]
+
+
+def test_shutdown_hook_falls_back_to_atexit(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    def too_late(fn: object) -> None:
+        raise RuntimeError("can't register atexit after shutdown")
+
+    registered: list[object] = []
+    monkeypatch.setattr(threading, "_register_atexit", too_late)
+    monkeypatch.setattr(tui_main.atexit, "register", registered.append)
+    _real_register_shutdown_hook(tui_main._quiet_sigint_at_exit)
+    assert registered == [tui_main._quiet_sigint_at_exit]
+
+
+def test_hand_back_to_default_action(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With SIG_DFL before us, a late press re-raises SIGINT for its default action."""
+    kills: list[tuple[int, int]] = []
+    monkeypatch.setattr(tui_main.os, "kill", lambda pid, sig: kills.append((pid, sig)))
+    handler = tui_main._handing_back_sigint(signal.SIG_DFL, start=-1e9)
+    handler(signal.SIGINT, None)
+    assert kills == [(os.getpid(), signal.SIGINT)]
+    assert signal.getsignal(signal.SIGINT) == signal.SIG_DFL
