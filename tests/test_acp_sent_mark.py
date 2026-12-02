@@ -54,6 +54,11 @@ def test_sent_mark_reaches_untagged_prompt(manager: LogManager):
 
 def test_sent_mark_is_cleared_from_untagged_prompt(manager: LogManager):
     session_step._set_acp_prompt_sent(manager, "old#0", True)
+    manager.switch_to_master()
+    # the set must reach the untagged copy, or the clear assertion is vacuous
+    assert _meta(manager)[0].get("acp_prompt_sent") is True
+    manager.switch_view("compacted-001")
+
     session_step._set_acp_prompt_sent(manager, "old#0", False)
     assert "acp_prompt_sent" not in _meta(manager)[0]
     manager.switch_to_master()
