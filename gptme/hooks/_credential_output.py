@@ -428,6 +428,10 @@ def _unwrap_parallel(args: list[str]) -> list[str] | None:
     if parts is None:
         return None
     options, template, sources = parts
+    # Without --plain, $PARALLEL and profile/config files can change even the
+    # input separator. The command line alone then cannot describe the jobs.
+    if not any(option == "--plain" for option, _ in options):
+        return None
     replacement = "{}"
     for option, value in options:
         if option in {"-h", "-V", "--help", "--version"}:
@@ -435,6 +439,31 @@ def _unwrap_parallel(args: list[str]) -> list[str] | None:
         if option in {"-I", "-i"} and value:
             replacement = value
     separators = [word for word in sources if word in _PARALLEL_SOURCES]
+    # We model one input per job, not batches or Cartesian/linked sources.
+    # Those modes are safe for ordinary data consumers, but not runners whose
+    # executable/script can be assembled from several input words.
+    grouped = len(separators) > 1 or any(
+        option
+        in {
+            "-n",
+            "-N",
+            "-X",
+            "-m",
+            "-L",
+            "-l",
+            "--xargs",
+            "--max-args",
+            "--max-replace-args",
+            "--max-lines",
+        }
+        for option, _ in options
+    )
+    if grouped and (
+        not template
+        or template[0].startswith(("{", replacement))
+        or _names(" ".join(template)) & _runs_arguments()
+    ):
+        return None
     inputs: list[str] = []  # literal inputs; `::::` operands name files
     literal = False
     for word in sources:

@@ -526,7 +526,7 @@ def test_runner_wrappers_do_not_hide_a_dump(command: str) -> None:
         "watch 'echo hi; true'",
         "watch --exec printf '%s' 'env; true'",
         "watch -x printf '%s' 'env; true'",
-        "parallel echo ::: a b",
+        "parallel --plain echo ::: a b",
         "find . -name x -exec echo {} \\;",
         "eval echo hi",
     ],
@@ -625,6 +625,11 @@ def test_nesting_past_the_depth_limit_fails_closed() -> None:
 )
 def test_strict_wrapper_parsing_refuses(command):
     assert credential_output_reason(command) is not None
+    if "parallel " in command:
+        assert (
+            credential_output_reason(command.replace("parallel ", "parallel --plain "))
+            is not None
+        )
 
 
 @pytest.mark.parametrize(
@@ -644,28 +649,28 @@ def test_strict_wrapper_parsing_refuses(command):
         "watch --differences=permanent df -h",
         "watch -x echo env",
         "watch --version",
-        "parallel echo ::: env",
-        "parallel ::: 'echo a' 'echo b'",
-        "parallel {} --version ::: ls cat",
-        "parallel :::: commands.txt",
-        "parallel --colsep , echo ::: a,b",
-        "parallel -j 4 --halt now,fail=1 gzip ::: a b",
-        "cat urls.txt | parallel -j8 curl -sO",
-        "cat commands.txt | parallel {}",
-        "parallel {} :::: commands.txt",
-        "parallel echo {} ::: '$API_KEY'",
-        "parallel bash -c ::: 'echo ready'",
-        "parallel echo {1} {2} ::: a ::: b",
-        "parallel gzip -c {} '>' {.}.gz ::: a b",
-        "parallel --colsep , cp {1} {2} ::: a,b",
-        "parallel sh -c 'date' ::: a",
-        'parallel echo ::: "$HOME"',
-        'parallel curl -H "Authorization: $API_KEY" ::: https://example.com',
-        'parallel curl -H "Authorization: $API_KEY" ::: https://example.com/echo',
-        'parallel curl -H "Authorization: $API_KEY" ::: echo',
+        "parallel --plain echo ::: env",
+        "parallel --plain ::: 'echo a' 'echo b'",
+        "parallel --plain {} --version ::: ls cat",
+        "parallel --plain :::: commands.txt",
+        "parallel --plain --colsep , echo ::: a,b",
+        "parallel --plain -j 4 --halt now,fail=1 gzip ::: a b",
+        "cat urls.txt | parallel --plain -j8 curl -sO",
+        "cat commands.txt | parallel --plain {}",
+        "parallel --plain {} :::: commands.txt",
+        "parallel --plain echo {} ::: '$API_KEY'",
+        "parallel --plain bash -c ::: 'echo ready'",
+        "parallel --plain echo {1} {2} ::: a ::: b",
+        "parallel --plain gzip -c {} '>' {.}.gz ::: a b",
+        "parallel --plain --colsep , cp {1} {2} ::: a,b",
+        "parallel --plain sh -c 'date' ::: a",
+        'parallel --plain echo ::: "$HOME"',
+        'parallel --plain curl -H "Authorization: $API_KEY" ::: https://example.com',
+        'parallel --plain curl -H "Authorization: $API_KEY" ::: https://example.com/echo',
+        'parallel --plain curl -H "Authorization: $API_KEY" ::: echo',
         "su postgres -s /bin/bash -c 'psql -l'",
-        "parallel -q bash -c 'echo ready' ::: x",
-        "parallel -q grep 'a b' ::: x.txt",
+        "parallel --plain -q bash -c 'echo ready' ::: x",
+        "parallel --plain -q grep 'a b' ::: x.txt",
     ],
 )
 def test_strict_wrapper_parsing_allows(command):

@@ -394,6 +394,15 @@ are inspected only before the script/command argument, not script arguments.
 Refusal reasons and shadow logs contain a fixed description, never matched
 source text or variable values.
 
+GNU Parallel invocations require an explicit ``--plain`` option, for example
+``parallel --plain -j4 gzip ::: a b``. Without it, environment options and
+profile/config files can change how the command is read. Batching options
+(``-n``, ``-N``, ``-m``, ``-X``, ``-L``, ``-l`` and their long forms) and
+multiple input sources are refused when the template runs its inputs as code
+or selects its executable from them. Ordinary data consumers such as ``gzip``
+and ``echo`` remain supported with ``--plain``. This policy does not inspect
+script files or turn GNU Parallel into a sandbox.
+
 Benign forms include ``env NAME=value command``, ``env -i ... command``,
 ``set +x``, name-only ``compgen -e``, literal quoted documentation and heredoc
 data not used as shell code. ``printenv NAME ...`` is allowed when every
