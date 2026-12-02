@@ -333,7 +333,9 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
         },
+        # Shut down on 2026-06-01: https://ai.google.dev/gemini-api/docs/deprecations#gemini-2.0-models
         "gemini-2.0-flash": {
+            "deprecated": True,
             "context": 1_048_576,
             "max_output": 8192,
             "price_input": 0.10,
