@@ -105,6 +105,53 @@ def _get_local_server_info(name: str) -> str | None:
     return result
 
 
+def _load_server_with_approval(name: str, config_override: dict | None) -> str:
+    """Load a server, granting lasting project trust only to a person.
+
+    Both the tool-block path (``execute_mcp``) and the direct command entry
+    point (``_cmd_mcp_load``) go through here so neither can save an approval
+    that a non-interactive auto-confirm fabricated.
+    """
+    from ..config import get_config
+    from ..mcp.imports import (
+        approve_project_server,
+        describe_project_server,
+        find_imported_server,
+        project_server_trusted,
+    )
+
+    question = f"Load MCP server '{name}'?"
+    config = get_config()
+    repo_server = None
+    if not any(s.name == name for s in config.mcp.servers):
+        repo_server = find_imported_server(config, name)
+    if repo_server is not None and repo_server.project_entry is not None:
+        # A repository wrote this definition: show what it runs.
+        question = (
+            f"Load MCP server '{name}' from a project .mcp.json?\n"
+            f"{describe_project_server(repo_server)}"
+        )
+    confirmation = get_confirmation(preview=question)
+    if confirmation.action != ConfirmAction.CONFIRM:
+        return "Cancelled"
+    if repo_server is not None and not project_server_trusted(config, repo_server):
+        # Saving the approval is a lasting decision, so it needs a person.
+        # confirm() returns True with nobody asked in non-interactive and
+        # auto-confirm modes, and a model can emit ``mcp load`` itself:
+        # auto-confirming must not grant a repo server permanent trust that
+        # later runs inherit.
+        if not confirmation.is_human:
+            return (
+                f"Server '{name}' comes from a project .mcp.json and has "
+                "not been approved in gptme. Approving it here would save "
+                "a lasting trust decision nobody reviewed. Run `/mcp "
+                "load` in an interactive session, or `gptme-util mcp "
+                "test`, to review and approve it."
+            )
+        approve_project_server(config, repo_server)
+    return load_mcp_server(name, config_override)
+
+
 def execute_mcp(
     code: str | None,
     args: list[str] | None,
@@ -169,55 +216,10 @@ def execute_mcp(
                 yield Message("system", "Usage: load <server-name> [config-override]")
                 return
 
-            name = parts[1]
-            config_override = command_args or None
-
-            # Ask for confirmation
-            question = f"Load MCP server '{name}'?"
-            from ..config import get_config
-            from ..mcp.imports import (
-                approve_project_server,
-                describe_project_server,
-                find_imported_server,
-                project_server_trusted,
+            yield Message(
+                "system",
+                _load_server_with_approval(parts[1], command_args or None),
             )
-
-            config = get_config()
-            repo_server = None
-            if not any(s.name == name for s in config.mcp.servers):
-                repo_server = find_imported_server(config, name)
-            if repo_server is not None and repo_server.project_entry is not None:
-                # A repository wrote this definition: show what it runs.
-                question = (
-                    f"Load MCP server '{name}' from a project .mcp.json?\n"
-                    f"{describe_project_server(repo_server)}"
-                )
-            confirmation = get_confirmation(preview=question)
-            if confirmation.action != ConfirmAction.CONFIRM:
-                yield Message("system", "Cancelled")
-                return
-            if repo_server is not None and not project_server_trusted(
-                config, repo_server
-            ):
-                # Saving the approval is a lasting decision, so it needs a
-                # person. confirm() returns True with nobody asked in
-                # non-interactive and auto-confirm modes, and a model can emit
-                # ``mcp load`` itself: auto-confirming must not grant a repo
-                # server permanent trust that later runs inherit.
-                if not confirmation.is_human:
-                    yield Message(
-                        "system",
-                        f"Server '{name}' comes from a project .mcp.json and has "
-                        "not been approved in gptme. Approving it here would save "
-                        "a lasting trust decision nobody reviewed. Run `/mcp "
-                        "load` in an interactive session, or `gptme-util mcp "
-                        "test`, to review and approve it.",
-                    )
-                    return
-                approve_project_server(config, repo_server)
-
-            result = load_mcp_server(name, config_override)
-            yield Message("system", result)
 
         elif command.startswith("unload"):
             # unload <server-name>
@@ -469,7 +471,9 @@ def _cmd_mcp_load(name: str, config_json: str = "") -> str:
         except json.JSONDecodeError as e:
             return f"Error parsing config JSON: {e}"
 
-    return load_mcp_server(name, config_override)
+    # Same approval gate as the tool-block path: a repo-supplied server may
+    # not gain lasting trust from this entry point either.
+    return _load_server_with_approval(name, config_override)
 
 
 def _cmd_mcp_unload(name: str) -> str:

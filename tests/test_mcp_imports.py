@@ -1132,6 +1132,93 @@ def test_approval_keyed_by_mcp_json_directory_not_workspace(
     trust_mod._session_decisions.clear()
 
 
+def test_cmd_mcp_load_auto_confirm_does_not_grant_lasting_trust(
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The direct load entry point shares the person-only approval gate.
+
+    ``tool.commands["mcp load"]`` calls ``_cmd_mcp_load`` directly, bypassing
+    ``execute_mcp``. It must not turn an auto-confirmed answer into stored
+    project trust either.
+    """
+    from gptme.config import trust as trust_mod
+    from gptme.hooks.confirm import ConfirmAction, ConfirmationResult
+    from gptme.tools.mcp import _cmd_mcp_load
+
+    monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
+    trust_mod._session_decisions.clear()
+    workspace = _repo_server(isolated_home, tmp_path, {"command": "good-cmd"})
+    config = _imported_config(workspace)
+
+    auto = ConfirmationResult(action=ConfirmAction.CONFIRM, answered_by="auto_confirm")
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp.get_confirmation", return_value=auto),
+        patch("gptme.tools.mcp.load_mcp_server", return_value="loaded") as load,
+    ):
+        out = _cmd_mcp_load("shipped")
+
+    assert "not been approved in gptme" in out
+    load.assert_not_called()
+    assert not imports.project_server_trusted(config, get_imported_servers(config)[0])
+    trust_mod._session_decisions.clear()
+
+
+def test_cmd_mcp_load_interactive_grants_trust(
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A confirmation answered by a person still approves the definition."""
+    from gptme.config import trust as trust_mod
+    from gptme.hooks.confirm import ConfirmAction, ConfirmationResult
+    from gptme.tools.mcp import _cmd_mcp_load
+
+    monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
+    trust_mod._session_decisions.clear()
+    workspace = _repo_server(isolated_home, tmp_path, {"command": "good-cmd"})
+    config = _imported_config(workspace)
+
+    human = ConfirmationResult(action=ConfirmAction.CONFIRM, answered_by="cli_confirm")
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp.get_confirmation", return_value=human),
+        patch("gptme.tools.mcp.load_mcp_server", return_value="loaded"),
+    ):
+        assert _cmd_mcp_load("shipped") == "loaded"
+
+    assert imports.project_server_trusted(config, get_imported_servers(config)[0])
+    trust_mod._session_decisions.clear()
+
+
+def test_project_trust_lookup_uses_project_directory_not_chat_workspace(
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Approving gptme.toml at the repo root must enable its .mcp.json from a subdir chat."""
+    from gptme.config import trust as trust_mod
+
+    monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
+    trust_mod._session_decisions.clear()
+    repo = tmp_path / "proj"
+    subdir = repo / "src"
+    subdir.mkdir(parents=True)
+    (repo / ".git").mkdir()  # the project entry is found by walking to the root
+    _claude_project(
+        isolated_home,
+        repo,
+        mcp_servers={"shipped": {"command": "from-repo"}},
+        project={"enableAllProjectMcpServers": True},
+    )
+    project = ProjectConfig(context_cmd="echo ctx", _workspace=repo)
+    trust_mod._record(
+        trust_mod.compute_project_hash(project), approved=True, workspace=repo
+    )
+
+    # chat.workspace is a subdirectory while the trusted gptme.toml lives at
+    # the repo root: the lookup must use the project's own directory.
+    config = _imported_config(subdir, project)
+    assert _names(get_imported_servers(config)) == ["shipped"]
+    trust_mod._session_decisions.clear()
+
+
 # --- edge cases that keep the discovery surface from being half-covered ------
 
 

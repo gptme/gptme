@@ -600,7 +600,13 @@ def _project_files_enabled(config: Config, workspace: Path | None) -> bool:
     from ..config.trust import is_project_trusted, trust_source
 
     project = trust_source(config.project)
-    return is_project_trusted(project, workspace)
+    # Trust is recorded under the directory holding gptme.toml (see
+    # approve_project_config and withhold_untrusted), not under the chat
+    # workspace. Using the chat workspace here misses the approval whenever it
+    # points at a subdirectory or differs from the project config's directory,
+    # which would silently withhold the project's own .mcp.json servers.
+    trust_workspace = config.project._workspace or workspace
+    return is_project_trusted(project, trust_workspace)
 
 
 def get_imported_servers(config: Config) -> list[ImportedServer]:
