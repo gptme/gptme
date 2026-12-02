@@ -410,12 +410,14 @@ def read_agent_file(agent_file: Path, workspace: Path | None = None) -> str:
         )
 
     if os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW"):
-        directory = os.open(target.anchor, os.O_RDONLY | os.O_DIRECTORY)
+        # Search permission suffices for ancestors; do not require listing them.
+        directory_flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY
+        directory = os.open(target.anchor, directory_flags)
         try:
             for part in target.parts[1:-1]:
                 child = os.open(
                     part,
-                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    directory_flags | os.O_NOFOLLOW,
                     dir_fd=directory,
                 )
                 os.close(directory)

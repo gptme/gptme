@@ -470,7 +470,8 @@ def inject_agent_instruction_files(
             f"# Agent Instructions ({display_path})\n\n"
             f"{content}\n"
             f"</agent-instructions>",
-            files=[agent_file],
+            # Content was captured by read_agent_file; attaching the mutable
+            # pathname would let provider preparation reopen a replacement.
             # Display-only hide: the instructions still reach the LLM, but this
             # injected context message shouldn't clutter the conversation view
             # (it's transient/not persisted, so it otherwise only appeared live

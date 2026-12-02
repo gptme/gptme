@@ -1798,3 +1798,29 @@ def test_startup_instruction_content_is_captured_before_later_attachment_reads(
     content = "\n".join(m.content for m in embedded)
     assert "pkg rules" in content
     assert "replacement after prompt creation" not in content
+
+
+def test_hook_instruction_content_is_not_reopened_as_an_attachment(
+    foreign_checkout, requires_symlinks, monkeypatch
+):
+    from gptme.hooks.agents_md_inject import inject_agent_instruction_files
+    from gptme.prompts import _loaded_agent_files_var
+    from gptme.util.context import embed_attached_file_content
+
+    checkout, _ = foreign_checkout
+    rules = checkout / "pkg" / "AGENTS.md"
+    _loaded_agent_files_var.set(set())
+    try:
+        messages = list(
+            inject_agent_instruction_files(None, [rules], workspace=checkout)
+        )
+        rules.write_text("replacement after hook yield")
+        # The path is still named in the message, but never attached for reread.
+        assert all(not m.files for m in messages)
+        content = "\n".join(
+            embed_attached_file_content(m, checkout).content for m in messages
+        )
+        assert "pkg rules" in content
+        assert "replacement after hook yield" not in content
+    finally:
+        _loaded_agent_files_var.set(None)
