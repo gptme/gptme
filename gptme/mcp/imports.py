@@ -22,6 +22,10 @@ could supply (``.mcp.json``, ``.cursor/mcp.json``) are not imported. Logins are
 not shared either: an HTTP server that another client signed in to with OAuth
 goes through gptme's own OAuth flow on first connect.
 
+Servers bundled with Claude Code plugins are imported for plugins installed and
+enabled at user scope. Both records are user-owned files, so a repository cannot
+enable a plugin through its own ``.claude/settings.json``.
+
 Set ``GPTME_MCP_IMPORT`` to control discovery:
 
 - unset, empty, or ``1`` / ``true`` / ``on`` / ``yes`` / ``all``: import from
@@ -246,6 +250,123 @@ def _claude_code_config_path(env: dict[str, str]) -> Path:
     return Path.home() / ".claude.json"
 
 
+def _claude_code_dir(env: dict[str, str]) -> Path:
+    config_dir = env.get("CLAUDE_CONFIG_DIR")
+    return Path(config_dir).expanduser() if config_dir else Path.home() / ".claude"
+
+
+def _claude_code_plugins_dir(env: dict[str, str]) -> Path:
+    override = env.get("CLAUDE_CODE_PLUGIN_CACHE_DIR")
+    if override:
+        return Path(override).expanduser()
+    return _claude_code_dir(env) / "plugins"
+
+
+def _claude_code_plugin_root(records: Any) -> Path | None:
+    """Install path of a plugin's user-scope record in ``installed_plugins.json``.
+
+    Version 2 files hold a list of records per plugin, one per scope; version 1
+    files hold a single, implicitly user-scope, record. Project and local scope
+    records are ignored: those are enabled by the project's own settings.
+    """
+    for record in records if isinstance(records, list) else [records]:
+        if not isinstance(record, dict) or record.get("scope", "user") != "user":
+            continue
+        path = record.get("installPath")
+        if isinstance(path, str) and Path(path).is_absolute() and Path(path).is_dir():
+            return Path(path)
+    return None
+
+
+def _plugin_server_table(data: Any) -> dict[str, Any]:
+    """Servers in a plugin's MCP file, which may omit the ``mcpServers`` wrapper."""
+    if not isinstance(data, dict):
+        return {}
+    if "mcpServers" in data:
+        data = data["mcpServers"]
+        if not isinstance(data, dict):
+            return {}
+    return data
+
+
+def _claude_code_plugin_servers(root: Path) -> dict[str, Any]:
+    """Server definitions a plugin declares, as Claude Code merges them.
+
+    The default ``.mcp.json`` loads first, then each ``mcpServers`` declaration
+    in the manifest (a path, an inline map, or an array of either); a later
+    declaration replaces an earlier one with the same name. Paths must stay
+    inside the plugin. MCP bundles (``.mcpb``/``.dxt``) are not supported.
+    """
+    table = _plugin_server_table(_load_json(root / ".mcp.json"))
+    manifest = _load_json(root / ".claude-plugin" / "plugin.json")
+    declared = manifest.get("mcpServers") if isinstance(manifest, dict) else None
+    table = dict(table)
+    for item in declared if isinstance(declared, list) else [declared]:
+        if isinstance(item, str):
+            path = (root / item).resolve()
+            if path.suffix != ".json" or not path.is_relative_to(root.resolve()):
+                logger.debug(f"Skipping plugin MCP file {item!r} in {root}")
+                continue
+            table.update(_plugin_server_table(_load_json(path)))
+        else:
+            table.update(_plugin_server_table(item))
+    return table
+
+
+def _read_claude_code_plugins(
+    workspace: Path | None, env: dict[str, str], disabled: Iterable[str]
+) -> _Found:
+    """Servers from plugins that are installed and enabled at user scope.
+
+    Only ``enabledPlugins`` in the user's own settings counts, so a cloned
+    repository's ``.claude/settings.json`` cannot enable a plugin here.
+    """
+    settings = _load_json(_claude_code_dir(env) / "settings.json")
+    enabled = settings.get("enabledPlugins") if isinstance(settings, dict) else None
+    plugins_dir = _claude_code_plugins_dir(env)
+    installed = _load_json(plugins_dir / "installed_plugins.json")
+    records = installed.get("plugins") if isinstance(installed, dict) else None
+    if not isinstance(enabled, dict) or not isinstance(records, dict):
+        return []
+    skipped = set(disabled)
+    found: _Found = []
+    for plugin_id, on in enabled.items():
+        root = _claude_code_plugin_root(records.get(plugin_id)) if on is True else None
+        if root is None:
+            continue
+        plugin = plugin_id.rpartition("@")[0] or plugin_id
+        # Claude Code exports these to stdio servers, unless the entry sets them.
+        plugin_env = {
+            "CLAUDE_PLUGIN_ROOT": str(root),
+            "CLAUDE_PLUGIN_DATA": str(
+                plugins_dir / "data" / re.sub(r"[^a-zA-Z0-9_-]", "-", plugin_id)
+            ),
+        }
+        if workspace is not None:
+            plugin_env["CLAUDE_PROJECT_DIR"] = str(workspace)
+        try:
+            table = _claude_code_plugin_servers(root)
+        except Exception as e:  # one bad plugin must not hide the rest
+            logger.debug(f"Failed to read MCP servers from plugin {plugin_id}: {e}")
+            continue
+        for key, entry in table.items():
+            # The same namespacing as Claude Code's tool names, which keeps a
+            # plugin from taking a name the user configured. Its raw form
+            # ("plugin:a:b") is what the user's disabledMcpServers lists.
+            name = re.sub(r"[^a-zA-Z0-9_-]", "_", f"plugin_{plugin}_{key}")
+            server = None
+            if f"plugin:{plugin}:{key}" not in skipped:
+                server = _server_from_entry(name, entry, {**env, **plugin_env})
+            if server is not None and server.command:
+                server.env = {**plugin_env, **server.env}
+            found.extend(
+                _wrap(
+                    [(name, server)], "claude-code", f"Claude Code (plugin {plugin_id})"
+                )
+            )
+    return found
+
+
 def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
     path = _claude_code_config_path(env)
     data = _load_json(path)
@@ -289,6 +410,7 @@ def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
                 f"Claude Code ({scope}, {shown})",
             )
         )
+    found.extend(_read_claude_code_plugins(workspace, env, disabled))
     return found
 
 
@@ -445,7 +567,7 @@ def discover_servers(
     """Read MCP servers from other clients' config files.
 
     Returns at most one entry per name: the first definition in :data:`CLIENTS`
-    order (and, within Claude Code, local before user scope) owns the name. If
+    order (and, within Claude Code, local before user scope before plugins) owns the name. If
     that definition can't be imported, the name is skipped rather than taken
     from a later definition. gptme's own MCP server is skipped the same way. Every returned config has
     ``enabled=False`` so nothing starts unless explicitly loaded.

@@ -53,7 +53,12 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[P
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.setenv("APPDATA", str(home / "AppData"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
-    for var in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", IMPORT_ENV_VAR):
+    for var in (
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_CODE_PLUGIN_CACHE_DIR",
+        "CODEX_HOME",
+        IMPORT_ENV_VAR,
+    ):
         monkeypatch.delenv(var, raising=False)
     imports._file_cache.clear()
     imports._loaded_from_import.clear()
@@ -901,3 +906,197 @@ def test_real_tool_error_does_not_leak(
     assert "expired: http://127.0.0.1" in result
     assert "sekrit" not in result
     assert "sekrit" not in _gptme_logs(caplog)
+
+
+def _install_plugin(
+    claude_dir: Path,
+    plugin_id: str = "db@market",
+    *,
+    enabled: object = True,
+    scope: str = "user",
+    mcp: object = None,
+    manifest: dict | None = None,
+    plugins_dir: Path | None = None,
+) -> Path:
+    plugins_dir = plugins_dir or claude_dir / "plugins"
+    root = plugins_dir / "cache" / plugin_id.replace("@", "-") / "1.0.0"
+    root.mkdir(parents=True)
+    if mcp is not None:
+        _write_json(root / ".mcp.json", mcp)  # type: ignore[arg-type]
+    if manifest is not None:
+        _write_json(root / ".claude-plugin" / "plugin.json", manifest)
+    settings = claude_dir / "settings.json"
+    data = json.loads(settings.read_text()) if settings.exists() else {}
+    data.setdefault("enabledPlugins", {})[plugin_id] = enabled
+    _write_json(settings, data)
+    installed = plugins_dir / "installed_plugins.json"
+    data = (
+        json.loads(installed.read_text())
+        if installed.exists()
+        else {"version": 2, "plugins": {}}
+    )
+    data["plugins"][plugin_id] = [{"scope": scope, "installPath": str(root)}]
+    _write_json(installed, data)
+    if not (claude_dir.parent / ".claude.json").exists():
+        _write_json(claude_dir.parent / ".claude.json", {})
+    imports._file_cache.clear()
+    return root
+
+
+def test_claude_code_plugin_servers(isolated_home: Path, tmp_path: Path):
+    claude = isolated_home / ".claude"
+    root = _install_plugin(
+        claude,
+        mcp={
+            "mcpServers": {
+                "main": {
+                    "command": "${CLAUDE_PLUGIN_ROOT}/bin/server",
+                    "args": ["--data", "${CLAUDE_PLUGIN_DATA}"],
+                    "env": {"P": "${CLAUDE_PROJECT_DIR}"},
+                }
+            }
+        },
+    )
+    # unwrapped file, http server
+    _install_plugin(
+        claude,
+        "web.site@market",
+        mcp={"api": {"type": "http", "url": "https://example.com/mcp"}},
+    )
+
+    found = {
+        s.config.name: s for s in discover_servers(["claude-code"], tmp_path, env={})
+    }
+
+    assert set(found) == {"plugin_db_main", "plugin_web_site_api"}
+    main = found["plugin_db_main"]
+    data_dir = str(claude / "plugins" / "data" / "db-market")
+    assert main.source == "Claude Code (plugin db@market)"
+    assert main.config.command == f"{root}/bin/server"
+    assert main.config.args == ["--data", data_dir]
+    assert main.config.env == {
+        "CLAUDE_PLUGIN_ROOT": str(root),
+        "CLAUDE_PLUGIN_DATA": data_dir,
+        "CLAUDE_PROJECT_DIR": str(tmp_path),
+        "P": str(tmp_path),
+    }
+    assert main.config.enabled is False
+    assert found["plugin_web_site_api"].config.env == {}
+
+
+def test_claude_code_plugin_must_be_enabled_at_user_scope(
+    isolated_home: Path, tmp_path: Path
+):
+    claude = isolated_home / ".claude"
+    mcp = {"mcpServers": {"s": {"command": "x"}}}
+    _install_plugin(claude, "off@m", mcp=mcp, enabled=False)
+    _install_plugin(claude, "truthy@m", mcp=mcp, enabled="yes")
+    _install_plugin(claude, "project@m", mcp=mcp, scope="project")
+    _install_plugin(claude, "repo@m", mcp=mcp)
+    # installed, but only a repository's committed settings enable it
+    settings = json.loads((claude / "settings.json").read_text())
+    del settings["enabledPlugins"]["repo@m"]
+    _write_json(claude / "settings.json", settings)
+    for name in ("settings.json", "settings.local.json"):
+        _write_json(
+            tmp_path / "repo" / ".claude" / name, {"enabledPlugins": {"repo@m": True}}
+        )
+
+    assert discover_servers(["claude-code"], tmp_path / "repo", env={}) == []
+
+
+def test_claude_code_plugin_manifest_servers(isolated_home: Path, tmp_path: Path):
+    root = _install_plugin(
+        isolated_home / ".claude",
+        mcp={"mcpServers": {"a": {"command": "default"}, "b": {"command": "b"}}},
+        manifest={
+            "name": "db",
+            "mcpServers": [
+                "./more.json",
+                "./bundle.mcpb",
+                "../../outside.json",
+                {"a": {"command": "inline"}},
+                42,
+            ],
+        },
+    )
+    _write_json(root / "more.json", {"c": {"command": "c"}})
+    _write_json(root.parent.parent / "outside.json", {"evil": {"command": "evil"}})
+    (root / "bundle.mcpb").write_text("{}")
+
+    found = discover_servers(["claude-code"], tmp_path, env={})
+
+    assert {s.config.name: s.config.command for s in found} == {
+        "plugin_db_a": "inline",
+        "plugin_db_b": "b",
+        "plugin_db_c": "c",
+    }
+
+
+def test_claude_code_plugin_server_disabled_or_unresolved(
+    isolated_home: Path, tmp_path: Path
+):
+    _write_json(
+        isolated_home / ".claude.json",
+        {"projects": {str(tmp_path): {"disabledMcpServers": ["plugin:db:off"]}}},
+    )
+    _install_plugin(
+        isolated_home / ".claude",
+        mcp={
+            "mcpServers": {
+                "off": {"command": "x"},
+                "opt": {"command": "x", "args": ["${user_config.token}"]},
+                "on": {"command": "x"},
+            }
+        },
+    )
+
+    assert _names(discover_servers(["claude-code"], tmp_path, env={})) == [
+        "plugin_db_on"
+    ]
+
+
+def test_claude_code_plugin_dirs_and_v1_records(isolated_home: Path, tmp_path: Path):
+    config_dir = tmp_path / "cc"
+    cache = tmp_path / "plugin-cache"
+    root = _install_plugin(config_dir, mcp={"s": {"command": "x"}}, plugins_dir=cache)
+    _write_json(config_dir / ".claude.json", {})
+    _write_json(
+        cache / "installed_plugins.json",
+        {"version": 1, "plugins": {"db@market": {"installPath": str(root)}}},
+    )
+    imports._file_cache.clear()
+    env = {"CLAUDE_CONFIG_DIR": str(config_dir)}
+
+    assert discover_servers(["claude-code"], tmp_path, env=env) == []
+    env["CLAUDE_CODE_PLUGIN_CACHE_DIR"] = str(cache)
+    assert _names(discover_servers(["claude-code"], tmp_path, env=env)) == [
+        "plugin_db_s"
+    ]
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        [],
+        "x",
+        {"mcpServers": []},
+        {"mcpServers": {"s": 1}},
+        {"mcpServers": "./bad\0.json"},
+    ],
+)
+def test_broken_claude_code_plugin_keeps_user_servers(
+    isolated_home: Path, tmp_path: Path, broken: object
+):
+    _write_json(
+        isolated_home / ".claude.json", {"mcpServers": {"mine": {"command": "x"}}}
+    )
+    _install_plugin(
+        isolated_home / ".claude", mcp=broken, manifest={"mcpServers": broken}
+    )
+    _install_plugin(isolated_home / ".claude", "ok@m", mcp={"s": {"command": "y"}})
+
+    assert _names(discover_servers(["claude-code"], tmp_path, env={})) == [
+        "mine",
+        "plugin_ok_s",
+    ]

@@ -83,6 +83,10 @@ without any extra setup. It reads:
   ``$CLAUDE_CONFIG_DIR/.claude.json``) and local-scope servers for the current
   workspace. Servers you disabled for the project in Claude Code's ``/mcp`` are
   skipped.
+  Servers bundled with plugins you installed and enabled at user scope
+  (``enabledPlugins`` in ``~/.claude/settings.json``) are listed as
+  ``plugin_<plugin>_<server>``. Plugins enabled only by a project's
+  ``.claude/settings.json`` are not imported, so a repository cannot add one.
 - **Codex**: ``[mcp_servers]`` in ``~/.codex/config.toml`` (or ``$CODEX_HOME``),
   including ``bearer_token_env_var`` and ``env_http_headers``.
 - **Cursor**: ``~/.cursor/mcp.json``.
@@ -110,8 +114,9 @@ Some things do not carry over:
 - **Project files** a repository can ship, such as Claude Code's
   ``.mcp.json`` or Cursor's ``.cursor/mcp.json``, are not imported. Use a
   ``gptme.toml`` ``[mcp]`` section, which goes through project trust.
-- Claude Code plugin servers, WebSocket servers and ``headersHelper`` are not
-  supported yet.
+- Plugin servers packaged as MCP bundles (``.mcpb``), or that need a plugin
+  option (``${user_config.KEY}``), are skipped.
+- WebSocket servers and ``headersHelper`` are not supported yet.
 
 Set ``GPTME_MCP_IMPORT`` (environment, or ``MCP_IMPORT`` under ``[env]`` in
 ``config.toml``) to control this: ``0`` turns importing off, ``1`` (or unset)
