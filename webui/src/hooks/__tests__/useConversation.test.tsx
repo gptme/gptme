@@ -835,6 +835,56 @@ describe('useConversation', () => {
     expect(conv$.announcedTools!.get()?.map((tool) => tool.id)).toEqual(['second']);
   });
 
+  it('reconciles outstanding approvals when Stop fails', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onToolPending!('still-pending', { tool: 'shell' }, false));
+    interruptGenerationApi.mockRejectedValueOnce(new Error('Network error'));
+    await act(async () => {
+      await result.current.interruptGeneration();
+    });
+    expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
+    act(() =>
+      eventHandlers!.onToolState!({
+        generating: false,
+        pendingTools: [
+          {
+            tool_id: 'still-pending',
+            tooluse: { tool: 'shell', args: [], content: 'pwd' },
+            auto_confirm: false,
+          },
+        ],
+      })
+    );
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('still-pending');
+  });
+
+  it('reconciles outstanding approvals when rerun and its fallback fail', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onToolPending!('still-pending', { tool: 'shell' }, false));
+    rerunTools.mockRejectedValueOnce(new Error('Network error'));
+    step.mockRejectedValueOnce(new Error('Network error'));
+    await act(async () => {
+      await result.current.rerunFromMessage(0);
+    });
+    expect(step).toHaveBeenCalledTimes(1);
+    expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
+    act(() =>
+      eventHandlers!.onToolState!({
+        generating: false,
+        pendingTools: [
+          {
+            tool_id: 'still-pending',
+            tooluse: { tool: 'shell', args: [], content: 'pwd' },
+            auto_confirm: false,
+          },
+        ],
+      })
+    );
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('still-pending');
+  });
+
   it('keeps the approval on screen when an auto tool starts', async () => {
     renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());

@@ -1564,10 +1564,24 @@ export function useConversation(conversationId: string, serverId?: string) {
     setAnnouncedTools(conversationId, []);
     setPendingElicitation(conversationId, null);
     setGenerating(conversationId, false);
+    const epoch = generationEpochRef.current;
+    const revision = conversation$?.generationRevision.peek();
 
     try {
       await api.interruptGeneration(conversationId);
     } catch (error) {
+      // A transport failure does not prove the server canceled the batch. Let
+      // its snapshot recover approvals, unless newer user intent superseded Stop.
+      if (
+        stopUnsettledRef.current &&
+        generationEpochRef.current === epoch &&
+        conversation$?.generationRevision.peek() === revision
+      ) {
+        stopUnsettledRef.current = false;
+        void api.refreshEventState(conversationId)?.catch((refreshError) => {
+          console.error('Error refreshing tool approvals after failed Stop:', refreshError);
+        });
+      }
       console.error('Error interrupting generation:', error);
       toast({
         variant: 'destructive',
@@ -1784,6 +1798,12 @@ export function useConversation(conversationId: string, serverId?: string) {
           await stepFromHistory();
         }
       } catch (error) {
+        if (!generationIsStale(epoch)) {
+          // Neither failed HTTP request establishes which approvals survived.
+          void api.refreshEventState(conversationId)?.catch((refreshError) => {
+            console.error('Error refreshing tool approvals after failed rerun:', refreshError);
+          });
+        }
         console.error('Error re-running from message:', error);
         const errorMsg = error instanceof Error ? error.message : 'Failed to re-run';
         toast({ variant: 'destructive', title: 'Re-run failed', description: errorMsg });
