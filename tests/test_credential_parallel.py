@@ -23,6 +23,8 @@ from gptme.hooks._credential_output import credential_output_reason
         "parallel --plain -n2 {} ::: sh '-c env'",
         "parallel --plain -I @@ -n2 @@ ::: sh '-c env'",
         "parallel --plain {} :::: first.txt :::: second.txt",
+        "parallel --plain -a flags.txt -a commands.txt sh",
+        "parallel --plain --arg-file flags.txt sh ::: env",
     ],
 )
 def test_parallel_unmodelled_job_shapes_are_refused(command: str) -> None:

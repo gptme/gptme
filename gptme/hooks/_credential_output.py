@@ -442,7 +442,10 @@ def _unwrap_parallel(args: list[str]) -> list[str] | None:
     # We model one input per job, not batches or Cartesian/linked sources.
     # Those modes are safe for ordinary data consumers, but not runners whose
     # executable/script can be assembled from several input words.
-    grouped = len(separators) > 1 or any(
+    source_count = len(separators) + sum(
+        option in {"-a", "--arg-file"} for option, _ in options
+    )
+    grouped = source_count > 1 or any(
         option
         in {
             "-n",
