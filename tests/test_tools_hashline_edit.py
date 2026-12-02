@@ -1442,6 +1442,28 @@ class TestMergeRecovery:
         # File is left unchanged so the user can resolve manually
         assert f.read_text() == "EXTERNAL_CHANGE\nline2\n"
 
+    def test_conflict_preview_fence_survives_inner_backticks(self, tmp_path: Path):
+        """A conflicting file containing ``` must not break the preview fence."""
+        from markdown_it import MarkdownIt
+
+        f = tmp_path / "conflict.md"
+        original = "line1\n```python\nprint(1)\n```\n"
+        f.write_text(original)
+        tag = store_snapshot(str(f.resolve()), original)
+        # External change and model edit both touch line 1 -> conflict.
+        f.write_text("EXTERNAL\n```python\nprint(2)\n```\n")
+        block = f"[{f.resolve()}#{tag}]\nPUT 1.=1:\n+MODEL\n"
+        msgs = _msgs(execute_hashline_edit(block, [str(f)], None))
+        assert "conflict" in msgs[0].lower(), msgs
+        fences = [
+            t for t in MarkdownIt("commonmark").parse(msgs[0]) if t.type == "fence"
+        ]
+        # One preview fence, with the conflict markers and the file's own
+        # ```python block kept inside it.
+        assert len(fences) == 1, msgs
+        assert "<<<<<<<" in fences[0].content
+        assert "```python" in fences[0].content
+
     def test_merge_recovery_note_absent_on_clean_apply(self, tmp_path: Path):
         """When file is unchanged, success message has no merge-recovery note."""
         f = tmp_path / "f.txt"

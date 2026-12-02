@@ -1262,3 +1262,91 @@ def test_include_paths_url_label_counts_toward_budget(monkeypatch, prompt):
     monkeypatch.setattr(context, "INCLUDE_PATHS_MAX_CONTENT", len(raw) + 10)
     _, expanded, _ = _expand_url_offline(monkeypatch, body, prompt=prompt)
     assert body not in expanded.content
+
+
+@pytest.mark.parametrize(
+    ("content", "expected_fence"),
+    [
+        ("plain text", "````"),
+        ("```python\nprint(1)\n```", "````"),
+        ("````\ninner\n````", "`````"),
+        ("`````\nfive\n`````", "``````"),
+    ],
+)
+def test_md_codeblock_fence_outlives_inner_backticks(content, expected_fence):
+    """The fence must be longer than any backtick run in the content.
+
+    A fixed four-backtick fence only moves the original bug: a Markdown file
+    that shows fence syntax (or nests code blocks) with four or more backticks
+    still closes the block early under CommonMark.
+    """
+    from markdown_it import MarkdownIt
+
+    from gptme.util import context
+
+    block = context.md_codeblock("", content)
+    assert block.startswith(expected_fence + "\n")
+    assert block.endswith("\n" + expected_fence)
+    # The whole payload must parse as exactly one fenced block.
+    tokens = MarkdownIt("commonmark").parse(block)
+    fences = [t for t in tokens if t.type == "fence"]
+    assert len(fences) == 1
+    assert fences[0].markup == expected_fence
+
+
+def test_codeblock_stripper_keeps_reference_after_empty_block():
+    """An empty fenced block must not swallow the reference that follows it.
+
+    Regression from growing the fence: a closing-fence pattern that required a
+    body line skipped an empty block's closing fence and consumed the next
+    block's opening fence, hiding ``@src/main.py`` from discovery.
+    """
+    from gptme.util.context import _iter_discovered_paths
+
+    refs = _iter_discovered_paths("```\n```\n@src/main.py\n", auto_include=False)
+    assert [ref.path for ref in refs] == ["src/main.py"]
+
+
+def test_codeblock_stripper_hides_reference_inside_grown_fence():
+    """A fence grown past four backticks still hides paths inside it."""
+    from gptme.util.context import _iter_discovered_paths
+
+    content = "`````\n````\n@src/inner.py\n`````\n@src/outer.py\n"
+    refs = _iter_discovered_paths(content, auto_include=False)
+    assert [ref.path for ref in refs] == ["src/outer.py"]
+
+
+def test_codeblock_stripper_strips_crlf_fenced_blocks():
+    """A CRLF-terminated fence must still hide the paths inside it.
+
+    Pasting Windows-style example code would otherwise turn its ``@path``
+    lines into attachment requests.
+    """
+    from gptme.util.context import _iter_discovered_paths
+
+    content = "```\r\n@src/private.py\r\n```\r\n@src/outer.py\r\n"
+    refs = _iter_discovered_paths(content, auto_include=False)
+    assert [ref.path for ref in refs] == ["src/outer.py"]
+
+
+def test_codeblock_stripper_strips_indented_fences():
+    """CommonMark allows up to three spaces before either fence."""
+    from gptme.util.context import _iter_discovered_paths
+
+    content = "  ```\n@src/private.py\n  ```\n@src/outer.py\n"
+    refs = _iter_discovered_paths(content, auto_include=False)
+    assert [ref.path for ref in refs] == ["src/outer.py"]
+
+
+def test_codeblock_stripper_treats_tab_indented_fence_as_content():
+    """A tab-indented backtick line is block content, not a closing fence.
+
+    A tab expands to four columns, so Markdown keeps ``\\t`` ``` inside the
+    block. If the stripper accepted it as a closer it would end the block early
+    and expose ``@src/private.py`` as an attachment request.
+    """
+    from gptme.util.context import _iter_discovered_paths
+
+    content = "```\n\t```\n@src/private.py\n```\n@src/outer.py\n"
+    refs = _iter_discovered_paths(content, auto_include=False)
+    assert [ref.path for ref in refs] == ["src/outer.py"]
