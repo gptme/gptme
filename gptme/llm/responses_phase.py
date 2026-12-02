@@ -29,12 +29,16 @@ if TYPE_CHECKING:
 _THINK_SIG = re.compile(r"<!--\s*think-sig:.*?-->\s*", re.DOTALL)
 
 
-def _reasoning_spans(content: str, *, drop_unclosed: bool) -> Iterator[tuple[int, int]]:
+def _reasoning_spans(
+    content: str, *, drop_unclosed: bool, preserve_inline_tags: bool
+) -> Iterator[tuple[int, int]]:
     """Use the shared fence scan while retaining offsets for item replay."""
     from ..context.compress import _reasoning_segments
 
     offset = text_start = 0
-    for kind, segment in _reasoning_segments(content, drop_unclosed=drop_unclosed):
+    for kind, segment in _reasoning_segments(
+        content, drop_unclosed=drop_unclosed, preserve_inline_tags=preserve_inline_tags
+    ):
         if kind != "text":
             for sig in _THINK_SIG.finditer(content, text_start, offset):
                 yield sig.span()
@@ -47,11 +51,17 @@ def _reasoning_spans(content: str, *, drop_unclosed: bool) -> Iterator[tuple[int
 
 
 def _normalize_prose(
-    parts: list[str], separator: str = "", *, drop_unclosed: bool = False
+    parts: list[str],
+    separator: str = "",
+    *,
+    drop_unclosed: bool = False,
+    preserve_inline_tags: bool = False,
 ) -> Iterator[str]:
     """Scan rendered prose but return text using only the original item spans."""
     content = separator.join(parts)
-    spans = _reasoning_spans(content, drop_unclosed=drop_unclosed)
+    spans = _reasoning_spans(
+        content, drop_unclosed=drop_unclosed, preserve_inline_tags=preserve_inline_tags
+    )
     span = next(spans, None)
     start = 0
     for part in parts:
@@ -76,8 +86,12 @@ def _prose(content: str) -> str:
     from ..context.compress import remove_reasoning
 
     if re.search(r"<think(?:ing)?>", content) and not _THINK_SIG.search(content):
-        return remove_reasoning(content, drop_unclosed=True, preserve_edges=True)
-    return next(_normalize_prose([content], drop_unclosed=True))
+        return remove_reasoning(
+            content, drop_unclosed=True, preserve_edges=True, preserve_inline_tags=True
+        )
+    return next(
+        _normalize_prose([content], drop_unclosed=True, preserve_inline_tags=True)
+    )
 
 
 def _native_parts(content: str) -> tuple[list[str], list[ToolUse], list[str]] | None:
@@ -108,7 +122,7 @@ def _digest(content: str) -> str:
 
 
 def _strip_prose_around_calls(prose: list[str], raw_calls: list[str]) -> str | None:
-    normalized = list(_normalize_prose(prose))
+    normalized = list(_normalize_prose(prose, preserve_inline_tags=True))
     if normalized == prose:
         return None
     leading = prose[0][: len(prose[0]) - len(prose[0].lstrip())]
@@ -135,7 +149,7 @@ def _stripped_content(
     # Prefer the normal compactor's output. Its whitespace cleanup must not
     # change literal native arguments or make a call disappear from replay.
     if any(re.search(r"<think(?:ing)?>", part) for part in prose):
-        stripped = remove_reasoning(content)
+        stripped = remove_reasoning(content, preserve_inline_tags=True)
         parts = _native_parts(stripped)
         if stripped != content and parts is not None and parts[2] == raw_calls:
             return stripped
@@ -219,11 +233,15 @@ def replay_responses_output(
     message_count = sum(
         isinstance(item, dict) and item.get("type") == "message" for item in captured
     )
-    remaining = [
-        _comparison_text(
-            "".join(_normalize_prose(text_parts, drop_unclosed=message_count == 1))
+    single_message = message_count == 1
+    normalized_prose = "".join(
+        _normalize_prose(
+            text_parts,
+            drop_unclosed=single_message,
+            preserve_inline_tags=single_message,
         )
-    ]
+    )
+    remaining = [_comparison_text(normalized_prose)]
     # Flattening erases boundaries between adjacent provider text items.
     # Also compare the unstripped text against the already-normalized anchors.
     if message_count > 1:
@@ -240,6 +258,13 @@ def replay_responses_output(
             # Item whitespace is retained in replay, while display separators
             # and reasoning-strip whitespace are not item content.
             match = _comparison_text(text)
+            if single_message and match != remaining[0]:
+                # Older anchors could truncate at a literal tag. Recover only
+                # when the saved text matches the entire legacy normalization.
+                legacy_prose = "".join(_normalize_prose(text_parts, drop_unclosed=True))
+                if match == _comparison_text(legacy_prose):
+                    text = normalized_prose.strip()
+                    match = remaining[0]
             remaining = [
                 candidate[len(match) :]
                 for candidate in map(str.lstrip, remaining)

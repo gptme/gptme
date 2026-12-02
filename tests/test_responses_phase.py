@@ -256,6 +256,64 @@ def test_edits_and_reasoning_strip(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "responses_output" not in json.dumps(chat_dicts)
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            "Use the `<think>` tag. Then ship it.",
+            "Use the `<think>` tag. Then ship it.",
+            id="literal-tag",
+        ),
+        pytest.param(
+            "Use the ``<thinking>`` tag. Then ship it.",
+            "Use the ``<thinking>`` tag. Then ship it.",
+            id="double-backticks",
+        ),
+        pytest.param(
+            "Visible answer. <think>interrupted reasoning",
+            "Visible answer.",
+            id="interrupted-reasoning",
+        ),
+        pytest.param(
+            "Use the `<think>` tag. Then ship it. <think>interrupted reasoning",
+            "Use the `<think>` tag. Then ship it.",
+            id="literal-and-interrupted",
+        ),
+    ],
+)
+def test_unclosed_think_tag_in_next_request(text: str, expected: str) -> None:
+    from gptme.llm.responses_phase import ResponsesPhaseCapture
+
+    capture = ResponsesPhaseCapture()
+    capture.output_item(0, _message(text, "final_answer"))
+    msg = Message("assistant", text, metadata=capture.metadata(None, text))
+    _, items = _messages_to_responses_input([msg])
+    assert items == [
+        {"role": "assistant", "content": expected, "phase": "final_answer"}
+    ]
+
+
+def test_legacy_truncated_inline_tag_replays_only_visible_text() -> None:
+    from gptme.llm.responses_phase import _digest
+
+    visible = "Use the `<think>` tag. Then ship it."
+    content = visible + " <think>interrupted reasoning"
+    msg = Message(
+        "assistant",
+        content,
+        metadata={
+            "responses_output": {
+                "content_digest": _digest(content),
+                "items": [
+                    {"type": "message", "text": "Use the `", "phase": "final_answer"}
+                ],
+            }
+        },
+    )
+    _, items = _messages_to_responses_input([msg])
+    assert items == [{"role": "assistant", "content": visible, "phase": "final_answer"}]
+
+
 def test_prose_keeps_fenced_reasoning_example() -> None:
     """A complete fenced reasoning example is code; prose after it survives."""
     from gptme.llm.responses_phase import _prose

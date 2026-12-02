@@ -393,20 +393,25 @@ def test_strip_reasoning_escaped_backtick_opener(slashes: int) -> None:
 
 
 @pytest.mark.parametrize(
-    "content",
+    ("content", "replay_override"),
     [
-        "Use `<think>example</think>` in XML.",
-        "Use `<think>\nexample</think>` in XML.",
-        "Use `the\n<think>` tag.\nAnswer",
-        "Use `~~~<think>` in XML.\nAnswer",
-        "The `<think>` tag is closed by </think> in output.",
-        "Use `<think>` tags.<think>private</think>",
-        "Use `the\n<think> tag` here.\n<think>private</think>",
-        "Use `the\n<think> tag` here.\nVisible.\n```xml\n</think>\n```",
+        ("Use `<think>example</think>` in XML.", None),
+        ("Use `<think>\nexample</think>` in XML.", None),
+        ("Use `the\n<think>` tag.\nAnswer", None),
+        ("Use `~~~<think>` in XML.\nAnswer", None),
+        (
+            "The `<think>` tag is closed by </think> in output.",
+            "The `<think>` tag is closed by </think> in output.",
+        ),
+        ("Use `<think>` tags.<think>private</think>", "Use `<think>` tags."),
+        ("Use `the\n<think> tag` here.\n<think>private</think>", None),
+        ("Use `the\n<think> tag` here.\nVisible.\n```xml\n</think>\n```", None),
     ],
 )
-def test_inline_tags_keep_existing_regex_behaviour(content: str) -> None:
-    """Inline protection is out of scope; never infer reasoning from backticks."""
+def test_inline_tags_keep_existing_compaction_behaviour(
+    content: str, replay_override: str | None
+) -> None:
+    """Responses replay only protects a standalone opener in inline code."""
     import re
 
     from gptme.context.compress import remove_reasoning
@@ -418,7 +423,7 @@ def test_inline_tags_keep_existing_regex_behaviour(content: str) -> None:
     expected = re.sub(r"\n\n\n+", "\n\n", expected).strip()
     assert remove_reasoning(content) == expected
     replay = re.sub(r"<think(?:ing)?>.*", "", expected, flags=re.DOTALL).rstrip()
-    assert _prose(content) == replay
+    assert _prose(content) == (replay if replay_override is None else replay_override)
 
 
 @pytest.mark.parametrize("fence", ["```xml", "~~~xml"])
