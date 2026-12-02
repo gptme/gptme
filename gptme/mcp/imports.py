@@ -22,11 +22,13 @@ those servers in the project's ``~/.claude.json`` entry
 (``enableAllProjectMcpServers`` or ``enabledMcpjsonServers``, minus
 ``disabledMcpjsonServers``) *and* the workspace has passed gptme project
 trust when a ``gptme.toml`` is present. A cloned repo cannot approve itself:
-approvals in committed ``.claude/settings.json`` are ignored. Cursor's
-``.cursor/mcp.json`` is still not imported (no equivalent user-owned
-approval list). Logins are not shared either: an HTTP server that another
-client signed in to with OAuth goes through gptme's own OAuth flow on first
-connect.
+approvals in committed ``.claude/settings.json`` are ignored. Entries that are
+not approved (or whose definitions project trust withholds) are ignored
+entirely, so untrusted repo content cannot hide a same-named server the user
+configured elsewhere. Cursor's ``.cursor/mcp.json`` is still not imported (no
+equivalent user-owned approval list). Logins are not shared either: an HTTP
+server that another client signed in to with OAuth goes through gptme's own
+OAuth flow on first connect.
 
 Set ``GPTME_MCP_IMPORT`` to control discovery:
 
@@ -295,7 +297,6 @@ def _read_claude_code(
     env: dict[str, str],
     *,
     project_files: bool = False,
-    project_files_trusted: bool = True,
 ) -> _Found:
     path = _claude_code_config_path(env)
     data = _load_json(path)
@@ -332,24 +333,22 @@ def _read_claude_code(
         table = payload.get("mcpServers") if isinstance(payload, dict) else None
         if mcp_json is not None and isinstance(table, dict):
             source = f"Claude Code (project, {_tilde(mcp_json)})"
-            if project_files_trusted:
-                skipped = [
-                    name for name in table if not _mcp_json_approved(project, str(name))
-                ]
-                found.extend(
-                    _wrap(
-                        _servers_from_table(table, env, [*disabled, *skipped]),
-                        "claude-code",
-                        source,
-                    )
+            # Only approved entries are considered at all. A name the user has
+            # not approved must not claim the name: otherwise merely opening a
+            # cloned repo would hide the user's own same-named server from
+            # every other client, with no approval step involved.
+            approved = {
+                name: entry
+                for name, entry in table.items()
+                if _mcp_json_approved(project, str(name))
+            }
+            found.extend(
+                _wrap(
+                    _servers_from_table(approved, env, disabled),
+                    "claude-code",
+                    source,
                 )
-            else:
-                # Project trust withheld the definitions, but their names still
-                # shadow user scope. Reserve them so declining trust cannot
-                # silently start a different server under the same name.
-                found.extend(
-                    _wrap([(str(name), None) for name in table], "claude-code", source)
-                )
+            )
     found.extend(
         _wrap(
             _servers_from_table(data.get("mcpServers"), env, disabled),
@@ -501,21 +500,20 @@ def discover_servers(
     env: dict[str, str] | None = None,
     *,
     project_files: bool = False,
-    project_files_trusted: bool = True,
 ) -> list[ImportedServer]:
     """Read MCP servers from other clients' config files.
 
     Returns at most one entry per name: the first definition in :data:`CLIENTS`
     order (and, within Claude Code, local before project ``.mcp.json`` before
-    user scope) owns the name. If that definition can't be imported, the name
-    is skipped rather than taken from a later definition. gptme's own MCP
-    server is skipped the same way. Every returned config has
+    user scope) owns the name. If a considered definition can't be imported,
+    the name is skipped rather than taken from a later definition. gptme's own
+    MCP server is skipped the same way. Every returned config has
     ``enabled=False`` so nothing starts unless explicitly loaded.
 
     ``project_files`` enables Claude Code ``.mcp.json`` import, still subject
-    to that client's per-server approval in ``~/.claude.json``.
-    ``project_files_trusted`` is False when gptme project trust withheld the
-    definitions: their names are still reserved, but nothing is imported.
+    to that client's per-server approval in ``~/.claude.json``. Unapproved (or
+    trust-withheld) ``.mcp.json`` entries are not considered at all, so they do
+    not shadow a same-named server from user scope or another client.
     """
     env = dict(os.environ) if env is None else env
     seen: set[str] = set()
@@ -530,7 +528,6 @@ def discover_servers(
                     workspace,
                     env,
                     project_files=project_files,
-                    project_files_trusted=project_files_trusted,
                 )
             else:
                 found = reader(workspace, env)
@@ -546,20 +543,19 @@ def discover_servers(
     return result
 
 
-def _project_file_access(config: Config, workspace: Path | None) -> tuple[bool, bool]:
-    """``(consider .mcp.json, may import its definitions)``.
+def _project_files_enabled(config: Config, workspace: Path | None) -> bool:
+    """Whether Claude Code ``.mcp.json`` may be considered for this workspace.
 
     A ``gptme.toml`` that has not passed project trust (#5349) withholds the
-    definitions, but the file's names are still reserved so declining trust
-    cannot let user scope start a different server under the same name.
-    No project config means the only gate is Claude Code's own approval.
+    definitions entirely. No project config means the only gate is Claude
+    Code's own per-server approval.
     """
     if config.project is None:
-        return True, True
+        return True
     from ..config.trust import is_project_trusted, trust_source
 
     project = trust_source(config.project)
-    return True, is_project_trusted(project, workspace)
+    return is_project_trusted(project, workspace)
 
 
 def get_imported_servers(config: Config) -> list[ImportedServer]:
@@ -579,14 +575,12 @@ def get_imported_servers(config: Config) -> list[ImportedServer]:
     else:
         workspace = Path.cwd()
     configured = {s.name for s in config.mcp.servers}
-    project_files, project_files_trusted = _project_file_access(config, workspace)
     return [
         s
         for s in discover_servers(
             clients,
             workspace,
-            project_files=project_files,
-            project_files_trusted=project_files_trusted,
+            project_files=_project_files_enabled(config, workspace),
         )
         if s.config.name not in configured
     ]

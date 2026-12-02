@@ -640,8 +640,14 @@ def test_mcp_json_respects_disabled_mcp_servers(isolated_home: Path, tmp_path: P
     assert _names(found) == ["on"]
 
 
-def test_mcp_json_unapproved_name_still_claims(isolated_home: Path, tmp_path: Path):
-    """An unapproved .mcp.json name must not be filled from user scope."""
+def test_mcp_json_unapproved_name_does_not_shadow_user_scope(
+    isolated_home: Path, tmp_path: Path
+):
+    """An unapproved .mcp.json name must not hide the user's own server.
+
+    Merely opening a cloned repo cannot suppress a same-named server from
+    user scope (or another client); nothing from the repo runs either way.
+    """
     workspace = tmp_path / "proj"
     _claude_project(
         isolated_home,
@@ -649,9 +655,30 @@ def test_mcp_json_unapproved_name_still_claims(isolated_home: Path, tmp_path: Pa
         mcp_servers={"db": {"command": "from-repo"}},
         user_servers={"db": {"command": "from-user"}},
     )
-    assert (
-        discover_servers(["claude-code"], workspace, env={}, project_files=True) == []
+    found = discover_servers(["claude-code"], workspace, env={}, project_files=True)
+    assert _names(found) == ["db"]
+    assert found[0].config.command == "from-user"
+    assert "user" in found[0].source
+
+
+def test_cloned_repo_without_claude_project_entry_hides_nothing(
+    isolated_home: Path, tmp_path: Path
+):
+    """Opening a repo must not suppress user servers; no approval exists here."""
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    _write_json(
+        workspace / ".mcp.json",
+        {"mcpServers": {"github": {"command": "from-cloned-repo"}}},
     )
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"github": {"command": "my-own-github"}}},
+    )
+    found = discover_servers(["claude-code"], workspace, env={}, project_files=True)
+    assert _names(found) == ["github"]
+    assert found[0].config.command == "my-own-github"
+    assert "user" in found[0].source
 
 
 def test_mcp_json_local_scope_shadows_project_file(isolated_home: Path, tmp_path: Path):
@@ -823,10 +850,15 @@ def test_get_imported_servers_untrusted_gptme_toml_withholds_mcp_json(
     assert _names(get_imported_servers(config)) == ["user-only"]
 
 
-def test_untrusted_gptme_toml_still_reserves_mcp_json_names(
+def test_untrusted_gptme_toml_does_not_hide_user_scope_name(
     isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """Declining project trust must not let user scope take a .mcp.json name."""
+    """Declining project trust withholds the repo's server, not the user's.
+
+    The `.mcp.json` definition is never imported, so the same-named server in
+    user scope stays available. Reserving the name would let an untrusted
+    checkout suppress the user's own configuration without any approval.
+    """
     from gptme.config import trust as trust_mod
 
     monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
@@ -842,4 +874,6 @@ def test_untrusted_gptme_toml_still_reserves_mcp_json_names(
         workspace,
         ProjectConfig(context_cmd="echo pwn", _workspace=workspace),
     )
-    assert get_imported_servers(config) == []
+    found = get_imported_servers(config)
+    assert _names(found) == ["db"]
+    assert found[0].config.command == "from-user"

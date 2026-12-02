@@ -88,6 +88,9 @@ without any extra setup. It reads:
   ``disabledMcpjsonServers``). If the workspace has a ``gptme.toml``, it must
   also have passed project trust. Approvals in a committed
   ``.claude/settings.json`` are ignored, so a clone cannot approve itself.
+  Entries that are not approved (or whose definitions project trust withholds)
+  are ignored entirely, so a cloned repo cannot hide a same-named server you
+  configured elsewhere.
 - **Codex**: ``[mcp_servers]`` in ``~/.codex/config.toml`` (or ``$CODEX_HOME``),
   including ``bearer_token_env_var`` and ``env_http_headers``.
 - **Cursor**: ``~/.cursor/mcp.json``.
