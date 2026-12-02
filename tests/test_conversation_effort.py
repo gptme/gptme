@@ -846,8 +846,10 @@ def test_acp_model_only_switch_clears_unrepresentable_effort(client):
 def test_acp_step_without_model_keeps_effort_on_server_default(client):
     """An ACP step must not clear the saved effort based on the server default.
 
-    With neither a requested nor a saved model the ACP subprocess resolves its
-    own model, so the server default is not what runs.
+    ACP does not receive the conversation's reasoning effort, so an inherited
+    effort the server-default model cannot represent is not a reason to clear
+    the conversation-wide setting. The saved effort stays available for
+    non-ACP steps on the same conversation.
     """
     from unittest.mock import MagicMock, patch
 
@@ -886,8 +888,8 @@ def test_acp_step_without_model_keeps_effort_on_server_default(client):
             json={"session_id": sid},
         )
     assert response.status_code == 200, response.get_json()
-    # gpt-4o cannot carry "high", but it is not the ACP subprocess's model, so
-    # the conversation-wide effort is left untouched.
+    # gpt-4o cannot carry "high", but ACP does not consume the effort, so the
+    # conversation-wide setting is left untouched.
     assert _saved_effort(client, cid) == "high"
 
 
