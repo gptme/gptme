@@ -282,6 +282,57 @@ class TestMCPList:
         assert data["imported"][0]["client"] == "codex"
         mock_mcp_client.connect.assert_not_called()
 
+    def test_list_text_when_mcp_disabled_with_imports(
+        self, mock_config, mock_mcp_client, mocker
+    ):
+        """The non-JSON listing still shows imported servers when MCP is off."""
+        from gptme.config import MCPServerConfig
+        from gptme.mcp.imports import ImportedServer
+
+        mock_config.mcp.enabled = False
+        mocker.patch(
+            "gptme.cli.cmd_mcp.get_imported_servers",
+            return_value=[
+                ImportedServer(
+                    config=MCPServerConfig(name="roam", command="roam-mcp"),
+                    client="codex",
+                    source="Codex (~/.codex/config.toml)",
+                )
+            ],
+        )
+        runner = CliRunner()
+        result = runner.invoke(main, ["mcp", "list"])
+        assert result.exit_code == 0
+        assert "MCP is disabled" in result.output
+        assert "1 server(s) available from other MCP clients" in result.output
+        assert "roam" in result.output
+        mock_mcp_client.connect.assert_not_called()
+
+    def test_list_text_no_configured_with_imports(
+        self, mock_config, mock_mcp_client, mocker
+    ):
+        """The non-JSON listing shows imported servers with none configured."""
+        from gptme.config import MCPServerConfig
+        from gptme.mcp.imports import ImportedServer
+
+        mock_config.mcp.servers = []
+        mocker.patch(
+            "gptme.cli.cmd_mcp.get_imported_servers",
+            return_value=[
+                ImportedServer(
+                    config=MCPServerConfig(name="roam", command="roam-mcp"),
+                    client="codex",
+                    source="Codex (~/.codex/config.toml)",
+                )
+            ],
+        )
+        runner = CliRunner()
+        result = runner.invoke(main, ["mcp", "list"])
+        assert result.exit_code == 0
+        assert "No MCP servers configured" in result.output
+        assert "1 server(s) available from other MCP clients" in result.output
+        mock_mcp_client.connect.assert_not_called()
+
 
 class TestMCPTest:
     """Tests for 'mcp test' command."""
