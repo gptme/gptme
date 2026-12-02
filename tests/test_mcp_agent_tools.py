@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import threading
 import time
 
@@ -173,6 +174,16 @@ def test_search_chats_accepts_literal_null_like_queries(monkeypatch, query) -> N
     out = _out(execute_search_chats(None, None, {"query": query}))
     assert seen["query"] == query
     assert out == "match"
+
+
+def test_capture_stream_reports_not_a_tty() -> None:
+    class FakeTty(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    buffer = io.StringIO()
+    stream = agent_tools._ThreadFilteredStream(buffer, FakeTty())
+    assert stream.isatty() is False
 
 
 def test_search_chats_ignores_other_threads_output(monkeypatch) -> None:

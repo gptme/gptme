@@ -133,6 +133,12 @@ class _ThreadFilteredStream:
         else:
             self._original.flush()
 
+    def isatty(self) -> bool:
+        # Captured output is returned to a model as text, never rendered on a
+        # terminal. Forwarding ``isatty`` to the real stream would let callers
+        # (e.g. ``search_chats``) emit ANSI colour codes into the result.
+        return False
+
     def __getattr__(self, name: str) -> Any:
         return getattr(self._original, name)
 
