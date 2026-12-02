@@ -107,6 +107,41 @@ def test_ask_model_reports_provider_errors(monkeypatch) -> None:
     )
 
 
+def test_ask_model_propagated_timeout_is_not_reported_as_wall_clock(
+    monkeypatch,
+) -> None:
+    # ``socket.timeout`` is an alias of the builtin ``TimeoutError`` since 3.10, so a
+    # transport timeout must not be mistaken for the wall-clock budget expiring.
+    def boom(*a):
+        raise TimeoutError("connect timed out")
+
+    monkeypatch.setattr(agent_tools, "_ask_model", boom)
+    out = _out(execute_ask_model(None, None, {"prompt": "x"}))
+    assert "did not answer within" not in out
+    assert "TimeoutError: connect timed out" in out
+
+
+def test_ask_model_treats_stringified_null_as_absent(monkeypatch) -> None:
+    seen: dict[str, object] = {}
+
+    def fake(prompt, model, system, max_tokens):
+        seen.update(prompt=prompt, model=model, system=system, max_tokens=max_tokens)
+        return "m", "ok"
+
+    monkeypatch.setattr(agent_tools, "_ask_model", fake)
+    out = _out(
+        execute_ask_model(
+            None,
+            None,
+            {"prompt": "x", "model": "None", "max_tokens": "None", "system": "null"},
+        )
+    )
+    assert out == "[m]\nok"
+    assert seen == {"prompt": "x", "model": None, "system": None, "max_tokens": 2000}
+    # A null prompt is missing, not the literal string "None".
+    assert "required" in _out(execute_ask_model(None, None, {"prompt": "None"}))
+
+
 def test_ask_model_end_to_end_with_mock_provider() -> None:
     out = _out(execute_ask_model(None, None, {"prompt": "hello", "model": "mock/echo"}))
     assert out.startswith("[mock/echo]"), out

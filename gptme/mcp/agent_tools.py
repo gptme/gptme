@@ -45,15 +45,36 @@ DEFAULT_SYSTEM = (
 HARD_MAX_RESULTS = 20
 
 
+def _opt(value: str | None) -> str | None:
+    """Normalize an absent argument.
+
+    Some MCP clients send an explicit JSON null for an omitted optional parameter,
+    which ``handle_call_tool`` stringifies, so ``None`` can arrive as ``"None"``.
+    """
+    if value is None or value in ("", "None", "null"):
+        return None
+    return value
+
+
 def _clamp(value: str | None, default: int, hard_max: int) -> int:
     """Parse an integer argument (MCP arguments arrive as strings) within bounds."""
-    if value is None or value == "":
+    value = _opt(value)
+    if value is None:
         return default
     try:
         parsed = int(float(value))
     except (ValueError, OverflowError):
         raise ValueError(f"expected a number, got {value!r}") from None
     return max(1, min(parsed, hard_max))
+
+
+class _WallClockTimeout(Exception):
+    """Raised when ``fn`` did not finish in time.
+
+    Distinct from the builtin ``TimeoutError`` (which is also ``socket.timeout``
+    since 3.10): a provider or transport timeout must not be reported as if the
+    wall-clock budget expired.
+    """
 
 
 _T = TypeVar("_T")
@@ -79,7 +100,7 @@ def _run_with_timeout(fn: Callable[[], _T], timeout: float) -> _T:
     thread.start()
     thread.join(timeout)
     if thread.is_alive():
-        raise TimeoutError
+        raise _WallClockTimeout
     if "error" in box:
         raise box["error"]
     return box["value"]
@@ -120,11 +141,11 @@ def execute_ask_model(
     kwargs: dict[str, str] | None,
 ) -> Generator[Message, None, None]:
     kwargs = kwargs or {}
-    prompt = kwargs.get("prompt") or code or ""
+    prompt = _opt(kwargs.get("prompt")) or code or ""
     if not prompt.strip():
         yield from _text("Error: 'prompt' is required")
         return
-    system = kwargs.get("system") or ""
+    system = _opt(kwargs.get("system")) or ""
     total = len(prompt) + len(system)
     if total > MAX_PROMPT_CHARS:
         yield from _text(
@@ -141,12 +162,12 @@ def execute_ask_model(
         yield from _text(f"Error: {e}")
         return
 
-    model = kwargs.get("model")
+    model = _opt(kwargs.get("model"))
     try:
         model_name, answer = _run_with_timeout(
             lambda: _ask_model(prompt, model, system or None, max_tokens), timeout
         )
-    except TimeoutError:
+    except _WallClockTimeout:
         yield from _text(f"Error: model did not answer within {timeout}s")
         return
     except Exception as e:
@@ -164,7 +185,7 @@ def execute_search_chats(
     from ..tools.chats import search_chats
 
     kwargs = kwargs or {}
-    query = kwargs.get("query") or code or ""
+    query = _opt(kwargs.get("query")) or code or ""
     if not query.strip():
         yield from _text("Error: 'query' is required")
         return
