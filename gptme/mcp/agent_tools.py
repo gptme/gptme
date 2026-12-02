@@ -17,17 +17,18 @@ own context.
 
 from __future__ import annotations
 
-import contextlib
 import io
 import logging
+import sys
 import threading
-from typing import TYPE_CHECKING, Any, TypeVar
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any, TextIO, TypeVar
 
 from ..message import Message
 from ..tools.base import Parameter, ToolSpec
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Generator, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +105,48 @@ def _run_with_timeout(fn: Callable[[], _T], timeout: float) -> _T:
     if "error" in box:
         raise box["error"]
     return box["value"]
+
+
+class _ThreadFilteredStream:
+    """A stream that captures writes from one thread and forwards the rest.
+
+    ``contextlib.redirect_stdout`` swaps the process-global ``sys.stdout``, so
+    output from an orphaned ``ask_model`` thread (the daemon outlives a
+    wall-clock timeout) would be captured into this thread's buffer and mixed
+    into a ``search_chats`` result. Filtering on the capturing thread keeps the
+    redirect local to the call that asked for it.
+    """
+
+    def __init__(self, buffer: io.StringIO, original: TextIO) -> None:
+        self._buffer = buffer
+        self._original = original
+        self._owner = threading.get_ident()
+
+    def write(self, text: str) -> int:
+        if threading.get_ident() == self._owner:
+            return self._buffer.write(text)
+        return self._original.write(text)
+
+    def flush(self) -> None:
+        if threading.get_ident() == self._owner:
+            self._buffer.flush()
+        else:
+            self._original.flush()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._original, name)
+
+
+@contextmanager
+def _capture_thread_output(buffer: io.StringIO) -> Iterator[None]:
+    """Capture stdout and stderr written by the current thread only."""
+    stdout, stderr = sys.stdout, sys.stderr
+    sys.stdout = _ThreadFilteredStream(buffer, stdout)
+    sys.stderr = _ThreadFilteredStream(buffer, stderr)
+    try:
+        yield
+    finally:
+        sys.stdout, sys.stderr = stdout, stderr
 
 
 def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
@@ -185,7 +228,11 @@ def execute_search_chats(
     from ..tools.chats import search_chats
 
     kwargs = kwargs or {}
-    query = _opt(kwargs.get("query")) or code or ""
+    # A query is a literal search string: "None" and "null" are legitimate
+    # searches, so unlike the optional arguments they are not normalized away.
+    query = kwargs.get("query")
+    if query is None:
+        query = code or ""
     if not query.strip():
         yield from _text("Error: 'query' is required")
         return
@@ -196,7 +243,7 @@ def execute_search_chats(
         return
 
     buf = io.StringIO()
-    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+    with _capture_thread_output(buf):
         search_chats(query, max_results=max_results)
     yield from _text(_truncate(buf.getvalue().strip()) or "No results found")
 

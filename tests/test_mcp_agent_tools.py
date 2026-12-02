@@ -161,6 +161,43 @@ def test_search_chats_captures_stdout_and_bounds_results(monkeypatch) -> None:
     assert "required" in _out(execute_search_chats(None, None, {}))
 
 
+@pytest.mark.parametrize("query", ["None", "null"])
+def test_search_chats_accepts_literal_null_like_queries(monkeypatch, query) -> None:
+    seen: dict[str, object] = {}
+
+    def fake(query_arg, max_results=5, **kw):
+        seen["query"] = query_arg
+        print("match")
+
+    monkeypatch.setattr("gptme.tools.chats.search_chats", fake)
+    out = _out(execute_search_chats(None, None, {"query": query}))
+    assert seen["query"] == query
+    assert out == "match"
+
+
+def test_search_chats_ignores_other_threads_output(monkeypatch) -> None:
+    started = threading.Event()
+    printed = threading.Event()
+
+    def noise() -> None:
+        started.wait(5)
+        print("orphan noise")
+        printed.set()
+
+    def fake(query, max_results=5, **kw):
+        started.set()
+        # Make the other thread write while this call's capture is active.
+        assert printed.wait(5)
+        print("search result")
+
+    monkeypatch.setattr("gptme.tools.chats.search_chats", fake)
+    noise_thread = threading.Thread(target=noise, daemon=True)
+    noise_thread.start()
+    out = _out(execute_search_chats(None, None, {"query": "q"}))
+    noise_thread.join(5)
+    assert out == "search result", out
+
+
 @pytest.mark.asyncio
 async def test_call_tool_through_server_does_not_spawn_shell(monkeypatch) -> None:
     monkeypatch.setattr(agent_tools, "_ask_model", lambda *a: ("m", "pong"))
