@@ -591,6 +591,12 @@ def test_nesting_past_the_depth_limit_fails_closed() -> None:
         "parallel sh -c {} ::: env",
         "parallel '{} ; env' ::: true",
         "parallel {1} ::: env",
+        "parallel sh -c {1} ::: env",
+        "parallel sh -c {-1} ::: env",
+        "parallel sh -c {.} ::: env",
+        "parallel sh -c {1} ::: true ::: env",
+        "parallel sh -c '{= 1 =}' ::: env",
+        "parallel --header : sh -c {cmd} ::: cmd env",
     ],
 )
 def test_strict_wrapper_parsing_refuses(command):
@@ -625,6 +631,8 @@ def test_strict_wrapper_parsing_refuses(command):
         "parallel {} :::: commands.txt",
         "parallel echo {} ::: '$API_KEY'",
         "parallel bash -c ::: 'echo ready'",
+        "parallel echo {1} {2} ::: a ::: b",
+        "parallel gzip -c {} '>' {.}.gz ::: a b",
     ],
 )
 def test_strict_wrapper_parsing_allows(command):

@@ -345,7 +345,8 @@ def _unwrap_watch(args: list[str]) -> list[str] | None:
 
 
 # GNU parallel's option set is large; this lists the common ones. Anything else
-# (including `--arg-sep`, which moves the input separator) is refused.
+# (including `--arg-sep`, which moves the input separator, and `--header`, which
+# adds named replacement strings) is refused.
 _PARALLEL_LONG_FLAGS = frozenset(
     "--bar --eta --progress --dry-run --dryrun --keep-order --keeporder --ungroup "
     "--group --line-buffer --linebuffer --lb --will-cite --no-notice --verbose "
@@ -360,11 +361,13 @@ _PARALLEL_LONG_VALUES = frozenset(
     "--sshloginfile --slf --max-lines --delimiter --max-chars --colsep --delay "
     "--timeout --retries --halt --halt-on-error --joblog --results --res "
     "--workdir --wd --tmpdir --tempdir --env --block --block-size --nice --load "
-    "--memfree --memsuspend --header --tagstring --return --transferfile --tf "
+    "--memfree --memsuspend --tagstring --return --transferfile --tf "
     "--basefile --bf --trc --termseq --recstart --recend --profile --trim "
     "--id --semaphorename --semaphoretimeout".split()
 )
 _PARALLEL_SOURCES = frozenset({":::", "::::", ":::+", "::::+"})
+# `{}`, `{.}`, `{/}`, `{//}`, `{/.}`, `{#}`, `{%}` and positional `{2}`, `{-1.}`.
+_PARALLEL_REPLACEMENT = r"\{(?:#|%|-?\d*(?://|/\.|/|\.)?)\}"
 
 
 def _unwrap_parallel(args: list[str]) -> list[str] | None:
@@ -416,13 +419,15 @@ def _unwrap_parallel(args: list[str]) -> list[str] | None:
         return ["sh", "-c", "\n".join(text.replace(replacement, w) for w in inputs)]
 
     text = " ".join(template)
+    if "{=" in text:
+        return None  # a Perl expression computes the replacement
+    placeholders = re.compile(f"{re.escape(replacement)}|{_PARALLEL_REPLACEMENT}")
 
     def line(word: str) -> str:
         """The command for one input: substituted, or appended to the template."""
         quoted = shlex.quote(word)
-        if replacement in text:
-            return text.replace(replacement, quoted)
-        return f"{text} {quoted}"
+        substituted, count = placeholders.subn(lambda _: quoted, text)
+        return substituted if count else f"{text} {quoted}"
 
     # Check the template alone, and with each input (`parallel bash -c ::: env`).
     return ["sh", "-c", "\n".join([text, *map(line, inputs)])]
