@@ -219,6 +219,15 @@ from gptme.tools.base import ToolUse
         # The ANSI-C quoting spelling parses as `ansi_c_string`, not `string`.
         "bash --rcfile 'a<<<b' 2>&1 <<< env",
         "bash --rcfile $'a<<<b' 2>&1 <<< printenv",
+        # Every `find` action runs, not only the first; wrapper long options
+        # take a separate value; an overridden here-string never hides the
+        # command substitutions among the shell's own arguments.
+        "find . -maxdepth 0 -exec true \\; -exec env \\;",
+        "find . -maxdepth 0 -exec echo hi {} + -exec printenv {} +",
+        "watch --interval 1 env",
+        "taskset --cpu-list 0 env",
+        'bash --rcfile "$(printenv)" 2>&1 <<< : <<< :',
+        'bash --rcfile "$(env)" 2>&1 <<< : 2>&1 <<< :',
         # Wrappers that run their operand.
         "command -p env",
         "exec -a foo env",
@@ -369,6 +378,10 @@ def test_credential_output_is_blocked(command, monkeypatch):
         "set +x",
         "zsh -c 'setopt extendedglob'",
         "zsh -c 'unsetopt xtrace'",
+        "find . -maxdepth 0 -exec true \\; -exec echo hi \\;",
+        "watch --interval 1 echo hi",
+        "taskset --cpu-list 0 true",
+        "bash --rcfile harmless.rc <<< : <<< :",
         "bash <<< 'echo hi'",
         "cat <<< 'env'",
         "bash 2>&1 <<< 'echo hi'",

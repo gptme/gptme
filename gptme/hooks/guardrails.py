@@ -334,8 +334,34 @@ def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool]]:
 _SUBSTITUTION_READ = re.compile(r"(?:\$\(|`)\s*<\s*(\"[^\"]*\"|'[^']*'|[^\s)`]+)")
 
 
+def _single_quoted_spans(cmd: str) -> list[tuple[int, int]]:
+    """Spans of `'...'` text, where the shell expands nothing."""
+    spans: list[tuple[int, int]] = []
+    start: int | None = None
+    in_double = False
+    escaped = False
+    for index, char in enumerate(cmd):
+        if start is not None:
+            if char == "'":
+                spans.append((start, index))
+                start = None
+        elif escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == '"':
+            in_double = not in_double
+        elif char == "'" and not in_double:
+            start = index
+    return spans
+
+
 def _substitution_read_secret(cmd: str, workspace: Path | None) -> str | None:
+    literal = _single_quoted_spans(cmd)
     for match in _SUBSTITUTION_READ.finditer(cmd):
+        # `echo '$(< .env)'` prints the text; nothing is substituted or read.
+        if any(start < match.start() < end for start, end in literal):
+            continue
         operand = match.group(1)
         token = operand.strip("'\"")
         if _is_secret_path(token, workspace) or _links_to_secret(operand, workspace):

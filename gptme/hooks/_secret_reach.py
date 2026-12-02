@@ -1071,7 +1071,15 @@ def find_secret_reach(
             # glob-matched directory checked first used to drain the shared
             # budget, so a later literal directory operand was never scanned
             # and its secret went unchecked.
-            operands_left = len(files) - index
+            # Only operands that can spend scan budget (a glob, or a directory)
+            # take a share. A plain file costs nothing, so `grep -r X dir
+            # notes.txt` must still scan `dir` with the whole budget.
+            operands_left = sum(
+                1
+                for later in files[index:]
+                if any(glob.has_magic(p) for p in patterns.get(later, ()))
+                or os.path.isdir(anchor(normalize(later)))
+            )
             if operand in patterns:
                 # Deduplicate: one raw word can be both the grep pattern and a
                 # file operand, and expanding it twice would burn the shared

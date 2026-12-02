@@ -136,6 +136,19 @@ _WRAPPER_LONG_VALUE = {
     "--max-chars",
     "--max-lines",
     "--process-slot-var",
+    # watch / taskset / ionice / flock / stdbuf / runuser / parallel
+    "--interval",
+    "--cpu-list",
+    "--class",
+    "--classdata",
+    "--timeout",
+    "--conflict-exit-code",
+    "--input",
+    "--error",
+    "--shell",
+    "--supp-group",
+    "--jobs",
+    "--sshlogin",
 }
 
 
@@ -207,17 +220,21 @@ def _command_string(args: list[str]) -> str | None:
     return None
 
 
-def _find_exec_command(args: list[str]) -> list[str] | None:
-    """Return the command of a `find -exec ... ;` (or `+`) action."""
-    for index, arg in enumerate(args):
-        if arg in {"-exec", "-execdir", "-ok", "-okdir"}:
+def _find_exec_commands(args: list[str]) -> list[list[str]]:
+    """Return the command of every `find -exec ... ;` (or `+`) action."""
+    commands: list[list[str]] = []
+    index = 0
+    while index < len(args):
+        if args[index] in {"-exec", "-execdir", "-ok", "-okdir"}:
             command: list[str] = []
-            for word in args[index + 1 :]:
-                if word in {";", "+"}:
-                    break
-                command.append(word)
-            return command or None
-    return None
+            index += 1
+            while index < len(args) and args[index] not in {";", "+"}:
+                command.append(args[index])
+                index += 1
+            if command:
+                commands.append(command)
+        index += 1
+    return commands
 
 
 def _unwrap(words: list[str]) -> list[str]:
@@ -226,9 +243,14 @@ def _unwrap(words: list[str]) -> list[str]:
         name, args = PurePosixPath(words[0]).name, words[1:]
         if name in _STRING_WRAPPERS and (script := _command_string(args)) is not None:
             return ["sh", "-c", script]
-        if name == "find" and (inner := _find_exec_command(args)) is not None:
-            words = inner
-            continue
+        if name == "find":
+            actions = _find_exec_commands(args)
+            if len(actions) == 1:
+                words = actions[0]
+                continue
+            # Several actions all run: stop here so the caller checks each one
+            # (`find . -exec true \; -exec env \;`), rather than keeping the first.
+            return words
         if name in _WRAPPER_VALUE_OPTIONS:
             inner = _unwrap_wrapper(name, args)
             if inner is None:
@@ -346,6 +368,12 @@ def _command_reason(words: list[str], depth: int, shell: str) -> str | None:
     if not words:
         return None
     name, args = PurePosixPath(words[0]).name, words[1:]
+    if name == "find":
+        # `_unwrap` leaves a find with several actions intact: every action runs.
+        for action in _find_exec_commands(args):
+            if reason := _command_reason(_unwrap(action), depth, shell):
+                return reason
+        return None
     if name == "env":
         return None if args in [["--help"], ["--version"]] else _REASON
     if name == "printenv":
@@ -594,11 +622,11 @@ def credential_output_reason(
     root = _parse_bash(command.encode())
     pending = [root]
     # tree-sitter Node wrappers are ephemeral, so identity is by span.
-    skip: set[tuple[int, int, str]] = set()
+    # Commands whose own here-string was overridden by a later one: only that
+    # check is skipped, never their arguments (`--rcfile "$(printenv)"` runs).
+    herestring_overridden: set[tuple[int, int, str]] = set()
     while pending:
         node = pending.pop()
-        if (node.start_byte, node.end_byte, node.type) in skip:
-            continue
         if node.type == "variable_assignment":
             name = node.child_by_field_name("name")
             if name and name.text == b"BASH_XTRACEFD":
@@ -615,8 +643,10 @@ def credential_output_reason(
             if words and PurePosixPath(words[0]).name in {"echo", "printf"}:
                 if _prints_secret_expansion(node):
                     return _REASON
-            if reason := _herestring_reason(node, words, depth):
-                return reason
+            span = (node.start_byte, node.end_byte, node.type)
+            if span not in herestring_overridden:
+                if reason := _herestring_reason(node, words, depth):
+                    return reason
         if node.type == "redirected_statement":
             body = node.child_by_field_name("body")
             words = _unwrap(_command_words_only(_words(body))) if body else []
@@ -642,7 +672,9 @@ def credential_output_reason(
                     # overridden and must not decide on its own. Let the raw
                     # recovery below judge the last operand instead.
                     if len(_herestring_offsets(node)) > 1 and body is not None:
-                        skip.add((body.start_byte, body.end_byte, body.type))
+                        herestring_overridden.add(
+                            (body.start_byte, body.end_byte, body.type)
+                        )
                     # tree-sitter-bash drops the `<<<` operator when it follows
                     # another redirect: `bash 2>&1 <<< env` parses as an ERROR
                     # plus a plain file_redirect, so the here-string never

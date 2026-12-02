@@ -1565,3 +1565,63 @@ def test_quoted_operator_only_name_is_still_checked(
 ) -> None:
     (linked_workspace / name).symlink_to("notes.txt")
     assert _find_secret_path_in_cmd(f"base64 '{name}'", linked_workspace) is not None
+
+
+@pytest.mark.parametrize(
+    ("command", "expected_shares"),
+    [
+        # A plain file operand costs no scan budget, so the directory keeps all
+        # of it instead of half.
+        ("grep -r TOKEN config README.md", [1]),
+        ("grep -r TOKEN config nested", [2, 1]),
+    ],
+)
+def test_only_directory_operands_take_a_share_of_the_scan_budget(
+    secret_tree: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    expected_shares: list[int],
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    (secret_tree / "README.md").write_text("synthetic readme\n")
+    seen: list[int] = []
+    real = _secret_reach._check_with_share
+
+    def record(*args, **kwargs):
+        seen.append(kwargs["operands_left"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(_secret_reach, "_check_with_share", record)
+    _find_secret_path_in_cmd(command)
+    assert seen[: len(expected_shares)] == expected_shares
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo '$(< .env)'",
+        "printf '%s' '`< .env`' | wc -c",
+        "echo 'it'\"'\"'s $(< .env)'",
+    ],
+)
+def test_single_quoted_substitution_is_not_a_read(
+    secret_tree: Path, command: str
+) -> None:
+    assert _find_secret_path_in_cmd(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'echo "$(< .env)"',
+        "echo $(< .env)",
+        "echo '' \"$(< .env)\"",
+        "echo 'x' $(< .env)",
+        'echo "\'" $(< .env)',
+    ],
+)
+def test_unquoted_or_double_quoted_substitution_read_is_refused(
+    secret_tree: Path, command: str
+) -> None:
+    assert _find_secret_path_in_cmd(command) is not None
