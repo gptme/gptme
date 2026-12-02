@@ -951,15 +951,22 @@ def _iter_discovered_paths(
     # Remove code blocks to avoid matching paths inside them. The fence length
     # varies (md_codeblock grows it past any backtick run in the content), so
     # match the closing fence by backreference instead of a fixed length.
-    re_codeblock = r"(`{3,})[^\n]*\n[\s\S]*?\n\1"
+    # The body is a sequence of whole lines and the closing fence must start a
+    # line (CommonMark), so an *empty* block — ``\`\`\`\n\`\`\`\n`` — closes
+    # immediately instead of swallowing the next block's opening fence and any
+    # reference between them. A longer closing fence is allowed.
+    re_codeblock = r"(?m)^(`{3,})[^\n]*\n(?:[^\n]*\n)*?\1`*[ \t]*$"
     assert re.match(re_codeblock, md_codeblock("test", "test")), (
         "Code block regex should match the md_codeblock format"
     )
-    assert re.match(re_codeblock, md_codeblock("test", "````") + "x"), (
+    assert re.match(re_codeblock, md_codeblock("test", "````")), (
         "Code block regex should match a fence grown past four backticks"
     )
     assert re.match(re_codeblock, "```python\nprint(1)\n```\n"), (
         "Code block regex should match a triple-backtick block"
+    )
+    assert re.match(re_codeblock, "```\n```\n"), (
+        "Code block regex should match an empty block"
     )
 
     content_no_codeblocks = re.sub(re_codeblock, "", content)

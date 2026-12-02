@@ -1292,3 +1292,25 @@ def test_md_codeblock_fence_outlives_inner_backticks(content, expected_fence):
     fences = [t for t in tokens if t.type == "fence"]
     assert len(fences) == 1
     assert fences[0].markup == expected_fence
+
+
+def test_codeblock_stripper_keeps_reference_after_empty_block():
+    """An empty fenced block must not swallow the reference that follows it.
+
+    Regression from growing the fence: a closing-fence pattern that required a
+    body line skipped an empty block's closing fence and consumed the next
+    block's opening fence, hiding ``@src/main.py`` from discovery.
+    """
+    from gptme.util.context import _iter_discovered_paths
+
+    refs = _iter_discovered_paths("```\n```\n@src/main.py\n")
+    assert [ref.path for ref in refs] == ["src/main.py"]
+
+
+def test_codeblock_stripper_hides_reference_inside_grown_fence():
+    """A fence grown past four backticks still hides paths inside it."""
+    from gptme.util.context import _iter_discovered_paths
+
+    content = "`````\n````\n@src/inner.py\n`````\n@src/outer.py\n"
+    refs = _iter_discovered_paths(content)
+    assert [ref.path for ref in refs] == ["src/outer.py"]
