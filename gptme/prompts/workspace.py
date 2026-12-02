@@ -322,7 +322,10 @@ def _agent_file_entries(path: Path) -> list[Path]:
 
 
 def _is_loadable_agent_file(
-    agent_file: Path, vouching_workspace: Path | None = None
+    agent_file: Path,
+    vouching_workspace: Path | None = None,
+    *,
+    selected_entries: list[Path] | None = None,
 ) -> bool:
     """Whether a discovered agent file is safe to embed in the prompt.
 
@@ -360,7 +363,11 @@ def _is_loadable_agent_file(
     getuid = getattr(os, "getuid", None)
     if getuid is not None:
         try:
-            entries = _agent_file_entries(agent_file)
+            entries = (
+                selected_entries
+                if selected_entries is not None
+                else _agent_file_entries(agent_file)
+            )
         except OSError:
             return False
         for entry in entries:
@@ -396,7 +403,7 @@ def read_agent_file(agent_file: Path, workspace: Path | None = None) -> str:
     """
     entries = _agent_file_entries(agent_file)
     selected = [entry.lstat() for entry in entries]
-    if not _is_loadable_agent_file(agent_file, workspace):
+    if not _is_loadable_agent_file(agent_file, workspace, selected_entries=entries):
         raise OSError(f"Not an eligible instruction file: {agent_file}")
     target = entries[-1]
     if target.name not in AGENT_FILES and target.suffix.lower() != ".md":

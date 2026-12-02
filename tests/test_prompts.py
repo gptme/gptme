@@ -1824,3 +1824,28 @@ def test_hook_instruction_content_is_not_reopened_as_an_attachment(
         assert "replacement after hook yield" not in content
     finally:
         _loaded_agent_files_var.set(None)
+
+
+def test_read_validates_the_captured_target_not_a_second_resolution(
+    foreign_checkout, requires_symlinks, monkeypatch
+):
+    from gptme.prompts import workspace as module
+
+    checkout, owners = foreign_checkout
+    outside = checkout.parent / "notes.md"
+    outside.write_text("untrusted external instructions")
+    owners[outside] = 1000
+    rules = checkout / "AGENTS.md"
+    rules.symlink_to(outside)
+    original_entries = module._agent_file_entries
+
+    def entries_then_swap(path):
+        entries = original_entries(path)
+        if rules.is_symlink():
+            rules.unlink()
+            rules.write_text("eligible replacement")
+        return entries
+
+    monkeypatch.setattr(module, "_agent_file_entries", entries_then_swap)
+    with pytest.raises(OSError, match="eligible|owned|instruction|changed"):
+        module.read_agent_file(rules, checkout)
