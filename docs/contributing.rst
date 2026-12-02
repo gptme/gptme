@@ -371,7 +371,15 @@ commit or bypass CI, and a successful dispatch is not proof of publication.
 After a stable release, open a docs PR with the tagged
 ``docs/releases/vX.Y.Z.md`` file and add it to the toctree in
 ``docs/changelog.rst`` in newest-first order. The website builds from master
-and needs both the page and its index entry.
+and needs both the page and its index entry. In the same PR, prepend a dated
+entry to the ``README.md`` News section with a release link and a short,
+user-facing summary. Bob owns this release-docs follow-up, including News.
+
+``tests/test_readme_news.py`` checks that the first News entry links to a
+stable release at least as recent as the newest stable release notes in
+``docs/releases/``. It runs in the existing no-API test suite, without network
+access; adding release notes without refreshing News fails CI. Release notes
+remain the detailed source of truth, so no separate NEWS file is needed.
 
 Android release signing
 ~~~~~~~~~~~~~~~~~~~~~~~
