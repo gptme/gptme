@@ -686,15 +686,12 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
               // Get the pending tool to move it to executing state
               const pendingTool = conversation$?.pendingTool.get();
-              const announcedTool = dropAnnouncedTool(conversationId, toolId);
+              dropAnnouncedTool(conversationId, toolId);
               if (pendingTool && pendingTool.id === toolId) {
                 // Move from pending to executing (generating stays false - tools can't be interrupted)
                 setPendingTool(conversationId, null, null);
                 setExecutingTool(conversationId, toolId, pendingTool.tooluse, Date.now());
-              } else if (announcedTool && !conversation$?.executingTool.peek()) {
-                // Never replace a tool that still runs: its output would be dropped.
-                setExecutingTool(conversationId, toolId, announcedTool.tooluse, Date.now());
-              } else if (!announcedTool) {
+              } else {
                 console.warn(
                   '[useConversation] No matching pending tool found for executing tool:',
                   toolId
@@ -1488,6 +1485,7 @@ export function useConversation(conversationId: string, serverId?: string) {
           // generation started. It returns what still awaits approval; restore
           // that card instead of leaving the page busy on a reply that will
           // only start when another tool of the batch resolves.
+          setAnnouncedTools(conversationId, pendingTools.map(toAnnouncedTool));
           const next = pendingTools[0];
           if (next) {
             setGenerating(conversationId, false);

@@ -776,7 +776,7 @@ describe('useConversation', () => {
     expect(conversations$.get('chat-placeholder')!.pendingTool.get()).toBeNull();
   });
 
-  it('executes an auto tool without replacing the approval on screen', async () => {
+  it('keeps the approval on screen when an auto tool starts', async () => {
     renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
     const conv$ = conversations$.get('chat-placeholder')!;
@@ -786,7 +786,6 @@ describe('useConversation', () => {
       eventHandlers!.onToolExecuting!('auto');
     });
     expect(conv$.pendingTool.get()?.id).toBe('manual');
-    expect(conv$.executingTool.get()?.tooluse.content).toBe('pwd');
   });
 
   it('keeps a running tool when an announced sibling starts', async () => {
@@ -817,6 +816,26 @@ describe('useConversation', () => {
       await result.current.confirmTool('skip');
     });
     expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('b');
+  });
+
+  it('keeps the whole batch a deferred Skip reports', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const tool = (tool_id: string) => ({
+      tool_id,
+      tooluse: { tool: 'shell', args: [], content: tool_id },
+      auto_confirm: false,
+    });
+    act(() => eventHandlers!.onToolPending!('a', { tool: 'shell' }, false));
+    confirmToolApi.mockResolvedValueOnce({ ...deferredSkip, pendingTools: [tool('b'), tool('c')] });
+    await act(async () => {
+      await result.current.confirmTool('skip');
+    });
+    act(() => {
+      eventHandlers!.onToolExecuting!('b');
+      eventHandlers!.onToolComplete!('b', 1, true);
+    });
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('c');
   });
 
   it('asks again for a tool whose Skip failed after a sibling card appeared', async () => {

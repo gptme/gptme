@@ -326,15 +326,14 @@ export function showNextApproval(id: string) {
 }
 
 /** Forget a tool that started, was skipped, or was already handled. */
-export function dropAnnouncedTool(id: string, toolId: string): AnnouncedTool | undefined {
+export function dropAnnouncedTool(id: string, toolId: string) {
   const tools = conversations$.get(id)?.announcedTools?.peek() ?? [];
-  const dropped = tools.find((tool) => tool.id === toolId);
-  if (dropped)
+  if (tools.some((tool) => tool.id === toolId)) {
     setAnnouncedTools(
       id,
       tools.filter((tool) => tool.id !== toolId)
     );
-  return dropped;
+  }
 }
 
 export function setPendingElicitation(id: string, elicitation: PendingElicitation | null) {
