@@ -24,7 +24,7 @@ if os.name == "nt":
         import msvcrt as _msvcrt
     except ImportError:
         pass
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
@@ -346,6 +346,19 @@ class Log:
 _current_log_var: ContextVar["LogManager | None"] = ContextVar(
     "current_log", default=None
 )
+
+
+def _is_backup_branch(name: str, branches: Iterable[str]) -> bool:
+    """True for ``{parent}-{edit|undo}-{n}`` when ``parent`` is in ``branches``.
+
+    ``LogManager._save_backup_branch`` names snapshots that way. They are not
+    user-created branches, and must not block updating main's stored views.
+    """
+    for kind in ("edit", "undo"):
+        parent, found, suffix = name.rpartition(f"-{kind}-")
+        if found and parent in branches and suffix.isdigit():
+            return True
+    return False
 
 
 class LogManager:
@@ -1146,11 +1159,14 @@ class LogManager:
 
         The copies are the branch, its lossless archive and its compacted
         views. Views do not record the branch they project, so an inactive
-        view is updated only when main is the only branch (every view is then
-        main's); otherwise only the active view is. Writing through
-        ``self.log`` alone reaches only the active view, so a change made
-        under a view would be lost when the conversation later runs on full
-        history. ``fn`` gets one copy's messages and returns them, reusing the
+        view is updated only when the current branch is main and main is the
+        only user branch (every view is then main's); edit/undo backup
+        branches are ignored for that check, and running on a backup itself
+        must not rewrite main's views. Otherwise only the active view is.
+        Writing through ``self.log`` alone reaches only the active view, so
+        a change made under a view would be lost when the conversation later
+        runs on full history.
+        ``fn`` gets one copy's messages and returns them, reusing the
         message objects it leaves alone. No backup branch is saved. Writes
         when ``write`` is true, and returns whether anything changed.
         """
@@ -1169,11 +1185,19 @@ class LogManager:
 
         branch = self.current_branch
         self._branches[branch] = updated(self._branches[branch])
-        # A named branch can own views too (/compact trim), so only with main
-        # as the sole branch are all stored views known to be copies of it.
+        # A named branch can own views too (/compact trim), so only while on
+        # main, with main as the sole user branch, are all stored views known
+        # to be copies of it. Edit/undo backups are snapshots, not extra user
+        # branches, but they remain selectable: running here on a backup must
+        # not rewrite main's views.
+        user_branches = {
+            name
+            for name in self._branches
+            if not _is_backup_branch(name, self._branches)
+        }
         views = (
             list(self._views)
-            if set(self._branches) == {"main"}
+            if branch == "main" and user_branches == {"main"}
             else [self.current_view]
             if self.current_view is not None
             else []

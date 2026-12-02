@@ -4151,3 +4151,144 @@ def test_acp_prompt_ids_leave_views_alone_when_another_branch_exists(
     assert _ids(manager.log.messages, "q0")[0]
     manager.switch_view("compacted-001")
     assert _ids(manager.log.messages, "q0") == [None]
+
+
+def test_acp_prompt_ids_do_not_copy_reply_reserved_id_from_full_history(
+    tmp_path, monkeypatch
+):
+    """A compacted view must not reuse an ID that full history's replies hold.
+
+    Full history keeps a reply tagged for a deleted prompt. The replacement
+    prompt has the same timestamp and content; the view is ``[summary, X]``.
+    Deriving the ID from the view alone would assign the reserved ID and copy
+    it onto X, so the old reply would mark X answered.
+    """
+    from dataclasses import replace
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch, name="acp-reserved")
+    old = Message("user", "same")
+    manager.append(old)
+    sessions_mod._persist_acp_prompt_ids(manager)
+    tagged = next(m for m in manager.log.messages if m.content == "same")
+    (old_id,) = _ids(manager.log.messages, "same")
+    manager.append(
+        Message("assistant", "answered", metadata={"acp_answered_user_id": old_id})
+    )
+    replacement = replace(tagged, metadata=None)
+    manager.edit([m for m in manager.log.messages if m is not tagged])
+    manager.append(replacement)
+    manager.write()
+    manager.create_view(
+        "compacted-001", Log([Message("system", "summary"), replacement])
+    )
+    manager.switch_view("compacted-001")
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (view_id,) = _ids(manager.log.messages, "same")
+    assert view_id
+    assert view_id != old_id
+
+    manager.switch_to_master()
+    full = manager.log.messages
+    (x_full,) = [m for m in full if m.role == "user"]
+    assert (x_full.metadata or {}).get("acp_prompt_id") == view_id
+    assert full.index(x_full) not in sessions_mod._acp_answered_indices(full)
+
+
+def test_acp_prompt_ids_repair_untagged_prompt_that_already_has_a_reply(
+    tmp_path, monkeypatch
+):
+    """Older logs: tagged view, untagged branch, reply after the prompt.
+
+    Copying must still tag the branch prompt even though that copy's reply
+    already references the ID; otherwise the next full-history step assigns a
+    new ID and answers the request again.
+    """
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch, name="acp-repair-reply")
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.switch_view("compacted-001")
+    messages, _ = sessions_mod._assign_acp_prompt_ids(manager.log.messages)
+    manager.log = manager.log.replace(messages=messages)
+    manager.write()
+    (prompt_id,) = _ids(manager.log.messages, "q0")
+    manager.append(
+        Message("assistant", "a0", metadata={"acp_answered_user_id": prompt_id})
+    )
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    manager.switch_to_master()
+    full = manager.log.messages
+    (q0_full,) = [m for m in full if m.content == "q0"]
+    assert (q0_full.metadata or {}).get("acp_prompt_id") == prompt_id
+    assert full.index(q0_full) in sessions_mod._acp_answered_indices(full)
+
+
+def test_acp_prompt_ids_skip_copying_id_already_held_by_copy_replies(
+    tmp_path, monkeypatch
+):
+    """A leftover reply before a replacement must not give that replacement its ID."""
+    from dataclasses import replace
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch, name="acp-legacy-id")
+    old = Message("user", "same")
+    manager.append(old)
+    sessions_mod._persist_acp_prompt_ids(manager)
+    tagged = next(m for m in manager.log.messages if m.content == "same")
+    (old_id,) = _ids(manager.log.messages, "same")
+    manager.append(
+        Message("assistant", "answered", metadata={"acp_answered_user_id": old_id})
+    )
+    replacement = replace(tagged, metadata=None)
+    manager.edit([m for m in manager.log.messages if m is not tagged])
+    manager.append(replacement)
+    manager.write()
+    manager.create_view(
+        "compacted-001",
+        Log(
+            [
+                Message("system", "summary"),
+                replace(replacement, metadata={"acp_prompt_id": old_id}),
+            ]
+        ),
+    )
+    manager.switch_view("compacted-001")
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    manager.switch_to_master()
+    full = manager.log.messages
+    (x_full,) = [m for m in full if m.role == "user"]
+    assert (x_full.metadata or {}).get("acp_prompt_id") != old_id
+    assert full.index(x_full) not in sessions_mod._acp_answered_indices(full)
+
+
+def test_acp_prompt_ids_reach_inactive_views_after_edit_backup(tmp_path, monkeypatch):
+    """An edit backup branch must not stop tagging stored views of main."""
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch, name="acp-edit-backup")
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.edit(list(manager.log.messages))
+    manager.switch_to_master()
+
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (prompt_id,) = _ids(manager.log.messages, "q0")
+    manager.switch_view("compacted-001")
+    assert _ids(manager.log.messages, "q0") == [prompt_id]
