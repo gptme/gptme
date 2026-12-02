@@ -45,8 +45,8 @@ DEFAULT_SYSTEM = (
     "only from what the prompt contains."
 )
 HARD_MAX_RESULTS = 20
-# Below the 60s default tool timeout of some MCP clients (e.g. Codex), so the caller
-# gets partial results instead of a transport error.
+# The scan holds the server's tool lock and grows with the history; return partial
+# results rather than leave the client waiting for its own timeout.
 SEARCH_TIMEOUT_S = 30
 # A timed-out provider call keeps running (and billing) in the background.
 MAX_RUNNING_CALLS = 4
