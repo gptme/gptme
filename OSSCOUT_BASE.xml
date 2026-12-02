@@ -1,0 +1,247 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="2" skipped="0" tests="2" time="11.789" timestamp="2026-12-02T20:53:20.967991+00:00" hostname="runnervm3lb7s"><testcase classname="tests.test_mcp" name="test_streamable_http_tool_status_error_is_not_retried[401]" time="6.237"><failure message="Failed: Timeout (&gt;5.0s) from pytest-timeout.">no_http_proxy = None, status = 401
+
+    @pytest.mark.parametrize("status", [401, 500])
+    @pytest.mark.timeout(5)
+    def test_streamable_http_tool_status_error_is_not_retried(
+        no_http_proxy: None, status: int
+    ) -&gt; None:
+        import http.server
+        import json
+        import threading
+    
+        from gptme.config import Config
+        from gptme.mcp.client import MCPClient, MCPUnknownOutcomeError
+        from gptme.tools.mcp_adapter import _call_mcp_tool_with_retry
+    
+        tool_calls: list[str] = []
+        results: dict[str, object] = {
+            "initialize": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "test", "version": "1.0"},
+            },
+            "tools/list": {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]},
+        }
+    
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -&gt; None:
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                method = request["method"]
+                body = b""
+                response_status = 202
+                result = results.get(method)
+                if method == "tools/call":
+                    value = request["params"]["arguments"]["text"]
+                    tool_calls.append(value)
+                    if value == "fail":
+                        response_status = status
+                    else:
+                        result = {"content": [{"type": "text", "text": value}]}
+                if "id" in request and response_status == 202:
+                    response_status = 200
+                    body = json.dumps(
+                        {"jsonrpc": "2.0", "id": request["id"], "result": result}
+                    ).encode()
+                self.send_response(response_status)
+                if body:
+                    self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+    
+            def log_message(self, format: str, *args: object) -&gt; None:
+                return
+    
+        with http.server.HTTPServer(("127.0.0.1", 0), Handler) as httpd:
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            server = MCPServerConfig(
+                name="test",
+                url=f"http://127.0.0.1:{httpd.server_port}/mcp",
+                headers={"Authorization": "Bearer test-token"},
+            )
+            config = Config(user=UserConfig(mcp=MCPConfig(enabled=True, servers=[server])))
+            client = MCPClient(config=config)
+            clients = {"test": client}
+            try:
+                client.connect("test")
+                assert client.call_tool("echo", {"text": "working"}) == "working"
+                with pytest.raises(
+                    MCPUnknownOutcomeError, match=rf"HTTP {status}\b"
+                ) as err:
+&gt;                   _call_mcp_tool_with_retry(
+                        "test", "echo", {"text": "fail"}, config, clients=clients
+                    )
+
+tests/test_mcp.py:1151: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+gptme/tools/mcp_adapter.py:224: in _call_mcp_tool_with_retry
+    return client.call_tool(tool_name, arguments)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+gptme/mcp/client.py:883: in call_tool
+    return self._circuit_breaker.call(
+gptme/circuit_breaker.py:156: in call
+    result = func(*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^
+gptme/mcp/client.py:884: in &lt;lambda&gt;
+    lambda: self._run_async(_call_tool()),
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+gptme/mcp/client.py:439: in _run_async
+    result = self.loop.run_until_complete(coro)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/asyncio/base_events.py:706: in run_until_complete
+    self.run_forever()
+/usr/lib/python3.14/asyncio/base_events.py:677: in run_forever
+    self._run_once()
+/usr/lib/python3.14/asyncio/base_events.py:2019: in _run_once
+    event_list = self._selector.select(timeout)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;selectors.EpollSelector object at 0x790a9f9123c0&gt;, timeout = -1
+
+    def select(self, timeout=None):
+        if timeout is None:
+            timeout = -1
+        elif timeout &lt;= 0:
+            timeout = 0
+        else:
+            # epoll_wait() has a resolution of 1 millisecond, round away
+            # from zero to wait *at least* timeout seconds.
+            timeout = math.ceil(timeout * 1e3) * 1e-3
+    
+        # epoll_wait() expects `maxevents` to be greater than zero;
+        # we want to make sure that `select()` can be called when no
+        # FD is registered.
+        max_ev = len(self._fd_to_key) or 1
+    
+        ready = []
+        try:
+&gt;           fd_event_list = self._selector.poll(timeout, max_ev)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           Failed: Timeout (&gt;5.0s) from pytest-timeout.
+
+/usr/lib/python3.14/selectors.py:452: Failed</failure></testcase><testcase classname="tests.test_mcp" name="test_streamable_http_tool_status_error_is_not_retried[500]" time="5.034"><failure message="Failed: Timeout (&gt;5.0s) from pytest-timeout.">no_http_proxy = None, status = 500
+
+    @pytest.mark.parametrize("status", [401, 500])
+    @pytest.mark.timeout(5)
+    def test_streamable_http_tool_status_error_is_not_retried(
+        no_http_proxy: None, status: int
+    ) -&gt; None:
+        import http.server
+        import json
+        import threading
+    
+        from gptme.config import Config
+        from gptme.mcp.client import MCPClient, MCPUnknownOutcomeError
+        from gptme.tools.mcp_adapter import _call_mcp_tool_with_retry
+    
+        tool_calls: list[str] = []
+        results: dict[str, object] = {
+            "initialize": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "test", "version": "1.0"},
+            },
+            "tools/list": {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]},
+        }
+    
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -&gt; None:
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                method = request["method"]
+                body = b""
+                response_status = 202
+                result = results.get(method)
+                if method == "tools/call":
+                    value = request["params"]["arguments"]["text"]
+                    tool_calls.append(value)
+                    if value == "fail":
+                        response_status = status
+                    else:
+                        result = {"content": [{"type": "text", "text": value}]}
+                if "id" in request and response_status == 202:
+                    response_status = 200
+                    body = json.dumps(
+                        {"jsonrpc": "2.0", "id": request["id"], "result": result}
+                    ).encode()
+                self.send_response(response_status)
+                if body:
+                    self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+    
+            def log_message(self, format: str, *args: object) -&gt; None:
+                return
+    
+        with http.server.HTTPServer(("127.0.0.1", 0), Handler) as httpd:
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            server = MCPServerConfig(
+                name="test",
+                url=f"http://127.0.0.1:{httpd.server_port}/mcp",
+                headers={"Authorization": "Bearer test-token"},
+            )
+            config = Config(user=UserConfig(mcp=MCPConfig(enabled=True, servers=[server])))
+            client = MCPClient(config=config)
+            clients = {"test": client}
+            try:
+                client.connect("test")
+                assert client.call_tool("echo", {"text": "working"}) == "working"
+                with pytest.raises(
+                    MCPUnknownOutcomeError, match=rf"HTTP {status}\b"
+                ) as err:
+&gt;                   _call_mcp_tool_with_retry(
+                        "test", "echo", {"text": "fail"}, config, clients=clients
+                    )
+
+tests/test_mcp.py:1151: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+gptme/tools/mcp_adapter.py:224: in _call_mcp_tool_with_retry
+    return client.call_tool(tool_name, arguments)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+gptme/mcp/client.py:883: in call_tool
+    return self._circuit_breaker.call(
+gptme/circuit_breaker.py:156: in call
+    result = func(*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^
+gptme/mcp/client.py:884: in &lt;lambda&gt;
+    lambda: self._run_async(_call_tool()),
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+gptme/mcp/client.py:439: in _run_async
+    result = self.loop.run_until_complete(coro)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/asyncio/base_events.py:706: in run_until_complete
+    self.run_forever()
+/usr/lib/python3.14/asyncio/base_events.py:677: in run_forever
+    self._run_once()
+/usr/lib/python3.14/asyncio/base_events.py:2019: in _run_once
+    event_list = self._selector.select(timeout)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;selectors.EpollSelector object at 0x790a9e609590&gt;, timeout = -1
+
+    def select(self, timeout=None):
+        if timeout is None:
+            timeout = -1
+        elif timeout &lt;= 0:
+            timeout = 0
+        else:
+            # epoll_wait() has a resolution of 1 millisecond, round away
+            # from zero to wait *at least* timeout seconds.
+            timeout = math.ceil(timeout * 1e3) * 1e-3
+    
+        # epoll_wait() expects `maxevents` to be greater than zero;
+        # we want to make sure that `select()` can be called when no
+        # FD is registered.
+        max_ev = len(self._fd_to_key) or 1
+    
+        ready = []
+        try:
+&gt;           fd_event_list = self._selector.poll(timeout, max_ev)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           Failed: Timeout (&gt;5.0s) from pytest-timeout.
+
+/usr/lib/python3.14/selectors.py:452: Failed</failure></testcase></testsuite></testsuites>

@@ -1079,6 +1079,99 @@ def test_diagnose_http_auth_failure_does_not_read_body(
     assert closed == [True]
 
 
+@pytest.mark.parametrize("status", [401, 500])
+@pytest.mark.timeout(5)
+def test_streamable_http_tool_status_error_is_not_retried(
+    no_http_proxy: None, status: int
+) -> None:
+    import http.server
+    import json
+    import threading
+
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient, MCPUnknownOutcomeError
+    from gptme.tools.mcp_adapter import _call_mcp_tool_with_retry
+
+    tool_calls: list[str] = []
+    results: dict[str, object] = {
+        "initialize": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "test", "version": "1.0"},
+        },
+        "tools/list": {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]},
+    }
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            method = request["method"]
+            body = b""
+            response_status = 202
+            result = results.get(method)
+            if method == "tools/call":
+                value = request["params"]["arguments"]["text"]
+                tool_calls.append(value)
+                if value == "fail":
+                    response_status = status
+                else:
+                    result = {"content": [{"type": "text", "text": value}]}
+            if "id" in request and response_status == 202:
+                response_status = 200
+                body = json.dumps(
+                    {"jsonrpc": "2.0", "id": request["id"], "result": result}
+                ).encode()
+            self.send_response(response_status)
+            if body:
+                self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as httpd:
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        server = MCPServerConfig(
+            name="test",
+            url=f"http://127.0.0.1:{httpd.server_port}/mcp",
+            headers={"Authorization": "Bearer test-token"},
+        )
+        config = Config(user=UserConfig(mcp=MCPConfig(enabled=True, servers=[server])))
+        client = MCPClient(config=config)
+        clients = {"test": client}
+        try:
+            client.connect("test")
+            assert client.call_tool("echo", {"text": "working"}) == "working"
+            with pytest.raises(
+                MCPUnknownOutcomeError, match=rf"HTTP {status}\b"
+            ) as err:
+                _call_mcp_tool_with_retry(
+                    "test", "echo", {"text": "fail"}, config, clients=clients
+                )
+            assert "result is unknown" in str(err.value)
+            assert "was not retried" in str(err.value)
+            assert "127.0.0.1" not in str(err.value)
+            assert tool_calls == ["working", "fail"]
+            assert clients["test"] is client
+
+            assert (
+                _call_mcp_tool_with_retry(
+                    "test", "echo", {"text": "next"}, config, clients=clients
+                )
+                == "next"
+            )
+            assert tool_calls == ["working", "fail", "next"]
+            assert clients["test"] is not client
+        finally:
+            for connected in clients.values():
+                connected.close()
+            httpd.shutdown()
+            thread.join(timeout=2)
+
+
 @pytest.mark.parametrize(
     ("token", "expected_status"), [("working", 500), ("expired", 403)]
 )
