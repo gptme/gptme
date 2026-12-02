@@ -489,11 +489,32 @@ def _loaded_tool_names() -> set[str] | None:
         return None
 
 
-# Provider-independent cap on tool descriptions. Tool descriptions (notably MCP
-# server descriptions) are attacker-controlled text that reaches the system
-# prompt; capping them bounds context-budget drain and the prompt-injection
-# surface on every provider, not just OpenAI (#1697 was OpenAI-scoped).
-MAX_TOOL_DESCRIPTION_LENGTH = 1024
+# Provider-independent ceiling on tool descriptions. Tool descriptions (notably
+# MCP server descriptions) are untrusted text that reaches the system prompt, so
+# a buggy or hostile server must not be able to put unbounded text into every
+# request. The ceiling is generous on purpose: complex tools legitimately need a
+# few thousand characters, and clipping them mid-sentence drops the guidance
+# that tells the model when to use them. Matches Claude Code's ceiling for MCP
+# tools loaded on demand (its default for always-loaded ones is 4096). Providers
+# accept more: OpenAI took a 3000-char description on both APIs (#1697's 1024
+# was gptme's own warning, not an API limit).
+MAX_TOOL_DESCRIPTION_LENGTH = 16384
+# Above this a description is kept whole but noted once at info level, so
+# context-hungry tools are visible without nagging on every startup.
+LONG_TOOL_DESCRIPTION_NOTICE = 4096
+
+_noted_long_descriptions: set[str] = set()
+
+
+def _note_long_description(tool_name: str, length: int) -> None:
+    if tool_name in _noted_long_descriptions:
+        return
+    _noted_long_descriptions.add(tool_name)
+    logger.info(
+        "Description for tool `%s` is long (%d chars); sending it whole.",
+        tool_name,
+        length,
+    )
 
 
 def truncate_tool_description(
@@ -504,6 +525,8 @@ def truncate_tool_description(
 ) -> str:
     """Cap a tool description at ``limit`` characters, logging when it clips."""
     if len(description) <= limit:
+        if len(description) > LONG_TOOL_DESCRIPTION_NOTICE:
+            _note_long_description(tool_name, len(description))
         return description
     logger.warning(
         "Description for tool `%s` is too long (%d > %d chars). Truncating...",

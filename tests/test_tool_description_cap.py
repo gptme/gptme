@@ -1,4 +1,4 @@
-"""Provider-independent cap on tool descriptions.
+"""Provider-independent ceiling on tool descriptions.
 
 Regression: the 1024-char cap only existed in the two OpenAI request paths
 (#1697/#1700), so an oversized description was capped on OpenAI but unbounded

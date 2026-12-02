@@ -27,6 +27,7 @@ from gptme.llm.models import get_default_model, get_model, set_default_model
 from gptme.llm.openai_responses import _tool_spec_to_responses_tool
 from gptme.message import Message
 from gptme.tools import ToolSpec, get_tool, init_tools
+from gptme.tools.base import MAX_TOOL_DESCRIPTION_LENGTH
 
 EXPECTED_SAVE_TOOL_DESCRIPTION = (
     "Create or overwrite a file with the given content.\n\n"
@@ -1109,12 +1110,12 @@ def test_messages_dicts_to_responses_input_collects_instructions_and_tool_events
 
 
 def test_tool_spec_to_responses_tool_warns_on_truncated_description(caplog):
-    spec = ToolSpec(name="save", desc="x" * 1100)
+    spec = ToolSpec(name="save", desc="x" * (MAX_TOOL_DESCRIPTION_LENGTH + 100))
 
     with caplog.at_level(logging.WARNING, logger="gptme.llm.openai_responses"):
         tool = _tool_spec_to_responses_tool(spec)
 
-    assert tool["description"] == "x" * 1024
+    assert tool["description"] == "x" * MAX_TOOL_DESCRIPTION_LENGTH
     assert "Description for tool `save` is too long" in caplog.text
 
 
