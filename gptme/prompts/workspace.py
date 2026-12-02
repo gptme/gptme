@@ -329,8 +329,11 @@ def _is_loadable_agent_file(
             return False
     getuid = getattr(os, "getuid", None)
     if getuid is not None:
-        for follow in (False, True):
-            entry = agent_file.resolve() if follow else agent_file
+        entries = [agent_file, agent_file.resolve()]
+        if agent_file.parent.is_symlink():
+            # A linked ``.github``: whoever made the link selected the file.
+            entries.append(agent_file.parent)
+        for entry in entries:
             owner = _file_owner_uid(entry, follow_symlinks=False)
             # The session checkout's owner vouches for files in it: a
             # bind-mounted checkout owned by uid 1000 still loads when gptme
@@ -363,8 +366,9 @@ def _trusted_checkout(
 ) -> tuple[Path, int] | None:
     """Root and owner of the checkout a session started in (see ``_vouching_dirs``).
 
-    Session start passes ``refresh``. A server restarted mid-session has nothing
-    recorded and looks it up again on the next scan.
+    Session start passes ``refresh``, which may narrow the recorded root but not
+    widen it: another session in the same workspace may still rely on it. A
+    restarted server has nothing recorded and looks it up on the next scan.
     """
     if workspace is None:
         return None
@@ -387,6 +391,10 @@ def _trusted_checkout(
             break
         if dir_path == home_dir:
             break
+    recorded = _trusted_checkouts.get(start)
+    if recorded is not None and recorded[1] == owner:
+        if not root.is_relative_to(recorded[0]):
+            root = recorded[0]
     _trusted_checkouts[start] = (root, owner)
     return root, owner
 

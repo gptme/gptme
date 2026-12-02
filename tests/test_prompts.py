@@ -1596,3 +1596,36 @@ def test_removing_git_mid_session_does_not_widen_trust(foreign_checkout):
     assert find_agent_files_in_tree(nested, vouching_workspace=nested) == []
     (nested / ".git").rmdir()
     assert find_agent_files_in_tree(outer, vouching_workspace=nested) == []
+
+
+def test_second_session_does_not_widen_the_first_ones_trust(foreign_checkout):
+    from gptme.prompts.workspace import _trusted_checkout, find_agent_files_in_tree
+
+    outer, _ = foreign_checkout
+    (outer / "AGENTS.md").write_text("outer rules")
+    nested = outer / "vendor" / "nested"
+    (nested / ".git").mkdir(parents=True)
+    _trusted_checkout(nested, refresh=True)
+    (nested / ".git").rmdir()
+    _trusted_checkout(nested, refresh=True)
+    assert find_agent_files_in_tree(outer, vouching_workspace=nested) == []
+
+
+def test_linked_github_directory_in_a_shared_parent_is_skipped(
+    foreign_checkout, requires_symlinks
+):
+    """The link's owner chose the file, so the link is checked as well."""
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    rules = checkout / "pkg" / "copilot-instructions.md"
+    rules.write_text("copilot")
+    link = checkout.parent / ".github"
+    link.symlink_to(checkout / "pkg")
+    owners[link] = 1001
+    found = find_agent_files_in_tree(checkout, vouching_workspace=checkout)
+    assert link / "copilot-instructions.md" not in found
+    # Positive control: root's own link selects the same file.
+    owners[link] = 0
+    found = find_agent_files_in_tree(checkout, vouching_workspace=checkout)
+    assert link / "copilot-instructions.md" in found
