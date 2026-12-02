@@ -380,7 +380,16 @@ def strip_inherited_mcp_secrets_dict(
 
     Used when persisting a conversation ``config.toml`` so leftover snapshots
     stop retaining rotated or removed API keys. Servers with a different
-    destination keep their own secrets. Because a stored secret cannot be
+    destination keep their own secrets.
+
+    A row that only repeats the global server (same destination and
+    ``enabled``) is removed instead of emptied. ``Config.mcp`` merges the
+    global server in its place, and later edits to it apply. An emptied row
+    would shadow the edited server by name while no longer matching its
+    destination, leaving the conversation without a credential. A row sharing
+    its name with another one is kept: removing it would expose the next.
+
+    Because a stored secret cannot be
     told apart from an inherited copy, a conversation that wants its own
     credential for a global server uses a different server name; a PATCH that
     tries to set one on the matching server is refused (see
@@ -391,6 +400,7 @@ def strip_inherited_mcp_secrets_dict(
         return mcp_dict
     new_servers: list = []
     changed = False
+    names = [srv.get("name") for srv in servers if isinstance(srv, dict)]
     for srv in servers:
         if not isinstance(srv, dict):
             new_servers.append(srv)
@@ -402,16 +412,20 @@ def strip_inherited_mcp_secrets_dict(
         ):
             new_servers.append(srv)
             continue
-        srv = dict(srv)
+        stripped_srv = dict(srv)
         for field_name in ("env", "headers"):
             values = srv.get(field_name)
-            if not isinstance(values, dict):
-                continue
-            stripped = {k: v for k, v in values.items() if not is_mcp_secret_key(k)}
-            if stripped != values:
-                srv[field_name] = stripped
-                changed = True
-        new_servers.append(srv)
+            if isinstance(values, dict):
+                stripped_srv[field_name] = {
+                    k: v for k, v in values.items() if not is_mcp_secret_key(k)
+                }
+        if stripped_srv == srv:
+            new_servers.append(srv)
+            continue
+        changed = True
+        if names.count(name) == 1 and srv.get("enabled", True) == source.enabled:
+            continue
+        new_servers.append(stripped_srv)
     if not changed:
         return mcp_dict
     result = dict(mcp_dict)
