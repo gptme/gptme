@@ -27,6 +27,14 @@ from gptme.hooks._credential_output import credential_output_reason
         "parallel --plain sh ::::+ flags.txt commands.txt",
         "parallel --plain -a flags.txt -a commands.txt sh",
         "parallel --plain --arg-file flags.txt sh ::: env",
+        "parallel --plain -n3 X=1 {} ::: sh -c 'printenv API_KEY'",
+        "parallel --plain -n3 X=1 Y=2 {} ::: sh -c 'printenv API_KEY'",
+        "parallel --plain -I @@ -n3 X=1 @@ ::: sh -c 'printenv API_KEY'",
+        "parallel --plain X=1 {} ::: sh ::: -c ::: 'printenv API_KEY'",
+        "parallel --plain -n3 X=1 ::: sh -c 'printenv API_KEY'",
+        "parallel --plain -n2 'echo ready; sh' ::: -c env",
+        "parallel --plain -n2 'echo ready && sh' ::: -c env",
+        "parallel --plain -n2 'echo $(sh)' ::: -c env",
     ],
 )
 def test_parallel_unmodelled_job_shapes_are_refused(command: str) -> None:
@@ -58,6 +66,13 @@ def test_parallel_requires_explicit_plain_mode(command: str) -> None:
         "parallel --plain -n2 gzip ::: a b",
         "parallel --plain echo {1} {2} ::: a ::: b",
         "parallel --plain -q bash -c 'echo ready' ::: x",
+        "parallel --plain -n2 echo sh ::: a b",
+        "parallel --plain echo sh {1} {2} ::: a ::: b",
+        "parallel --plain -n2 echo /bin/sh ::: a b",
+        "parallel --plain -n2 printf '%s\\n' bash ::: a b",
+        "parallel --plain -n2 X=1 echo sh ::: a b",
+        "parallel --plain -q -n2 echo 'sh; env' ::: a b",
+        "parallel --plain -n2 'echo \"sh; env\"' ::: a b",
     ],
 )
 def test_parallel_plain_single_input_jobs_remain_allowed(command: str) -> None:
