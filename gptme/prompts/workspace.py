@@ -302,8 +302,8 @@ def _is_loadable_agent_file(agent_file: Path, vouching_dir: Path | None = None) 
     - Only regular files load, so a FIFO or device under an agent-file name
       cannot block startup on ``read_text()``.
     - On POSIX, files owned by another (non-root) user are skipped unless that
-      user also owns ``vouching_dir`` (the directory gptme was pointed at, or a
-      directory between it and its git checkout root; never a shared ancestor). Outside home
+      user also owns ``vouching_dir`` (a directory in the session's own
+      checkout, see ``_vouching_dirs``; never a shared ancestor). Outside home
       the walk reaches shared directories such as ``/tmp``, where any local
       user can plant an ``AGENTS.md``. Both the symlink itself and its target
       must be ours or root's: another user's link to one of our files is their
@@ -328,7 +328,7 @@ def _is_loadable_agent_file(agent_file: Path, vouching_dir: Path | None = None) 
         for follow in (False, True):
             entry = agent_file.resolve() if follow else agent_file
             owner = _file_owner_uid(entry, follow_symlinks=False)
-            # The target directory's owner vouches for files under it: a
+            # The session checkout's owner vouches for files in it: a
             # bind-mounted checkout owned by uid 1000 still loads when gptme
             # runs as root, and so does a teammate's checkout. Shared ancestors
             # such as /tmp get no such exception, and neither does the file's
@@ -349,11 +349,57 @@ def _is_loadable_agent_file(agent_file: Path, vouching_dir: Path | None = None) 
     return True
 
 
+def _vouching_dirs(target: Path, workspace: Path | None) -> set[Path]:
+    """Directories on the way to ``target`` whose owner may vouch for agent files.
+
+    Starting a session in a directory is the user's decision to trust that
+    directory's owner, inside that checkout and nowhere else. So the trusted
+    owner is the owner of ``workspace`` (where the session started), and the
+    trusted area is its git checkout, or just ``workspace`` without one:
+
+    - Going up, the checkout only extends through directories the same owner
+      owns. A ``.git`` in a shared parent owned by someone else must not make
+      their ``AGENTS.md`` trusted for a project opened below it.
+    - Going down, vouching stops at the first directory the owner does not own.
+    - A target outside the checkout, such as a ``/tmp/build-xyz`` another local
+      user created, gets no exception, whoever owns it. Paths are resolved, so
+      a symlink out of the checkout does not carry the trust along.
+    """
+    if workspace is None:
+        return set()
+    start = workspace.resolve()
+    owner = _file_owner_uid(start)
+    if owner is None:
+        return set()
+
+    home_dir = Path.home().resolve()
+    root = start
+    for dir_path in (start, *start.parents):
+        # Never the filesystem root, as in the walk itself.
+        if dir_path == dir_path.parent or _file_owner_uid(dir_path) != owner:
+            break
+        if (dir_path / ".git").exists():
+            root = dir_path
+            break
+        if dir_path == home_dir:
+            break
+
+    if not target.is_relative_to(root):
+        return set()
+    vouching = set()
+    below_root = [p for p in (target, *target.parents) if p.is_relative_to(root)]
+    for dir_path in reversed(below_root):
+        if _file_owner_uid(dir_path) != owner:
+            break
+        vouching.add(dir_path)
+    return vouching
+
+
 def find_agent_files_in_tree(
     directory: Path,
     exclude: set[str] | None = None,
     *,
-    allow_vouching: bool = False,
+    vouching_workspace: Path | None = None,
 ) -> list[Path]:
     """Find agent instruction files from home down to the given directory.
 
@@ -368,11 +414,10 @@ def find_agent_files_in_tree(
     Used by both :func:`~gptme.prompts.prompt_workspace` at session start and the
     ``agents_md_inject`` hook mid-session when the CWD changes.
 
-    ``allow_vouching`` lets the owner of ``directory`` vouch for agent files
-    they own (see ``_is_loadable_agent_file``). Only the session-start walk
-    sets it, because the user chose that directory. A mid-session ``cd`` can
-    land in a directory another local user created, such as ``/tmp/build-xyz``,
-    and that user's ``AGENTS.md`` must not become system instructions.
+    ``vouching_workspace`` is the directory the session started in. Its owner
+    vouches for agent files they own inside its checkout (see
+    ``_vouching_dirs``). Session start and both mid-session hooks pass it, so
+    the same files load whichever way a directory is reached.
     """
     result: list[Path] = []
     home_dir = Path.home().resolve()
@@ -394,25 +439,7 @@ def find_agent_files_in_tree(
     # but users should be aware they may contain instructions not intended for gptme.
     _cross_tool_files = frozenset({".cursorrules", ".windsurfrules"})
 
-    # Directories whose owner may vouch for another owner's agent files: the
-    # target and, inside a git checkout, everything up to the checkout root.
-    # Shared ancestors above the checkout keep the current-user-or-root rule,
-    # and so does any ancestor owned by someone other than the target's owner:
-    # a `.git` in a shared parent another user owns must not make their
-    # AGENTS.md trusted for a project opened below it.
-    vouching_dirs: set[Path] = set()
-    if allow_vouching:
-        target_owner = _file_owner_uid(target)
-        vouching_dirs = {target}
-        for dir_path in reversed(dirs_to_check):
-            if _file_owner_uid(dir_path) != target_owner:
-                vouching_dirs = {target}
-                break
-            vouching_dirs.add(dir_path)
-            if (dir_path / ".git").exists():
-                break
-        else:
-            vouching_dirs = {target}
+    vouching_dirs = _vouching_dirs(target, vouching_workspace)
 
     for dir_path in dirs_to_check:
         for filename in AGENT_FILES:
@@ -508,7 +535,9 @@ def prompt_workspace(
     #    ~/.local/share/gptme/, so without this guard ~/AGENTS.md would still leak.
     if include_user_context:
         for agent_file in find_agent_files_in_tree(
-            workspace_resolved, exclude=seen_paths, allow_vouching=True
+            workspace_resolved,
+            exclude=seen_paths,
+            vouching_workspace=workspace_resolved,
         ):
             resolved = str(agent_file.resolve())
             agent_files.append(agent_file)

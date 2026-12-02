@@ -504,7 +504,9 @@ def on_cwd_changed(
     """
     try:
         new_files = find_agent_files_in_tree(
-            Path(new_cwd), exclude=_get_loaded_files(log)
+            Path(new_cwd),
+            exclude=_get_loaded_files(log),
+            vouching_workspace=workspace,
         )
         if not new_files:
             return

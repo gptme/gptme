@@ -1231,7 +1231,7 @@ def test_agent_file_owned_by_directory_owner_loads_when_running_as_root(
         return 0
 
     monkeypatch.setattr(workspace, "_file_owner_uid", owner)
-    found = workspace.find_agent_files_in_tree(project, allow_vouching=True)
+    found = workspace.find_agent_files_in_tree(project, vouching_workspace=project)
     assert own in found
     assert planted not in found
 
@@ -1301,7 +1301,7 @@ def test_checkout_root_agent_file_loads_from_a_subdirectory_as_root(
         return 1000 if r == planted.resolve() else 0
 
     monkeypatch.setattr(workspace, "_file_owner_uid", owner)
-    found = workspace.find_agent_files_in_tree(sub, allow_vouching=True)
+    found = workspace.find_agent_files_in_tree(sub, vouching_workspace=sub)
     assert root_rules in found
     assert planted not in found
 
@@ -1330,6 +1330,11 @@ def test_mid_session_walk_does_not_trust_a_foreign_directory_owner(
 
     monkeypatch.setattr(workspace, "_file_owner_uid", owner)
     assert planted not in workspace.find_agent_files_in_tree(build)
+    started = tmp_path / "project"
+    started.mkdir()
+    assert planted not in workspace.find_agent_files_in_tree(
+        build, vouching_workspace=started
+    )
 
 
 def test_git_in_shared_parent_owned_by_another_user_cannot_vouch(
@@ -1360,7 +1365,7 @@ def test_git_in_shared_parent_owned_by_another_user_cannot_vouch(
         return me if r in (project.resolve(), own.resolve()) else 0
 
     monkeypatch.setattr(workspace, "_file_owner_uid", owner)
-    found = workspace.find_agent_files_in_tree(project, allow_vouching=True)
+    found = workspace.find_agent_files_in_tree(project, vouching_workspace=project)
     assert own in found
     assert planted not in found
 
@@ -1412,3 +1417,141 @@ def test_agent_file_fifo_is_not_loaded(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
 
     assert find_agent_files_in_tree(project) == []
+
+
+@pytest.fixture
+def foreign_checkout(tmp_path: Path, monkeypatch):
+    """Root in a bind-mounted checkout owned by uid 1000.
+
+    Paths listed in the returned dict have that owner; every other path is uid 1000
+    inside the checkout and root outside it.
+    """
+    from gptme.prompts import workspace
+
+    if not hasattr(os, "getuid"):
+        pytest.skip("ownership checks are POSIX-only")
+    checkout = (tmp_path / "mnt" / "checkout").resolve()
+    sub = checkout / "pkg"
+    sub.mkdir(parents=True)
+    (checkout / ".git").mkdir()
+    (sub / "AGENTS.md").write_text("pkg rules")
+    (sub / "main.py").write_text("x = 1")
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "elsewhere-home")
+    monkeypatch.setattr(os, "getuid", lambda: 0)
+    owners: dict[Path, int] = {}
+
+    def owner(p: Path, *, follow_symlinks: bool = True) -> int:
+        r = p.resolve() if follow_symlinks else p.parent.resolve() / p.name
+        for q in (r, *r.parents):
+            if q in owners:
+                return owners[q]
+        return 1000 if r.is_relative_to(checkout) else 0
+
+    monkeypatch.setattr(workspace, "_file_owner_uid", owner)
+    return checkout, owners
+
+
+def test_subdirectory_rules_load_the_same_from_start_and_mid_session(
+    foreign_checkout, monkeypatch
+):
+    """Rules below the checkout load at startup, after `cd`, and on file access."""
+    from gptme.hooks.agents_md_inject import on_cwd_changed
+    from gptme.hooks.tool_target_instructions import on_tool_execute_post
+    from gptme.hooks.types import ToolExecutePostData
+    from gptme.logmanager import Log
+    from gptme.prompts import _loaded_agent_files_var
+    from gptme.prompts.workspace import find_agent_files_in_tree
+    from gptme.tools import ToolUse
+
+    checkout, _ = foreign_checkout
+    sub = checkout / "pkg"
+    rules = sub / "AGENTS.md"
+    assert find_agent_files_in_tree(sub, vouching_workspace=sub) == [rules]
+
+    def injected(msgs):
+        return any("pkg rules" in getattr(m, "content", "") for m in msgs)
+
+    _loaded_agent_files_var.set(set())
+    assert injected(on_cwd_changed(Log(), checkout, str(checkout), str(sub), None))
+
+    _loaded_agent_files_var.set(set())
+    use = ToolUse("read", [], None, kwargs={"path": str(sub / "main.py")})
+    assert injected(
+        on_tool_execute_post(
+            ToolExecutePostData(log=Log(), workspace=checkout, tool_use=use)
+        )
+    )
+    _loaded_agent_files_var.set(None)
+
+
+def test_starting_in_a_subdirectory_covers_the_whole_checkout(foreign_checkout):
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, _ = foreign_checkout
+    other = checkout / "docs"
+    other.mkdir()
+    assert find_agent_files_in_tree(checkout / "pkg", vouching_workspace=other) == [
+        checkout / "pkg" / "AGENTS.md"
+    ]
+
+
+def test_trust_does_not_leave_the_starting_checkout(foreign_checkout):
+    """The workspace owner's files elsewhere, and other owners' directories
+    elsewhere, get no exception."""
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    for name, uid in (("same-owner", 1000), ("other-owner", 1001)):
+        outside = checkout.parent / name
+        outside.mkdir()
+        (outside / "AGENTS.md").write_text("planted")
+        owners[outside] = uid
+        assert find_agent_files_in_tree(outside, vouching_workspace=checkout) == []
+
+
+def test_trust_stops_at_a_directory_the_owner_does_not_own(foreign_checkout):
+    """A third user's directory inside the checkout ends vouching, also for the
+    checkout owner's files below it."""
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    theirs = checkout / "cache"
+    below = theirs / "build"
+    below.mkdir(parents=True)
+    (theirs / "AGENTS.md").write_text("planted")
+    (below / "AGENTS.md").write_text("below")
+    owners[theirs] = 1001
+    owners[below] = 1000
+    assert find_agent_files_in_tree(below, vouching_workspace=checkout) == []
+
+
+def test_another_users_file_in_a_vouched_directory_is_skipped(foreign_checkout):
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    owners[checkout / "pkg" / "AGENTS.md"] = 1001
+    assert find_agent_files_in_tree(checkout / "pkg", vouching_workspace=checkout) == []
+
+
+def test_symlinked_directory_does_not_carry_trust_out(
+    foreign_checkout, requires_symlinks
+):
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    outside = checkout.parent / "outside"
+    outside.mkdir()
+    (outside / "AGENTS.md").write_text("planted")
+    owners[outside] = 1000
+    link = checkout / "link"
+    link.symlink_to(outside)
+    assert find_agent_files_in_tree(link, vouching_workspace=checkout) == []
+
+
+def test_no_session_workspace_means_no_vouching(foreign_checkout):
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, _ = foreign_checkout
+    assert find_agent_files_in_tree(checkout / "pkg") == []
+    gone = checkout.parent / "missing"
+    assert find_agent_files_in_tree(checkout / "pkg", vouching_workspace=gone) == []
