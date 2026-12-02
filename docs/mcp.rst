@@ -310,8 +310,11 @@ the default set would only add a second shell that bypasses the host's permissio
   ``provider/model``) and return the answer, for a second opinion, a cross-check or cheap fan-out.
   The model has no tools and cannot see your files, and the prompt is sent to that provider.
   Bounded: prompt up to 100,000 characters, ``max_tokens`` up to 8,000 (default 2,000),
-  ``timeout`` up to 600 s (default 120 s), answer truncated at 20,000 characters.
-- ``search_chats``: search past gptme conversation logs and return the matching excerpts.
+  ``timeout`` up to 600 s (default 120 s), answer truncated at 20,000 characters with the model's
+  reasoning left out, and at most 4 timed-out calls still running in the background.
+- ``search_chats``: search past gptme conversation logs and return the matching excerpts. Bounded:
+  up to 20 conversations, output truncated at 20,000 characters. The scan goes newest first and stops
+  after 30 s, returning what it found and saying that older conversations were not searched.
 
 The server is **session-backed**: one persistent gptme session per MCP connection, so the bash shell
 retains state, the Python REPL keeps variables, and file operations share a consistent working directory

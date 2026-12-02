@@ -10,15 +10,16 @@ restricted shell and no capability. The tools here are things a coding agent
   (GPT, Gemini, DeepSeek, local, ...) for a second opinion or cheap fan-out.
 - ``search_chats``: search past gptme conversations.
 
-Every tool is bounded in input size, output size and (for ``ask_model``) time
-and generated tokens, so a client cannot run up an unbounded bill or flood its
-own context.
+Every tool is bounded in output size and time, and ``ask_model`` also in input
+size, generated tokens and timed-out calls still running, so a client cannot run
+up an unbounded bill or flood its own context.
 """
 
 from __future__ import annotations
 
 import io
 import logging
+import re
 import sys
 import threading
 from contextlib import contextmanager
@@ -44,6 +45,11 @@ DEFAULT_SYSTEM = (
     "only from what the prompt contains."
 )
 HARD_MAX_RESULTS = 20
+# The scan holds the server's tool lock and grows with the history; return partial
+# results rather than leave the client waiting for its own timeout.
+SEARCH_TIMEOUT_S = 30
+# A timed-out provider call keeps running (and billing) in the background.
+MAX_RUNNING_CALLS = 4
 
 
 def _opt(value: str | None) -> str | None:
@@ -78,11 +84,20 @@ class _WallClockTimeout(Exception):
     """
 
 
+class _TooManyRunning(Exception):
+    """Raised when ``MAX_RUNNING_CALLS`` calls are already running."""
+
+
 _T = TypeVar("_T")
+
+_running_calls = threading.BoundedSemaphore(MAX_RUNNING_CALLS)
 
 
 def _run_with_timeout(fn: Callable[[], _T], timeout: float) -> _T:
     """Run ``fn`` in a daemon thread and wait at most ``timeout`` seconds.
+
+    The thread holds one of ``MAX_RUNNING_CALLS`` slots until ``fn`` really returns,
+    so a client retrying with a short timeout cannot pile up paid requests.
 
     A provider call cannot be cancelled, so the thread outlives a timeout. It is a
     daemon on purpose: ``ThreadPoolExecutor`` workers are joined at interpreter exit
@@ -96,9 +111,19 @@ def _run_with_timeout(fn: Callable[[], _T], timeout: float) -> _T:
             box["value"] = fn()
         except BaseException as e:  # re-raised in the caller below
             box["error"] = e
+        finally:
+            slots.release()
 
+    # Bound here so the slot always returns to the semaphore it was taken from.
+    slots = _running_calls
+    if not slots.acquire(blocking=False):
+        raise _TooManyRunning
     thread = threading.Thread(target=target, name="ask_model", daemon=True)
-    thread.start()
+    try:
+        thread.start()
+    except BaseException:
+        slots.release()
+        raise
     thread.join(timeout)
     if thread.is_alive():
         raise _WallClockTimeout
@@ -153,6 +178,54 @@ def _capture_thread_output(buffer: io.StringIO) -> Iterator[None]:
         yield
     finally:
         sys.stdout, sys.stderr = stdout, stderr
+
+
+_OPENER = re.compile(r"\s*<(think(?:ing)?)>")
+# Written by the Anthropic provider inside a block, just before its closing tag.
+_SIGNED_FOOTER = re.compile(
+    r"<!-- think-sig: chars=([0-9]{1,12}) crc32=([0-9a-f]{8}) -->\n</think(?:ing)?>"
+)
+# The rest of the closing line and blank lines, but not the answer's indentation.
+_SEPARATOR = re.compile(r"[ \t]*(?:\n(?:[ \t]*\n)*)?")
+
+
+def _reasoning_end(text: str, tag: str, start: int) -> int | None:
+    """Where the reasoning block whose opening tag ends at ``start`` is closed."""
+    if text.startswith("\n", start):
+        from ..llm.llm_anthropic import _thinking_checksum
+
+        # Signed blocks state their length, so they may quote anything.
+        for footer in _SIGNED_FOOTER.finditer(text, start):
+            body_end = start + 1 + int(footer[1])
+            if (
+                text.startswith("\n<!-- think-sig: ", body_end)
+                and body_end < footer.start()
+                and _thinking_checksum(text[start + 1 : body_end]) == footer[2]
+            ):
+                return footer.end()
+        # gptme writes the closing tag on its own line: one quoted inside a line of
+        # the reasoning does not end it.
+        own_line = re.compile(rf"\n</{tag}>(?=[ \t]*(?:\n|\Z))").search(text, start)
+        if own_line:
+            return own_line.end()
+    close = text.find(f"</{tag}>", start)
+    return None if close < 0 else close + len(f"</{tag}>")
+
+
+def _strip_reasoning(text: str) -> str:
+    """Drop leading reasoning, so it does not use up the caller's output budget.
+
+    Only closed blocks before the answer are dropped: a later or unclosed tag is
+    part of the answer itself.
+    """
+    pos = 0
+    while opener := _OPENER.match(text, pos):
+        end = _reasoning_end(text, opener[1], opener.end())
+        if end is None:
+            break
+        separator = _SEPARATOR.match(text, end)
+        pos = separator.end() if separator else end
+    return text[pos:]
 
 
 def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
@@ -219,9 +292,22 @@ def execute_ask_model(
     except _WallClockTimeout:
         yield from _text(f"Error: model did not answer within {timeout}s")
         return
+    except _TooManyRunning:
+        yield from _text(
+            f"Error: {MAX_RUNNING_CALLS} earlier calls timed out but are still "
+            "running; wait for them to finish or use a longer timeout"
+        )
+        return
     except Exception as e:
         logger.warning("ask_model failed", exc_info=True)
         yield from _text(f"Error: {type(e).__name__}: {e}")
+        return
+    answer = _strip_reasoning(answer)
+    if not answer.strip():
+        yield from _text(
+            f"Error: {model_name} returned no answer within {max_tokens} tokens "
+            f"(reasoning counts toward max_tokens, max {HARD_MAX_TOKENS})"
+        )
         return
     yield from _text(f"[{model_name}]\n{_truncate(answer)}")
 
@@ -250,7 +336,7 @@ def execute_search_chats(
 
     buf = io.StringIO()
     with _capture_thread_output(buf):
-        search_chats(query, max_results=max_results)
+        search_chats(query, max_results=max_results, timeout=SEARCH_TIMEOUT_S)
     yield from _text(_truncate(buf.getvalue().strip()) or "No results found")
 
 

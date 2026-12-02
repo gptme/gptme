@@ -8,6 +8,7 @@ import logging
 import statistics
 import sys
 import textwrap
+import time
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -90,6 +91,7 @@ def search_chats(
     sort: Literal["date", "count"] = "date",
     context_lines: int = 1,
     max_matches: int = 1,
+    timeout: float | None = None,
 ) -> None:
     """
     Search chat history by content.
@@ -103,6 +105,9 @@ def search_chats(
         system (bool): Whether to include system messages in the search.
         context_lines (int): Number of lines to show around each match.
         max_matches (int): Maximum number of matches to show per conversation.
+        timeout (float): Stop scanning after this many seconds and show what was
+            found so far (newest conversations are scanned first). Checked between
+            conversations. Default: no limit.
     """
     if not query.strip():
         print("Error: search query cannot be empty.", file=sys.stderr)
@@ -115,7 +120,18 @@ def search_chats(
 
     results: list[dict] = []
     scan_complete = True
+    scanned = 0
+    timeout_note = ""
+    deadline = None if timeout is None else time.monotonic() + timeout
     for conv in get_user_conversations(detail=False):
+        if deadline is not None and scanned and time.monotonic() >= deadline:
+            scan_complete = False
+            timeout_note = (
+                f"Search stopped after {timeout:g}s: only the {scanned} most recent "
+                "conversation(s) were searched, older ones may also match."
+            )
+            break
+        scanned += 1
         log_path = Path(conv.path)
         log_manager = LogManager.load(log_path, lock=False)
 
@@ -132,6 +148,9 @@ def search_chats(
             if sort == "date" and len(results) >= max_results:
                 scan_complete = False
                 break
+
+    if timeout_note:
+        print(timeout_note)
 
     if not results:
         print(f"No results found for query: '{query}'")
