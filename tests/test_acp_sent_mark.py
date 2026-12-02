@@ -171,3 +171,33 @@ def test_sent_mark_matches_a_microsecond_timestamp(tmp_path: Path):
     session_step._set_acp_prompt_sent(manager, prompt_id, True)
 
     assert _meta(manager)[0].get("acp_prompt_sent") is True
+
+
+def test_sent_mark_skips_untagged_prompt_when_the_key_is_ambiguous(tmp_path: Path):
+    """A copy holding one of two identical prompts is not attributed to either ID."""
+    manager = LogManager(logdir=tmp_path / "logs" / "acp-ambig")
+    timestamp = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    first = Message("user", "q", timestamp=timestamp)
+    second = Message("user", "q", timestamp=timestamp)
+    manager.append(first)
+    manager.append(second)
+    ids = session_step._acp_prompt_ids([first, second])
+    manager.create_view(
+        "compacted-001",
+        Log(
+            [
+                Message("system", "sum"),
+                replace(first, metadata={"acp_prompt_id": ids[0]}),
+                replace(second, metadata={"acp_prompt_id": ids[1]}),
+            ]
+        ),
+    )
+    # full history kept only the second prompt, untagged; the first was deleted
+    manager._branches["main"] = manager._branches["main"].replace(messages=[second])
+    manager.switch_view("compacted-001")
+
+    session_step._set_acp_prompt_sent(manager, ids[0], True)
+
+    manager.switch_to_master()
+    (meta,) = _meta(manager)
+    assert "acp_prompt_sent" not in meta

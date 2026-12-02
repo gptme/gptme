@@ -879,10 +879,18 @@ def _set_acp_prompt_sent(manager: LogManager, prompt_id: str, sent: bool) -> Non
     all (the ID was derived but never persisted, or compaction dropped the
     tagged copy), the timestamp+content key embedded in the ID identifies the
     prompt, so the mark still reaches it instead of silently doing nothing.
+
+    A key that appears twice in any copy is never used for an untagged match:
+    the ordinal that tells two identical prompts apart is not stored on an
+    untagged copy, so a copy holding one of them cannot be attributed to the
+    ID being marked. Marking it could skip a prompt the agent never saw.
     """
     keys: set[tuple[datetime, str]] = set()
+    ambiguous: set[tuple[datetime, str]] = set()
 
     def collect(copy: list[Message]) -> list[Message]:
+        counts = Counter((m.timestamp, m.content) for m in copy if m.role == "user")
+        ambiguous.update(key for key, n in counts.items() if n > 1)
         keys.update(
             (m.timestamp, m.content)
             for m in copy
@@ -910,6 +918,7 @@ def _set_acp_prompt_sent(manager: LogManager, prompt_id: str, sent: bool) -> Non
             untagged = (
                 stored is None
                 and counts[key] == 1
+                and key not in ambiguous
                 and (
                     key in keys
                     or (fallback_key is not None and _acp_prompt_key(m) == fallback_key)
