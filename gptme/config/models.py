@@ -26,6 +26,15 @@ logger = logging.getLogger(__name__)
 VALID_PROJECT_SYSTEM_PROMPTS = {"full", "short"}
 MAX_SCRIPT_HOOK_TIMEOUT = 300
 
+# env/header keys whose values are secrets in MCP server configs.
+# Keep in sync with conversation-config API redaction.
+MCP_SECRET_KEY_RE = re.compile(r"(?i)(api[_-]?key|secret|password|token|auth)")
+
+
+def is_mcp_secret_key(key: object) -> bool:
+    """Whether an MCP env/header key looks like a credential."""
+    return bool(MCP_SECRET_KEY_RE.search(str(key)))
+
 
 def _pop_object_section(config_data: dict, key: str) -> dict:
     """Pop a nested config section and require it to be an object."""
@@ -243,6 +252,95 @@ class MCPConfig:
             enabled_declared=enabled_declared,
             auto_start_declared=auto_start_declared,
         )
+
+
+def mcp_servers_by_name(*layers: MCPConfig | None) -> dict[str, MCPServerConfig]:
+    """First-wins map of server name → config across MCP layers.
+
+    Callers pass layers strongest-first (project, user).
+    """
+    result: dict[str, MCPServerConfig] = {}
+    for layer in layers:
+        if layer is None:
+            continue
+        for server in layer.servers:
+            if server.name not in result:
+                result[server.name] = server
+    return result
+
+
+def overlay_mcp_secrets(
+    server: MCPServerConfig, source: MCPServerConfig | None
+) -> MCPServerConfig:
+    """Copy secret env/headers from ``source`` onto ``server``.
+
+    Conversation snapshots used to freeze global MCP credentials. Runtime
+    merge overlays the current user/project secrets so rotation takes effect
+    without a sweep of old ``config.toml`` files. Conversation-only servers
+    (no matching global name) keep the values they stored.
+    """
+    if source is None:
+        return server
+    env = dict(server.env)
+    headers = dict(server.headers)
+    changed = False
+    for key, value in source.env.items():
+        if is_mcp_secret_key(key) and env.get(key) != value:
+            env[key] = value
+            changed = True
+    for key, value in source.headers.items():
+        if is_mcp_secret_key(key) and headers.get(key) != value:
+            headers[key] = value
+            changed = True
+    if not changed:
+        return server
+    return replace(server, env=env, headers=headers)
+
+
+def strip_inherited_mcp_secrets_dict(
+    mcp_dict: dict, global_by_name: dict[str, MCPServerConfig]
+) -> dict:
+    """Drop secret env/headers that a matching global MCP server already holds.
+
+    Used when persisting a conversation ``config.toml`` so leftover snapshots
+    stop retaining rotated API keys. Conversation-only servers are unchanged.
+    """
+    servers = mcp_dict.get("servers")
+    if not isinstance(servers, list):
+        return mcp_dict
+    new_servers: list = []
+    changed = False
+    for srv in servers:
+        if not isinstance(srv, dict):
+            new_servers.append(srv)
+            continue
+        name = srv.get("name")
+        source = global_by_name.get(name) if isinstance(name, str) else None
+        if source is None:
+            new_servers.append(srv)
+            continue
+        srv = dict(srv)
+        for field_name, source_values in (
+            ("env", source.env),
+            ("headers", source.headers),
+        ):
+            values = srv.get(field_name)
+            if not isinstance(values, dict):
+                continue
+            stripped = {
+                k: v
+                for k, v in values.items()
+                if not (is_mcp_secret_key(k) and k in source_values)
+            }
+            if stripped != values:
+                srv[field_name] = stripped
+                changed = True
+        new_servers.append(srv)
+    if not changed:
+        return mcp_dict
+    result = dict(mcp_dict)
+    result["servers"] = new_servers
+    return result
 
 
 @dataclass

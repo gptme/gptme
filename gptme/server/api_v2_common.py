@@ -3,13 +3,13 @@ Common types and utilities for the gptme server API.
 """
 
 import os
-import re
 from pathlib import Path
 from typing import Literal, TypedDict
 
 import flask
 from typing_extensions import NotRequired
 
+from ..config.models import MCP_SECRET_KEY_RE
 from ..message import Message
 from ..util.conversation_ids import conversation_id_error
 from ..util.uri import URI, is_uri
@@ -24,7 +24,7 @@ _BRANCH_SUFFIX_LEN = len(
 _REDACT_SENTINEL = "***"
 
 # env/header keys whose values are secrets in MCP server configs.
-_MCP_SECRET_KEY_RE = re.compile(r"(?i)(api[_-]?key|secret|password|token|auth)")
+_MCP_SECRET_KEY_RE = MCP_SECRET_KEY_RE
 
 
 def _redact_mcp_secret_values(values: dict) -> dict:
@@ -38,9 +38,9 @@ def _redact_mcp_secret_values(values: dict) -> dict:
 def _redact_conversation_config(config: dict) -> dict:
     """Redact secret MCP env/header values in a ``ChatConfig.to_dict()`` result.
 
-    New conversations snapshot the user/project ``[mcp]`` servers into their
-    config, so without this the conversation config endpoints and
-    ``config_changed`` events would return the secrets that
+    Conversation config may still hold an explicit or leftover ``[mcp]``
+    block. Without this, the conversation config endpoints and
+    ``config_changed`` events would return secrets that
     ``GET /api/v2/user/config/mcp`` masks.
     """
     mcp = config.get("mcp")

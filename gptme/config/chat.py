@@ -35,9 +35,11 @@ from .models import (
     MCPConfig,
     _drop_malformed_env_entries,
     _stringify_env,
+    mcp_servers_by_name,
+    strip_inherited_mcp_secrets_dict,
 )
 from .project import get_project_config
-from .user import _back_up_before_reencoding, _read_config_text
+from .user import _back_up_before_reencoding, _read_config_text, load_user_config
 
 if TYPE_CHECKING:
     from ..tools.base import ToolFormat
@@ -480,6 +482,16 @@ class ChatConfig:
         chat_config_path = self._logdir / "config.toml"
 
         config_dict = self.to_dict()
+        mcp_dict = config_dict.get("mcp")
+        if isinstance(mcp_dict, dict):
+            project = get_project_config(self.workspace)
+            config_dict["mcp"] = strip_inherited_mcp_secrets_dict(
+                mcp_dict,
+                mcp_servers_by_name(
+                    project.mcp if project else None,
+                    load_user_config().mcp,
+                ),
+            )
 
         # Load existing config as TOMLDocument to preserve formatting/comments
         if chat_config_path.exists():

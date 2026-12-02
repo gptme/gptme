@@ -711,6 +711,18 @@ def _read_user_config_file_text() -> str:
 _config_write_lock = threading.Lock()
 
 
+def _mcp_patch_is_inherit_default(mcp: MCPConfig | None) -> bool:
+    """Whether a PATCH mcp block is the webui empty-form default.
+
+    New conversations no longer snapshot global MCP (#5467). Saving unrelated
+    conversation settings used to send ``enabled=false, servers=[]``, which
+    would persist an override that disables inherited user/project MCP.
+    """
+    if mcp is None:
+        return True
+    return not mcp.enabled and not mcp.auto_start and not mcp.servers
+
+
 def _mcp_config_response(mcp: MCPConfig) -> dict:
     """Serialize ``[mcp]`` for the API, redacting secret env/header values."""
     _redact = _redact_mcp_secret_values
@@ -2223,10 +2235,10 @@ def api_conversation_put(conversation_id: str):
     log = LogManager.load(logdir=logdir, initial_msgs=msgs, create=True)
     log.write()
 
-    if not chat_config.mcp:
-        # load from user or project config
-        config = Config.from_workspace(chat_config.workspace)
-        chat_config.mcp = config.mcp
+    # Do not snapshot user/project MCP into the conversation config.toml:
+    # that copied global env/headers secrets onto disk (#5467). Config.mcp
+    # already merges those layers at runtime, so omitted chat.mcp follows
+    # rotations. Explicit request mcp is still persisted above.
 
     # Save the chat config
     chat_config.save()
@@ -3531,6 +3543,11 @@ def api_conversation_config_patch(conversation_id: str):
             request_config = ChatConfig.from_dict(req_json)
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
+
+        if _mcp_patch_is_inherit_default(request_config.mcp):
+            stored_mcp = ChatConfig.from_logdir(logdir, create_workspace=False).mcp
+            if stored_mcp is None:
+                request_config.mcp = None
 
         # Enforce workspace containment: a PATCH must not *redirect* the agent of
         # an existing conversation outside the conversation's logdir.

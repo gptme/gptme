@@ -13,6 +13,7 @@ from gptme.config import (
     ChatConfig,
     Config,
     MCPConfig,
+    MCPServerConfig,
     ModelConfig,
     ProjectConfig,
     UserConfig,
@@ -550,6 +551,116 @@ def test_mcp_config_loaded_in_correct_priority(tmp_path):
     assert my_server_4.command == "server-command-4"
     assert my_server_4.args == ["--arg4", "--arg5"]
     assert my_server_4.env == {"API_KEY": "your-key-4"}
+
+
+def test_chat_mcp_late_binds_global_secrets(tmp_path: Path, monkeypatch):
+    """A leftover conversation snapshot must follow user/project secret rotation.
+
+    Identity fields (command, enabled, non-secret env) stay on the chat layer;
+    secret env/headers for a matching global server come from that layer.
+    """
+    import gptme.config.user as user_mod
+
+    user_config = tmp_path / "config.toml"
+    user_config.write_text(
+        default_user_config
+        + """
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "search"
+enabled = true
+command = "uvx"
+args = ["mcp-search"]
+env = { SEARCH_API_KEY = "rotated-key", REGION = "us" }
+"""
+    )
+    monkeypatch.setattr(user_mod, "config_path", str(user_config))
+
+    chat = ChatConfig(
+        workspace=tmp_path,
+        mcp=MCPConfig(
+            enabled=True,
+            servers=[
+                MCPServerConfig(
+                    name="search",
+                    command="uvx",
+                    args=["mcp-search"],
+                    env={"SEARCH_API_KEY": "stale-key", "REGION": "eu"},
+                ),
+                MCPServerConfig(
+                    name="local-only",
+                    command="echo",
+                    env={"API_KEY": "conversation-secret"},
+                ),
+            ],
+        ),
+    )
+    config = Config(user=load_user_config(str(user_config)), chat=chat)
+    search = next(s for s in config.mcp.servers if s.name == "search")
+    assert search.env["SEARCH_API_KEY"] == "rotated-key"
+    assert search.env["REGION"] == "eu"
+    local = next(s for s in config.mcp.servers if s.name == "local-only")
+    assert local.env["API_KEY"] == "conversation-secret"
+
+
+def test_chat_mcp_save_strips_inherited_secrets(tmp_path: Path, monkeypatch):
+    """Saving a leftover snapshot must drop global secrets from config.toml."""
+    import gptme.config.user as user_mod
+
+    user_config = tmp_path / "config.toml"
+    user_config.write_text(
+        default_user_config
+        + """
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "search"
+command = "uvx"
+env = { SEARCH_API_KEY = "user-key", REGION = "eu" }
+"""
+    )
+    monkeypatch.setattr(user_mod, "config_path", str(user_config))
+
+    logdir = tmp_path / "chat"
+    logdir.mkdir()
+    chat = ChatConfig(
+        _logdir=logdir,
+        workspace=logdir / "workspace",
+        mcp=MCPConfig(
+            enabled=True,
+            servers=[
+                MCPServerConfig(
+                    name="search",
+                    command="uvx",
+                    env={"SEARCH_API_KEY": "stale-key", "REGION": "eu"},
+                ),
+                MCPServerConfig(
+                    name="local-only",
+                    command="echo",
+                    env={"API_KEY": "conversation-secret"},
+                ),
+            ],
+        ),
+    )
+    chat.save()
+    saved = (logdir / "config.toml").read_text()
+    assert "stale-key" not in saved
+    assert "user-key" not in saved
+    assert "conversation-secret" in saved
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    search = next(s for s in stored.mcp.servers if s.name == "search")
+    assert "SEARCH_API_KEY" not in search.env
+    assert search.env["REGION"] == "eu"
+    local = next(s for s in stored.mcp.servers if s.name == "local-only")
+    assert local.env["API_KEY"] == "conversation-secret"
+
+    merged = Config(user=load_user_config(str(user_config)), chat=stored)
+    merged_search = next(s for s in merged.mcp.servers if s.name == "search")
+    assert merged_search.env["SEARCH_API_KEY"] == "user-key"
 
 
 def test_project_mcp_partial_layer_inherits_user_toggles(tmp_path: Path):
