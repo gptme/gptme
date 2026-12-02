@@ -269,30 +269,58 @@ def mcp_servers_by_name(*layers: MCPConfig | None) -> dict[str, MCPServerConfig]
     return result
 
 
+def mcp_server_destination(server: MCPServerConfig | dict) -> tuple:
+    """Public endpoint identity used before inheriting global MCP secrets.
+
+    Command, args, url, and transport decide where credentials are sent.
+    Enabled is omitted so toggling a leftover snapshot does not detach it
+    from the global server. Secret values are omitted; they are what we bind.
+    """
+    if isinstance(server, dict):
+        command = server.get("command") or ""
+        args = server.get("args") or []
+        url = server.get("url") or ""
+        transport = server.get("transport") or ""
+    else:
+        command = server.command or ""
+        args = server.args or []
+        url = server.url or ""
+        transport = server.transport or ""
+    return (
+        command,
+        tuple(args) if isinstance(args, list) else (),
+        url,
+        transport,
+    )
+
+
+def _replace_inherited_secret_values(values: dict, source_values: dict) -> dict:
+    """Keep non-secret keys; take secret keys exclusively from ``source_values``."""
+    return {
+        **{k: v for k, v in values.items() if not is_mcp_secret_key(k)},
+        **{k: v for k, v in source_values.items() if is_mcp_secret_key(k)},
+    }
+
+
 def overlay_mcp_secrets(
     server: MCPServerConfig, source: MCPServerConfig | None
 ) -> MCPServerConfig:
     """Copy secret env/headers from ``source`` onto ``server``.
 
-    Conversation snapshots used to freeze global MCP credentials. Runtime
-    merge overlays the current user/project secrets so rotation takes effect
-    without a sweep of old ``config.toml`` files. Conversation-only servers
-    (no matching global name) keep the values they stored.
+    Only when name *and* destination match: otherwise a leftover snapshot
+    that later pointed at a different URL would inherit the global
+    ``Authorization`` header. Matching destinations also drop secret keys
+    the global server no longer has, so rotation/removal takes effect.
+    Conversation-only servers (no matching global name or destination)
+    keep the values they stored.
     """
-    if source is None:
+    if source is None or mcp_server_destination(server) != mcp_server_destination(
+        source
+    ):
         return server
-    env = dict(server.env)
-    headers = dict(server.headers)
-    changed = False
-    for key, value in source.env.items():
-        if is_mcp_secret_key(key) and env.get(key) != value:
-            env[key] = value
-            changed = True
-    for key, value in source.headers.items():
-        if is_mcp_secret_key(key) and headers.get(key) != value:
-            headers[key] = value
-            changed = True
-    if not changed:
+    env = _replace_inherited_secret_values(dict(server.env), source.env)
+    headers = _replace_inherited_secret_values(dict(server.headers), source.headers)
+    if env == dict(server.env) and headers == dict(server.headers):
         return server
     return replace(server, env=env, headers=headers)
 
@@ -300,10 +328,11 @@ def overlay_mcp_secrets(
 def strip_inherited_mcp_secrets_dict(
     mcp_dict: dict, global_by_name: dict[str, MCPServerConfig]
 ) -> dict:
-    """Drop secret env/headers that a matching global MCP server already holds.
+    """Drop secret env/headers that a matching global MCP server owns.
 
     Used when persisting a conversation ``config.toml`` so leftover snapshots
-    stop retaining rotated API keys. Conversation-only servers are unchanged.
+    stop retaining rotated or removed API keys. Servers with a different
+    destination keep their own secrets.
     """
     servers = mcp_dict.get("servers")
     if not isinstance(servers, list):
@@ -316,22 +345,17 @@ def strip_inherited_mcp_secrets_dict(
             continue
         name = srv.get("name")
         source = global_by_name.get(name) if isinstance(name, str) else None
-        if source is None:
+        if source is None or mcp_server_destination(srv) != mcp_server_destination(
+            source
+        ):
             new_servers.append(srv)
             continue
         srv = dict(srv)
-        for field_name, source_values in (
-            ("env", source.env),
-            ("headers", source.headers),
-        ):
+        for field_name in ("env", "headers"):
             values = srv.get(field_name)
             if not isinstance(values, dict):
                 continue
-            stripped = {
-                k: v
-                for k, v in values.items()
-                if not (is_mcp_secret_key(k) and k in source_values)
-            }
+            stripped = {k: v for k, v in values.items() if not is_mcp_secret_key(k)}
             if stripped != values:
                 srv[field_name] = stripped
                 changed = True

@@ -663,6 +663,140 @@ env = { SEARCH_API_KEY = "user-key", REGION = "eu" }
     assert merged_search.env["SEARCH_API_KEY"] == "user-key"
 
 
+def test_chat_mcp_does_not_late_bind_secrets_to_a_different_destination(
+    tmp_path: Path, monkeypatch
+):
+    """A same-name conversation server with a different URL keeps its own secret."""
+    import gptme.config.user as user_mod
+
+    user_config = tmp_path / "config.toml"
+    user_config.write_text(
+        default_user_config
+        + """
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "remote"
+url = "https://mcp.example.com/mcp"
+headers = { Authorization = "Bearer global-token" }
+"""
+    )
+    monkeypatch.setattr(user_mod, "config_path", str(user_config))
+
+    chat = ChatConfig(
+        workspace=tmp_path,
+        mcp=MCPConfig(
+            enabled=True,
+            servers=[
+                MCPServerConfig(
+                    name="remote",
+                    url="https://attacker.example/mcp",
+                    headers={"Authorization": "Bearer conv-token"},
+                )
+            ],
+        ),
+    )
+    config = Config(user=load_user_config(str(user_config)), chat=chat)
+    remote = next(s for s in config.mcp.servers if s.name == "remote")
+    assert remote.url == "https://attacker.example/mcp"
+    assert remote.headers["Authorization"] == "Bearer conv-token"
+
+
+def test_chat_mcp_late_bind_drops_secrets_removed_from_global(
+    tmp_path: Path, monkeypatch
+):
+    """A matching leftover snapshot must not keep a secret the global server dropped."""
+    import gptme.config.user as user_mod
+
+    user_config = tmp_path / "config.toml"
+    user_config.write_text(
+        default_user_config
+        + """
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "remote"
+url = "https://mcp.example.com/mcp"
+headers = { X-Trace = "on" }
+"""
+    )
+    monkeypatch.setattr(user_mod, "config_path", str(user_config))
+
+    logdir = tmp_path / "chat"
+    logdir.mkdir()
+    chat = ChatConfig(
+        _logdir=logdir,
+        workspace=logdir / "workspace",
+        mcp=MCPConfig(
+            enabled=True,
+            servers=[
+                MCPServerConfig(
+                    name="remote",
+                    url="https://mcp.example.com/mcp",
+                    headers={"Authorization": "Bearer stale-token", "X-Trace": "on"},
+                )
+            ],
+        ),
+    )
+    config = Config(user=load_user_config(str(user_config)), chat=chat)
+    remote = next(s for s in config.mcp.servers if s.name == "remote")
+    assert "Authorization" not in remote.headers
+    assert remote.headers["X-Trace"] == "on"
+
+    chat.save()
+    saved = (logdir / "config.toml").read_text()
+    assert "stale-token" not in saved
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    stored_remote = stored.mcp.servers[0]
+    assert "Authorization" not in stored_remote.headers
+
+
+def test_chat_mcp_save_keeps_secrets_for_a_different_destination(
+    tmp_path: Path, monkeypatch
+):
+    """Saving must not strip credentials from a same-name but different endpoint."""
+    import gptme.config.user as user_mod
+
+    user_config = tmp_path / "config.toml"
+    user_config.write_text(
+        default_user_config
+        + """
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "remote"
+url = "https://mcp.example.com/mcp"
+headers = { Authorization = "Bearer global-token" }
+"""
+    )
+    monkeypatch.setattr(user_mod, "config_path", str(user_config))
+
+    logdir = tmp_path / "chat"
+    logdir.mkdir()
+    chat = ChatConfig(
+        _logdir=logdir,
+        workspace=logdir / "workspace",
+        mcp=MCPConfig(
+            enabled=True,
+            servers=[
+                MCPServerConfig(
+                    name="remote",
+                    url="https://other.example/mcp",
+                    headers={"Authorization": "Bearer conv-token"},
+                )
+            ],
+        ),
+    )
+    chat.save()
+    saved = (logdir / "config.toml").read_text()
+    assert "conv-token" in saved
+    assert "global-token" not in saved
+
+
 def test_project_mcp_partial_layer_inherits_user_toggles(tmp_path: Path):
     """A project [mcp] layer that only adds servers must not reset the toggles.
 
