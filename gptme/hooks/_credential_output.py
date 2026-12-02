@@ -442,9 +442,16 @@ def _unwrap_parallel(args: list[str]) -> list[str] | None:
     # We model one input per job, not batches or Cartesian/linked sources.
     # Those modes are safe for ordinary data consumers, but not runners whose
     # executable/script can be assembled from several input words.
-    source_count = len(separators) + sum(
-        option in {"-a", "--arg-file"} for option, _ in options
-    )
+    source_count = sum(option in {"-a", "--arg-file"} for option, _ in options)
+    file_source = False
+    for word in sources:
+        if word in _PARALLEL_SOURCES:
+            file_source = word.startswith("::::")
+            if not file_source:
+                source_count += 1
+        elif file_source:
+            # Each file after one `::::` is a distinct source, not one batch.
+            source_count += 1
     grouped = source_count > 1 or any(
         option
         in {
