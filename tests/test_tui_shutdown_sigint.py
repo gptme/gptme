@@ -42,11 +42,27 @@ def test_reflexive_ctrl_c_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
         os.kill(os.getpid(), signal.SIGINT)
 
 
-def test_previous_handler_restored(monkeypatch: pytest.MonkeyPatch) -> None:
-    _pin_clock(monkeypatch)
-    previous = signal.getsignal(signal.SIGINT)
+def test_after_cleanup_grace_holds_then_previous_handler_returns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr(tui_main.time, "monotonic", lambda: now[0])
+    calls: list[int] = []
+
+    def previous(signum: int, frame: object) -> None:
+        calls.append(signum)
+
+    signal.signal(signal.SIGINT, previous)
     with tui_main._quiet_sigint_during_shutdown():
-        assert signal.getsignal(signal.SIGINT) is not previous
+        pass
+    # Between cleanup and the interpreter's shutdown hook (sys.exit unwinding),
+    # a reflexive press is still ignored.
+    os.kill(os.getpid(), signal.SIGINT)
+    assert calls == []
+    # After the grace period the previous handler is back and gets the press.
+    now[0] += tui_main.SHUTDOWN_SIGINT_GRACE_S + 1
+    os.kill(os.getpid(), signal.SIGINT)
+    assert calls == [signal.SIGINT]
     assert signal.getsignal(signal.SIGINT) is previous
 
 

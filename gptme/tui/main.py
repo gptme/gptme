@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import click
 
@@ -144,6 +144,29 @@ def _register_shutdown_hook(fn: Callable[[], None]) -> None:
     atexit.register(fn)
 
 
+def _handing_back_sigint(previous: Any, start: float) -> Callable[[int, Any], None]:
+    """A handler that finishes the grace period, then hands Ctrl+C back.
+
+    Installed when session-end cleanup is over. Restoring ``previous``
+    outright would leave the rest of a normal exit (``sys.exit`` unwinding up
+    to the interpreter's shutdown hook) unprotected; this keeps ignoring
+    reflexive presses until the grace period ends, then reinstalls
+    ``previous`` and lets it handle the press, so in-process callers of
+    ``main()`` get their own Ctrl+C behavior back.
+    """
+
+    def handler(signum: int, frame: Any) -> None:
+        if time.monotonic() - start < SHUTDOWN_SIGINT_GRACE_S:
+            return
+        signal.signal(signal.SIGINT, previous)
+        if callable(previous):
+            previous(signum, frame)
+        elif previous != signal.SIG_IGN:  # SIG_DFL or unknown: default action
+            os.kill(os.getpid(), signal.SIGINT)
+
+    return handler
+
+
 @contextmanager
 def _quiet_sigint_during_shutdown() -> Iterator[None]:
     """Keep extra Ctrl+C presses from breaking gptme-tui's shutdown.
@@ -151,16 +174,19 @@ def _quiet_sigint_during_shutdown() -> Iterator[None]:
     While the app runs, Textual reads Ctrl+C as a key. Once ``app.run()``
     returns the terminal is back in cooked mode, so the extra presses people
     make while quitting raise KeyboardInterrupt in teardown: session-end hooks
-    get cut short, and during interpreter finalization Python prints an
+    get cut short, and during interpreter shutdown Python prints an
     "Exception ignored in WeakSet._remove" traceback.
 
-    Inside the block (session-end cleanup) a quiet handler is active, and the
-    previous handler is restored on exit, so in-process callers of ``main()``
-    get their own Ctrl+C handling back. A shutdown hook re-installs a quiet
-    handler for interpreter shutdown only (thread joins and finalization). Both are Python-level handlers
+    Inside the block (session-end cleanup) presses in the grace period are
+    ignored and a later one unwinds with ``SystemExit(130)``. After the block,
+    presses are still ignored until the grace period ends and then go to the
+    previous handler, so in-process callers of ``main()`` get their own Ctrl+C
+    handling back. A shutdown hook installs a quiet handler for interpreter
+    shutdown (thread joins and finalization). All are Python-level handlers
     (unlike SIG_IGN), so they reset on exec and /restart starts normally.
     """
     global _exit_handler_registered
+    start = time.monotonic()
     try:
         previous = signal.signal(signal.SIGINT, _shutdown_sigint_handler(hard=False))
     except ValueError:  # not the main thread (e.g. embedded); leave as is
@@ -172,7 +198,7 @@ def _quiet_sigint_during_shutdown() -> Iterator[None]:
     try:
         yield
     finally:
-        signal.signal(signal.SIGINT, previous)
+        signal.signal(signal.SIGINT, _handing_back_sigint(previous, start))
 
 
 def _finish_session(app: "GptmeApp", conversation_name: str) -> None:
