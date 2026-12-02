@@ -45,8 +45,10 @@ _CHECKPOINT_INTRO_RE = re.compile(
     rf"^{re.escape(_CHECKPOINT_INTRO_PREFIX)} .+:$", re.DOTALL
 )
 _CONTEXT_FILE_PREFIX = "Context file `"
+# The fence length varies: md_codeblock grows it past any backtick run in the
+# content, so match the closing fence by backreference.
 _CONTEXT_FILE_RE = re.compile(
-    rf"^{re.escape(_CONTEXT_FILE_PREFIX)}[^`\n]+`:\n````[^\n]*\n.*\n````$",
+    rf"^{re.escape(_CONTEXT_FILE_PREFIX)}[^`\n]+`:\n(`{{3,}})[^\n]*\n.*\n\1$",
     re.DOTALL,
 )
 _COMPACTION_ARTIFACT_META = "compaction_artifact"

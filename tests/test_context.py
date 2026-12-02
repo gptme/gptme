@@ -1262,3 +1262,33 @@ def test_include_paths_url_label_counts_toward_budget(monkeypatch, prompt):
     monkeypatch.setattr(context, "INCLUDE_PATHS_MAX_CONTENT", len(raw) + 10)
     _, expanded, _ = _expand_url_offline(monkeypatch, body, prompt=prompt)
     assert body not in expanded.content
+
+
+@pytest.mark.parametrize(
+    ("content", "expected_fence"),
+    [
+        ("plain text", "````"),
+        ("```python\nprint(1)\n```", "````"),
+        ("````\ninner\n````", "`````"),
+        ("`````\nfive\n`````", "``````"),
+    ],
+)
+def test_md_codeblock_fence_outlives_inner_backticks(content, expected_fence):
+    """The fence must be longer than any backtick run in the content.
+
+    A fixed four-backtick fence only moves the original bug: a Markdown file
+    that shows fence syntax (or nests code blocks) with four or more backticks
+    still closes the block early under CommonMark.
+    """
+    from markdown_it import MarkdownIt
+
+    from gptme.util import context
+
+    block = context.md_codeblock("", content)
+    assert block.startswith(expected_fence + "\n")
+    assert block.endswith("\n" + expected_fence)
+    # The whole payload must parse as exactly one fenced block.
+    tokens = MarkdownIt("commonmark").parse(block)
+    fences = [t for t in tokens if t.type == "fence"]
+    assert len(fences) == 1
+    assert fences[0].markup == expected_fence
