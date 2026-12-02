@@ -723,7 +723,9 @@ def _acp_prompt_ids(prompts: list[Message], taken: Iterable[str] = ()) -> list[s
     return ids
 
 
-def _assign_acp_prompt_ids(messages: list[Message]) -> tuple[list[Message], bool]:
+def _assign_acp_prompt_ids(
+    messages: list[Message], taken: Iterable[str] = ()
+) -> tuple[list[Message], bool]:
     """Return ``messages`` with every ACP prompt's identity persisted.
 
     Called under the conversation reservation before the answered cursor is
@@ -732,11 +734,18 @@ def _assign_acp_prompt_ids(messages: list[Message]) -> tuple[list[Message], bool
     message changed. Changed prompts are replaced rather than mutated: the
     log's append detection compares message identity, so an in-place metadata
     edit would never be rewritten to the transcript.
+
+    ``taken`` adds IDs that other stored copies' replies still reference, so a
+    compacted view cannot assign (and then copy) an ID that full history
+    already uses for a deleted prompt's reply.
     """
     prompts = _acp_prompts(messages)
     prompt_ids = {
         id(m): pid
-        for m, pid in zip(prompts, _acp_prompt_ids(prompts, _acp_reply_ids(messages)))
+        for m, pid in zip(
+            prompts,
+            _acp_prompt_ids(prompts, set(taken) | _acp_reply_ids(messages)),
+        )
     }
     changed = False
     updated: list[Message] = []
@@ -762,8 +771,20 @@ def _persist_acp_prompt_ids(manager: LogManager) -> None:
     in the other copies are matched by timestamp and content, since each copy
     holds its own message objects. This runs even when no ID is new: logs
     saved before IDs were copied can hold a tagged view and an untagged branch.
+
+    Reply IDs from every stored copy are reserved before assignment, so a view
+    that summarised a reply away cannot reuse that reply's ID and copy it onto
+    a replacement prompt in full history. A copied ID is also skipped when
+    that copy's replies already reference it.
     """
-    messages, changed = _assign_acp_prompt_ids(manager.log.messages)
+    taken: set[str] = set()
+
+    def collect_reply_ids(copy: list[Message]) -> list[Message]:
+        taken.update(_acp_reply_ids(copy))
+        return copy
+
+    manager.map_logs(collect_reply_ids, write=False)
+    messages, changed = _assign_acp_prompt_ids(manager.log.messages, taken)
     if changed:
         # The active log gets its IDs by position, as before.
         manager.log = manager.log.replace(messages=messages)
@@ -780,13 +801,20 @@ def _persist_acp_prompt_ids(manager: LogManager) -> None:
         # Identical prompts (same timestamp and content) are ambiguous within
         # a copy, even if the view kept only one of them: leave those to be
         # derived on that copy rather than give both one ID. A stored ID is
-        # never replaced.
+        # never replaced. Skip an ID this copy's replies already reference:
+        # the view cannot see a compacted-away reply, so it may still hold
+        # that ID from before reservation was shared across copies.
         counts = Counter((m.timestamp, m.content) for m in copy if m.role == "user")
+        reserved = _acp_reply_ids(copy)
         tagged = []
         for m in copy:
             key = (m.timestamp, m.content)
             prompt_id = ids.get(key) if m.role == "user" and counts[key] == 1 else None
-            if prompt_id is None or (m.metadata or {}).get("acp_prompt_id"):
+            if (
+                prompt_id is None
+                or (m.metadata or {}).get("acp_prompt_id")
+                or prompt_id in reserved
+            ):
                 tagged.append(m)
             else:
                 tagged.append(
@@ -858,9 +886,9 @@ def _save_revoked_acp_reply(
     prompt_key = _acp_prompt_key(messages[prompt_index])
 
     def is_prompt(m: Message) -> bool:
-        # Prompt IDs are saved only in the active log, so under a compacted
-        # view the branch copy holds this prompt untagged: match it there by
-        # the timestamp+content key its ID was derived from.
+        # Prompt IDs are copied to other logs, but a copy can still hold this
+        # prompt untagged (ambiguous duplicates, or a reply already using the
+        # ID): match it there by the timestamp+content key its ID came from.
         if m.role != "user":
             return False
         stored = (m.metadata or {}).get("acp_prompt_id")
