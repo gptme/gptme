@@ -611,18 +611,15 @@ def api_conversation_step(conversation_id: str):
         model_changed = bool(model) and model != chat_config.model
         effort_reset = False
         if (use_acp or session.use_acp) and chat_config.reasoning_effort:
-            if effort_provided or not model_changed:
+            # Only an explicit selection conflicts with the transport. An
+            # inherited effort is left saved for clients on other transports
+            # (validation below still clears it if the new model cannot carry it).
+            if effort_provided:
                 return flask.jsonify(
                     {
                         "error": "Reasoning effort selection is not supported by the ACP transport; select Default."
                     }
                 ), 400
-            # An ACP step cannot carry an effort, and keeping the inherited one
-            # would make the next ACP step (which sends no model) fail with the
-            # 400 above. A model-only switch therefore clears it, like the
-            # unrepresentable-effort reset below.
-            chat_config.reasoning_effort = ""
-            effort_reset = True
         effective_model = model or chat_config.model
         if not effective_model:
             default = get_default_model()
@@ -648,9 +645,9 @@ def api_conversation_step(conversation_id: str):
                 validate_reasoning_effort(resolved_model, chat_config.reasoning_effort)
             except ValueError as exc:
                 # An explicit selection is always validated strictly. An inherited
-                # one is cleared when a model-only switch makes it unrepresentable,
-                # so clients that send only `model` are not stuck on a 400.
-                if effort_provided or not model_changed:
+                # one is cleared when it is unrepresentable for the resolved model,
+                # so clients that never set it are not stuck on a 400.
+                if effort_provided:
                     return flask.jsonify({"error": str(exc)}), 400
                 chat_config.reasoning_effort = ""
                 effort_reset = True
