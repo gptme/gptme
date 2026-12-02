@@ -314,7 +314,11 @@ def md_codeblock(lang: str | Path, content: str) -> str:
     nested code blocks — stays inside a single block instead of closing it
     early.
     """
-    longest_run = max((len(m) for m in re.findall(r"`+", content)), default=0)
+    longest_run = (
+        max((len(m) for m in re.findall(r"`+", content)), default=0)
+        if "`" in content
+        else 0
+    )
     fence = "`" * max(4, longest_run + 1)
     return f"{fence}{lang}\n{content}\n{fence}"
 
@@ -957,7 +961,11 @@ def _iter_discovered_paths(
     # reference between them. A longer closing fence is allowed, and the closing
     # line may end in CRLF — without the optional ``\r`` the block is not
     # stripped at all and its ``@path`` lines are treated as attachment requests.
-    re_codeblock = r"(?m)^(`{3,})[^\n]*\n(?:[^\n]*\n)*?\1`*[ \t]*\r?$"
+    # CommonMark allows up to three spaces of indentation before either fence.
+    re_codeblock = (
+        r"(?m)^[ \t]{0,3}(`{3,})[^\n]*\n"
+        r"(?:[^\n]*\n)*?[ \t]{0,3}\1`*[ \t]*\r?$"
+    )
     assert re.match(re_codeblock, md_codeblock("test", "test")), (
         "Code block regex should match the md_codeblock format"
     )
@@ -972,6 +980,9 @@ def _iter_discovered_paths(
     )
     assert re.match(re_codeblock, "```\r\n@src/private.py\r\n```\r\n"), (
         "Code block regex should strip CRLF-fenced blocks"
+    )
+    assert re.match(re_codeblock, "  ```\n@src/private.py\n  ```\n"), (
+        "Code block regex should strip up to three spaces of fence indentation"
     )
 
     content_no_codeblocks = re.sub(re_codeblock, "", content)
