@@ -2,7 +2,9 @@
 
 import logging
 import os
+import signal
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -83,6 +85,35 @@ def _print_history(manager: LogManager, limit: int = 50) -> None:
             msg, show_thinking=show_thinking, highlight=highlight
         ):
             console.print(renderable)
+
+
+# Ctrl+C presses this soon after the TUI quits are treated as reflexive and
+# ignored; a later press means shutdown is stuck, so it exits at once.
+SHUTDOWN_SIGINT_GRACE_S = 2.0
+
+
+def _quiet_sigint_during_shutdown() -> None:
+    """Keep extra Ctrl+C presses from breaking gptme-tui's shutdown.
+
+    While the app runs, Textual reads Ctrl+C as a key. Once ``app.run()``
+    returns the terminal is back in cooked mode, so further presses raise
+    KeyboardInterrupt in whatever teardown code is running: session-end hooks
+    get cut short, and during interpreter finalization a traceback is printed.
+    A Python-level handler (unlike SIG_IGN) resets on exec, so /restart starts
+    the new process with normal Ctrl+C handling.
+    """
+    start = time.monotonic()
+
+    def handler(signum: int, frame: object) -> None:
+        if time.monotonic() - start < SHUTDOWN_SIGINT_GRACE_S:
+            return
+        print("\nInterrupted during shutdown.", file=sys.stderr, flush=True)
+        os._exit(130)
+
+    try:
+        signal.signal(signal.SIGINT, handler)
+    except ValueError:  # not the main thread (e.g. embedded); leave as is
+        pass
 
 
 def _finish_session(app: "GptmeApp", conversation_name: str) -> None:
@@ -298,6 +329,7 @@ def main(
         app.run(inline=True, inline_no_clear=True, mouse=False)
     else:
         app.run()
+    _quiet_sigint_during_shutdown()
     # SESSION_END before re-exec: _do_restart never returns
     _finish_session(app, logdir.name)
     print(f"Conversation saved: {logdir.name}")
