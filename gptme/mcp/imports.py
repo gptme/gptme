@@ -393,10 +393,14 @@ CLIENTS: dict[str, Callable[[Path | None, dict[str, str]], _Found]] = {
 # --- public API ---------------------------------------------------------------
 
 
+# the executable or package, optionally versioned; not e.g. a "...-server-data" dir
+_GPTME_SERVER_RE = re.compile(r"gptme-mcp-server(\.exe|\.cmd)?((@|==|>=).*)?")
+
+
 def _is_gptme_server(server: MCPServerConfig) -> bool:
     """True for gptme's own MCP server, which must not be imported into gptme."""
     tokens = [Path(t).name for t in (server.command, *server.args) if t]
-    if any(t.startswith("gptme-mcp-server") for t in tokens):
+    if any(_GPTME_SERVER_RE.fullmatch(t) for t in tokens):
         return True
     # `gptme-util mcp serve`, possibly behind uvx/pipx/etc.
     for i, t in enumerate(tokens):
@@ -516,6 +520,11 @@ _URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,30}://[^\s'\"<>`]+")
 # Shorter values ("-y", "mcp", "v1") are flags or route names, not credentials,
 # and replacing them would mangle the message.
 _MIN_SECRET_LEN = 8
+# ... unless their name says they are a credential
+_MIN_NAMED_SECRET_LEN = 4
+_CREDENTIAL_NAME_RE = re.compile(
+    r"pass|pwd|secret|token|key|auth|cookie|credential", re.IGNORECASE
+)
 
 
 def _url_components(url: str) -> list[str]:
@@ -533,6 +542,22 @@ def _url_components(url: str) -> list[str]:
     return values
 
 
+def _named_credentials(server: MCPServerConfig) -> list[str]:
+    """Values labelled as credentials by an env, header or flag name."""
+    pairs = [*server.env.items(), *server.headers.items()]
+    for arg, following in zip_longest(server.args, server.args[1:], fillvalue=""):
+        if arg.startswith("-"):
+            flag, sep, value = arg.partition("=")
+            pairs.append((flag, value if sep else following))
+    values = [v for name, v in pairs if _CREDENTIAL_NAME_RE.search(name)]
+    values += [part for v in values for part in v.split()]
+    try:
+        password = urlsplit(server.url).password
+    except ValueError:
+        password = None
+    return [*values, password] if password else values
+
+
 def _secret_values(server: MCPServerConfig) -> set[str]:
     values = [*server.args, *server.env.values(), *server.headers.values()]
     # the token in "Bearer <token>", "--key=<token>" or a cookie can be quoted alone
@@ -540,12 +565,11 @@ def _secret_values(server: MCPServerConfig) -> set[str]:
     # only URLs are split on "/": file paths and package names stay readable
     urls = [server.url, *(v for v in values if "://" in v)]
     values += [part for url in urls for part in _url_components(url)]
-    return {
-        form
-        for v in values
-        if len(v) >= _MIN_SECRET_LEN
-        for form in (v, unquote(v), quote(v, safe=""))
-    }
+    secrets = [v for v in values if len(v) >= _MIN_SECRET_LEN]
+    secrets += [
+        v for v in _named_credentials(server) if len(v) >= _MIN_NAMED_SECRET_LEN
+    ]
+    return {form for v in secrets for form in (v, unquote(v), quote(v, safe=""))}
 
 
 def scrub(text: str, server: MCPServerConfig) -> str:

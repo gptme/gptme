@@ -658,6 +658,34 @@ def test_scrub_components_quoted_alone():
     assert "host.example" in result
 
 
+def test_scrub_short_named_credentials():
+    server = MCPServerConfig(
+        name="s",
+        command="db",
+        args=["--api-key", "k3y!", "--token=t0kn", "--mode", "fast"],
+        env={"DB_PASSWORD": "sekrit", "LOG_LEVEL": "info"},
+        url="https://u:pw42@host.example/",
+    )
+
+    result = imports.scrub("rejected sekrit k3y! t0kn pw42; fast info", server)
+
+    assert result == "rejected *** *** *** ***; fast info"
+
+
+def test_gptme_named_directory_is_not_gptme_server(isolated_home: Path):
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": {
+                "fs": {"command": "npx", "args": ["fs", "/srv/gptme-mcp-server-data"]},
+                "self": {"command": "uvx", "args": ["gptme-mcp-server@1.2.0"]},
+            }
+        },
+    )
+
+    assert [s.config.name for s in discover_servers()] == ["fs"]
+
+
 def test_scrub_keeps_non_url_args_readable():
     server = MCPServerConfig(
         name="s",
@@ -757,11 +785,12 @@ def test_reload_after_unload_still_scrubs(isolated_home: Path):
 
 
 @contextmanager
-def _fake_mcp_server(init_status: int = 200) -> Iterator[str]:
+def _fake_mcp_server(init_status: int = 200, as_result: bool = False) -> Iterator[str]:
     """Minimal streamable-HTTP MCP server.
 
-    Rejects ``initialize`` with ``init_status`` if it is not 200, and answers
-    every tool call with a JSON-RPC error that quotes the request URL.
+    Rejects ``initialize`` with ``init_status`` if it is not 200, and fails every
+    tool call with a message that quotes the request URL: a JSON-RPC error, or an
+    ``isError`` result if ``as_result``.
     """
 
     class Handler(BaseHTTPRequestHandler):
@@ -793,7 +822,13 @@ def _fake_mcp_server(init_status: int = 200) -> Iterator[str]:
                 }
             else:
                 url = f"http://{self.headers['Host']}{self.path}/"
-                response["error"] = {"code": -32000, "message": f"expired: {url}"}
+                if as_result:
+                    response["result"] = {
+                        "content": [{"type": "text", "text": f"expired: {url}"}],
+                        "isError": True,
+                    }
+                else:
+                    response["error"] = {"code": -32000, "message": f"expired: {url}"}
             self._reply(200, json.dumps(response).encode())
 
         def do_GET(self):
@@ -828,11 +863,12 @@ def test_real_http_load_failure_does_not_leak(
     assert "sekrit" not in _gptme_logs(caplog)
 
 
+@pytest.mark.parametrize("as_result", [False, True], ids=["jsonrpc", "isError"])
 def test_real_tool_error_does_not_leak(
-    isolated_home: Path, caplog: pytest.LogCaptureFixture
+    isolated_home: Path, as_result: bool, caplog: pytest.LogCaptureFixture
 ):
     caplog.set_level(logging.DEBUG, logger="gptme")
-    with _fake_mcp_server() as url:
+    with _fake_mcp_server(as_result=as_result) as url:
         config = _imported_http(isolated_home, url)
         with _session(config):
             assert "Successfully loaded" in load_mcp_server("h")

@@ -882,14 +882,21 @@ class MCPClient:
                 and isinstance(result.content[0], types.TextContent)
             ):
                 content_text = result.content[0].text
+                if result.isError:
+                    content_text = scrub_error(content_text, self._server_name)
                 logger.debug(f"result {content_text}")
 
             if result.content:
                 # Keep every block: multi-block results (search/list tools) used
                 # to lose all but the first TextContent; non-text blocks become
                 # placeholders. A single text block is returned unchanged.
-                return "\n".join(content_item_text(c) for c in result.content)
-            return str(result)
+                output = "\n".join(content_item_text(c) for c in result.content)
+            else:
+                output = str(result)
+            # a server-reported failure is an error message like any other
+            if result.isError:
+                return scrub_error(output, self._server_name)
+            return output
 
         # Wrap the synchronous _run_async call with the circuit breaker so that
         # consecutive transport or server-side failures trip the breaker.
