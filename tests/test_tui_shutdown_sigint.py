@@ -75,3 +75,22 @@ def test_late_ctrl_c_at_interpreter_exit_is_immediate(
     with pytest.raises(HardExit) as exc:
         os.kill(os.getpid(), signal.SIGINT)
     assert exc.value.args == (130,)
+
+
+def test_off_main_thread_is_a_no_op() -> None:
+    """Embedded callers off the main thread can't set handlers; nothing breaks."""
+    import threading
+
+    previous = signal.getsignal(signal.SIGINT)
+    ran: list[bool] = []
+
+    def worker() -> None:
+        with tui_main._quiet_sigint_during_shutdown():
+            ran.append(True)
+        tui_main._quiet_sigint_at_exit()
+
+    t = threading.Thread(target=worker)
+    t.start()
+    t.join(timeout=10)
+    assert ran == [True]
+    assert signal.getsignal(signal.SIGINT) is previous
