@@ -101,15 +101,21 @@ def test_off_main_thread_is_a_no_op() -> None:
 
 SHUTDOWN_WITH_WORKER = textwrap.dedent(
     """
-    import sys, threading, time
+    import signal, sys, threading, time
     from gptme.tui import main as tui_main
 
+    def ready():
+        # threading runs these hooks in reverse registration order, so this
+        # one (registered first) runs after gptme's has installed its handler.
+        protected = signal.getsignal(signal.SIGINT) is not signal.default_int_handler
+        print("joining" if protected else "unprotected", flush=True)
+
+    threading._register_atexit(ready)
     # A non-daemon worker that outlives main(): Python joins it at shutdown,
     # before atexit callbacks run.
     threading.Thread(target=time.sleep, args=(1.5,)).start()
     with tui_main._quiet_sigint_during_shutdown():
         pass
-    print("exiting", flush=True)
     sys.exit(0)
     """
 )
@@ -124,8 +130,9 @@ def test_ctrl_c_while_joining_threads_is_quiet() -> None:
         text=True,
     )
     assert proc.stdout is not None
-    assert proc.stdout.readline().strip() == "exiting"
-    proc.send_signal(signal.SIGINT)  # lands while the worker is being joined
+    # Sent only once the shutdown hook has run, while the worker is joined.
+    assert proc.stdout.readline().strip() == "joining"
+    proc.send_signal(signal.SIGINT)
     _, err = proc.communicate(timeout=30)
     assert proc.returncode == 0, err
     assert "Traceback" not in err and "KeyboardInterrupt" not in err
