@@ -224,6 +224,8 @@ from gptme.tools.base import ToolUse
         # command substitutions among the shell's own arguments.
         "find . -maxdepth 0 -exec true \\; -exec env \\;",
         "find . -maxdepth 0 -exec echo hi {} + -exec printenv {} +",
+        'find . -maxdepth 0 -exec echo "$API_KEY" \\; -exec true \\;',
+        'find . -maxdepth 0 -exec true \\; -exec printf "%s" "$API_KEY" \\;',
         "watch --interval 1 env",
         "taskset --cpu-list 0 env",
         'bash --rcfile "$(printenv)" 2>&1 <<< : <<< :',

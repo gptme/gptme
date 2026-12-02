@@ -1600,28 +1600,17 @@ def test_only_directory_operands_take_a_share_of_the_scan_budget(
 @pytest.mark.parametrize(
     "command",
     [
-        "echo '$(< .env)'",
-        "printf '%s' '`< .env`' | wc -c",
-        "echo 'it'\"'\"'s $(< .env)'",
-    ],
-)
-def test_single_quoted_substitution_is_not_a_read(
-    secret_tree: Path, command: str
-) -> None:
-    assert _find_secret_path_in_cmd(command) is None
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
         'echo "$(< .env)"',
         "echo $(< .env)",
         "echo '' \"$(< .env)\"",
         "echo 'x' $(< .env)",
         'echo "\'" $(< .env)',
+        # Single quotes do not make it text: a nested shell runs the script.
+        "bash -c 'echo \"$(< .env)\"'",
+        "echo '$(< .env)'",
     ],
 )
-def test_unquoted_or_double_quoted_substitution_read_is_refused(
+def test_substitution_read_is_refused_whatever_the_quoting(
     secret_tree: Path, command: str
 ) -> None:
     assert _find_secret_path_in_cmd(command) is not None

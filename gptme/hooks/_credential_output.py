@@ -640,7 +640,18 @@ def credential_output_reason(
             words = _unwrap(raw_words)
             if reason := _command_reason(words, depth, shell):
                 return reason
-            if words and PurePosixPath(words[0]).name in {"echo", "printf"}:
+            # A find with several actions stays one `find` word; each action is
+            # a command of its own, so `-exec echo "$API_KEY" \\; -exec true \\;`
+            # still prints the value.
+            actions = (
+                [_unwrap(action) for action in _find_exec_commands(words[1:])]
+                if words and PurePosixPath(words[0]).name == "find"
+                else [words]
+            )
+            if any(
+                action and PurePosixPath(action[0]).name in {"echo", "printf"}
+                for action in actions
+            ):
                 if _prints_secret_expansion(node):
                     return _REASON
             span = (node.start_byte, node.end_byte, node.type)
