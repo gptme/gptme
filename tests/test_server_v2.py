@@ -6389,6 +6389,24 @@ def mcp_conv_config_file(tmp_path, monkeypatch):
     return config_file
 
 
+@pytest.fixture
+def mcp_empty_user_config(tmp_path, monkeypatch):
+    """Pin the user config to a file without MCP servers.
+
+    ``ChatConfig.save()`` strips secrets owned by a matching global server, so a
+    test that seeds a conversation-only server must not depend on the ambient
+    user config: an environment that defines ``search``/``remote`` would strip
+    the seeded values. Empty config keeps these tests hermetic.
+    """
+    import gptme.config.user as user_mod
+
+    config_file = tmp_path / "no-mcp-config.toml"
+    config_file.write_text("")
+    monkeypatch.setattr(user_mod, "config_path", str(config_file))
+    monkeypatch.setattr("gptme.config.core.reload_config", lambda: None)
+    return config_file
+
+
 def _assert_conv_mcp_redacted(config: dict) -> None:
     servers = {srv["name"]: srv for srv in config["mcp"]["servers"]}
     assert servers["search"]["env"] == {"SEARCH_API_KEY": "***", "REGION": "eu"}
@@ -6397,12 +6415,366 @@ def _assert_conv_mcp_redacted(config: dict) -> None:
     assert "hdr-real" not in json.dumps(config)
 
 
-def test_v2_conversation_config_redacts_inherited_mcp_secrets(
+def _seed_conversation_mcp_with_secrets(conversation_id: str) -> Path:
+    """Write conversation-only MCP servers with secrets (not a global snapshot)."""
+    from gptme.config.models import MCPServerConfig
+    from gptme.dirs import get_logs_dir
+
+    logdir = get_logs_dir() / conversation_id
+    config = ChatConfig.from_logdir(logdir)
+    config.mcp = MCPConfig(
+        enabled=True,
+        auto_start=False,
+        servers=[
+            MCPServerConfig(
+                name="search",
+                enabled=True,
+                command="uvx",
+                args=["mcp-search"],
+                env={"SEARCH_API_KEY": "sk-real", "REGION": "eu"},
+            ),
+            MCPServerConfig(
+                name="remote",
+                enabled=True,
+                url="https://mcp.example.com/mcp",
+                headers={"Authorization": "Bearer hdr-real", "X-Trace": "on"},
+            ),
+        ],
+    )
+    config.save()
+    return logdir
+
+
+def test_v2_new_conversation_does_not_snapshot_mcp_secrets(
     client: FlaskClient, mcp_conv_config_file
 ):
-    """Conversation config endpoints mask the MCP secrets the user endpoint masks.
+    """A new conversation must not copy global MCP secrets into config.toml."""
+    from gptme.config import Config
+    from gptme.dirs import get_logs_dir
 
-    A new conversation snapshots the user ``[mcp]`` servers into its own config.
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is None
+    saved = (logdir / "config.toml").read_text()
+    assert "sk-real" not in saved
+    assert "hdr-real" not in saved
+
+    response = client.get(f"/api/v2/conversations/{conversation_id}/config")
+    assert response.status_code == 200
+    data = response.get_json()
+    assert "mcp" not in data or data.get("mcp") in (None, {})
+    assert "sk-real" not in json.dumps(data)
+
+    merged = Config.from_logdir(logdir)
+    names = {s.name for s in merged.mcp.servers}
+    assert {"search", "remote"} <= names
+    search = next(s for s in merged.mcp.servers if s.name == "search")
+    assert search.env["SEARCH_API_KEY"] == "sk-real"
+
+
+def test_v2_conversation_follows_rotated_global_mcp_secrets(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """A leftover snapshot uses the current user secret, not the frozen copy."""
+    from gptme.config import Config
+    from gptme.config.models import MCPServerConfig
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    stored = ChatConfig.from_logdir(logdir)
+    stored.mcp = MCPConfig(
+        enabled=True,
+        servers=[
+            MCPServerConfig(
+                name="search",
+                command="uvx",
+                args=["mcp-search"],
+                env={"SEARCH_API_KEY": "stale-key", "REGION": "eu"},
+            )
+        ],
+    )
+    stored.save()
+    saved = (logdir / "config.toml").read_text()
+    assert "stale-key" not in saved
+    assert "sk-real" not in saved
+
+    merged = Config.from_logdir(logdir)
+    search = next(s for s in merged.mcp.servers if s.name == "search")
+    assert search.env["SEARCH_API_KEY"] == "sk-real"
+    assert search.env["REGION"] == "eu"
+
+
+@pytest.mark.parametrize(
+    "body", [{}, {"mcp": None}, {"mcp": {}}, {"mcp": {"servers": []}}]
+)
+def test_v2_conversation_config_patch_without_mcp_choice_keeps_inheriting(
+    client: FlaskClient, mcp_conv_config_file, body
+):
+    """An unrelated save must not persist an override that disables MCP."""
+    from gptme.config import Config
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config",
+        json={"chat": {"name": "renamed"}, **body},
+    )
+    assert response.status_code == 200, response.get_json()
+    stored = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
+    assert stored.name == "renamed"
+    assert stored.mcp is None
+    merged = Config.from_logdir(get_logs_dir() / conversation_id)
+    assert merged.mcp.enabled is True
+    assert any(s.name == "search" for s in merged.mcp.servers)
+
+
+@pytest.mark.parametrize(
+    "mcp",
+    [
+        {"enabled": False},
+        {"enabled": False, "servers": []},
+        {"enabled": False, "auto_start": False, "servers": []},
+    ],
+)
+def test_v2_conversation_config_patch_disables_inherited_mcp(
+    client: FlaskClient, mcp_conv_config_file, mcp
+):
+    """Declaring enabled=false turns off MCP the conversation inherits (#5490)."""
+    from gptme.config import Config
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    logdir = get_logs_dir() / conversation_id
+    assert Config.from_logdir(logdir).mcp.enabled is True
+
+    response = client.patch(url, json={"mcp": mcp})
+    assert response.status_code == 200, response.get_json()
+    data = response.get_json()
+    assert data["config"]["mcp"]["enabled"] is False
+    assert "inherited_mcp" not in data["config"]
+    assert Config.from_logdir(logdir).mcp.enabled is False
+
+    # A later unrelated save must not bring inherited MCP back.
+    response = client.patch(url, json={"chat": {"name": "renamed"}})
+    assert response.status_code == 200, response.get_json()
+    assert Config.from_logdir(logdir).mcp.enabled is False
+
+
+def test_v2_conversation_config_patch_switch_override_keeps_inherited_servers(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """A switch-only override must not silently drop inherited servers.
+
+    The webui sends the whole ``mcp`` block when any switch changes, and
+    inherited servers are listed read-only so the form carries no server rows.
+    Storing that block verbatim would end inheritance with an empty server
+    list even though the user only toggled a switch.
+    """
+    from gptme.config import Config
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    logdir = get_logs_dir() / conversation_id
+    assert Config.from_logdir(logdir).mcp.enabled is True
+
+    response = client.patch(
+        url, json={"mcp": {"enabled": True, "auto_start": True, "servers": []}}
+    )
+    assert response.status_code == 200, response.get_json()
+
+    merged = Config.from_logdir(logdir)
+    assert merged.mcp.enabled is True
+    assert merged.mcp.auto_start is True
+    assert {server.name for server in merged.mcp.servers} == {"search", "remote"}
+
+    # The same holds for the webui's "auto-start off" payload: the stored
+    # block has no servers of its own, so the effective config still merges the
+    # inherited ones.
+    response = client.patch(
+        url, json={"mcp": {"enabled": True, "auto_start": False, "servers": []}}
+    )
+    assert response.status_code == 200, response.get_json()
+    merged = Config.from_logdir(logdir)
+    assert merged.mcp.enabled is True
+    assert merged.mcp.auto_start is False
+    assert {server.name for server in merged.mcp.servers} == {"search", "remote"}
+
+
+def test_v2_conversation_config_reports_inherited_mcp(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """Clients see the effective state, without commands or credentials."""
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    config = client.get(url).get_json()
+    assert config["inherited_mcp"] == {
+        "enabled": True,
+        "auto_start": False,
+        "servers": [
+            {"name": "search", "enabled": True},
+            {"name": "remote", "enabled": True},
+        ],
+    }
+
+    # Echoing the whole response back is an unrelated save, not an override.
+    response = client.patch(url, json=config)
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["config"]["inherited_mcp"] == config["inherited_mcp"]
+    assert ChatConfig.from_logdir(get_logs_dir() / conversation_id).mcp is None
+
+
+def test_conversation_config_response_tolerates_unreadable_config(tmp_path):
+    """A broken config must not fail conversation config requests."""
+    from gptme.server import api_v2_common
+
+    with unittest.mock.patch.object(
+        api_v2_common, "load_user_config", side_effect=ValueError("bad")
+    ):
+        config = api_v2_common._conversation_config_response(
+            ChatConfig(workspace=tmp_path)
+        )
+    assert "inherited_mcp" not in config
+
+
+def test_v2_conversation_config_patch_rejects_inherited_secret_override(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """A conversation-local secret on a global server is refused, not dropped.
+
+    Secret env/headers of a server that matches the user/project config are
+    managed there, so a value supplied here would be silently discarded on
+    save. The PATCH says so instead. A distinct server name is conversation-only
+    and keeps its own credential.
+    """
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    base_mcp: dict = {
+        "enabled": True,
+        "auto_start": False,
+        "servers": [
+            {
+                "name": "search",
+                "enabled": True,
+                "command": "uvx",
+                "args": ["mcp-search"],
+                "env": {"SEARCH_API_KEY": "conv-key", "REGION": "eu"},
+            }
+        ],
+    }
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json={"mcp": base_mcp}
+    )
+    assert response.status_code == 400, response.get_json()
+    error = response.get_json()
+    assert isinstance(error, dict)
+    assert "SEARCH_API_KEY" in error["error"]
+    assert ChatConfig.from_logdir(get_logs_dir() / conversation_id).mcp is None
+
+    # Same destination and secret, different name: conversation-only, kept.
+    base_mcp["servers"][0]["name"] = "search-conv"
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json={"mcp": base_mcp}
+    )
+    assert response.status_code == 200, response.get_json()
+    stored = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
+    assert stored.mcp is not None
+    assert stored.mcp.servers[0].name == "search-conv"
+    assert stored.mcp.servers[0].env["SEARCH_API_KEY"] == "conv-key"
+
+
+def test_v2_conversation_config_patch_allows_duplicate_name_echo(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """An unchanged settings save must not 400 when saved servers share a name.
+
+    The conversation has two ``search`` servers with their own credentials and
+    a global ``search`` matches the first. Restoring the redacted echo gives
+    each row its own stored value, so the override check must compare against
+    all saved servers with that name, not just the last one.
+    """
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    (logdir / "config.toml").write_text(
+        """\
+[mcp]
+enabled = true
+auto_start = false
+
+[[mcp.servers]]
+name = "search"
+enabled = true
+command = "uvx"
+args = ["mcp-search"]
+env = { SEARCH_API_KEY = "conv-one", REGION = "eu" }
+
+[[mcp.servers]]
+name = "search"
+enabled = true
+command = "uvx"
+args = ["mcp-search"]
+env = { SEARCH_API_KEY = "conv-two", REGION = "eu" }
+"""
+    )
+
+    payload = client.get(f"/api/v2/conversations/{conversation_id}/config").get_json()
+    payload["chat"]["name"] = "renamed after duplicate echo"
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json=payload
+    )
+    assert response.status_code == 200, response.get_json()
+
+    # Both rows survive; their inherited credentials are managed globally, so
+    # save() strips them. The point of the test is that the save is accepted.
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    assert [s.name for s in stored.mcp.servers] == ["search", "search"]
+    assert all(s.env["REGION"] == "eu" for s in stored.mcp.servers)
+
+
+def test_v2_new_conversation_rejects_inherited_secret_override(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """Creation refuses a secret the user/project config owns instead of dropping it."""
+    response = client.put(
+        "/api/v2/conversations/test-put-mcp-override",
+        json={
+            "messages": [],
+            "config": {
+                "chat": {"name": "conv"},
+                "mcp": {
+                    "enabled": True,
+                    "servers": [
+                        {
+                            "name": "search",
+                            "command": "uvx",
+                            "args": ["mcp-search"],
+                            "env": {"SEARCH_API_KEY": "conv-key", "REGION": "eu"},
+                        }
+                    ],
+                },
+            },
+        },
+    )
+    assert response.status_code == 400, response.get_json()
+    body = response.get_json()
+    assert isinstance(body, dict)
+    assert "SEARCH_API_KEY" in body["error"]
+
+
+def test_v2_conversation_config_redacts_stored_mcp_secrets(
+    client: FlaskClient, mcp_empty_user_config
+):
+    """Conversation config endpoints mask stored MCP secrets.
+
     GET and PATCH must not return those secrets (env or headers) in plaintext,
     and echoing the redacted config back (as the webui does on save) must keep
     the real values.
@@ -6410,6 +6782,7 @@ def test_v2_conversation_config_redacts_inherited_mcp_secrets(
     from gptme.dirs import get_logs_dir
 
     conversation_id = create_conversation(client)["conversation_id"]
+    _seed_conversation_mcp_with_secrets(conversation_id)
     stored = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
     assert stored.mcp is not None
     assert stored.mcp.servers[0].env["SEARCH_API_KEY"] == "sk-real"
@@ -6459,12 +6832,13 @@ def test_v2_conversation_config_redacts_inherited_mcp_secrets(
     ],
 )
 def test_v2_conversation_config_patch_keeps_secret_only_for_same_destination(
-    client: FlaskClient, mcp_conv_config_file, server, field, value
+    client: FlaskClient, mcp_empty_user_config, server, field, value
 ):
     """A ``***`` secret is not restored onto a server whose endpoint changed."""
     from gptme.dirs import get_logs_dir
 
     conversation_id = create_conversation(client)["conversation_id"]
+    _seed_conversation_mcp_with_secrets(conversation_id)
     data = client.get(f"/api/v2/conversations/{conversation_id}/config").get_json()
     next(s for s in data["mcp"]["servers"] if s["name"] == server)[field] = value
     before = ChatConfig.from_logdir(get_logs_dir() / conversation_id).mcp
@@ -6760,10 +7134,11 @@ def test_v2_conversation_config_patch_reordered_duplicates_keep_own_secrets(
 
 @pytest.mark.parametrize("args", [1, "mcp-search", [1]])
 def test_v2_conversation_config_patch_rejects_invalid_args_with_kept_secret(
-    client: FlaskClient, mcp_conv_config_file, args
+    client: FlaskClient, mcp_empty_user_config, args
 ):
     """Non-list ``args`` next to a kept secret is a 400, not a 500."""
     conversation_id = create_conversation(client)["conversation_id"]
+    _seed_conversation_mcp_with_secrets(conversation_id)
     data = client.get(f"/api/v2/conversations/{conversation_id}/config").get_json()
     next(s for s in data["mcp"]["servers"] if s["name"] == "search")["args"] = args
 
@@ -6805,12 +7180,13 @@ def test_v2_conversation_config_patch_rejected_restore_creates_no_workspace(
 
 
 def test_v2_conversation_step_config_changed_event_redacts_mcp_secrets(
-    client: FlaskClient, mcp_conv_config_file
+    client: FlaskClient, mcp_empty_user_config
 ):
     """The model/effort ``config_changed`` event must not carry MCP secrets."""
     from gptme.server.api_v2_sessions import SessionManager
 
     conv = create_conversation(client)
+    _seed_conversation_mcp_with_secrets(conv["conversation_id"])
     events: list[dict] = []
     real_add_event = SessionManager.add_event
 
@@ -6848,13 +7224,14 @@ def test_v2_conversation_step_config_changed_event_redacts_mcp_secrets(
 
 
 def test_auto_name_config_changed_event_redacts_mcp_secrets(
-    client: FlaskClient, mcp_conv_config_file
+    client: FlaskClient, mcp_empty_user_config
 ):
     """The auto-naming ``config_changed`` event must not carry MCP secrets."""
     from gptme.dirs import get_logs_dir
     from gptme.server import session_step
 
     conversation_id = create_conversation(client)["conversation_id"]
+    _seed_conversation_mcp_with_secrets(conversation_id)
     config = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
     with (
         unittest.mock.patch(

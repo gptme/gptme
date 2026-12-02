@@ -21,6 +21,7 @@ from gptme.logmanager import (
 )
 from gptme.logmanager.manager import (
     _active_prompt_generation,
+    _is_backup_branch,
     _merge_consecutive_messages,
     prepare_messages,
 )
@@ -1707,6 +1708,67 @@ def test_insert_after_updates_view_branch_and_disk(tmp_path: Path, monkeypatch):
     assert [m.content for m in view] == ["summary", "q0", "a0", "q1"]
     manager.switch_to_master()
     assert [m.content for m in manager.log] == ["early", "q0", "a0", "q1"]
+
+
+def test_is_backup_branch_requires_parent_and_numeric_suffix():
+    branches = {"main", "main-edit-0", "main-undo-1", "other", "other-edit-2"}
+    assert _is_backup_branch("main-edit-0", branches)
+    assert _is_backup_branch("main-undo-1", branches)
+    assert _is_backup_branch("other-edit-2", branches)
+    assert not _is_backup_branch("main", branches)
+    assert not _is_backup_branch("other", branches)
+    assert not _is_backup_branch("missing-edit-0", branches)
+    assert not _is_backup_branch("main-edit-x", branches)
+
+
+def test_map_logs_updates_inactive_views_when_only_backup_branches_exist(
+    tmp_path: Path, monkeypatch
+):
+    """An edit backup must not stop map_logs from updating stored views of main."""
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    logdir = tmp_path / "logs" / "test-conv"
+    manager = LogManager(logdir=logdir)
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.edit(list(manager.log.messages))
+    assert any(_is_backup_branch(name, manager._branches) for name in manager._branches)
+
+    def tag(messages: list[Message]) -> list[Message]:
+        return [
+            m.replace(content="tagged") if m.content == "q0" else m for m in messages
+        ]
+
+    assert manager.map_logs(tag)
+    manager.switch_view("compacted-001")
+    assert [m.content for m in manager.log] == ["summary", "tagged"]
+
+
+def test_map_logs_on_backup_branch_does_not_update_main_views(
+    tmp_path: Path, monkeypatch
+):
+    """Selecting an edit backup must not rewrite stored views of main."""
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    logdir = tmp_path / "logs" / "test-conv"
+    manager = LogManager(logdir=logdir)
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.edit(list(manager.log.messages))
+    backup = next(
+        name for name in manager._branches if _is_backup_branch(name, manager._branches)
+    )
+    manager.branch(backup)
+
+    def tag(messages: list[Message]) -> list[Message]:
+        return [
+            m.replace(content="tagged") if m.content == "q0" else m for m in messages
+        ]
+
+    assert manager.map_logs(tag)
+    manager.branch("main")
+    manager.switch_view("compacted-001")
+    assert [m.content for m in manager.log] == ["summary", "q0"]
 
 
 def test_slash_undo_removes_exactly_one_message(tmp_path: Path):

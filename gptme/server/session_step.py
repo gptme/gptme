@@ -51,7 +51,7 @@ from .acp_session_runtime import (
 from .api_v2_common import (
     ConfigChangedEvent,
     ErrorEvent,
-    _redact_conversation_config,
+    _conversation_config_response,
     msg2dict,
 )
 from .session_models import (
@@ -586,7 +586,7 @@ def _try_auto_name_and_notify(
     if name:
         config_event: ConfigChangedEvent = {
             "type": "config_changed",
-            "config": _redact_conversation_config(config.to_dict()),
+            "config": _conversation_config_response(config),
             "changed_fields": ["name"],
         }
         SessionManager.add_event(conversation_id, config_event)
@@ -684,6 +684,15 @@ def _acp_reply_ids(messages: list[Message]) -> set[str]:
     }
 
 
+def _acp_reply_follows(messages: list[Message], index: int, prompt_id: str) -> bool:
+    """True if a reply after ``messages[index]`` still references ``prompt_id``."""
+    return any(
+        m.role == "assistant"
+        and (m.metadata or {}).get("acp_answered_user_id") == prompt_id
+        for m in messages[index + 1 :]
+    )
+
+
 def _acp_prompt_ids(prompts: list[Message], taken: Iterable[str] = ()) -> list[str]:
     """Stable identity per prompt.
 
@@ -723,7 +732,9 @@ def _acp_prompt_ids(prompts: list[Message], taken: Iterable[str] = ()) -> list[s
     return ids
 
 
-def _assign_acp_prompt_ids(messages: list[Message]) -> tuple[list[Message], bool]:
+def _assign_acp_prompt_ids(
+    messages: list[Message], taken: Iterable[str] = ()
+) -> tuple[list[Message], bool]:
     """Return ``messages`` with every ACP prompt's identity persisted.
 
     Called under the conversation reservation before the answered cursor is
@@ -732,11 +743,18 @@ def _assign_acp_prompt_ids(messages: list[Message]) -> tuple[list[Message], bool
     message changed. Changed prompts are replaced rather than mutated: the
     log's append detection compares message identity, so an in-place metadata
     edit would never be rewritten to the transcript.
+
+    ``taken`` adds IDs that other stored copies' replies still reference, so a
+    compacted view cannot assign (and then copy) an ID that full history
+    already uses for a deleted prompt's reply.
     """
     prompts = _acp_prompts(messages)
     prompt_ids = {
         id(m): pid
-        for m, pid in zip(prompts, _acp_prompt_ids(prompts, _acp_reply_ids(messages)))
+        for m, pid in zip(
+            prompts,
+            _acp_prompt_ids(prompts, set(taken) | _acp_reply_ids(messages)),
+        )
     }
     changed = False
     updated: list[Message] = []
@@ -762,8 +780,22 @@ def _persist_acp_prompt_ids(manager: LogManager) -> None:
     in the other copies are matched by timestamp and content, since each copy
     holds its own message objects. This runs even when no ID is new: logs
     saved before IDs were copied can hold a tagged view and an untagged branch.
+
+    Reply IDs from every stored copy are reserved before assignment, so a view
+    that summarised a reply away cannot reuse that reply's ID and copy it onto
+    a replacement prompt in full history. A copied ID is skipped only when
+    that copy's matching reply sits before the prompt: that is a leftover
+    answer to a deleted prompt, not the older-log repair where the reply
+    still follows the untagged original.
     """
-    messages, changed = _assign_acp_prompt_ids(manager.log.messages)
+    taken: set[str] = set()
+
+    def collect_reply_ids(copy: list[Message]) -> list[Message]:
+        taken.update(_acp_reply_ids(copy))
+        return copy
+
+    manager.map_logs(collect_reply_ids, write=False)
+    messages, changed = _assign_acp_prompt_ids(manager.log.messages, taken)
     if changed:
         # The active log gets its IDs by position, as before.
         manager.log = manager.log.replace(messages=messages)
@@ -780,13 +812,23 @@ def _persist_acp_prompt_ids(manager: LogManager) -> None:
         # Identical prompts (same timestamp and content) are ambiguous within
         # a copy, even if the view kept only one of them: leave those to be
         # derived on that copy rather than give both one ID. A stored ID is
-        # never replaced.
+        # never replaced. Skip an ID only when this copy's reply already
+        # references it *and* that reply sits before the prompt: a leftover
+        # answer to a deleted prompt. If the reply follows the prompt, this
+        # is the older-log repair (tagged view, untagged branch, reply kept).
         counts = Counter((m.timestamp, m.content) for m in copy if m.role == "user")
+        reserved = _acp_reply_ids(copy)
         tagged = []
-        for m in copy:
+        for i, m in enumerate(copy):
             key = (m.timestamp, m.content)
             prompt_id = ids.get(key) if m.role == "user" and counts[key] == 1 else None
-            if prompt_id is None or (m.metadata or {}).get("acp_prompt_id"):
+            if (
+                prompt_id is None
+                or (m.metadata or {}).get("acp_prompt_id")
+                or (
+                    prompt_id in reserved and not _acp_reply_follows(copy, i, prompt_id)
+                )
+            ):
                 tagged.append(m)
             else:
                 tagged.append(
@@ -858,9 +900,9 @@ def _save_revoked_acp_reply(
     prompt_key = _acp_prompt_key(messages[prompt_index])
 
     def is_prompt(m: Message) -> bool:
-        # Prompt IDs are saved only in the active log, so under a compacted
-        # view the branch copy holds this prompt untagged: match it there by
-        # the timestamp+content key its ID was derived from.
+        # Prompt IDs are copied to other logs, but a copy can still hold this
+        # prompt untagged (ambiguous duplicates, or a reply already using the
+        # ID): match it there by the timestamp+content key its ID came from.
         if m.role != "user":
             return False
         stored = (m.metadata or {}).get("acp_prompt_id")

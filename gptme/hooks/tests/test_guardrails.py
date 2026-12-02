@@ -105,6 +105,20 @@ class TestIsSecretPath:
             ".env.aws.example.bak",
             ".env.dist.bak",
             ".env.production.example.local",
+            # Named variants: prefix-named and dash/underscore-suffixed.
+            "prod.env",
+            "staging.env",
+            ".env-staging",
+            ".env_local",
+            # A `.env` token followed by a further environment suffix keeps the
+            # secret classification wherever it sits in the name.
+            "prod.env.local",
+            "staging.env.production",
+            "app.env.bak",
+            "prod.env-staging",
+            "prod.env_local",
+            # Dash/underscore markers are not template words on their own.
+            ".env-production",
         ],
     )
     def test_dot_env_environment_variants(self, name):
@@ -122,6 +136,19 @@ class TestIsSecretPath:
             # these are checked in with placeholders, not credentials.
             ".env.production.example",
             ".env.local.template",
+            ".env-staging.example",
+            # Template exemption applies to a mid-name `.env` token too, so
+            # these rows exercise the exemption branch rather than falling
+            # through to the final `return False`.
+            "prod.env.sample",
+            "app.env.example",
+            "prod.env.local.template",
+            # Dash/underscore-separated template markers are placeholders too.
+            ".env-example",
+            ".env_example",
+            ".env_sample",
+            "dotenv",
+            "venv",
         ],
     )
     def test_dot_env_templates_are_not_secret(self, name):

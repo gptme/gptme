@@ -333,7 +333,9 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
         },
+        # Shut down on 2026-06-01: https://ai.google.dev/gemini-api/docs/deprecations#gemini-2.0-models
         "gemini-2.0-flash": {
+            "deprecated": True,
             "context": 1_048_576,
             "max_output": 8192,
             "price_input": 0.10,
@@ -858,12 +860,14 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_vision": True,
             "preferred_edit_format": "diff",
         },
+        # Text-only: same 0905-era K2 snapshot as openrouter/moonshotai/kimi-k2-0905
+        # (vision arrived with kimi-k2.5). Moonshot-pinned OpenRouter image request
+        # rejected 2026-12-02: "No endpoints found that support image input".
         "kimi-k2": {
             "context": 262_144,
             "max_output": 262_144,
             "price_input": 0.38,
             "price_output": 1.52,
-            "supports_vision": True,
             "preferred_edit_format": "diff",
         },
     },

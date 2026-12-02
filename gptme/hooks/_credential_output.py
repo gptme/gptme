@@ -23,7 +23,30 @@ _SECRET_NAME = re.compile(
     re.IGNORECASE,
 )
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
+# GNU timeout DURATION: a number (`.5`, `0.5`, `5`, `+5`) with optional unit
+# suffixes (`5s`, `.5s`, `1h30m`), or the unbounded spellings `inf`/`infinity`.
+# It never begins with another letter.
+_TIMEOUT_DURATION = re.compile(r"(?:\+?[.0-9][0-9A-Za-z.]*|inf(?:inity)?)")
 _REASON = "Credential output blocked: shell tracing or variable-value dump."
+
+
+_REDIRECT_WORDS = frozenset(
+    {"<<<", "<<", "<<-", "<", ">", ">>", "<>", ">|", "&>", "&>>", ">&", "<&"}
+)
+
+
+def _command_words_only(words: list[str]) -> list[str]:
+    """Drop redirection operators and their operands from a command's words.
+
+    `_words` shlex-splits the whole node, so `bash <<< :` yields `["bash",
+    "<<<", ":"]` and the here-string operand looks like a script operand. A
+    shell only reads stdin when nothing after its options is a script, so the
+    redirect tokens must not count as one.
+    """
+    for index, word in enumerate(words):
+        if word in _REDIRECT_WORDS:
+            return words[:index]
+    return words
 
 
 def _words(node: "Node") -> list[str]:
@@ -38,16 +61,110 @@ def _words(node: "Node") -> list[str]:
         return []
 
 
+# Wrappers that run their operand as a command. Each maps option words that
+# take a separate value; any other option word is a flag. Options that make the
+# wrapper not run its operand (``command -v``, ``sudo -l``) stop the unwrap.
+_WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
+    "command": set(),
+    "builtin": set(),
+    "exec": {"-a"},
+    "sudo": {"-C", "-D", "-g", "-h", "-p", "-R", "-r", "-T", "-t", "-U", "-u"},
+    # GNU time: -f/--format and -o/--output take a value.
+    "time": {"-f", "-o"},
+    "nohup": set(),
+    "nice": {"-n"},
+    "timeout": {"-s", "-k"},
+    "xargs": {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"},
+}
+# `sudo -k`/`-K` only clear cached credentials; they still run a following
+# command, so they are flags rather than no-run options. With no command the
+# unwrap yields nothing and `sudo -k` stays allowed.
+_WRAPPER_NO_RUN_FLAGS: dict[str, set[str]] = {
+    "command": {"v", "V"},
+    "sudo": {"e", "l", "v", "V"},
+}
+# Long options taking a separate value word; `--opt=value` is always one word
+# and any other long option is a flag. Missing a value-taking option makes its
+# value look like the command, so a bypass hides behind the value word.
+_WRAPPER_LONG_VALUE = {
+    # sudo
+    "--user",
+    "--group",
+    "--chdir",
+    "--chroot",
+    "--prompt",
+    "--close-from",
+    "--role",
+    "--type",
+    "--host",
+    "--other-user",
+    "--command-timeout",
+    # nice
+    "--adjustment",
+    # timeout
+    "--signal",
+    "--kill-after",
+    # time
+    "--format",
+    "--output",
+    # xargs
+    "--arg-file",
+    "--delimiter",
+    "--max-args",
+    "--max-procs",
+    "--max-chars",
+    "--max-lines",
+    "--process-slot-var",
+}
+
+
+def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
+    """Return the command a wrapper runs, or None if it cannot be determined."""
+    value_options = _WRAPPER_VALUE_OPTIONS[name]
+    no_run = _WRAPPER_NO_RUN_FLAGS.get(name, set())
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            i += 1
+            break
+        if not arg.startswith("-") or arg == "-":
+            break
+        if arg.startswith("--"):
+            i += 2 if arg in _WRAPPER_LONG_VALUE else 1
+            continue
+        if name == "nice" and arg[1:].isdigit():
+            i += 1  # legacy `nice -5 cmd`
+            continue
+        # Walk the cluster: the first value-taking letter ends it, taking the
+        # rest of the word (`sudo -uroot`) or, if last, the next word.
+        step = 1
+        for pos, letter in enumerate(arg[1:], start=1):
+            if letter in no_run:
+                return None
+            if f"-{letter}" in value_options:
+                if pos == len(arg) - 1:
+                    step = 2
+                break
+        i += step
+    rest = args[i:]
+    if name == "timeout" and rest and _TIMEOUT_DURATION.fullmatch(rest[0]):
+        # DURATION is required and always starts with a number (`5`, `0.5s`,
+        # `.5s`, `1h30m`). Without one timeout rejects the invocation, so keep
+        # the command word rather than dropping it as a duration.
+        rest = rest[1:]
+    return rest or None
+
+
 def _unwrap(words: list[str]) -> list[str]:
-    """Unwrap simple command/builtin/exec/sudo/env prefixes, not option syntax."""
+    """Unwrap command/builtin/exec/sudo/env and other runner prefixes."""
     while words:
         name, args = PurePosixPath(words[0]).name, words[1:]
-        if name in {"command", "builtin", "exec", "sudo"}:
-            if args and args[0] == "--":
-                args = args[1:]
-            if not args or args[0].startswith("-"):
+        if name in _WRAPPER_VALUE_OPTIONS:
+            inner = _unwrap_wrapper(name, args)
+            if inner is None:
                 return words
-            words = args
+            words = inner
         elif name == "env":
             i = 0
             options = True
@@ -78,6 +195,28 @@ def _unwrap(words: list[str]) -> list[str]:
     return words
 
 
+def _is_xtrace_name(option: str) -> bool:
+    """True for an option name enabling tracing in bash or zsh.
+
+    zsh matches option names case-insensitively and ignores underscores
+    (`X_TRACE`); bash rejects such spellings, so treating them as xtrace
+    refuses nothing bash would run.
+    """
+    return option.replace("_", "").replace("-", "").lower() == "xtrace"
+
+
+def _enables_xtrace(option: str, sign: str) -> bool:
+    """True when ``set <sign>o <option>`` turns tracing on.
+
+    ``set -o xtrace`` enables it directly. zsh also accepts a ``no`` prefix on
+    any option name, so ``set +o noxtrace`` unsets NO_XTRACE and enables
+    tracing, mirroring ``unsetopt noxtrace``. bash rejects ``noxtrace``, so
+    treating that spelling as xtrace refuses nothing bash would run.
+    """
+    normalized = option.replace("_", "").replace("-", "").lower()
+    return normalized == ("xtrace" if sign == "-" else "noxtrace")
+
+
 def _shell_options(args: list[str]) -> tuple[bool, str | None, bool]:
     """Return xtrace enabled, -c script, and whether stdin supplies shell code."""
     i = 0
@@ -93,21 +232,43 @@ def _shell_options(args: list[str]) -> tuple[bool, str | None, bool]:
             break
         if not arg.startswith(("-", "+")):
             break
-        if arg in {"--rcfile", "--init-file", "-O", "+O"}:
+        if arg in {"--rcfile", "--init-file"}:
             i += 2
             continue
-        if arg in {"-o", "+o"}:
-            if arg == "-o" and args[i + 1 : i + 2] == ["xtrace"]:
+        if arg.startswith("--"):
+            # zsh accepts long option names (`zsh --xtrace`).
+            if _is_xtrace_name(arg[2:]):
                 return True, None, False
-            i += 2
+            i += 1
             continue
-        if arg.startswith("-") and not arg.startswith("--"):
-            if "x" in arg[1:]:
+        letters = arg[1:]
+        # `-o NAME` may sit inside a cluster (`set -eo xtrace`, `bash -oc NAME`).
+        # bash takes the *next word* as the option name even when the cluster
+        # has an attached remainder: `bash -oc pipefail 'printenv'` sets both
+        # pipefail and -c, with `printenv` as the script. So always consume the
+        # next word, and keep the attached remainder as an extra candidate only
+        # for the conservative tracing check.
+        consumed = 0
+        for pos, letter in enumerate(letters):
+            if letter not in "oO":
+                continue
+            attached = letters[pos + 1 :]
+            candidates = [attached] if attached else []
+            next_index = i + consumed + 1
+            if next_index < len(args):
+                candidates.append(args[next_index])
+            consumed += 1
+            if letter == "o" and any(
+                _enables_xtrace(value, arg[0]) for value in candidates if value
+            ):
                 return True, None, False
-            command_string |= "c" in arg[1:]
-        if not arg.startswith("--") and "s" in arg[1:]:
+        if arg.startswith("-"):
+            if "x" in letters:
+                return True, None, False
+            command_string |= "c" in letters
+        if "s" in letters:
             stdin_mode = arg.startswith("-")
-        i += 1
+        i += 1 + consumed
     script = args[i] if command_string and i < len(args) else None
     return False, script, not command_string and (stdin_mode or i == len(args))
 
@@ -137,7 +298,13 @@ def _command_reason(words: list[str], depth: int, shell: str) -> str | None:
         )
     if name == "set" and not args:
         return _REASON
-    if name in {"export", "declare", "typeset"}:
+    if name in {"typeset", "declare"} and depth == 0:
+        # Top-level text (a tmux pane, a user's shell) may run under zsh,
+        # where `typeset`/`declare` are the same builtin: `NAME` prints the
+        # value and `-F` lists floating-point parameters. Inside an explicit
+        # `bash -c` the shell is known.
+        shell = "zsh"
+    if name in {"export", "declare", "typeset", "readonly"}:
         # `-p` prints values; bash also prints for `+p` (`declare +p NAME`
         # dumps `declare -x NAME="value"`), so both signs count.
         if any(arg.startswith(("-", "+")) and "p" in arg[1:] for arg in args):
@@ -183,6 +350,13 @@ def _command_reason(words: list[str], depth: int, shell: str) -> str | None:
             listing = {"f", "F"} if shell == "bash" else {"f"}
             if not any(arg.startswith("-") and listing & set(arg) for arg in args):
                 return _REASON
+    if name in {"setopt", "unsetopt"}:
+        # zsh: `setopt xtrace` is `set -x`; `unsetopt noxtrace` is too.
+        enable = "xtrace" if name == "setopt" else "noxtrace"
+        for arg in args:
+            normalized = arg.replace("_", "").replace("-", "").lower()
+            if normalized == enable:
+                return _REASON
     if name == "shopt":
         # `shopt -o -s xtrace` / `shopt -os xtrace` is `set -x`.
         flags = "".join(arg[1:] for arg in args if arg.startswith("-"))
@@ -220,6 +394,115 @@ def _prints_secret_expansion(node: "Node") -> bool:
     return False
 
 
+def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None:
+    """Check shell code fed to a shell through a here-string (`bash <<< 'env'`)."""
+    if not words or PurePosixPath(words[0]).name not in _SHELLS:
+        return None
+    shell = PurePosixPath(words[0]).name
+    # Rebuild argv from the name and argument fields (node.text also carries
+    # the redirect), then unwrap wrappers so `sudo bash -s <<< env` is read as
+    # bash's own options rather than sudo's.
+    raw: list[str] = []
+    name = node.child_by_field_name("name")
+    if name is not None:
+        try:
+            raw.extend(shlex.split((name.text or b"").decode()))
+        except ValueError:
+            return None
+    for child in node.children_by_field_name("argument"):
+        try:
+            raw.extend(shlex.split((child.text or b"").decode()))
+        except ValueError:
+            return None
+    unwrapped = _unwrap(raw)
+    if not unwrapped or PurePosixPath(unwrapped[0]).name != shell:
+        return None
+    # A here-string is shell code only when stdin supplies the code. With `-c`
+    # or a script operand it is ordinary stdin data, like a heredoc there.
+    if not _shell_options(unwrapped[1:])[2]:
+        return None
+    for child in node.named_children:
+        if child.type != "herestring_redirect":
+            continue
+        for value in child.named_children:
+            text = (value.text or b"").decode()
+            try:
+                code = " ".join(shlex.split(text))
+            except ValueError:
+                code = text
+            if reason := credential_output_reason(code, depth + 1, shell=shell):
+                return reason
+    return None
+
+
+_QUOTED_WORD_NODES = frozenset(
+    {"heredoc_body", "comment", "string", "raw_string", "ansi_c_string"}
+)
+
+
+def _herestring_offsets(node: "Node") -> list[tuple[bytes, int]]:
+    """Return (text, offset) for every `<<<` that is real redirect syntax.
+
+    A `<<<` inside a comment, a heredoc body or a quoted word is not redirect
+    syntax: `bash <<'EOF'\\n# <<< bash -x\\nEOF` runs only a comment, and in
+    `bash --rcfile 'a<<<b' 2>&1 <<< env` the first `<<<` is part of a quoted
+    argument, not the operator that feeds `env`.
+    """
+    text = node.text or b""
+    excluded: list[tuple[int, int]] = []
+    pending = list(node.named_children)
+    while pending:
+        child = pending.pop()
+        # Any quoted-word node can contain a literal `<<<` that is not the
+        # redirect operator: `string`/`raw_string` (`"…"`, `'…'`) and
+        # `ansi_c_string` (`$'…'`). Missing the ANSI-C spelling let
+        # `bash --rcfile $'a<<<b' 2>&1 <<< printenv` hide the real operator.
+        # Match the node types explicitly: a substring test also matches
+        # `herestring_redirect`, which hid the first real operator in
+        # `bash <<< printenv 2>&1 <<< 'echo MARKER'`.
+        if child.type in _QUOTED_WORD_NODES:
+            excluded.append(
+                (child.start_byte - node.start_byte, child.end_byte - node.start_byte)
+            )
+        pending.extend(child.named_children)
+    offsets: list[tuple[bytes, int]] = []
+    search_from = 0
+    while True:
+        index = text.find(b"<<<", search_from)
+        if index < 0:
+            return offsets
+        if not any(start <= index < end for start, end in excluded):
+            offsets.append((text, index))
+        search_from = index + 3
+
+
+def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
+    """Detect here-string shell code when the parser dropped the `<<<` operator.
+
+    Only called for a redirected_statement whose body is a shell reading stdin,
+    so a real `<<<` in the statement text feeds that shell. Recover the operand
+    from the raw text because tree-sitter-bash loses it after another redirect.
+
+    Bash applies the last stdin redirection when a statement has several, so the
+    operand that actually feeds the shell is the one after the LAST `<<<` outside
+    a quoted word, comment or heredoc body. Using the first let
+    `bash <<< : 2>&1 <<< printenv` parse as `:` with a here-string argument, so
+    `printenv` never reached command position and the dump passed.
+    """
+    offsets = _herestring_offsets(node)
+    if not offsets:
+        return None
+    text, idx = offsets[-1]
+    operand = text[idx + 3 :].decode().strip()
+    try:
+        parts = shlex.split(operand)
+    except ValueError:
+        parts = operand.split()
+    if not parts:
+        return None
+    return credential_output_reason(" ".join(parts), depth + 1, shell=shell)
+
+
 def credential_output_reason(
     command: str, depth: int = 0, shell: str = "bash"
 ) -> str | None:
@@ -236,8 +519,12 @@ def credential_output_reason(
 
     root = _parse_bash(command.encode())
     pending = [root]
+    # tree-sitter Node wrappers are ephemeral, so identity is by span.
+    skip: set[tuple[int, int, str]] = set()
     while pending:
         node = pending.pop()
+        if (node.start_byte, node.end_byte, node.type) in skip:
+            continue
         if node.type == "variable_assignment":
             name = node.child_by_field_name("name")
             if name and name.text == b"BASH_XTRACEFD":
@@ -254,20 +541,40 @@ def credential_output_reason(
             if words and PurePosixPath(words[0]).name in {"echo", "printf"}:
                 if _prints_secret_expansion(node):
                     return _REASON
+            if reason := _herestring_reason(node, words, depth):
+                return reason
         if node.type == "redirected_statement":
             body = node.child_by_field_name("body")
-            words = _unwrap(_words(body)) if body else []
+            words = _unwrap(_command_words_only(_words(body))) if body else []
             if words and PurePosixPath(words[0]).name in _SHELLS:
                 _, _, stdin_code = _shell_options(words[1:])
                 if stdin_code:
+                    # A child shell only governs its own code. Reassigning the
+                    # enclosing `shell` would re-check earlier siblings under
+                    # the wrong shell: `zsh -c 'typeset TOKEN; bash <<EOF...'`
+                    # must still apply zsh's named-value printing rule.
+                    child_shell = PurePosixPath(words[0]).name
                     for redirect in node.named_children:
                         for child in redirect.named_children:
                             if child.type == "heredoc_body":
                                 if reason := credential_output_reason(
                                     (child.text or b"").decode(),
                                     depth + 1,
-                                    shell=PurePosixPath(words[0]).name,
+                                    shell=child_shell,
                                 ):
                                     return reason
+                    # Several here-strings feeding one shell: bash applies the
+                    # last, so an earlier operand the parser did surface is
+                    # overridden and must not decide on its own. Let the raw
+                    # recovery below judge the last operand instead.
+                    if len(_herestring_offsets(node)) > 1 and body is not None:
+                        skip.add((body.start_byte, body.end_byte, body.type))
+                    # tree-sitter-bash drops the `<<<` operator when it follows
+                    # another redirect: `bash 2>&1 <<< env` parses as an ERROR
+                    # plus a plain file_redirect, so the here-string never
+                    # appears as a herestring_redirect node. Recover the operand
+                    # from the raw statement text instead.
+                    if reason := _herestring_raw_reason(node, depth, shell=child_shell):
+                        return reason
         pending.extend(node.named_children)
     return None

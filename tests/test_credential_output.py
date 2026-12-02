@@ -157,6 +157,107 @@ from gptme.tools.base import ToolUse
         "command builtin set",
         "builtin shopt -os xtrace",
         'builtin echo "$API_KEY"',
+        # Bare readonly lists readonly variables with their values.
+        "readonly",
+        "readonly -p",
+        "bash -c 'readonly'",
+        # zsh option spellings: setopt, case and underscores are ignored.
+        "zsh -c 'setopt xtrace'",
+        "zsh -c 'setopt XTRACE'",
+        "zsh -c 'setopt x_trace'",
+        "zsh -c 'unsetopt noxtrace'",
+        # zsh accepts a `no` prefix in `set -o`/`set +o` too: `set +o noxtrace`
+        # unsets NO_XTRACE and enables tracing.
+        "zsh -c 'set +o noxtrace'",
+        "zsh -c 'set +o no_xtrace'",
+        "set +o noxtrace",
+        "zsh -c 'set -o x_trace'",
+        "set -o XTRACE",
+        "zsh --xtrace -c true",
+        # Top-level text may run under zsh, where typeset/declare are the same
+        # builtin and print values.
+        "typeset GITHUB_TOKEN",
+        "typeset -F",
+        "typeset -F -x",
+        "declare GITHUB_TOKEN",
+        "declare -F",
+        "declare -Fx",
+        # `-o NAME` inside an option cluster.
+        "set -eo xtrace",
+        "bash -eo xtrace -c true",
+        "bash -O extglob -eo xtrace script.sh",
+        # `-o` inside a cluster takes the NEXT word as its value even when the
+        # cluster carries an attached remainder: `bash -oc pipefail printenv`
+        # sets both pipefail and -c, then runs printenv.
+        "bash -oc pipefail printenv",
+        "bash -oc pipefail 'printenv'",
+        "bash -oce pipefail printenv",
+        "bash -eco pipefail printenv",
+        "bash -oc pipefail env",
+        # Here-strings feed shell code like heredocs do, also behind wrappers.
+        "bash <<< 'env'",
+        "bash <<< printenv",
+        'zsh <<< "setopt xtrace"',
+        "sudo bash <<< 'env'",
+        "env bash <<< printenv",
+        "command -p bash <<< env",
+        # A here-string after another redirect still feeds the shell; the
+        # parser loses the operator, so it must be recovered from the text.
+        "bash 2>&1 <<< printenv",
+        "bash 2>/tmp/err <<< 'env'",
+        "bash 2>&1 <<< 'printenv'",
+        # Bash applies the LAST stdin redirection, so the dump after a second
+        # here-string is what runs: `bash <<< : 2>&1 <<< printenv` dumps env.
+        "bash <<< : 2>&1 <<< printenv",
+        "bash <<< 'echo hi' 2>&1 <<< 'printenv'",
+        # A child shell must not change how its earlier siblings are checked:
+        # the enclosing zsh script still prints the named value on `typeset`.
+        "zsh -c 'typeset GITHUB_TOKEN; bash <<EOF\n:\nEOF'",
+        # A quoted `<<<` before the real operator is not the operator: bash
+        # ignores a missing non-interactive rcfile and runs the here-string.
+        # The ANSI-C quoting spelling parses as `ansi_c_string`, not `string`.
+        "bash --rcfile 'a<<<b' 2>&1 <<< env",
+        "bash --rcfile $'a<<<b' 2>&1 <<< printenv",
+        # Wrappers that run their operand.
+        "command -p env",
+        "exec -a foo env",
+        "sudo -E env",
+        "sudo -u root env",
+        "sudo -uroot env",
+        "sudo -Eu root printenv",
+        # -k/-K clear cached credentials but still run the operand.
+        "sudo -k env",
+        "sudo -K env",
+        "sudo --chdir /tmp env",
+        "sudo --chroot / env",
+        "xargs --process-slot-var X env",
+        "time env",
+        "time -p env",
+        "time -f %e env",
+        "time --format %e env",
+        "nohup env",
+        "nice env",
+        "nice -n 5 env",
+        "nice -5 env",
+        "timeout 5 env",
+        "timeout 0.5s env",
+        # GNU timeout also accepts a leading-dot fraction (verified: dumps env).
+        "timeout .5s env",
+        "timeout .25 printenv",
+        # ... a leading plus, and the unbounded spellings.
+        "timeout +5 env",
+        "timeout inf env",
+        "timeout infinity env",
+        "timeout 1m30s env",
+        "timeout -s KILL 5 env",
+        "timeout --signal KILL 5 env",
+        # No DURATION: timeout rejects the invocation, but the command word
+        # must not be dropped as if it were one.
+        "timeout -k 1 env",
+        "timeout --signal KILL env",
+        "timeout 5 bash -x script.sh",
+        "echo | xargs env",
+        "xargs -0 -n1 printenv",
     ],
 )
 def test_credential_output_is_blocked(command, monkeypatch):
@@ -206,8 +307,6 @@ def test_credential_output_is_blocked(command, monkeypatch):
         'printf "%s" "${API_KEY:+present}"',
         "python3 script.py --api-key $API_KEY",
         "compgen -e",
-        "declare -F",
-        "declare -Fx",
         # Function listings and name operands print no other variable's value.
         "declare -f",
         "export -f",
@@ -216,7 +315,8 @@ def test_credential_output_is_blocked(command, monkeypatch):
         "export -n FOO",
         "declare -g FOO=bar",
         "zsh -c 'typeset -f'",
-        "typeset -F -x",
+        "typeset -f",
+        "bash -c 'typeset -F -x'",
         "bash -c 'declare -Fx'",
         # `builtin` inside a nested shell keeps that shell's dialect: bash -F
         # lists function names only, and zsh named -x does not print.
@@ -256,6 +356,43 @@ def test_credential_output_is_blocked(command, monkeypatch):
         "bash - script.sh <<'EOF'\nprintenv\nEOF",
         "bash -sc 'cat' arg <<'EOF'\nprintenv\nEOF",
         "bash -s arg <<'EOF'\nprintf configured\nEOF",
+        "readonly FOO=bar",
+        "readonly -f",
+        "set -eo pipefail",
+        # bash consumes `-o` as the -O value and rejects it, so nothing runs.
+        "bash -Oe -o pipefail -c true",
+        "bash -Oe -o xtrace -c true",
+        "bash -O extglob -c true",
+        "set +o xtrace",
+        "set -o noxtrace",
+        "set +x",
+        "zsh -c 'setopt extendedglob'",
+        "zsh -c 'unsetopt xtrace'",
+        "bash <<< 'echo hi'",
+        "cat <<< 'env'",
+        "bash 2>&1 <<< 'echo hi'",
+        # The last here-string wins, so a dump before a later benign operand
+        # is not the code bash runs.
+        "bash <<< printenv 2>&1 <<< 'echo MARKER'",
+        # A `<<<` inside a comment or heredoc body is not redirect syntax.
+        "bash <<'EOF'\n# <<< bash -x\nEOF",
+        # With -c or a script operand the here-string is stdin data, not code.
+        "bash -c 'cat' <<< 'printenv'",
+        "bash -c 'cat' 2>&1 <<< 'printenv'",
+        "bash script.sh <<< env",
+        "command -v env",
+        "command -V printenv",
+        "sudo -l",
+        # -k/-K alone run no command.
+        "sudo -k",
+        "sudo -K",
+        "sudo -E make install",
+        "time make test",
+        "nohup python3 server.py",
+        "nice -n 5 pytest",
+        "timeout 5 pytest",
+        "echo hi | xargs echo",
+        "xargs",
     ],
 )
 def test_benign_commands_are_not_credential_output(command, monkeypatch):

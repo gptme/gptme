@@ -45,8 +45,10 @@ _CHECKPOINT_INTRO_RE = re.compile(
     rf"^{re.escape(_CHECKPOINT_INTRO_PREFIX)} .+:$", re.DOTALL
 )
 _CONTEXT_FILE_PREFIX = "Context file `"
+# The fence length varies: md_codeblock grows it past any backtick run in the
+# content, so match the closing fence by backreference.
 _CONTEXT_FILE_RE = re.compile(
-    rf"^{re.escape(_CONTEXT_FILE_PREFIX)}[^`\n]+`:\n````[^\n]*\n.*\n````$",
+    rf"^{re.escape(_CONTEXT_FILE_PREFIX)}[^`\n]+`:\n(`{{3,}})[^\n]*\n.*\n\1$",
     re.DOTALL,
 )
 _COMPACTION_ARTIFACT_META = "compaction_artifact"
@@ -978,7 +980,7 @@ def _clean_tail(tail: list[Message]) -> list[Message]:
     # call in the compacted view breaks strict providers.
     def _unmatched_call(i: int) -> bool:
         if tail[i].role != "assistant" or not any(
-            tooluse.is_runnable
+            tooluse.is_runnable or tooluse.call_id
             for tooluse in ToolUse.iter_from_content(tail[i].content)
         ):
             return False

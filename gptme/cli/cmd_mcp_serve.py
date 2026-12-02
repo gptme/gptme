@@ -13,11 +13,19 @@ import click
 
 @click.command("mcp-server")
 @click.option(
+    "--profile",
+    type=click.Choice(["default", "agent"]),
+    default="default",
+    help="Tool preset. 'default' (shell,ipython,save,append,read) suits clients "
+    "without a shell, like Claude Desktop. 'agent' (ask_model,search_chats) suits "
+    "coding agents like Claude Code, Codex and Cursor, which already have their own "
+    "shell and file tools.",
+)
+@click.option(
     "--tools",
     default=None,
     metavar="TOOLS",
-    help="Comma-separated list of tools to expose. "
-    "Default: shell,ipython,save,append,read",
+    help="Comma-separated list of tools to expose; overrides --profile.",
 )
 @click.option(
     "--workspace",
@@ -32,6 +40,7 @@ import click
     help="Log level for the MCP server process (logs go to stderr).",
 )
 def main(
+    profile: str,
     tools: str | None,
     workspace: str | None,
     log_level: str,
@@ -39,6 +48,7 @@ def main(
     """Expose gptme tools as an MCP server over stdio.
 
     Connect this server to Claude Desktop, Cursor, or any MCP-compatible client.
+    For a coding agent such as Claude Code, use ``--profile agent``.
 
     \b
     Claude Desktop config (~/.claude/claude_desktop_config.json):
@@ -57,9 +67,14 @@ def main(
 
     real_stdin, real_stdout = capture_stdio_transport()
 
-    from ..mcp.server import DEFAULT_TOOLS, GptmeMCPServer
+    from ..mcp.server import DEFAULT_TOOLS, PROFILES, GptmeMCPServer
 
-    tool_names: list[str] | None = None
+    # The default profile keeps the historical contract: leave tool_names as
+    # None so the server resolves DEFAULT_TOOLS itself. Only a non-default
+    # profile pins an explicit list.
+    tool_names: list[str] | None = (
+        None if profile == "default" else list(PROFILES[profile])
+    )
     if tools:
         tool_names = [t.strip() for t in tools.split(",") if t.strip()]
 

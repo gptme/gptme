@@ -958,6 +958,23 @@ class TestSensitiveArgs:
         """`ls /tmp/ && cat /etc/passwd` should NOT be auto-approved (P1)."""
         assert not is_allowlisted("ls /tmp/ && cat /etc/passwd")
 
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "cat x\\ # ~/.ssh/id_rsa",
+            "head x\\ # ~/.netrc",
+            "cat x\\ # /etc/shadow",
+            "grep -r x\\ # ~",
+            "cat \\;# /etc/shadow",
+        ],
+    )
+    def test_hash_after_escaped_separator_is_not_a_comment(self, cmd):
+        """Bash starts a comment only at a word start; ``x\\ #`` is one word."""
+        assert not is_allowlisted(cmd)
+
+    def test_real_comment_still_ignored(self):
+        assert is_allowlisted("cat notes.txt # ~/.ssh/id_rsa")
+
     # #3806: relative paths bypass sensitive-path check via cd + semicolon
     def test_cd_ssh_semicolon_cat_not_allowlisted(self):
         """`cd ~/.ssh; cat id_rsa` must NOT be auto-approved (#3806).

@@ -178,6 +178,7 @@ def _path_spellings(expanded: str, workspace: Path | None = None) -> list[str]:
 
 
 _ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
+_ENV_TEMPLATE_WORDS = frozenset({"example", "sample", "template", "dist"})
 
 
 def _is_secret_path(path: str, workspace: Path | None = None) -> bool:
@@ -228,12 +229,20 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
     if basename in ("id_rsa", "id_ecdsa", "id_ed25519", "id_dsa", "credentials"):
         return True
 
-    # .env and its environment variants (.env.production, .env.test.local, ...),
-    # but not .envrc or templates such as .env.example and
-    # .env.production.example. The template exemption is scoped to this branch so
-    # it cannot mask a non-.env name that happens to end in a template suffix.
-    if basename == ".env" or basename.startswith(".env."):
-        return not basename.endswith(_ENV_TEMPLATE_SUFFIXES)
+    # .env and its environment variants (.env.production, .env.test.local,
+    # prod.env.local, app.env.bak, ...), but not .envrc or templates such as
+    # .env.example and .env.production.example. The template exemption is scoped
+    # to this branch so it cannot mask a non-.env name that happens to end in a
+    # template suffix. A `.env` token counts at any dot-separated position, so
+    # named variants (prod.env), dash/underscore markers (.env-staging,
+    # .env_local) and environment suffixes after a name (prod.env.local) match.
+    if basename.endswith(".env") or any(
+        marker in basename for marker in (".env.", ".env-", ".env_")
+    ):
+        # Templates are exempt whether the marker is dot-, dash- or
+        # underscore-separated: .env.example, .env-example and .env_sample are
+        # all checked-in placeholders, not live secrets.
+        return re.split(r"[._-]", basename)[-1] not in _ENV_TEMPLATE_WORDS
     return False
 
 
