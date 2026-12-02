@@ -75,13 +75,34 @@ _WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
     "nice": {"-n"},
     "timeout": {"-s", "-k"},
     "xargs": {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"},
+    # Runners that exec their operand: priority/affinity/locking/privilege
+    # wrappers and parallel/watch loops.
+    "stdbuf": {"-i", "-o", "-e"},
+    "setsid": set(),
+    "chrt": {"-T", "-P", "-D"},
+    "ionice": {"-c", "-n", "-P", "-u"},
+    "taskset": {"-c"},
+    "flock": {"-w", "-E"},
+    "doas": {"-u", "-C"},
+    "runuser": {"-u", "-g", "-G", "-s", "-w"},
+    "watch": {"-n"},
+    "parallel": {"-j", "-n", "-N", "-a", "-S", "-L", "-P", "-I", "-d"},
 }
+# Positional words a wrapper takes before the command (`chrt 10 cmd`,
+# `taskset 0x1 cmd`, `flock lockfile cmd`).
+_WRAPPER_POSITIONALS = {"chrt": 1, "taskset": 1, "flock": 1}
+# Wrappers whose `-c`/`--command` operand is a shell command string
+# (`su -c env`, `script -qc env /dev/null`, `flock -c env lock`). They unwrap
+# to `sh -c STRING` so the nested-shell check covers the string.
+_STRING_WRAPPERS = {"su", "runuser", "script", "flock"}
 # `sudo -k`/`-K` only clear cached credentials; they still run a following
 # command, so they are flags rather than no-run options. With no command the
 # unwrap yields nothing and `sudo -k` stays allowed.
 _WRAPPER_NO_RUN_FLAGS: dict[str, set[str]] = {
     "command": {"v", "V"},
     "sudo": {"e", "l", "v", "V"},
+    "chrt": {"p", "m"},
+    "ionice": {"p", "P", "u"},
 }
 # Long options taking a separate value word; `--opt=value` is always one word
 # and any other long option is a flag. Missing a value-taking option makes its
@@ -147,7 +168,20 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
                     step = 2
                 break
         i += step
-    rest = args[i:]
+    positionals = _WRAPPER_POSITIONALS.get(name, 0)
+    if name == "taskset" and any(
+        word == "--cpu-list"
+        or (word.startswith("-") and not word.startswith("--") and "c" in word)
+        for word in args[:i]
+    ):
+        positionals = 0  # `taskset -c 0 cmd` has a CPU list, not a mask
+    rest = args[i + positionals :]
+    if name == "parallel":
+        # Input sources (`::: a b`, `:::: file`) are arguments, not the command.
+        for index, word in enumerate(rest):
+            if word in {":::", "::::", ":::+", "::::+"}:
+                rest = rest[:index]
+                break
     if name == "timeout" and rest and _TIMEOUT_DURATION.fullmatch(rest[0]):
         # DURATION is required and always starts with a number (`5`, `0.5s`,
         # `.5s`, `1h30m`). Without one timeout rejects the invocation, so keep
@@ -156,10 +190,45 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
     return rest or None
 
 
+_COMMAND_STRING_FLAG = re.compile(r"-[A-Za-z]*c")
+
+
+def _command_string(args: list[str]) -> str | None:
+    """Return the operand of a `-c`/`--command` option, if one is present."""
+    for index, arg in enumerate(args):
+        if arg == "--":
+            return None
+        if arg == "--command" or (
+            _COMMAND_STRING_FLAG.fullmatch(arg) and not arg.startswith("--")
+        ):
+            return args[index + 1] if index + 1 < len(args) else None
+        if arg.startswith("--command="):
+            return arg.split("=", 1)[1]
+    return None
+
+
+def _find_exec_command(args: list[str]) -> list[str] | None:
+    """Return the command of a `find -exec ... ;` (or `+`) action."""
+    for index, arg in enumerate(args):
+        if arg in {"-exec", "-execdir", "-ok", "-okdir"}:
+            command: list[str] = []
+            for word in args[index + 1 :]:
+                if word in {";", "+"}:
+                    break
+                command.append(word)
+            return command or None
+    return None
+
+
 def _unwrap(words: list[str]) -> list[str]:
     """Unwrap command/builtin/exec/sudo/env and other runner prefixes."""
     while words:
         name, args = PurePosixPath(words[0]).name, words[1:]
+        if name in _STRING_WRAPPERS and (script := _command_string(args)) is not None:
+            return ["sh", "-c", script]
+        if name == "find" and (inner := _find_exec_command(args)) is not None:
+            words = inner
+            continue
         if name in _WRAPPER_VALUE_OPTIONS:
             inner = _unwrap_wrapper(name, args)
             if inner is None:
@@ -298,6 +367,9 @@ def _command_reason(words: list[str], depth: int, shell: str) -> str | None:
         )
     if name == "set" and not args:
         return _REASON
+    if name == "eval" and args:
+        # eval joins its operands and runs the result as shell code.
+        return credential_output_reason(" ".join(args), depth + 1, shell=shell)
     if name in {"typeset", "declare"} and depth == 0:
         # Top-level text (a tmux pane, a user's shell) may run under zsh,
         # where `typeset`/`declare` are the same builtin: `NAME` prints the
@@ -513,7 +585,9 @@ def credential_output_reason(
     shell -c and shell-fed heredocs. Does not resolve sourced files or scripts.
     """
     if depth > 8:
-        return None
+        # Nesting this deep is not a real command: refuse rather than let
+        # `bash -c` x10 around `env` pass unchecked.
+        return _REASON
     # Already a shell runtime dependency; load lazily to preserve CLI startup.
     from ..tools.shell import _parse_bash
 

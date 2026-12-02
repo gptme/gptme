@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+from gptme.hooks._credential_output import credential_output_reason
 from gptme.hooks.guardrails import guardrail_hook
 from gptme.tools.base import ToolUse
 
@@ -430,3 +431,74 @@ def test_no_sensitive_value_in_reason_or_shadow_log(monkeypatch, caplog):
     assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is None
     assert "Credential output blocked" in caplog.text
     assert "987654321" not in caplog.text
+
+
+def _nested_bash(depth: int, command: str) -> str:
+    import shlex
+
+    for _ in range(depth):
+        command = "bash -c " + shlex.quote(command)
+    return command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "stdbuf -oL env",
+        "stdbuf -o L env",
+        "setsid env",
+        "setsid -w env",
+        "chrt 10 env",
+        "chrt -f 10 env",
+        "ionice -c3 env",
+        "taskset 0x3 env",
+        "taskset -c 0 env",
+        "flock /tmp/lock env",
+        "flock -n /tmp/lock env",
+        "flock -c env /tmp/lock",
+        "doas env",
+        "doas -u root env",
+        "su -c env",
+        "su -l root -c env",
+        "runuser -u nobody -- env",
+        "runuser nobody -c env",
+        "script -qc env /dev/null",
+        "watch env",
+        "watch -n 1 env",
+        "parallel env ::: a",
+        "parallel -j2 env ::: a b",
+        "find . -exec env \\;",
+        "find . -name x -execdir printenv {} +",
+        "eval env",
+        'eval "bash -c env"',
+    ],
+)
+def test_runner_wrappers_do_not_hide_a_dump(command: str) -> None:
+    assert credential_output_reason(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "stdbuf -oL echo hi",
+        "chrt 10 echo hi",
+        "ionice -p 1",
+        "taskset 0x3 echo hi",
+        "taskset -c 0 echo hi",
+        "flock -n /tmp/lock echo hi",
+        "su -c 'echo hi'",
+        "watch -n 1 echo hi",
+        "parallel echo ::: a b",
+        "find . -name x -exec echo {} \\;",
+        "eval echo hi",
+    ],
+)
+def test_runner_wrappers_around_benign_commands_pass(command: str) -> None:
+    assert credential_output_reason(command) is None
+
+
+def test_nesting_past_the_depth_limit_fails_closed() -> None:
+    assert credential_output_reason(_nested_bash(2, "env")) is not None
+    assert credential_output_reason(_nested_bash(10, "env")) is not None
+    # Too deep to inspect is refused even when the payload is harmless.
+    assert credential_output_reason(_nested_bash(10, "echo hi")) is not None
