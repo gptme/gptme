@@ -19,6 +19,7 @@ Tests cover:
 - tool spec: registration, hooks, block_types, disabled_by_default
 """
 
+import shutil
 import subprocess
 from typing import TYPE_CHECKING, Literal
 from unittest.mock import MagicMock, patch
@@ -43,6 +44,8 @@ from gptme.tools.complete import (
 from gptme.util.completion_verification import (
     UnsafeManifestError,
     VerificationCommand,
+    discover_verification_command,
+    ran_nothing,
 )
 
 if TYPE_CHECKING:
@@ -563,6 +566,37 @@ class TestCompleteHookVerification:
         assert spawned[0] == "bwrap"
         assert spawned[-3:] == ["pytest", "-x", "-q"]
         assert "SECRET_THAT_MUST_NOT_LEAK" not in popen.call_args.kwargs["env"]
+
+    @pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+    @pytest.mark.parametrize("flags", ["n", "i"])
+    def test_discovered_make_ignores_parent_makeflags(
+        self, monkeypatch, tmp_path, flags
+    ):
+        """A parent make's -n/-i must not turn a failing test target into a pass."""
+        monkeypatch.delenv("GPTME_SANDBOX", raising=False)
+        monkeypatch.setenv("MAKEFLAGS", flags)
+        (tmp_path / "Makefile").write_text("test:\n\t@exit 3\n")
+
+        result = _run_verify_cmd("make test", tmp_path, argv=("make", "test"))
+
+        assert result.returncode != 0
+
+    @pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+    def test_discovered_make_reports_top_level_under_parent_make(
+        self, monkeypatch, tmp_path
+    ):
+        """Launched from a recipe, the runner's make is still the top level."""
+        monkeypatch.delenv("GPTME_SANDBOX", raising=False)
+        monkeypatch.setenv("MAKELEVEL", "1")
+        monkeypatch.setenv("LC_ALL", "C")
+        (tmp_path / "Makefile").write_text("test:\n")
+        discovered = discover_verification_command(tmp_path)
+        assert discovered is not None
+
+        result = _run_verify_cmd("make test", tmp_path, discovered=discovered)
+
+        output = result.stdout + result.stderr
+        assert ran_nothing(discovered, result.returncode, output) is not None
 
     def test_discovered_failure_output_is_bounded(self, monkeypatch, tmp_path):
         """Large inferred-runner output preserves useful head and failure tail."""
