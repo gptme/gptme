@@ -161,7 +161,7 @@ def _list_payload(config: Config) -> dict[str, Any]:
     help="Print configured and imported servers as JSON. "
     "Names and sources only; does not connect.",
 )
-def mcp_list(as_json: bool):
+def mcp_list(as_json: bool) -> None:
     """List MCP servers and check their connection health.
 
     Servers configured in other MCP clients (Claude Code, Codex, Cursor,
