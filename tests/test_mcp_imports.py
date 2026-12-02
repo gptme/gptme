@@ -658,6 +658,29 @@ def test_scrub_components_quoted_alone():
     assert "host.example" in result
 
 
+def test_codex_server_with_cwd_is_skipped(isolated_home: Path):
+    path = isolated_home / ".codex" / "config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        '[mcp_servers.s]\ncommand = "python"\nargs = ["server.py"]\ncwd = "/opt/s"\n'
+    )
+
+    assert discover_servers(["codex"]) == []
+
+
+def test_client_filter_keeps_precedence_order(isolated_home: Path):
+    _write_json(
+        isolated_home / ".claude.json", {"mcpServers": {"db": {"command": "a"}}}
+    )
+    path = isolated_home / ".codex" / "config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text('[mcp_servers.db]\ncommand = "b"\n')
+
+    (server,) = discover_servers(["codex", "claude-code"])
+
+    assert server.client == "claude-code"
+
+
 def test_scrub_short_named_credentials():
     server = MCPServerConfig(
         name="s",

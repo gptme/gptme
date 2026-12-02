@@ -310,6 +310,12 @@ def _read_codex(workspace: Path | None, env: dict[str, str]) -> _Found:
         if not isinstance(entry, dict) or entry.get("enabled") is False:
             found.append((name, None))
             continue
+        if entry.get("cwd"):
+            # gptme cannot set a server's working directory, and starting it in
+            # the workspace could run a different file of the same name
+            logger.debug(f"Skipping Codex MCP server {name!r}: cwd is not supported")
+            found.append((name, None))
+            continue
         headers = _str_dict(entry.get("http_headers"))
         # Header values from env vars are credentials as often as not: if one
         # is unset, skip the server rather than connect without it.
@@ -447,9 +453,10 @@ def discover_servers(
     env = dict(os.environ) if env is None else env
     seen: set[str] = set()
     result: list[ImportedServer] = []
-    for client in clients if clients is not None else CLIENTS:
-        reader = CLIENTS.get(client)
-        if reader is None:
+    # ``clients`` filters; precedence on a name clash stays the CLIENTS order
+    selected = set(CLIENTS if clients is None else clients)
+    for client, reader in CLIENTS.items():
+        if client not in selected:
             continue
         try:
             found = reader(workspace, env)
