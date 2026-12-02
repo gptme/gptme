@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApi } from '@/contexts/ApiContext';
 import { useToast } from '@/components/ui/use-toast';
 import type { Message, StreamingMessage } from '@/types/conversation';
-import type { ElicitationResponse } from '@/utils/api';
+import type { ElicitationResponse, ToolConfirmResult } from '@/utils/api';
 import type { ChatOptions } from '@/components/ChatInput';
 import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversations';
 import { isDemoMode } from '@/utils/connectionConfig';
@@ -17,6 +17,9 @@ import {
   setConnected,
   setConnectionStatus,
   setPendingTool,
+  setAnnouncedTools,
+  dropAnnouncedTool,
+  showNextApproval,
   setElicitationSubmitting,
   setPendingElicitation,
   setExecutingTool,
@@ -55,6 +58,12 @@ const MAX_CONNECTED_CONVERSATIONS = 3;
 // Delays between step() retries when the server still holds the generating
 // reservation (409) after the message is persisted.
 const STEP_409_BACKOFF_MS = [250, 500, 1000, 2000];
+
+const toAnnouncedTool = (tool: ToolConfirmResult['pendingTools'][number]) => ({
+  id: tool.tool_id,
+  tooluse: tool.tooluse,
+  auto: tool.auto_confirm,
+});
 
 export function useConversation(conversationId: string, serverId?: string) {
   const { getClient, isConnected$ } = useApi();
@@ -444,6 +453,8 @@ export function useConversation(conversationId: string, serverId?: string) {
                 return;
               }
               setGenerating(conversationId, true);
+              // The server generates only once a turn's tools are settled.
+              setAnnouncedTools(conversationId, []);
               setExecutingTool(conversationId, null, null); // Clear executing tool when starting new generation
               messageJustCompleted.current = false;
 
@@ -622,8 +633,19 @@ export function useConversation(conversationId: string, serverId?: string) {
                 // Keep generating true as we're continuing with tool execution
               }
 
-              // Always set pending tool state so onToolExecuting can find it
-              setPendingTool(conversationId, toolId, tooluse);
+              // One message can announce several tools, but one card shows. Keep
+              // the first unanswered approval on screen: replacing it would hide
+              // a tool the server waits for, and the turn would never continue.
+              const announced = (conversation$?.announcedTools?.peek() ?? []).filter(
+                (tool) => tool.id !== toolId
+              );
+              const shownId = conversation$?.pendingTool.peek()?.id;
+              const shownAwaitsUser = announced.some((tool) => tool.id === shownId && !tool.auto);
+              setAnnouncedTools(conversationId, [
+                ...announced,
+                { id: toolId, tooluse, auto: auto_confirm },
+              ]);
+              if (!shownAwaitsUser) setPendingTool(conversationId, toolId, tooluse);
 
               if (!auto_confirm) {
                 // Always set generating to false and play chime for manual confirmation
@@ -664,10 +686,13 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
               // Get the pending tool to move it to executing state
               const pendingTool = conversation$?.pendingTool.get();
+              const announcedTool = dropAnnouncedTool(conversationId, toolId);
               if (pendingTool && pendingTool.id === toolId) {
                 // Move from pending to executing (generating stays false - tools can't be interrupted)
                 setPendingTool(conversationId, null, null);
                 setExecutingTool(conversationId, toolId, pendingTool.tooluse, Date.now());
+              } else if (announcedTool) {
+                setExecutingTool(conversationId, toolId, announcedTool.tooluse, Date.now());
               } else {
                 console.warn(
                   '[useConversation] No matching pending tool found for executing tool:',
@@ -685,6 +710,9 @@ export function useConversation(conversationId: string, serverId?: string) {
               updateConversation(conversationId, {
                 toolStateRevision: (conversation$?.toolStateRevision.peek() ?? 0) + 1,
               });
+              // The server waits for every approval of the batch before it replies,
+              // so show the next one now that this tool is done.
+              showNextApproval(conversationId);
               const executingTool = conversation$?.executingTool.get();
               if (!executingTool) {
                 console.warn(
@@ -711,6 +739,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               conversation$?.pendingGenerationPrompt.set(undefined);
               setGenerating(conversationId, false);
               setPendingTool(conversationId, null, null);
+              setAnnouncedTools(conversationId, []);
               setPendingElicitation(conversationId, null);
               setExecutingTool(conversationId, null, null);
               messageJustCompleted.current = false;
@@ -729,6 +758,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               console.error('[useConversation] Error:', error);
               setGenerating(conversationId, false);
               setPendingTool(conversationId, null, null);
+              setAnnouncedTools(conversationId, []);
               setPendingElicitation(conversationId, null);
               setExecutingTool(conversationId, null, null);
               messageJustCompleted.current = false;
@@ -899,6 +929,7 @@ export function useConversation(conversationId: string, serverId?: string) {
             onToolState: (state) => {
               if (stopUnsettledRef.current) return;
               setPendingTool(conversationId, null, null);
+              setAnnouncedTools(conversationId, state.pendingTools.map(toAnnouncedTool));
               const next = state.pendingTools[0];
               setGenerating(conversationId, state.generating);
               if (next) {
@@ -939,13 +970,9 @@ export function useConversation(conversationId: string, serverId?: string) {
               conversation$?.disconnectedGenerationPrompt.set(undefined);
               setGenerating(conversationId, state.generating);
               setPendingTool(conversationId, null, null);
-              // Restore first pending tool (if any)
+              setAnnouncedTools(conversationId, state.pendingTools.map(toAnnouncedTool));
+              // Show the first pending tool (if any); the rest follow as it completes
               if (state.pendingTools.length > 0) {
-                if (state.pendingTools.length > 1) {
-                  console.warn(
-                    '[useConversation] Multiple pending tools on reconnect — only restoring the first'
-                  );
-                }
                 const pt = state.pendingTools[0];
                 setPendingTool(conversationId, pt.tool_id, pt.tooluse);
                 if (!pt.auto_confirm) {
@@ -1080,6 +1107,7 @@ export function useConversation(conversationId: string, serverId?: string) {
       if (pendingTool) {
         setPendingTool(conversationId, null, null);
       }
+      setAnnouncedTools(conversationId, []);
       if (executingTool) {
         setExecutingTool(conversationId, null, null);
       }
@@ -1381,6 +1409,8 @@ export function useConversation(conversationId: string, serverId?: string) {
     if (action === 'skip') {
       setGenerating(conversationId, true);
       setPendingTool(conversationId, null, null);
+      // A sibling finishing meanwhile must not show this card again.
+      dropAnnouncedTool(conversationId, pendingTool.id);
     }
     const confirmedToolId = pendingTool.id;
     const toolGenerationRevision = conversation$?.toolGenerationRevision.peek();
@@ -1409,12 +1439,14 @@ export function useConversation(conversationId: string, serverId?: string) {
           action,
           options
         );
+        if (alreadyHandled) dropAnnouncedTool(conversationId, confirmedToolId);
         if (!isCurrent()) {
           // Sibling events invalidate the HTTP snapshot, not the turn. A
           // duplicate receipt still proves this exact approval is gone.
           if (ownsTurn()) {
             if (alreadyHandled && conversation$?.pendingTool.peek()?.id === confirmedToolId) {
               setPendingTool(conversationId, null, null);
+              if (action !== 'skip') showNextApproval(conversationId);
             }
             if (
               !conversation$?.pendingTool.peek() &&
@@ -1440,6 +1472,7 @@ export function useConversation(conversationId: string, serverId?: string) {
           conversation$?.pendingTool.get()?.id === confirmedToolId
         ) {
           setPendingTool(conversationId, null, null);
+          if (action !== 'skip') showNextApproval(conversationId);
         }
         if (action === 'skip' && !alreadyHandled && !continuationStarted) {
           // The server deferred this turn's reply to a sibling tool, so no
@@ -1484,6 +1517,10 @@ export function useConversation(conversationId: string, serverId?: string) {
           if (conversation$?.pendingTool.get()?.id !== confirmedToolId) {
             setPendingTool(conversationId, pendingTool.id, pendingTool.tooluse);
           }
+          setAnnouncedTools(conversationId, [
+            { ...pendingTool, auto: false },
+            ...(conversation$?.announcedTools?.peek() ?? []),
+          ]);
         }
 
         const { title, description } = getApiErrorPresentation(error, {

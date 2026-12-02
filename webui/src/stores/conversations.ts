@@ -8,6 +8,11 @@ export interface PendingTool {
   tooluse: ToolUse;
 }
 
+/** A pending tool plus whether the server runs it without asking. */
+export interface AnnouncedTool extends PendingTool {
+  auto: boolean;
+}
+
 /** A structured-input request from the agent (``elicit_pending`` SSE event). */
 export interface PendingElicitation {
   id: string;
@@ -91,6 +96,9 @@ export interface ConversationState {
   loadError: string | null;
   // Any pending tool
   pendingTool: PendingTool | null;
+  // Every announced tool the server may still hold, in announcement order.
+  // `pendingTool` shows one of these; a message can announce several.
+  announcedTools?: AnnouncedTool[];
   // Any pending elicitation (choice/form/text/... question from the agent)
   pendingElicitation: PendingElicitation | null;
   // Invalidates in-flight answers when the stream replaces or clears a question.
@@ -295,6 +303,38 @@ export function setPendingTool(id: string, toolId: string | null, tooluse: ToolU
   updateConversation(id, {
     pendingTool: toolId && tooluse ? { id: toolId, tooluse } : null,
   });
+}
+
+export function setAnnouncedTools(id: string, tools: AnnouncedTool[]) {
+  // updateConversation() merges in place, which would rewrite these entries and
+  // any tool-use object they share with the pendingTool card.
+  conversations$
+    .get(id)
+    ?.announcedTools?.set(tools.map((tool) => ({ ...tool, tooluse: { ...tool.tooluse } })));
+}
+
+/** Show the oldest approval the user has not answered, if no card is up. */
+export function showNextApproval(id: string) {
+  const conversation = conversations$.get(id);
+  if (conversation?.pendingTool.peek()) return;
+  const next = conversation?.announcedTools?.peek()?.find((tool) => !tool.auto);
+  if (!next) return;
+  updateConversation(id, {
+    isGenerating: false,
+    pendingTool: { id: next.id, tooluse: { ...next.tooluse } },
+  });
+}
+
+/** Forget a tool that started, was skipped, or was already handled. */
+export function dropAnnouncedTool(id: string, toolId: string): AnnouncedTool | undefined {
+  const tools = conversations$.get(id)?.announcedTools?.peek() ?? [];
+  const dropped = tools.find((tool) => tool.id === toolId);
+  if (dropped)
+    setAnnouncedTools(
+      id,
+      tools.filter((tool) => tool.id !== toolId)
+    );
+  return dropped;
 }
 
 export function setPendingElicitation(id: string, elicitation: PendingElicitation | null) {

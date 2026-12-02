@@ -722,6 +722,73 @@ describe('useConversation', () => {
     expect(conversations$.get('chat-placeholder')!.pendingTool.get()).toBeNull();
   });
 
+  it('asks for each approval of a batch in order', async () => {
+    // Hiding the first card left the server waiting for it: the turn never continued.
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => {
+      eventHandlers!.onToolPending!('first', { tool: 'shell', content: 'git status' }, false);
+      eventHandlers!.onToolPending!('second', { tool: 'shell', content: 'ls' }, false);
+    });
+    expect(conv$.pendingTool.get()?.id).toBe('first');
+    act(() => eventHandlers!.onToolExecuting!('first'));
+    expect(conv$.executingTool.get()?.tooluse.content).toBe('git status');
+    act(() => eventHandlers!.onToolComplete!('first', 1, true));
+    expect(conv$.pendingTool.get()?.id).toBe('second');
+    act(() => eventHandlers!.onToolExecuting!('second'));
+    act(() => eventHandlers!.onToolComplete!('second', 1, true));
+    expect(conv$.pendingTool.get()).toBeNull();
+    expect(conv$.announcedTools!.get()).toEqual([]);
+  });
+
+  it('asks for the rest of a batch restored on reconnect', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const tool = (tool_id: string) => ({
+      tool_id,
+      tooluse: { tool: 'shell', args: [], content: tool_id },
+      auto_confirm: false,
+    });
+    act(() =>
+      eventHandlers!.onReconnectState!({
+        generating: false,
+        pendingTools: [tool('first'), tool('second')],
+      })
+    );
+    act(() => {
+      eventHandlers!.onToolExecuting!('first');
+      eventHandlers!.onToolComplete!('first', 1, true);
+    });
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('second');
+  });
+
+  it('forgets a batch when a new generation starts', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => {
+      eventHandlers!.onToolPending!('first', { tool: 'shell' }, false);
+      eventHandlers!.onToolPending!('second', { tool: 'shell' }, false);
+      eventHandlers!.onToolExecuting!('first');
+      eventHandlers!.onMessageStart!();
+      eventHandlers!.onToolComplete!('first', 1, true);
+    });
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()).toBeNull();
+  });
+
+  it('executes an auto tool without replacing the approval on screen', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => {
+      eventHandlers!.onToolPending!('auto', { tool: 'shell', content: 'pwd' }, true);
+      eventHandlers!.onToolPending!('manual', { tool: 'shell', content: 'ls' }, false);
+      eventHandlers!.onToolExecuting!('auto');
+    });
+    expect(conv$.pendingTool.get()?.id).toBe('manual');
+    expect(conv$.executingTool.get()?.tooluse.content).toBe('pwd');
+  });
+
   it('clears a duplicate approval without clearing a newer pending tool', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
