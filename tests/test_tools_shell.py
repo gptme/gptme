@@ -3248,16 +3248,15 @@ def test_format_shell_output_fence_in_output_stays_in_one_block(stream):
     from markdown_it import MarkdownIt
 
     text = "# Demo\n\n```bash\nmake test\n```\n\nThat's it."
-    kwargs = {"stdout": text, "stderr": ""}
-    if stream == "stderr":
-        kwargs = {"stdout": "", "stderr": text}
+    stdout, stderr = (text, "") if stream == "stdout" else ("", text)
 
     msg = _format_shell_output(
         "cat README.md",
+        stdout=stdout,
+        stderr=stderr,
         returncode=0,
         interrupted=False,
         allowlisted=True,
-        **kwargs,
     )
 
     fences = [t for t in MarkdownIt("commonmark").parse(msg) if t.type == "fence"]
