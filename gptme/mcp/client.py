@@ -385,6 +385,9 @@ def content_item_text(
 # one previous generation, so a chatty long-running server cannot fill the disk.
 MCP_STDERR_LOG_MAX_BYTES = 5 * 1024 * 1024
 _STDERR_READ_CHUNK_BYTES = 64 * 1024
+# How long close() or a failed connect waits for the pump to log a stopped
+# server's last output (often the error worth reading) before moving on.
+MCP_STDERR_DRAIN_TIMEOUT_S = 1.0
 
 
 def get_stdio_server_errlog_path(server_name: str) -> Path:
@@ -427,6 +430,23 @@ class _StdioServerErrlog:
         except OSError:
             pass
 
+    def wait(self, timeout: float = MCP_STDERR_DRAIN_TIMEOUT_S) -> None:
+        """Wait (bounded) for the pump to log everything the server wrote."""
+        self._thread.join(timeout)
+
+    def _stale(self, out: BinaryIO) -> bool:
+        """True if ``out`` is no longer the file at ``self.path``.
+
+        Another session running the same server may have rotated the log;
+        keep writing to the current file, not one renamed (or deleted) away.
+        """
+        try:
+            current = os.stat(self.path)
+        except OSError:
+            return True
+        opened = os.fstat(out.fileno())
+        return (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino)
+
     def _open(self) -> BinaryIO | None:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -462,6 +482,11 @@ class _StdioServerErrlog:
                 if out is None:
                     continue  # keep draining so the server never blocks
                 try:
+                    if self._stale(out):
+                        out.close()
+                        out = self._open()
+                        if out is None:
+                            continue
                     out.write(chunk)
                     out.flush()
                     if out.tell() > MCP_STDERR_LOG_MAX_BYTES:
@@ -576,9 +601,11 @@ class MCPClient:
                     logger.error(f"Unexpected MCP error: {e}")
                 raise
 
-    def _close_errlog(self) -> None:
+    def _close_errlog(self, *, wait: bool = False) -> None:
         if self._errlog is not None:
             self._errlog.close_writer()
+            if wait:  # the server has stopped: let its last output be logged
+                self._errlog.wait()
             self._errlog = None
 
     async def _list_roots_callback(
@@ -842,12 +869,15 @@ class MCPClient:
                     self._setup_stdio_connection(params, errlog=errlog.writer)
                 )
             except Exception:
+                # The server was stopped; let its last words (usually the
+                # error) reach the log before pointing the user at it.
+                errlog.close_writer()
+                errlog.wait()
                 logger.info(f"{server_name}: server stderr is in {errlog.path}")
                 raise
-            finally:
-                # The server holds its own copy now; once it exits, the pump
-                # sees EOF and stops.
-                errlog.close_writer()
+            # The server holds its own copy of the writer now; once it exits,
+            # the pump sees EOF and stops.
+            errlog.close_writer()
 
         # Create a per-server circuit breaker (default: 5 failures / 30s cooldown).
         self._circuit_breaker = CircuitBreaker(name=f"mcp:{server_name}")
@@ -892,7 +922,7 @@ class MCPClient:
                 self._read_stream = None
                 close_oauth_provider(self._oauth_provider)
                 self._oauth_provider = None
-                self._close_errlog()
+                self._close_errlog(wait=True)
                 if not self.loop.is_closed():
                     self.loop.close()
         finally:

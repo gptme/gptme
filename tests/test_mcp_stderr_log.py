@@ -3,6 +3,7 @@
 import io
 import sys
 import textwrap
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -22,7 +23,9 @@ SERVER = textwrap.dedent(
     import sys
     from mcp.server.fastmcp import FastMCP
 
+    import atexit
     print("[fixture-mcp] starting", file=sys.stderr, flush=True)
+    atexit.register(print, "[fixture-mcp] bye", file=sys.stderr, flush=True)
     mcp = FastMCP("fixture")
 
     @mcp.tool()
@@ -119,11 +122,13 @@ def test_stdio_server_stderr_goes_to_log(
         errlog = client._errlog
     finally:
         client.close()
+    # close() waits for the pump, so the server's last words are already logged.
     assert errlog is not None
-    errlog._thread.join(timeout=10)  # server exited, so the pump sees EOF
     assert not errlog._thread.is_alive()
     assert "[fixture-mcp]" not in capfd.readouterr().err
-    assert "[fixture-mcp] starting" in (state_dir / "fixture.log").read_text()
+    log = (state_dir / "fixture.log").read_text()
+    assert "[fixture-mcp] starting" in log
+    assert "[fixture-mcp] bye" in log
 
 
 def test_unwritable_log_is_drained_and_discarded(
@@ -156,3 +161,22 @@ def test_failing_log_writes_still_drain(
     errlog.writer.write("x" * (256 * 1024))
     errlog.writer.flush()
     _drain(errlog)
+
+
+def test_follows_log_rotated_by_another_session(state_dir: Path) -> None:
+    """Two sessions share a server's log; one rotating it must not hide the other's output."""
+    errlog = _StdioServerErrlog("shared")
+    errlog.writer.write("before\n")
+    errlog.writer.flush()
+    log = state_dir / "shared.log"
+    deadline = time.monotonic() + 10
+    while "before" not in (log.read_text() if log.exists() else ""):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    # Another session rotates twice: our open file is now unlinked.
+    log.replace(state_dir / "shared.log.1")
+    log.write_text("other session\n")
+    log.replace(state_dir / "shared.log.1")
+    errlog.writer.write("after\n")
+    _drain(errlog)
+    assert "after" in log.read_text()
