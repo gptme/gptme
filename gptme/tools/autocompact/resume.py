@@ -978,7 +978,7 @@ def _clean_tail(tail: list[Message]) -> list[Message]:
     # call in the compacted view breaks strict providers.
     def _unmatched_call(i: int) -> bool:
         if tail[i].role != "assistant" or not any(
-            tooluse.is_runnable
+            tooluse.is_runnable or tooluse.call_id
             for tooluse in ToolUse.iter_from_content(tail[i].content)
         ):
             return False

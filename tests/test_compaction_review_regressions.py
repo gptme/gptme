@@ -338,3 +338,21 @@ def test_native_client_declines_proxy_even_with_cached_capability(
     monkeypatch.setattr(native, "_capability_cache", {"claude-test": True})
     assert native._client() is None
     assert not native.anthropic_compaction_supported("claude-test")
+
+
+def test_clean_tail_drops_unanswered_native_call_to_unavailable_tool() -> None:
+    """An unanswered native call breaks strict providers, runnable or not."""
+    from gptme.tools.autocompact.resume import _clean_tail
+    from gptme.tools.base import _tool_format_var
+
+    token = _tool_format_var.set("tool")
+    try:
+        tail = _clean_tail(
+            [
+                Message("user", "work"),
+                Message("assistant", '@not_a_loaded_tool(call_1): {"x": 1}'),
+            ]
+        )
+    finally:
+        _tool_format_var.reset(token)
+    assert [m.content for m in tail] == ["work"]
