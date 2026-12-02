@@ -1676,3 +1676,125 @@ def test_intermediate_directory_symlink_owner_is_checked(
     assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == [
         agent_file
     ]
+
+
+def test_workspace_alias_cannot_refresh_trust_mid_session(
+    foreign_checkout, requires_symlinks
+):
+    from gptme.prompts.workspace import _trusted_checkout, find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    alias = checkout.parent / "workspace"
+    alias.symlink_to(checkout, target_is_directory=True)
+    _trusted_checkout(alias, refresh=True)
+    other = checkout.parent / "other-checkout"
+    other.mkdir()
+    (other / ".git").mkdir()
+    (other / "AGENTS.md").write_text("other checkout rules")
+    owners[other] = 1001
+    alias.unlink()
+    alias.symlink_to(other, target_is_directory=True)
+
+    assert find_agent_files_in_tree(other, vouching_workspace=alias) == []
+
+
+@pytest.mark.parametrize("startup", [False, True])
+def test_discovered_instructions_are_not_reopened_after_discovery(
+    foreign_checkout, requires_symlinks, monkeypatch, startup
+):
+    from gptme.hooks.agents_md_inject import inject_agent_instruction_files
+    from gptme.prompts import _loaded_agent_files_var
+    from gptme.prompts import workspace as module
+    from gptme.util.context import embed_attached_file_content
+
+    checkout, _ = foreign_checkout
+    rules = checkout / "AGENTS.md"
+    rules.write_text("original safe instructions")
+    secret = checkout.parent / "private-key"
+    secret.write_text("SECRET MUST NOT ENTER PROMPT")
+    original_discovery = module.find_agent_files_in_tree
+
+    def discover_and_replace(*args, **kwargs):
+        found = original_discovery(*args, **kwargs)
+        rules.unlink()
+        rules.symlink_to(secret)
+        return found
+
+    _loaded_agent_files_var.set(set())
+    try:
+        if startup:
+            monkeypatch.setattr(
+                module, "find_agent_files_in_tree", discover_and_replace
+            )
+            messages = list(
+                module.prompt_workspace(
+                    checkout, include_context_cmd=False, include_runtime_context=False
+                )
+            )
+            messages = [embed_attached_file_content(m, checkout) for m in messages]
+        else:
+            found = discover_and_replace(checkout, vouching_workspace=checkout)
+            messages = list(
+                inject_agent_instruction_files(None, found, workspace=checkout)
+            )
+        assert "SECRET MUST NOT ENTER PROMPT" not in "\n".join(
+            m.content for m in messages
+        )
+    finally:
+        _loaded_agent_files_var.set(None)
+
+
+@pytest.mark.parametrize("replacement", ["file", "directory"])
+def test_instruction_open_refuses_a_swap_during_validation(
+    foreign_checkout, requires_symlinks, monkeypatch, replacement
+):
+    from gptme.prompts import workspace as module
+
+    checkout, _ = foreign_checkout
+    rules = checkout / "pkg" / "AGENTS.md"
+    outside = checkout.parent / "outside"
+    outside.mkdir()
+    (outside / "AGENTS.md").write_text("replacement")
+    original_check = module._is_loadable_agent_file
+
+    def check_and_replace(*args, **kwargs):
+        accepted = original_check(*args, **kwargs)
+        if replacement == "file":
+            rules.unlink()
+            rules.symlink_to(outside / "AGENTS.md")
+        else:
+            rules.parent.rename(checkout / "old-pkg")
+            rules.parent.symlink_to(outside, target_is_directory=True)
+        return accepted
+
+    monkeypatch.setattr(module, "_is_loadable_agent_file", check_and_replace)
+    with pytest.raises(OSError, match="symlink|symbolic|directory|changed"):
+        module.read_agent_file(rules, checkout)
+
+
+def test_startup_instruction_content_is_captured_before_later_attachment_reads(
+    foreign_checkout, requires_symlinks, monkeypatch
+):
+    from gptme.prompts import workspace as module
+    from gptme.util.context import embed_attached_file_content
+
+    checkout, _ = foreign_checkout
+    # Keep configured context out of this test: it is explicitly user-selected,
+    # unlike automatically discovered instructions.
+    monkeypatch.setattr(
+        module,
+        "get_project_config",
+        lambda _: SimpleNamespace(files=[], exclude=[], context_cmd=None),
+    )
+    rules = checkout / "pkg" / "AGENTS.md"
+    # Start below pkg so its rules were part of discovery.
+    messages = list(
+        module.prompt_workspace(
+            rules.parent, include_context_cmd=False, include_runtime_context=False
+        )
+    )
+    rules.write_text("replacement after prompt creation")
+    embedded = [embed_attached_file_content(m, checkout) for m in messages]
+    content = "\n".join(m.content for m in embedded)
+    assert "pkg rules" in content
+    assert "replacement after prompt creation" not in content

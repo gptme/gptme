@@ -2,6 +2,7 @@ import fnmatch
 import logging
 import os
 import re
+import stat
 import subprocess
 from collections.abc import Generator
 from pathlib import Path
@@ -293,7 +294,8 @@ def _file_owner_uid(path: Path, *, follow_symlinks: bool = True) -> int | None:
 
 def _agent_file_entries(path: Path) -> list[Path]:
     """Resolve one component at a time, retaining every selecting symlink."""
-    pending = list(path.absolute().parts[1:])
+    path = path.absolute()
+    pending = list(path.parts[1:])
     current = Path(path.anchor)
     entries = [path]
     links = 0
@@ -384,6 +386,64 @@ def _is_loadable_agent_file(
     return True
 
 
+def read_agent_file(agent_file: Path, workspace: Path | None = None) -> str:
+    """Validate and read discovered instructions without reopening a mutable path.
+
+    Resolve the selecting links once, then open the canonical path component by
+    component with no-follow descriptors. Compare the selected entries before
+    and after validation/opening; changed links or files fail closed. Callers
+    embed the returned text, never a pathname for a later attachment read.
+    """
+    entries = _agent_file_entries(agent_file)
+    selected = [entry.lstat() for entry in entries]
+    if not _is_loadable_agent_file(agent_file, workspace):
+        raise OSError(f"Not an eligible instruction file: {agent_file}")
+    target = entries[-1]
+    if target.name not in AGENT_FILES and target.suffix.lower() != ".md":
+        raise OSError(f"Not an instruction target: {target}")
+
+    def unchanged() -> bool:
+        return all(
+            (before.st_dev, before.st_ino, before.st_uid, before.st_mode)
+            == (after.st_dev, after.st_ino, after.st_uid, after.st_mode)
+            for before, after in zip(selected, (p.lstat() for p in entries))
+        )
+
+    if os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW"):
+        directory = os.open(target.anchor, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for part in target.parts[1:-1]:
+                child = os.open(
+                    part,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=directory,
+                )
+                os.close(directory)
+                directory = child
+            fd = os.open(
+                target.name,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=directory,
+            )
+        finally:
+            os.close(directory)
+    else:
+        # Platforms without openat/no-follow still bind validation to the opened
+        # regular file by identity; POSIX uses the stronger descriptor walk.
+        fd = os.open(target, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "r") as stream:
+        opened = os.fstat(stream.fileno())
+        expected = selected[-1]
+        if (
+            not stat.S_ISREG(opened.st_mode)
+            or (opened.st_dev, opened.st_ino, opened.st_uid)
+            != (expected.st_dev, expected.st_ino, expected.st_uid)
+            or not unchanged()
+        ):
+            raise OSError(f"Instruction file changed during validation: {agent_file}")
+        return stream.read()
+
+
 # Checkout root and owner recorded per session workspace. Later scans reuse it, so
 # a ``.git`` removed mid-session cannot widen the trusted area to a parent.
 _trusted_checkouts: dict[Path, tuple[Path, int]] = {}
@@ -400,12 +460,14 @@ def _trusted_checkout(
     """
     if workspace is None:
         return None
+    # Key by the caller's stable spelling, not a symlink's mutable destination.
+    key = workspace.absolute()
+    if not refresh and key in _trusted_checkouts:
+        return _trusted_checkouts[key]
     start = workspace.resolve()
-    if not refresh and start in _trusted_checkouts:
-        return _trusted_checkouts[start]
     owner = _file_owner_uid(start)
     if owner is None:
-        _trusted_checkouts.pop(start, None)
+        _trusted_checkouts.pop(key, None)
         return None
 
     home_dir = Path.home().resolve()
@@ -419,11 +481,11 @@ def _trusted_checkout(
             break
         if dir_path == home_dir:
             break
-    recorded = _trusted_checkouts.get(start)
+    recorded = _trusted_checkouts.get(key)
     if recorded is not None and recorded[1] == owner:
         if not root.is_relative_to(recorded[0]):
             root = recorded[0]
-    _trusted_checkouts[start] = (root, owner)
+    _trusted_checkouts[key] = (root, owner)
     return root, owner
 
 
@@ -557,6 +619,7 @@ def prompt_workspace(
     #   2. Walk from home dir down to workspace, loading any AGENTS.md found
     #      e.g., ~/Programming/AGENTS.md -> ~/Programming/gptme/AGENTS.md -> workspace
     agent_files: list[Path] = []  # Agent instruction files (AGENTS.md, etc.)
+    captured_instructions: dict[Path, str] = {}
     context_files: list[Path] = []  # Regular context files (README, etc.)
     seen_paths: set[str] = set()
     configured_paths: dict[Path, list[Path]] = {}
@@ -594,22 +657,23 @@ def prompt_workspace(
     #    Skipped when include_user_context=False: eval workspaces often live under
     #    ~/.local/share/gptme/, so without this guard ~/AGENTS.md would still leak.
     if include_user_context:
-        _trusted_checkout(workspace_resolved, refresh=True)
+        _trusted_checkout(workspace, refresh=True)
         for agent_file in find_agent_files_in_tree(
             workspace_resolved,
             exclude=seen_paths,
-            vouching_workspace=workspace_resolved,
+            vouching_workspace=workspace,
         ):
+            try:
+                content = read_agent_file(agent_file, workspace)
+            except (OSError, UnicodeError) as exc:
+                logger.warning("Could not read agent file %s: %s", agent_file, exc)
+                continue
             resolved = str(agent_file.resolve())
             agent_files.append(agent_file)
+            captured_instructions[agent_file] = content
             seen_paths.add(resolved)
             loaded_agent_files.add(resolved)
-            try:
-                loaded_agent_files.add(
-                    f"{_HASH_PREFIX}{_content_hash(agent_file.read_text())}"
-                )
-            except (OSError, UnicodeDecodeError):
-                pass
+            loaded_agent_files.add(f"{_HASH_PREFIX}{_content_hash(content)}")
             logger.debug(f"Loaded agent file from tree: {agent_file}")
 
     # Determine which additional file patterns to use (from config or defaults)
@@ -783,8 +847,12 @@ def prompt_workspace(
             "## Agent Instructions\n\n"
             "The following files contain user-defined rules, preferences, and workflows. "
             "**You MUST follow these instructions** - they take precedence over default behaviors.\n\n"
-            f"{agent_file_list}",
-            files=valid_agent_files,
+            f"{agent_file_list}"
+            + "".join(
+                "\n\n" + md_codeblock(path, content)
+                for path, content in captured_instructions.items()
+            ),
+            files=[f for f in valid_agent_files if f not in captured_instructions],
             metadata=_startup_metadata(valid_agent_files),
         )
 

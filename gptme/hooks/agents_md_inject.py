@@ -47,7 +47,7 @@ from ..hooks import HookType, StopPropagation, register_hook
 from ..logmanager import Log
 from ..message import Message
 from ..prompts import _loaded_agent_files_var, find_agent_files_in_tree
-from ..prompts.workspace import _agent_name_of, _nearest_agent_root
+from ..prompts.workspace import _agent_name_of, _nearest_agent_root, read_agent_file
 from ..util.context_dedup import _content_hash
 
 # Prefix used to store content hashes (vs file paths) in _loaded_agent_files_var.
@@ -414,8 +414,8 @@ def inject_agent_instruction_files(
         seen_candidates.add(resolved)
 
         try:
-            content = agent_file.read_text()
-        except OSError as e:
+            content = read_agent_file(agent_file, workspace)
+        except (OSError, UnicodeError) as e:
             logger.warning(f"Could not read agent file {agent_file}: {e}")
             continue
 
