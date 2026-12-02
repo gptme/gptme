@@ -1139,8 +1139,10 @@ def _process_message_conversation(
                 (m.content for m in reversed(manager.log) if m.role == "assistant"),
                 "",
             )
+            # A native call to a tool that isn't runnable still gets an error
+            # result (execute_msg), which the model needs to see.
             has_runnable = any(
-                tooluse.is_runnable
+                tooluse.is_runnable or tooluse.call_id
                 for tooluse in ToolUse.iter_from_content(last_content)
             )
         if not has_runnable:
@@ -1241,13 +1243,18 @@ def _close_interrupted_tool_calls(manager: LogManager, *, quiet: bool = False) -
 
 
 def _has_pending_tooluse(log: Log) -> bool:
-    """True if the latest assistant message contains a runnable tool use."""
+    """True if the latest assistant message has a tool use whose result the model needs.
+
+    That is a runnable tool use, or any native call: one to a tool that isn't
+    runnable is answered with an error result.
+    """
     last_content = next(
         (m.content for m in reversed(log) if m.role == "assistant"),
         "",
     )
     return any(
-        tooluse.is_runnable for tooluse in ToolUse.iter_from_content(last_content)
+        tooluse.is_runnable or tooluse.call_id
+        for tooluse in ToolUse.iter_from_content(last_content)
     )
 
 

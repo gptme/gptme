@@ -361,3 +361,48 @@ def test_tool_output_matching_interrupt_text_does_not_stop_turn(
     monkeypatch.delenv("GPTME_MAX_STEPS", raising=False)
     assert not chat._process_message_conversation(manager, False, "markdown", None)
     assert calls == 2
+
+
+def test_unavailable_native_tool_call_continues_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model must see the error result for a native call to a tool that is not loaded.
+
+    execute_msg pairs such a call with an error tool_result (#3072, #3800), so the
+    turn has to continue: ending it here leaves the model's call unanswered and, in
+    a non-interactive run, ends the run.
+    """
+    from gptme.tools.base import _tool_format_var
+
+    manager = LogManager([Message("user", "work")], logdir=tmp_path, lock=False)
+    replies = [
+        [
+            Message("assistant", '@not_a_loaded_tool(call_1): {"path": "notes.txt"}'),
+            Message(
+                "system",
+                "Tool 'not_a_loaded_tool' is not available for execution.",
+                call_id="call_1",
+            ),
+        ],
+        [Message("assistant", "done")],
+    ]
+    seen: list[list[str]] = []
+
+    def step(log: object, *args: object, **kwargs: object) -> list[Message]:
+        seen.append([m.content for m in manager.log])
+        return replies[len(seen) - 1]
+
+    monkeypatch.setattr(chat, "trigger_hook", lambda *args, **kwargs: [])
+    monkeypatch.setattr(chat, "step", step)
+    monkeypatch.setattr(chat, "_run_post_tool_compaction", lambda *_args: False)
+    monkeypatch.setattr(chat, "get_default_model", lambda: None)
+    monkeypatch.delenv("GPTME_MAX_STEPS", raising=False)
+    token = _tool_format_var.set("tool")
+    try:
+        assert not chat._process_message_conversation(manager, False, "tool", None)
+    finally:
+        _tool_format_var.reset(token)
+
+    assert len(seen) == 2
+    assert seen[1][-1] == "Tool 'not_a_loaded_tool' is not available for execution."
+    assert manager.log[-1].content == "done"

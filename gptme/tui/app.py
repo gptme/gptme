@@ -5218,7 +5218,7 @@ class GptmeApp(App):
                         response is not None
                         and response.content.strip()
                         and not any(
-                            t.is_runnable
+                            t.is_runnable or t.call_id
                             for t in ToolUse.iter_from_content(response.content)
                         )
                     ):
@@ -5234,7 +5234,8 @@ class GptmeApp(App):
                 if response is None:
                     break
                 if not any(
-                    t.is_runnable for t in ToolUse.iter_from_content(response.content)
+                    t.is_runnable or t.call_id
+                    for t in ToolUse.iter_from_content(response.content)
                 ):
                     if response.content.strip():
                         outcome = "completed"
