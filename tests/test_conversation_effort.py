@@ -843,7 +843,7 @@ def test_acp_model_only_switch_clears_unrepresentable_effort(client):
     assert saved["model"] == "openai/gpt-4o"
 
 
-def test_acp_step_without_model_keeps_effort_on_server_default(client):
+def test_acp_step_without_model_keeps_effort_on_server_default(client, monkeypatch):
     """An ACP step must not clear the saved effort based on the server default.
 
     ACP does not receive the conversation's reasoning effort, so an inherited
@@ -857,6 +857,11 @@ def test_acp_step_without_model_keeps_effort_on_server_default(client):
 
     cid = "effort-acp-no-model"
     # No model and no default: the effort is saved without a capability check.
+    # Drop any ambient MODEL first: the no-API-key CI run exports
+    # MODEL=local/test, which would resolve as the effective model and reject
+    # the effort in the PUT before this test reaches the ACP step.
+    monkeypatch.delenv("MODEL", raising=False)
+    monkeypatch.delenv("GPTME_MODEL", raising=False)
     with patch("gptme.server.api_v2.get_default_model", return_value=None):
         response = client.put(
             f"/api/v2/conversations/{cid}",
