@@ -95,3 +95,20 @@ def test_map_logs_without_recorded_view_owner(
         ]
     )
     assert _view_contents(manager, "compacted-001") == ["main", "tagged"]
+
+
+def test_stale_manager_keeps_other_managers_view_owners(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    logdir = tmp_path / "logs" / "test-conv"
+    first = LogManager(logdir=logdir)
+    first.append(Message("user", "q0"))
+    stale = LogManager.load(logdir, lock=False)
+
+    first.branch("other")
+    first.create_view("compacted-001", list(first.log.messages))
+    stale.create_view("compacted-002", list(stale.log.messages))
+
+    assert LogManager.load(logdir, lock=False)._view_branches == {
+        "compacted-001": "other",
+        "compacted-002": "main",
+    }

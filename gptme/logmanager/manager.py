@@ -1582,6 +1582,8 @@ class LogManager:
         views_dir.mkdir(parents=True, exist_ok=True)
         view_path = views_dir / f"{name}.jsonl"
         # Owner first: a view without one is treated as possibly main's.
+        # Re-read it: another manager may have created views since we loaded.
+        self._view_branches |= self._load_view_branches()
         self._view_branches[name] = self.current_branch
         self._persist_view_branches()
         self._views[name] = log.write_jsonl(view_path)
