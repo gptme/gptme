@@ -1559,6 +1559,9 @@ export function useConversation(conversationId: string, serverId?: string) {
     conversation$?.generationPrompt.set(undefined);
     conversation$?.pendingGenerationPrompt.set(undefined);
     clearInitialStepState(conversationId);
+    // Canceled approvals must not block a later batch or reappear on completion.
+    setPendingTool(conversationId, null, null);
+    setAnnouncedTools(conversationId, []);
     setPendingElicitation(conversationId, null);
     setGenerating(conversationId, false);
 
@@ -1754,6 +1757,9 @@ export function useConversation(conversationId: string, serverId?: string) {
         try {
           conv$.disconnectedGenerationPrompt.set(undefined);
           conv$.generationPrompt.set(rerunOwner);
+          // Reruns announce a new batch without a generation_started event.
+          setPendingTool(conversationId, null, null);
+          setAnnouncedTools(conversationId, []);
           await api.rerunTools(conversationId);
           if (generationIsStale(epoch)) {
             setGenerating(conversationId, false);
