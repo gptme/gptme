@@ -1314,3 +1314,16 @@ def test_codeblock_stripper_hides_reference_inside_grown_fence():
     content = "`````\n````\n@src/inner.py\n`````\n@src/outer.py\n"
     refs = _iter_discovered_paths(content)
     assert [ref.path for ref in refs] == ["src/outer.py"]
+
+
+def test_codeblock_stripper_strips_crlf_fenced_blocks():
+    """A CRLF-terminated fence must still hide the paths inside it.
+
+    Pasting Windows-style example code would otherwise turn its ``@path``
+    lines into attachment requests.
+    """
+    from gptme.util.context import _iter_discovered_paths
+
+    content = "```\r\n@src/private.py\r\n```\r\n@src/outer.py\r\n"
+    refs = _iter_discovered_paths(content)
+    assert [ref.path for ref in refs] == ["src/outer.py"]

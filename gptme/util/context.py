@@ -954,8 +954,10 @@ def _iter_discovered_paths(
     # The body is a sequence of whole lines and the closing fence must start a
     # line (CommonMark), so an *empty* block — ``\`\`\`\n\`\`\`\n`` — closes
     # immediately instead of swallowing the next block's opening fence and any
-    # reference between them. A longer closing fence is allowed.
-    re_codeblock = r"(?m)^(`{3,})[^\n]*\n(?:[^\n]*\n)*?\1`*[ \t]*$"
+    # reference between them. A longer closing fence is allowed, and the closing
+    # line may end in CRLF — without the optional ``\r`` the block is not
+    # stripped at all and its ``@path`` lines are treated as attachment requests.
+    re_codeblock = r"(?m)^(`{3,})[^\n]*\n(?:[^\n]*\n)*?\1`*[ \t]*\r?$"
     assert re.match(re_codeblock, md_codeblock("test", "test")), (
         "Code block regex should match the md_codeblock format"
     )
@@ -967,6 +969,9 @@ def _iter_discovered_paths(
     )
     assert re.match(re_codeblock, "```\n```\n"), (
         "Code block regex should match an empty block"
+    )
+    assert re.match(re_codeblock, "```\r\n@src/private.py\r\n```\r\n"), (
+        "Code block regex should strip CRLF-fenced blocks"
     )
 
     content_no_codeblocks = re.sub(re_codeblock, "", content)
