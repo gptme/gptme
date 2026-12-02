@@ -1513,9 +1513,9 @@ export function useConversation(conversationId: string, serverId?: string) {
         // Still preserve the rejection contract for non-Skip approvals.
         if (!isCurrent()) {
           if (action !== 'skip') throw error;
-          // The server still holds this tool, even if a sibling's card is up now.
-          if (ownsTurn()) restoreSkippedTool();
-          if (ownsTurn() && !conversation$?.pendingTool.peek()) refreshApprovals();
+          // Only the server knows whether it still holds this tool or another
+          // viewer ran it meanwhile, so ask even if a sibling's card is up.
+          if (ownsTurn()) refreshApprovals();
           return;
         }
         console.error('Error confirming tool:', error);

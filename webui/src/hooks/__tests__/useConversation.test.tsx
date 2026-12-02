@@ -828,13 +828,22 @@ describe('useConversation', () => {
       fail(new Error('offline'));
       await skipping;
     });
+    // The client cannot tell whether another viewer ran "a" meanwhile.
+    expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
     expect(conv$.pendingTool.get()?.id).toBe('b');
-    act(() => {
-      eventHandlers!.onToolExecuting!('b');
-      eventHandlers!.onToolComplete!('b', 1, true);
+    const tool = (tool_id: string) => ({
+      tool_id,
+      tooluse: { tool: 'shell', args: [], content: tool_id },
+      auto_confirm: false,
     });
-    expect(conv$.pendingTool.get()?.id).toBe('a');
-    expect(conv$.pendingTool.get()?.tooluse.content).toBe('a');
+    act(() =>
+      eventHandlers!.onToolState!({ generating: false, pendingTools: [tool('a'), tool('b')] })
+    );
+    act(() => {
+      eventHandlers!.onToolExecuting!('a');
+      eventHandlers!.onToolComplete!('a', 1, true);
+    });
+    expect(conv$.pendingTool.get()?.id).toBe('b');
   });
 
   it('clears a duplicate approval without clearing a newer pending tool', async () => {
