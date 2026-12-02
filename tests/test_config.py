@@ -663,6 +663,71 @@ env = { SEARCH_API_KEY = "user-key", REGION = "eu" }
     assert merged_search.env["SEARCH_API_KEY"] == "user-key"
 
 
+def test_chat_mcp_save_drops_a_keyless_leftover_row(tmp_path: Path, monkeypatch):
+    """A row an earlier save already stripped must still be dropped.
+
+    #5488 emptied the secret but kept the rest of the row. It holds no secret
+    of its own, so only another row's secret opens the reconcile path; the
+    keyless duplicate must still be dropped so it cannot shadow later edits.
+    """
+    import gptme.config.user as user_mod
+
+    user_config = tmp_path / "config.toml"
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    monkeypatch.setattr(user_mod, "config_path", str(user_config))
+
+    def write_global(args: str) -> None:
+        user_config.write_text(
+            default_user_config
+            + f"""
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "search"
+command = "uvx"
+args = ["{args}"]
+env = {{ SEARCH_API_KEY = "user-key" }}
+
+[[mcp.servers]]
+name = "other"
+command = "uvx"
+env = {{ OTHER_API_KEY = "other-key" }}
+"""
+        )
+
+    write_global("mcp-search")
+    logdir = tmp_path / "chat"
+    logdir.mkdir()
+    ChatConfig(
+        _logdir=logdir,
+        workspace=workspace,
+        mcp=MCPConfig(
+            enabled=True,
+            servers=[
+                # Already stripped by an earlier #5488 save: no secret left.
+                MCPServerConfig(name="search", command="uvx", args=["mcp-search"]),
+                # Still holds a secret, so this save reconciles the layer.
+                MCPServerConfig(
+                    name="other", command="uvx", env={"OTHER_API_KEY": "stale-key"}
+                ),
+            ],
+        ),
+    ).save()
+
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    assert stored.mcp.servers == []
+
+    write_global("mcp-search@2")
+    stored = ChatConfig.from_logdir(logdir)
+    merged = Config(user=load_user_config(str(user_config)), chat=stored).mcp
+    search = next(s for s in merged.servers if s.name == "search")
+    assert search.args == ["mcp-search@2"]
+    assert search.env["SEARCH_API_KEY"] == "user-key"
+
+
 @pytest.mark.parametrize("source_layer", ["user", "project"])
 def test_chat_mcp_leftover_snapshot_follows_later_global_edits(
     tmp_path: Path, monkeypatch, source_layer: str

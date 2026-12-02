@@ -386,8 +386,10 @@ def strip_inherited_mcp_secrets_dict(
     ``enabled``) is removed instead of emptied. ``Config.mcp`` merges the
     global server in its place, and later edits to it apply. An emptied row
     would shadow the edited server by name while no longer matching its
-    destination, leaving the conversation without a credential. A row sharing
-    its name with another one is kept: removing it would expose the next.
+    destination, leaving the conversation without a credential. This applies
+    whether or not the row still holds a secret, so a snapshot stripped by an
+    earlier save is cleaned up too. A row sharing its name with another one is
+    kept: removing it would expose the next.
 
     Because a stored secret cannot be
     told apart from an inherited copy, a conversation that wants its own
@@ -419,13 +421,18 @@ def strip_inherited_mcp_secrets_dict(
                 stripped_srv[field_name] = {
                     k: v for k, v in values.items() if not is_mcp_secret_key(k)
                 }
-        if stripped_srv == srv:
-            new_servers.append(srv)
-            continue
-        changed = True
+        # The destination already matches, so a unique row that agrees on
+        # ``enabled`` only repeats the global server. Drop it even when it
+        # holds no secret any more: a snapshot stripped by an earlier save
+        # would otherwise keep shadowing later edits to the global definition.
         if names.count(name) == 1 and srv.get("enabled", True) == source.enabled:
+            changed = True
             continue
-        new_servers.append(stripped_srv)
+        if stripped_srv != srv:
+            changed = True
+            new_servers.append(stripped_srv)
+        else:
+            new_servers.append(srv)
     if not changed:
         return mcp_dict
     result = dict(mcp_dict)
