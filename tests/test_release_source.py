@@ -128,29 +128,27 @@ def test_prepare_uses_checked_sha_and_current_publisher() -> None:
 
 @pytest.mark.parametrize(
     "scenario",
-    ["unchanged", "advanced", "race", "denied", "unmerged", "unmerged-ahead"],
+    ["unchanged", "advanced", "unmerged", "unmerged-ahead"],
 )
-def test_stable_publish_does_not_rewind_master(
+def test_stable_publish_never_pushes_master(
     repo: Path, tmp_path: Path, scenario: str
 ) -> None:
     source = git(repo, "rev-parse", "HEAD")
-    if scenario in {"advanced", "race", "unmerged"}:
+    if scenario in {"advanced", "unmerged"}:
         (repo / "unreleased").write_text("must not be released")
         git(repo, "add", "unreleased")
         git(repo, "commit", "-m", "unreleased change")
         git(repo, "push", "origin", "master")
     master = git(repo, "rev-parse", "origin/master")
-    if scenario == "race":
-        # Object exists on the remote but master moves only during publication.
-        git(
-            repo,
-            "--git-dir",
-            str(tmp_path / "remote.git"),
-            "update-ref",
-            "refs/heads/master",
-            source,
-        )
-        git(repo, "fetch", "origin", "master")
+    # Like the master ruleset: pushes to master are refused, tag pushes are not.
+    hook = tmp_path / "remote.git/hooks/update"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = refs/heads/master ]; then echo protected >&2; exit 1; fi\n'
+    )
+    hook.chmod(0o755)
+    git(tmp_path / "remote.git", "config", "core.hooksPath", str(hook.parent))
     git(repo, "checkout", "--detach", source)
     if scenario in {"unmerged", "unmerged-ahead"}:
         # Local make release-* can start on a feature branch, including one
@@ -173,26 +171,6 @@ def test_stable_publish_does_not_rewind_master(
         executable = bin_dir / name
         executable.write_text("#!/bin/bash\n" + body)
         executable.chmod(0o755)
-    if scenario in {"race", "denied"}:
-        # Simulate a concurrent merge (or unrelated refusal) at transport time.
-        # All ordinary git operations and the bare-remote push remain real.
-        import shutil
-
-        real_git = shutil.which("git")
-        assert real_git
-        wrapper = bin_dir / "git"
-        wrapper.write_text(
-            "#!/bin/bash\n"
-            'if [ "$*" = "push origin HEAD:master" ]; then\n'
-            + (
-                f'  "{real_git}" --git-dir "{tmp_path / "remote.git"}" update-ref refs/heads/master {master}\n'
-                if scenario == "race"
-                else "  exit 1\n"
-            )
-            + "fi\n"
-            + f'exec "{real_git}" "$@"\n'
-        )
-        wrapper.chmod(0o755)
     calls = tmp_path / "gh-calls"
     result = subprocess.run(
         ["bash", str(PUBLISH)],
@@ -206,26 +184,60 @@ def test_stable_publish_does_not_rewind_master(
         text=True,
         check=False,
     )
-    if scenario in {"denied", "unmerged", "unmerged-ahead"}:
+    assert git(repo, "ls-remote", "origin", "refs/heads/master").split()[0] == master
+    if scenario in {"unmerged", "unmerged-ahead"}:
         assert result.returncode != 0
         assert not git(repo, "ls-remote", "origin", "refs/tags/v0.36.0")
         assert not calls.exists()
-        assert (
-            git(repo, "ls-remote", "origin", "refs/heads/master").split()[0] == master
-        )
-        if scenario != "denied":
-            assert "release source is not on origin/master" in result.stderr
+        assert "release source is not on origin/master" in result.stderr
         return
     assert result.returncode == 0, result.stdout + result.stderr
     assert git(repo, "ls-remote", "origin", "refs/tags/v0.36.0").split()[0] == release
-    expected_master = master if scenario in {"advanced", "race"} else release
-    assert (
-        git(repo, "ls-remote", "origin", "refs/heads/master").split()[0]
-        == expected_master
-    )
     assert "release create v0.36.0" in calls.read_text()
-    if scenario in {"advanced", "race"}:
+    if scenario == "advanced":
         assert not (repo / "unreleased").exists()
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_consecutive_local_stable_releases(
+    repo: Path, tmp_path: Path, dirty: bool
+) -> None:
+    master = git(repo, "rev-parse", "HEAD")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in {
+        "uv": "sed -n 's/^version = \"\\(.*\\)\"/\\1/p' pyproject.toml\n",
+        "gh": 'if [ "$1 $2" = "release view" ]; then exit 1; fi\n',
+    }.items():
+        executable = bin_dir / name
+        executable.write_text("#!/bin/bash\n" + body)
+        executable.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    for version in ("0.36.0", "0.37.0"):
+        (repo / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n')
+        git(repo, "commit", "-am", "release bump")
+        git(repo, "tag", f"v{version}")
+        if dirty:
+            (repo / "pyproject.toml").write_text("uncommitted edit")
+            # The version read by the publisher comes from a clean build config.
+            (bin_dir / "uv").write_text(f"#!/bin/bash\necho {version}\n")
+        result = subprocess.run(
+            ["bash", str(PUBLISH)],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert git(repo, "ls-remote", "origin", f"refs/tags/v{version}")
+        if dirty:
+            # An edit the reset would overwrite is kept, with a warning.
+            assert (repo / "pyproject.toml").read_text() == "uncommitted edit"
+            assert f"git reset --keep v{version}^" in result.stderr
+            return
+        assert git(repo, "rev-parse", "master") == master
+        assert git(repo, "status", "--porcelain") == ""
 
 
 @pytest.mark.parametrize(

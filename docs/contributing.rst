@@ -361,14 +361,14 @@ release from the same SHA. Failed, pending or unavailable CI still blocks it.
 Dev tags have detached version-bump commits: use their parent master SHA rather
 than the dev tag itself.
 
-If master has advanced beyond the selected source, the stable version/changelog
-commit is published by tag only; master is neither rewound nor rebased into the
-release. With an unchanged master, the usual fast-forward version bump remains.
+The version/changelog commit is published by tag only: master requires the merge
+queue, so the release never pushes to it, whether or not it has advanced beyond
+the selected source.
 The selected source supplies build/bump/changelog tooling, so it must contain
 any required release fixes. This input does not automatically search for a green
 commit or bypass CI, and a successful dispatch is not proof of publication.
 
-After a tag-only stable release, open a docs PR with the tagged
+After a stable release, open a docs PR with the tagged
 ``docs/releases/vX.Y.Z.md`` file and add it to the toctree in
 ``docs/changelog.rst`` in newest-first order. The website builds from master
 and needs both the page and its index entry.
