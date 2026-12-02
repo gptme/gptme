@@ -88,7 +88,7 @@ a free tier is available.
 .. code-block:: sh
 
     export GEMINI_API_KEY="your-api-key"   # or: gptme '/account setup gemini'
-    gptme "hello" -m gemini/gemini-3.1-pro-preview
+    gptme "hello" -m gemini/gemini-4-hydrogen
 
 .. _xai:
 

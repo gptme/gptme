@@ -281,19 +281,33 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
     # https://ai.google.dev/gemini-api/docs/models
     # https://ai.google.dev/gemini-api/docs/pricing
     "gemini": {
-        # Released 2026-11-12; pricing from the launch post, limits from the model card.
-        # Cache-read pricing not yet published.
-        "gemini-4-hydrogen": {
-            "context": 1_000_000,
+        # Released 2026-11-18; pricing and limits from the model/pricing pages,
+        # cutoff from the model card. Output beyond 64K needs background long decode.
+        "gemini-4-neon": {
+            "context": 1_048_576,
             "max_output": 65_536,
-            "price_input": 1.50,
-            "price_output": 7.50,
+            "price_input": 3,
+            "price_output": 15,
+            "price_cache_read": 0.15,
             "supports_vision": True,
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
             "knowledge_cutoff": datetime(2026, 3, 1, tzinfo=timezone.utc),
         },
-        # Stable Flash recommendation; docs/pricing verified 2026-11-02.
+        # Released 2026-11-12; pricing and limits from the model/pricing pages,
+        # cutoff from the model card. Output beyond 64K needs background long decode.
+        "gemini-4-hydrogen": {
+            "context": 1_048_576,
+            "max_output": 65_536,
+            "price_input": 1.50,
+            "price_output": 7.50,
+            "price_cache_read": 0.075,
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "preferred_edit_format": "diff",
+            "knowledge_cutoff": datetime(2026, 3, 1, tzinfo=timezone.utc),
+        },
+        # Summary-model default; docs/pricing verified 2026-11-02.
         "gemini-3.8-flash": {
             "context": 1_048_576,
             "max_output": 65_536,
