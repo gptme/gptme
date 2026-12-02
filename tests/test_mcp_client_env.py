@@ -1,5 +1,6 @@
 """MCP connection configuration stays independent of the inherited process env."""
 
+import io
 import os
 from types import SimpleNamespace
 from typing import Any
@@ -20,7 +21,18 @@ def make_client(server: MCPServerConfig) -> Any:
     client._run_async = Mock(return_value=(SimpleNamespace(tools=[]), object()))
     # Mirrors MCPClient.__init__: the helper skips it on purpose.
     client._oauth_provider = None
+    client._errlog = None
     return client
+
+
+@pytest.fixture(autouse=True)
+def _no_errlog_file():
+    """Keep connect() from opening a server stderr log in the real state dir."""
+    with patch(
+        "gptme.mcp.client._open_stdio_server_errlog",
+        side_effect=lambda name: io.StringIO(),
+    ):
+        yield
 
 
 def test_explicit_server_env_overrides_inherited_collision() -> None:

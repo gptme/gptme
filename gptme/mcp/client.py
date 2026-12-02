@@ -7,7 +7,8 @@ import ssl
 import threading
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import AsyncExitStack
-from typing import Any
+from pathlib import Path
+from typing import Any, TextIO
 from urllib.parse import urlparse
 
 import anyio
@@ -24,6 +25,7 @@ from mcp.client.streamable_http import (
 
 from gptme.circuit_breaker import CircuitBreaker
 from gptme.config import Config, get_config
+from gptme.dirs import get_state_dir
 
 from .oauth import (
     DEFAULT_FLOW_TIMEOUT_S,
@@ -377,6 +379,37 @@ def content_item_text(
     return str(item)
 
 
+# A stdio server's stderr log is rotated once it grows past this, keeping one
+# previous generation, so chatty servers cannot fill the disk.
+MCP_STDERR_LOG_MAX_BYTES = 5 * 1024 * 1024
+
+
+def get_stdio_server_errlog_path(server_name: str) -> Path:
+    """Path of the file a stdio MCP server's stderr is written to."""
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", server_name) or "server"
+    return get_state_dir() / "mcp" / f"{safe_name}.log"
+
+
+def _open_stdio_server_errlog(server_name: str) -> TextIO:
+    """Open the file a stdio MCP server's stderr is written to.
+
+    The server process inherits this file as its stderr. Passing the terminal
+    (the SDK default) lets server logging paint over the TUI and clutter the
+    CLI, so send it to a per-server log under the state dir instead.
+    """
+    path = get_stdio_server_errlog_path(server_name)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size > MCP_STDERR_LOG_MAX_BYTES:
+            path.replace(path.with_suffix(".log.1"))
+        errlog = open(path, "a", encoding="utf-8")
+    except OSError as e:
+        logger.warning(f"{server_name}: cannot open MCP stderr log ({e}); discarding")
+        return open(os.devnull, "w", encoding="utf-8")
+    logger.debug(f"{server_name}: server stderr -> {path}")
+    return errlog
+
+
 class MCPClient:
     """A client for interacting with MCP servers"""
 
@@ -413,6 +446,8 @@ class MCPClient:
         # OAuth handler for the connected server, if the flow was enabled. It
         # owns a loopback listener, so close() has to release it.
         self._oauth_provider: OAuthHandler | None = None
+        # File a stdio server's stderr goes to; closed in close().
+        self._errlog: TextIO | None = None
 
     def _cancel_running_tasks(self) -> None:
         """Cancel tasks on the private loop. Must run on that loop's thread."""
@@ -470,16 +505,13 @@ class MCPClient:
                     logger.error(f"Unexpected MCP error: {e}")
                 raise
 
-    async def _read_stderr(self, stderr):
-        """Read stderr without blocking the main flow"""
-        try:
-            while True:
-                line = await stderr.readline()
-                if not line:
-                    break
-                logger.debug(f"Server stderr: {line.decode().strip()}")
-        except Exception as e:
-            logger.debug(f"Stderr reader stopped: {e}")
+    def _close_errlog(self) -> None:
+        if self._errlog is not None:
+            try:
+                self._errlog.close()
+            except OSError:
+                pass
+            self._errlog = None
 
     async def _list_roots_callback(
         self, context: RequestContext["ClientSession", Any]
@@ -530,7 +562,7 @@ class MCPClient:
         return self._elicitation_callback is not None
 
     async def _setup_stdio_connection(
-        self, server_params
+        self, server_params, errlog: TextIO | None = None
     ) -> tuple[types.ListToolsResult, ClientSession]:
         """Set up stdio connection and maintain it"""
         self.stack = AsyncExitStack()
@@ -539,6 +571,8 @@ class MCPClient:
         try:
             transport = await self.stack.enter_async_context(
                 stdio_client(server_params)
+                if errlog is None
+                else stdio_client(server_params, errlog=errlog)
             )
             read, write = transport
             self._read_stream = read
@@ -733,7 +767,18 @@ class MCPClient:
             params = StdioServerParameters(
                 command=server.command, args=server.args, env=env
             )
-            tools, session = self._run_async(self._setup_stdio_connection(params))
+            self._close_errlog()
+            self._errlog = _open_stdio_server_errlog(server_name)
+            try:
+                tools, session = self._run_async(
+                    self._setup_stdio_connection(params, errlog=self._errlog)
+                )
+            except Exception:
+                logger.info(
+                    f"{server_name}: server stderr is in "
+                    f"{get_stdio_server_errlog_path(server_name)}"
+                )
+                raise
 
         # Create a per-server circuit breaker (default: 5 failures / 30s cooldown).
         self._circuit_breaker = CircuitBreaker(name=f"mcp:{server_name}")
@@ -778,6 +823,7 @@ class MCPClient:
                 self._read_stream = None
                 close_oauth_provider(self._oauth_provider)
                 self._oauth_provider = None
+                self._close_errlog()
                 if not self.loop.is_closed():
                     self.loop.close()
         finally:
