@@ -708,7 +708,7 @@ def _command_string(args: list[str], *, wrapper: str) -> str | None:
 # as `-name -exec` is data, not the beginning of an execution action.
 _FIND_VALUE_PRIMARIES = set(
     "-D -files0-from -maxdepth -mindepth -regextype -name -iname -path -ipath "
-    "-wholename -iwholename -regex -iregex -lname -ilname -type -xtype "
+    "-wholename -iwholename -regex -iregex -lname -ilname -type -xtype -fstype "
     "-uid -gid -user -group -perm -size -links -inum -samefile "
     "-amin -atime -anewer -cmin -ctime -cnewer -mmin -mtime -newer -used "
     "-printf -fprintf -fprint -fprint0 -fls -context".split()
@@ -1223,16 +1223,7 @@ def _prints_secret_expansion(arguments: list["Node"]) -> bool:
 
 
 def _find_print_arguments(args: list[str], arguments: list["Node"]) -> list["Node"]:
-    spans = [
-        (start, end)
-        for primary, start, end in _find_action_ranges(args)
-        if primary in _FIND_OUTPUT_ACTIONS
-        or (
-            primary in _FIND_EXEC_ACTIONS
-            and (action := _unwrap(args[start:end]))
-            and PurePosixPath(action[0]).name in {"echo", "printf"}
-        )
-    ]
+    spans = _find_action_ranges(args)
     if not spans:
         return []
     # Wrappers can remove a prefix; the find operands still form a suffix of
@@ -1246,7 +1237,22 @@ def _find_print_arguments(args: list[str], arguments: list["Node"]) -> list["Nod
             return arguments
     except ValueError:
         return arguments
-    return [node for start, end in spans for node in operands[start:end]]
+    printed: list[Node] = []
+    for primary, start, end in spans:
+        if primary in _FIND_OUTPUT_ACTIONS:
+            printed.extend(operands[start:end])
+        elif primary in _FIND_EXEC_ACTIONS:
+            action = _unwrap(args[start:end], keep_find=True)
+            if not action:
+                continue
+            name = PurePosixPath(action[0]).name
+            if name in {"echo", "printf"}:
+                printed.extend(operands[start:end])
+            elif name == "find":
+                # Preserve argv/AST alignment through wrappers and recurse into
+                # every nested action, without scanning nonprinting predicates.
+                printed.extend(_find_print_arguments(action[1:], operands[start:end]))
+    return printed
 
 
 def _plain_template(template: list[str]) -> bool:
