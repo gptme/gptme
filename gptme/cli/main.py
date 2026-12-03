@@ -3,7 +3,6 @@ from __future__ import annotations
 import atexit
 import importlib
 import importlib.metadata as _ilm
-import json
 import logging
 import os
 import select
@@ -30,6 +29,23 @@ from ..constants import MULTIPROMPT_SEPARATOR
 from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from .completion import complete_model, complete_prompt, complete_tools
+from .fatal_error import (
+    EXIT_AUTH_ERROR as EXIT_AUTH_ERROR,
+)
+from .fatal_error import (
+    EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL,
+)
+from .fatal_error import (
+    EXIT_RATE_LIMIT as EXIT_RATE_LIMIT,
+)
+from .fatal_error import (
+    _classify_fatal_error,
+    _format_fatal_error,
+    _write_terminal_error_to_log,
+)
+from .fatal_error import (
+    _is_conversation_lock_error as _is_conversation_lock_error,
+)
 
 # NOTE: keep module-level imports of the wider gptme package out of this file.
 # Importing gptme.cli.main should stay cheap: `gptme --help`, `--version`, and
@@ -1647,18 +1663,20 @@ def main(
                 logger.error(
                     f"  at {last_frame.filename}:{last_frame.lineno} in {last_frame.name}"
                 )
+        lock_error = _is_conversation_lock_error(e)
         if not config.chat.interactive:
             error_class, exit_code = _classify_fatal_error(e)
-            _write_terminal_error_to_log(
-                logdir, error_class, exit_code, _format_fatal_error(e)
-            )
+            if not lock_error:
+                _write_terminal_error_to_log(
+                    logdir, error_class, exit_code, _format_fatal_error(e)
+                )
         else:
             exit_code = 1
         # the conversation is saved; say how to get back to it once the
         # cause is fixed (printed at exit if the log is nonempty).
         # A live lock is the exception: resume is the same failing command
         # (gptme#2607).
-        if not _is_conversation_lock_error(e):
+        if not lock_error:
             show_resume_hint_on_exit = True
         sys.exit(exit_code)
     finally:
@@ -1808,99 +1826,6 @@ def _cleanup_aborted_new_logdir(logdir: Path, *, preexisting: bool) -> None:
         shutil.rmtree(logdir)
     except OSError:
         pass
-
-
-# Exit codes for non-interactive fatal failures (documented in docs/cli.rst).
-# These mirror POSIX sysexits.h conventions where applicable.
-EXIT_RATE_LIMIT = 75  # EX_TEMPFAIL — quota exhausted, retry later
-EXIT_AUTH_ERROR = 76  # EX_PROTOCOL — credential / permission problem
-EXIT_MODEL_UNAVAIL = 77  # EX_NOPERM   — model/service not reachable
-
-
-def _is_conversation_lock_error(e: BaseException) -> bool:
-    """True when another gptme instance holds the conversation lock.
-
-    Resume would retry the same locked chat, so the goodbye hint is bogus.
-    """
-    msg = str(e).lower()
-    return "another gptme instance" in msg and "is using" in msg
-
-
-def _format_fatal_error(e: BaseException) -> str:
-    """Message text for a fatal error, without KeyError's repr-style quoting."""
-    if isinstance(e, KeyError) and len(e.args) == 1 and isinstance(e.args[0], str):
-        return e.args[0]
-    return str(e)
-
-
-def _classify_fatal_error(e: BaseException) -> tuple[str, int]:
-    """Classify a fatal exception into (error_class, exit_code).
-
-    Returns a string class name and an exit code.  The default for
-    unclassified exceptions is ("generic", 1) to preserve the existing
-    behaviour.
-    """
-    etype = type(e).__name__
-    emsg = str(e)
-    emsg_lower = emsg.lower()
-
-    # Rate-limit / quota exhausted — temporary, retry later (exit 75)
-    if etype == "RateLimitError" or (
-        "429" in emsg
-        and (
-            "rate" in emsg_lower
-            or "usage_limit_reached" in emsg_lower
-            or "quota" in emsg_lower
-            or "too many requests" in emsg_lower
-        )
-    ):
-        return "rate_limit", EXIT_RATE_LIMIT
-
-    # Authentication / permission denied — needs credential update (exit 76)
-    if etype in ("AuthenticationError", "PermissionDeniedError", "GptmeAuthError") or (
-        "401" in emsg or "403" in emsg
-    ):
-        return "auth_error", EXIT_AUTH_ERROR
-
-    # Model / service unavailable — 404 or 503 response (exit 77).
-    # SDK-native: NotFoundError (404) and ServiceUnavailableError (503) match by type
-    # name.  InternalServerError covers HTTP 500/502/504 — those are generic server
-    # errors, not a predictable availability failure, so they fall through to exit 1.
-    if etype in ("NotFoundError", "ServiceUnavailableError") or (
-        "404" in emsg or "503" in emsg or "model_unavailable" in emsg_lower
-    ):
-        return "model_unavailable", EXIT_MODEL_UNAVAIL
-
-    return "generic", 1
-
-
-def _write_terminal_error_to_log(
-    logdir: Path, error_class: str, exit_code: int, message: str
-) -> None:
-    """Append a terminal error system message to the conversation log.
-
-    This gives machine-readable evidence of the failure in the same
-    ``conversation.jsonl`` that callers inspect for assistant output, instead
-    of silently ending the log at the user prompt.
-    """
-    log_file = logdir / "conversation.jsonl"
-    if not logdir.exists():
-        return
-    event = {
-        "role": "system",
-        "content": f"error: {error_class}\n{message}",
-        "timestamp": datetime.now(tz=timezone.utc).isoformat(),
-        "metadata": {
-            "error": True,
-            "error_class": error_class,
-            "exit_code": exit_code,
-        },
-    }
-    try:
-        with open(log_file, "a") as f:
-            f.write(json.dumps(event) + "\n")
-    except OSError:
-        pass  # best-effort — don't mask the original failure
 
 
 def _read_stdin() -> str:
