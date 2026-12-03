@@ -2412,9 +2412,11 @@ def api_conversation_post(conversation_id: str):
                 404,
             )
 
+        # Current-epoch tools only: the WebUI posts the next message before
+        # /step, so a tool revoked by /interrupt must not block it.
         if (
             SessionManager.conversation_generating(conversation_id)
-            or SessionManager.conversation_executing_tools(conversation_id)
+            or SessionManager.conversation_executing_current_tools(conversation_id)
             or SessionManager.command_is_active(conversation_id)
         ):
             return (

@@ -4464,6 +4464,13 @@ def test_v2_interrupted_hung_tool_does_not_block_next_turn(
             )
             assert interrupt_resp.status_code == 200
 
+            # The WebUI posts the next user message before it calls /step.
+            post_resp = client.post(
+                f"/api/v2/conversations/{convname}",
+                json={"role": "user", "content": "NEXT_TURN"},
+            )
+            assert post_resp.status_code == 200, post_resp.get_json()
+
             step_resp = client.post(
                 f"/api/v2/conversations/{convname}/step",
                 json={
@@ -4494,6 +4501,8 @@ def test_v2_interrupted_hung_tool_does_not_block_next_turn(
 
     assert len(streams) == 2, "the revoked tool must not start another reply"
     assert not session._executing_tools
+    log = client.get(f"/api/v2/conversations/{convname}").get_json()["log"]
+    assert "NEXT_TURN" in [m["content"] for m in log], "late tool write lost it"
 
 
 def test_v2_rerun_allowed_while_interrupted_tool_is_still_executing(
