@@ -810,7 +810,9 @@ def _is_stdin_operand(word: str) -> bool:
     """True when a script operand is, or could expand to, stdin."""
     if word.startswith(("/dev/", "/proc/")) and _DYNAMIC_PATH.search(word):
         return True
-    return _is_stdin_path(word)
+    # shlex preserves the `$` in ANSI-C quoted operands (`$'/dev/stdin'`).
+    # Conservatively recognize that spelling too; do not evaluate expansions.
+    return _is_stdin_path(word) or _is_stdin_path(word.removeprefix("$"))
 
 
 def _shell_options(args: list[str]) -> tuple[bool, str | None, bool]:
@@ -899,10 +901,9 @@ def _runs_stdin_as_code(words: list[str]) -> bool:
         return wanted
     if name == "script":
         # Without `-c` (unwrapped earlier) script starts an interactive shell.
-        if "--" in args:
-            command = _unwrap(args[args.index("--") + 1 :])
-            return bool(command) and _runs_stdin_as_code(command)
-        return not {"-h", "-V"} & set(args)
+        # Operands after `--` name the transcript file, not a child command.
+        options = args[: args.index("--")] if "--" in args else args
+        return not {"-h", "-V", "--help", "--version"} & set(options)
     return False
 
 
