@@ -407,7 +407,7 @@ def test_revoked_native_call_is_answered_before_the_next_turn(client, fails):
 
 
 @pytest.mark.parametrize("branch", ["main", "alternate"])
-@pytest.mark.parametrize("interrupt_at", ["generation_post", "auto_name"])
+@pytest.mark.parametrize("interrupt_at", ["generation_post", "auto_name", "hook_user"])
 def test_interrupt_answers_native_call_before_registration(
     client, interrupt_at, branch
 ):
@@ -439,20 +439,23 @@ def test_interrupt_answers_native_call_before_registration(
         assert not session.pending_tools
         assert not session._executing_tools
         saved = LogManager.load(conversation_id, branch=branch, lock=False)
-        assert unanswered_call_ids(saved.log.messages) == ["call_gap"]
+        assert any("call_gap" in m.content for m in saved.log.messages)
+        assert not any(m.call_id == "call_gap" for m in saved.log.messages)
         response = client.post(
             f"/api/v2/conversations/{conversation_id}/interrupt",
             json={"session_id": session.id},
         )
         assert response.status_code == 200
         saved = LogManager.load(conversation_id, branch=branch, lock=False)
-        assert unanswered_call_ids(saved.log.messages) == []
+        assert sum(m.call_id == "call_gap" for m in saved.log.messages) == 1
         saved.append(Message("user", "never mind"))
         saved.append(Message("assistant", "ok"))
 
     def hooks(hook_type, *args, **kwargs):
         if interrupt_at == "generation_post" and hook_type == HookType.GENERATION_POST:
             interrupt()
+        if interrupt_at == "hook_user" and hook_type == HookType.TURN_POST:
+            return [Message("user", "hook follow-up")]
         return []
 
     with (
@@ -464,7 +467,9 @@ def test_interrupt_answers_native_call_before_registration(
         ),
         patch(
             "gptme.server.session_step._try_auto_name_and_notify",
-            side_effect=interrupt if interrupt_at == "auto_name" else None,
+            side_effect=interrupt
+            if interrupt_at in ("auto_name", "hook_user")
+            else None,
         ),
         patch("gptme.server.session_step.start_tool_execution") as execute,
     ):
@@ -487,3 +492,90 @@ def test_interrupt_answers_native_call_before_registration(
     assert sum(m.call_id == "call_gap" for m in messages) == 1
     assert messages[-3].call_id == "call_gap"
     assert [m.content for m in messages[-2:]] == ["never mind", "ok"]
+
+    from gptme.llm.llm_anthropic import _prepare_messages_for_api
+    from gptme.tools.shell import tool as shell_tool
+
+    payload, _, _ = _prepare_messages_for_api(list(messages), [shell_tool])
+    blocks = [
+        (index, block["type"])
+        for index, message in enumerate(payload)
+        if isinstance(message["content"], list)
+        for block in message["content"]
+        if block["type"] in ("tool_use", "tool_result")
+    ]
+    assert [kind for _, kind in blocks] == ["tool_use", "tool_result"]
+    assert blocks[1][0] == blocks[0][0] + 1
+
+
+def test_rerun_interrupted_native_call_keeps_one_provider_result(client):
+    """Adjacent results for a rerun are coalesced, not duplicate tool blocks."""
+    from gptme.config import ChatConfig
+    from gptme.llm.llm_anthropic import _prepare_messages_for_api
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.server.session_step import start_tool_execution
+    from gptme.tools.shell import tool as shell_tool
+
+    conversation_id = f"rerun-interrupted-{uuid.uuid4().hex[:8]}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "Test"}
+    )
+    assert response.status_code == 200
+    session = SessionManager.get_session(response.json["session_id"])
+    assert session is not None
+    manager = LogManager.load(conversation_id, lock=False)
+    manager.append(Message("user", "run it"))
+    request = Message(
+        "assistant",
+        '@shell(call_retry): {"command": "echo hi"}',
+        metadata={"tool_format": "tool"},
+    )
+    manager.append(request)
+    config = ChatConfig.load_or_create(manager.logdir, ChatConfig())
+    config.tool_format = "tool"
+    config.save()
+    session.pending_tools["original"] = ToolExecution(
+        tool_id="original",
+        tooluse=next(ToolUse.iter_from_content(request.content, "tool")),
+        assistant_msg_timestamp=request.timestamp,
+    )
+    assert (
+        client.post(
+            f"/api/v2/conversations/{conversation_id}/interrupt",
+            json={"session_id": session.id},
+        ).status_code
+        == 200
+    )
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}/rerun",
+        json={"session_id": session.id},
+    )
+    assert response.status_code == 200
+    tool_id = response.json["tool_ids"][0]
+    with (
+        patch("gptme.server.session_step.prepare_execution_environment"),
+        patch(
+            "gptme.tools.ToolUse.execute",
+            return_value=[Message("system", "hi", call_id="call_retry")],
+        ),
+        patch("gptme.server.session_step._start_step_thread"),
+    ):
+        worker = start_tool_execution(
+            conversation_id, session, tool_id, None, "local/test", config
+        )
+        worker.join(5)
+    assert not worker.is_alive()
+    messages = LogManager.load(conversation_id, lock=False).log.messages
+    payload, _, _ = _prepare_messages_for_api(list(messages), [shell_tool])
+    results = [
+        block
+        for message in payload
+        if isinstance(message["content"], list)
+        for block in message["content"]
+        if block["type"] == "tool_result"
+    ]
+    assert len(results) == 1
+    assert results[0]["tool_use_id"] == "call_retry"
+    assert "interrupted" in str(results[0]["content"])
+    assert "hi" in str(results[0]["content"])

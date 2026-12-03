@@ -497,7 +497,11 @@ def _close_revoked_calls(
     before the next user turn. Caller holds ``conversation_lock``.
     """
     manager = LogManager.load(conversation_id, branch=branch, lock=False)
-    for call_id in unanswered_call_ids(manager.log.messages):
+    # TURN_POST hooks can append user-role context before tools are registered.
+    # The revoked reply still needs its results; unlike CLI resume, a trailing
+    # user message here is not evidence that the tool turn has already ended.
+    tool_turn = [m for m in manager.log.messages if m.role != "user"]
+    for call_id in unanswered_call_ids(tool_turn):
         _append_and_notify(
             manager,
             session,
