@@ -895,7 +895,8 @@ including dynamic client registration and token refresh:</p>
 <ul class="simple">
 <li><p>the authorization URL is printed and opened in a browser when one is available,</p></li>
 <li><p>the redirect is captured on a loopback port (<code class="docutils literal notranslate"><span class="pre">127.0.0.1</span></code>), as RFC 8252
-requires for native clients,</p></li>
+requires for native clients; later sessions reuse the registered port, or
+register again when it is taken,</p></li>
 <li><p>the issued token and client registration are cached per server under
 <code class="docutils literal notranslate"><span class="pre">mcp-oauth/</span></code> in the config directory, in a <code class="docutils literal notranslate"><span class="pre">0600</span></code> file.</p></li>
 </ul>
