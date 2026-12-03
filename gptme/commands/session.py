@@ -4,11 +4,10 @@ Session management commands: log, undo, edit, rename, fork, delete, exit, restar
 
 import os
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from ..logmanager import LogManager
     from ..message import Message
 
@@ -75,29 +74,44 @@ def cmd_fork(ctx: CommandContext) -> None:
     print(f"✅ Forked conversation to: {ctx.manager.logdir}")
 
 
+_DELETE_FORCE_FLAGS = ("--force", "-f")
+_DELETE_PREFIXES = (*_DELETE_FORCE_FLAGS, "--")
+
+
 def _complete_delete(partial: str, prev_args: list[str]) -> list[tuple[str, str]]:
     """Complete conversation IDs for deletion."""
     from ..logmanager import list_conversations  # fmt: skip
 
-    completions: list[tuple[str, str]] = []
-
-    # Check for flags
-    if partial.startswith("-"):
-        if "--force".startswith(partial):
-            completions.append(("--force", "Delete without confirmation"))
-        if "-f".startswith(partial):
-            completions.append(("-f", "Delete without confirmation"))
-        return completions
+    if prev_args and (len(prev_args) != 1 or prev_args[0] not in _DELETE_PREFIXES):
+        return []
+    if not prev_args and partial.startswith("-"):
+        return [
+            (prefix, description)
+            for prefix, description in (
+                ("--force", "Delete without confirmation"),
+                ("-f", "Delete without confirmation"),
+                ("--", "Treat the rest as the conversation ID"),
+            )
+            if prefix.startswith(partial)
+        ]
 
     # Get recent conversations
     conversations = list_conversations(limit=20)
-    completions.extend(
-        (conv.id, conv.name or "")
+    return [
+        (
+            f"-- {conv.id}"
+            if not prev_args and conv.id.split(maxsplit=1)[0] in _DELETE_PREFIXES
+            else conv.id,
+            conv.name or "",
+        )
         for conv in conversations
-        if conv.id.startswith(partial) or conv.name.lower().startswith(partial.lower())
-    )
-
-    return completions
+        if conv.id
+        and conv.id == conv.id.strip()
+        and (
+            conv.id.startswith(partial)
+            or (conv.name or "").lower().startswith(partial.lower())
+        )
+    ]
 
 
 def _is_current_conversation(logdir: "Path", conv_id: str) -> bool:
@@ -129,15 +143,19 @@ def cmd_delete(ctx: CommandContext) -> None:
     Usage:
         /delete           - List recent conversations with their IDs
         /delete <id>      - Delete the conversation with the given ID
-        /delete --force <id> - Delete without confirmation
+        /delete --force <id> - Delete without confirmation (alias: -f)
+        /delete -- <id>   - Treat the rest as the literal ID
     """
     from ..logmanager import delete_conversation, list_conversations  # fmt: skip
 
-    # Check for --force flag
-    force = "--force" in ctx.args or "-f" in ctx.args
-    args = [a for a in ctx.args if a not in ("--force", "-f")]
+    # Consume at most one leading option. Keep all internal ID whitespace.
+    conv_id = ctx.full_args.strip()
+    first = conv_id.split(maxsplit=1)[0] if conv_id else ""
+    force = first in _DELETE_FORCE_FLAGS
+    if first in _DELETE_PREFIXES:
+        conv_id = conv_id[len(first) :].lstrip()
 
-    if not args:
+    if not conv_id:
         # List conversations to help user find the ID
         conversations = list_conversations(limit=10)
         if not conversations:
@@ -153,7 +171,10 @@ def cmd_delete(ctx: CommandContext) -> None:
         print("\nNote: Cannot delete the current conversation.")
         return
 
-    conv_id = args[0]
+    # Only accept a literal directory name: paths could resolve to another ID.
+    if Path(conv_id).name != conv_id or conv_id == ".." or "\\" in conv_id:
+        print("❌ Conversation ID must be a single path component.")
+        return
 
     # Prevent deleting current conversation
     if _is_current_conversation(ctx.manager.logdir, conv_id):
@@ -163,9 +184,13 @@ def cmd_delete(ctx: CommandContext) -> None:
 
     # Confirm deletion unless --force
     if not force:
-        response = input(
-            f"Delete conversation '{conv_id}'? This cannot be undone. [y/N] "
-        )
+        try:
+            response = input(
+                f"Delete conversation '{conv_id}'? This cannot be undone. [y/N] "
+            )
+        except (EOFError, KeyboardInterrupt):
+            print("Cancelled.")
+            return
         confirmed = response.lower().strip() in ("y", "yes")
         if not confirmed:
             print("Cancelled.")

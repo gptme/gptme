@@ -89,7 +89,12 @@ without any extra setup. It reads:
   ``.claude/settings.json`` are not imported, so a repository cannot add one.
 - **Codex**: ``[mcp_servers]`` in ``~/.codex/config.toml`` (or ``$CODEX_HOME``),
   including ``bearer_token_env_var`` and ``env_http_headers``.
-- **Cursor**: ``~/.cursor/mcp.json``.
+- **Cursor**: ``~/.cursor/mcp.json``. ``${workspaceFolder}`` and
+  ``${workspaceFolderBasename}`` refer to gptme's workspace. They are not
+  expanded in ``command`` (a server using them there is skipped), but they are
+  in ``args`` and ``env``: an entry such as
+  ``python ${workspaceFolder}/server.py`` runs a file from the workspace, so
+  check the ``/mcp load`` confirmation before accepting it.
 - **Claude Desktop**: ``claude_desktop_config.json`` in the platform config
   directory.
 
@@ -97,8 +102,18 @@ These servers are **discovered, not started**. They never connect when gptme
 starts; they are listed by ``/mcp list`` and ``gptme-util mcp list`` with the
 file they came from, and connect only when you load one with
 ``/mcp load <name>`` (which also works when ``[mcp] enabled = false``) or check
-it with ``gptme-util mcp test <name>``. ``gptme-util mcp list --json`` is the
-machine-readable form: names, types and sources only, no commands, env,
+it with ``gptme-util mcp test <name>``. The ``/mcp load`` confirmation shows the
+file the server came from and the expanded command and arguments (or the URL's
+origin). In the arguments it masks by position: the argument after a
+credential-named flag, a whole argument such as ``--token=...``,
+``API_KEY=...`` or ``Authorization: ...``, and an argument that is a value
+substituted from the environment. URL userinfo and credential-named query
+parameters are masked too. Nothing else inside a longer argument is masked, and
+neither is the command itself, the operand of a code flag such as ``-c`` or
+``-e``, or a value containing one of ``( ) ; { } | & $`` or a backtick. The
+preview can therefore show a secret rather than hide code.
+``gptme-util mcp list --json`` is
+the machine-readable form: names, types and sources only, no commands, env,
 headers or URLs, and it does not connect. A server defined in gptme's own config
 always wins over one with the same name from another client, and gptme's own
 MCP server is never imported into itself. Imported entries are kept in memory
@@ -111,6 +126,13 @@ serialized as untrusted JSON metadata in a separate user-role message, not as
 system instructions. Entries longer than 512 serialized characters are omitted
 rather than renamed; ``/mcp list`` shows the remaining servers. Commands, URLs
 and env are never included.
+
+Starting an imported server always takes a person. When the agent asks to load
+one, you are asked to approve it, and the load is **refused** when nobody
+answers: in non-interactive and ``--no-confirm`` runs, while auto-confirm is
+active, over ACP, and in subagents. Typing ``/mcp load <name>`` yourself counts
+as approval. To use such a server in unattended runs, define it in gptme's own
+config.
 
 Some things do not carry over:
 

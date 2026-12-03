@@ -694,7 +694,9 @@ def _run_chat_loop_inner(
                         manager.append(msg)
 
                         # Handle user commands
-                        if msg.role == "user" and execute_cmd(msg, manager):
+                        if msg.role == "user" and execute_cmd(
+                            msg, manager, from_user=True
+                        ):
                             if parked_waiting:
                                 hold_queued_prompts = True
                             continue

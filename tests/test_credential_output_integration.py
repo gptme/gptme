@@ -159,7 +159,8 @@ def test_non_enforcing_modes_retain_auto_confirm_behavior(
         ('''sh -c 'echo "${1:+configured}"' _ "$API_KEY"''', False),
         ('''sh -c 'echo "$@"' "$API_KEY"''', False),
         ('''sh -c 'echo "$@"' _ "$API_KEY"''', True),
-        (r"""find . -exec test -n "$API_KEY" \; -exec echo ready \;""", False),
+        # Upstream treats mixed execution and output actions conservatively.
+        (r"""find . -exec test -n "$API_KEY" \; -exec echo ready \;""", True),
         ('echo ready 2>"$API_KEY"', False),
     ],
 )

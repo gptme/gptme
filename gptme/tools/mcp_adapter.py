@@ -681,13 +681,18 @@ def _mcp_layer_for_server(
     return config.user.mcp, None
 
 
-def load_mcp_server(name: str, config_override: dict | None = None) -> str:
+def load_mcp_server(
+    name: str, config_override: dict | None = None, *, human_approved: bool = False
+) -> str:
     """
     Dynamically load an MCP server during the session.
 
     Args:
         name: Server name (will search registries if not in config)
         config_override: Optional config overrides (command, args, url, etc.)
+        human_approved: Whether a person approved this load. Required for servers
+            imported from another MCP client, whose definitions can carry that
+            client's credentials.
 
     Returns:
         Status message
@@ -711,6 +716,7 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
     # Loading one adds a session-local, enabled copy to user.mcp below; it is
     # never written to a config file.
     from_import: str | None = None  # source description when imported
+    substituted: frozenset[str] = frozenset()  # possible tokens in its definition
     if not server_config:
         from ..mcp.imports import enabled_copy, find_imported_server
 
@@ -719,6 +725,7 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
             logger.info(f"Loading MCP server '{name}' from {imported.source}")
             server_config = enabled_copy(imported.config)
             from_import = imported.source
+            substituted = imported.substituted
 
     # A fully-specified override (command or url) is enough to invent a
     # session-local server. Do that before a registry lookup so the documented
@@ -777,6 +784,18 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
             command=server_info.command,
             args=server_info.args,
             url=server_info.url,
+        )
+
+    # An imported definition only starts on a person's say-so. ``was_imported``
+    # covers reloads: unloading leaves the copy in user.mcp, and a registry lookup
+    # can resolve an alias to its name.
+    from ..mcp.imports import was_imported
+
+    if not human_approved and (from_import or was_imported(name)):
+        return (
+            f"Server '{name}' was not loaded: it is configured in another MCP client, "
+            f"so a person must approve starting it. Ask the user to run "
+            f"`/mcp load {name}`, or to add it to gptme's own MCP config."
         )
 
     # Apply config overrides. Save originals first so a failed connection can
@@ -880,7 +899,7 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
             # back, and the name must not stay marked for a later definition.
             from ..mcp.imports import mark_loaded
 
-            mark_loaded(name, from_import)
+            mark_loaded(name, from_import, substituted)
         if new_specs:
             from gptme.tools import (  # lazy import avoids circular
                 extend_tools_cache,

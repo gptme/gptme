@@ -3987,7 +3987,7 @@ def test_v2_conversation_command_releases_lock_while_reserved(client: FlaskClien
     conversation_id = conv["conversation_id"]
     lock_was_available = False
 
-    def handle_cmd_while_probing_lock(*_args):
+    def handle_cmd_while_probing_lock(*_args, **_kwargs):
         nonlocal lock_was_available
         lock = SessionManager.conversation_lock(conversation_id)
         acquired = lock.acquire(blocking=False)

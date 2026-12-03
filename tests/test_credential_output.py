@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -229,6 +230,72 @@ from gptme.tools.base import ToolUse
         "find . -maxdepth 0 -exec echo hi {} + -exec printenv {} +",
         'find . -maxdepth 0 -exec echo "$API_KEY" \\; -exec true \\;',
         'find . -maxdepth 0 -exec true \\; -exec printf "%s" "$API_KEY" \\;',
+        'find . -execdir printf "%s" "+" "$API_KEY" {} +',
+        'env A=1 find . -ok echo pre"$API_KEY" \\; -exec true \\;',
+        # Primary operands can look like actions; only real actions run.
+        'find . -maxdepth 0 -not -name -exec -exec echo "$API_KEY" \\; -exec echo hi \\;',
+        'find . -name -exec -o -exec echo "$API_KEY" \\; -exec echo hi \\;',
+        "find . -not -path -exec -exec env \\;",
+        "find . ! -fstype -name -exec env \\;",
+        'find . ! -fstype -name -exec echo "$API_KEY" \\;',
+        'find . -ok find . -exec true {} + -exec echo "$API_KEY" {} + \\;',
+        'find . -okdir sudo find . -exec true {} + -exec printf "%s" "$API_KEY" {} + \\;',
+        'find . -ok find . -printf "$API_KEY" \\;',
+        # `-ok`/`-okdir` prompt with their command line, even if it prints nothing.
+        'find . -maxdepth 0 -ok "$API_KEY" {} \\; -exec echo ready \\;',
+        'find . -maxdepth 0 -okdir "$API_KEY" {} \\; -exec echo ready \\;',
+        'find . -maxdepth 0 -ok test -n "$API_KEY" {} \\;',
+        'find . -maxdepth 0 -okdir sudo test -n "$API_KEY" {} \\;',
+        'find . -exec find . -ok test -n "$API_KEY" {} \\; \\;',
+        'find . -ok find . -exec test -n "$API_KEY" {} + -exec echo ready {} + \\;',
+        'find . -okdir sudo find . -name "$API_KEY" -exec true {} + -exec echo ready {} + \\;',
+        # Find's own output formats also print expanded values.
+        'find . -exec echo hi \\; -printf "$API_KEY\\n"',
+        'find . -printf "$API_KEY"',
+        'find . -fprintf /dev/stdout "%s$API_KEY"',
+        'find . -fprint "$API_KEY"',
+        'find . -fprint0 "$API_KEY"',
+        'find . -fls "$API_KEY"',
+        'find . -fprintf "$API_KEY" "%p"',
+        # One source word can expand into extra actions.
+        'find . -exec echo ready \\; -name {x,-o,-printf,"$API_KEY\\n"}',
+        "find . -exec echo ready \\; -name x${IFS}-o${IFS}-printf${IFS}$API_KEY",
+        'find . -name {x,-o,-printf,"$API_KEY"}',
+        'find . -exec test -n {x,\\;,-printf,"$API_KEY"} \\;',
+        'find . -exec test -n x$SEP "$API_KEY" \\;',
+        # A glob can expand to the `;` or `+` that ends an action.
+        'find . -maxdepth 0 -exec true ? -printf "$API_KEY" -exec true \\;',
+        'find . -maxdepth 0 -exec true {} [+] -printf "$API_KEY" -exec true {} +',
+        'find . -maxdepth 0 -exec true * -printf "$API_KEY" -exec true \\;',
+        # Quoted array expansions are still several words.
+        'find . -maxdepth 0 -exec test -n "$@" "$API_KEY" \\; -exec echo ready \\;',
+        'find . -exec test -n "${args[@]}" "$API_KEY" \\; -exec echo ready \\;',
+        'find . -exec test -n "${!ref}" "$API_KEY" \\; -exec echo ready \\;',
+        # Stopping, skipping or removing after output also reveals a name test.
+        'find . -exec echo {} \\; -name "$API_KEY" -quit',
+        'find . -exec echo {} \\; -name "$API_KEY" -prune',
+        'find . -print -name "$API_KEY" -delete',
+        # Output that follows a secret name test reveals what it matched.
+        'find . -name "$API_KEY" -exec echo {} \\;',
+        'find . -path "*$API_KEY*" -exec echo {} \\;',
+        'find . -iname "${API_KEY}*" -exec sudo printf "%s" {} +',
+        'find . -wholename "*$API_KEY*" -exec echo ready \\;',
+        'find . -ipath "*$API_KEY*"',
+        'find . -lname "$API_KEY" -maxdepth 1',
+        'find . -name "$API_KEY" -print',
+        'find . -name "$API_KEY" -print0',
+        'find . -name "$API_KEY" -ls',
+        'find . -name "$API_KEY" -printf "%p\\n"',
+        'find . -name "$API_KEY" -ok true {} \\;',
+        'find . -not -name "$API_KEY" -print',
+        'find . -name "$API_KEY" -prune -o -print',
+        'find . -name "$API_KEY" -exec find {} \\;',
+        'find . -exec find . -name "$API_KEY" \\;',
+        # An echo/printf action anywhere keeps the whole-command scan.
+        'find . -exec test -n "$API_KEY" \\; -exec echo ready \\;',
+        'find . -exec cat "$API_KEY" \\; -exec echo ready \\;',
+        "find . -maxdepth 0 -exec echo r \\; -name x -exec true $';' -exec echo \"$API_KEY\" \\;",
+        'find . -exec echo r \\; -name "$API_KEY" -exec ls -d {} \\;',
         "watch --interval 1 env",
         "taskset --cpu-list 0 env",
         'bash --rcfile "$(printenv)" 2>&1 <<< : <<< :',
@@ -384,6 +451,27 @@ def test_credential_output_is_blocked(command, monkeypatch):
         "zsh -c 'setopt extendedglob'",
         "zsh -c 'unsetopt xtrace'",
         "find . -maxdepth 0 -exec true \\; -exec echo hi \\;",
+        'find . -name "$API_KEY" -exec true \\;',
+        'find . -name "$API_KEY" -delete',
+        'find . -print -name "$API_KEY"',
+        'find . -name "$API_KEY" -exec find {} -delete \\;',
+        'find . -name "${#API_KEY}" -print',
+        'find . -name "{a,b}" -exec test -n "$API_KEY" \\;',
+        'find . -name \\{a,b} -exec test -n "$API_KEY" \\;',
+        'find "$HOME" -exec test -n "$API_KEY" \\; -print',
+        "find . -name {a,b} -exec echo {} \\;",
+        'find . -print -exec test -z "$API_KEY" \\;',
+        'env A=1 find . -exec test -n "$API_KEY" \\; -print',
+        'find . -name -exec -exec test -n "$API_KEY" \\; -print',
+        'find . -path -printf -exec test -n "$API_KEY" \\; -print',
+        'find . -fprintf /dev/null -exec -exec test -n "$API_KEY" \\; -print',
+        'find . -printf "%p\\n" -exec test -n "$API_KEY" \\;',
+        'find . -fprintf /dev/null "%p\\n" -exec test -n "$API_KEY" \\;',
+        'find . ! -fstype -name -exec test -n "$API_KEY" \\; -print',
+        'find . -exec find . -exec test -n "$API_KEY" {} + -print \\;',
+        'find . -execdir sudo find . -name "$API_KEY" -exec true {} + -print \\;',
+        'find . -maxdepth 0 -exec test -n "$API_KEY" \\;',
+        'find . -maxdepth 0 -ok true {} \\; -exec test -n "$API_KEY" \\;',
         "watch --interval 1 echo hi",
         "taskset --cpu-list 0 true",
         "bash --rcfile harmless.rc <<< : <<< :",
@@ -417,6 +505,134 @@ def test_credential_output_is_blocked(command, monkeypatch):
 def test_benign_commands_are_not_credential_output(command, monkeypatch):
     monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
     assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'find "$API_KEY" -maxdepth 0 -exec echo {} \\;',
+        'find "$API_KEY" -maxdepth 0 -exec true \\;',
+        'find "$API_KEY"',
+        'env A=1 find "$API_KEY" -exec echo {} \\;',
+        'find . -user "x$API_KEY" -exec echo ready \\;',
+        'find . -type "$API_KEY" -exec echo ready \\;',
+        'find . -perm "$API_KEY" -exec echo ready \\;',
+        'find . -mtime "$API_KEY" -exec echo ready \\;',
+        'find . -maxdepth "$API_KEY" -exec echo ready \\;',
+        'find . -newer "$API_KEY" -exec echo ready \\;',
+        'find . -newermt "$API_KEY" -exec echo ready \\;',
+        'find . -regex "[$API_KEY" -exec echo ready \\;',
+        'find . -exec find "$API_KEY" -exec echo {} + \\;',
+    ],
+)
+def test_find_paths_and_diagnostic_operands_are_credential_output(
+    command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
+
+
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        'env -C "$API_KEY"',
+        'env -C"$API_KEY"',
+        'env --chdir="$API_KEY"',
+        'env -u "$API_KEY"',
+        'env A="$API_KEY"',
+        'nice -n "$API_KEY"',
+        'nice --adjustment="$API_KEY"',
+        'timeout -s "$API_KEY" 5',
+        'timeout -k "$API_KEY" 5',
+        'stdbuf -o "$API_KEY"',
+        'ionice -c "$API_KEY"',
+        'chrt "$API_KEY"',
+        'taskset "$API_KEY"',
+        'taskset -c "$API_KEY"',
+        'flock "$API_KEY"',
+        'flock -w "$API_KEY" lock',
+        'sudo -u "$API_KEY"',
+        'doas -u "$API_KEY"',
+        'runuser -u "$API_KEY" --',
+        'exec -a "$API_KEY"',
+        'time -o "$API_KEY"',
+        'xargs -I "$API_KEY"',
+        'nohup env -C "$API_KEY"',
+    ],
+)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{} find . -exec echo ready \\;",
+        "find . -exec {} find . -exec echo ready \\; \\;",
+        "find . -exec {} true \\; -exec echo ready \\;",
+    ],
+)
+def test_find_wrapper_operands_are_credential_output(
+    wrapper: str, template: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wrappers repeat their operands in diagnostics: keep the broad find check."""
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    command = template.format(wrapper)
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        '"$API_KEY"',
+        'nohup "$API_KEY"',
+        'timeout "$API_KEY"',
+        'ionice -p "$API_KEY"',
+        'flock "$API_KEY" -c true',
+        'script -qc true "$API_KEY"',
+        'su -s /bin/sh -c "$API_KEY"',
+        'nohup su -s /bin/sh -c "$API_KEY"',
+    ],
+)
+def test_find_exec_command_position_secrets_are_credential_output(
+    action: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    command = f"find . -exec {action} \\; -exec echo ready \\;"
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'env -C /tmp find . -exec test -n "$API_KEY" \\; -print',
+        'nice -n 5 find . -exec test -n "$API_KEY" \\; -print',
+        'env A="${#API_KEY}" find . -exec echo ready \\;',
+        'find . -exec env A=1 test -n "$API_KEY" \\; -print',
+        'find . -exec nice -n 5 test -n "$API_KEY" \\; -print',
+    ],
+)
+def test_find_wrappers_without_secrets_are_allowed(
+    command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is None
+
+
+@pytest.mark.parametrize("mode", ["path", "missing", "user", "regex"])
+def test_find_discloses_synthetic_operands(mode: str, tmp_path: Path) -> None:
+    """Check real find semantics without expanding or executing any live secret."""
+    marker = "gptme-synthetic-operand-96114d770b44"
+    if mode == "path":
+        path = tmp_path / marker
+        path.mkdir()
+        args = [str(path), "-maxdepth", "0", "-exec", "echo", "{}", ";"]
+    elif mode == "missing":
+        args = [str(tmp_path / marker), "-exec", "true", ";"]
+    elif mode == "user":
+        args = [str(tmp_path), "-user", marker, "-exec", "echo", "ready", ";"]
+    else:
+        args = [str(tmp_path), "-regex", "[" + marker, "-exec", "echo", "ready", ";"]
+    result = subprocess.run(
+        ["find", *args], capture_output=True, text=True, check=False
+    )
+    assert marker in result.stdout + result.stderr
 
 
 @pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh not installed")

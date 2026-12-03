@@ -103,6 +103,10 @@ class ToolExecution:
             self.tooluse = prepare_pending_memory(
                 self.tooluse, workspace=self.workspace
             )
+        elif self.tooluse.tool == "mcp":
+            from ..tools.mcp import prepare_pending_mcp
+
+            self.tooluse = prepare_pending_mcp(self.tooluse)
 
     def to_pending_dict(self) -> dict:
         """One approval payload for initial detection, rerun and reconnect."""
@@ -281,7 +285,8 @@ class ConversationSession(BaseSession):
     @property
     def events_count(self) -> int:
         """Absolute event count (including trimmed events)."""
-        return self._events_offset + len(self.events)
+        with self._events_lock:
+            return self._events_offset + len(self.events)
 
     def get_events_since(self, abs_index: int) -> list[EventType]:
         """Get events from an absolute index (accounting for trimmed events)."""

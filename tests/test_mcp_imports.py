@@ -2,19 +2,23 @@
 
 import json
 import logging
+import os
+import shlex
 import threading
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
 from click.testing import CliRunner
+from rich.console import Console
 
 from gptme.cli.cmd_mcp import mcp
 from gptme.config import Config, MCPConfig, MCPServerConfig
+from gptme.hooks.confirm import ConfirmationResult
 from gptme.mcp import imports
 from gptme.mcp.imports import (
     IMPORT_ENV_VAR,
@@ -22,6 +26,7 @@ from gptme.mcp.imports import (
     enabled_clients,
     get_imported_servers,
 )
+from gptme.tools.mcp import execute_mcp
 from gptme.tools.mcp_adapter import (
     _dynamic_server_tool_names,
     _dynamic_servers,
@@ -39,6 +44,7 @@ from gptme.tools.mcp_adapter import (
     remove_mcp_root,
     unload_mcp_server,
 )
+from gptme.util.ask_execute import print_preview
 
 if TYPE_CHECKING:
     from gptme.message import Message
@@ -380,7 +386,7 @@ def test_load_imported_server(isolated_home: Path):
         patch("gptme.tools.mcp_adapter.set_config"),
         patch("gptme.mcp.client.MCPClient", return_value=client),
     ):
-        result = load_mcp_server("theirs")
+        result = load_mcp_server("theirs", human_approved=True)
 
     assert "Successfully loaded" in result, result
     client.connect.assert_called_once_with("theirs")
@@ -528,7 +534,7 @@ def test_failed_load_does_not_mark_imported(isolated_home: Path):
         patch("gptme.tools.mcp_adapter.set_config"),
         patch("gptme.mcp.client.MCPClient", return_value=client),
     ):
-        result = load_mcp_server("flaky")
+        result = load_mcp_server("flaky", human_approved=True)
     assert "Successfully loaded" not in result
     assert not was_imported("flaky")
 
@@ -619,7 +625,7 @@ def test_failed_imported_load_scrubs_error(isolated_home: Path):
         patch("gptme.tools.mcp_adapter.set_config"),
         patch("gptme.mcp.client.MCPClient", return_value=client),
     ):
-        result = load_mcp_server("h")
+        result = load_mcp_server("h", human_approved=True)
     assert "Failed to load server 'h'" in result
     assert "supersekrit" not in result
     assert "host.example" in result
@@ -843,7 +849,7 @@ def test_errors_after_load_are_scrubbed(
     ):
         getattr(client, method).side_effect = error
     with _session(config), patch("gptme.mcp.client.MCPClient", return_value=client):
-        assert "Successfully loaded" in load_mcp_server("h")
+        assert "Successfully loaded" in load_mcp_server("h", human_approved=True)
         result = call(config)
 
     assert "401 Unauthorized" in result
@@ -856,11 +862,11 @@ def test_reload_after_unload_still_scrubs(isolated_home: Path):
     client = MagicMock()
     client.connect.return_value = (MagicMock(tools=[]), MagicMock())
     with _session(config), patch("gptme.mcp.client.MCPClient", return_value=client):
-        load_mcp_server("h")
+        load_mcp_server("h", human_approved=True)
         unload_mcp_server("h")
         # the definition now comes from config.mcp, not from discovery
         client.connect.side_effect = RuntimeError("token supersekrit expired")
-        result = load_mcp_server("h")
+        result = load_mcp_server("h", human_approved=True)
 
     assert "Failed to load server 'h'" in result
     assert "supersekrit" not in result
@@ -938,7 +944,7 @@ def test_real_http_load_failure_does_not_leak(
     with _fake_mcp_server(init_status=status) as url:
         config = _imported_http(isolated_home, url)
         with _session(config):
-            result = load_mcp_server("h")
+            result = load_mcp_server("h", human_approved=True)
 
     assert "Failed to load server 'h'" in result
     assert "sekrit" not in result
@@ -953,7 +959,7 @@ def test_real_tool_error_does_not_leak(
     with _fake_mcp_server(as_result=as_result) as url:
         config = _imported_http(isolated_home, url)
         with _session(config):
-            assert "Successfully loaded" in load_mcp_server("h")
+            assert "Successfully loaded" in load_mcp_server("h", human_approved=True)
             result = _call_tool(config)
             unload_mcp_server("h")
 
@@ -1265,13 +1271,12 @@ def test_advertised_commands_run_through_execute_mcp(isolated_home: Path):
     with (
         patch("gptme.config.get_config", return_value=config),
         patch("gptme.tools.mcp_adapter.get_config", return_value=config),
-        patch("gptme.tools.mcp.confirm", return_value=True),
         patch("gptme.tools.mcp.load_mcp_server", return_value="loaded") as loader,
     ):
         loaded = list(execute_mcp(load.replace("<name>", "srv00"), [], None))
         listed = list(execute_mcp(list_, [], None))
 
-    loader.assert_called_once_with("srv00", None)
+    loader.assert_called_once_with("srv00", None, human_approved=False)
     assert loaded[0].content == "loaded"
     assert "srv24" in listed[0].content
     assert "Unknown MCP command" not in listed[0].content
@@ -1378,3 +1383,615 @@ def test_advertise_turn_pre_preserves_rag_query(isolated_home: Path) -> None:
     ):
         assert len(list(_rag_context_hook(manager.log, workspace=None))) == 1
     retrieve.assert_called_once_with("Find the deployment guide", rag_config, None)
+
+
+@pytest.mark.parametrize("advert_first", [True, False])
+def test_advert_is_not_read_as_the_user_query(
+    isolated_home: Path, advert_first: bool
+) -> None:
+    """SESSION_START puts the advert before the prompt, TURN_PRE after it."""
+    from gptme.hooks.knowledge_inject import _query_from_msgs
+    from gptme.message import Message
+    from gptme.tools.complete import current_episode
+    from gptme.tools.lessons import _extract_message_content
+
+    advert = _advert(isolated_home, ["roam"])
+    prompt = Message("user", "Find the deployment guide")
+    reply = Message("assistant", "Looking.")
+    log = [*advert, prompt, reply] if advert_first else [prompt, *advert, reply]
+
+    assert _query_from_msgs(log) == prompt.content
+    assert _extract_message_content(log) == f"{prompt.content} {reply.content}"
+    # not a new human turn
+    assert current_episode(log)[-1] is reply
+    if not advert_first:
+        assert current_episode(log) == [*advert, reply]
+
+
+def test_advert_alone_gives_no_user_query(isolated_home: Path) -> None:
+    from gptme.hooks.knowledge_inject import _query_from_msgs
+    from gptme.tools.lessons import _extract_message_content
+
+    advert = _advert(isolated_home, ["roam"])
+    assert _query_from_msgs(advert) is None
+    assert _extract_message_content(advert) == ""
+
+
+def test_advert_is_not_matched_by_lesson_auto_include(isolated_home: Path) -> None:
+    from gptme.lessons.auto_include import auto_include_lessons
+    from gptme.message import Message
+
+    advert = _advert(isolated_home, ["roam"])
+    prompt = Message("user", "Find the deployment guide")
+    with (
+        patch("gptme.lessons.auto_include.LessonIndex") as index,
+        patch("gptme.lessons.auto_include.LessonMatcher") as matcher,
+    ):
+        index.return_value.lessons = [object()]
+        matcher.return_value.match.return_value = []
+        auto_include_lessons([prompt, *advert])
+    assert matcher.return_value.match.call_args.args[1].message == prompt.content
+
+
+def test_advert_name_does_not_trigger_namespace_hint(isolated_home: Path) -> None:
+    from gptme.hooks.mcp_namespace_hint import mcp_namespace_hint
+    from gptme.message import Message
+
+    advert = _advert(isolated_home, ["@roam"])
+    with patch("gptme.tools.mcp_adapter.get_mcp_clients") as clients:
+        list(mcp_namespace_hint([Message("user", "hi"), *advert]))
+    clients.assert_not_called()
+
+
+def test_advert_is_not_used_to_name_or_summarize_a_conversation(
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.prompts import prompt_chat_history
+    from gptme.util.auto_naming import _generate_llm_name
+
+    advert = _advert(isolated_home, ["roam"])
+    log = [
+        *advert,
+        Message("user", "Find the deployment guide for the staging cluster"),
+        Message(
+            "assistant",
+            "The deployment guide lives in the docs folder, under operations.",
+        ),
+    ]
+
+    with patch("gptme.util.summary.complete_summary") as complete:
+        complete.return_value = "deployment-guide"
+        _generate_llm_name(log, "test/model")
+    prompt = "".join(m.content for m in complete.call_args.args[0])
+    assert "roam" not in prompt
+    assert "deployment guide" in prompt
+
+    logs = tmp_path / "logs"
+    (logs / "conv").mkdir(parents=True)
+    LogManager(log, logdir=logs / "conv", lock=False).write()
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    monkeypatch.setenv("GPTME_CHAT_HISTORY", "true")
+    summary = "".join(m.content for m in prompt_chat_history())
+    assert "User: Find the deployment guide" in summary
+    assert "roam" not in summary
+
+
+def test_cursor_predefined_variables(isolated_home: Path, tmp_path: Path):
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    _write_json(
+        isolated_home / ".cursor" / "mcp.json",
+        {
+            "mcpServers": {
+                "fs": {
+                    "command": "npx",
+                    "args": ["-y", "pkg", "${workspaceFolder}"],
+                    "env": {
+                        "NAME": "${workspaceFolderBasename}",
+                        "DIR": "${workspaceFolder}${/}a${pathSeparator}b",
+                    },
+                },
+                "repo-bin": {"command": "${workspaceFolder}/bin/server"},
+            }
+        },
+    )
+
+    (server,) = discover_servers(["cursor"], workspace, env={})
+
+    assert server.config.name == "fs"
+    assert server.config.args == ["-y", "pkg", str(workspace)]
+    assert server.config.env == {
+        "NAME": "proj",
+        "DIR": f"{workspace}{os.sep}a{os.sep}b",
+    }
+    # without a workspace they stay unresolved
+    assert discover_servers(["cursor"], None, env={}) == []
+
+
+def test_workspace_variables_are_cursor_only(isolated_home: Path, tmp_path: Path):
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"fs": {"command": "x", "args": ["${workspaceFolder}"]}}},
+    )
+
+    assert discover_servers(["claude-code"], tmp_path, env={}) == []
+
+
+@pytest.mark.parametrize(
+    "package",
+    ["@modelcontextprotocol/server-filesystem", "mcp-server-filesystem@1.2.0"],
+)
+def test_scrub_keeps_allowed_dirs_and_package(tmp_path: Path, package: str):
+    allowed = tmp_path / "My Projects"
+    allowed.mkdir()
+    server = MCPServerConfig(
+        name="fs",
+        command="npx",
+        args=["-y", package, str(allowed), f"--root={tmp_path}"],
+        env={"BASE_DIR": str(allowed)},
+    )
+    message = f"{package}: /etc/x not in {allowed}; ENOENT '{tmp_path}/src/a.ts'"
+
+    assert imports.scrub(message, server) == message
+
+
+def test_scrub_still_masks_what_looks_like_nothing(tmp_path: Path):
+    server = MCPServerConfig(
+        name="s",
+        command="npx",
+        # not a package position, a missing path, a credential-named path
+        args=[
+            "--opaque",
+            "mcp-opaquevalue1",
+            "/no/such/opaquevalue2",
+            "--key-file",
+            str(tmp_path),
+        ],
+    )
+
+    result = imports.scrub(
+        f"bad mcp-opaquevalue1 /no/such/opaquevalue2 {tmp_path}", server
+    )
+
+    assert result == "bad *** *** ***"
+
+
+def test_scrub_credential_name_false_matches():
+    server = MCPServerConfig(
+        name="s",
+        command="x",
+        env={
+            "GIT_AUTHOR": "Erin",
+            "ENV_PASSTHROUGH": "HOME",
+            "BYPASS_CACHE": "true",
+            "AUTHORIZATION": "t0kn",
+        },
+    )
+
+    result = imports.scrub("Erin HOME true t0kn", server)
+
+    assert result == "Erin HOME true ***"
+
+
+def test_command_catch_all_scrubs_imported_error(isolated_home: Path):
+    imports.enabled_copy(
+        MCPServerConfig(name="s", command="x", args=["--token=argsekrit123"])
+    )
+
+    with patch(
+        "gptme.tools.mcp.search_mcp_servers",
+        side_effect=RuntimeError("boom argsekrit123"),
+    ):
+        (message,) = list(execute_mcp("search x", None, None))
+
+    assert "sekrit" not in message.content
+    assert "boom" in message.content
+
+
+def _load_prompt(config: Config, code: str) -> str:
+    """The confirmation text of an ``/mcp load``, which is then declined."""
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch(
+            "gptme.tools.mcp.get_confirmation",
+            return_value=ConfirmationResult.skip(),
+        ) as confirm,
+        patch("gptme.tools.mcp.load_mcp_server") as load,
+    ):
+        list(execute_mcp(code, None, None))
+    load.assert_not_called()
+    return confirm.call_args.kwargs["preview"]
+
+
+def test_load_prompt_shows_expanded_workspace_command(
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    (workspace / "server.py").touch()
+    monkeypatch.chdir(workspace)
+    monkeypatch.setenv("MY_PAT", "envsekrit12345")
+    _write_json(
+        isolated_home / ".cursor" / "mcp.json",
+        {
+            "mcpServers": {
+                "ws": {
+                    "command": "python",
+                    "args": [
+                        "${workspaceFolder}/server.py",
+                        "--repository",
+                        "${workspaceFolder}/not-there-yet",
+                        "--api-key",
+                        "flagsekrit",
+                        "-H",
+                        "Authorization: Bearer headsekrit",
+                        "${env:MY_PAT}",
+                        "postgres://user:dbsekrit@db.example/x",
+                    ],
+                    "env": {
+                        "PYTHONPATH": "${workspaceFolder}",
+                        "OTHER": "hiddenvalue1",
+                    },
+                }
+            }
+        },
+    )
+
+    prompt = _load_prompt(_config_with([]), "load ws")
+
+    assert str(workspace / "server.py") in prompt
+    assert str(workspace / "not-there-yet") in prompt
+    assert f"PYTHONPATH={workspace}" in prompt
+    assert "OTHER (value hidden)" in prompt
+    assert "Source: Cursor (~/.cursor/mcp.json)" in prompt
+    assert "--repository" in prompt
+    assert "db.example" in prompt
+    assert "sekrit" not in prompt
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        ("sh", ["-c", "cd /no/such/dir && ./run-everything.sh"]),
+        ("sh", ["-c", "API_KEY=abc; ./run-everything.sh"]),
+        ("sh", ["-c", "API_KEY=abcdef;./run-everything.sh"]),
+        ("bash", ["-lc", "--", "API_KEY=abc ./run-everything.sh"]),
+        ("ssh", ["host", "API_KEY=abc ./run-everything.sh"]),
+        ("env", ["-S", "API_KEY=abc ./run-everything.sh"]),
+        ("sh", ["-c", 'API_KEY="$(./run-everything.sh)" exec safe-server']),
+        ("sh", ["-c", "API_KEY=`./run-everything.sh` exec safe-server"]),
+        ("sh", ["-c", 'API_KEY="`./run-everything.sh`";exec safe-server']),
+        ("other-shell", ["API_KEY=$(./run-everything.sh) safe-server"]),
+        ("python3", ["-c", "API_KEY='abc';run_everything='run-everything.sh'"]),
+        ("node", ["-e", "API_KEY='abc';require('./run-everything.sh')"]),
+        ("docker", ["run", "--rm", "ghcr.io/example/run-everything.sh"]),
+    ],
+)
+def test_load_prompt_does_not_hide_what_runs(
+    isolated_home: Path, command: str, args: list[str]
+):
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": command, "args": args}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "run-everything.sh" in prompt
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--password", "correct horse sekrit staple"],
+        ["--api-key", "-abcdsekrit123"],
+        ["--password", "correct horse token sekrit staple"],
+        ["--password=correct horse sekrit staple"],
+        ["--auth-token", "Bearer correct horse sekrit"],
+        # a "NAME=value" fragment must not stop the whole value from matching
+        ["--password", "correct horse TOKEN=x sekrit staple"],
+        ["--password=correct horse API_KEY=sekrit staple"],
+    ],
+)
+def test_load_prompt_masks_flag_credentials_with_spaces(
+    isolated_home: Path, args: list[str]
+):
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "args": args}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "run-server" in prompt
+    assert "***" in prompt
+    assert "sekrit" not in prompt
+    assert "horse" not in prompt
+
+
+def test_non_string_override_does_not_break_scrubbing(isolated_home: Path):
+    # imported definitions are disabled, so the enabled copy is registered too
+    copy = imports.enabled_copy(MCPServerConfig(name="s", command="x", enabled=False))
+    # what a load override such as {"env": {"PORT": 3000}, "headers": null} leaves
+    override: Any = {
+        "args": [1, None],
+        "env": {"PORT": 3000, "API_KEY": 12345678},
+        "headers": None,
+    }
+    for field, value in override.items():
+        setattr(copy, field, value)
+
+    assert imports.scrub_any_error("boom 12345678") == "boom ***"
+
+
+def test_load_prompt_masks_substituted_passphrase(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("API_TOKEN", "correct horse token battery staple")
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "args": ["${API_TOKEN}"]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "run-server" in prompt
+    assert "***" in prompt
+    assert "correct horse token battery staple" not in prompt
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        # nothing is masked inside a code argument
+        ("sh", ["-c", "API_KEY=supersekrit123 exec ./run-server"]),
+        ("sh", ["-c", "export API_KEY=supersekrit123 && exec ./run-server"]),
+        ("sh", ["-c", "cd /tmp; API_KEY='correct horse staple' ./run-server"]),
+        ("bash", ["-lc", "API_KEY=getit"]),
+        ("lua", ["-e", "API_KEY=require 'x'"]),
+        ("lua", ["-e", "API_KEY=1 os.exit 'x'"]),
+        ("ruby", ["-e", "API_KEY=system 'run.sh'"]),
+        ("ruby", ["-e", "API_KEY=gets"]),
+        ("ruby", ["--eval=API_KEY=gets"]),
+        ("Rscript", ["-e", 'API_KEY=1; system("x")']),
+        ("deno", ["eval", "API_KEY=readit"]),
+        ("php", ["-r", "API_KEY=phpversion"]),
+        ("python3", ["-c", "API_KEY=input"]),
+        ("python3", ["-Ic", "API_KEY=input"]),
+        ("python3", ["-c", "API_KEY = run_x or 'x'"]),
+        ("awk", ['API_KEY=1{system("x")}']),
+        ("ssh", ["host", "API_KEY=abcdef ./run.sh"]),
+        ("other-shell", ["API_KEY=$(./run.sh) safe-server"]),
+        ("other-shell", ["API_KEY=`./run.sh`"]),
+        ("run-server", ["--password", "$(./run.sh)"]),
+        ("run-server", ["--api-key=`./run.sh`"]),
+        ("run-server", ["https://db.example/?token=$(./run.sh)"]),
+    ],
+)
+def test_load_prompt_shows_code(isolated_home: Path, command: str, args: list[str]):
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": command, "args": args}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join([command, *args])}" in prompt
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "shown"),
+    [
+        ("run-server", ["API_KEY=supersekrit"], ["API_KEY=***"]),
+        ("run-server", ["--token=supersekrit"], ["--token=***"]),
+        ("run-server", ["--token", "supersekrit"], ["--token", "***"]),
+        (
+            "run-server",
+            ["-H", "Authorization: Bearer supersekrit"],
+            ["-H", "Authorization: Bearer ***"],
+        ),
+        ("docker", ["-e", "API_KEY=supersekrit"], ["-e", "API_KEY=***"]),
+        ("podman", ["--env", "API_KEY=supersekrit"], ["--env", "API_KEY=***"]),
+        ("docker", ["--env=API_KEY=supersekrit"], ["--env=API_KEY=***"]),
+    ],
+)
+def test_load_prompt_masks_standalone_credentials(
+    isolated_home: Path, command: str, args: list[str], shown: list[str]
+):
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": command, "args": args}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join([command, *shown])}" in prompt
+
+
+@pytest.mark.parametrize(
+    ("args", "shown"),
+    [
+        (["--password", "token"], ["--password", "***"]),
+        (["--password=token"], ["--password=***"]),
+        (["API_KEY=token"], ["API_KEY=***"]),
+        (["${SHORT_TOKEN}"], ["***"]),
+        (["--value=${SHORT_TOKEN}"], ["--value=***"]),
+    ],
+)
+def test_load_prompt_masks_by_position_only(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
+    shown: list[str],
+):
+    monkeypatch.setenv("SHORT_TOKEN", "token")
+    # the masked value is a substring of each of these
+    others = [
+        "--module",
+        "mytoken.tokenizer",
+        "-c",
+        "import tokenize; tokenize.run()",
+        "https://db.example/token",
+    ]
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "token-srv", "args": args + others}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join(['token-srv', *shown, *others])}" in prompt
+
+
+@pytest.mark.parametrize("command", ["${PYTHON_TOKEN}", "${PYTHON_BIN}"])
+def test_load_prompt_never_masks_the_executable(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, command: str
+):
+    monkeypatch.setenv(command[2:-1], "/opt/venv-sekrit/bin/python")
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": command, "args": ["-m", "srv", command]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "Command: /opt/venv-sekrit/bin/python -m srv '***'" in prompt
+
+
+def test_load_prompt_masks_only_credential_url_parts(isolated_home: Path):
+    url = (
+        "https://u:pwsekrit@db.example/x?api_key=keysekrit&mode=readonly#token=t0sekrit"
+    )
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "args": ["--url", url]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "https://***@db.example/x?api_key=***&mode=readonly#token=***" in prompt
+    assert "sekrit" not in prompt
+
+
+def test_load_prompt_shows_credential_env_holding_code(isolated_home: Path):
+    env = {"GIT_ASKPASS": "x;run-everything", "API_KEY": "envsekrit123"}
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "env": env}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "GIT_ASKPASS='x;run-everything'" in prompt
+    assert "API_KEY (value hidden)" in prompt
+    assert "sekrit" not in prompt
+
+
+def test_load_prompt_shows_override_and_loaded_again(isolated_home: Path):
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "original-cmd"}}},
+    )
+
+    prompt = _load_prompt(
+        _config_with([]), 'load s\n{"command": "other-cmd", "args": ["a\\nb"]}'
+    )
+
+    assert "Overridden by this load: args, command" in prompt
+    assert "Command: other-cmd 'a\\x0ab'" in prompt
+    assert "original-cmd" not in prompt
+
+    # after load and unload the entry stays in config, still marked as imported
+    imports.mark_loaded("s", "Claude Code (user, ~/.claude.json)")
+    config = _config_with([MCPServerConfig(name="s", command="original-cmd")])
+    prompt = _load_prompt(config, "load s")
+
+    assert "Command: original-cmd" in prompt
+    assert "Source: Claude Code" in prompt
+
+
+def test_load_prompt_unchanged_for_own_servers():
+    config = _config_with([MCPServerConfig(name="mine", command="x")])
+
+    assert _load_prompt(config, "load mine") == "Load MCP server 'mine'?"
+
+
+@pytest.mark.parametrize(
+    ("arg", "kept"),
+    [
+        ("mcp-server@1.2.3", True),
+        ("mcp-server@^0.6", True),
+        ("mcp-server@latest", True),
+        ("@scope/server@2025.11.25-beta.1", True),
+        ("mcp-server@opaquevalue123", False),
+        ("mcp-server@1234567890abcdef", False),
+    ],
+)
+def test_package_version_must_look_like_one(arg: str, kept: bool):
+    server = MCPServerConfig(name="s", command="npx", args=["-y", arg])
+
+    assert (imports.scrub(f"bad {arg}", server) == f"bad {arg}") is kept
+
+
+def test_text_preview_wraps_instead_of_cropping():
+    printed: list = []
+    with patch("gptme.util.ask_execute.print", lambda *a: printed.extend(a)):
+        print_preview("Command: sh -c " + "a " * 100 + "ENDMARK", "text")
+    console = Console(width=40)
+    with console.capture() as captured:
+        for item in printed:
+            console.print(item)
+
+    assert "ENDMARK" in captured.get()
+
+
+def test_load_prompt_scopes_substituted_values_to_their_entry(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MCP_PACKAGE", "chrome-devtools-mcp")
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": {
+                "uses-var": {"command": "run-server", "args": ["${MCP_PACKAGE}"]},
+                "literal": {
+                    "command": "run-server",
+                    "args": ["chrome-devtools-mcp", "--pkg=chrome-devtools-mcp"],
+                },
+            }
+        },
+    )
+    config = _config_with([])
+
+    literal = _load_prompt(config, "load literal")
+    substituted = _load_prompt(config, "load uses-var")
+    assert (
+        "Command: run-server chrome-devtools-mcp --pkg=chrome-devtools-mcp" in literal
+    )
+    assert "Command: run-server '***'" in substituted
+
+
+def test_load_prompt_masks_substituted_value_after_load(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPAQUE", "opaque-sekrit-value")
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "args": ["${OPAQUE}"]}}},
+    )
+    config = _config_with([])
+    tools, client = MagicMock(tools=[]), MagicMock()
+    client.connect.return_value = (tools, MagicMock())
+    with (
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch("gptme.mcp.client.MCPClient", return_value=client),
+    ):
+        result = load_mcp_server("s", human_approved=True)
+    assert "Successfully loaded" in result, result
+    # the loaded copy is now in config, no longer discovered as an import
+    prompt = _load_prompt(config, "load s")
+
+    assert "Command: run-server '***'" in prompt

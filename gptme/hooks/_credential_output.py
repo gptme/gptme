@@ -152,7 +152,7 @@ def _words(node: "Node", secret_positionals: frozenset[str] = frozenset()) -> li
             value = parts[0] if len(parts) == 1 else source
             words.append(
                 _SecretWord(value)
-                if _has_secret_expansion(word, secret_positionals)
+                if _prints_secret_expansion([word], secret_positionals)
                 else value
             )
         return words
@@ -697,6 +697,8 @@ _STRICT_WRAPPERS: dict[str, Callable[[list[str]], list[str] | None]] = {
     "watch": _unwrap_watch,
     "parallel": _unwrap_parallel,
 }
+# Every command name `_unwrap` may strip.
+_WRAPPER_NAMES = {*_WRAPPER_VALUE_OPTIONS, *_STRICT_WRAPPERS, *_STRING_WRAPPERS, "env"}
 
 
 _COMMAND_STRING_FLAG = re.compile(r"-[A-Za-z]*?c(.*)", re.DOTALL)
@@ -739,47 +741,104 @@ def _command_string(args: list[str], *, wrapper: str) -> str | None:
     return None
 
 
-_FIND_VALUE_PRIMARIES = frozenset(
-    """
-    -amin -anewer -atime -Bmin -Bnewer -Btime -cmin -cnewer -ctime -f -flags
-    -fls -fprint -fprint0 -fstype -gid -group -ilname -iname -inum -ipath
-    -iregex -iwholename -links -lname -maxdepth -mindepth -mmin -mtime -name
-    -newer -path -perm -printf -regex -samefile -size -type
-    -uid -used -user -wholename -xtype
-    """.split()
+# Consume primary operands before recognizing another action. A pattern such
+# as `-name -exec` is data, not the beginning of an execution action.
+_FIND_VALUE_PRIMARIES = set(
+    "-D -files0-from -maxdepth -mindepth -regextype -name -iname -path -ipath "
+    "-wholename -iwholename -regex -iregex -lname -ilname -type -xtype -fstype "
+    "-uid -gid -user -group -perm -size -links -inum -samefile "
+    "-amin -atime -anewer -Bmin -Btime -Bnewer -cmin -ctime -cnewer -mmin -mtime -newer -used "
+    "-f -flags -printf -fprintf -fprint -fprint0 -fls -context".split()
+)
+_FIND_EXEC_ACTIONS = {"-exec", "-execdir", "-ok", "-okdir"}
+# Actions that disclose their own operands. `-ok`/`-okdir` prompt before asking:
+# GNU names the command, BSD and bfs show its whole argv.
+_FIND_PRINTING_ACTIONS = set(
+    "-ok -okdir -printf -fprintf -fprint -fprint0 -fls".split()
+)
+# Name tests: find does not repeat these operands, but what it prints afterwards
+# depends on what they matched.
+_FIND_PATTERN_PRIMARIES = set(
+    "-name -iname -path -ipath -wholename -iwholename -lname -ilname".split()
 )
 
 
-def _find_exec_commands(args: list[str]) -> list[list[str]]:
-    """Return the command of every `find -exec ... ;` (or `+`) action."""
-    commands: list[list[str]] = []
+def _find_action_ranges(args: list[str]) -> list[tuple[str, int, int]]:
+    """Return primary operands and execution argv without mistaking data for actions."""
+    spans: list[tuple[str, int, int]] = []
     index = 0
     while index < len(args):
-        primary = args[index]
-        if primary in _FIND_VALUE_PRIMARIES or re.fullmatch(
-            r"-newer[aBcm][aBcmt]", primary
-        ):
-            index += 1  # The operand can itself be spelled "-exec".
-        elif primary == "-fprintf":
-            index += 2  # File and format.
-        elif primary in {"-exec", "-execdir", "-ok", "-okdir"}:
-            command: list[str] = []
-            index += 1
+        action = args[index]
+        if action in _FIND_EXEC_ACTIONS:
+            start = index = index + 1
             while index < len(args):
                 if args[index] == ";" or (
-                    args[index] == "+" and command and command[-1] == "{}"
+                    args[index] == "+"
+                    and index > start
+                    and args[index - 1] == "{}"
+                    and action in {"-exec", "-execdir"}
                 ):
                     break
-                command.append(args[index])
                 index += 1
-            if command:
-                commands.append(command)
+            if start < index:
+                spans.append((action, start, index))
+        elif action in _FIND_VALUE_PRIMARIES or re.fullmatch(
+            r"-newer[aBcm][aBcmt]", action
+        ):
+            start = index + 1
+            index = min(index + (2 if action == "-fprintf" else 1), len(args))
+            spans.append((action, start, min(index + 1, len(args))))
         index += 1
-    return commands
+    return spans
+
+
+def _find_exec_commands(args: list[str]) -> list[list[str]]:
+    """Return execution argv using the same primary spans as the output check."""
+    return [
+        args[start:end]
+        for action, start, end in _find_action_ranges(args)
+        if action in _FIND_EXEC_ACTIONS
+    ]
+
+
+def _find_output_positions(args: list[str]) -> list[int]:
+    """Return the argv positions of the actions through which `find` prints."""
+    spans = _find_action_ranges(args)
+    covered = {index for _, start, end in spans for index in range(start, end)}
+    bare = {i: word for i, word in enumerate(args) if i not in covered}
+    positions = [i for i, w in bare.items() if w in {"-print", "-print0", "-ls"}]
+    acts = bool(positions) or "-delete" in bare.values()
+    for primary, start, end in spans:
+        if primary in _FIND_PRINTING_ACTIONS:
+            positions.append(start)
+        elif primary in _FIND_EXEC_ACTIONS:
+            action = _unwrap(args[start:end], keep_find=True)
+            name = PurePosixPath(action[0]).name if action else ""
+            if name in {"echo", "printf"} or (
+                name == "find" and _find_output_positions(action[1:])
+            ):
+                positions.append(start)
+        else:
+            continue
+        acts = True
+    if positions:
+        # Once something prints, where find stops or what it skips or removes
+        # changes the output too: the last name shown before `-quit` is a match.
+        first = min(positions)
+        positions += [
+            i
+            for i, w in bare.items()
+            if i > first and w in {"-quit", "-prune", "-delete"}
+        ]
+    # With no action of its own, find prints every match.
+    return positions if acts else [len(args)]
 
 
 def _unwrap(
-    words: list[str], until: Callable[[list[str]], bool] | None = None
+    words: list[str],
+    until: Callable[[list[str]], bool] | None = None,
+    *,
+    keep_find: bool = False,
 ) -> list[str]:
     """Unwrap command/builtin/exec/sudo/env and other runner prefixes.
 
@@ -799,6 +858,8 @@ def _unwrap(
             words = inner
             continue
         if name == "find":
+            if keep_find:
+                return words
             actions = _find_exec_commands(args)
             if len(actions) == 1:
                 words = actions[0]
@@ -1269,8 +1330,10 @@ def _widen_secret_positionals(
     return secret_positionals
 
 
-def _has_secret_expansion(node: "Node", secret_positionals: frozenset[str]) -> bool:
-    pending = [node]
+def _prints_secret_expansion(
+    arguments: list["Node"], secret_positionals: frozenset[str]
+) -> bool:
+    pending = list(arguments)
     while pending:
         child = pending.pop()
         # Substitutions execute their own commands; the main traversal checks
@@ -1300,6 +1363,139 @@ def _has_secret_expansion(node: "Node", secret_positionals: frozenset[str]) -> b
                 return True
         pending.extend(child.named_children)
     return False
+
+
+# Quoted and escaped text, which bash neither brace-expands nor word-splits.
+_QUOTED_TEXT = re.compile(
+    r'''\\.|\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*"''', re.DOTALL
+)
+# `"$@"`, `"${name[@]}"` and indirect `"${!name}"` can be many words even quoted.
+_QUOTED_MULTI_WORD = re.compile(r"\$@|\$\{(?:!|[^}]*@)")
+
+
+def _may_split(node: "Node") -> bool:
+    """True when bash can turn this one source word into several argv words."""
+    text = (node.text or b"").decode()
+    if _QUOTED_MULTI_WORD.search(text):
+        return True
+    bare = _QUOTED_TEXT.sub("q", text)
+    # Globs expand to file names: `?` or `[+]` can become `;` or `+` and end an
+    # action early.
+    if any(char in bare for char in "$`*?["):
+        return True
+    bare = bare.replace("{}", "")
+    return "{" in bare and ("," in bare or ".." in bare)
+
+
+def _find_print_arguments(
+    args: list[str], arguments: list["Node"], secret_positionals: frozenset[str]
+) -> list["Node"]:
+    spans = _find_action_ranges(args)
+    # Wrappers can remove a prefix; the find operands still form a suffix of
+    # the outer argv. If the AST and lexer disagree, retain the broad check.
+    operands = arguments[-len(args) :]
+    try:
+        if len(operands) != len(args) or any(
+            shlex.split((node.text or b"").decode()) != [word]
+            for node, word in zip(operands, args, strict=True)
+        ):
+            return arguments
+    except ValueError:
+        return arguments
+    # Wrappers repeat their own operands in diagnostics (`env -C`, `nice -n`),
+    # so a secret anywhere in the stripped prefix keeps the broad check.
+    if _prints_secret_expansion(arguments[: -len(operands)], secret_positionals):
+        return arguments
+    # An expanding word (`-name {x,-o,-printf,"$KEY"}`) can add actions or move
+    # operands between them, so none of the spans below can be trusted.
+    if any(_may_split(node) for node in operands):
+        return arguments
+    # Starting paths can appear in both output and diagnostics. Unclassified
+    # words may also be repeated in syntax errors. Only exclude known spans,
+    # then put back operands that find itself can disclose (including errors).
+    covered = {index for _, start, end in spans for index in range(start, end)}
+    printed = [node for index, node in enumerate(operands) if index not in covered]
+    last_output = max(_find_output_positions(args), default=-1)
+    for primary, start, end in spans:
+        if primary in _FIND_PATTERN_PRIMARIES:
+            # Which names (or how many lines) appear afterwards reveals the
+            # pattern: planted files or `*a*`, `*ab*` recover it piece by piece.
+            if start < last_output:
+                printed.extend(operands[start:end])
+        elif primary not in _FIND_EXEC_ACTIONS:
+            # Numeric, identity, reference-file and regex operands can all be
+            # quoted in error messages, even with no printing action.
+            printed.extend(operands[start:end])
+        elif primary in _FIND_PRINTING_ACTIONS:
+            printed.extend(operands[start:end])
+        elif primary in _FIND_EXEC_ACTIONS:
+            words = args[start:end]
+            action = _unwrap(words, keep_find=True)
+            name = PurePosixPath(action[0]).name if action else ""
+            # Wrapper operands and the command word show up in diagnostics. A
+            # rewritten or still-wrapped command has no safe prefix to pick.
+            head = len(words) - len(action) + 1
+            if (
+                words[head - 1 :] != action
+                or name in _WRAPPER_NAMES
+                or any(PurePosixPath(w).name in _STRICT_WRAPPERS for w in words[:head])
+            ):
+                head = len(words)
+            if _prints_secret_expansion(
+                operands[start : start + head], secret_positionals
+            ):
+                return arguments
+            if name in {"echo", "printf"}:
+                printed.extend(operands[start:end])
+            elif name == "find":
+                # Preserve argv/AST alignment through wrappers and recurse into
+                # every nested action, without scanning nonprinting predicates.
+                printed.extend(
+                    _find_print_arguments(
+                        action[1:], operands[start:end], secret_positionals
+                    )
+                )
+    return printed
+
+
+def _find_action_command_reason(
+    args: list[str], depth: int, shell: str, piped: bool
+) -> str | None:
+    """Check `find` actions as its grammar splits them, past data like `-name -exec`."""
+    for action, start, end in _find_action_ranges(args):
+        if action not in _FIND_EXEC_ACTIONS:
+            continue
+        command = _unwrap(args[start:end], keep_find=True)
+        if command and PurePosixPath(command[0]).name == "find":
+            reason = _find_action_command_reason(command[1:], depth, shell, piped)
+        else:
+            reason = _command_reason(command, depth, shell, piped)
+        if reason:
+            return reason
+    return None
+
+
+def _find_reason(
+    node: "Node",
+    raw_words: list[str],
+    depth: int,
+    shell: str,
+    piped: bool,
+    secret_positionals: frozenset[str],
+) -> str | None:
+    """Extra `find` checks on top of the whole-command scan: they only add refusals."""
+    words = _unwrap(raw_words, keep_find=True)
+    if not words or PurePosixPath(words[0]).name != "find":
+        return None
+    if reason := _find_action_command_reason(words[1:], depth, shell, piped):
+        return reason
+    arguments = node.children_by_field_name("argument")
+    if _prints_secret_expansion(
+        _find_print_arguments(words[1:], arguments, secret_positionals),
+        secret_positionals,
+    ):
+        return _REASON
+    return None
 
 
 def _plain_template(template: list[str]) -> bool:
@@ -1490,10 +1686,25 @@ def credential_output_reason(
             )
             if reason := _command_reason(words, depth, shell, feeds_code):
                 return reason
+            actions = (
+                [_unwrap(action) for action in _find_exec_commands(words[1:])]
+                if words and PurePosixPath(words[0]).name == "find"
+                else [words]
+            )
             if any(
-                isinstance(arg, _SecretWord) for arg in raw_words[1:]
-            ) and _parallel_may_print(raw_words):
-                return _REASON
+                action and PurePosixPath(action[0]).name in {"echo", "printf"}
+                for action in actions
+            ) or _parallel_may_print(raw_words):
+                if any(
+                    isinstance(arg, _SecretWord) for arg in raw_words[1:]
+                ) or _prints_secret_expansion(
+                    node.children_by_field_name("argument"), _secret_positionals
+                ):
+                    return _REASON
+            if reason := _find_reason(
+                node, raw_words, depth, shell, feeds_code, _secret_positionals
+            ):
+                return reason
             span = (node.start_byte, node.end_byte, node.type)
             if span not in herestring_overridden:
                 if reason := _herestring_reason(node, words, depth):
