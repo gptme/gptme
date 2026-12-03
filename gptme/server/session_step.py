@@ -516,24 +516,18 @@ def _close_revoked_calls(
         ),
         None,
     )
-    anchor = messages[user_index - 1] if user_index is not None else None
-    for call_id in call_ids:
-        result = Message(
+    interrupted_results = [
+        Message(
             "system",
             "Tool call interrupted before it returned a result.",
             call_id=call_id,
         )
-        if anchor is None:
+        for call_id in call_ids
+    ]
+    if user_index is None:
+        for result in interrupted_results:
             _append_and_notify(manager, session, result)
-        else:
-            # Keep hook context, but put results before it: OpenAI requires
-            # contiguous results and Anthropic requires result blocks first.
-            def is_anchor(m: Message, anchor: Message | None = anchor) -> bool:
-                return m == anchor
-
-            manager.insert_after(is_anchor, result)
-            anchor = result
-    if user_index is not None:
+    else:
         assistant = messages[assistant_index]
         ordered_ids = [
             t.call_id
@@ -544,11 +538,17 @@ def _close_revoked_calls(
         ]
 
         def order_results(stored: list[Message]) -> list[Message]:
-            index = next((i for i, m in enumerate(stored) if m == assistant), None)
+            # Message equality compares only role/content, not turn identity.
+            index = next(
+                (i for i, m in enumerate(stored) if m.timestamp == assistant.timestamp),
+                None,
+            )
             if index is None:
                 return stored
             suffix = stored[index + 1 :]
-            results = [m for m in suffix if m.call_id in ordered_ids]
+            results = [
+                m for m in suffix if m.call_id in ordered_ids
+            ] + interrupted_results
             results.sort(key=lambda m: ordered_ids.index(m.call_id or ""))
             return (
                 stored[: index + 1]
@@ -556,8 +556,8 @@ def _close_revoked_calls(
                 + [m for m in suffix if m.call_id not in ordered_ids]
             )
 
-        # A completed sibling tool can already have returned after hook text.
-        # Move those results too, without losing their output or duplicating it.
+        # Insert all missing results and move completed siblings in one rewrite,
+        # before hook context, without equality-based intermediate anchors.
         manager.map_logs(order_results)
         log_dict = manager.to_dict(branches=True)
         SessionManager.add_event(

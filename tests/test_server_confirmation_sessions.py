@@ -785,6 +785,21 @@ def test_revoked_results_precede_hook_context_in_compacted_view(
     manager.branch(branch)
     manager.create_view("compacted", [Message("system", "summary")])
     manager.switch_view("compacted")
+    # An earlier turn can have identical assistant text and interrupted output.
+    manager.append(
+        Message(
+            "assistant",
+            '@shell(call_one): {"command": "echo one"}\n@shell(call_two): {"command": "echo two"}',
+            metadata={"tool_format": "tool"},
+        )
+    )
+    manager.append(
+        Message(
+            "system",
+            "Tool call interrupted before it returned a result.",
+            call_id="old_call",
+        )
+    )
     manager.append(Message("user", "run both"))
     manager.append(
         Message(
@@ -801,7 +816,7 @@ def test_revoked_results_precede_hook_context_in_compacted_view(
         _close_revoked_calls(conversation_id, session, branch)
     saved = LogManager.load(conversation_id, branch=branch, lock=False)
     for messages in (saved.log.messages, saved.full_log.messages):
-        call_index = next(
+        call_index = max(
             i for i, m in enumerate(messages) if "@shell(call_one)" in m.content
         )
         assert [m.call_id for m in messages[call_index + 1 :]] == [
