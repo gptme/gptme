@@ -907,12 +907,11 @@ def test_match_rejects_lesson_dir_that_is_not_a_directory(lesson_env, missing):
 
     # A hook payload only warns: exit 2 would block a PreToolUse hook. The
     # other, valid directory still delivers.
-    if missing == "nope":
-        hook = CliRunner().invoke(
-            util_main,
-            [*args, "-", "--lesson-dir", str(lesson_env), "--format", "json"],
-            input=INCIDENT_USER_PROMPT,
-        )
-        assert hook.exit_code == 0, hook.output
-        assert "--lesson-dir" in hook.stderr
-        assert len(json.loads(hook.stdout)["hits"]) == 1
+    hook = CliRunner().invoke(
+        util_main,
+        [*args, "-", "--lesson-dir", str(lesson_env), "--format", "json"],
+        input=INCIDENT_USER_PROMPT,
+    )
+    assert hook.exit_code == 0, hook.output
+    assert "--lesson-dir" in hook.stderr
+    assert len(json.loads(hook.stdout)["hits"]) == 1

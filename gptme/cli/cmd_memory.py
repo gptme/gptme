@@ -399,7 +399,8 @@ def _read_match_prompt(
     "--lesson-dir",
     "lesson_dirs",
     multiple=True,
-    type=click.Path(file_okay=False, path_type=Path),
+    # Checked in memory_match: Click's own check exits 2 even for a hook.
+    type=click.Path(path_type=Path),
     help="Also match lessons under this directory (repeatable).",
 )
 def memory_match(
