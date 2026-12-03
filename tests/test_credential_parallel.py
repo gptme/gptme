@@ -1,8 +1,14 @@
 """GNU Parallel policy tests inspect inert strings, never credential dumps."""
 
+import re
+
 import pytest
 
-from gptme.hooks._credential_output import credential_output_reason
+from gptme.hooks._credential_output import (
+    _parallel_runs_inputs,
+    credential_output_reason,
+)
+from gptme.tools.shell import _parse_bash
 
 
 @pytest.mark.parametrize(
@@ -35,6 +41,11 @@ from gptme.hooks._credential_output import credential_output_reason
         "parallel --plain -n2 'echo ready; sh' ::: -c env",
         "parallel --plain -n2 'echo ready && sh' ::: -c env",
         "parallel --plain -n2 'echo $(sh)' ::: -c env",
+        # Every replacement matters: the first is data, the second forms sh.
+        "parallel --plain -I @@ -n3 'echo @@; s@@' ::: h -c 'printenv API_KEY'",
+        "parallel --plain -I @@ -n3 'X=1 echo @@; Y=2 s@@' ::: h -c 'printenv API_KEY'",
+        "parallel --plain -I @@ -n3 'echo @@; /bin/s@@' ::: h -c 'printenv API_KEY'",
+        "parallel --plain -I @@ -n3 'echo @@; @@' ::: sh -c 'printenv API_KEY'",
     ],
 )
 def test_parallel_unmodelled_job_shapes_are_refused(command: str) -> None:
@@ -73,7 +84,32 @@ def test_parallel_requires_explicit_plain_mode(command: str) -> None:
         "parallel --plain -n2 X=1 echo sh ::: a b",
         "parallel --plain -q -n2 echo 'sh; env' ::: a b",
         "parallel --plain -n2 'echo \"sh; env\"' ::: a b",
+        "cat urls.txt | parallel --plain -j8 curl -sO",
     ],
 )
 def test_parallel_plain_single_input_jobs_remain_allowed(command: str) -> None:
     assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize("template", ["echo ready; (", 'echo ready; "'])
+def test_parallel_template_parse_errors_are_conservative(template: str) -> None:
+    source = template.encode()
+    root = _parse_bash(source)
+    # The parser must preserve the whole input, including malformed trailing
+    # syntax. Dropping that suffix would conceal an executable template.
+    assert root.text == source
+    assert root.has_error
+    assert _parallel_runs_inputs(template, re.compile(r"\{\}"))
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "echo @@; s@@",
+        "X=1 echo @@; Y=2 s@@",
+        "echo @@; /bin/s@@",
+        "echo @@; @@",
+    ],
+)
+def test_parallel_checks_later_embedded_executable_replacements(template: str) -> None:
+    assert _parallel_runs_inputs(template, re.compile("@@"))
