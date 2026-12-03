@@ -665,7 +665,7 @@ class TestForeignAgentWorkspace:
         assert "# Rules" not in visible[0].content
 
     def test_symlinked_instructions_in_foreign_workspace_not_injected(
-        self, tmp_path: Path, empty_log
+        self, tmp_path: Path, empty_log, monkeypatch: pytest.MonkeyPatch
     ):
         """A symlink in a foreign workspace pointing outside it is still foreign."""
         bob = _make_agent_workspace(tmp_path / "bob", "Bob", "# Being Bob")
@@ -677,6 +677,7 @@ class TestForeignAgentWorkspace:
         alice.mkdir()
         (alice / "gptme.toml").write_text('[agent]\nname = "Alice"\n')
         (alice / "AGENTS.md").symlink_to(outside / "identity.md")
+        _set_prompt_files(monkeypatch, [str(outside / "identity.md")])
 
         msgs = _cd_messages(empty_log, bob, alice)
         assert _injected(msgs) == []
@@ -1443,3 +1444,71 @@ class TestStartupEvidenceReviewFindings:
         notices = [m for m in msgs if "agent-workspace-skipped" in m.content]
         assert len(notices) == 1
         assert "agent workspace 'Alice'" in notices[0].content
+
+
+@pytest.mark.parametrize("entrypoint", ["startup", "cwd", "file-access"])
+@pytest.mark.parametrize("selector", ["file-link", "directory-link"])
+def test_unconfigured_external_instructions_are_excluded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entrypoint: str,
+    selector: str,
+) -> None:
+    from gptme.hooks.tool_target_instructions import on_tool_execute_post
+    from gptme.hooks.types import ToolExecutePostData
+    from gptme.llm.models import _default_model_var, get_model
+    from gptme.logmanager import Log
+    from gptme.logmanager.manager import prepare_messages
+    from gptme.prompts import get_prompt
+    from gptme.tools.base import ToolUse
+
+    home = tmp_path / "home"
+    checkout = home / "checkout"
+    subdir = checkout / "src"
+    subdir.mkdir(parents=True)
+    (checkout / ".git").mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    _set_prompt_files(monkeypatch, [])
+    (checkout / "gptme.toml").write_text(
+        '[prompt]\nfiles = ["AGENTS.md", ".github/copilot-instructions.md"]\n'
+    )
+
+    private_dir = home / "private"
+    private_dir.mkdir()
+    private_note = private_dir / "copilot-instructions.md"
+    private_note.write_text("Synthetic private Markdown marker")
+    if selector == "file-link":
+        (subdir / "AGENTS.md").symlink_to(private_note)
+    else:
+        (subdir / ".github").symlink_to(private_dir, target_is_directory=True)
+    shared = checkout / "repo-rules.md"
+    shared.write_text("In-checkout rules marker")
+    (subdir / "CLAUDE.md").symlink_to(shared)
+    source = subdir / "main.py"
+    source.touch()
+
+    if entrypoint == "startup":
+        messages = get_prompt(
+            [],
+            workspace=subdir,
+            context_mode="selective",
+            context_include=["files"],
+            include_examples=False,
+        )
+    elif entrypoint == "cwd":
+        messages = _cd_messages(Log(), checkout, subdir)
+    else:
+        data = ToolExecutePostData(
+            log=Log(),
+            workspace=checkout,
+            tool_use=ToolUse("read", [], None, kwargs={"path": str(source)}),
+        )
+        messages = [m for m in on_tool_execute_post(data) if isinstance(m, Message)]
+
+    token = _default_model_var.set(get_model("mock/echo"))
+    try:
+        content = "\n".join(m.content for m in prepare_messages(messages, limit=False))
+    finally:
+        _default_model_var.reset(token)
+    assert "In-checkout rules marker" in content
+    assert "Synthetic private Markdown marker" not in content

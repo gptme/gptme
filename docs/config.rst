@@ -97,6 +97,15 @@ The ``prompt`` section contains options included in both interactive and non-int
   :ref:`global-config-runtime`. These sections do not replace user preferences,
   workspace files, profiles, or a conversation's custom system prompt.
 
+Workspace instruction symlinks may point within the directory
+where gptme found the instruction file, or within the session checkout when
+both paths are inside it. For a shared identity file outside that scope, add
+its target to ``[prompt].files`` in your global ``config.toml``, for example
+``files = ["~/agents/shared/identity.md"]``. This also adds the file to your
+regular prompt context. Project ``gptme.toml`` files cannot grant this consent.
+The same rule applies at startup, when changing directories, and when a tool
+accesses a file.
+
 The ``env`` section contains environment variables that gptme will fall back to if they are not set in the shell environment. This is useful for setting the default model and API keys for :doc:`providers`. It can also be used to set default tool configuration options, see :doc:`custom_tool` for more information.
 
 .. note::
