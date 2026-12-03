@@ -238,7 +238,8 @@ including dynamic client registration and token refresh:
 
 - the authorization URL is printed and opened in a browser when one is available,
 - the redirect is captured on a loopback port (``127.0.0.1``), as RFC 8252
-  requires for native clients,
+  requires for native clients; later sessions reuse the registered port, or
+  register again when it is taken,
 - the issued token and client registration are cached per server under
   ``mcp-oauth/`` in the config directory, in a ``0600`` file.
 
