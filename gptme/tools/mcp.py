@@ -105,6 +105,9 @@ def advertise_imported_servers(
         for server in imported:
             name = server.config.name
             client = server.client
+            # The load command takes one whitespace-delimited name.
+            if not name or any(c.isspace() for c in name):
+                continue
             # Skip, never truncate: a shortened name could load another server.
             # Bound before serializing too, to avoid copying an oversized name.
             if len(name) + len(client) > _MAX_ADVERTISED_ENTRY_CHARS:
