@@ -5,6 +5,7 @@ arbitrary programs and expansion obfuscation can bypass it. Parse command
 positions so quoted documentation and ordinary heredoc data are not commands.
 """
 
+import posixpath
 import re
 import shlex
 from collections.abc import Callable
@@ -32,13 +33,80 @@ _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
 # It never begins with another letter.
 _TIMEOUT_DURATION = re.compile(r"(?:\+?[.0-9][0-9A-Za-z.]*|inf(?:inity)?)")
 _REASON = "Credential output blocked: shell tracing or variable-value dump."
+_UNKNOWN_OPTION_REASON = (
+    "Credential output blocked: cannot tell what a command runner would run "
+    "(unknown or ambiguous long option). Spell the option out."
+)
 _UNPARSED_REASON = (
     "Credential output blocked: cannot tell what su/runuser/watch/parallel would "
     "run (unrecognized option or shell). Use a simpler invocation."
 )
+_STDIN_SHELL_REASON = (
+    "Credential output blocked: a shell reading its commands from a pipe runs "
+    "code that cannot be checked. Pass the command with -c or use a script file."
+)
+# Spellings of "the file this process already has on stdin".
+_STDIN_PATHS = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
+
+
+_REDIRECT_WORDS = frozenset(
+    {"<<<", "<<", "<<-", "<", ">", ">>", "<>", ">|", "&>", "&>>", ">&", "<&"}
+)
 
 
 _ANY_POSITIVE_POSITIONAL = "*"  # Widened state, not a concrete argument index.
+
+
+# An explicit stdin descriptor on a redirect (`0<<EOF`, `00<<<x`, `00< f`).
+_STDIN_DESCRIPTOR = re.compile(rb"(?<![^\s;|&()])0+(?=<)")
+# Assignments before a heredoc that precedes its command (`X=1 <<EOF bash`):
+# tree-sitter then reads the command as part of the redirect.
+_ASSIGNMENTS_BEFORE_HEREDOC = re.compile(
+    rb"((?:^|[;|&({\n]|\b(?:then|do|else)\b)[ \t]*)"
+    rb"(?:[A-Za-z_]\w*\+?="
+    rb"(?:'[^']*'|\"[^\"]*\"|\$\([^()]*\)|[^\s;|&()<>'\"])*[ \t]+)+"
+    rb"(?=<<)"
+)
+
+
+def _command_words_only(words: list[str]) -> list[str]:
+    """Strip redirection tokens when falling back to whole-node splitting."""
+    for index, word in enumerate(words):
+        if word in _REDIRECT_WORDS:
+            return words[:index]
+    return words
+
+
+def _glued_descriptors(node: "Node") -> list[tuple[int, int]]:
+    """Spans of descriptors that tree-sitter parsed as arguments.
+
+    `bash 0< f` gives `bash` an argument `0`, which would look like a script
+    (and `env 0< f` like a command). The shell runs `bash` with no argument.
+    """
+    numbers = [c for c in node.children if c.type == "number"]
+    if not numbers:
+        return []
+    root = node
+    while root.parent is not None:
+        root = root.parent
+    source = root.text or b""
+    return [
+        (c.start_byte, c.end_byte)
+        for c in numbers
+        if source[c.end_byte - root.start_byte : c.end_byte - root.start_byte + 1]
+        in {b"<", b">"}
+    ]
+
+
+def _is_stdin_path(path: str) -> bool:
+    """True for any lexical spelling of stdin (`/dev//stdin`, `/dev/./fd/0`)."""
+    if not path.startswith("/"):
+        return False
+    return posixpath.normpath("/" + path.lstrip("/")) in _STDIN_PATHS
+
+
+# Expansions and globs: the shell decides at run time which file this names.
+_DYNAMIC_PATH = re.compile(r"[$`*?\[{]")
 
 
 class _SecretWord(str):
@@ -60,7 +128,9 @@ def _words(node: "Node", secret_positionals: frozenset[str] = frozenset()) -> li
     name = node.child_by_field_name("name")
     try:
         if name is None or node.type == "declaration_command":
-            return shlex.split((node.text or b"").decode(errors="replace"))
+            text = (node.text or b"").decode(errors="replace")
+            return _command_words_only(shlex.split(text))
+        glued = set(_glued_descriptors(node))
         arguments = node.children_by_field_name("argument")
         for container in (node, node.parent):
             if container is None:
@@ -74,6 +144,8 @@ def _words(node: "Node", secret_positionals: frozenset[str] = frozenset()) -> li
                     arguments.extend(redirect.children_by_field_name("destination")[1:])
         words: list[str] = []
         for word in [name, *sorted(arguments, key=lambda arg: arg.start_byte)]:
+            if (word.start_byte, word.end_byte) in glued:
+                continue
             source = _word_source(word)
             parts = shlex.split(source)
             # A dynamic expression may look like several words to shlex.
@@ -129,67 +201,100 @@ _WRAPPER_NO_RUN_FLAGS: dict[str, set[str]] = {
     "chrt": {"p", "m"},
     "ionice": {"p", "P", "u"},
 }
-# Long options taking a separate value word; `--opt=value` is always one word
-# and any other long option is a flag. Missing a value-taking option makes its
-# value look like the command, so a bypass hides behind the value word.
-_WRAPPER_LONG_VALUE = {
-    # sudo
-    "--user",
-    "--group",
-    "--chdir",
-    "--chroot",
-    "--prompt",
-    "--close-from",
-    "--role",
-    "--type",
-    "--host",
-    "--other-user",
-    "--command-timeout",
-    # nice
-    "--adjustment",
-    # timeout
-    "--signal",
-    "--kill-after",
-    # time
-    "--format",
-    "--output",
-    # xargs
-    "--arg-file",
-    "--delimiter",
-    "--max-args",
-    "--max-procs",
-    "--max-chars",
-    "--max-lines",
-    "--process-slot-var",
-    # taskset / ionice / flock / stdbuf
-    "--cpu-list",
-    "--class",
-    "--classdata",
-    "--timeout",
-    "--conflict-exit-code",
-    "--input",
-    "--error",
+
+
+def _long_table(flags: str = "", values: str = "") -> tuple[frozenset[str], ...]:
+    """(options that never take the next word, options that do)."""
+    return (
+        frozenset(f"--{name}" for name in f"help version {flags}".split()),
+        frozenset(f"--{name}" for name in values.split()),
+    )
+
+
+# Every long option of each wrapper. An optional value (`xargs --max-lines=5`,
+# `sudo --preserve-env=PATH`) is attached only, so those count as flags.
+_WRAPPER_LONG_OPTIONS = {
+    "command": _long_table(),
+    "builtin": _long_table(),
+    "exec": _long_table(),
+    "nohup": _long_table(),
+    "doas": _long_table(),
+    "sudo": _long_table(
+        "askpass background bell preserve-env edit set-home login remove-timestamp "
+        "reset-timestamp list non-interactive no-update preserve-groups stdin shell "
+        "validate",
+        "auth-type close-from login-class chdir group host prompt chroot role type "
+        "command-timeout other-user user",
+    ),
+    "time": _long_table("append portability quiet verbose", "format output"),
+    "nice": _long_table(values="adjustment"),
+    "timeout": _long_table("preserve-status foreground verbose", "kill-after signal"),
+    "xargs": _long_table(
+        "null eof replace max-lines open-tty interactive no-run-if-empty "
+        "show-limits verbose exit",
+        "arg-file delimiter max-args max-procs max-chars process-slot-var",
+    ),
+    "stdbuf": _long_table(values="input output error"),
+    "setsid": _long_table("ctty fork wait"),
+    "chrt": _long_table(
+        "pid batch deadline fifo idle other rr reset-on-fork all-tasks max verbose",
+        "sched-runtime sched-period sched-deadline",
+    ),
+    "ionice": _long_table("ignore", "class classdata pid pgid uid"),
+    # `--cpu-list` is followed by the list, which the unwrap skips as its value.
+    "taskset": _long_table("all-tasks pid", "cpu-list"),
+    "flock": _long_table(
+        "shared exclusive unlock nonblock nonblocking nb close command no-fork verbose",
+        "timeout wait conflict-exit-code",
+    ),
 }
 
 
-def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
-    """Return the command a wrapper runs, or None if it cannot be determined."""
+def _long_option(name: str, word: str) -> tuple[str, bool] | None:
+    """Resolve `--opt[=value]` the way getopt_long does.
+
+    Returns the full option name and whether it consumes the next word, or None
+    for an unknown or ambiguous option.
+    """
+    flags, values = _WRAPPER_LONG_OPTIONS[name]
+    option, equals, _ = word.partition("=")
+    if option not in flags | values:
+        matches = [known for known in flags | values if known.startswith(option)]
+        if len(matches) != 1:
+            return None
+        option = matches[0]
+    return option, option in values and not equals
+
+
+# `_wrapper_command_index` result for an option it cannot resolve.
+_UNKNOWN_OPTION = -1
+
+
+def _wrapper_command_index(name: str, args: list[str]) -> int | None:
+    """Index of the first word after a wrapper's options.
+
+    None means the options stop the wrapper from running a command;
+    `_UNKNOWN_OPTION` means the command cannot be located.
+    """
     value_options = _WRAPPER_VALUE_OPTIONS[name]
     no_run = _WRAPPER_NO_RUN_FLAGS.get(name, set())
     i = 0
     while i < len(args):
         arg = args[i]
         if arg == "--":
-            i += 1
-            break
+            return i + 1
         if not arg.startswith("-") or arg == "-":
             break
+        if name == "nice" and re.fullmatch(r"-[+-]?[0-9]+", arg):
+            i += 1  # legacy adjustment: `-5`, `--10`, or `-+5`
+            continue
         if arg.startswith("--"):
-            i += 2 if arg in _WRAPPER_LONG_VALUE else 1
+            resolved = _long_option(name, arg)
+            if resolved is None:
+                return _UNKNOWN_OPTION
+            i += 2 if resolved[1] else 1
             continue
-        if name == "nice" and arg[1:].isdigit():
-            i += 1  # legacy `nice -5 cmd`
-            continue
+
         # Walk the cluster: the first value-taking letter ends it, taking the
         # rest of the word (`sudo -uroot`) or, if last, the next word.
         step = 1
@@ -201,10 +306,17 @@ def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
                     step = 2
                 break
         i += step
+    return i
+
+
+def _unwrap_wrapper(name: str, args: list[str]) -> list[str] | None:
+    """Return the command a wrapper runs, or None if it cannot be determined."""
+    i = _wrapper_command_index(name, args)
+    if i is None or i == _UNKNOWN_OPTION:
+        return None
     positionals = _WRAPPER_POSITIONALS.get(name, 0)
     if name == "taskset" and any(
-        word == "--cpu-list"
-        or word.startswith("--cpu-list=")
+        (word.startswith("--c") and "--cpu-list".startswith(word.partition("=")[0]))
         or (word.startswith("-") and not word.startswith("--") and "c" in word)
         for word in args[:i]
     ):
@@ -607,8 +719,10 @@ def _command_string(args: list[str], *, wrapper: str) -> str | None:
             lock_seen = True
             continue
         option, equals, value = arg.partition("=")
-        # getopt accepts abbreviations; `--com` is unambiguous for both tools.
-        if option.startswith("--com") and "--command".startswith(option):
+        # getopt accepts abbreviations: `--c` is unique for script, and flock
+        # needs `--com` to tell `--command` from `--conflict-exit-code`.
+        shortest = len("--com" if wrapper == "flock" else "--c")
+        if len(option) >= shortest and "--command".startswith(option):
             if equals:
                 return value
             return args[index + 1] if index + 1 < len(args) else None
@@ -617,7 +731,11 @@ def _command_string(args: list[str], *, wrapper: str) -> str | None:
                 return attached
             return args[index + 1] if index + 1 < len(args) else None
         if wrapper == "flock":
-            skip_value = arg in {"-w", "-E", "--timeout", "--conflict-exit-code"}
+            if arg.startswith("--"):
+                resolved = _long_option(wrapper, arg)
+                skip_value = resolved is not None and resolved[1]
+            else:
+                skip_value = arg in {"-w", "-E"}
     return None
 
 
@@ -660,9 +778,14 @@ def _find_exec_commands(args: list[str]) -> list[list[str]]:
     return commands
 
 
-def _unwrap(words: list[str]) -> list[str]:
-    """Unwrap command/builtin/exec/sudo/env and other runner prefixes."""
-    while words:
+def _unwrap(
+    words: list[str], until: Callable[[list[str]], bool] | None = None
+) -> list[str]:
+    """Unwrap command/builtin/exec/sudo/env and other runner prefixes.
+
+    ``until`` stops early, at the first command position it accepts.
+    """
+    while words and not (until and until(words)):
         name, args = PurePosixPath(words[0]).name, words[1:]
         if (
             name in _STRING_WRAPPERS
@@ -740,6 +863,17 @@ def _enables_xtrace(option: str, sign: str) -> bool:
     return normalized == ("xtrace" if sign == "-" else "noxtrace")
 
 
+def _is_stdin_operand(word: str) -> bool:
+    """True when a script operand is, or could expand to, stdin."""
+    if word.startswith(("/dev/", "/proc/")) and _DYNAMIC_PATH.search(word):
+        return True
+    # shlex preserves the `$` in ANSI-C quoted operands (`$'/dev/stdin'`).
+    # Conservatively recognize that spelling too; do not evaluate expansions.
+    if word.startswith("$") and "\\" in word:
+        return True  # ANSI-C escapes can compute a stdin path; do not guess.
+    return _is_stdin_path(word) or _is_stdin_path(word.removeprefix("$"))
+
+
 def _shell_options(args: list[str]) -> tuple[bool, int | None, bool]:
     """Return xtrace enabled, -c script index, and whether stdin supplies code."""
     i = 0
@@ -793,19 +927,191 @@ def _shell_options(args: list[str]) -> tuple[bool, int | None, bool]:
             stdin_mode = arg.startswith("-")
         i += 1 + consumed
     script = i if command_string and i < len(args) else None
-    return False, script, not command_string and (stdin_mode or i == len(args))
+    # `i` passes the end when `-o` has no name (`set -o`).
+    reads_stdin = stdin_mode or i >= len(args) or _is_stdin_operand(args[i])
+    return False, script, not command_string and reads_stdin
 
 
-def _command_reason(words: list[str], depth: int, shell: str) -> str | None:
+def _runs_stdin_as_code(words: list[str]) -> bool:
+    """True when the unwrapped command starts a shell that takes code from stdin."""
+    name, args = PurePosixPath(words[0]).name, words[1:]
+    if args in [["--help"], ["--version"]]:
+        return False
+    if name in _SHELLS:
+        return _shell_options(args)[2]
+    if words[0] in {"source", "."}:  # `PurePosixPath(".").name` is empty
+        return bool(args) and _is_stdin_operand(args[0])
+    if name in {"sudo", "doas"}:
+        # Still wrapped, so there is no command: `-s`/`-i` start a shell.
+        shell_flags = {"s", "i"} if name == "sudo" else {"s"}
+        wanted = False
+        for arg in args:
+            if arg.startswith("--") and len(arg) > 2:
+                resolved = _long_option(name, arg)
+                wanted |= resolved is not None and resolved[0] in {"--shell", "--login"}
+            if not arg.startswith("-") or arg.startswith("--"):
+                continue
+            for letter in arg[1:]:
+                if letter in _WRAPPER_NO_RUN_FLAGS.get(name, set()):
+                    return False
+                if f"-{letter}" in _WRAPPER_VALUE_OPTIONS[name]:
+                    break
+                wanted |= letter in shell_flags
+        return wanted
+    if name == "script":
+        # Without `-c` (unwrapped earlier) script starts an interactive shell.
+        # Operands after `--` name the transcript file, not a child command.
+        options = args[: args.index("--")] if "--" in args else args
+        return not {"-h", "-V", "--help", "--version"} & set(options)
+    return False
+
+
+def _reads_arg_file(args: list[str]) -> bool:
+    """True when xargs takes its arguments from a file, leaving stdin alone."""
+    skip_value = False
+    for arg in args:
+        if skip_value:
+            skip_value = False
+            continue
+        if arg == "--" or not arg.startswith("-") or arg == "-":
+            return False  # the command starts; its options are not xargs'
+        if arg.startswith("--"):
+            resolved = _long_option("xargs", arg)
+            if resolved is None:
+                return False  # refused as an unknown option
+            if resolved[0] == "--arg-file":
+                return True
+            skip_value = resolved[1]
+            continue
+        for pos, letter in enumerate(arg[1:], start=1):
+            if letter == "a":
+                return True
+            if letter in "eil":
+                break  # optional value, attached only
+            if f"-{letter}" in _WRAPPER_VALUE_OPTIONS["xargs"]:
+                skip_value = pos == len(arg) - 1
+                break
+    return False
+
+
+def _takes_pipe(words: list[str]) -> bool:
+    """True for a command that turns the pipe into arguments of what it runs.
+
+    xargs does so unless it reads an argument file, and so does `parallel
+    TEMPLATE`. `parallel --pipe` forwards the pipe, and `parallel` without a
+    template runs the lines as commands.
+    """
+    name, args = PurePosixPath(words[0]).name, words[1:]
+    if name == "xargs":
+        return not _reads_arg_file(args)
+    if name == "parallel":
+        parts = _parallel_parts(args)
+        if parts is None:
+            return False
+        options, template, _ = parts
+        forwards = {"--pipe", "--spreadstdin", "--pipepart", "--pipe-part"}
+        if {option for option, _ in options} & forwards:
+            return False
+        # Use the same command-input decision as the unwrapper, including
+        # custom `-I`/`-i` replacement strings, not just `{}`.
+        return bool(template) and _unwrap_parallel(args) != ["sh"]
+    return False
+
+
+def _keeps_stdin(words: list[str]) -> bool:
+    """False when a runner in front of the shell gives it something else to read.
+
+    Only command positions count: in `exec -a xargs bash` the word `xargs` is
+    the name bash is given.
+    """
+    command = _unwrap(words, until=_takes_pipe)
+    return not (command and _takes_pipe(command))
+
+
+def _unquoted(node: "Node") -> str:
+    """A redirect target as the shell reads it: `"/dev/stdin"` is `/dev/stdin`."""
+    text = (node.text or b"").decode()
+    try:
+        # `$'…'` and `$"…"` are quotes too; shlex would keep their `$`.
+        return "".join(shlex.split(re.sub(r"\$(?=[\"'])", "", text)))
+    except ValueError:
+        return text
+
+
+def _stdin_after(redirects: list["Node"], piped: bool) -> bool:
+    """Whether stdin still carries unchecked code once `redirects` apply.
+
+    A file, heredoc or here-string replaces the pipe (the latter two are
+    inspected as code elsewhere). `< <(cmd)` is a pipe of its own.
+    """
+    for redirect in redirects:
+        descriptor = next(
+            (c.text for c in redirect.children if c.type == "file_descriptor"), None
+        )
+        if descriptor is not None and descriptor.strip(b"0"):
+            continue
+        if redirect.type in {"heredoc_redirect", "herestring_redirect"}:
+            piped = False
+        elif redirect.type == "file_redirect" and any(
+            c.type in {"<", "<>"} for c in redirect.children
+        ):
+            targets = [
+                c
+                for c in redirect.named_children
+                if c.type not in {"file_descriptor", "ERROR"}
+            ]
+            if not targets:
+                continue
+            target = targets[0]
+            if target.type == "process_substitution":
+                piped = True
+            else:
+                path = _unquoted(target)
+                # An expanded or globbed target may name stdin again.
+                if not (_DYNAMIC_PATH.search(path) or _is_stdin_path(path)):
+                    piped = False
+    return piped
+
+
+def _last_command(node: "Node") -> "Node":
+    """The command a redirect hoisted over a pipeline or list really belongs to."""
+    while node.type in {"pipeline", "list"} and node.named_children:
+        node = node.named_children[-1]
+    return node
+
+
+def _child_stdin(node: "Node", piped: bool) -> list[tuple["Node", bool]]:
+    """Pair each child with whether its stdin is a pipe."""
+    children = node.named_children
+    if node.type == "pipeline":
+        # `cat <<EOF | bash` parses the pipeline inside the heredoc redirect,
+        # without its left-hand side: every element there reads a pipe.
+        hoisted = node.parent is not None and node.parent.type == "heredoc_redirect"
+        return [(c, piped or hoisted or i > 0) for i, c in enumerate(children)]
+    if node.type == "process_substitution" and node.children[0].type == ">(":
+        piped = True
+    return [(c, piped) for c in children]
+
+
+def _command_reason(
+    words: list[str], depth: int, shell: str, piped: bool = False
+) -> str | None:
     if not words:
         return None
     name, args = PurePosixPath(words[0]).name, words[1:]
     if name in _STRICT_WRAPPERS and _STRICT_WRAPPERS[name](args) is None:
         return _UNPARSED_REASON
+    if (
+        name in _WRAPPER_VALUE_OPTIONS
+        and _wrapper_command_index(name, args) == _UNKNOWN_OPTION
+    ):
+        return _UNKNOWN_OPTION_REASON
+    if piped and _runs_stdin_as_code(words):
+        return _STDIN_SHELL_REASON
     if name == "find":
         # `_unwrap` leaves a find with several actions intact: every action runs.
         for action in _find_exec_commands(args):
-            if reason := _command_reason(_unwrap(action), depth, shell):
+            if reason := _command_reason(_unwrap(action), depth, shell, piped):
                 return reason
         return None
     if name in {"echo", "printf"} and any(isinstance(arg, _SecretWord) for arg in args):
@@ -833,7 +1139,9 @@ def _command_reason(words: list[str], depth: int, shell: str) -> str | None:
         return _REASON
     if name == "eval" and args:
         # eval joins its operands and runs the result as shell code.
-        return credential_output_reason(" ".join(args), depth + 1, shell=shell)
+        return credential_output_reason(
+            " ".join(args), depth + 1, shell=shell, piped=piped
+        )
     if name in {"typeset", "declare"} and depth == 0:
         # Top-level text (a tmux pane, a user's shell) may run under zsh,
         # where `typeset`/`declare` are the same builtin: `NAME` prints the
@@ -913,6 +1221,7 @@ def _command_reason(words: list[str], depth: int, shell: str) -> str | None:
                 args[script_index],
                 depth + 1,
                 shell=name,
+                piped=piped,
                 _secret_positionals=secret_positionals,
             )
     return None
@@ -1112,6 +1421,7 @@ def credential_output_reason(
     command: str,
     depth: int = 0,
     shell: str = "bash",
+    piped: bool = False,
     *,
     _secret_positionals: frozenset[str] = frozenset(),
 ) -> str | None:
@@ -1119,7 +1429,9 @@ def credential_output_reason(
 
     Covers literal shell options, env/printenv, shell state dumps, sensitive
     variable expansions passed to echo/printf, nested command substitutions,
-    shell -c and shell-fed heredocs. Does not resolve sourced files or scripts.
+    shell -c and shell-fed heredocs. A shell taking its code from a pipe is
+    refused. Does not resolve sourced files or scripts. `piped` says the whole
+    command already reads a pipe.
     """
     if depth > 8:
         # Nesting this deep is not a real command: refuse rather than let
@@ -1128,15 +1440,37 @@ def credential_output_reason(
     # Already a shell runtime dependency; load lazily to preserve CLI startup.
     from ..tools.shell import _parse_bash
 
-    root = _parse_bash(command.encode(errors="surrogateescape"))
+    # tree-sitter misreads some redirect spellings (`bash 0<<EOF`,
+    # `X=1 00<<EOF bash`), so also check the script without the descriptor and
+    # the assignments. Both are checked, so this can only add refusals.
+    source = command.encode(errors="surrogateescape")
+    plain = _STDIN_DESCRIPTOR.sub(b"", source)
+    plain = _ASSIGNMENTS_BEFORE_HEREDOC.sub(rb"\1", plain)
+    if plain != source:
+        if reason := credential_output_reason(
+            plain.decode(errors="surrogateescape"),
+            depth + 1,
+            shell,
+            piped,
+            _secret_positionals=_secret_positionals,
+        ):
+            return reason
+    root = _parse_bash(source)
     _secret_positionals = _widen_secret_positionals(root, _secret_positionals)
-    pending = [root]
+    pending = [(root, piped)]
+    # Statements whose redirect tree-sitter hoisted above the command it feeds.
+    redirected: dict[tuple[int, int, str], list[Node]] = {}
     # tree-sitter Node wrappers are ephemeral, so identity is by span.
     # Commands whose own here-string was overridden by a later one: only that
     # check is skipped, never their arguments (`--rcfile "$(printenv)"` runs).
     herestring_overridden: set[tuple[int, int, str]] = set()
     while pending:
-        node = pending.pop()
+        node, piped = pending.pop()
+        redirects = redirected.get((node.start_byte, node.end_byte, node.type), [])
+        # A command can contain early redirects while its parent holds later
+        # ones. Apply their combined source order once, not parent-first.
+        if redirects and node.type not in {"command", "declaration_command"}:
+            piped = _stdin_after(redirects, piped)
         if node.type == "variable_assignment":
             name = node.child_by_field_name("name")
             if name and name.text == b"BASH_XTRACEFD":
@@ -1148,7 +1482,13 @@ def credential_output_reason(
                 if any(arg.startswith("BASH_XTRACEFD=") for arg in raw_words[1:]):
                     return _REASON
             words = _unwrap(raw_words)
-            if reason := _command_reason(words, depth, shell):
+            ordered_redirects = sorted(
+                [*node.named_children, *redirects], key=lambda child: child.start_byte
+            )
+            feeds_code = _stdin_after(ordered_redirects, piped) and _keeps_stdin(
+                raw_words
+            )
+            if reason := _command_reason(words, depth, shell, feeds_code):
                 return reason
             if any(
                 isinstance(arg, _SecretWord) for arg in raw_words[1:]
@@ -1160,6 +1500,11 @@ def credential_output_reason(
                     return reason
         if node.type == "redirected_statement":
             body = node.child_by_field_name("body")
+            if body is not None:
+                body = _last_command(body)
+                redirected[(body.start_byte, body.end_byte, body.type)] = [
+                    c for c in node.named_children if c.type.endswith("_redirect")
+                ]
             words = _unwrap(_words(body, _secret_positionals)) if body else []
             if words and PurePosixPath(words[0]).name in _SHELLS:
                 _, _, stdin_code = _shell_options(words[1:])
@@ -1193,5 +1538,5 @@ def credential_output_reason(
                     # from the raw statement text instead.
                     if reason := _herestring_raw_reason(node, depth, shell=child_shell):
                         return reason
-        pending.extend(node.named_children)
+        pending.extend(_child_stdin(node, piped))
     return None

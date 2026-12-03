@@ -32,10 +32,12 @@ def test_positional_mutation_conservatively_classifies_argv(
     original = policy._command_reason
     observed: list[bool] = []
 
-    def observe(words: list[str], depth: int, shell: str) -> str | None:
+    def observe(
+        words: list[str], depth: int, shell: str, piped: bool = False
+    ) -> str | None:
         if words and words[0] == "observe":
             observed.extend(isinstance(word, policy._SecretWord) for word in words[1:])
-        return original(words, depth, shell)
+        return original(words, depth, shell, piped)
 
     monkeypatch.setattr(policy, "_command_reason", observe)
     assert (
