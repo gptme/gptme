@@ -1057,7 +1057,10 @@ empty <code class="docutils literal notranslate"><span class="pre">additionalCon
 Pass <code class="docutils literal notranslate"><span class="pre">--dedup-session</span></code> to deliver each entry at most once per session: the
 <code class="docutils literal notranslate"><span class="pre">session_id</span></code> comes from the hook payload (or <code class="docutils literal notranslate"><span class="pre">--session-id</span></code> for plain text),
 and delivered entry paths are kept in the gptme state directory, keyed by a hash
-of the id and pruned after a week. Wrappers that need a different policy can
+of the id and pruned after a week. For plain-text prompts, <code class="docutils literal notranslate"><span class="pre">--dedup-session</span></code>
+without a session id is a usage error (pass <code class="docutils literal notranslate"><span class="pre">--session-id</span></code>); with
+<code class="docutils literal notranslate"><span class="pre">-</span></code> as the prompt (<code class="docutils literal notranslate"><span class="pre">--prompt</span> <span class="pre">-</span></code> or positional) a missing id only warns and
+the entries are still delivered. Wrappers that need a different policy can
 call <code class="docutils literal notranslate"><span class="pre">gptme.memory.match.match_memories</span></code> and <code class="docutils literal notranslate"><span class="pre">filter_unseen</span></code> themselves and
 apply their own injection budget to the returned entries, scores, and
 <code class="docutils literal notranslate"><span class="pre">matched_by</span></code> reasons. <code class="docutils literal notranslate"><span class="pre">-k</span></code> (default 5) and <code class="docutils literal notranslate"><span class="pre">--body-chars</span></code>
