@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from ..hooks.elicitation import ElicitationRequest, ElicitationResponse
     from ..mcp.client import MCPClient
     from ..mcp.imports import ImportedServer
-    from ..mcp.registry import MCPRegistry
+    from ..mcp.registry import MCPRegistry, RegistryResolution
 
 from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_config
 
@@ -728,6 +728,7 @@ def load_mcp_server(
     *,
     human_approved: bool = False,
     expected_import: ImportedServer | None = None,
+    registry_resolution: RegistryResolution | None = None,
 ) -> str:
     """
     Dynamically load an MCP server during the session.
@@ -738,6 +739,8 @@ def load_mcp_server(
         human_approved: Whether a person approved this load. Required for servers
             imported from another MCP client, whose definitions can carry that
             client's credentials.
+        registry_resolution: The registry answer the load was approved with. When
+            given, the registry is not asked again.
 
     Returns:
         Status message
@@ -794,6 +797,15 @@ def load_mcp_server(
             server_config = enabled_copy(imported.config)
             from_import = imported.source
 
+    # Approval of a registry lookup (including a miss) cannot authorize a
+    # configured/imported definition that appeared while approval was pending.
+    if (
+        registry_resolution is not None
+        and registry_resolution.looked_up
+        and server_config is not None
+    ):
+        return f"Server '{name}' was not loaded: definition changed; review it again."
+
     # A fully-specified override (command or url) is enough to invent a
     # session-local server. Do that before a registry lookup so the documented
     # ``load my-server\n{"command": "uvx", "args": [...]}`` path works for a
@@ -836,10 +848,29 @@ def load_mcp_server(
 
     # If not in config and not fully specified by override, try the registry
     if not server_config:
-        server_info = _get_registry().get_server_details(name)
+        server_info = (
+            _get_registry().get_server_details(name)
+            if registry_resolution is None
+            else registry_resolution.info
+        )
         if not server_info:
-            return f"Server '{name}' not found in config or registries."
+            if registry_resolution is None:
+                return f"Server '{name}' not found in config or registries."
+            return (
+                f"Server '{name}' not found in config, and its approval showed no "
+                "registry entry. Request the load again."
+            )
 
+        # A configured entry would be started instead of the one just shown.
+        if (
+            registry_resolution is not None
+            and server_info.name != name
+            and any(s.name == server_info.name for s in config.mcp.servers)
+        ):
+            return (
+                f"Server '{name}' is the registry entry '{server_info.name}', which "
+                f"is already configured. Request `load {server_info.name}` instead."
+            )
         name = server_info.name
         if name in _dynamic_servers or name in _mcp_clients:
             return f"Server '{name}' is already loaded."
@@ -849,7 +880,7 @@ def load_mcp_server(
             name=name,
             enabled=True,
             command=server_info.command,
-            args=server_info.args,
+            args=list(server_info.args),
             url=server_info.url,
             transport=server_info.transport,
         )

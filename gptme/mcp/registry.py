@@ -4,14 +4,46 @@ MCP Registry and Discovery
 This module provides functionality to search and discover MCP servers from various registries.
 """
 
+import ipaddress
 import json
 import logging
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 
 logger = logging.getLogger(__name__)
+
+
+def is_acceptable_remote_url(url: object) -> bool:
+    """Whether a registry entry's remote URL may become a server's URL.
+
+    Registry entries legitimately point at arbitrary hosts, so the host is not
+    restricted. The scheme is: ``https``, or ``http`` for a loopback host only.
+    A URL carrying userinfo (``user:pass@``) is refused, since credentials in a
+    registry listing are never intended and would be sent on every request.
+    """
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        parts.port  # noqa: B018 - raises ValueError for an invalid port
+    except ValueError:
+        return False
+    if not host or parts.username is not None or parts.password is not None:
+        return False
+    if parts.scheme == "https":
+        return True
+    if parts.scheme != "http":
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 @dataclass
@@ -47,6 +79,19 @@ class MCPServerInfo:
             "install_command": self.install_command,
             "transport": self.transport,
         }
+
+
+@dataclass(frozen=True)
+class RegistryResolution:
+    """The one registry answer a load is approved with.
+
+    ``info`` is None when the registry had nothing to offer; a load given such a
+    resolution fails instead of asking again.
+    """
+
+    name: str  # as requested
+    info: MCPServerInfo | None
+    looked_up: bool = True  # False when approval used config/imports/overrides
 
 
 class MCPRegistry:
@@ -147,10 +192,21 @@ class MCPRegistry:
                     for remote in server_data.get("remotes", []):
                         transport = remote.get("type")
                         remote_url = remote.get("url")
-                        if transport in ("streamable-http", "sse") and remote_url:
-                            server_url = remote_url
-                            server_transport = transport
-                            break
+                        if (
+                            transport not in ("streamable-http", "sse")
+                            or not remote_url
+                        ):
+                            continue
+                        if not is_acceptable_remote_url(remote_url):
+                            logger.warning(
+                                "Ignoring remote of MCP registry server '%s': "
+                                "its URL is not https (or loopback http) without userinfo",
+                                name,
+                            )
+                            continue
+                        server_url = remote_url
+                        server_transport = transport
+                        break
 
                 # Extract tags (not in current API response, but might be added)
                 tags = server_data.get("tags", [])
@@ -259,7 +315,11 @@ class MCPRegistry:
                     description=item.get("description", ""),
                     command=config.get("command", ""),
                     args=config.get("args", []),
-                    url=config.get("url", ""),
+                    url=(
+                        config["url"]
+                        if is_acceptable_remote_url(config.get("url"))
+                        else ""
+                    ),
                     registry="official",
                     tags=metadata.get("tags", []),
                     author=metadata.get("author", ""),

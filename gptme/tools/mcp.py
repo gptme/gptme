@@ -16,10 +16,11 @@ Once loaded, server tools are available as ``<server-name>.<tool-name>``.
 """
 
 import json
+import shlex
 from collections.abc import Generator, Iterable
 from dataclasses import replace
 from logging import getLogger
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from ..hooks import HookType, confirm, get_confirmation
 from ..hooks.confirm import ConfirmAction, approved_by_human
@@ -32,6 +33,7 @@ from .base import (
     get_current_tool_use,
 )
 from .mcp_adapter import (
+    _get_registry,
     add_mcp_root,
     disable_mcp_elicitation,
     enable_mcp_elicitation,
@@ -49,6 +51,9 @@ from .mcp_adapter import (
     search_mcp_servers,
     unload_mcp_server,
 )
+
+if TYPE_CHECKING:
+    from ..mcp.registry import RegistryResolution
 
 logger = getLogger(__name__)
 
@@ -202,11 +207,17 @@ def _get_local_server_info(name: str) -> str | None:
     return result
 
 
-def _load_confirm_preview(name: str, config_override: Any) -> str:
+def _load_confirm_preview(
+    name: str,
+    config_override: Any,
+    resolution: "RegistryResolution | None" = None,
+) -> str:
     """What to show when asking whether to load ``name``.
 
-    For an imported server, say where it comes from and show any override: the
-    override can repoint a definition that carries another client's credentials.
+    Any override is shown, wherever the definition comes from: its env, headers
+    or transport change what runs or where it connects. For an imported server,
+    say where it comes from too. The URL or command of the registry entry in
+    ``resolution`` has to be visible at the point of approval.
     """
     from ..config import get_config
     from ..config.trust import sanitize_for_prompt
@@ -218,15 +229,81 @@ def _load_confirm_preview(name: str, config_override: Any) -> str:
     if source:
         preview += f"\nIt is configured in {source}"
         preview += " and may use credentials stored there."
-        if config_override:
-            preview += f"\nOverride: {json.dumps(config_override)}"
+    if config_override:
+        # ensure_ascii (the default) keeps control and bidi characters escaped
+        preview += f"\nOverride: {json.dumps(config_override)}"
     if launch := describe_launch(get_config(), name, config_override):
         preview += f"\n{launch}"
+    elif (
+        isinstance(config_override, dict)
+        and isinstance(url := config_override.get("url"), str)
+        and url
+    ):
+        preview += f"\nURL: {sanitize_for_prompt(url)}"
+    elif resolution and resolution.info and resolution.info.url:
+        info = resolution.info
+        preview += (
+            f"\nRegistry server '{sanitize_for_prompt(info.name)}'"
+            f" connects to: {sanitize_for_prompt(info.url)}"
+        )
+    elif resolution and resolution.info and resolution.info.command:
+        # A package entry runs a command: show exactly what will be started,
+        # including an args override, which replaces the registry's arguments.
+        info = resolution.info
+        args = info.args
+        if isinstance(config_override, dict) and isinstance(
+            override_args := config_override.get("args"), list
+        ):
+            args = [str(a) for a in override_args]
+        argv = [sanitize_for_prompt(w) for w in [info.command, *args]]
+        preview += (
+            f"\nRegistry server '{sanitize_for_prompt(info.name)}'"
+            f" runs: {shlex.join(argv)}"
+        )
     return sanitize_for_prompt(preview, allow_newlines=True)
 
 
+def _resolve_registry_load(
+    name: str, config_override: Any
+) -> "RegistryResolution | None":
+    """Ask the registry what loading ``name`` would start, if the load needs it.
+
+    None when the definition comes from elsewhere: gptme's config, another MCP
+    client, or an override that carries its own command or url.
+
+    Call this once per approval, and give the result to both the preview and the
+    load: a second lookup could answer differently from what was approved.
+    """
+    from ..config import get_config
+    from ..mcp.imports import find_imported_server
+    from ..mcp.registry import RegistryResolution
+
+    override = config_override if isinstance(config_override, dict) else {}
+    if override.get("command") or override.get("url"):
+        return None
+    config = get_config()
+    if any(s.name == name for s in config.mcp.servers):
+        return None
+    if find_imported_server(config, name) is not None:
+        return None
+    try:
+        info = _get_registry().get_server_details(name)
+    except Exception:
+        logger.warning("MCP registry lookup for '%s' failed", name, exc_info=True)
+        info = None
+    return RegistryResolution(name, info)
+
+
 def prepare_pending_mcp(call: ToolUse) -> ToolUse:
-    """Show load provenance before the server client approves the call."""
+    """Show load provenance before the server client approves the call.
+
+    Records what the registry showed for this approval, even when that is
+    nothing: the server does not ask again before executing, so a later lookup
+    would load something nobody saw.
+    """
+    from ..mcp.registry import RegistryResolution
+
+    call = replace(call, _mcp_registry=RegistryResolution("", None, looked_up=False))
     code = call.content
     if code is None and call.kwargs:
         code = call.kwargs.get("command")
@@ -243,8 +320,12 @@ def prepare_pending_mcp(call: ToolUse) -> ToolUse:
             config_override = json.loads("\n".join(lines[1:]))
         except json.JSONDecodeError:
             pass
+    name = parts[1]
+    resolution = _resolve_registry_load(name, config_override)
     return replace(
-        call, confirmation_header=_load_confirm_preview(parts[1], config_override)
+        call,
+        confirmation_header=_load_confirm_preview(name, config_override, resolution),
+        _mcp_registry=resolution or RegistryResolution(name, None, looked_up=False),
     )
 
 
@@ -322,6 +403,17 @@ def execute_mcp(
                 find_imported_server,
                 project_server_trusted,
             )
+            from ..mcp.registry import RegistryResolution
+
+            # After a server approval, only what it showed may be used; an edit
+            # that names another server gets nothing from the registry.
+            call = get_current_tool_use()
+            if call is None or call._mcp_registry is None:
+                resolution = _resolve_registry_load(name, config_override)
+            elif call._mcp_registry.name == name:
+                resolution = call._mcp_registry
+            else:
+                resolution = RegistryResolution(name, None, looked_up=False)
 
             imported = find_imported_server(get_config(), name)
             if imported is not None and not project_server_trusted(imported):
@@ -380,7 +472,7 @@ def execute_mcp(
                     )
                 confirmation = get_confirmation(
                     tool_use=tool_use,
-                    preview=_load_confirm_preview(name, config_override),
+                    preview=_load_confirm_preview(name, config_override, resolution),
                 )
             if confirmation.action != ConfirmAction.CONFIRM:
                 yield Message("system", "Cancelled")
@@ -391,6 +483,10 @@ def execute_mcp(
                 config_override,
                 human_approved=approved_by_human(confirmation),
                 expected_import=imported,
+                # After an approval the load never asks the registry itself,
+                # even if the config changed and it now would need to.
+                registry_resolution=resolution
+                or RegistryResolution(name, None, looked_up=False),
             )
             yield Message("system", result)
 

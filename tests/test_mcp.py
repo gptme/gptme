@@ -1,6 +1,6 @@
 import os
 import shutil
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
 
 import pytest
@@ -1200,6 +1200,130 @@ def test_streamable_http_tool_status_error_is_not_retried(
             thread.join(timeout=2)
 
 
+@pytest.mark.parametrize("failure", ["none", "http-500", "stalled-call"])
+@pytest.mark.timeout(30)
+def test_streamable_http_session_is_deleted_once_after_any_close(
+    no_http_proxy: None, failure: str
+) -> None:
+    """The session DELETE is sent on a clean close and after a transport failure.
+
+    The SDK sends it from inside its own teardown, which a failed transport
+    cancels first, so the server kept the session until it timed out.
+    """
+    import http.server
+    import json
+    import threading
+
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+
+    deletes: list[dict[str, str | None]] = []
+    in_tool_call = threading.Event()
+    release = threading.Event()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def _reply(self, status: int, body: bytes = b"", **headers: str) -> None:
+            self.send_response(status)
+            for key, value in headers.items():
+                self.send_header(key.replace("_", "-"), value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            method = request["method"]
+            if "id" not in request:
+                return self._reply(202)
+            if method == "tools/call":
+                if failure == "http-500":
+                    return self._reply(500)
+                if failure == "stalled-call":
+                    in_tool_call.set()
+                    release.wait(10)
+                    return
+                result: dict = {"content": [{"type": "text", "text": "ok"}]}
+            elif method == "initialize":
+                result = {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "test", "version": "1.0"},
+                }
+            else:
+                result = {
+                    "tools": [{"name": "echo", "inputSchema": {"type": "object"}}]
+                }
+            body = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result})
+            self._reply(
+                200,
+                body.encode(),
+                Content_Type="application/json",
+                Mcp_Session_Id="session-1",
+            )
+
+        def do_GET(self) -> None:
+            self._reply(405)
+
+        def do_DELETE(self) -> None:
+            deletes.append(
+                {
+                    "session": self.headers.get("Mcp-Session-Id"),
+                    "version": self.headers.get("Mcp-Protocol-Version"),
+                    "auth": self.headers.get("Authorization"),
+                }
+            )
+            self._reply(204)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd:
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        server = MCPServerConfig(
+            name="test",
+            url=f"http://127.0.0.1:{httpd.server_port}/mcp",
+            headers={"Authorization": "Bearer test-token"},
+        )
+        config = Config(user=UserConfig(mcp=MCPConfig(enabled=True, servers=[server])))
+        client = MCPClient(config=config)
+        client.connect("test")
+        call = threading.Thread(
+            target=lambda: _ignore_errors(client.call_tool, "echo", {}), daemon=True
+        )
+        try:
+            call.start()
+            if failure == "stalled-call":
+                assert in_tool_call.wait(5)
+            else:
+                call.join(10)
+            client.close()
+            call.join(10)
+            # A second close must not send another DELETE.
+            client.close()
+        finally:
+            release.set()
+            httpd.shutdown()
+            thread.join(timeout=2)
+
+    assert deletes == [
+        {
+            "session": "session-1",
+            "version": "2025-03-26",
+            "auth": "Bearer test-token",
+        }
+    ]
+
+
+def _ignore_errors(func: Callable[..., object], *args: object) -> None:
+    try:
+        func(*args)
+    except Exception:
+        pass
+
+
 @pytest.mark.parametrize(
     ("token", "expected_status"), [("working", 500), ("expired", 403)]
 )
@@ -1319,3 +1443,64 @@ def test_mcp_call_tool_single_text_block_is_unchanged():
         assert client.call_tool("echo", {}) == text
     finally:
         client.close()
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize("provider_replaced", [False, True])
+def test_session_delete_never_starts_an_oauth_flow(
+    no_http_proxy: None, tmp_path: Path, provider_replaced: bool
+) -> None:
+    """An expired token at close gets one DELETE, not a refresh or consent page."""
+    import asyncio
+    import http.server
+    import threading
+
+    from mcp.shared.auth import OAuthToken
+
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+    from gptme.mcp.oauth import build_oauth_provider, close_oauth_provider
+
+    requests: list[tuple[str, str | None]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _reject(self) -> None:
+            requests.append((self.command, self.headers.get("Authorization")))
+            self.send_response(401)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST = do_DELETE = _reject
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd:
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{httpd.server_port}/mcp"
+        handler = build_oauth_provider(
+            "test", url, config_dir=tmp_path, can_prompt=True
+        )
+        assert handler is not None
+        handler.provider.context.current_tokens = OAuthToken(access_token="stale")
+        client = MCPClient(config=Config())
+        client._oauth_provider = handler
+        client._http_session = (url, {}, handler.provider, lambda: "session-1")
+        other = None
+        if provider_replaced:
+            other = build_oauth_provider(
+                "other", url, config_dir=tmp_path, can_prompt=True
+            )
+            assert other is not None
+            other.provider.context.current_tokens = OAuthToken(access_token="other")
+            client._oauth_provider = other
+        try:
+            asyncio.run(client._terminate_http_session())
+        finally:
+            close_oauth_provider(other)
+            close_oauth_provider(handler)
+            httpd.shutdown()
+            thread.join(timeout=2)
+
+    assert requests == [("DELETE", "Bearer stale")]
