@@ -1231,14 +1231,6 @@ def test_restart_mcp_client_failed_reconnect_clears_stale_registry_entry(
     from gptme.mcp.client import MCPClient
 
     old_client = MagicMock(spec=MCPClient)
-    # stack/loop are set in MCPClient.__init__, so spec alone omits them; set
-    # them explicitly so the close path actually runs instead of hitting the
-    # AttributeError guard.
-    old_client.stack = MagicMock()
-    old_client.loop = MagicMock()
-    # Consume the __aexit__ awaitable like a real loop would (avoids the
-    # "coroutine was never awaited" warning from MagicMock's async magic).
-    old_client.loop.run_until_complete.side_effect = lambda coro: coro.close()
     _mcp_clients["test-server"] = old_client
 
     replacement = MagicMock(spec=MCPClient)
@@ -1251,8 +1243,7 @@ def test_restart_mcp_client_failed_reconnect_clears_stale_registry_entry(
         _restart_mcp_client("test-server", mock_config)
 
     # Old client was closed and must not linger as an "already loaded" entry
-    old_client.loop.run_until_complete.assert_called_once()
-    old_client.loop.close.assert_called_once_with()
+    old_client.close.assert_called_once_with()
     assert "test-server" not in _mcp_clients
 
 
@@ -1261,14 +1252,10 @@ def test_restart_mcp_client_survives_cleanup_failure_and_reconnects(mock_config)
 
     close_calls: list[str] = []
 
-    class BrokenLoop:
+    class OldClient:
         def close(self) -> None:
             close_calls.append("close")
             raise RuntimeError("cleanup boom")
-
-    class OldClient:
-        stack = None
-        loop = BrokenLoop()
 
     new_client = MagicMock()
     new_client.connect.return_value = (MagicMock(), MagicMock())

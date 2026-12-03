@@ -1144,6 +1144,7 @@ def main(
     )
     from ..telemetry import init_telemetry, shutdown_telemetry
     from ..tools import init_tools
+    from ..tools.mcp_adapter import close_mcp_clients
     from ..util.context import md_codeblock
     from ..util.interrupt import (
         CliTermination,
@@ -1151,6 +1152,8 @@ def main(
         set_interruptible,
     )
     from ..util.tokens import len_tokens
+
+    ctx.call_on_close(close_mcp_clients)
 
     # init logging
     # Route log output through stdout (via shared Rich Console) when interactive
