@@ -5201,6 +5201,8 @@ def test_tool_startup_failure_leaves_newer_generation_alone(
     from gptme.server.session_models import PendingToolContinuation, SessionManager
 
     conversation_id = v2_conv["conversation_id"]
+    session = SessionManager.get_session(v2_conv["session_id"])
+    assert session is not None
     sibling = SessionManager.create_session(conversation_id)
     started: list[str] = []
 
@@ -5225,7 +5227,7 @@ def test_tool_startup_failure_leaves_newer_generation_alone(
 
     monkeypatch.setattr(step_mod, "_start_step_thread", record_start)
     try:
-        session, _ = _run_failing_tool_worker(
+        _run_failing_tool_worker(
             v2_conv, monkeypatch, while_starting=supersede, reserved=True
         )
         assert session.generating is True
