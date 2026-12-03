@@ -586,6 +586,40 @@ def test_claude_code_failed_update_restores_entry(
     assert _claude_servers(isolated_home) == before
 
 
+@pytest.mark.parametrize("removed", [True, False])
+@pytest.mark.parametrize("reject_add", [True, False])
+def test_claude_code_remove_error_checks_actual_state(
+    isolated_home: Path,
+    fake_claude: Callable[[], list[list[str]]],
+    monkeypatch: pytest.MonkeyPatch,
+    removed: bool,
+    reject_add: bool,
+) -> None:
+    _install("claude-code")
+    before = _claude_servers(isolated_home)
+    run_claude = install._claude
+
+    def remove_then_timeout(*args: str) -> None:
+        if args[0] == "remove":
+            if removed:
+                run_claude(*args)
+            raise install.InstallError("claude mcp remove: timed out")
+        run_claude(*args)
+
+    monkeypatch.setattr(install, "_claude", remove_then_timeout)
+    if reject_add:
+        monkeypatch.setenv("FAKE_CLAUDE_REJECT", "--tools")
+    result = _run("install", "--client", "claude-code", "--tools", "read")
+    if removed and not reject_add:
+        assert result.exit_code == 0, result.output
+        assert _claude_servers(isolated_home)["gptme"]["args"] == ["--tools", "read"]
+    else:
+        assert result.exit_code == 1, result.output
+        assert _claude_servers(isolated_home) == before
+    if not removed:
+        assert [c[1] for c in fake_claude()] == ["add-json"]
+
+
 @pytest.mark.parametrize("installed", ["updated", "previous", "foreign"])
 def test_claude_code_failed_add_checks_actual_entry_before_restore(
     isolated_home: Path,

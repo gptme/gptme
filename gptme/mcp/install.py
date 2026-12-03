@@ -462,7 +462,13 @@ def _install_claude_code(
             "or run `gptme-util mcp uninstall --client claude-code` first."
         )
     # add-json refuses a name that exists, so updating means replacing it.
-    _claude("remove", "-s", scope, SERVER_NAME)
+    try:
+        _claude("remove", "-s", scope, SERVER_NAME)
+    except InstallError:
+        # Removal can have saved successfully before the command failed. Only
+        # continue if absent; otherwise preserve the entry and report the error.
+        if _claude_code_entry(scope) is not None:
+            raise
     try:
         add({**existing, **entry})
     except InstallError as e:
