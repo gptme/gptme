@@ -1153,3 +1153,38 @@ def test_stdin_path_with_dot_components(path, redirect):
 @pytest.mark.parametrize("redirect", ["<&0", "0<&0", '<&"0"', "<& 0"])
 def test_captured_stdin_with_descriptor_redirect(redirect):
     assert credential_output_reason(f'printf env | eval "$(cat {redirect})"')
+
+
+@pytest.mark.parametrize("assignment", ["X=${A:-${B}}", "X=${A-'}'}", "X={a}{d}"])
+@pytest.mark.parametrize(("body", "blocked"), [("env", True), ("echo ok", False)])
+def test_nested_expansion_before_fed_shell(assignment, body, blocked):
+    for command in (
+        f"{assignment} <<EOF bash\n{body}\nEOF",
+        f"{assignment} 0<<EOF bash\n{body}\nEOF",
+        f"if true; then {assignment} <<EOF bash\n{body}\nEOF\nfi",
+    ):
+        assert bool(credential_output_reason(command)) == blocked, command
+
+
+@pytest.mark.parametrize("shell", ["yash", "mksh", "fish"])
+def test_su_refuses_shells_with_unmodelled_options(shell):
+    assert credential_output_reason(f"su -s /bin/{shell} -c '{shell} --cmdline env'")
+
+
+def test_nested_here_strings_stay_cheap(monkeypatch):
+    from gptme.tools import shell
+
+    calls = 0
+    parse = shell._parse_bash
+
+    def counted(source):
+        nonlocal calls
+        calls += 1
+        return parse(source)
+
+    monkeypatch.setattr(shell, "_parse_bash", counted)
+    command = "cat"
+    for _ in range(20):
+        command = f"{{ {command}; }} <<<a"
+    credential_output_reason(command)
+    assert calls < 500  # 430,000 without the cache

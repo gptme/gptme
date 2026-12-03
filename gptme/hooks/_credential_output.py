@@ -9,14 +9,17 @@ import posixpath
 import re
 import shlex
 from collections.abc import Callable
-from functools import partial
+from functools import cache, partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from tree_sitter import Node
 
-_SHELLS = {"bash", "sh", "dash", "zsh", "ksh"} | {
+# Shells whose options `_shell_options` models. su and runuser accept only these
+# as a place to run a checked `-c` script (`fish --command`, `yash --cmdline`).
+_PARSED_SHELLS = {"bash", "sh", "dash", "zsh", "ksh"}
+_SHELLS = _PARSED_SHELLS | {
     "ash",
     "rbash",
     "mksh",
@@ -26,9 +29,6 @@ _SHELLS = {"bash", "sh", "dash", "zsh", "ksh"} | {
     "tcsh",
     "fish",
 }
-# Shells whose options `_shell_options` does not model (`fish --command env`), so
-# su and runuser must not accept them as a place to run a checked `-c` script.
-_UNPARSED_SHELLS = {"csh", "tcsh", "fish"}
 # Literal variable names. printenv of named operands prints only those values,
 # so it follows the same secret-name rule as echo "$NAME"; compgen -e (names
 # only) is not a value dump.
@@ -84,6 +84,14 @@ _STDIN_DESCRIPTOR = re.compile(rb"(?<![^\s;|&()])0+(?=<)")
 # `{fd}<&0` opens a new descriptor, never stdin, but parses as an argument.
 _VARIABLE_DESCRIPTOR = re.compile(
     r"(?<![^\s;|&()])\{[A-Za-z_]\w*\}(?:<&|>&|<>|>>|<(?![<(])|>(?!\())[ \t]*[^\s;|&()<>]+"
+)
+# Assignments before a heredoc that precedes its command (`X=1 <<EOF bash`). Looser
+# about values than `_LEADING_PREFIX` (`X=${A:-${B}}`), so both are tried.
+_ASSIGNMENTS_BEFORE_HEREDOC = re.compile(
+    r"((?:^|[;|&({\n]|\b(?:then|do|else)\b)[ \t]*)"
+    r"(?:[A-Za-z_]\w*\+?="
+    r"(?:'[^']*'|\"[^\"]*\"|\$\([^()]*\)|[^\s;|&()<>'\"])*[ \t]+)+"
+    r"(?=<<)"
 )
 # Assignments and redirections written before their command (`X=1 <<EOF bash`,
 # `a[0]=1 < /dev/stdin bash`, `time {fd}<&0 bash`): tree-sitter reads the command
@@ -487,7 +495,7 @@ def _read_su(args: list[str], *, runuser: bool, permute: bool) -> list[str] | No
             command = value
         elif option in {"-u", "--user"}:
             direct = True
-    if PurePosixPath(shell).name not in _SHELLS - _UNPARSED_SHELLS:
+    if PurePosixPath(shell).name not in _PARSED_SHELLS:
         # An unknown shell runs code this policy cannot read (`-s /usr/bin/env`).
         return None
     if command is not None:
@@ -1511,6 +1519,18 @@ def credential_output_reason(
     refused. Does not resolve sourced files or scripts. `piped` says the whole
     command already reads a pipe.
     """
+    if depth:
+        return _checked(command, depth, shell, piped)
+    try:
+        return _checked(command, depth, shell, piped)
+    finally:
+        _checked.cache_clear()  # commands can hold secrets: keep none
+
+
+# Nested groups reach the same text along many paths (`{ { :; } <<<a; } <<<a`);
+# without the cache the number of parses grows exponentially.
+@cache
+def _checked(command: str, depth: int, shell: str, piped: bool) -> str | None:
     if depth > 8:
         # Nesting this deep is not a real command: refuse rather than let
         # `bash -c` x10 around `env` pass unchecked.
@@ -1524,10 +1544,15 @@ def credential_output_reason(
     # so this can only add refusals.
     source = command.encode()
     plain = _STDIN_DESCRIPTOR.sub(b"", source).decode()
+    spellings = [plain, _ASSIGNMENTS_BEFORE_HEREDOC.sub(r"\1", plain)]
     if plain == command:
-        plain = _LEADING_PREFIX.sub(_move_prefix, _VARIABLE_DESCRIPTOR.sub("", plain))
-    if plain != command:
-        if reason := credential_output_reason(plain, depth + 1, shell, piped):
+        spellings.append(
+            _LEADING_PREFIX.sub(_move_prefix, _VARIABLE_DESCRIPTOR.sub("", plain))
+        )
+    for spelling in dict.fromkeys(spellings):
+        if spelling == command:
+            continue
+        if reason := credential_output_reason(spelling, depth + 1, shell, piped):
             return reason
     root = _parse_bash(source)
     pending = [(root, piped)]
