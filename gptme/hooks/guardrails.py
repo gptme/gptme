@@ -388,9 +388,13 @@ def _brace_expand(word: str) -> list[str]:
         word = pending.pop()
         start = 0
         while (open_at := word.find("{", start)) >= 0:
+            work += 1
+            if work > _BRACE_LIMIT:
+                raise ValueError("brace expansion exceeds inspection budget")
             close_at = _brace_close(word, open_at)
             if close_at < 0:
-                break
+                start = open_at + 1
+                continue
             if open_at > 0 and word[open_at - 1] == "$":
                 start = close_at + 1
                 continue
@@ -398,11 +402,7 @@ def _brace_expand(word: str) -> list[str]:
             if options is None:
                 start = open_at + 1
                 continue
-            work += 1
-            if (
-                work > _BRACE_LIMIT
-                or len(out) + len(pending) + len(options) > _BRACE_LIMIT
-            ):
+            if len(out) + len(pending) + len(options) > _BRACE_LIMIT:
                 raise ValueError("brace expansion exceeds inspection budget")
             prefix, suffix = word[:open_at], word[close_at + 1 :]
             pending.extend(prefix + option + suffix for option in reversed(options))
@@ -410,8 +410,6 @@ def _brace_expand(word: str) -> list[str]:
         else:
             out.append(word)
             continue
-        if open_at < 0 or close_at < 0:
-            out.append(word)
     return out
 
 

@@ -299,6 +299,7 @@ def test_brace_expand():
         "{1..1000000000000}",
         "{" + ",".join("x" for _ in range(65)) + "}",
         "{1..1}" * 1000,
+        "{" * 10000 + "x" + "}" * 10000,
     ],
 )
 def test_brace_expansion_budget_refuses_unchecked_words(word):

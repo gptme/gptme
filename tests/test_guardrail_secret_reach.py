@@ -1578,6 +1578,15 @@ def test_brace_expanded_reader_paths(
         )
 
 
+@pytest.mark.parametrize("command", ["cat 'config/{a,b}'/*", "cat config/{x{a,b}/*"])
+def test_literal_and_unmatched_brace_prefixes(secret_tree: Path, command: str) -> None:
+    for name in ("{a,b}", "{xa"):
+        directory = secret_tree / "config" / name
+        directory.mkdir()
+        (directory / "client.pem").write_text("synthetic\n")
+    assert _find_secret_path_in_cmd(command, secret_tree) is not None
+
+
 @pytest.mark.parametrize("command", ["cat {readme,missing}", "cat {readme*,missing}"])
 def test_brace_expanded_safe_reader_paths(linked_workspace: Path, command: str) -> None:
     assert _find_secret_path_in_cmd(command, linked_workspace) is None

@@ -972,6 +972,11 @@ def find_secret_reach(
     """Find a literal reader's direct, glob or shallow recursive secret operand."""
     from ..tools.shell import _parse_bash
 
+    def brace_variants(word: str) -> list[str]:
+        # Expansion on dequoted text is conservative, but must not replace the
+        # literal spelling: quoted braces name real files and directories too.
+        return list(dict.fromkeys([word, *brace_expand(word)]))
+
     def anchor(path: str) -> str:
         # Shell sessions can have a cwd distinct from the server process. Anchor
         # before filesystem discovery, without changing cwd or resolving symlinks.
@@ -991,7 +996,7 @@ def find_secret_reach(
         budget = _Budget()
         try:
             raw_words = [
-                variant for word in _words(node) for variant in brace_expand(word)
+                variant for word in _words(node) for variant in brace_variants(word)
             ]
         except ValueError:
             return (node.text or b"").decode()
@@ -1038,7 +1043,7 @@ def find_secret_reach(
             # Quoted metacharacters are literal filenames too. Include them so
             # the lexical scanner's glob/substitution skip cannot hide a read.
             try:
-                raw_variants = brace_expand(raw)
+                raw_variants = brace_variants(raw)
             except ValueError:
                 return raw
             for variant in raw_variants:
@@ -1057,7 +1062,7 @@ def find_secret_reach(
             except (ValueError, IndexError):
                 continue
             try:
-                variants = brace_expand(raw)
+                variants = brace_variants(raw)
             except ValueError:
                 return raw
             for variant in variants:
