@@ -168,7 +168,7 @@ def _handle_response(
             _set_auto_confirm(int(num))
         else:
             _set_auto_confirm(None)  # Infinite auto-confirm
-        return ConfirmationResult.confirm()
+        return ConfirmationResult.confirm(human=True)
 
     # Help option
     if answer in ["help", "h", "?"]:
@@ -178,7 +178,7 @@ def _handle_response(
 
     # Yes/No options
     if answer in ["y", "yes", ""]:
-        return ConfirmationResult.confirm()
+        return ConfirmationResult.confirm(human=True)
 
     if answer in ["n", "no"]:
         return ConfirmationResult.skip("Declined by user")

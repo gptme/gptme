@@ -8,6 +8,8 @@ the same servers without copying them into ``config.toml``.
 Imported servers are *discovered, not started*: they never connect at startup.
 They show up in ``/mcp list`` and ``gptme-util mcp list``, and connect only when
 loaded with ``/mcp load <name>`` or tested with ``gptme-util mcp test <name>``.
+A load the agent asks for needs a person's approval and is refused without one
+(see ``load_mcp_server``).
 
 Discovered servers are deliberately kept out of :attr:`gptme.config.Config.mcp`.
 That merged config is snapshotted into conversation config files, and imported

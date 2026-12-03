@@ -1001,11 +1001,9 @@ def api_conversation_tool_confirm(conversation_id: str):
             model = chat_config.model or (
                 default_model.full if default_model else "anthropic"
             )
-            tooluse = (
-                dataclasses.replace(tool_exec.tooluse, content=req_json["content"])
-                if action == "edit"
-                else tool_exec.tooluse
-            )
+            tooluse = dataclasses.replace(tool_exec.tooluse, _human_approved=True)
+            if action == "edit":
+                tooluse = dataclasses.replace(tooluse, content=req_json["content"])
             if action == "auto":
                 session.auto_confirm_count = count
             session.remember_handled_tool(tool_id)

@@ -971,6 +971,10 @@ class ToolUse:
     _source_content: str | None = field(default=None, compare=False, repr=False)
     # Confirmation-only metadata, separate from editable execution content.
     confirmation_header: str | None = field(default=None, compare=False)
+    # Set only where a person approved this exact call before it started (typed
+    # it as a command, or confirmed it in a server client). Never parsed from
+    # model output.
+    _human_approved: bool = field(default=False, compare=False, repr=False)
     # Runtime-only destination selected before a server approval, never serialized
     # into model arguments or persisted assistant messages.
     _memory_root: tuple[str, Path] | None = field(

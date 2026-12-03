@@ -415,7 +415,9 @@ class TestHandleCmd:
 
             list(handle_cmd("/nonexistent_xyz", mock_manager))
 
-            MockToolUse.assert_called_once_with("nonexistent_xyz", [], "")
+            MockToolUse.assert_called_once_with(
+                "nonexistent_xyz", [], "", _human_approved=False
+            )
             # When not runnable, undo and print error
             mock_manager.undo.assert_called_once_with(1, quiet=True)
 

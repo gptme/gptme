@@ -2528,7 +2528,7 @@ def api_conversation_post(conversation_id: str):
             )
 
         try:
-            for resp in handle_cmd(msg.content, log):
+            for resp in handle_cmd(msg.content, log, from_user=True):
                 _emit(resp)
             # For skill commands: emit only when the handler did not undo the
             # message (log length stayed at or above the pre-responses baseline).
