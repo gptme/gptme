@@ -278,6 +278,60 @@ def test_get_imported_servers_respects_config(
     assert get_imported_servers(config) == []
 
 
+def test_mcp_list_json_discovers_imported_without_secrets(isolated_home: Path, mocker):
+    """``gptme-util mcp list --json`` lists imported servers by name and source.
+
+    Commands, env, headers and URLs stay out of the payload: this is the
+    contract for scripting and the webui.
+    """
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": {
+                "roam": {
+                    "command": "npx",
+                    "args": ["-y", "mcp-roam"],
+                    "env": {"ROAM_TOKEN": "supersecret-token-value"},
+                },
+                "hosted": {
+                    "type": "http",
+                    "url": "https://user:hunter2@example.com/mcp",
+                    "headers": {"Authorization": "Bearer supersecret-token-value"},
+                },
+            }
+        },
+    )
+    config = _config_with(
+        [MCPServerConfig(name="local-fs", command="mcp-filesystem")],
+        enabled=True,
+    )
+    mocker.patch("gptme.cli.cmd_mcp.Config.from_workspace", return_value=config)
+
+    result = CliRunner().invoke(mcp, ["list", "--json"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["enabled"] is True
+    assert data["servers"][0]["name"] == "local-fs"
+    assert data["servers"][0]["origin"] == "configured"
+    imported_names = {row["name"]: row for row in data["imported"]}
+    assert set(imported_names) == {"roam", "hosted"}
+    assert imported_names["roam"]["type"] == "stdio"
+    assert imported_names["roam"]["client"] == "claude-code"
+    assert "~/.claude.json" in imported_names["roam"]["source"]
+    assert imported_names["hosted"]["type"] == "http"
+    blob = result.output
+    for secret in (
+        "supersecret-token-value",
+        "hunter2",
+        "npx",
+        "mcp-roam",
+        "mcp-filesystem",
+        "example.com",
+        "Bearer",
+    ):
+        assert secret not in blob
+
+
 def test_create_mcp_tools_skips_disabled_servers():
     config = _config_with(
         [
