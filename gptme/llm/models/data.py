@@ -408,12 +408,15 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
         },
+        # Since 2026-12-01 Google routes this ID to gemini-3.8-flash at Flash rates:
+        # https://ai.google.dev/gemini-api/docs/deprecations#gemini-2.5-pro-models
+        # Keep the prices in step with gemini-3.8-flash above.
         "gemini-2.5-pro": {
             "context": 1_048_576,
             "max_output": 65_536,
-            # NOTE: at >200k context price is 2x for input and 1.5x for output
-            "price_input": 1.25,
-            "price_output": 10,
+            "price_input": 0.75,
+            "price_output": 3.75,
+            "price_cache_read": 0.075,
             "supports_vision": True,
             "supports_reasoning": True,
             "preferred_edit_format": "diff",

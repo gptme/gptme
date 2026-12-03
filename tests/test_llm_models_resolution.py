@@ -940,6 +940,18 @@ class TestGetModelIntegration:
         assert model.provider == "gemini"
         assert model.context >= 1_000_000
 
+    @pytest.mark.parametrize("prompt_tokens", [200_000, 200_001])
+    def test_gemini_25_pro_uses_redirect_target_rates(self, prompt_tokens):
+        """Google serves gemini-2.5-pro as gemini-3.8-flash at Flash rates."""
+        model = get_model("gemini/gemini-2.5-pro")
+        target = get_model("gemini/gemini-3.8-flash")
+        assert model.effective_prices(prompt_tokens) == target.effective_prices(
+            prompt_tokens
+        )
+        # Still selectable, and the ID sent to Google is unchanged.
+        assert model.model == "gemini-2.5-pro"
+        assert not model.deprecated
+
     def test_xai_model(self):
         """xAI/Grok models resolve correctly."""
         model = get_model("xai/grok-4")
