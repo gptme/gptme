@@ -770,6 +770,9 @@ agent can actually load.</p>
 <dt class="sig sig-object py">
 <span class="sig-prename descclassname"><span class="pre">gptme.tools.mcp.</span></span><span class="sig-name descname"><span class="pre">prepare_pending_mcp</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">call</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference internal" href="../api/tools.html#gptme.tools.ToolUse" title="gptme.tools.base.ToolUse"><span class="pre">ToolUse</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference internal" href="../api/tools.html#gptme.tools.ToolUse" title="gptme.tools.base.ToolUse"><span class="pre">ToolUse</span></a></span></span></dt>
 <dd><p>Show load provenance before the server client approves the call.</p>
+<p>Records what the registry showed for this approval, even when that is
+nothing: the server does not ask again before executing, so a later lookup
+would load something nobody saw.</p>
 </dd></dl>
 
 </section>
