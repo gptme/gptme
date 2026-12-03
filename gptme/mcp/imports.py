@@ -796,6 +796,16 @@ def _secret_values(server: MCPServerConfig) -> set[str]:
     existing paths (a filesystem server's allowed directories) and the package
     name. A value named as a credential is masked whatever it looks like.
     """
+    # a load override can leave null or non-string values behind, and one that
+    # raised here would break every later scrub_any_error()
+    server = replace(
+        server,
+        command=str(server.command or ""),
+        args=[str(a) for a in server.args or []],
+        env={k: str(v) for k, v in (server.env or {}).items()},
+        headers={k: str(v) for k, v in (server.headers or {}).items()},
+        url=str(server.url or ""),
+    )
     package = _package_arg(server)
     args = [a for a in server.args if a != package]
     values = [
@@ -901,6 +911,48 @@ _SHELL_ASSIGNMENT_RE = re.compile(
 )
 
 
+# an argument that is itself "NAME=value", also behind a flag as in "--env="
+_ARG_ASSIGNMENT_RE = re.compile(r"((?:--?[\w-]+=)?([A-Za-z_]\w*)=).+", re.DOTALL)
+# flags and programs whose following arguments can be code
+_CODE_FLAG_RE = re.compile(
+    r"-[A-Za-z]*c[A-Za-z]*|-S|--(?:command|eval|split-string)|/[ck]|-Command"
+)
+_SHELLS = {
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "fish",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "ssh",
+}
+_EVAL_RUNNERS = {"node", "bun", "deno", "ruby", "perl"}
+
+
+def _is_script_arg(server: MCPServerConfig, index: int) -> bool:
+    """Whether ``server.args[index]`` may be code rather than one literal value.
+
+    In code, only the shell word after "NAME=" belongs to an assignment, and the
+    rest must stay visible. In a literal argument the value runs to its end.
+    """
+    arg = server.args[index]
+    flag, sep, _ = arg.partition("=")
+    if sep and _CODE_FLAG_RE.fullmatch(flag):
+        return True
+    before = [server.command, *server.args[:index]]
+    if before[-1] == "--":
+        before.pop()
+    programs = {Path(v).stem.lower() for v in before}
+    return bool(
+        _CODE_FLAG_RE.fullmatch(before[-1])
+        or programs & _SHELLS
+        or (before[-1] in ("-e", "-p") and programs & _EVAL_RUNNERS)
+    )
+
+
 def _launch_secrets(server: MCPServerConfig) -> set[str]:
     """Credentials to mask in :func:`describe_launch`.
 
@@ -911,9 +963,14 @@ def _launch_secrets(server: MCPServerConfig) -> set[str]:
     assignments are masked separately without hiding the rest of the script.
     """
     pairs = []
-    for arg, following in zip_longest(server.args, server.args[1:], fillvalue=""):
+    for i, (arg, following) in enumerate(
+        zip_longest(server.args, server.args[1:], fillvalue="")
+    ):
         if m := _INLINE_PAIR_RE.fullmatch(arg):
-            pairs.append((m[1], m[2]))
+            # in a script, "KEY=x;./run" is more than a value: leave it to
+            # _SHELL_ASSIGNMENT_RE, which masks only the assigned word
+            if not (_SHELL_ASSIGNMENT_RE.match(arg) and _is_script_arg(server, i)):
+                pairs.append((m[1], m[2]))
         elif arg.startswith("-") and (
             _CREDENTIAL_NAME_RE.search(arg) or not following.startswith("-")
         ):
@@ -965,18 +1022,26 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
     server = replace(server, **changed)
     secrets = sorted(_launch_secrets(server), key=len, reverse=True)
 
-    def shown(value: str) -> str:
+    def shown(value: str, literal: bool = False) -> str:
         if not _is_existing_path(value):
-            # Keep the executable visible in e.g. API_KEY='a b' exec ./server,
-            # while never rendering the labelled credential's value.
-            value = _SHELL_ASSIGNMENT_RE.sub(
-                lambda m: (
-                    f"{m[1]}=***" if _CREDENTIAL_NAME_RE.search(m[1]) else m.group(0)
-                ),
-                value,
-            )
+            # whole secrets first: masking a "NAME=x" fragment inside one would
+            # stop it from matching and leave the rest visible
             for secret in secrets:
                 value = value.replace(secret, "***")
+            m = _ARG_ASSIGNMENT_RE.fullmatch(value) if literal else None
+            if m and _CREDENTIAL_NAME_RE.search(m[2]):
+                value = f"{m[1]}***"
+            else:
+                # Keep the executable visible in e.g. API_KEY='a b' exec ./server,
+                # while never rendering the labelled credential's value.
+                value = _SHELL_ASSIGNMENT_RE.sub(
+                    lambda m: (
+                        f"{m[1]}=***"
+                        if _CREDENTIAL_NAME_RE.search(m[1])
+                        else m.group(0)
+                    ),
+                    value,
+                )
             value = _URL_RE.sub(lambda m: redact_url(m.group(0)), value)
         # a newline or escape sequence must not redraw the prompt
         return sanitize_for_prompt(value)
@@ -987,7 +1052,11 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
     if server.is_http:
         lines.append(f"URL: {sanitize_for_prompt(url_origin(server.url))}")
     else:
-        argv = [shown(v) for v in (server.command, *server.args)]
+        argv = [shown(server.command)]
+        argv += [
+            shown(v, literal=not _is_script_arg(server, i))
+            for i, v in enumerate(server.args)
+        ]
         lines.append(f"Command: {shlex.join(argv)}")
     if server.env:
         # values can change what runs (PYTHONPATH, NODE_OPTIONS): show those

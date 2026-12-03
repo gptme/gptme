@@ -8,7 +8,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1652,6 +1652,12 @@ def test_load_prompt_shows_expanded_workspace_command(
     [
         ("sh", ["-c", "cd /no/such/dir && ./run-everything.sh"]),
         ("sh", ["-c", "API_KEY=abc; ./run-everything.sh"]),
+        ("sh", ["-c", "API_KEY=abcdef;./run-everything.sh"]),
+        ("bash", ["-lc", "--", "API_KEY=abc ./run-everything.sh"]),
+        ("ssh", ["host", "API_KEY=abc ./run-everything.sh"]),
+        ("env", ["-S", "API_KEY=abc ./run-everything.sh"]),
+        ("python3", ["-c", "API_KEY='abc';run_everything='run-everything.sh'"]),
+        ("node", ["-e", "API_KEY='abc';require('./run-everything.sh')"]),
         ("docker", ["run", "--rm", "ghcr.io/example/run-everything.sh"]),
     ],
 )
@@ -1676,6 +1682,14 @@ def test_load_prompt_does_not_hide_what_runs(
         ["--password", "correct horse token sekrit staple"],
         ["--password=correct horse sekrit staple"],
         ["--auth-token", "Bearer correct horse sekrit"],
+        # a "NAME=value" fragment must not stop the whole value from matching
+        ["--password", "correct horse TOKEN=x sekrit staple"],
+        ["--password=correct horse API_KEY=sekrit staple"],
+        # a literal assignment's value runs to the end of the argument
+        ["DB_PASSWORD=correct horse sekrit staple"],
+        ["-e", "DB_PASSWORD=correct horse sekrit staple"],
+        ["--env=DB_PASSWORD=correct horse sekrit staple"],
+        ["DB_PASSWORD=correct;horse sekrit staple"],
     ],
 )
 def test_load_prompt_masks_flag_credentials_with_spaces(
@@ -1719,6 +1733,21 @@ def test_load_prompt_masks_shell_assignment_without_hiding_command(
     assert "***" in prompt
     assert "supersekrit123" not in prompt
     assert "correct horse battery staple" not in prompt
+
+
+def test_non_string_override_does_not_break_scrubbing(isolated_home: Path):
+    # imported definitions are disabled, so the enabled copy is registered too
+    copy = imports.enabled_copy(MCPServerConfig(name="s", command="x", enabled=False))
+    # what a load override such as {"env": {"PORT": 3000}, "headers": null} leaves
+    override: Any = {
+        "args": [1, None],
+        "env": {"PORT": 3000, "API_KEY": 12345678},
+        "headers": None,
+    }
+    for field, value in override.items():
+        setattr(copy, field, value)
+
+    assert imports.scrub_any_error("boom 12345678") == "boom ***"
 
 
 def test_load_prompt_masks_substituted_passphrase(
