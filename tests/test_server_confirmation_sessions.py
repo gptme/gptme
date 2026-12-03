@@ -303,8 +303,11 @@ def test_worker_startup_failure_releases_approval_receipt(client, approval):
     assert tool_id not in owner.handled_tools
 
 
+@pytest.mark.parametrize("native_hook", [False, True])
 @pytest.mark.parametrize("fails", [False, True])
-def test_revoked_native_call_is_answered_before_the_next_turn(client, fails):
+def test_revoked_native_call_is_answered_before_the_next_turn(
+    client, fails, native_hook
+):
     """A tool that outlives an interrupt must not append a result for its call."""
     import threading
 
@@ -331,6 +334,15 @@ def test_revoked_native_call_is_answered_before_the_next_turn(client, fails):
     manager = LogManager.load(conversation_id, lock=False)
     manager.append(Message("user", "run it"))
     manager.append(request)
+    if native_hook:
+        manager.append(
+            Message(
+                "assistant",
+                '@shell(call_hook): {"command": "echo hook"}',
+                metadata={"tool_format": "tool"},
+            )
+        )
+        manager.append(Message("system", "hook finished", call_id="call_hook"))
     session.pending_tools["tool-a"] = ToolExecution(
         tool_id="tool-a",
         tooluse=ToolUse(
@@ -381,7 +393,11 @@ def test_revoked_native_call_is_answered_before_the_next_turn(client, fails):
 
     messages = LogManager.load(conversation_id, lock=False).log.messages
     start = next(i for i, m in enumerate(messages) if "call_a" in m.content)
-    turn = messages[start:]
+    turn = [
+        m
+        for m in messages[start:]
+        if "call_hook" not in m.content and m.call_id != "call_hook"
+    ]
     assert [(m.role, m.call_id) for m in turn] == [
         ("assistant", None),
         ("system", "call_a"),
@@ -401,6 +417,7 @@ def test_revoked_native_call_is_answered_before_the_next_turn(client, fails):
         if isinstance(message["content"], list)
         for block in message["content"]
         if block["type"] in ("tool_use", "tool_result")
+        and block.get("id", block.get("tool_use_id")) == "call_a"
     ]
     assert [kind for _, kind in blocks] == ["tool_use", "tool_result"]
     assert blocks[1][0] == blocks[0][0] + 1
@@ -1124,3 +1141,253 @@ def test_transcript_can_follow_successfully_revoked_hung_tool(client, approval):
     )
     assert response.status_code == 200
     assert response.json["messages_added"] == 1
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+@pytest.mark.parametrize("branch", ["main", "alternate"])
+@pytest.mark.parametrize("interrupt_at", ["before_registration", "after_registration"])
+def test_interrupt_answers_generated_reply_not_native_hook_reply(
+    client, interrupt_at, branch, cleanup_fails
+):
+    """A completed native hook exchange must not hide the generated tool turn."""
+    from gptme.config import ChatConfig
+    from gptme.hooks import HookType, register_hook, unregister_hook
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.server.session_step import step
+
+    conversation_id = f"interrupt-native-hook-{uuid.uuid4().hex[:8]}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "Test"}
+    )
+    session = SessionManager.get_session(response.json["session_id"])
+    assert session is not None
+    manager = LogManager.load(conversation_id, lock=False)
+    manager.branch(branch)
+    manager.append(Message("user", "run it"))
+    manager.write()
+    config = ChatConfig.load_or_create(manager.logdir, ChatConfig())
+    config.tool_format = "tool"
+    config.save()
+    session.generating = True
+
+    def native_hook(manager, **kwargs):
+        yield Message(
+            "assistant",
+            '@shell(call_hook): {"command": "echo hook"}',
+            metadata={"tool_format": "tool"},
+        )
+        yield Message("system", "hook finished", call_id="call_hook")
+
+    def interrupt(*args, **kwargs):
+        from contextlib import nullcontext
+
+        with (
+            patch(
+                "gptme.server.api_v2_sessions._close_revoked_calls",
+                side_effect=OSError("cleanup unavailable"),
+            )
+            if cleanup_fails
+            else nullcontext()
+        ):
+            response = client.post(
+                f"/api/v2/conversations/{conversation_id}/interrupt",
+                json={"session_id": session.id},
+            )
+        assert response.status_code == 200
+        if cleanup_fails:
+            assert SessionManager.conversation_pending_call_cleanup(conversation_id)
+            response = client.post(
+                f"/api/v2/conversations/{conversation_id}/interrupt",
+                json={"session_id": session.id},
+            )
+            assert response.status_code == 200
+
+    register_hook("test_native_interrupt_hook", HookType.TURN_POST, native_hook)
+    try:
+        with (
+            patch("gptme.server.session_step.prepare_execution_environment"),
+            patch(
+                "gptme.server.session_step._chat_complete",
+                return_value=(
+                    '@shell(call_original): {"command": "echo original"}',
+                    None,
+                ),
+            ),
+            patch("gptme.server.session_step.start_tool_execution"),
+            patch(
+                "gptme.server.session_step._try_auto_name_and_notify",
+                side_effect=interrupt
+                if interrupt_at == "before_registration"
+                else None,
+            ),
+        ):
+            step(
+                conversation_id,
+                session,
+                "anthropic/claude-sonnet-4-5",
+                manager.workspace,
+                stream=False,
+                branch=branch,
+            )
+        if interrupt_at == "after_registration":
+            interrupt()
+    finally:
+        unregister_hook("test_native_interrupt_hook")
+
+    messages = LogManager.load(conversation_id, branch=branch, lock=False).log.messages
+    call_index = next(
+        i
+        for i, message in enumerate(messages)
+        if "@shell(call_original)" in message.content
+    )
+    assert messages[call_index + 1].call_id == "call_original"
+    assert "interrupted" in messages[call_index + 1].content
+    assert messages[call_index + 2].content.startswith("@shell(call_hook)")
+    assert messages[call_index + 3].call_id == "call_hook"
+    assert not SessionManager.conversation_pending_call_cleanup(conversation_id)
+
+
+@pytest.mark.parametrize("branch", ["main", "alternate"])
+def test_interrupt_retained_reply_identity_after_compaction(client, branch):
+    """An answered turn retained until continuation must not poison cleanup."""
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+
+    conversation_id = f"compacted-interrupt-{uuid.uuid4().hex[:8]}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "Test"}
+    )
+    session = SessionManager.get_session(response.json["session_id"])
+    assert session is not None
+    manager = LogManager.load(conversation_id, lock=False)
+    manager.branch(branch)
+    request = Message(
+        "assistant",
+        '@shell(call_compacted): {"command": "echo hi"}',
+        metadata={"tool_format": "tool"},
+    )
+    manager.append(request)
+    manager.append(Message("system", "hi", call_id="call_compacted"))
+    manager.create_view("compacted", [Message("system", "summary")])
+    manager.switch_view("compacted")
+    session._tool_reply_timestamps[branch] = request.timestamp
+    session._unregistered_tool_branch = branch
+    session.generating = True
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}/interrupt",
+        json={"session_id": session.id},
+    )
+    assert response.status_code == 200
+    assert not SessionManager.conversation_pending_call_cleanup(conversation_id)
+    saved = LogManager.load(conversation_id, branch=branch, lock=False)
+    assert [m.content for m in saved._views["compacted"].messages] == ["summary"]
+    assert sum(m.call_id == "call_compacted" for m in saved.full_log.messages) == 1
+    assert not session._tool_reply_timestamps
+
+
+def test_interrupt_captures_rerun_reply_identity_before_discarding_approvals(client):
+    """A rerun's actual reply replaces any prior generated-turn identity."""
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+
+    conversation_id = f"rerun-hook-interrupt-{uuid.uuid4().hex[:8]}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "Test"}
+    )
+    session = SessionManager.get_session(response.json["session_id"])
+    assert session is not None
+    manager = LogManager.load(conversation_id, lock=False)
+    old = Message(
+        "assistant",
+        '@shell(call_old): {"command": "echo old"}',
+        metadata={"tool_format": "tool"},
+    )
+    request = Message(
+        "assistant",
+        '@shell(call_rerun): {"command": "echo rerun"}',
+        metadata={"tool_format": "tool"},
+    )
+    manager.append(old)
+    manager.append(Message("system", "old", call_id="call_old"))
+    manager.append(request)
+    session._tool_reply_timestamps["main"] = old.timestamp
+    session.pending_tools["rerun"] = ToolExecution(
+        tool_id="rerun",
+        tooluse=next(ToolUse.iter_from_content(request.content, "tool")),
+        assistant_msg_timestamp=request.timestamp,
+    )
+    manager.append(
+        Message(
+            "assistant",
+            '@shell(call_hook): {"command": "echo hook"}',
+            metadata={"tool_format": "tool"},
+        )
+    )
+    manager.append(Message("system", "hook", call_id="call_hook"))
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}/interrupt",
+        json={"session_id": session.id},
+    )
+    assert response.status_code == 200
+    messages = LogManager.load(conversation_id, lock=False).log.messages
+    index = next(
+        i
+        for i, message in enumerate(messages)
+        if message.timestamp == request.timestamp
+    )
+    assert messages[index + 1].call_id == "call_rerun"
+    assert not SessionManager.conversation_pending_call_cleanup(conversation_id)
+
+
+def test_interrupt_retires_explicit_reply_removed_by_truncation(client):
+    """Editing before a pending reply removes its calls and cleanup obligation."""
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.server.session_step import _start_step_thread
+
+    conversation_id = f"truncate-interrupt-{uuid.uuid4().hex[:8]}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "Test"}
+    )
+    session = SessionManager.get_session(response.json["session_id"])
+    assert session is not None
+    manager = LogManager.load(conversation_id, lock=False)
+    manager.append(Message("user", "keep this"))
+    user_index = len(manager.log.messages) - 1
+    request = Message(
+        "assistant",
+        '@shell(call_truncate): {"command": "echo hi"}',
+        metadata={"tool_format": "tool"},
+    )
+    manager.append(request)
+    session.pending_tools["truncate"] = ToolExecution(
+        tool_id="truncate",
+        tooluse=next(ToolUse.iter_from_content(request.content, "tool")),
+        assistant_msg_timestamp=request.timestamp,
+    )
+    session._tool_reply_timestamps["main"] = request.timestamp
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/messages/{user_index}?truncate=1",
+        json={},
+    )
+    assert response.status_code == 200
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}/interrupt",
+        json={"session_id": session.id},
+    )
+    assert response.status_code == 200
+    assert not session._tool_reply_timestamps
+    assert not SessionManager.conversation_pending_call_cleanup(conversation_id)
+    saved = LogManager.load(conversation_id, lock=False)
+    assert saved.log.messages[-1].content == "keep this"
+    assert not any(m.call_id for m in saved.log.messages)
+    with patch("gptme.server.session_step.threading.Thread") as thread:
+        assert _start_step_thread(
+            conversation_id,
+            session,
+            "openai/gpt-4o",
+            manager.workspace,
+            new_user_turn=True,
+        )
+    thread.assert_called_once()
