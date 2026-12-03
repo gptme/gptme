@@ -1,8 +1,8 @@
 """Which environment settings of an imported server's launch select code.
 
 The ``/mcp load`` confirmation is read by a person deciding whether to run a
-command, so these are shown as they are, never masked as possible secrets.
-When in doubt a value counts as code: visibility wins ties.
+command, so these are shown, apart from the PEM and connection string secret
+shapes the preview hides in any ``env`` value. When in doubt a value counts as code: visibility wins ties.
 """
 
 # Environment settings that make the launched process (or a tool it starts)

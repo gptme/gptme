@@ -1093,6 +1093,15 @@ _CODE_FLAG_RE = re.compile(r"-[A-Za-z]{0,3}c|-e|-r|--eval|eval")
 _CONTAINER_RUNNERS = {"docker", "podman", "nerdctl"}
 # a value with any of these may be code, so the load prompt shows it as is
 _CODE_CHARS_RE = re.compile(r"[(){};|&$`<>\s]")
+# Secret shapes recognised in env values before the code rule, whatever the key:
+# a value starting with a PEM header, and a credential field of a connection
+# string ("...;AccountKey=x"). A quoted or braced field value may contain ";".
+_PEM_HEADER = "-----BEGIN"
+_CONNECTION_SECRET_RE = re.compile(
+    r"""((?:^|;)\s*(?:password|pwd|accountkey|sharedaccesskey|secret|token)\s*=\s*)"""
+    r"""(?=[^;\s])(?:"(?:[^"]|"")*"|'(?:[^']|'')*'|\{(?:[^}]|\}\})*\})?[^;]*""",
+    re.IGNORECASE,
+)
 _URL_USERINFO_RE = re.compile(r"(?<=://)[^/?#]+(?=@)")
 _URL_PARAM_RE = re.compile(r"([?&#])([^=&#]*)=([^&#]+)")
 
@@ -1137,6 +1146,14 @@ def _mask_value(value: str) -> str:
     ):
         return value
     return f"{scheme}***"
+
+
+def _mask_connection_secrets(value: str) -> str:
+    """Mask only the credential fields of a connection string.
+
+    The rest stays as it is, so nothing outside those fields is hidden.
+    """
+    return _CONNECTION_SECRET_RE.sub(r"\1***", value)
 
 
 def _name_words(name: str) -> list[str]:
@@ -1197,15 +1214,13 @@ def _mask_argument(arg: str) -> str:
         if not _is_credential_flag(label[:-1]):
             return arg
     elif label.endswith("="):
-        # as an env key: a credential by whole word, shown if named as
-        # something about one ("TOKEN_COMMAND") or if the value is code
+        # as an env key: a credential if any word is a credential word or
+        # "auth", shown if named as something about one ("TOKEN_COMMAND") or if
+        # the value is code
         name = label[:-1]
         words = _name_words(name)
         if (
-            not (
-                words
-                and (words[-1] == "auth" or not _CREDENTIAL_WORDS.isdisjoint(words))
-            )
+            not ("auth" in words or not _CREDENTIAL_WORDS.isdisjoint(words))
             or _names_non_secret(name)
             or _may_be_code(value)
         ):
@@ -1244,7 +1259,7 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
     previous = ""
     for arg in args:
         if _is_code_setting(arg):
-            # never masked, like the same setting in ``env``
+            # never masked: it selects what code runs
             shown.append(sanitize_for_prompt(arg))
             previous = arg
             continue
@@ -1315,17 +1330,22 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
     if server.env:
         # values can change what runs (PYTHONPATH, NODE_OPTIONS): show those
         # that do, may be code, are a path in the workspace or that this load
-        # sets
+        # sets, except for the secret shapes above
         workspace = _session_workspace(config).absolute()
         root = str(workspace) if workspace.parent != workspace else None
         entries = []
         for key, value in server.env.items():
+            # a private key is not code, though it starts with "-"
+            if value.lstrip().startswith(_PEM_HEADER):
+                entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
+                continue
+            masked = _mask_connection_secrets(value)
             if is_code_env(key):
-                # never masked, whatever the name or origin suggests
-                text = value
+                # shown whatever the name or origin suggests
+                text = masked
             elif is_package_source_env(key):
                 # where the code is downloaded from: only URL credentials are
-                text = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
+                text = _URL_RE.sub(lambda m: _mask_url(m[0]), masked)
             else:
                 # a workspace path may be code even under a credential-like name
                 workspace_value = root is not None and (
@@ -1344,7 +1364,7 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
                 if not visible:
                     entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
                     continue
-                text = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
+                text = _URL_RE.sub(lambda m: _mask_url(m[0]), masked)
             entries.append(
                 f"{sanitize_for_prompt(key)}={shlex.quote(sanitize_for_prompt(text))}"
             )

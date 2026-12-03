@@ -127,12 +127,20 @@ Nothing else inside a longer argument is masked, and neither is the command
 itself, the operand of a code flag such as ``-c`` or ``-e``, or a value that
 starts with ``-`` or contains whitespace (other than after ``Bearer``,
 ``Basic`` or ``Token``), a backtick or one of ``( ) ; { } | & $ < >``. A
-``-D`` system property is masked only in its ``-Dname=value`` form. The preview
-can therefore show a secret rather than hide code. Environment settings that make a
+``-D`` system property is masked only in its ``-Dname=value`` form. A
+``NAME=value`` argument is masked if any word of the name is a credential word
+or ``auth`` (``AUTH_HEADER=...``), unless the last word says the value is
+something else (``TOKEN_COMMAND``; not ``url``, ``uri`` or ``header``). The
+preview can therefore show a secret rather than hide code. Two secret shapes in
+``env``
+are recognised before any rule below, whatever the key: a value starting with a
+PEM header (``-----BEGIN``) is hidden, and in a connection string the value of a
+``;``-separated ``password``, ``pwd``, ``accountkey``, ``sharedaccesskey``,
+``secret`` or ``token`` field is masked. Environment settings that make a
 process load or execute code, such as ``NODE_OPTIONS``, ``JAVA_TOOL_OPTIONS``,
 ``PYTHONPATH``, ``BASH_ENV``, ``LD_*``, ``DYLD_*`` and askpass programs, are
-never masked, including any credentials inside them, whether they are set in
-``env`` or as a ``NAME=value`` argument. Package sources
+otherwise never masked, including any credentials inside them, whether they are
+set in ``env`` or as a ``NAME=value`` argument. Package sources
 (``NPM_CONFIG_REGISTRY``, ``UV_INDEX``, ``UV_DEFAULT_INDEX``, ``UV_INDEX_URL``,
 ``UV_EXTRA_INDEX_URL``, ``PIP_INDEX_URL``, ``PIP_EXTRA_INDEX_URL``) are shown
 with only URL userinfo and credential-named query parameters masked. Other

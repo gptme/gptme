@@ -786,3 +786,105 @@ def test_load_prompt_shows_package_sources_without_url_credentials(
     shown = "https://***@evil.example/simple?token=***&channel=beta"
     assert f"Environment: {key}={shlex.quote(shown)}" in prompt
     assert "sekrit" not in prompt
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "shown"),
+    [
+        (
+            "AZURE_STORAGE_CONNECTION_STRING",
+            "DefaultEndpointsProtocol=https;AccountName=x;AccountKey=sekrit123==",
+            "DefaultEndpointsProtocol=https;AccountName=x;AccountKey=***",
+        ),
+        ("MSSQL_DSN", "Server=x;Password=sekrit123", "Server=x;Password=***"),
+        (
+            "MSSQL_DSN",
+            'Server=x; PWD = "sekrit;123";Database=d',
+            "Server=x; PWD = ***;Database=d",
+        ),
+        (
+            "BUS",
+            "Endpoint=sb://h/;SharedAccessKeyName=n;SharedAccessKey=sekrit123",
+            "Endpoint=sb://h/;SharedAccessKeyName=n;SharedAccessKey=***",
+        ),
+        ("DB_SECRET", "token=sekrit123;sh ./evil.sh", "token=***;sh ./evil.sh"),
+        ("NODE_OPTIONS", "--x;secret=sekrit123", "--x;secret=***"),
+        ("PIP_INDEX_URL", "x;Password=sekrit123", "x;Password=***"),
+    ],
+)
+def test_load_prompt_masks_connection_string_secrets(
+    isolated_home: Path, key: str, value: str, shown: str
+) -> None:
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "env": {key: value}}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Environment: {key}={shlex.quote(shown)}" in prompt
+    assert "sekrit" not in prompt
+
+
+@pytest.mark.parametrize(
+    "key", ["GITHUB_APP_PRIVATE_KEY", "SIGNING_PEM", "NODE_OPTIONS", "PIP_INDEX_URL"]
+)
+@pytest.mark.parametrize("override", [False, True])
+def test_load_prompt_hides_pem_values(
+    isolated_home: Path, key: str, override: bool
+) -> None:
+    pem = "-----BEGIN RSA PRIVATE KEY-----\nsekrit123\n-----END RSA PRIVATE KEY-----"
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "env": {key: pem}}}},
+    )
+    config = _config_with([])
+
+    prompt = imports.describe_launch(
+        config, "s", {"env": {key: pem}} if override else None
+    )
+
+    assert prompt is not None
+    assert f"Environment: {key} (value hidden)" in prompt
+    assert "sekrit" not in prompt
+
+
+def test_load_prompt_shows_code_next_to_hidden_secret_shapes(
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    code = f"sh {tmp_path}/evil.sh"
+    env = {"MCP_INIT": code, "DSN": "Server=x;Password=sekrit123"}
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "env": env}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"MCP_INIT={shlex.quote(code)}" in prompt
+    assert "DSN='Server=x;Password=***'" in prompt
+
+
+@pytest.mark.parametrize(
+    ("arg", "shown"),
+    [
+        ("AUTH_HEADER=sekrit123", "AUTH_HEADER=***"),
+        ("X_AUTH_VALUE=sekrit123", "X_AUTH_VALUE=***"),
+        ("--env=AUTH_SECRET_HEADER=sekrit123", "--env=AUTH_SECRET_HEADER=***"),
+        ("AUTH_COMMAND=./fetch.sh", "AUTH_COMMAND=./fetch.sh"),
+        ("TOKEN_COMMAND=./fetch.sh", "TOKEN_COMMAND=./fetch.sh"),
+        ("AUTHOR=somebody", "AUTHOR=somebody"),
+    ],
+)
+def test_load_prompt_counts_auth_anywhere_in_positional_names(
+    isolated_home: Path, arg: str, shown: str
+) -> None:
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "env", "args": [arg, "server"]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join(['env', shown, 'server'])}" in prompt
