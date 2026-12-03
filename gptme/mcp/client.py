@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import re
@@ -86,6 +87,105 @@ class MCPToolCallError(RuntimeError):
 
 class MCPUnknownOutcomeError(MCPToolCallError):
     """A sent tool call failed without a confirmed response."""
+
+
+async def _check_streamable_http_redirect(response: httpx.Response) -> None:
+    """Keep the legacy HTTPX redirect path within the SDK's modern boundary."""
+    if not response.has_redirect_location:
+        return
+    current = response.request.url
+    target = current.join(response.headers["location"])
+    same_origin = (current.scheme, current.host, current.port) == (
+        target.scheme,
+        target.host,
+        target.port,
+    )
+    secure_upgrade = (
+        current.scheme == "http"
+        and target.scheme == "https"
+        and current.host == target.host
+        and current.port is None
+        and target.port is None
+    )
+    if (
+        (same_origin or secure_upgrade)
+        and (not target.userinfo or target.userinfo == current.userinfo)
+        and (
+            response.request.method in {"GET", "HEAD"}
+            or response.status_code in {307, 308}
+        )
+    ):
+        return
+    raise httpx.HTTPStatusError(
+        "MCP redirect changes the request origin or method",
+        request=response.request,
+        response=response,
+    )
+
+
+class _StreamableHTTPClient(httpx.AsyncClient):
+    """Report a failed tool POST to its waiter before the SDK loses the error."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._tool_status: asyncio.Future[int] | None = None
+
+    async def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        # send() returns after HTTPX has finished handling auth, so an OAuth
+        # challenge that the auth flow recovers from does not fail the tool.
+        status = self._tool_status
+        is_tool_request = False
+        if (
+            status is not None
+            and not status.done()
+            and request.method == "POST"
+            and request.headers.get("Content-Type", "").partition(";")[0]
+            == "application/json"
+        ):
+            # SDK-managed redirects rebuild the Request around a ByteStream.
+            # Read the in-memory JSON before sending so content is available
+            # for classifying the final response on both SDK transport paths.
+            try:
+                payload = json.loads(await request.aread())
+            except (ValueError, httpx.StreamError):
+                pass
+            else:
+                is_tool_request = (
+                    isinstance(payload, dict) and payload.get("method") == "tools/call"
+                )
+        response = await super().send(request, **kwargs)
+        if (
+            status is not None
+            and not status.done()
+            and is_tool_request
+            and response.is_error
+            and response.status_code != 404  # The SDK reports session expiry itself.
+        ):
+            status.set_result(response.status_code)
+        return response
+
+    async def await_tool_response(self, coro: Coroutine[Any, Any, Any]) -> Any:
+        # MCPClient serializes calls on its private loop. The SDK uses a
+        # separate task for HTTP and does not send a JSON-RPC reply on failure.
+        status = asyncio.get_running_loop().create_future()
+        self._tool_status = status
+        request = asyncio.create_task(coro)
+        try:
+            await asyncio.wait((request, status), return_when=asyncio.FIRST_COMPLETED)
+            if status.done():
+                raise MCPUnknownOutcomeError(
+                    f"MCP server returned HTTP {status.result()} during the tool call; "
+                    "its result is unknown and it was not retried"
+                )
+            return await _await_tool_response(request)
+        finally:
+            self._tool_status = None
+            status.cancel()
+            if not request.done():
+                request.cancel()
+                await asyncio.gather(request, return_exceptions=True)
+            elif not request.cancelled():
+                request.exception()  # Retrieve any error if the HTTP status won.
 
 
 async def _await_tool_response(coro: Awaitable[Any]) -> Any:
@@ -552,6 +652,7 @@ class MCPClient:
         self.session: ClientSession | None = None
         # stdio read stream; its writer closes when the server's stdout hits EOF.
         self._read_stream: Any = None
+        self._streamable_http_client: _StreamableHTTPClient | None = None
         # An uncertain call is never replayed; the next independent call can
         # safely reconnect before sending anything on this failed session.
         self._tool_transport_failed = False
@@ -745,6 +846,7 @@ class MCPClient:
         self, server_params: StdioServerParameters, errlog: TextIO | None = None
     ) -> tuple[types.ListToolsResult, ClientSession]:
         """Set up stdio connection and maintain it"""
+        self._streamable_http_client = None
         self.stack = AsyncExitStack()
         await self.stack.__aenter__()
 
@@ -805,6 +907,7 @@ class MCPClient:
     ) -> tuple[types.ListToolsResult, ClientSession]:
         """Set up HTTP connection and maintain it"""
         self._read_stream = None
+        self._streamable_http_client = None
         self.stack = AsyncExitStack()
         await self.stack.__aenter__()
 
@@ -815,8 +918,29 @@ class MCPClient:
                 )
                 read, write = transport
             else:
+
+                def httpx_client_factory(
+                    headers: dict[str, str] | None = None,
+                    timeout: httpx.Timeout | None = None,
+                    auth: httpx.Auth | None = None,
+                ) -> _StreamableHTTPClient:
+                    client = _StreamableHTTPClient(
+                        headers=headers,
+                        timeout=timeout,
+                        auth=auth,
+                        follow_redirects=True,
+                        event_hooks={"response": [_check_streamable_http_redirect]},
+                    )
+                    self._streamable_http_client = client
+                    return client
+
                 transport = await self.stack.enter_async_context(
-                    streamablehttp_client(url, headers=headers, auth=auth)
+                    streamablehttp_client(
+                        url,
+                        headers=headers,
+                        auth=auth,
+                        httpx_client_factory=httpx_client_factory,
+                    )
                 )
                 read, write, _ = transport
 
@@ -1022,6 +1146,7 @@ class MCPClient:
                 self.session = None
                 self.tools = None
                 self._read_stream = None
+                self._streamable_http_client = None
                 close_oauth_provider(self._oauth_provider)
                 self._oauth_provider = None
                 self._close_errlog(wait=True)
@@ -1096,16 +1221,20 @@ class MCPClient:
         if self._tool_transport_failed:
             raise ConnectionError("MCP transport closed after the previous call")
 
-        async def _call_tool():
+        async def _call_tool() -> str:
             session = self.session
             if session is None:
                 raise RuntimeError("Should not be None")
             if self._tool_transport_failed:
                 raise ConnectionError("MCP transport closed after the previous call")
             try:
-                result = await self._unless_transport_closed(
-                    session.call_tool(tool_name, arguments)
-                )
+                request = session.call_tool(tool_name, arguments)
+                if self._streamable_http_client is not None:
+                    result = await self._streamable_http_client.await_tool_response(
+                        request
+                    )
+                else:
+                    result = await self._unless_transport_closed(request)
             except MCPUnknownOutcomeError:
                 self._tool_transport_failed = True
                 raise
