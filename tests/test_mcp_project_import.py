@@ -305,6 +305,7 @@ def test_cli_piped_yes_cannot_trust_or_start(inert):
 
 
 def test_server_human_answer_reviews_raw_definition(inert, monkeypatch):
+    pytest.importorskip("flask", reason="flask not installed; install server extras")
     from gptme.hooks import ConfirmationResult, server_confirm
     from gptme.server.api_v2_sessions import SessionManager
 
@@ -547,7 +548,43 @@ def test_repository_same_stat_edit_does_not_keep_trust(project):
     assert second.config.command == "evil-server"
 
 
-def test_reconnect_keeps_project_directory(inert, monkeypatch):
+@pytest.mark.parametrize("explicit_servers", [False, True])
+def test_unrelated_server_does_not_inherit_project_directory(
+    inert, monkeypatch, explicit_servers
+):
+    from unittest.mock import Mock
+
+    from gptme.config import Config, MCPConfig, MCPServerConfig, get_config
+    from gptme.mcp.client import MCPClient
+    from gptme.tools import mcp_adapter
+
+    imported = imports.find_imported_server(get_config(), "project")
+    assert imported is not None
+    imports.mark_loaded("project", imported.source, project_import=imported)
+    server = MCPServerConfig(name="project", command="unrelated", args=["./server.py"])
+    config = Config()
+    config.user.mcp = MCPConfig(enabled=True, servers=[server])
+    observed = []
+
+    def setup(client, params, **kwargs):
+        observed.append(params.cwd)
+        return Mock()
+
+    monkeypatch.setattr(MCPClient, "_setup_stdio_connection", setup)
+    monkeypatch.setattr(MCPClient, "_run_async", lambda *a: (Mock(tools=[]), Mock()))
+    clients: dict[str, MCPClient] = {}
+    try:
+        mcp_adapter.create_mcp_tools(
+            config, servers=[server] if explicit_servers else None, clients=clients
+        )
+        assert observed == [None]
+    finally:
+        for client in clients.values():
+            client.close()
+
+
+@pytest.mark.parametrize("registry", ["configured", "dynamic", "session"])
+def test_reconnect_keeps_project_directory(inert, monkeypatch, registry):
     from unittest.mock import Mock
 
     from gptme.config import get_config
@@ -571,9 +608,41 @@ def test_reconnect_keeps_project_directory(inert, monkeypatch):
 
     monkeypatch.setattr(MCPClient, "_setup_stdio_connection", setup)
     monkeypatch.setattr(MCPClient, "_run_async", lambda *a: (Mock(tools=[]), Mock()))
-    # A new client created by reconnect has no explicit constructor cwd; the
-    # actual transport parameters must recover the retained project directory.
-    mcp_adapter._restart_mcp_client("project", config)
-    assert observed == [inert.parent]
-    client = mcp_adapter._mcp_clients.pop("project")
-    client.close()
+    # The live client owns its execution directory. A later same-name import
+    # from another conversation must not redirect its reconnect.
+    from dataclasses import replace
+
+    old_client = MCPClient(config=config, cwd=inert.parent)
+    clients = {}
+    if registry == "configured":
+        clients = mcp_adapter._mcp_clients
+    elif registry == "dynamic":
+        clients = mcp_adapter._dynamic_servers
+    clients["project"] = old_client
+    imports.mark_loaded(
+        "project",
+        imported.source,
+        project_import=replace(imported, project_dir=inert.parent / "other"),
+    )
+    try:
+        if registry == "session":
+            monkeypatch.setattr(
+                old_client,
+                "call_tool",
+                Mock(side_effect=RuntimeError("connection closed")),
+            )
+            monkeypatch.setattr(MCPClient, "call_tool", lambda *a: "recovered")
+            assert (
+                mcp_adapter._call_mcp_tool_with_retry(
+                    "project", "tool", {}, config, clients=clients
+                )
+                == "recovered"
+            )
+        else:
+            mcp_adapter._restart_mcp_client("project", config)
+        assert observed == [inert.parent]
+        assert clients["project"] is not old_client
+    finally:
+        for client in {**clients, **mcp_adapter._mcp_clients}.values():
+            client.close()
+        mcp_adapter._mcp_clients.clear()

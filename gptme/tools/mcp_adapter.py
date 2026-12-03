@@ -179,8 +179,17 @@ def _restart_mcp_client(server_name: str, config: Config) -> MCPClient:
 
     logger.info(f"Restarting MCP client for server: {server_name}")
 
-    # Get existing client if any
-    old_client = _mcp_clients.get(server_name)
+    # Keep a dynamic client's replacement in its original registry as well:
+    # startup discovery borrows from that registry directly.
+    clients = (
+        _dynamic_servers
+        if server_name not in _mcp_clients and server_name in _dynamic_servers
+        else _mcp_clients
+    )
+    old_client = clients.get(server_name)
+    # Execution context belongs to this connection, never a process-wide
+    # same-name import left behind by a different conversation.
+    cwd = getattr(old_client, "_cwd", None)
 
     # Close old client if it exists
     if old_client is not None:
@@ -200,14 +209,18 @@ def _restart_mcp_client(server_name: str, config: Config) -> MCPClient:
         # The old client is closed either way; drop it from the registry now so a
         # failed reconnect below does not leave a dead client registered (which
         # would make load_mcp_server() refuse with "already loaded" forever).
-        _mcp_clients.pop(server_name, None)
+        clients.pop(server_name, None)
 
     # Create new client and reconnect
-    new_client = MCPClient(config=config)
+    new_client = (
+        MCPClient(config=config, cwd=cwd)
+        if cwd is not None
+        else MCPClient(config=config)
+    )
     tools, session = new_client.connect(server_name)
 
     # Store the new client
-    _mcp_clients[server_name] = new_client
+    clients[server_name] = new_client
 
     logger.info(f"Successfully restarted MCP client for {server_name}")
     return new_client
@@ -253,7 +266,12 @@ def _call_mcp_tool_with_retry(
                         client.close()
                     from ..mcp.client import MCPClient as MCPClientRuntime
 
-                    replacement = MCPClientRuntime(config=config)
+                    cwd = getattr(client, "_cwd", None)
+                    replacement = (
+                        MCPClientRuntime(config=config, cwd=cwd)
+                        if cwd is not None
+                        else MCPClientRuntime(config=config)
+                    )
                     replacement.connect(server_name)
                     clients[server_name] = replacement
                 continue

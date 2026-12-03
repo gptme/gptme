@@ -892,14 +892,11 @@ class MCPClient:
             # Stdio MCP server
             env = {**os.environ, **(server.env or {})}
 
-            from .imports import project_server_directory
-
             params = StdioServerParameters(
                 command=server.command,
                 args=server.args,
                 env=env,
-                cwd=getattr(self, "_cwd", None)
-                or project_server_directory(server_name),
+                cwd=getattr(self, "_cwd", None),
             )
             self._close_errlog()
             errlog = self._errlog = _open_stdio_server_errlog(server_name)
