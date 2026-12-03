@@ -3096,6 +3096,8 @@ export class ApiClient {
       throw new Error('Voice gateway URL must use wss');
     }
     url.searchParams.set('ticket', body.ticket);
+    // Ask for a resume token, so the call survives a lost connection.
+    url.searchParams.set('resumable', '1');
     return url.toString();
   }
 }
