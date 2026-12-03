@@ -15662,6 +15662,10 @@ without any extra setup. It reads:
   ``$CLAUDE_CONFIG_DIR/.claude.json``) and local-scope servers for the current
   workspace. Servers you disabled for the project in Claude Code's ``/mcp`` are
   skipped.
+  Servers bundled with plugins you installed and enabled at user scope
+  (``enabledPlugins`` in ``~/.claude/settings.json``) are listed as
+  ``plugin_<plugin>_<server>``. Plugins enabled only by a project's
+  ``.claude/settings.json`` are not imported, so a repository cannot add one.
 - **Codex**: ``[mcp_servers]`` in ``~/.codex/config.toml`` (or ``$CODEX_HOME``),
   including ``bearer_token_env_var`` and ``env_http_headers``.
 - **Cursor**: ``~/.cursor/mcp.json``.
@@ -15691,8 +15695,9 @@ Some things do not carry over:
 - **Project files** a repository can ship, such as Claude Code's
   ``.mcp.json`` or Cursor's ``.cursor/mcp.json``, are not imported. Use a
   ``gptme.toml`` ``[mcp]`` section, which goes through project trust.
-- Claude Code plugin servers, WebSocket servers and ``headersHelper`` are not
-  supported yet.
+- Plugin servers packaged as MCP bundles (``.mcpb``), or that need a plugin
+  option (``${user_config.KEY}``), are skipped.
+- WebSocket servers and ``headersHelper`` are not supported yet.
 
 Set ``GPTME_MCP_IMPORT`` (environment, or ``MCP_IMPORT`` under ``[env]`` in
 ``config.toml``) to control this: ``0`` turns importing off, ``1`` (or unset)
@@ -21460,7 +21465,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 312,772 source lines · 438,302 test lines · generated 2026-12-03T03:00:13+00:00
+Profile: **monorepo** · 312,910 source lines · 438,538 test lines · generated 2026-12-03T03:07:24+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21513,7 +21518,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 112,566 | 10,933 | 9% | 2026-12-03 |
+| Core | 112,704 | 10,933 | 9% | 2026-12-03 |
 | Tools | 60,899 | 0 | 0% | 2026-12-03 |
 | Web UI | 51,179 | 45,450 | 47% | 2026-12-02 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
@@ -21524,7 +21529,7 @@ Counts exclude prose and configuration files.
 | Desktop | 3,232 | 267 | 8% | 2026-12-01 |
 | docs | 472 | 0 | 0% | 2026-12-03 |
 | .github | 88 | 0 | 0% | 2026-12-02 |
-| Tests | 0 | 381,369 | 100% | 2026-12-03 |
+| Tests | 0 | 381,605 | 100% | 2026-12-03 |
 
 # Trend (weekly git samples)
 
@@ -21537,7 +21542,7 @@ Counts exclude prose and configuration files.
 | 2026-W46 | b4420fea79 | 284,215 | 365,853 | `gptme/tui/app.py` (5,447) |
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
-| 2026-W49 | abb6a49d65 | 312,772 | 438,302 | `gptme/tui/app.py` (5,873) |
+| 2026-W49 | 8ef4203253 | 312,910 | 438,538 | `gptme/tui/app.py` (5,873) |
 
 
    :parser: myst_parser.parsers.docutils_

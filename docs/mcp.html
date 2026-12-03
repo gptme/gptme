@@ -746,7 +746,11 @@ without any extra setup. It reads:</p>
 <li><p><strong>Claude Code</strong>: user-scope servers in <code class="docutils literal notranslate"><span class="pre">~/.claude.json</span></code> (or
 <code class="docutils literal notranslate"><span class="pre">$CLAUDE_CONFIG_DIR/.claude.json</span></code>) and local-scope servers for the current
 workspace. Servers you disabled for the project in Claude Code’s <code class="docutils literal notranslate"><span class="pre">/mcp</span></code> are
-skipped.</p></li>
+skipped.
+Servers bundled with plugins you installed and enabled at user scope
+(<code class="docutils literal notranslate"><span class="pre">enabledPlugins</span></code> in <code class="docutils literal notranslate"><span class="pre">~/.claude/settings.json</span></code>) are listed as
+<code class="docutils literal notranslate"><span class="pre">plugin_&lt;plugin&gt;_&lt;server&gt;</span></code>. Plugins enabled only by a project’s
+<code class="docutils literal notranslate"><span class="pre">.claude/settings.json</span></code> are not imported, so a repository cannot add one.</p></li>
 <li><p><strong>Codex</strong>: <code class="docutils literal notranslate"><span class="pre">[mcp_servers]</span></code> in <code class="docutils literal notranslate"><span class="pre">~/.codex/config.toml</span></code> (or <code class="docutils literal notranslate"><span class="pre">$CODEX_HOME</span></code>),
 including <code class="docutils literal notranslate"><span class="pre">bearer_token_env_var</span></code> and <code class="docutils literal notranslate"><span class="pre">env_http_headers</span></code>.</p></li>
 <li><p><strong>Cursor</strong>: <code class="docutils literal notranslate"><span class="pre">~/.cursor/mcp.json</span></code>.</p></li>
@@ -775,8 +779,9 @@ account rather than a local config file, so they cannot be imported.</p></li>
 <li><p><strong>Project files</strong> a repository can ship, such as Claude Code’s
 <code class="docutils literal notranslate"><span class="pre">.mcp.json</span></code> or Cursor’s <code class="docutils literal notranslate"><span class="pre">.cursor/mcp.json</span></code>, are not imported. Use a
 <code class="docutils literal notranslate"><span class="pre">gptme.toml</span></code> <code class="docutils literal notranslate"><span class="pre">[mcp]</span></code> section, which goes through project trust.</p></li>
-<li><p>Claude Code plugin servers, WebSocket servers and <code class="docutils literal notranslate"><span class="pre">headersHelper</span></code> are not
-supported yet.</p></li>
+<li><p>Plugin servers packaged as MCP bundles (<code class="docutils literal notranslate"><span class="pre">.mcpb</span></code>), or that need a plugin
+option (<code class="docutils literal notranslate"><span class="pre">${user_config.KEY}</span></code>), are skipped.</p></li>
+<li><p>WebSocket servers and <code class="docutils literal notranslate"><span class="pre">headersHelper</span></code> are not supported yet.</p></li>
 </ul>
 <p>Set <code class="docutils literal notranslate"><span class="pre">GPTME_MCP_IMPORT</span></code> (environment, or <code class="docutils literal notranslate"><span class="pre">MCP_IMPORT</span></code> under <code class="docutils literal notranslate"><span class="pre">[env]</span></code> in
 <code class="docutils literal notranslate"><span class="pre">config.toml</span></code>) to control this: <code class="docutils literal notranslate"><span class="pre">0</span></code> turns importing off, <code class="docutils literal notranslate"><span class="pre">1</span></code> (or unset)
