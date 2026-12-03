@@ -1465,6 +1465,48 @@ def foreign_checkout(tmp_path: Path, monkeypatch):
     return checkout, owners
 
 
+def test_foreign_instruction_discovery_avoids_redundant_ownership_scans(
+    foreign_checkout: tuple[Path, dict[Path, int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.prompts import workspace
+
+    checkout, owners = foreign_checkout
+    ancestor = checkout / "pkg" / "src"
+    deep = ancestor.joinpath(*(f"level-{i}" for i in range(16)))
+    deep.mkdir(parents=True)
+    foreign_rules = [deep / "AGENTS.md", deep / "CLAUDE.md"]
+    root_rules = deep / "GEMINI.md"
+    for rules in foreign_rules:
+        rules.write_text(rules.name)
+        owners[rules] = 1000
+    root_rules.write_text("Root's rules")
+    owners[root_rules] = 0
+
+    original_owner = workspace._file_owner_uid
+    ancestor_checks = 0
+
+    def count_owner(path: Path, *, follow_symlinks: bool = True) -> int | None:
+        nonlocal ancestor_checks
+        if path == ancestor:
+            ancestor_checks += 1
+        return original_owner(path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(workspace, "_file_owner_uid", count_owner)
+    assert workspace.find_agent_files_in_tree(deep, vouching_workspace=checkout) == [
+        checkout / "pkg" / "AGENTS.md",
+        *foreign_rules,
+        root_rules,
+    ]
+    assert ancestor_checks == len(foreign_rules)
+
+    # A subsequent walk must still check whether the checkout owner owns the path.
+    owners[ancestor] = 1001
+    assert workspace.find_agent_files_in_tree(deep, vouching_workspace=checkout) == [
+        checkout / "pkg" / "AGENTS.md",
+        root_rules,
+    ]
+
+
 def test_subdirectory_rules_load_the_same_from_start_and_mid_session(
     foreign_checkout, monkeypatch
 ):

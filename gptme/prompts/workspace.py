@@ -317,6 +317,9 @@ def _agent_file_entries(path: Path) -> list[Path]:
             else:
                 current = current.parent
                 pending = list(target.parts) + pending
+    # A direct path selects the final file only once.
+    if not links and path == current:
+        return [current]
     entries.append(current)
     return entries
 
@@ -338,7 +341,7 @@ def _is_loadable_agent_file(
       cannot block startup on ``read_text()``.
     - On POSIX, files owned by another (non-root) user are skipped unless that
       user also owns the session's own checkout and the file is inside it
-      (see ``_vouching_dirs``; never in a shared ancestor). For a symlink
+      (see ``_checkout_owner_vouches_for``; never in a shared ancestor). For a symlink
       that holds for the link and its target separately, so an external
       target must be ours or root's. Outside home
       the walk reaches shared directories such as ``/tmp``, where any local
@@ -370,26 +373,29 @@ def _is_loadable_agent_file(
             )
         except OSError:
             return False
+        trusted = {getuid(), 0}
         for entry in entries:
             owner = _file_owner_uid(entry, follow_symlinks=False)
+            if owner is None or owner in trusted:
+                continue
             # The session checkout's owner vouches for files in it: a
             # bind-mounted checkout owned by uid 1000 still loads when gptme
             # runs as root, and so does a teammate's checkout. The directory
             # holding the file must be inside that checkout: another user can
             # create /tmp/.github and own both it and the file inside.
-            trusted = {getuid(), 0}
             checkout = _trusted_checkout(vouching_workspace)
-            if checkout is not None and checkout[1] not in trusted:
-                holder = entry.parent.resolve()
-                if holder in _vouching_dirs(holder, vouching_workspace):
-                    trusted.add(checkout[1])
-            if owner is not None and owner not in trusted:
-                logger.warning(
-                    "Skipping agent file %s: owned by another user (uid %s)",
-                    agent_file,
-                    owner,
-                )
-                return False
+            if (
+                checkout is not None
+                and owner == checkout[1]
+                and _checkout_owner_vouches_for(entry.parent.resolve(), checkout)
+            ):
+                continue
+            logger.warning(
+                "Skipping agent file %s: owned by another user (uid %s)",
+                agent_file,
+                owner,
+            )
+            return False
     return True
 
 
@@ -463,7 +469,7 @@ _trusted_checkouts: dict[Path, tuple[Path, int]] = {}
 def _trusted_checkout(
     workspace: Path | None, *, refresh: bool = False
 ) -> tuple[Path, int] | None:
-    """Root and owner of the checkout a session started in (see ``_vouching_dirs``).
+    """Root and owner of the checkout a session started in.
 
     Session start passes ``refresh``, which may narrow the recorded root but not
     widen it: another session in the same workspace may still rely on it. A
@@ -500,8 +506,8 @@ def _trusted_checkout(
     return root, owner
 
 
-def _vouching_dirs(target: Path, workspace: Path | None) -> set[Path]:
-    """Directories on the way to ``target`` whose owner may vouch for agent files.
+def _checkout_owner_vouches_for(target: Path, checkout: tuple[Path, int]) -> bool:
+    """Whether the checkout owner owns every directory from its root to target.
 
     Starting a session in a directory is the user's decision to trust that
     directory's owner, inside that checkout and nowhere else. So the trusted
@@ -516,19 +522,11 @@ def _vouching_dirs(target: Path, workspace: Path | None) -> set[Path]:
       user created, gets no exception, whoever owns it. Paths are resolved, so
       a symlink out of the checkout does not carry the trust along.
     """
-    checkout = _trusted_checkout(workspace)
-    if checkout is None:
-        return set()
     root, owner = checkout
     if not target.is_relative_to(root):
-        return set()
-    vouching = set()
+        return False
     below_root = [p for p in (target, *target.parents) if p.is_relative_to(root)]
-    for dir_path in reversed(below_root):
-        if _file_owner_uid(dir_path) != owner:
-            break
-        vouching.add(dir_path)
-    return vouching
+    return all(_file_owner_uid(dir_path) == owner for dir_path in reversed(below_root))
 
 
 def find_agent_files_in_tree(
@@ -552,8 +550,8 @@ def find_agent_files_in_tree(
 
     ``vouching_workspace`` is the directory the session started in. Its owner
     vouches for agent files they own inside its checkout (see
-    ``_vouching_dirs``). Session start and both mid-session hooks pass it, so
-    the same files load whichever way a directory is reached.
+    ``_checkout_owner_vouches_for``). Session start and both mid-session hooks
+    pass it, so the same files load whichever way a directory is reached.
     """
     result: list[Path] = []
     home_dir = Path.home().resolve()
