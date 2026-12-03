@@ -440,7 +440,9 @@ def read_agent_file(agent_file: Path, workspace: Path | None = None) -> str:
         # Platforms without openat/no-follow still bind validation to the opened
         # regular file by identity; POSIX uses the stronger descriptor walk.
         fd = os.open(target, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-    with os.fdopen(fd, "r") as stream:
+    # Escape undecodable bytes (legacy encodings) instead of dropping the file. Each
+    # byte keeps its own escape, so different files still hash differently.
+    with os.fdopen(fd, "r", errors="backslashreplace") as stream:
         opened = os.fstat(stream.fileno())
         expected = selected[-1]
         if (

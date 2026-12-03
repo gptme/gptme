@@ -809,8 +809,22 @@ def test_get_prompt_with_legacy_encoded_agent_file(
     finally:
         _loaded_agent_files_var.reset(token)
 
-    instructions = [msg for msg in messages if legacy_agent in msg.files]
+    instructions = [msg for msg in messages if str(legacy_agent) in msg.content]
     assert len(instructions) == 1
+    if location == "workspace":
+        # Files found by the tree walk are captured at load: the path is never
+        # attached for a later read, and undecodable bytes are escaped.
+        assert instructions[0].files == []
+        with legacy_agent.open(errors="backslashreplace") as f:
+            captured = f.read()
+        assert captured in instructions[0].content
+        assert valid_rules in instructions[0].content
+        assert {str(legacy_agent.resolve()), str(valid_agent.resolve())} <= loaded
+        assert {key for key in loaded if key.startswith("ch:")} == {
+            f"ch:{_content_hash(captured)}",
+            f"ch:{_content_hash(valid_rules)}",
+        }
+        return
     assert instructions[0].files == [legacy_agent, valid_agent]
     assert {str(legacy_agent.resolve()), str(valid_agent.resolve())} <= loaded
 
