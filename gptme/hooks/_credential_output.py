@@ -1268,11 +1268,16 @@ def _prints_secret_expansion(arguments: list["Node"]) -> bool:
 _QUOTED_TEXT = re.compile(
     r'''\\.|\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*"''', re.DOTALL
 )
+# `"$@"`, `"${name[@]}"` and indirect `"${!name}"` can be many words even quoted.
+_QUOTED_MULTI_WORD = re.compile(r"\$@|\$\{(?:!|[^}]*@)")
 
 
 def _may_split(node: "Node") -> bool:
     """True when bash can turn this one source word into several argv words."""
-    bare = _QUOTED_TEXT.sub("q", (node.text or b"").decode())
+    text = (node.text or b"").decode()
+    if _QUOTED_MULTI_WORD.search(text):
+        return True
+    bare = _QUOTED_TEXT.sub("q", text)
     # Globs expand to file names: `?` or `[+]` can become `;` or `+` and end an
     # action early.
     if any(char in bare for char in "$`*?["):

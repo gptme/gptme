@@ -267,6 +267,10 @@ from gptme.tools.base import ToolUse
         'find . -maxdepth 0 -exec true ? -printf "$API_KEY" -exec true \\;',
         'find . -maxdepth 0 -exec true {} [+] -printf "$API_KEY" -exec true {} +',
         'find . -maxdepth 0 -exec true * -printf "$API_KEY" -exec true \\;',
+        # Quoted array expansions are still several words.
+        'find . -maxdepth 0 -exec test -n "$@" "$API_KEY" \\; -exec echo ready \\;',
+        'find . -exec test -n "${args[@]}" "$API_KEY" \\; -exec echo ready \\;',
+        'find . -exec test -n "${!ref}" "$API_KEY" \\; -exec echo ready \\;',
         # Stopping, skipping or removing after output also reveals a name test.
         'find . -exec echo {} \\; -name "$API_KEY" -quit',
         'find . -exec echo {} \\; -name "$API_KEY" -prune',
