@@ -160,6 +160,7 @@ def test_prompt_shows_source_and_override(marker: Path):
 
 @pytest.mark.parametrize("native", [False, True])
 def test_server_pending_load_shows_source_and_override(marker: Path, native: bool):
+    pytest.importorskip("flask", reason="flask not installed; install server extras")
     from gptme.server.session_models import ToolExecution
 
     command = 'load inert\n{"command": "replacement", "env": {"A": "b"}}'
