@@ -102,7 +102,8 @@ _LEADING_PREFIX = re.compile(
     rf"(?P<start>{_COMMAND_START})"
     r"(?:(?:!|time(?:[ \t]+-p)?)[ \t]+)*"
     rf"(?P<prefix>(?:(?:{_PREFIX_ASSIGNMENT}|{_REDIRECT})[ \t]+)+)"
-    rf"(?P<command>(?!#){_WORD_PART}+(?:[ \t]+(?!#){_WORD_PART}+)*)"
+    # A number touching a redirect is its descriptor (`bash 2>&1`), not a word.
+    rf"(?P<command>(?!#){_WORD_PART}+(?:[ \t]+(?!#|[0-9]+[<>]){_WORD_PART}+)*)"
 )
 _PREFIX_ITEM = re.compile(rf"(?P<assignment>{_PREFIX_ASSIGNMENT})|{_REDIRECT}")
 
@@ -1491,12 +1492,13 @@ def credential_output_reason(
     from ..tools.shell import _parse_bash
 
     # tree-sitter misreads some redirect spellings (`bash 0<<EOF`,
-    # `X=1 00<<EOF bash`), so also check the script without the descriptor and
-    # with prefixes moved behind their command. Both are checked, so this can
-    # only add refusals.
+    # `X=1 00<<EOF bash`), so also check the script without the descriptor, and
+    # then with prefixes moved behind their command. Every spelling is checked,
+    # so this can only add refusals.
     source = command.encode()
     plain = _STDIN_DESCRIPTOR.sub(b"", source).decode()
-    plain = _LEADING_PREFIX.sub(_move_prefix, _VARIABLE_DESCRIPTOR.sub("", plain))
+    if plain == command:
+        plain = _LEADING_PREFIX.sub(_move_prefix, _VARIABLE_DESCRIPTOR.sub("", plain))
     if plain != command:
         if reason := credential_output_reason(plain, depth + 1, shell, piped):
             return reason

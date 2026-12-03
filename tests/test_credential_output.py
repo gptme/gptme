@@ -1071,3 +1071,14 @@ def test_blocks_stdin_shell_variants(command):
 )
 def test_allows_stdin_shell_lookalikes(command):
     assert not credential_output_reason(command)
+
+
+@pytest.mark.parametrize("descriptor", ["0<&0", "00<&0", "<&0", "X=1 0<&0"])
+@pytest.mark.parametrize("trailing", ["2>&1", "2>/dev/null", "1>&2"])
+@pytest.mark.parametrize(
+    "template",
+    ["echo env | {0} bash {1}", "{0} bash {1} <<EOF\nenv\nEOF"],
+)
+def test_leading_redirect_keeps_a_trailing_descriptor(template, descriptor, trailing):
+    """The `2` of `2>&1` is not a word of the command being moved."""
+    assert credential_output_reason(template.format(descriptor, trailing))
