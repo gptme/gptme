@@ -28,14 +28,13 @@ import tomlkit.exceptions
 import tomlkit.items
 import tomllib
 
-from ..config.models import MCPServerConfig
 from ..util.file_write import write_private_text
 from .imports import (
+    _GPTME_SERVER_RE,
     _claude_code_config_path,
     _claude_desktop_config_path,
     _codex_config_path,
     _cursor_config_path,
-    _is_gptme_server,
     _str_list,
     _tilde,
     _up_to_git_root,
@@ -106,16 +105,53 @@ def _desired_entry(client: str, tools: str | None) -> dict[str, Any]:
     return {"command": command, "args": [*args, *server_args(client, tools)]}
 
 
+# Launchers, as the words that come before their own options.
+_LAUNCHERS = (["uvx"], ["uv", "tool", "run"], ["uv", "run"], ["pipx", "run"])
+_LAUNCHER_VALUE_OPTIONS = {"--from", "--spec", "--with", "--python", "-p"}
+
+
+def _launched(argv: list[str]) -> list[str]:
+    """``argv`` without a uvx/uv/pipx launcher in front of the program it runs.
+
+    Empty for a launcher option this doesn't know, whose value could be mistaken
+    for the program.
+    """
+    for launcher in _LAUNCHERS:
+        if argv[: len(launcher)] != launcher:
+            continue
+        rest = argv[len(launcher) :]
+        while rest and rest[0].startswith("-"):
+            option, sep, _ = rest[0].partition("=")
+            if option not in _LAUNCHER_VALUE_OPTIONS:
+                return []
+            rest = rest[1:] if sep else rest[2:]
+        return rest
+    return argv
+
+
+def _runs_gptme(entry: Any) -> bool:
+    """Whether the program ``entry`` starts is gptme's MCP server.
+
+    Stricter than the check that keeps gptme from importing its own server: that
+    one may look at any argument, this one decides what gets overwritten.
+    """
+    if not isinstance(entry, dict):
+        return False
+    name = Path(str(entry.get("command") or "")).name
+    for suffix in (".exe", ".cmd"):
+        name = name.removesuffix(suffix)
+    argv = _launched([name, *_str_list(entry.get("args"))])
+    if not argv:
+        return False
+    if argv[0] == "gptme-util":
+        return argv[1:3] == ["mcp", "serve"]
+    return bool(_GPTME_SERVER_RE.fullmatch(argv[0]))
+
+
 def _require_own(entry: Any, where: str) -> None:
     """Refuse to touch an entry that is not gptme's server."""
-    if isinstance(entry, dict):
-        server = MCPServerConfig(
-            name=SERVER_NAME,
-            command=str(entry.get("command") or ""),
-            args=_str_list(entry.get("args")),
-        )
-        if _is_gptme_server(server):
-            return
+    if _runs_gptme(entry):
+        return
     raise InstallError(
         f"{where} already has a server named {SERVER_NAME!r} that is not gptme's. "
         "Rename or remove it first."
@@ -139,7 +175,10 @@ def _read_text(path: Path) -> str:
         raise InstallError(f"Could not read {_tilde(path)}: {e}") from e
 
 
-def _write_text(path: Path, text: str) -> None:
+def _write_text(path: Path, text: str, original: str) -> None:
+    """Write ``text``, unless the file is no longer the ``original`` it came from."""
+    if _read_text(path) != original:
+        raise InstallError(f"{_tilde(path)} was changed meanwhile. Try again.")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         write_private_text(path, text)
@@ -147,8 +186,7 @@ def _write_text(path: Path, text: str) -> None:
         raise InstallError(f"Could not write {_tilde(path)}: {e}") from e
 
 
-def _read_json(path: Path) -> dict[str, Any]:
-    text = _read_text(path)
+def _parse_json(text: str, path: Path) -> dict[str, Any]:
     if not text.strip():
         return {}
     try:
@@ -175,7 +213,8 @@ def _table(data: dict[str, Any], key: str, path: Path) -> dict[str, Any]:
 
 
 def _install_json(path: Path, entry: dict[str, Any]) -> str:
-    data = _read_json(path)
+    text = _read_text(path)
+    data = _parse_json(text, path)
     servers = _table(data, "mcpServers", path)
     existing = servers.get(SERVER_NAME)
     if existing is not None:
@@ -184,32 +223,34 @@ def _install_json(path: Path, entry: dict[str, Any]) -> str:
             return f"Already registered in {_tilde(path)}"
         entry = {**existing, **entry}
     data["mcpServers"] = {**servers, SERVER_NAME: entry}
-    _write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    _write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", text)
     return f"{'Updated' if existing is not None else 'Registered'} in {_tilde(path)}"
 
 
 def _uninstall_json(path: Path) -> str:
-    data = _read_json(path)
+    text = _read_text(path)
+    data = _parse_json(text, path)
     servers = _table(data, "mcpServers", path)
     if SERVER_NAME not in servers:
         return f"Not registered in {_tilde(path)}"
     _require_own(servers[SERVER_NAME], _tilde(path))
     del servers[SERVER_NAME]
-    _write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    _write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", text)
     return f"Removed from {_tilde(path)}"
 
 
 # --- Codex --------------------------------------------------------------------
 
 
-def _edit_codex(path: Path, change: Callable[[Any], dict[str, Any] | None]) -> None:
+def _edit_codex(
+    path: Path, text: str, change: Callable[[Any], dict[str, Any] | None]
+) -> None:
     """Apply ``change`` to ``[mcp_servers]``, keeping comments and formatting.
 
     ``change`` edits the table in place and returns the ``gptme`` entry the file
     must then hold. The result is parsed again and compared before it is written,
     so a formatting-preserving edit that went wrong can't reach the user's file.
     """
-    text = _read_text(path)
     try:
         before = tomllib.loads(text)
         doc = tomlkit.parse(text)
@@ -239,19 +280,20 @@ def _edit_codex(path: Path, change: Callable[[Any], dict[str, Any] | None]) -> N
         expected["mcp_servers"] = servers
     if after != expected:
         raise InstallError(by_hand)
-    _write_text(path, new_text)
+    _write_text(path, new_text, text)
 
 
-def _read_codex_servers(path: Path) -> dict[str, Any]:
+def _codex_servers(text: str, path: Path) -> dict[str, Any]:
     try:
-        data = tomllib.loads(_read_text(path))
+        data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
         raise InstallError(f"{_tilde(path)} is not valid TOML: {e}") from e
     return _table(data, "mcp_servers", path)
 
 
 def _install_codex(path: Path, entry: dict[str, Any]) -> str:
-    existing = _read_codex_servers(path).get(SERVER_NAME)
+    text = _read_text(path)
+    existing = _codex_servers(text, path).get(SERVER_NAME)
     if existing is not None:
         _require_own(existing, _tilde(path))
         if _is_current(existing, entry):
@@ -267,12 +309,13 @@ def _install_codex(path: Path, entry: dict[str, Any]) -> str:
             servers[SERVER_NAME].update(entry)
         return {**(existing or {}), **entry}
 
-    _edit_codex(path, change)
+    _edit_codex(path, text, change)
     return f"{'Updated' if existing is not None else 'Registered'} in {_tilde(path)}"
 
 
 def _uninstall_codex(path: Path) -> str:
-    servers = _read_codex_servers(path)
+    text = _read_text(path)
+    servers = _codex_servers(text, path)
     if SERVER_NAME not in servers:
         return f"Not registered in {_tilde(path)}"
     _require_own(servers[SERVER_NAME], _tilde(path))
@@ -280,7 +323,7 @@ def _uninstall_codex(path: Path) -> str:
     def change(table: Any) -> None:
         del table[SERVER_NAME]
 
-    _edit_codex(path, change)
+    _edit_codex(path, text, change)
     return f"Removed from {_tilde(path)}"
 
 
@@ -309,19 +352,33 @@ def _claude(*args: str) -> None:
         raise InstallError(f"claude mcp {args[0]} failed: {detail}")
 
 
+def _claude_code_project() -> Path:
+    """Directory Claude Code stores the current project's local scope under.
+
+    The repository root, and for a linked worktree that of the main checkout.
+    """
+    cwd = Path.cwd()
+    root = _up_to_git_root(cwd)[-1]
+    if not (root / ".git").exists():
+        return cwd
+    try:
+        # only a linked worktree's git directory has a commondir file
+        pointer = (root / ".git").read_text(encoding="utf-8").strip()
+        git_dir = root / pointer.removeprefix("gitdir:").strip()
+        common = git_dir / (git_dir / "commondir").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return root
+    common = common.resolve()
+    return common.parent if common.name == ".git" else root
+
+
 def _claude_code_entry(scope: str) -> Any | None:
     """The ``gptme`` entry in ``scope``, read without starting any server."""
     path = _claude_code_config_path(dict(os.environ))
-    data = _read_json(path)
+    data = _parse_json(_read_text(path), path)
     if scope == "local":
-        # Claude Code keys local-scope servers by the project's root directory.
         projects = _table(data, "projects", path)
-        for directory in _up_to_git_root(Path.cwd()):
-            if isinstance(projects.get(str(directory)), dict):
-                data = projects[str(directory)]
-                break
-        else:
-            return None
+        data = _table(projects, str(_claude_code_project()), path)
     return _table(data, "mcpServers", path).get(SERVER_NAME)
 
 

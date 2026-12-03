@@ -379,6 +379,49 @@ def test_claude_code_local_scope_from_subdirectory(
     assert "Not registered" in _run("uninstall", "--client", "claude-code").output
 
 
+def test_claude_code_local_scope_in_linked_worktree(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    main = isolated_home / "main"
+    linked = isolated_home / "linked"
+    git_dir = main / ".git" / "worktrees" / "linked"
+    git_dir.mkdir(parents=True)
+    (git_dir / "commondir").write_text("../..\n")
+    linked.mkdir()
+    (linked / ".git").write_text(f"gitdir: {git_dir}\n")
+    (isolated_home / ".claude.json").write_text(
+        json.dumps(
+            {
+                "projects": {
+                    str(main): {
+                        "mcpServers": {"gptme": {"type": "stdio", **AGENT_ENTRY}}
+                    },
+                    str(linked): {"hasTrustDialogAccepted": True},
+                }
+            }
+        )
+    )
+    # Claude Code 2.1.333 stores a linked worktree's entry under the main checkout
+    monkeypatch.chdir(linked)
+    result = _install("claude-code", "--scope", "local")
+    assert "Already registered" in result.output
+
+
+def test_claude_code_project_without_git_and_in_submodule(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    plain = isolated_home / "plain"
+    plain.mkdir()
+    monkeypatch.chdir(plain)
+    assert install._claude_code_project() == plain
+
+    sub = isolated_home / "super" / "sub"
+    sub.mkdir(parents=True)
+    (sub / ".git").write_text("gitdir: ../.git/modules/sub\n")
+    monkeypatch.chdir(sub)
+    assert install._claude_code_project() == sub
+
+
 def test_claude_code_failed_update_restores_entry(
     isolated_home: Path,
     fake_claude: Callable[[], list[list[str]]],
@@ -463,6 +506,53 @@ def test_installed_server_is_not_imported_back(
     for client in imports.CLIENTS:
         result = _run("uninstall", "--client", client)
         assert "Removed" in result.output
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "own"),
+    [
+        (SERVER, [], True),
+        ("gptme-mcp-server.exe", ["--profile", "agent"], True),
+        ("gptme-util", ["mcp", "serve", "--tools", "read"], True),
+        ("uvx", ["--from", "gptme", "gptme-mcp-server"], True),
+        ("/bin/uvx", ["--from=gptme", "gptme-mcp-server@1.2"], True),
+        ("uv", ["tool", "run", "--from", "gptme", "gptme-mcp-server"], True),
+        ("pipx", ["run", "--spec", "gptme", "gptme-util", "mcp", "serve"], True),
+        ("npx", ["@mcp/server-filesystem", "/srv/gptme-mcp-server"], False),
+        ("cat", ["gptme-mcp-server"], False),
+        ("gptme-util", ["mcp", "list"], False),
+        ("uvx", ["other", "gptme-mcp-server"], False),
+        ("uvx", ["--from", "gptme-mcp-server", "other"], False),
+        ("uvx", ["--unknown", "gptme-mcp-server"], False),
+        ("uvx", [], False),
+        ("", ["gptme-mcp-server"], False),
+    ],
+)
+def test_only_entries_that_run_gptme_are_ours(command: str, args: list[str], own: bool):
+    assert install._runs_gptme({"command": command, "args": args}) is own
+
+
+@pytest.mark.parametrize("client", ["cursor", "codex"])
+@pytest.mark.parametrize("verb", ["install", "uninstall"])
+def test_concurrent_change_is_not_overwritten(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, client: str, verb: str
+):
+    if verb == "uninstall":
+        _install(client)
+    path = _path(isolated_home, client)
+    changed = '{"theirs": 1}' if client == "cursor" else "theirs = 1\n"
+    read = install._read_text
+
+    def read_then_change(p: Path) -> str:
+        text = read(p)
+        _write(p, changed)
+        return text
+
+    monkeypatch.setattr(install, "_read_text", read_then_change)
+    result = _run(verb, "--client", client)
+    assert result.exit_code == 1
+    assert "changed meanwhile" in result.output
+    assert path.read_text() == changed
 
 
 # --- server_command -----------------------------------------------------------
