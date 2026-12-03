@@ -115,13 +115,16 @@ substituted from the environment. URL userinfo and credential-named query
 parameters are masked too. Nothing else inside a longer argument is masked, and
 neither is the command itself, the operand of a code flag such as ``-c`` or
 ``-e``, or a value containing one of ``( ) ; { } | & $`` or a backtick. The
-preview can therefore show a secret rather than hide code. Environment values
-containing the workspace path stay visible too, even for credential-like names
-such as ``GIT_ASKPASS`` or substituted runtime options such as ``NODE_OPTIONS``:
-these can select code to execute. Known execution settings (including
-``NODE_OPTIONS``, ``PYTHONPATH`` and askpass programs) stay visible even when
-using relative paths. Generated Claude plugin paths stay readable
-before the directories exist.
+preview can therefore show a secret rather than hide code. For the same reason a
+substituted value stays visible when it reads as a relative path or code file
+name, or when it is what an interpreter or package runner (``node``,
+``python``, ``npx``, ``uv run`` and the like) is asked to run. Environment
+settings that make a process load or execute code, such as ``NODE_OPTIONS``,
+``JAVA_TOOL_OPTIONS``, ``PYTHONPATH``, ``BASH_ENV``, ``LD_*``, ``DYLD_*`` and
+askpass programs, are never masked, including any credentials inside them. Other
+environment values containing the workspace path stay visible too, even for
+credential-like names. Generated Claude plugin paths stay readable before the
+directories exist.
 ``gptme-util mcp list --json`` is
 the machine-readable form: names, types and sources only, no commands, env,
 headers or URLs, and it does not connect. A server defined in gptme's own config

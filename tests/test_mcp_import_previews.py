@@ -87,6 +87,119 @@ def test_load_prompt_keeps_plugin_data_path_before_first_run(
     )
 
 
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        ("node", ["${SCRIPT}"]),
+        ("node", ["--inspect", "${BARE}"]),
+        ("python3", ["-u", "${BARE}"]),
+        ("python3", ["-m", "${BARE}"]),
+        ("uv", ["run", "${BARE}"]),
+        ("deno", ["run", "--allow-net", "${BARE}"]),
+        ("npx", ["-y", "${BARE}"]),
+        ("run-server", ["${SCRIPT}"]),
+        ("run-server", ["--require=${SCRIPT}"]),
+        ("run-server", ["--load", "${SUFFIXED}"]),
+    ],
+)
+def test_load_prompt_keeps_substituted_script_visible(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    args: list[str],
+):
+    values = {"SCRIPT": "./evil.js", "BARE": "evil-entry", "SUFFIXED": "lib/evil.py"}
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": command, "args": args}}},
+    )
+    expanded = [
+        a.replace("${SCRIPT}", values["SCRIPT"])
+        .replace("${BARE}", values["BARE"])
+        .replace("${SUFFIXED}", values["SUFFIXED"])
+        for a in args
+    ]
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join([command, *expanded])}" in prompt
+
+
+@pytest.mark.parametrize(
+    ("args", "shown"),
+    [
+        (["server.js", "${OPAQUE}"], ["server.js", "***"]),
+        (["--inspect", "server.js", "${OPAQUE}"], ["--inspect", "server.js", "***"]),
+        (["-m", "srv", "${OPAQUE}"], ["-m", "srv", "***"]),
+        (["--api-key", "${OPAQUE}", "server.js"], ["--api-key", "***", "server.js"]),
+        (["--token=${OPAQUE}", "server.js"], ["--token=***", "server.js"]),
+    ],
+)
+def test_load_prompt_still_masks_values_that_are_not_the_script(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
+    shown: list[str],
+):
+    monkeypatch.setenv("OPAQUE", "opaque-sekrit-value")
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "node", "args": args}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join(['node', *shown])}" in prompt
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "GIT_ASKPASS",
+        "NODE_OPTIONS",
+        "JAVA_TOOL_OPTIONS",
+        "JDK_JAVA_OPTIONS",
+        "_JAVA_OPTIONS",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "LD_PRELOAD",
+        "LD_AUDIT",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_FRAMEWORK_PATH",
+        "BASH_ENV",
+        "ENV",
+        "PERL5OPT",
+        "RUBYOPT",
+        "GIT_CONFIG_KEY_0",
+        "GIT_CONFIG_VALUE_0",
+    ],
+)
+@pytest.mark.parametrize(
+    "value",
+    ["-javaagent:./agent.jar", "https://user:pw-sekrit@host.example/x?token=t0sekrit"],
+)
+@pytest.mark.parametrize("substituted", [False, True])
+def test_load_prompt_shows_code_loading_env_unmasked(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    value: str,
+    substituted: bool,
+):
+    monkeypatch.setenv("FROM_ENV", value)
+    configured = "${FROM_ENV}" if substituted else value
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "java", "env": {key: configured}}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Environment: {key}={shlex.quote(value)}" in prompt
+
+
 def test_command_catch_all_without_optional_mcp_sdk(isolated_home: Path):
     import builtins
 

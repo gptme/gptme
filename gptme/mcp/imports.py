@@ -58,6 +58,7 @@ import tomllib
 
 from ..config.models import MCPServerConfig
 from ..config.trust import sanitize_for_prompt
+from .launch_code import is_code_env, is_script_path, script_args
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -1132,12 +1133,14 @@ def _mask_value(value: str) -> str:
 def _mask_argument(arg: str, substituted: frozenset[str]) -> str:
     """Mask ``arg`` if it is, as a whole, a labelled or substituted value."""
     if arg in substituted:
-        return _mask_value(arg)
+        return arg if is_script_path(arg) else _mask_value(arg)
     m = _INLINE_PAIR_RE.fullmatch(arg)
     if not m:
         return arg
     label, value = m[1], m[2]
     if value in substituted:
+        if is_script_path(value) and not _CREDENTIAL_NAME_RE.search(label):
+            return arg
         return label + _mask_value(value)
     if label == "--env=":
         return label + _mask_argument(value, substituted)
@@ -1162,18 +1165,20 @@ def _shown_args(
     after a credential-named flag, or one that is itself a labelled or
     substituted value. A value found there is never replaced anywhere else,
     nothing is masked inside a longer argument except URL credentials, and the
-    operand of a code flag is not treated as a value.
+    operand of a code flag is not treated as a value. Neither is what an
+    interpreter is asked to run, even if it was substituted.
     """
     container = Path(command).stem in _CONTAINER_RUNNERS
+    runs = script_args(command, args)
     shown = []
     previous = ""
-    for arg in args:
+    for index, arg in enumerate(args):
         if _CODE_FLAG_RE.fullmatch(previous) and not (container and previous == "-e"):
             value = arg
         elif _CREDENTIAL_FLAG_RE.fullmatch(previous) and not arg.startswith("--"):
             value = _mask_value(arg)
         else:
-            value = _mask_argument(arg, substituted)
+            value = _mask_argument(arg, frozenset() if index < runs else substituted)
         value = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
         # a newline or escape sequence must not redraw the prompt
         shown.append(sanitize_for_prompt(value))
@@ -1229,57 +1234,37 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
         lines.append(f"Command: {shlex.join(argv)}")
     if server.env:
         # values can change what runs (PYTHONPATH, NODE_OPTIONS): show those
-        # that point into the workspace or that this load sets
+        # that do, point into the workspace or that this load sets
         workspace = _session_workspace(config).absolute()
         root = str(workspace) if workspace.parent != workspace else None
         entries = []
         for key, value in server.env.items():
-            # Workspace paths may execute code even when their names look like
-            # credentials (GIT_ASKPASS). Substituted runtime options can too.
-            workspace_value = root is not None and root in value
-            plugin_path = key in {
-                "CLAUDE_PLUGIN_ROOT",
-                "CLAUDE_PLUGIN_DATA",
-                "CLAUDE_PROJECT_DIR",
-            }
-            execution_env = key in {
-                "GIT_ASKPASS",
-                "SSH_ASKPASS",
-                "GIT_SSH",
-                "GIT_SSH_COMMAND",
-                "NODE_OPTIONS",
-                "PYTHONPATH",
-                "PYTHONSTARTUP",
-                "LD_PRELOAD",
-                "LD_LIBRARY_PATH",
-                "DYLD_INSERT_LIBRARIES",
-                "RUBYOPT",
-                "PERL5OPT",
-                "BASH_ENV",
-                "ENV",
-                "PATH",
-            }
-            visible = (
-                "env" in changed or workspace_value or plugin_path or execution_env
-            )
-            if _CREDENTIAL_NAME_RE.search(key) and not (
-                workspace_value or execution_env
-            ):
-                visible = bool(_CODE_CHARS_RE.search(value))
-            if visible:
+            if is_code_env(key):
+                # never masked, whatever the name or origin suggests
+                text = value
+            else:
+                # a workspace path may be code even under a credential-like name
+                workspace_value = root is not None and root in value
+                plugin_path = key in {
+                    "CLAUDE_PLUGIN_ROOT",
+                    "CLAUDE_PLUGIN_DATA",
+                    "CLAUDE_PROJECT_DIR",
+                }
+                visible = "env" in changed or workspace_value or plugin_path
+                if _CREDENTIAL_NAME_RE.search(key) and not workspace_value:
+                    visible = bool(_CODE_CHARS_RE.search(value))
+                if not visible:
+                    entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
+                    continue
                 text = (
                     _mask_value(value)
-                    if value in substituted
-                    and not (workspace_value or plugin_path or execution_env)
+                    if value in substituted and not (workspace_value or plugin_path)
                     else value
                 )
                 text = _URL_RE.sub(lambda m: _mask_url(m[0]), text)
-                entries.append(
-                    f"{sanitize_for_prompt(key)}="
-                    f"{shlex.quote(sanitize_for_prompt(text))}"
-                )
-            else:
-                entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
+            entries.append(
+                f"{sanitize_for_prompt(key)}={shlex.quote(sanitize_for_prompt(text))}"
+            )
         lines.append(f"Environment: {', '.join(entries)}")
     return "\n".join(lines)
 
