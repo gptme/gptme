@@ -109,6 +109,8 @@ class FileTokenStorage(TokenStorage):
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        # The client this session's tokens belong to.
+        self._client_id: str | None = None
 
     def _read(self) -> dict:
         try:
@@ -163,6 +165,13 @@ class FileTokenStorage(TokenStorage):
             return None
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
+        stored = self._read().get("client_info")
+        stored_id = stored.get("client_id") if isinstance(stored, dict) else None
+        if self._client_id and stored_id and stored_id != self._client_id:
+            # Another session registered again; tokens are bound to their client,
+            # so ours would not work with the stored registration.
+            logger.debug("MCP OAuth: registration changed, not caching these tokens")
+            return
         self._write("tokens", tokens.model_dump(mode="json", exclude_none=True))
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
@@ -170,12 +179,15 @@ class FileTokenStorage(TokenStorage):
         if not isinstance(raw, dict):
             return None
         try:
-            return OAuthClientInformationFull.model_validate(raw)
+            info = OAuthClientInformationFull.model_validate(raw)
+            self._client_id = info.client_id
+            return info
         except ValidationError:
             logger.warning(f"MCP OAuth: ignoring malformed client info in {self.path}")
             return None
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
+        self._client_id = client_info.client_id
         self._write(
             "client_info", client_info.model_dump(mode="json", exclude_none=True)
         )

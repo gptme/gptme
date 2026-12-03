@@ -537,8 +537,11 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-def test_new_session_listens_on_the_registered_port(tmp_path: Path):
+def test_new_session_listens_on_the_registered_port(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     """The stored registration names a port the server may match exactly (#5163)."""
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
     port = _free_port()
     _store_registration(tmp_path, port)
     handler = build_oauth_provider("demo", URL, config_dir=tmp_path)
@@ -568,6 +571,26 @@ def test_registered_port_ignores_unusable_redirect_uris(tmp_path: Path, uri: obj
     assert FileTokenStorage(path).registered_port() is None
 
 
+def test_tokens_of_a_replaced_registration_are_not_cached(tmp_path: Path):
+    """A refresh in an older session must not pair its tokens with a new client."""
+
+    async def run() -> None:
+        path = tmp_path / "t.json"
+        old, new = FileTokenStorage(path), FileTokenStorage(path)
+        await old.set_client_info(_client_info())
+        await old.set_tokens(_token("old-1"))
+        await new.get_client_info()
+        fresh = _client_info().model_copy(update={"client_id": "client-2"})
+        await new.set_client_info(fresh)
+        await new.set_tokens(_token("new-1"))
+        await old.set_tokens(_token("old-2"))
+        stored = await FileTokenStorage(path).get_tokens()
+        assert stored is not None
+        assert stored.access_token == "new-1"
+
+    asyncio.run(run())
+
+
 def test_two_sessions_never_share_the_registered_port():
     first = LoopbackReceiver()
     try:
@@ -588,6 +611,7 @@ def test_taken_registered_port_registers_again(
     """A server matching redirect URIs exactly still authorizes on another port."""
     import httpx
 
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
     blocker = LoopbackReceiver()
     port = urlsplit(blocker.redirect_uri).port
     assert port is not None
