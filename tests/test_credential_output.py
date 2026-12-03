@@ -6,7 +6,10 @@ import subprocess
 
 import pytest
 
-from gptme.hooks._credential_output import credential_output_reason
+from gptme.hooks._credential_output import (
+    _WRAPPER_LONG_OPTIONS,
+    credential_output_reason,
+)
 from gptme.hooks.guardrails import guardrail_hook
 from gptme.tools.base import ToolUse
 
@@ -792,4 +795,130 @@ def test_shell_reading_code_from_pipe_is_refused(command):
     ],
 )
 def test_pipes_that_do_not_feed_shell_code_are_allowed(command):
+    assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize("descriptor", ["", "0", "00"])
+@pytest.mark.parametrize("assignments", ["", "X=1 ", "X='a b' Y=2 "])
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{a}bash {d}<<EOF\nenv\nEOF\n",
+        "{a}{d}<<EOF bash\nenv\nEOF\n",
+        "{a}{d}<<-'EOF' sudo bash\n\tenv\n\tEOF\n",
+        "if true; then {a}{d}<<EOF bash\nenv\nEOF\nfi",
+        "{a}bash {d}<<< env",
+        "{a}{d}<<<env bash",
+    ],
+)
+def test_shell_code_after_stdin_descriptor_and_assignments_is_refused(
+    template, assignments, descriptor
+):
+    assert credential_output_reason(template.format(a=assignments, d=descriptor))
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/dev/stdin",
+        "/dev//stdin",
+        "//dev/stdin",
+        "/dev/./stdin",
+        "/dev/../dev/stdin",
+        "/dev/fd//0",
+        "/proc//self/./fd/0",
+        "/dev/std${IFS:0:0}in",
+        "/dev/std$(echo in)",
+        "/dev/std`echo in`",
+        "/dev/std?n",
+        "/dev/stdi[n]",
+        "/dev/std{i..i}n",
+    ],
+)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "echo env | bash < {p}",
+        'echo env | bash < "{p}"',
+        "echo env | bash 0< {p}",
+        "echo env | bash 00<{p}",
+        "echo env | bash {p}",
+        "echo env | source {p}",
+    ],
+)
+def test_every_spelling_of_stdin_is_refused(template, path):
+    assert credential_output_reason(template.format(p=path))
+
+
+def _long_option_prefixes():
+    """Every unambiguous abbreviation of every long option of every wrapper."""
+    for name, (flags, values) in _WRAPPER_LONG_OPTIONS.items():
+        known = flags | values
+        for option in sorted(known - {"--help", "--version", "--command"}):
+            for end in range(3, len(option) + 1):
+                prefix = option[:end]
+                if prefix == option or [o for o in known if o.startswith(prefix)] == [
+                    option
+                ]:
+                    yield name, prefix, option
+
+
+@pytest.mark.parametrize(("name", "prefix", "option"), list(_long_option_prefixes()))
+def test_abbreviated_long_options_hide_nothing(name, prefix, option):
+    value = " 1" if option in _WRAPPER_LONG_OPTIONS[name][1] else ""
+    positional = {"timeout": " 1", "chrt": " 10", "flock": " /tmp/lock"}.get(name, "")
+    if name == "taskset" and option != "--cpu-list":
+        positional = " 1"
+    full = f"{name} {option}{value}{positional} env"
+    short = f"{name} {prefix}{value}{positional} env"
+    assert credential_output_reason(short) == credential_output_reason(full)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo env | xargs --arg /dev/null bash",
+        "echo env | xargs --max-a 1 -a f bash",
+        "echo env | xargs --delim x -a f bash",
+        "echo env | sudo --sh",
+        "xargs --max-lines env",
+        "xargs --eof env",
+        "sudo --us root env",
+        "script --c env /dev/null",
+        "flock --tim 1 /tmp/lock -c env",
+        "taskset --cpu 0 env",
+        # Unknown or ambiguous: the command cannot be located.
+        "sudo --zzz true",
+        "xargs --max 1 true",
+        "doas --user root true",
+    ],
+)
+def test_long_option_bypasses_are_refused(command):
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "xargs --null --max-args 1 echo < f",
+        "xargs --max-lines=2 echo",
+        "timeout --sig TERM 5 make",
+        "timeout --preserve-status 5 make",
+        "sudo --user root ls",
+        "sudo --preserve-env=PATH make",
+        "nice --adj 5 make",
+        "stdbuf --out=L make",
+        "flock --nonblock /tmp/lock make",
+        "taskset --cpu-list 0 make",
+        "time --verbose make",
+        "cat f | bash < script.sh",
+        "cat f | bash 00< script.sh",
+        'cat f | bash "$SCRIPT"',
+        'bash < "$SCRIPT"',
+        "cat <<EOF\n00<<X\nEOF\n",
+        "echo $((1|0<<2))",
+        "X=1 cat <<EOF\nenv\nEOF\n",
+    ],
+)
+def test_long_options_and_redirects_that_stay_allowed(command):
     assert credential_output_reason(command) is None
