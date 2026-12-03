@@ -1059,11 +1059,13 @@ _INLINE_PAIR_RE = re.compile(r"(-[^=\s]*=|[\w-]+(?:=|:\s*))(.*)", re.DOTALL)
 _AUTH_SCHEME_RE = re.compile(r"^(?:bearer|basic|token)\s+", re.IGNORECASE)
 # Only flags that plausibly take a credential value, not boolean auth switches
 # or substring matches such as "monkey". Ambiguous flags stay visible.
-# The flag has to end in the credential word ("--api-key", "--apiKey",
-# "--clientsecret"), which leaves "--monkey-patch" or "--token-file" alone.
+# Use known credential prefixes, not arbitrary words ending in "key" or "auth":
+# "--api-key", "--apiKey" and "--clientsecret" qualify, "--monkey", "--sort-key"
+# and "--noauth" do not. Inline and separate flag values use the same matcher.
 _CREDENTIAL_FLAG_RE = re.compile(
-    r"-{1,2}(?!-|(?:no|skip|disable|enable|require|use)(?:[-_]|(?-i:[A-Z])))"
-    r"[\w-]*(?:(?<=[-_])pass|password|passwd|passphrase|pwd|secret|token|key|auth|"
+    r"-{1,2}(?:(?:api|access|refresh|auth|client|consumer|db|database|session|"
+    r"user|service|account|private)[-_]?)*"
+    r"(?:pass|password|passwd|passphrase|pwd|secret|token|key|auth|"
     r"authorization|cookie|credential)s?"
     r"(?:[-_]?(?:token|key|secret|value|password|id))?",
     re.IGNORECASE,
@@ -1128,7 +1130,10 @@ def _mask_argument(arg: str) -> str:
     label, value = m[1], m[2]
     if label in {"--env=", "--header="}:
         return label + _mask_argument(value)
-    if not _CREDENTIAL_NAME_RE.search(label):
+    if label.startswith("-"):
+        if not _CREDENTIAL_FLAG_RE.fullmatch(label[:-1]):
+            return arg
+    elif not _CREDENTIAL_NAME_RE.search(label):
         return arg
     # without a flag, something with spaces may be a command line, which has to
     # stay visible ("API_KEY=x ./run.sh" given to ssh)

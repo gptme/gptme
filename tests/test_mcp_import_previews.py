@@ -119,6 +119,13 @@ def test_load_prompt_keeps_execution_environment_visible(
         "--disable-token-check",
         "--monkey-patch",
         "--bypass",
+        "--noauth",
+        "--notoken",
+        "--monkey",
+        "--hotkey",
+        "--turnkey",
+        "--sort-key",
+        "--partition-key",
     ],
 )
 @pytest.mark.parametrize("operand", ["./server.js", "--allow-write"])
@@ -131,6 +138,34 @@ def test_load_prompt_keeps_boolean_flag_operands_visible(
     )
 
     assert f"Command: {shlex.join(['node', flag, operand])}" in _load_prompt(
+        _config_with([]), "load s"
+    )
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "--token-command",
+        "--monkey-patch",
+        "--keymap",
+        "--auth-hook",
+        "--monkey",
+        "--sort-key",
+        "--noauth",
+    ],
+)
+@pytest.mark.parametrize("inline", [False, True])
+def test_load_prompt_keeps_ambiguous_flag_values_visible(
+    isolated_home: Path, flag: str, inline: bool
+) -> None:
+    value = "./launch-script"
+    args = [f"{flag}={value}"] if inline else [flag, value]
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "args": args}}},
+    )
+
+    assert f"Command: {shlex.join(['run-server', *args])}" in _load_prompt(
         _config_with([]), "load s"
     )
 
@@ -321,15 +356,20 @@ def test_load_prompt_shows_code_loading_env_unmasked(
         "--db-pass",
     ],
 )
-def test_load_prompt_masks_credential_flag_spellings(isolated_home: Path, flag: str):
+@pytest.mark.parametrize("inline", [False, True])
+def test_load_prompt_masks_credential_flag_spellings(
+    isolated_home: Path, flag: str, inline: bool
+) -> None:
+    args = [f"{flag}=sekrit123"] if inline else [flag, "sekrit123"]
+    shown = [f"{flag}=***"] if inline else [flag, "***"]
     _write_json(
         isolated_home / ".claude.json",
-        {"mcpServers": {"s": {"command": "run-server", "args": [flag, "sekrit123"]}}},
+        {"mcpServers": {"s": {"command": "run-server", "args": args}}},
     )
 
     prompt = _load_prompt(_config_with([]), "load s")
 
-    assert f"Command: {shlex.join(['run-server', flag, '***'])}" in prompt
+    assert f"Command: {shlex.join(['run-server', *shown])}" in prompt
 
 
 @pytest.mark.parametrize(
