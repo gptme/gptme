@@ -647,7 +647,10 @@
             </div>
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#configuration">Configuration</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#configuration">Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#servers-from-other-mcp-clients">Servers from other MCP clients</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#management-tool">Management Tool</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#commands">Commands</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#configuration-options">Configuration Options</a></li>
@@ -735,6 +738,53 @@ command or URL (credentials in an HTTP URL — userinfo and query/fragment
 parameter values — are redacted). Declining or
 supplying no input skips the connection; <code class="docutils literal notranslate"><span class="pre">mcp</span> <span class="pre">test</span></code> exits unsuccessfully. Connecting to a stdio server runs its configured command,
 so approve only project servers you trust.</p>
+<section id="servers-from-other-mcp-clients">
+<h3>Servers from other MCP clients<a class="headerlink" href="#servers-from-other-mcp-clients" title="Link to this heading">#</a></h3>
+<p>If you already configured MCP servers in another client, gptme finds them
+without any extra setup. It reads:</p>
+<ul class="simple">
+<li><p><strong>Claude Code</strong>: user-scope servers in <code class="docutils literal notranslate"><span class="pre">~/.claude.json</span></code> (or
+<code class="docutils literal notranslate"><span class="pre">$CLAUDE_CONFIG_DIR/.claude.json</span></code>) and local-scope servers for the current
+workspace. Servers you disabled for the project in Claude Code’s <code class="docutils literal notranslate"><span class="pre">/mcp</span></code> are
+skipped.</p></li>
+<li><p><strong>Codex</strong>: <code class="docutils literal notranslate"><span class="pre">[mcp_servers]</span></code> in <code class="docutils literal notranslate"><span class="pre">~/.codex/config.toml</span></code> (or <code class="docutils literal notranslate"><span class="pre">$CODEX_HOME</span></code>),
+including <code class="docutils literal notranslate"><span class="pre">bearer_token_env_var</span></code> and <code class="docutils literal notranslate"><span class="pre">env_http_headers</span></code>.</p></li>
+<li><p><strong>Cursor</strong>: <code class="docutils literal notranslate"><span class="pre">~/.cursor/mcp.json</span></code>.</p></li>
+<li><p><strong>Claude Desktop</strong>: <code class="docutils literal notranslate"><span class="pre">claude_desktop_config.json</span></code> in the platform config
+directory.</p></li>
+</ul>
+<p>These servers are <strong>discovered, not started</strong>. They never connect when gptme
+starts; they are listed by <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">list</span></code> and <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">list</span></code> with the
+file they came from, and connect only when you load one with
+<code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">load</span> <span class="pre">&lt;name&gt;</span></code> (which also works when <code class="docutils literal notranslate"><span class="pre">[mcp]</span> <span class="pre">enabled</span> <span class="pre">=</span> <span class="pre">false</span></code>) or check
+it with <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">test</span> <span class="pre">&lt;name&gt;</span></code>. A server defined in gptme’s own config
+always wins over one with the same name from another client, and gptme’s own
+MCP server is never imported into itself. Imported entries are kept in memory
+only: gptme does not copy them, or any secrets in their <code class="docutils literal notranslate"><span class="pre">env</span></code> or
+<code class="docutils literal notranslate"><span class="pre">headers</span></code>, into its config or conversation files.</p>
+<p>Some things do not carry over:</p>
+<ul class="simple">
+<li><p><strong>Logins.</strong> An HTTP server that another client signed in to with OAuth
+(for example one added with <code class="docutils literal notranslate"><span class="pre">claude</span> <span class="pre">mcp</span> <span class="pre">add</span> <span class="pre">--transport</span> <span class="pre">http</span></code>) goes
+through gptme’s own OAuth flow (see <em>OAuth for HTTP servers</em> below) the first time it is loaded.
+gptme does not read other clients’ stored tokens.</p></li>
+<li><p><strong>claude.ai connectors</strong> (Gmail, Google Drive, …) belong to your claude.ai
+account rather than a local config file, so they cannot be imported.</p></li>
+<li><p><strong>Project files</strong> a repository can ship, such as Claude Code’s
+<code class="docutils literal notranslate"><span class="pre">.mcp.json</span></code> or Cursor’s <code class="docutils literal notranslate"><span class="pre">.cursor/mcp.json</span></code>, are not imported. Use a
+<code class="docutils literal notranslate"><span class="pre">gptme.toml</span></code> <code class="docutils literal notranslate"><span class="pre">[mcp]</span></code> section, which goes through project trust.</p></li>
+<li><p>Claude Code plugin servers, WebSocket servers and <code class="docutils literal notranslate"><span class="pre">headersHelper</span></code> are not
+supported yet.</p></li>
+</ul>
+<p>Set <code class="docutils literal notranslate"><span class="pre">GPTME_MCP_IMPORT</span></code> (environment, or <code class="docutils literal notranslate"><span class="pre">MCP_IMPORT</span></code> under <code class="docutils literal notranslate"><span class="pre">[env]</span></code> in
+<code class="docutils literal notranslate"><span class="pre">config.toml</span></code>) to control this: <code class="docutils literal notranslate"><span class="pre">0</span></code> turns importing off, <code class="docutils literal notranslate"><span class="pre">1</span></code> (or unset)
+imports from every client, and a
+comma-separated list such as <code class="docutils literal notranslate"><span class="pre">claude-code,codex</span></code> limits it to those clients
+(<code class="docutils literal notranslate"><span class="pre">claude-code</span></code>, <code class="docutils literal notranslate"><span class="pre">codex</span></code>, <code class="docutils literal notranslate"><span class="pre">cursor</span></code>, <code class="docutils literal notranslate"><span class="pre">claude-desktop</span></code>).</p>
+<p>Note that the per-server <code class="docutils literal notranslate"><span class="pre">enabled</span> <span class="pre">=</span> <span class="pre">false</span></code> setting works the same way for
+gptme’s own servers: a disabled server does not connect at startup, and
+<code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">load</span> <span class="pre">&lt;name&gt;</span></code> starts it on demand.</p>
+</section>
 </section>
 <section id="management-tool">
 <h2>Management Tool<a class="headerlink" href="#management-tool" title="Link to this heading">#</a></h2>
@@ -908,7 +958,7 @@ gptme-util<span class="w"> </span>mcp<span class="w"> </span>info<span class="w"
 <section id="gptme-as-an-mcp-server">
 <h2>gptme as an MCP Server<a class="headerlink" href="#gptme-as-an-mcp-server" title="Link to this heading">#</a></h2>
 <p>gptme can expose its own tools (shell, Python REPL, file read/save, browser, etc.) as an MCP server so that Claude Desktop, Cursor, and other MCP clients can use them directly.</p>
-<p>Quick start for Claude Desktop — add to <code class="docutils literal notranslate"><span class="pre">~/.claude/claude_desktop_config.json</span></code>:</p>
+<p>Quick start for Claude Desktop — add to <code class="docutils literal notranslate"><span class="pre">claude_desktop_config.json</span></code> (<code class="docutils literal notranslate"><span class="pre">~/Library/Application</span> <span class="pre">Support/Claude/</span></code> on macOS, <code class="docutils literal notranslate"><span class="pre">%APPDATA%\Claude</span></code> on Windows):</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
 <span class="w">  </span><span class="nt">"mcpServers"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nt">"gptme"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
@@ -1005,7 +1055,10 @@ across multiple tool calls.</p>
   </div>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#configuration">Configuration</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#configuration">Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#servers-from-other-mcp-clients">Servers from other MCP clients</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#management-tool">Management Tool</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#commands">Commands</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#configuration-options">Configuration Options</a></li>

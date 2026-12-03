@@ -667,7 +667,8 @@ Once loaded, server tools are available as <code class="docutils literal notrans
 Use mcp to discover, load, inspect, and manage MCP servers:
 <span class="k">-</span><span class="w"> </span><span class="sb">`/mcp search &lt;capability&gt;`</span> finds new servers
 <span class="k">-</span><span class="w"> </span><span class="sb">`/mcp load &lt;server-name&gt;`</span> loads one
-<span class="k">-</span><span class="w"> </span><span class="sb">`/mcp list`</span> shows what is already loaded
+<span class="k">-</span><span class="w"> </span><span class="sb">`/mcp list`</span> shows what is already loaded, plus servers the user configured
+  in other MCP clients (Claude Code, Codex, ...) that can be loaded by name
 
 Do not use mcp to call loaded tools; invoke them directly as
 <span class="sb">`&lt;server-name&gt;.&lt;tool-name&gt;`</span>.
