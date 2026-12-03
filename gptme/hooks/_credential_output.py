@@ -704,25 +704,38 @@ def _command_string(args: list[str], *, wrapper: str) -> str | None:
     return None
 
 
-def _find_exec_commands(args: list[str]) -> list[list[str]]:
-    """Return the command of every `find -exec ... ;` (or `+`) action."""
-    commands: list[list[str]] = []
+def _find_exec_ranges(args: list[str]) -> list[tuple[int, int]]:
+    """Return argv slices for the commands in `find` execution actions."""
+    spans: list[tuple[int, int]] = []
     index = 0
     while index < len(args):
-        if args[index] in {"-exec", "-execdir", "-ok", "-okdir"}:
-            command: list[str] = []
-            index += 1
-            while index < len(args) and args[index] not in {";", "+"}:
-                command.append(args[index])
+        action = args[index]
+        if action in {"-exec", "-execdir", "-ok", "-okdir"}:
+            start = index = index + 1
+            while index < len(args):
+                if args[index] == ";" or (
+                    args[index] == "+"
+                    and index > start
+                    and args[index - 1] == "{}"
+                    and action in {"-exec", "-execdir"}
+                ):
+                    break
                 index += 1
-            if command:
-                commands.append(command)
+            if start < index:
+                spans.append((start, index))
         index += 1
-    return commands
+    return spans
+
+
+def _find_exec_commands(args: list[str]) -> list[list[str]]:
+    return [args[start:end] for start, end in _find_exec_ranges(args)]
 
 
 def _unwrap(
-    words: list[str], until: Callable[[list[str]], bool] | None = None
+    words: list[str],
+    until: Callable[[list[str]], bool] | None = None,
+    *,
+    keep_find: bool = False,
 ) -> list[str]:
     """Unwrap command/builtin/exec/sudo/env and other runner prefixes.
 
@@ -742,6 +755,8 @@ def _unwrap(
             words = inner
             continue
         if name == "find":
+            if keep_find:
+                return words
             actions = _find_exec_commands(args)
             if len(actions) == 1:
                 words = actions[0]
@@ -1156,8 +1171,8 @@ def _command_reason(
     return None
 
 
-def _prints_secret_expansion(node: "Node") -> bool:
-    pending = list(node.children_by_field_name("argument"))
+def _prints_secret_expansion(arguments: list["Node"]) -> bool:
+    pending = list(arguments)
     while pending:
         child = pending.pop()
         # Substitutions execute their own commands; the main traversal checks
@@ -1177,6 +1192,29 @@ def _prints_secret_expansion(node: "Node") -> bool:
                 return True
         pending.extend(child.named_children)
     return False
+
+
+def _find_print_arguments(args: list[str], arguments: list["Node"]) -> list["Node"]:
+    spans = [
+        (start, end)
+        for start, end in _find_exec_ranges(args)
+        if (action := _unwrap(args[start:end]))
+        and PurePosixPath(action[0]).name in {"echo", "printf"}
+    ]
+    if not spans:
+        return []
+    # Wrappers can remove a prefix; the find operands still form a suffix of
+    # the outer argv. If the AST and lexer disagree, retain the broad check.
+    operands = arguments[-len(args) :]
+    try:
+        if len(operands) != len(args) or any(
+            shlex.split((node.text or b"").decode()) != [word]
+            for node, word in zip(operands, args, strict=True)
+        ):
+            return arguments
+    except ValueError:
+        return arguments
+    return [node for start, end in spans for node in operands[start:end]]
 
 
 def _plain_template(template: list[str]) -> bool:
@@ -1367,7 +1405,9 @@ def credential_output_reason(
             if raw_words and PurePosixPath(raw_words[0]).name == "env":
                 if any(arg.startswith("BASH_XTRACEFD=") for arg in raw_words[1:]):
                     return _REASON
-            words = _unwrap(raw_words)
+            outer = _unwrap(raw_words, keep_find=True)
+            is_find = bool(outer) and PurePosixPath(outer[0]).name == "find"
+            words = _unwrap(outer) if is_find else outer
             ordered_redirects = sorted(
                 [*node.named_children, *redirects], key=lambda child: child.start_byte
             )
@@ -1376,20 +1416,17 @@ def credential_output_reason(
             )
             if reason := _command_reason(words, depth, shell, feeds_code):
                 return reason
-            # A find with several actions stays one `find` word; each action is
-            # a command of its own, so `-exec echo "$API_KEY" \\; -exec true \\;`
-            # still prints the value.
-            actions = (
-                [_unwrap(action) for action in _find_exec_commands(words[1:])]
-                if words and PurePosixPath(words[0]).name == "find"
-                else [words]
-            )
-            if any(
-                action and PurePosixPath(action[0]).name in {"echo", "printf"}
-                for action in actions
-            ) or _parallel_may_print(raw_words):
-                if _prints_secret_expansion(node):
-                    return _REASON
+            arguments = node.children_by_field_name("argument")
+            if is_find:
+                print_args = _find_print_arguments(outer[1:], arguments)
+            elif words and PurePosixPath(words[0]).name in {"echo", "printf"}:
+                print_args = arguments
+            else:
+                print_args = []
+            if _parallel_may_print(raw_words):
+                print_args = arguments
+            if _prints_secret_expansion(print_args):
+                return _REASON
             span = (node.start_byte, node.end_byte, node.type)
             if span not in herestring_overridden:
                 if reason := _herestring_reason(node, words, depth):

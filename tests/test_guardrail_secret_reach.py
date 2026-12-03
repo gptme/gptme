@@ -1597,6 +1597,28 @@ def test_only_directory_operands_take_a_share_of_the_scan_budget(
     assert seen[: len(expected_shares)] == expected_shares
 
 
+def test_read_budget_directory_checks_scale_linearly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    files = [f"notes-{i}.txt" for i in range(100)]
+    for file in files:
+        (tmp_path / file).touch()
+    inspected = set(files)
+    count = 0
+    original_isdir = os.path.isdir
+
+    def isdir(path: str) -> bool:
+        nonlocal count
+        if os.path.basename(path) in inspected:
+            count += 1
+        return original_isdir(path)
+
+    monkeypatch.setattr(os.path, "isdir", isdir)
+    assert _find_secret_path_in_cmd(f"cat {' '.join(files)}") is None
+    assert count <= 2 * len(files)
+
+
 @pytest.mark.parametrize(
     "command",
     [
