@@ -285,6 +285,9 @@ def _extract_message_content(log: list[Message], limit: int = 10) -> str:
     Returns:
         Combined message content string
     """
+    # Context-only hook messages are provider data, not conversation topic.
+    log = [m for m in log if not (m.metadata or {}).get("context_only")]
+
     # Find the first user message (initial prompt sets the session topic)
     first_user_msg = None
     for msg in log:
@@ -433,7 +436,11 @@ def auto_include_lessons_hook(
     try:
         if evidence is not None:
             evidence.intent = next(
-                (m.content for m in reversed(manager.log.messages) if m.role == "user"),
+                (
+                    m.content
+                    for m in reversed(manager.log.messages)
+                    if m.role == "user" and not (m.metadata or {}).get("context_only")
+                ),
                 None,
             )
         for message in _auto_include_lessons(manager, evidence):
