@@ -47,7 +47,7 @@ from ..hooks import HookType, StopPropagation, register_hook
 from ..logmanager import Log
 from ..message import Message
 from ..prompts import _loaded_agent_files_var, find_agent_files_in_tree
-from ..prompts.workspace import _agent_name_of, _nearest_agent_root
+from ..prompts.workspace import _agent_name_of, _nearest_agent_root, read_agent_file
 from ..util.context_dedup import _content_hash
 
 # Prefix used to store content hashes (vs file paths) in _loaded_agent_files_var.
@@ -414,8 +414,8 @@ def inject_agent_instruction_files(
         seen_candidates.add(resolved)
 
         try:
-            content = agent_file.read_text()
-        except OSError as e:
+            content = read_agent_file(agent_file, workspace)
+        except (OSError, UnicodeError) as e:
             logger.warning(f"Could not read agent file {agent_file}: {e}")
             continue
 
@@ -470,7 +470,8 @@ def inject_agent_instruction_files(
             f"# Agent Instructions ({display_path})\n\n"
             f"{content}\n"
             f"</agent-instructions>",
-            files=[agent_file],
+            # Content was captured by read_agent_file; attaching the mutable
+            # pathname would let provider preparation reopen a replacement.
             # Display-only hide: the instructions still reach the LLM, but this
             # injected context message shouldn't clutter the conversation view
             # (it's transient/not persisted, so it otherwise only appeared live
@@ -504,7 +505,9 @@ def on_cwd_changed(
     """
     try:
         new_files = find_agent_files_in_tree(
-            Path(new_cwd), exclude=_get_loaded_files(log)
+            Path(new_cwd),
+            exclude=_get_loaded_files(log),
+            vouching_workspace=workspace,
         )
         if not new_files:
             return
