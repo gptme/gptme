@@ -281,7 +281,8 @@ class ConversationSession(BaseSession):
     @property
     def events_count(self) -> int:
         """Absolute event count (including trimmed events)."""
-        return self._events_offset + len(self.events)
+        with self._events_lock:
+            return self._events_offset + len(self.events)
 
     def get_events_since(self, abs_index: int) -> list[EventType]:
         """Get events from an absolute index (accounting for trimmed events)."""

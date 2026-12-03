@@ -75,6 +75,7 @@ describe('useConversation', () => {
           generating: boolean;
           latestUserTimestamp?: string;
           reconnectAttempt?: number;
+          resumed?: boolean;
           pendingTools: {
             tool_id: string;
             tooluse: { tool: string; content: string };
@@ -381,6 +382,23 @@ describe('useConversation', () => {
     act(() => eventHandlers!.onElicitPending!({ id: 'el-3', type: 'text', prompt: 'Q' }));
     act(() => eventHandlers!.onInterrupted!());
     expect(conversations$.get('chat-placeholder')!.pendingElicitation.get()).toBeNull();
+  });
+
+  it('fetches full history when the reconnect cursor cannot be replayed', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const resync = primaryClient.resyncLogAfterReconnect as jest.Mock;
+    const snapshot = { generating: false, pendingTools: [], resumed: false };
+    act(() => eventHandlers!.onReconnectState!(snapshot));
+    expect(resync).not.toHaveBeenCalled();
+
+    act(() =>
+      eventHandlers!.onReconnectState!({ ...snapshot, resumed: true, reconnectAttempt: 1 })
+    );
+    expect(resync).toHaveBeenLastCalledWith('chat-placeholder');
+
+    act(() => eventHandlers!.onReconnectState!({ ...snapshot, reconnectAttempt: 1 }));
+    expect(resync).toHaveBeenCalledWith('chat-placeholder', { full: true });
   });
 
   it('restores an unanswered elicit request from the reconnect snapshot', async () => {
