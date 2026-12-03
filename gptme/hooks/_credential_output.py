@@ -250,15 +250,16 @@ def _wrapper_command_index(name: str, args: list[str]) -> int | None:
             return i + 1
         if not arg.startswith("-") or arg == "-":
             break
+        if name == "nice" and re.fullmatch(r"-[+-]?[0-9]+", arg):
+            i += 1  # legacy adjustment: `-5`, `--10`, or `-+5`
+            continue
         if arg.startswith("--"):
             resolved = _long_option(name, arg)
             if resolved is None:
                 return _UNKNOWN_OPTION
             i += 2 if resolved[1] else 1
             continue
-        if name == "nice" and arg[1:].isdigit():
-            i += 1  # legacy `nice -5 cmd`
-            continue
+
         # Walk the cluster: the first value-taking letter ends it, taking the
         # rest of the word (`sudo -uroot`) or, if last, the next word.
         step = 1
@@ -951,7 +952,9 @@ def _takes_pipe(words: list[str]) -> bool:
         forwards = {"--pipe", "--spreadstdin", "--pipepart", "--pipe-part"}
         if {option for option, _ in options} & forwards:
             return False
-        return bool(template) and not template[0].startswith("{")
+        # Use the same command-input decision as the unwrapper, including
+        # custom `-I`/`-i` replacement strings, not just `{}`.
+        return bool(template) and _unwrap_parallel(args) != ["sh"]
     return False
 
 
