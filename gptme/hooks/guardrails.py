@@ -350,6 +350,79 @@ def _substitution_read_secret(cmd: str, workspace: Path | None) -> str | None:
     return None
 
 
+_BRACE_LIMIT = 64
+
+
+def _brace_expand(word: str) -> list[str]:
+    """Bash brace expansion of ``word``: ``{a,b}`` lists and ``{x..y}`` ranges.
+
+    Runs on the dequoted word, so a quoted brace is also expanded; for a
+    secret-path check that only fails closed. ``${...}`` is a parameter, not a
+    brace. Stops at ``_BRACE_LIMIT`` results.
+    """
+    start = 0
+    while (open_at := word.find("{", start)) >= 0:
+        close_at = _brace_close(word, open_at)
+        if close_at < 0:
+            return [word]
+        options = None
+        if open_at == 0 or word[open_at - 1] != "$":
+            options = _brace_options(word[open_at + 1 : close_at])
+        if options is None:
+            start = open_at + 1
+            continue
+        prefix, suffix = word[:open_at], word[close_at + 1 :]
+        out: list[str] = []
+        for option in options:
+            out.extend(_brace_expand(prefix + option + suffix))
+            if len(out) >= _BRACE_LIMIT:
+                return out[:_BRACE_LIMIT]
+        return out
+    return [word]
+
+
+def _brace_close(word: str, open_at: int) -> int:
+    """Index of the ``}`` matching the ``{`` at ``open_at``, or -1."""
+    depth = 0
+    for i in range(open_at, len(word)):
+        if word[i] == "{":
+            depth += 1
+        elif word[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _brace_options(body: str) -> list[str] | None:
+    """The alternatives of one brace body, or None if it is not an expansion."""
+    parts: list[str] = []
+    depth = 0
+    last = 0
+    for i, char in enumerate(body):
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(body[last:i])
+            last = i + 1
+    if parts:
+        return [*parts, body[last:]]
+    m = re.fullmatch(r"(-?\d+|[a-zA-Z])\.\.(-?\d+|[a-zA-Z])", body)
+    if m is None:
+        return None
+    a, b = m.groups()
+    if a.lstrip("-").isdigit() and b.lstrip("-").isdigit():
+        lo, hi = int(a), int(b)
+        step = 1 if hi >= lo else -1
+        return [str(n) for n in range(lo, hi + step, step)][:_BRACE_LIMIT]
+    if a.isalpha() and b.isalpha():
+        step = 1 if ord(b) >= ord(a) else -1
+        return [chr(c) for c in range(ord(a), ord(b) + step, step)]
+    return None
+
+
 def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | None:
     """Return the first token in ``cmd`` that looks like a secret path, or None."""
     import shlex
@@ -374,6 +447,16 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
 
     for operand, is_operand in _shell_words(tokens):
         token = operand.strip("'\"")
+        # Brace expansion is as static as the globs checked below:
+        # `cat ~/.{aws,x}/config` reads ~/.aws/config.
+        if "{" in token:
+            for variant in _brace_expand(token):
+                # An option carries its path after '=' (`--key=~/.{aws,x}/c`).
+                value = (
+                    variant.split("=", 1)[-1] if variant.startswith("-") else variant
+                )
+                if variant != token and value and _is_secret_path(value, workspace):
+                    return token
         # Option flags: check a value carried after '='
         # (`python script.py --aws_key=~/.aws/credentials`).
         if token.startswith("-"):
