@@ -289,7 +289,7 @@ def test_failed_repair_rejects_instead_of_admitting_history(client):
     session = SessionManager.create_session(conversation_id)
     before = LogManager.load(conversation_id, lock=False).log.messages
     with patch(
-        "gptme.server.session_step._close_revoked_calls",
+        "gptme.logmanager.LogManager.map_logs",
         side_effect=OSError("storage unavailable"),
     ):
         response = client.post(
@@ -318,12 +318,12 @@ def test_live_pending_call_is_not_repaired(client):
     )
     try:
         with SessionManager.conversation_lock(conversation_id):
-            assert not _repair_dangling_calls(conversation_id, owner, "main")
+            assert not _repair_dangling_calls(conversation_id, "main")
         owner.pending_tools.clear()
         owner._executing_tools.add("b")
         owner._executing_tool_branches["b"] = "main"
         with SessionManager.conversation_lock(conversation_id):
-            assert not _repair_dangling_calls(conversation_id, owner, "main")
+            assert not _repair_dangling_calls(conversation_id, "main")
     finally:
         owner.pending_tools.clear()
         owner._executing_tools.clear()
@@ -397,6 +397,118 @@ def test_answered_history_is_not_rewritten(client):
     LogManager.load(conversation_id, lock=False).map_logs(
         lambda msgs: msgs[:-1] + [Message("system", "b", call_id="call_b"), msgs[-1]]
     )
-    with patch("gptme.server.session_step._close_revoked_calls") as close:
+    # Some tools return several results per call; that is not a displaced turn.
+    _append_turn(
+        conversation_id,
+        Message("assistant", CALLS, metadata={"tool_format": "tool"}),
+        Message("system", "a1", call_id="call_a"),
+        Message("system", "a2", call_id="call_a"),
+        Message("system", "b", call_id="call_b"),
+    )
+    with patch("gptme.logmanager.LogManager.map_logs") as rewrite:
+        sent = _step(conversation_id, session, manager.workspace)
+    assert len(sent) == 1
+    rewrite.assert_not_called()
+
+
+def _append_turn(conversation_id: str, *messages: Message, branch="main") -> None:
+    manager = LogManager.load(conversation_id, branch=branch, lock=False)
+    for message in messages:
+        manager.append(message)
+
+
+@pytest.mark.parametrize("admission", ["step", "transcript"])
+def test_older_unanswered_call_behind_a_completed_turn_is_closed(client, admission):
+    """Every malformed turn is settled, not only the latest native reply."""
+    conversation_id, _, manager, request = _conversation(client)
+    newer = Message(
+        "assistant",
+        '@shell(call_c): {"command": "echo c"}',
+        metadata={"tool_format": "tool"},
+    )
+    _append_turn(
+        conversation_id,
+        newer,
+        Message("system", "c", call_id="call_c"),
+        Message("user", "next"),
+    )
+    _restart(conversation_id)
+    session = SessionManager.create_session(conversation_id)
+    if admission == "step":
+        sent = _step(conversation_id, session, manager.workspace)
+        assert len(sent) == 1
+        _assert_adjacent(sent[0], request)
+        _assert_provider_payloads(sent[0])
+    else:
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/transcript",
+            json={
+                "turns": [{"role": "user", "text": "voice turn"}],
+                "call_metadata": {"call_sid": "older-dangling"},
+            },
+        )
+        assert response.status_code == 200, response.json
+    saved = LogManager.load(conversation_id, lock=False).log.messages
+    _assert_adjacent(saved, request)
+    _assert_provider_payloads(saved)
+    index = next(i for i, m in enumerate(saved) if m.content == newer.content)
+    assert [(m.role, m.content) for m in saved[index + 1 : index + 3]] == [
+        ("system", "c"),
+        ("user", "next"),
+    ]
+    # Settled history stays settled.
+    with patch("gptme.logmanager.LogManager.map_logs") as rewrite:
         _step(conversation_id, session, manager.workspace)
-    close.assert_not_called()
+    rewrite.assert_not_called()
+
+
+def test_older_repair_keeps_the_result_of_a_reused_call_id(client):
+    """Closing an older call must not take the result of a later same-id call."""
+    conversation_id, _, manager, request = _conversation(client)
+    newer = Message(
+        "assistant",
+        '@shell(call_b): {"command": "echo newer"}',
+        metadata={"tool_format": "tool"},
+    )
+    _append_turn(conversation_id, newer, Message("system", "newer", call_id="call_b"))
+    _restart(conversation_id)
+    session = SessionManager.create_session(conversation_id)
+    assert len(_step(conversation_id, session, manager.workspace)) == 1
+    saved = LogManager.load(conversation_id, lock=False).log.messages
+    index = next(i for i, m in enumerate(saved) if m.content == request.content)
+    assert [m.call_id for m in saved[index + 1 : index + 3]] == ["call_a", "call_b"]
+    assert "interrupted" in saved[index + 2].content
+    index = next(i for i, m in enumerate(saved) if m.content == newer.content)
+    assert saved[index + 1].content == "newer"
+    assert sum(m.call_id == "call_b" for m in saved) == 2
+
+
+def test_older_call_is_closed_in_compacted_view_and_full_history(client):
+    """The active view decides; every stored copy gets the same single result."""
+    conversation_id, _, _, request = _conversation(client)
+    manager = LogManager.load(conversation_id, lock=False)
+    newer = [
+        Message(
+            "assistant",
+            '@shell(call_c): {"command": "echo c"}',
+            metadata={"tool_format": "tool"},
+        ),
+        Message("system", "c", call_id="call_c"),
+        Message("user", "next"),
+    ]
+    for message in newer:
+        manager.append(message)
+    manager.create_view(
+        "compacted", [Message("system", "summary"), *manager.log.messages[-6:]]
+    )
+    manager.switch_view("compacted")
+    manager.write()
+    _restart(conversation_id)
+    session = SessionManager.create_session(conversation_id)
+    assert len(_step(conversation_id, session, manager.workspace)) == 1
+    saved = LogManager.load(conversation_id, lock=False)
+    closed = []
+    for messages in (saved._views["compacted"].messages, saved.full_log.messages):
+        _assert_adjacent(list(messages), request)
+        closed.append(next(m for m in messages if m.call_id == "call_b"))
+    assert closed[0].timestamp == closed[1].timestamp

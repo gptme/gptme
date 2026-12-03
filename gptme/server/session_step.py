@@ -38,7 +38,7 @@ from ..telemetry import trace_function
 from ..tools import ToolUse, get_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
 from ..tools.autocompact.recovery import recover_reply
-from ..tools.base import unanswered_call_ids
+from ..tools.base import toolcall_re, unanswered_call_ids
 from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
@@ -628,43 +628,74 @@ def _close_revoked_reply(
         )
 
 
-def _dangling_call_ids(messages: list[Message]) -> list[str]:
-    """Unanswered or displaced calls of the latest native assistant reply.
+def _settle_native_replies(
+    messages: list[Message], interrupted: dict[tuple[datetime, str], Message]
+) -> list[Message]:
+    """Put each native call's result right after its reply, in call order.
 
-    Unlike :func:`unanswered_call_ids`, a later user or hook message does not
-    end the turn: on the server it can follow a saved call whose result was
-    never written, or precede a late result. Results must directly follow the
-    call in call order, even when all of them were eventually written.
+    Unanswered calls are closed as interrupted. Unlike
+    :func:`unanswered_call_ids`, a later user or hook message does not end a
+    turn: on the server it can follow a saved call whose result was never
+    written, or precede a late result. Providers reject any malformed turn in
+    the history, so every reply is settled, not only the latest one.
+
+    A result belongs to the nearest earlier reply that issued its call id, as
+    some providers reuse ids across turns. ``interrupted`` holds the results
+    made so far, so stored copies of a log share them. Returns ``messages``
+    itself when there is nothing to settle.
     """
-    for i in range(len(messages) - 1, -1, -1):
-        message = messages[i]
-        if message.role != "assistant" or not any(
-            t.call_id
-            for t in ToolUse.iter_from_content(
-                message.content, (message.metadata or {}).get("tool_format")
-            )
-        ):
+    call_ids: dict[int, list[str]] = {}
+    results: dict[int, list[Message]] = {}
+    issuer: dict[str, int] = {}
+    unplaced: list[int] = []
+    for i, message in enumerate(messages):
+        # The regex skips the full parse for the many replies without calls.
+        if message.role == "assistant" and toolcall_re.search(message.content):
+            ids = [
+                t.call_id
+                for t in ToolUse.iter_from_content(
+                    message.content, (message.metadata or {}).get("tool_format")
+                )
+                if t.call_id
+            ]
+            if ids:
+                call_ids[i] = list(dict.fromkeys(ids))
+                results[i] = []
+                issuer.update(dict.fromkeys(ids, i))
+        elif message.role == "system" and message.call_id in issuer:
+            results[issuer[message.call_id]].append(message)
             continue
-        ordered_ids = [
-            t.call_id
-            for t in ToolUse.iter_from_content(
-                message.content, (message.metadata or {}).get("tool_format")
-            )
-            if t.call_id
-        ]
-        return [
-            call_id
-            for offset, call_id in enumerate(ordered_ids, start=1)
-            if i + offset >= len(messages)
-            or messages[i + offset].role != "system"
-            or messages[i + offset].call_id != call_id
-        ]
-    return []
+        unplaced.append(i)
+
+    settled: list[Message] = []
+    for i in unplaced:
+        reply = messages[i]
+        settled.append(reply)
+        for call_id in call_ids.get(i, ()):
+            settled += [m for m in results[i] if m.call_id == call_id] or [
+                interrupted.setdefault(
+                    (reply.timestamp, call_id),
+                    Message(
+                        "system",
+                        "Tool call interrupted before it returned a result.",
+                        call_id=call_id,
+                    ),
+                )
+            ]
+    # Message equality compares only role/content, not identity.
+    if len(settled) == len(messages) and all(
+        new is old for new, old in zip(settled, messages)
+    ):
+        return messages
+    return settled
 
 
-def _repair_dangling_calls(
-    conversation_id: str, session: ConversationSession | None, branch: str
-) -> bool:
+def _has_dangling_calls(messages: list[Message]) -> bool:
+    """Whether a native call in ``messages`` is unanswered or its result displaced."""
+    return _settle_native_replies(messages, {}) is not messages
+
+
+def _repair_dangling_calls(conversation_id: str, branch: str) -> bool:
     """Answer native calls that no live server state owns any more.
 
     Pending approvals, executing workers and failed interrupt cleanup own a
@@ -696,22 +727,41 @@ def _repair_dangling_calls(
         manager = LogManager.load(conversation_id, branch=branch, lock=False)
     except FileNotFoundError:
         return False
-    dangling = _dangling_call_ids(manager.log.messages)
-    if not dangling:
+    messages = manager.log.messages
+    interrupted: dict[tuple[datetime, str], Message] = {}
+    settled = _settle_native_replies(messages, interrupted)
+    if settled is messages:
         return False
     logger.warning(
-        "Repairing %d unanswered or displaced tool call(s) in %s (branch %s)",
-        len(dangling),
+        "Repairing unanswered or displaced tool calls in %s (branch %s)",
         conversation_id,
         branch,
     )
-    _close_revoked_calls(
+    # The active view, the branch and its archive each hold a copy.
+    manager.map_logs(lambda stored: _settle_native_replies(stored, interrupted))
+    # Recovery replays the branch, not its selected compacted view.
+    from ..logmanager import eventlog
+
+    manager._write_event_log(
+        eventlog.EVENT_MESSAGE_EDIT,
+        messages=manager._branches[branch].messages,
+    )
+    for owner in sessions:
+        owner._tool_reply_timestamps.pop(branch, None)
+    log_dict = manager.to_dict(branches=True)
+    SessionManager.add_event(
         conversation_id,
-        session
-        or ConversationSession(
-            id=f"repair-{uuid.uuid4()}", conversation_id=conversation_id
-        ),
-        branch,
+        {
+            "type": "conversation_edited",
+            "index": next(
+                i
+                for i, message in enumerate(settled)
+                if i >= len(messages) or message is not messages[i]
+            ),
+            "truncated": False,
+            "log": log_dict.get("log", []),
+            "branches": log_dict.get("branches", {}),
+        },
     )
     return True
 
@@ -1753,11 +1803,11 @@ def step(
     # A call saved by an earlier server run, or by a deleted session, has no
     # in-memory owner left to answer it. Close it before hooks append to the
     # turn or any provider sees it; a failed repair fails the step instead.
-    if _dangling_call_ids(manager.log.messages):
+    if _has_dangling_calls(manager.log.messages):
         with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq == my_step_seq and not session.interrupted:
                 try:
-                    repaired = _repair_dangling_calls(conversation_id, session, branch)
+                    repaired = _repair_dangling_calls(conversation_id, branch)
                 except Exception as e:
                     raise RuntimeError(
                         "Could not close unanswered tool calls from an earlier "
