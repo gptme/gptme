@@ -586,6 +586,36 @@ def read_chat(
             max_results=1 and no context. Follow emitted hints to continue.
         max_chars: Full-mode character cap (1..100000).
     """
+    print_chat(
+        id,
+        max_results=max_results,
+        incl_system=incl_system,
+        context_messages=context_messages,
+        start_message=start_message,
+        full=full,
+        content_offset=content_offset,
+        max_chars=max_chars,
+        continuation=lambda number, end: (
+            f"start_message={number}, max_results=1, full=True, "
+            f"incl_system={incl_system}, content_offset={end}"
+        ),
+    )
+
+
+def print_chat(
+    id: str,
+    *,
+    max_results: int,
+    incl_system: bool,
+    context_messages: int,
+    start_message: int | None,
+    full: bool,
+    content_offset: int,
+    max_chars: int,
+    continuation: Callable[[int, int], str],
+) -> None:
+    """Implement read_chat; ``continuation(message, offset)`` spells the caller's
+    arguments for reading the rest of a truncated message."""
     from ..logmanager import LogManager, get_conversation_by_id  # fmt: skip
 
     if max_results < 1 or context_messages < 0:
@@ -636,9 +666,8 @@ def read_chat(
         print(f"{number}. {msg.role}:\n{msg.content[content_offset:end]}")
         if end < len(msg.content):
             print(
-                f"[message {number} truncated; continue with start_message={number}, "
-                f"max_results=1, full=True, incl_system={incl_system}, "
-                f"content_offset={end}]"
+                f"[message {number} truncated; continue with "
+                f"{continuation(number, end)}]"
             )
 
 

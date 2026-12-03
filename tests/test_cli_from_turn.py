@@ -549,3 +549,21 @@ def test_chats_fork_unreadable_policy_fails_closed(
         assert not (source / "workspace").exists()
     else:
         assert config.read_text() == '[chat]\ntools = ["read"\n'
+
+
+def test_chats_fork_rejected_source_config_is_clean_error(
+    source_session: Path, monkeypatch
+):
+    """An unknown [chat] key in the source config fails without a traceback (#5214)."""
+    from gptme.cli.cmd_chats import chats_fork
+
+    logs_dir = source_session
+    monkeypatch.setattr("gptme.cli.cmd_chats.get_logs_dir", lambda: logs_dir)
+    (logs_dir / "my-session" / "config.toml").write_text("[chat]\nfuture_key = 1\n")
+    result = CliRunner().invoke(
+        chats_fork, ["my-session", "--at-turn", "1", "--name", "my-fork"]
+    )
+    assert result.exit_code == 1, result.output
+    assert "Error: Cannot fork unreadable source config.toml" in result.output
+    assert "future_key" in result.output
+    assert not (logs_dir / "my-fork").exists()
