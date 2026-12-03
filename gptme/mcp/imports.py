@@ -131,7 +131,8 @@ class _UnresolvedVariable(ValueError):
 
 
 # Environment values substituted into imported entries this process that could be
-# tokens (long, or credential-named), for :func:`describe_launch` to mask.
+# tokens (long, or credential-named). :func:`describe_launch` masks an argument or
+# env value that is one of them as a whole.
 _substituted_env: set[str] = set()
 
 
@@ -899,16 +900,14 @@ def url_origin(url: str) -> str:
 
 # --- load prompt --------------------------------------------------------------
 
-# "--token=x", "TOKEN=x" or "Authorization: x" inside one argument. No space
-# before "=": "token = x" is code, not a labelled value.
-_INLINE_PAIR_RE = re.compile(r"([\w-]+)(?:=|:\s*)(.*)", re.DOTALL)
+# a whole argument "--flag=x", "TOKEN=x" or "Authorization: x". No space before
+# "=": "token = x" is code, not a labelled value.
+_INLINE_PAIR_RE = re.compile(r"(-[^=\s]*=|[\w-]+(?:=|:\s*))(.*)", re.DOTALL)
 _AUTH_SCHEME_RE = re.compile(r"^(?:bearer|basic|token)\s+", re.IGNORECASE)
-# Match the value's shell word, not the rest of the script. Quoted segments
-# and backslash escapes can contain spaces without ending the assignment.
-_SHELL_ASSIGNMENT_RE = re.compile(
-    r"(?<![\w-])([A-Za-z_][A-Za-z_0-9]*)="
-    r"(?:[^\s;|&<>()'\"\\]+|'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.)+"
-)
+# the argument after one of these is code ("-lc" and "-Ic" end in "-c")
+_CODE_FLAG_RE = re.compile(r"-[A-Za-z]{0,3}c|-e|-r|--eval|eval")
+# ... except that "-e" sets an environment variable for these
+_CONTAINER_RUNNERS = {"docker", "podman", "nerdctl"}
 # a value with any of these may be code, so the load prompt shows it as is
 _CODE_CHARS_RE = re.compile(r"[(){};|&$`]")
 _URL_USERINFO_RE = re.compile(r"(?<=://)[^/?#]+(?=@)")
@@ -933,47 +932,73 @@ def _mask_url(url: str) -> str:
     )
 
 
-def _mask_assignment(m: re.Match[str]) -> str:
-    """Mask the shell word assigned to a credential name."""
-    word = m[0][len(m[1]) + 1 :]
-    # "TOKEN=read_token()": the word runs on into a call
-    called = m.string.startswith("(", m.end())
-    if called or not _CREDENTIAL_NAME_RE.search(m[1]):
-        return m[0]
-    return f"{m[1]}={_mask(word)}"
+def _mask_value(value: str) -> str:
+    """``value`` as a credential: hidden, except an auth scheme in front of it."""
+    m = _AUTH_SCHEME_RE.match(value)
+    scheme = m[0] if m else ""
+    secret = value[len(scheme) :]
+    if (
+        len(secret) < _MIN_NAMED_SECRET_LEN
+        or secret.lower() in _LITERALS
+        or _CODE_CHARS_RE.search(secret)
+        or _is_existing_path(secret)
+    ):
+        return value
+    return f"{scheme}***"
 
 
-def _launch_secrets(server: MCPServerConfig) -> set[str]:
-    """Values to mask in the arguments :func:`describe_launch` shows.
+def _mask_argument(arg: str) -> str:
+    """Mask ``arg`` if it is, as a whole, a labelled or substituted value."""
+    if arg in _substituted_env:
+        return _mask_value(arg)
+    m = _INLINE_PAIR_RE.fullmatch(arg)
+    if not m:
+        return arg
+    label, value = m[1], m[2]
+    if value in _substituted_env:
+        return label + _mask_value(value)
+    if label == "--env=":
+        return label + _mask_argument(value)
+    if not _CREDENTIAL_NAME_RE.search(label):
+        return arg
+    # without a flag, something with spaces may be a command line, which has to
+    # stay visible ("API_KEY=x ./run.sh" given to ssh)
+    if not label.startswith("-") and any(
+        c.isspace() for c in _AUTH_SCHEME_RE.sub("", value)
+    ):
+        return arg
+    return label + _mask_value(value)
+
+
+def _shown_args(command: str, args: list[str]) -> list[str]:
+    """``args`` as the load confirmation shows them.
 
     Much narrower than :func:`_secret_values`: the user is approving this
-    command, so visibility wins ties. Only the value of a credential-named flag
-    or assignment, or one substituted from the environment, is hidden, and never
-    one that may be code. Flag values may contain spaces; other assignments are
-    masked one shell word at a time (:func:`_mask_assignment`).
+    command, so visibility wins ties. Masking goes by position: the argument
+    after a credential-named flag, or one that is itself a labelled or
+    substituted value. A value found there is never replaced anywhere else,
+    nothing is masked inside a longer argument except URL credentials, and the
+    operand of a code flag is not treated as a value.
     """
-    pairs = []
-    for arg, following in zip_longest(server.args, server.args[1:], fillvalue=""):
-        if m := _INLINE_PAIR_RE.fullmatch(arg):
-            pairs.append((m[1], m[2]))
-        elif arg.startswith("-") and (
-            _CREDENTIAL_NAME_RE.search(arg) or not following.startswith("-")
+    container = Path(command).stem in _CONTAINER_RUNNERS
+    shown = []
+    previous = ""
+    for arg in args:
+        if _CODE_FLAG_RE.fullmatch(previous) and not (container and previous == "-e"):
+            value = arg
+        elif (
+            previous.startswith("-")
+            and not _INLINE_PAIR_RE.fullmatch(previous)
+            and _CREDENTIAL_NAME_RE.search(previous)
         ):
-            pairs.append((arg, following))
-    values = [(name, v) for name, v in pairs if _CREDENTIAL_NAME_RE.search(name)]
-    values += [("", v) for v in _substituted_env]
-    tokens = ((name, _AUTH_SCHEME_RE.sub("", v, count=1)) for name, v in values)
-    return {
-        t
-        for name, t in tokens
-        if len(t) >= _MIN_NAMED_SECRET_LEN
-        # otherwise something with spaces is a command line, which has to
-        # stay visible ("API_KEY=x ./run.sh" as a shell argument)
-        and (not name or name.startswith("-") or not any(c.isspace() for c in t))
-        and t.lower() not in _LITERALS
-        and not _CODE_CHARS_RE.search(t)
-        and not _is_existing_path(t)
-    }
+            value = _mask_value(arg)
+        else:
+            value = _mask_argument(arg)
+        value = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
+        # a newline or escape sequence must not redraw the prompt
+        shown.append(sanitize_for_prompt(value))
+        previous = arg
+    return shown
 
 
 def describe_launch(config: Config, name: str, override: object = None) -> str | None:
@@ -1006,18 +1031,6 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
     if "env" in changed:
         changed["env"] = _str_dict(changed["env"])
     server = replace(server, **changed)
-    secrets = sorted(_launch_secrets(server), key=len, reverse=True)
-
-    def shown(value: str) -> str:
-        if not _is_existing_path(value):
-            # whole secrets first: masking a "NAME=x" fragment inside one would
-            # stop it from matching and leave the rest visible
-            for secret in secrets:
-                value = value.replace(secret, "***")
-            value = _SHELL_ASSIGNMENT_RE.sub(_mask_assignment, value)
-            value = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
-        # a newline or escape sequence must not redraw the prompt
-        return sanitize_for_prompt(value)
 
     lines = [f"Source: {sanitize_for_prompt(source)}"]
     if changed:
@@ -1027,7 +1040,7 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
     else:
         # the executable is never masked: it is what the user approves
         argv = [sanitize_for_prompt(server.command)]
-        argv += [shown(v) for v in server.args]
+        argv += _shown_args(server.command, server.args)
         lines.append(f"Command: {shlex.join(argv)}")
     if server.env:
         # values can change what runs (PYTHONPATH, NODE_OPTIONS): show those
@@ -1040,8 +1053,11 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
             if _CREDENTIAL_NAME_RE.search(key):
                 visible = bool(_CODE_CHARS_RE.search(value))
             if visible:
+                text = _mask_value(value) if value in _substituted_env else value
+                text = _URL_RE.sub(lambda m: _mask_url(m[0]), text)
                 entries.append(
-                    f"{sanitize_for_prompt(key)}={shlex.quote(shown(value))}"
+                    f"{sanitize_for_prompt(key)}="
+                    f"{shlex.quote(sanitize_for_prompt(text))}"
                 )
             else:
                 entries.append(f"{sanitize_for_prompt(key)} (value hidden)")

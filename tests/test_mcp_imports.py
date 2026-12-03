@@ -1708,33 +1708,6 @@ def test_load_prompt_masks_flag_credentials_with_spaces(
     assert "horse" not in prompt
 
 
-@pytest.mark.parametrize(
-    "script",
-    [
-        "API_KEY=supersekrit123 exec ./run-server",
-        "API_KEY=supersekrit123; ./run-server",
-        "export API_KEY=supersekrit123 && exec ./run-server",
-        "cd /tmp; API_KEY='correct horse battery staple' ./run-server",
-        'API_KEY="correct horse battery staple" exec ./run-server',
-    ],
-)
-def test_load_prompt_masks_shell_assignment_without_hiding_command(
-    isolated_home: Path, script: str
-) -> None:
-    _write_json(
-        isolated_home / ".claude.json",
-        {"mcpServers": {"s": {"command": "sh", "args": ["-c", script]}}},
-    )
-
-    prompt = _load_prompt(_config_with([]), "load s")
-
-    assert "run-server" in prompt
-    assert "API_KEY=" in prompt
-    assert "***" in prompt
-    assert "supersekrit123" not in prompt
-    assert "correct horse battery staple" not in prompt
-
-
 def test_non_string_override_does_not_break_scrubbing(isolated_home: Path):
     # imported definitions are disabled, so the enabled copy is registered too
     copy = imports.enabled_copy(MCPServerConfig(name="s", command="x", enabled=False))
@@ -1767,30 +1740,62 @@ def test_load_prompt_masks_substituted_passphrase(
 
 
 @pytest.mark.parametrize(
-    ("command", "args", "shown"),
+    ("command", "args"),
     [
-        # only the assigned shell word is masked, never the code after it
-        ("lua", ["-e", "API_KEY=1 os.exit 'x'"], "API_KEY=*** os.exit 'x'"),
-        ("Rscript", ["-e", 'API_KEY=1; system("x")'], 'API_KEY=***; system("x")'),
-        ("deno", ["eval", 'API_KEY="v";run("x")'], 'API_KEY=***;run("x")'),
-        ("osascript", ["-e", 'API_KEY=1 do shell "x"'], 'API_KEY=*** do shell "x"'),
-        ("php", ["-r", "API_KEY=1; passthru('x');"], "API_KEY=***; passthru('x');"),
-        ("docker", ["-e", "DB_PASSWORD=two words"], "DB_PASSWORD=*** words"),
-        # a value that may be code is not masked at all
-        ("awk", ['API_KEY=1{system("x")}'], None),
-        ("python3", ["-c", "API_KEY = run_x or 'x'"], None),
-        ("python3", ["-c", "API_KEY = __import__('x')"], None),
-        ("python3", ["-c", "API_KEY=__import__('x')"], None),
-        ("other-shell", ["API_KEY=$(./run.sh) safe-server"], None),
-        ("other-shell", ["API_KEY=`./run.sh` safe-server"], None),
-        ("sh", ["-c", "API_KEY='abc$(./run.sh)' exec ./server"], None),
-        ("run-server", ["--password", "$(./run.sh)"], None),
-        ("run-server", ["--api-key=`./run.sh`"], None),
-        ("run-server", ["https://db.example/?token=$(./run.sh)"], None),
+        # nothing is masked inside a code argument
+        ("sh", ["-c", "API_KEY=supersekrit123 exec ./run-server"]),
+        ("sh", ["-c", "export API_KEY=supersekrit123 && exec ./run-server"]),
+        ("sh", ["-c", "cd /tmp; API_KEY='correct horse staple' ./run-server"]),
+        ("bash", ["-lc", "API_KEY=getit"]),
+        ("lua", ["-e", "API_KEY=require 'x'"]),
+        ("lua", ["-e", "API_KEY=1 os.exit 'x'"]),
+        ("ruby", ["-e", "API_KEY=system 'run.sh'"]),
+        ("ruby", ["-e", "API_KEY=gets"]),
+        ("ruby", ["--eval=API_KEY=gets"]),
+        ("Rscript", ["-e", 'API_KEY=1; system("x")']),
+        ("deno", ["eval", "API_KEY=readit"]),
+        ("php", ["-r", "API_KEY=phpversion"]),
+        ("python3", ["-c", "API_KEY=input"]),
+        ("python3", ["-Ic", "API_KEY=input"]),
+        ("python3", ["-c", "API_KEY = run_x or 'x'"]),
+        ("awk", ['API_KEY=1{system("x")}']),
+        ("ssh", ["host", "API_KEY=abcdef ./run.sh"]),
+        ("other-shell", ["API_KEY=$(./run.sh) safe-server"]),
+        ("other-shell", ["API_KEY=`./run.sh`"]),
+        ("run-server", ["--password", "$(./run.sh)"]),
+        ("run-server", ["--api-key=`./run.sh`"]),
+        ("run-server", ["https://db.example/?token=$(./run.sh)"]),
     ],
 )
-def test_load_prompt_shows_code(
-    isolated_home: Path, command: str, args: list[str], shown: str | None
+def test_load_prompt_shows_code(isolated_home: Path, command: str, args: list[str]):
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": command, "args": args}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join([command, *args])}" in prompt
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "shown"),
+    [
+        ("run-server", ["API_KEY=supersekrit"], ["API_KEY=***"]),
+        ("run-server", ["--token=supersekrit"], ["--token=***"]),
+        ("run-server", ["--token", "supersekrit"], ["--token", "***"]),
+        (
+            "run-server",
+            ["-H", "Authorization: Bearer supersekrit"],
+            ["-H", "Authorization: Bearer ***"],
+        ),
+        ("docker", ["-e", "API_KEY=supersekrit"], ["-e", "API_KEY=***"]),
+        ("podman", ["--env", "API_KEY=supersekrit"], ["--env", "API_KEY=***"]),
+        ("docker", ["--env=API_KEY=supersekrit"], ["--env=API_KEY=***"]),
+    ],
+)
+def test_load_prompt_masks_standalone_credentials(
+    isolated_home: Path, command: str, args: list[str], shown: list[str]
 ):
     _write_json(
         isolated_home / ".claude.json",
@@ -1799,8 +1804,42 @@ def test_load_prompt_shows_code(
 
     prompt = _load_prompt(_config_with([]), "load s")
 
-    expected = [command, *args[:-1], shown or args[-1]]
-    assert f"Command: {shlex.join(expected)}" in prompt
+    assert f"Command: {shlex.join([command, *shown])}" in prompt
+
+
+@pytest.mark.parametrize(
+    ("args", "shown"),
+    [
+        (["--password", "token"], ["--password", "***"]),
+        (["--password=token"], ["--password=***"]),
+        (["API_KEY=token"], ["API_KEY=***"]),
+        (["${SHORT_TOKEN}"], ["***"]),
+        (["--value=${SHORT_TOKEN}"], ["--value=***"]),
+    ],
+)
+def test_load_prompt_masks_by_position_only(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
+    shown: list[str],
+):
+    monkeypatch.setenv("SHORT_TOKEN", "token")
+    # the masked value is a substring of each of these
+    others = [
+        "--module",
+        "mytoken.tokenizer",
+        "-c",
+        "import tokenize; tokenize.run()",
+        "https://db.example/token",
+    ]
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "token-srv", "args": args + others}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join(['token-srv', *shown, *others])}" in prompt
 
 
 @pytest.mark.parametrize("command", ["${PYTHON_TOKEN}", "${PYTHON_BIN}"])
