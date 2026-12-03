@@ -158,16 +158,40 @@ def _require_own(entry: Any, where: str) -> None:
     )
 
 
-def _is_current(existing: dict[str, Any], entry: dict[str, Any]) -> bool:
-    if all(existing.get(k) == v for k, v in entry.items()):
-        return True
-    # We own the executable and tool selection, not hand-added server options.
-    # Refuse rather than guess how to merge arguments (including launcher args).
+def _update_entry(
+    existing: dict[str, Any], entry: dict[str, Any], keep_selection: bool
+) -> dict[str, Any]:
+    # We own the executable, not hand-added server or launcher options.
+    # Only the plain package selector is safe to replace with a direct command.
     name = Path(str(existing.get("command") or "")).name
     for suffix in (".exe", ".cmd"):
         name = name.removesuffix(suffix)
-    argv = _launched([name, *_str_list(existing.get("args"))])
-    args = argv[3:] if argv[:3] == ["gptme-util", "mcp", "serve"] else argv[1:]
+    raw = [name, *_str_list(existing.get("args"))]
+    argv = _launched(raw)
+    prefix = raw[: len(raw) - len(argv)]
+    plain_launchers = [
+        [*launcher, *options]
+        for launcher in _LAUNCHERS
+        for options in (
+            [],
+            ["--from", "gptme"],
+            ["--from=gptme"],
+            ["--spec", "gptme"],
+            ["--spec=gptme"],
+        )
+    ]
+    if (prefix and prefix not in plain_launchers) or argv[0] not in {
+        "gptme-util",
+        "gptme-mcp-server",
+        "gptme-mcp-server.exe",
+        "gptme-mcp-server.cmd",
+    }:
+        raise InstallError(
+            "The gptme entry has custom arguments in its launcher. Update it in "
+            "the client's configuration; left it unchanged."
+        )
+    selection = argv[3:] if argv[:3] == ["gptme-util", "mcp", "serve"] else argv[1:]
+    args = selection
     while args:
         option, sep, _ = args[0].partition("=")
         if option not in {"--profile", "--tools"} or (not sep and len(args) < 2):
@@ -176,7 +200,19 @@ def _is_current(existing: dict[str, Any], entry: dict[str, Any]) -> bool:
                 "configuration; left it unchanged."
             )
         args = args[1:] if sep else args[2:]
-    return False
+    if keep_selection:
+        desired_args = _str_list(entry.get("args"))
+        desired_name = (
+            Path(entry["command"]).name.removesuffix(".exe").removesuffix(".cmd")
+        )
+        desired_argv = _launched([desired_name, *desired_args])
+        launcher_args = desired_args[: len(desired_args) - len(desired_argv) + 1]
+        return {**entry, "args": [*launcher_args, *selection]}
+    return entry
+
+
+def _is_current(existing: dict[str, Any], entry: dict[str, Any]) -> bool:
+    return all(existing.get(k) == v for k, v in entry.items())
 
 
 # --- file access --------------------------------------------------------------
@@ -229,13 +265,14 @@ def _table(data: dict[str, Any], key: str, path: Path) -> dict[str, Any]:
 # --- Cursor, Claude Desktop ---------------------------------------------------
 
 
-def _install_json(path: Path, entry: dict[str, Any]) -> str:
+def _install_json(path: Path, entry: dict[str, Any], keep_selection: bool) -> str:
     text = _read_text(path)
     data = _parse_json(text, path)
     servers = _table(data, "mcpServers", path)
     existing = servers.get(SERVER_NAME)
     if existing is not None:
         _require_own(existing, _tilde(path))
+        entry = _update_entry(existing, entry, keep_selection)
         if _is_current(existing, entry):
             return f"Already registered in {_tilde(path)}"
         entry = {**existing, **entry}
@@ -308,11 +345,12 @@ def _codex_servers(text: str, path: Path) -> dict[str, Any]:
     return _table(data, "mcp_servers", path)
 
 
-def _install_codex(path: Path, entry: dict[str, Any]) -> str:
+def _install_codex(path: Path, entry: dict[str, Any], keep_selection: bool) -> str:
     text = _read_text(path)
     existing = _codex_servers(text, path).get(SERVER_NAME)
     if existing is not None:
         _require_own(existing, _tilde(path))
+        entry = _update_entry(existing, entry, keep_selection)
         if _is_current(existing, entry):
             return f"Already registered in {_tilde(path)}"
 
@@ -399,7 +437,9 @@ def _claude_code_entry(scope: str) -> Any | None:
     return _table(data, "mcpServers", path).get(SERVER_NAME)
 
 
-def _install_claude_code(entry: dict[str, Any], scope: str) -> str:
+def _install_claude_code(
+    entry: dict[str, Any], scope: str, keep_selection: bool
+) -> str:
     where = f"Claude Code ({scope} scope)"
     entry = {"type": "stdio", **entry}
 
@@ -411,6 +451,7 @@ def _install_claude_code(entry: dict[str, Any], scope: str) -> str:
         add(entry)
         return f"Registered in {where}"
     _require_own(existing, where)
+    entry = _update_entry(existing, entry, keep_selection)
     if _is_current({"type": "stdio", **existing}, entry):
         return f"Already registered in {where}"
     if existing.get("env"):
@@ -473,16 +514,19 @@ def _validate_scope(client: str, scope: str) -> None:
 def install(client: str, tools: str | None = None, scope: str = "user") -> str:
     """Register gptme's MCP server in ``client``; returns what was done.
 
-    Running it again updates the entry, or does nothing if it is current.
+    Running it again updates the executable, keeping the tool/profile selection
+    unless ``tools`` is explicit, or does nothing if it is current.
     ``scope`` applies to Claude Code only.
     """
     _validate_scope(client, scope)
     entry = _desired_entry(client, tools)
     if client == "claude-code":
-        return _install_claude_code(entry, scope)
+        return _install_claude_code(entry, scope, tools is None)
     if client == "codex":
-        return _install_codex(_codex_config_path(dict(os.environ)), entry)
-    return _install_json(_json_path(client), entry)
+        return _install_codex(
+            _codex_config_path(dict(os.environ)), entry, tools is None
+        )
+    return _install_json(_json_path(client), entry, tools is None)
 
 
 def uninstall(client: str, scope: str = "user") -> str:

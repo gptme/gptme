@@ -154,6 +154,115 @@ def test_install_refuses_to_drop_custom_arguments(
     assert fake_claude() == []
 
 
+@pytest.mark.parametrize("client", list(install.CLIENT_PROFILES))
+@pytest.mark.parametrize(
+    ("command", "prefix"),
+    [("uvx", []), ("uv", ["tool", "run"]), ("uv", ["run"]), ("pipx", ["run"])],
+)
+@pytest.mark.parametrize("tools", [[], ["--tools", "read"]])
+@pytest.mark.parametrize(
+    "launcher_args",
+    [
+        ["--with", "gptme-plugin-x", "--python", "3.11", "--from", "gptme"],
+        ["--python=3.11", "--from=gptme"],
+        ["--from", "gptme==0.38.0"],
+        ["--spec=gptme==0.38.0"],
+    ],
+)
+def test_install_preserves_custom_launcher(
+    isolated_home: Path,
+    fake_claude: Callable[[], list[list[str]]],
+    client: str,
+    command: str,
+    prefix: list[str],
+    tools: list[str],
+    launcher_args: list[str],
+) -> None:
+    entry = {
+        "command": command,
+        "args": [*prefix, *launcher_args, "gptme-mcp-server", "--profile", "agent"],
+    }
+    path = (
+        isolated_home / ".claude.json"
+        if client == "claude-code"
+        else _path(isolated_home, client)
+    )
+    key = "mcp_servers" if client == "codex" else "mcpServers"
+    data = {key: {"gptme": entry}}
+    _write(path, install.tomlkit.dumps(data) if client == "codex" else json.dumps(data))
+    before = path.read_bytes()
+    result = _run("install", "--client", client, *tools)
+    assert result.exit_code == 1, result.output
+    assert "custom arguments" in result.output
+    assert path.read_bytes() == before
+    assert fake_claude() == []
+
+
+@pytest.mark.parametrize("client", list(install.CLIENT_PROFILES))
+@pytest.mark.parametrize(
+    "selection", [["--tools", "ask_model"], ["--profile=default"], []]
+)
+@pytest.mark.parametrize("launcher", ["/bin/uvx", "/bin/uvx.exe"])
+def test_reinstall_keeps_selection_unless_tools_explicit(
+    isolated_home: Path,
+    fake_claude: Callable[[], list[list[str]]],
+    monkeypatch: pytest.MonkeyPatch,
+    client: str,
+    selection: list[str],
+    launcher: str,
+) -> None:
+    entry = {"command": "gptme-util", "args": ["mcp", "serve", *selection]}
+    path = (
+        isolated_home / ".claude.json"
+        if client == "claude-code"
+        else _path(isolated_home, client)
+    )
+    key = "mcp_servers" if client == "codex" else "mcpServers"
+    data = {key: {"gptme": entry}}
+    _write(path, install.tomlkit.dumps(data) if client == "codex" else json.dumps(data))
+
+    def registered() -> dict:
+        text = path.read_text()
+        return (tomllib.loads(text) if client == "codex" else json.loads(text))[key][
+            "gptme"
+        ]
+
+    assert "Updated" in _install(client).output
+    assert registered()["command"] == SERVER
+    assert registered()["args"] == selection
+    assert "Already registered" in _install(client).output
+    monkeypatch.setattr(
+        install,
+        "server_command",
+        lambda: [launcher, "--from", "gptme", "gptme-mcp-server"],
+    )
+    assert "Updated" in _install(client).output
+    assert registered()["args"] == ["--from", "gptme", "gptme-mcp-server", *selection]
+    _install(client, "--tools", "read")
+    assert registered()["args"] == [
+        "--from",
+        "gptme",
+        "gptme-mcp-server",
+        "--tools",
+        "read",
+    ]
+
+
+@pytest.mark.parametrize(
+    "program", ["gptme-mcp-server@0.38.0", "gptme-mcp-server==0.38.0"]
+)
+def test_install_refuses_pinned_program(isolated_home: Path, program: str) -> None:
+    path = _write(
+        _path(isolated_home, "cursor"),
+        json.dumps({"mcpServers": {"gptme": {"command": "uvx", "args": [program]}}}),
+    )
+    before = path.read_bytes()
+    result = _run("install", "--client", "cursor")
+    assert result.exit_code == 1, result.output
+    assert "custom arguments" in result.output
+    assert path.read_bytes() == before
+
+
 def test_every_importable_client_can_be_installed():
     assert list(install.CLIENT_PROFILES) == list(imports.CLIENTS)
 
@@ -533,7 +642,7 @@ def test_claude_code_env_never_reaches_the_command_line(
     (isolated_home / ".claude.json").write_text(
         json.dumps({"mcpServers": {"gptme": entry}})
     )
-    result = _run("install", "--client", "claude-code")
+    result = _run("install", "--client", "claude-code", "--tools", "read")
     assert result.exit_code == 1
     assert "s3cret" not in result.output
     assert fake_claude() == []
