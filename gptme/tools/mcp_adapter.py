@@ -854,6 +854,16 @@ def load_mcp_server(
                 "registry entry. Request the load again."
             )
 
+        # A configured entry would be started instead of the one just shown.
+        if (
+            registry_resolution is not None
+            and server_info.name != name
+            and any(s.name == server_info.name for s in config.mcp.servers)
+        ):
+            return (
+                f"Server '{name}' is the registry entry '{server_info.name}', which "
+                f"is already configured. Request `load {server_info.name}` instead."
+            )
         name = server_info.name
         if name in _dynamic_servers or name in _mcp_clients:
             return f"Server '{name}' is already loaded."

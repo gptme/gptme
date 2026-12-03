@@ -214,10 +214,10 @@ def _load_confirm_preview(
 ) -> str:
     """What to show when asking whether to load ``name``.
 
-    For an imported server, say where it comes from and show any override: the
-    override can repoint a definition that carries another client's credentials.
-    A ``url`` override is always shown, and so is the URL of the registry entry
-    in ``resolution``: the host has to be visible at the point of approval.
+    Any override is shown, wherever the definition comes from: its env, headers
+    or transport change what runs or where it connects. For an imported server,
+    say where it comes from too. The URL or command of the registry entry in
+    ``resolution`` has to be visible at the point of approval.
     """
     from ..config import get_config
     from ..config.trust import sanitize_for_prompt
@@ -229,8 +229,9 @@ def _load_confirm_preview(
     if source:
         preview += f"\nIt is configured in {source}"
         preview += " and may use credentials stored there."
-        if config_override:
-            preview += f"\nOverride: {json.dumps(config_override)}"
+    if config_override:
+        # ensure_ascii (the default) keeps control and bidi characters escaped
+        preview += f"\nOverride: {json.dumps(config_override)}"
     if launch := describe_launch(get_config(), name, config_override):
         preview += f"\n{launch}"
     elif (
@@ -238,10 +239,13 @@ def _load_confirm_preview(
         and isinstance(url := config_override.get("url"), str)
         and url
     ):
-        preview += f"\nURL: {url}"
+        preview += f"\nURL: {sanitize_for_prompt(url)}"
     elif resolution and resolution.info and resolution.info.url:
         info = resolution.info
-        preview += f"\nRegistry server '{info.name}' connects to: {info.url}"
+        preview += (
+            f"\nRegistry server '{sanitize_for_prompt(info.name)}'"
+            f" connects to: {sanitize_for_prompt(info.url)}"
+        )
     elif resolution and resolution.info and resolution.info.command:
         # A package entry runs a command: show exactly what will be started,
         # including an args override, which replaces the registry's arguments.
@@ -252,7 +256,10 @@ def _load_confirm_preview(
         ):
             args = [str(a) for a in override_args]
         argv = [sanitize_for_prompt(w) for w in [info.command, *args]]
-        preview += f"\nRegistry server '{info.name}' runs: {shlex.join(argv)}"
+        preview += (
+            f"\nRegistry server '{sanitize_for_prompt(info.name)}'"
+            f" runs: {shlex.join(argv)}"
+        )
     return sanitize_for_prompt(preview, allow_newlines=True)
 
 

@@ -790,11 +790,14 @@ class MCPClient:
         session_id = get_session_id()
         if not session_id:
             return
-        # A failed OAuth flow means the credentials were rejected; the DELETE
-        # would only restart the consent flow while the client is closing.
-        if self._oauth_provider is not None and self._oauth_provider.last_error:
-            return
         headers = {**headers, "mcp-session-id": session_id}
+        if self._oauth_provider is not None:
+            # Not the provider itself: on a 401 it would refresh or open the
+            # browser consent page while the client is closing.
+            auth = None
+            tokens = self._oauth_provider.provider.context.current_tokens
+            if tokens is not None:
+                headers["Authorization"] = f"Bearer {tokens.access_token}"
         if self._http_protocol_version:
             headers["mcp-protocol-version"] = self._http_protocol_version
         try:

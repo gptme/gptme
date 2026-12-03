@@ -1443,3 +1443,54 @@ def test_mcp_call_tool_single_text_block_is_unchanged():
         assert client.call_tool("echo", {}) == text
     finally:
         client.close()
+
+
+@pytest.mark.timeout(10)
+def test_session_delete_never_starts_an_oauth_flow(
+    no_http_proxy: None, tmp_path: Path
+) -> None:
+    """An expired token at close gets one DELETE, not a refresh or consent page."""
+    import asyncio
+    import http.server
+    import threading
+
+    from mcp.shared.auth import OAuthToken
+
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+    from gptme.mcp.oauth import build_oauth_provider, close_oauth_provider
+
+    requests: list[tuple[str, str | None]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _reject(self) -> None:
+            requests.append((self.command, self.headers.get("Authorization")))
+            self.send_response(401)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST = do_DELETE = _reject
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd:
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{httpd.server_port}/mcp"
+        handler = build_oauth_provider(
+            "test", url, config_dir=tmp_path, can_prompt=True
+        )
+        assert handler is not None
+        handler.provider.context.current_tokens = OAuthToken(access_token="stale")
+        client = MCPClient(config=Config())
+        client._oauth_provider = handler
+        client._http_session = (url, {}, handler.provider, lambda: "session-1")
+        try:
+            asyncio.run(client._terminate_http_session())
+        finally:
+            close_oauth_provider(handler)
+            httpd.shutdown()
+            thread.join(timeout=2)
+
+    assert requests == [("DELETE", "Bearer stale")]

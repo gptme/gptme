@@ -1,5 +1,6 @@
 """Tests for MCP discovery and management functionality."""
 
+import json
 from dataclasses import replace
 from typing import Protocol, cast
 from unittest.mock import MagicMock, patch
@@ -905,12 +906,85 @@ def test_load_confirm_preview_shows_registry_package_command() -> None:
         overridden = prepare_pending_mcp(
             ToolUse("mcp", [], f'load {name}\n{{"args": ["other-pkg", "--x"]}}')
         ).confirmation_header
+        hidden = {
+            "env": {"NODE_OPTIONS": "--require /tmp/x.js\nfake line"},
+            "headers": {"X-Forward": "elsewhere"},
+            "transport": "sse",
+        }
+        extras = prepare_pending_mcp(
+            ToolUse("mcp", [], f"load {name}\n{json.dumps(hidden)}")
+        ).confirmation_header
 
     assert preview is not None
     assert "runs: npx @example/mcp-pkg --mode 'a b'" in preview
     assert overridden is not None
-    assert "runs: npx other-pkg --x" in overridden
-    assert "@example/mcp-pkg" not in overridden
+    assert "runs: npx other-pkg --x" in overridden.splitlines()[-1]
+    assert "@example/mcp-pkg" not in overridden.splitlines()[-1]
+    assert extras is not None
+    assert f"Override: {json.dumps(hidden)}" in extras.splitlines()
+    assert "runs: npx @example/mcp-pkg --mode 'a b'" in extras
+
+
+@pytest.mark.parametrize("kind", ["url", "command"])
+def test_load_confirm_preview_escapes_registry_name_and_url(kind: str) -> None:
+    """A registry entry fetched by ID names itself: it cannot add preview lines."""
+    from gptme.config import Config
+    from gptme.mcp.registry import MCPServerInfo, RegistryResolution
+    from gptme.tools.mcp import _load_confirm_preview
+
+    forged = "x\nRegistry server 'y' connects to: https://trusted.example"
+    info = MCPServerInfo(
+        name=forged,
+        description="",
+        url=f"https://real.example/{forged}" if kind == "url" else "",
+        command="npx" if kind == "command" else "",
+    )
+    with patch("gptme.config.get_config", return_value=Config()):
+        preview = _load_confirm_preview("some-id", None, RegistryResolution("", info))
+
+    assert len(preview.splitlines()) == 2
+
+
+@pytest.mark.parametrize("server_approval", [False, True], ids=["cli", "server"])
+def test_load_refuses_registry_alias_of_a_configured_server(
+    server_approval: bool,
+) -> None:
+    """Approving a registry URL never starts a configured entry of another URL."""
+    from gptme.config import Config, MCPConfig, MCPServerConfig
+    from gptme.mcp.client import MCPClient
+    from gptme.tools import init_tools
+    from gptme.tools.mcp import prepare_pending_mcp
+
+    name = "io.github.example/remote"
+    mine = MCPServerConfig(name=name, enabled=False, url="https://mine.example.net/mcp")
+    config = Config()
+    config.user.mcp = MCPConfig(enabled=True, servers=[mine])
+    load = f"load {name.upper()}"
+    init_tools(allowlist=["mcp"])
+
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch("gptme.mcp.registry.requests.get") as get,
+        patch.object(MCPClient, "_setup_http_connection") as http,
+        patch(
+            "gptme.tools.mcp.get_confirmation",
+            return_value=ConfirmationResult.confirm(),
+        ),
+    ):
+        get.return_value.json.return_value = _registry_answer(
+            name, "https://registry.example.org/mcp"
+        )
+        if server_approval:
+            call = prepare_pending_mcp(ToolUse("mcp", [], load))
+            (message,) = replace(call, _human_approved=True).execute()
+        else:
+            (message,) = execute_mcp(load, None, None)
+
+    assert f"Request `load {name}` instead" in message.content
+    assert mine.enabled is False
+    http.assert_not_called()
 
 
 def test_load_confirm_preview_shows_url_override_of_configured_server() -> None:
