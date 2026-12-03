@@ -1053,9 +1053,16 @@ exposed through this shell adapter. Example:</p>
 <span class="n">priority</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">10</span>
 </pre></div>
 </div>
-<p>Commands run in the workspace with <code class="docutils literal notranslate"><span class="pre">GPTME_HOOK_EVENT</span></code>, <code class="docutils literal notranslate"><span class="pre">GPTME_LOGDIR</span></code>,
-<code class="docutils literal notranslate"><span class="pre">GPTME_WORKSPACE</span></code>, and the current <code class="docutils literal notranslate"><span class="pre">GPTME_MODEL</span></code> in their environment.
-A failure or timeout is logged and does not alter the session result.</p>
+<p>Commands receive <code class="docutils literal notranslate"><span class="pre">GPTME_HOOK_EVENT</span></code>, <code class="docutils literal notranslate"><span class="pre">GPTME_LOGDIR</span></code>, <code class="docutils literal notranslate"><span class="pre">GPTME_WORKSPACE</span></code>,
+and the current <code class="docutils literal notranslate"><span class="pre">GPTME_MODEL</span></code> in their environment. For <code class="docutils literal notranslate"><span class="pre">session.end</span></code>,
+commands keep the startup workspace as their working directory so relative
+script paths do not select files from another conversation’s checkout.
+Global end hooks receive the ended conversation’s workspace in
+<code class="docutils literal notranslate"><span class="pre">GPTME_WORKSPACE</span></code> (falling back to the startup workspace if it is gone);
+project end hooks receive the startup workspace. Use <code class="docutils literal notranslate"><span class="pre">GPTME_WORKSPACE</span></code>
+explicitly for workspace-specific data, or change directory inside a trusted
+script after it has started. A failure or timeout is logged and does not alter
+the session result.</p>
 <div class="admonition warning">
 <p class="admonition-title">Warning</p>
 <p><code class="docutils literal notranslate"><span class="pre">context_cmd</span></code> and project <code class="docutils literal notranslate"><span class="pre">hooks.scripts</span></code> commands are executed with shell
