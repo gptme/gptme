@@ -1057,19 +1057,22 @@ def url_origin(url: str) -> str:
 # "=": "token = x" is code, not a labelled value.
 _INLINE_PAIR_RE = re.compile(r"(-[^=\s]*=|[\w-]+(?:=|:\s*))(.*)", re.DOTALL)
 _AUTH_SCHEME_RE = re.compile(r"^(?:bearer|basic|token)\s+", re.IGNORECASE)
-# Only flags that plausibly take a credential value, not boolean auth switches
-# or substring matches such as "monkey". Ambiguous flags stay visible.
-# Use known credential prefixes, not arbitrary words ending in "key" or "auth":
-# "--api-key", "--apiKey" and "--clientsecret" qualify, "--monkey", "--sort-key"
-# and "--noauth" do not. Inline and separate flag values use the same matcher.
-_CREDENTIAL_FLAG_RE = re.compile(
-    r"-{1,2}(?:(?:api|access|refresh|auth|client|consumer|db|database|session|"
-    r"user|service|account|private)[-_]?)*"
-    r"(?:pass|password|passwd|passphrase|pwd|secret|token|key|auth|"
-    r"authorization|cookie|credential)s?"
-    r"(?:[-_]?(?:token|key|secret|value|password|id))?",
-    re.IGNORECASE,
+# A flag takes a credential value if a word of its name is a credential word,
+# unless its last word says the value is something else (a file, a command, an
+# id). Whole words only: "--monkey", "--noauth" and "--authors" stay visible.
+# Words break at "-", "_" and camelCase humps.
+_FLAG_RE = re.compile(r"--?([A-Za-z0-9_-]+)")
+_FLAG_WORD_BREAK_RE = re.compile(r"[-_]+|(?<=[a-z0-9])(?=[A-Z])")
+_CREDENTIAL_WORDS = frozenset(
+    "token key apikey secret password passwd pass pwd credential credentials "
+    "bearer pat auth".split()
 )
+_NON_VALUE_SUFFIXES = frozenset(
+    # "header": the value is a whole header, which is matched as a labelled pair
+    "command cmd file path dir url uri env var name id type mode header helper".split()
+)
+# a switch turning something off ("--no-auth") takes no value
+_NEGATIONS = frozenset({"no", "skip", "disable"})
 # the argument after one of these is code ("-lc" and "-Ic" end in "-c")
 _CODE_FLAG_RE = re.compile(r"-[A-Za-z]{0,3}c|-e|-r|--eval|eval")
 # ... except that "-e" sets an environment variable for these
@@ -1113,6 +1116,20 @@ def _mask_value(value: str) -> str:
     return f"{scheme}***"
 
 
+def _is_credential_flag(flag: str) -> bool:
+    """True if ``flag`` is named as taking a credential value."""
+    m = _FLAG_RE.fullmatch(flag)
+    if not m:
+        return False
+    words = [w.lower() for w in _FLAG_WORD_BREAK_RE.split(m[1]) if w]
+    return (
+        bool(words)
+        and words[0] not in _NEGATIONS
+        and words[-1] not in _NON_VALUE_SUFFIXES
+        and not _CREDENTIAL_WORDS.isdisjoint(words)
+    )
+
+
 def _is_code_setting(arg: str) -> bool:
     """True for ``NAME=value`` setting a code-loading variable in ``args``.
 
@@ -1131,7 +1148,7 @@ def _mask_argument(arg: str) -> str:
     if label in {"--env=", "--header="}:
         return label + _mask_argument(value)
     if label.startswith("-"):
-        if not _CREDENTIAL_FLAG_RE.fullmatch(label[:-1]):
+        if not _is_credential_flag(label[:-1]):
             return arg
     elif not _CREDENTIAL_NAME_RE.search(label):
         return arg
@@ -1165,7 +1182,7 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
             continue
         if _CODE_FLAG_RE.fullmatch(previous) and not (container and previous == "-e"):
             value = arg
-        elif _CREDENTIAL_FLAG_RE.fullmatch(previous) and not arg.startswith("--"):
+        elif _is_credential_flag(previous) and not arg.startswith("--"):
             value = _mask_value(arg)
         else:
             value = _mask_argument(arg)

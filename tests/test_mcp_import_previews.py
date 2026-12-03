@@ -124,8 +124,7 @@ def test_load_prompt_keeps_execution_environment_visible(
         "--monkey",
         "--hotkey",
         "--turnkey",
-        "--sort-key",
-        "--partition-key",
+        "--authors",
     ],
 )
 @pytest.mark.parametrize("operand", ["./server.js", "--allow-write"])
@@ -146,12 +145,14 @@ def test_load_prompt_keeps_boolean_flag_operands_visible(
     "flag",
     [
         "--token-command",
+        "--token-file",
+        "--key-path",
+        "--access-key-id",
         "--monkey-patch",
         "--keymap",
-        "--auth-hook",
         "--monkey",
-        "--sort-key",
         "--noauth",
+        "--authors",
     ],
 )
 @pytest.mark.parametrize("inline", [False, True])
@@ -350,10 +351,17 @@ def test_load_prompt_shows_code_loading_env_unmasked(
         "--accessToken",
         "--clientSecret",
         "--apikey",
-        "--authtoken",
-        "--access-key-id",
         "--pass",
         "--db-pass",
+        "--github-token",
+        "--gitlab-token",
+        "--slack-bot-token",
+        "--openai-api-key",
+        "--bearer-token",
+        "--personal-access-token",
+        "--GITHUB_TOKEN",
+        "--auth-hook",
+        "--sort-key",
     ],
 )
 @pytest.mark.parametrize("inline", [False, True])

@@ -110,12 +110,15 @@ file the server came from and the expanded command and arguments (or the URL's
 origin). The preview is for the person approving the load, so values substituted
 from the environment are shown: any argument may be what an interpreter or
 package runner is asked to run. In the arguments it masks only credentials: the
-argument after a credential-value flag (not boolean switches such as
-``--no-auth``), the value in a whole argument such as ``--token=...``,
+value of a credential flag, the value in a whole argument such as
 ``API_KEY=...`` or ``Authorization: ...``, and URL userinfo and credential-named
-query parameters. Nothing else inside a longer argument is masked, and neither is
-the command itself, the operand of a code flag such as ``-c`` or ``-e``, or a
-value containing one of ``( ) ; { } | & $`` or a backtick. The preview can
+query parameters. A credential flag has a word such as ``token``, ``key``,
+``secret``, ``password`` or ``auth`` in its name (``--github-token x``,
+``--openai-api-key=x``), does not end in a word such as ``file``, ``path``,
+``command`` or ``id``, and does not start with ``no``, ``skip`` or ``disable``.
+Nothing else inside a longer argument is masked, and neither is the command
+itself, the operand of a code flag such as ``-c`` or ``-e``, or a value
+containing one of ``( ) ; { } | & $`` or a backtick. The preview can
 therefore show a secret rather than hide code. Environment settings that make a
 process load or execute code, such as ``NODE_OPTIONS``, ``JAVA_TOOL_OPTIONS``,
 ``PYTHONPATH``, ``BASH_ENV``, ``LD_*``, ``DYLD_*`` and askpass programs, are
