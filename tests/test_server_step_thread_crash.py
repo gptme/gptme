@@ -56,6 +56,13 @@ def test_step_thread_crash_releases_generating(
         "retry_deferred_watch_wakes",
         classmethod(lambda cls, conv_id: woken.append(conv_id)),
     )
+    drained: list[str] = []
+
+    def record_drain(conv_id: str) -> bool:
+        drained.append(conv_id)
+        return False
+
+    monkeypatch.setattr(session_step, "_drain_pending_tool_continuations", record_drain)
     session.checkpoint_needs_continuation = True
     first_event = session.events_count
     seen = set(threading.enumerate())
@@ -77,6 +84,8 @@ def test_step_thread_crash_releases_generating(
         types = [e["type"] for e in events if e["type"] in ("error", "step_complete")]
         assert types == ["error", "step_complete"]
         assert woken == [name]
+        # A queued tool reply goes before deferred wakes, as on normal release.
+        assert drained == [name]
         reloaded = LogManager.load(name, lock=False)
         persisted_error = any(
             message.role == "system"

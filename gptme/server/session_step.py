@@ -2948,7 +2948,8 @@ def _start_step_thread(
                         )
                         released = True
             if released:
-                SessionManager.retry_deferred_watch_wakes(conversation_id)
+                if not _drain_pending_tool_continuations(conversation_id):
+                    SessionManager.retry_deferred_watch_wakes(conversation_id)
             raise
 
     # Propagate ContextVars (model, config) from the caller into the step thread.

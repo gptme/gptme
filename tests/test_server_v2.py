@@ -8349,3 +8349,57 @@ def test_v2_conversation_config_patch_edit_colliding_duplicates_accepts_own_secr
         ("eu", "us-new"),
         ("eu", "eu-key"),
     ]
+
+
+@pytest.mark.parametrize("stale", [True, False])
+def test_drain_ignores_pending_tools_of_older_epochs(
+    v2_conv: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stale: bool,
+) -> None:
+    """Only a pending tool of the queued reply's own epoch may drop that reply."""
+    import gptme.server.session_step as step_mod
+    from gptme.server.session_models import (
+        PendingToolContinuation,
+        SessionManager,
+        ToolExecution,
+    )
+    from gptme.tools import ToolUse
+
+    conversation_id = v2_conv["conversation_id"]
+    session = SessionManager.get_session(v2_conv["session_id"])
+    assert session is not None
+    started: list[int | None] = []
+
+    def fake_start(*args, step_seq=None, **kwargs):
+        started.append(step_seq)
+        return True
+
+    monkeypatch.setattr(step_mod, "_start_step_thread", fake_start)
+    session.step_seq = 5
+    session.pending_tools["leftover"] = ToolExecution(
+        tool_id="leftover",
+        tooluse=ToolUse("shell", [], "echo leftover"),
+        step_seq=4 if stale else 5,
+    )
+    try:
+        SessionManager.queue_tool_continuation(
+            conversation_id,
+            PendingToolContinuation(
+                session=session,
+                model="openai/mock-model",
+                workspace=tmp_path,
+                branch="main",
+                step_seq=5,
+            ),
+        )
+        drained = step_mod._drain_pending_tool_continuations(conversation_id)
+        assert drained is stale
+        assert started == ([6] if stale else [])
+    finally:
+        SessionManager.clear_pending_continuations(conversation_id)
+        session.pending_tools.clear()
+        with session.step_lock:
+            session.generating = False
+            session.generating_since = None
