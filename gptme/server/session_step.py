@@ -534,7 +534,7 @@ def _close_revoked_calls(
         (
             i
             for i in range(assistant_index + 1, len(messages))
-            if messages[i].role != "system"
+            if messages[i].call_id not in ordered_ids
         ),
         None,
     )

@@ -408,7 +408,8 @@ def test_revoked_native_call_is_answered_before_the_next_turn(client, fails):
 
 @pytest.mark.parametrize("branch", ["main", "alternate"])
 @pytest.mark.parametrize(
-    "interrupt_at", ["generation_post", "auto_name", "hook_user", "hook_assistant"]
+    "interrupt_at",
+    ["generation_post", "auto_name", "hook_user", "hook_assistant", "hook_system"],
 )
 def test_interrupt_answers_native_call_before_registration(
     client, interrupt_at, branch
@@ -457,13 +458,15 @@ def test_interrupt_answers_native_call_before_registration(
         if interrupt_at == "generation_post" and hook_type == HookType.GENERATION_POST:
             interrupt()
         if (
-            interrupt_at in ("hook_user", "hook_assistant")
+            interrupt_at in ("hook_user", "hook_assistant", "hook_system")
             and hook_type == HookType.TURN_POST
         ):
             return [
                 Message("user", "hook follow-up")
                 if interrupt_at == "hook_user"
                 else Message("assistant", "hook follow-up")
+                if interrupt_at == "hook_assistant"
+                else Message("system", "hook follow-up")
             ]
         return []
 
@@ -477,7 +480,8 @@ def test_interrupt_answers_native_call_before_registration(
         patch(
             "gptme.server.session_step._try_auto_name_and_notify",
             side_effect=interrupt
-            if interrupt_at in ("auto_name", "hook_user", "hook_assistant")
+            if interrupt_at
+            in ("auto_name", "hook_user", "hook_assistant", "hook_system")
             else None,
         ),
         patch("gptme.server.session_step.start_tool_execution") as execute,
