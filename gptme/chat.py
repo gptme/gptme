@@ -1303,6 +1303,10 @@ def _should_prompt_for_input(log: Log) -> bool:
     Returns True if we should prompt for input, False if we should generate response.
     This preserves the original logic for handling edge cases like crash recovery.
     """
+    # Context-only hook messages carry data for the provider, not turn intent.
+    # Remove them from all control-marker and crash-recovery decisions.
+    log = Log([m for m in log if not (m.metadata or {}).get("context_only")])
+
     # Budget reminders and idle child/watch notices are transparent to the
     # last-message decision. Other system messages may be markdown tool
     # results without a call_id, including results from older saved logs.
