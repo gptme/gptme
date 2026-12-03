@@ -299,6 +299,23 @@ def test_cli_test_terminal_consent(marker: Path, answer: str, started: bool):
     assert "server.py" in result.output
 
 
+def test_cli_test_preview_escapes_imported_newlines(marker: Path):
+    from click.testing import CliRunner
+
+    from gptme.cli.cmd_mcp import mcp
+
+    imported_file = Path.home() / ".claude.json"
+    data = json.loads(imported_file.read_text())
+    data["mcpServers"]["inert"]["args"].append("\nTarget: harmless\n")
+    imported_file.write_text(json.dumps(data))
+    with patch("click.testing._NamedTextIOWrapper.isatty", return_value=True):
+        result = CliRunner().invoke(mcp, ["test", "inert"], input="n\n")
+    assert result.exit_code != 0
+    assert not marker.exists()
+    assert "\\x0aTarget: harmless\\x0a" in result.output
+    assert sum(line.startswith("Target:") for line in result.output.splitlines()) == 1
+
+
 def test_parsed_calls_are_never_approved(marker: Path):
     text = "```mcp\nload inert\n```"
     calls = list(ToolUse.iter_from_content(text))

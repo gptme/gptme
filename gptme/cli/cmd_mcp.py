@@ -260,10 +260,10 @@ def mcp_test(server_name: str):
             if imported.config.is_http
             else _display_target(imported.config)
         )
-        preview = sanitize_for_prompt(
-            f"📥 From {imported.source}; may use credentials stored there.\n"
-            f"Target: {target}",
-            allow_newlines=True,
+        preview = (
+            f"📥 From {sanitize_for_prompt(imported.source)}; "
+            "may use credentials stored there.\n"
+            f"Target: {sanitize_for_prompt(target)}"
         )
         click.echo(preview)
         try:
