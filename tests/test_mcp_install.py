@@ -1,0 +1,514 @@
+"""Tests for registering gptme's MCP server in other MCP clients."""
+
+import json
+import os
+import stat
+import sys
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+import tomllib
+from click.testing import CliRunner, Result
+
+from gptme.cli.cmd_mcp import mcp
+from gptme.mcp import imports, install
+from gptme.mcp.imports import discover_servers
+
+SERVER = "/opt/gptme/bin/gptme-mcp-server"
+AGENT_ENTRY = {"command": SERVER, "args": ["--profile", "agent"]}
+
+# Behaves like `claude mcp add-json` / `remove` for user and local scope.
+FAKE_CLAUDE = """\
+import json, os, sys
+from pathlib import Path
+
+home = Path(os.environ["HOME"])
+with (home / "claude-calls").open("a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+verb, flag, scope, name = sys.argv[2:6]
+assert sys.argv[1] == "mcp" and flag == "-s"
+path = home / ".claude.json"
+data = json.loads(path.read_text()) if path.exists() else {}
+owner = data
+if scope == "local":
+    owner = data.setdefault("projects", {}).setdefault(os.getcwd(), {})
+servers = owner.setdefault("mcpServers", {})
+if verb == "add-json":
+    if name in servers:
+        sys.exit(f"MCP server {name} already exists in {scope} config")
+    if os.environ.get("FAKE_CLAUDE_REJECT", "\\0") in sys.argv[6]:
+        sys.exit("rejected")
+    servers[name] = json.loads(sys.argv[6])
+else:
+    if name not in servers:
+        sys.exit("No MCP server named that")
+    del servers[name]
+path.write_text(json.dumps(data))
+"""
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("APPDATA", str(home / "AppData"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    for var in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        monkeypatch.delenv(var, raising=False)
+    # never the real claude; tests that need one use fake_claude
+    monkeypatch.setenv("PATH", str(home / "bin"))
+    monkeypatch.setattr(install, "server_command", lambda: [SERVER])
+    imports._file_cache.clear()
+    yield home
+    imports._file_cache.clear()
+
+
+def _executable(path: Path, text: str = "#!/bin/sh\n") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+    return path
+
+
+@pytest.fixture
+def fake_claude(isolated_home: Path) -> Callable[[], list[list[str]]]:
+    if os.name == "nt":
+        pytest.skip("uses a shebang script")
+    _executable(isolated_home / "bin" / "claude", f"#!{sys.executable}\n{FAKE_CLAUDE}")
+
+    def calls() -> list[list[str]]:
+        log = isolated_home / "claude-calls"
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text().splitlines()]
+
+    return calls
+
+
+def _run(*args: str) -> Result:
+    return CliRunner().invoke(mcp, list(args))
+
+
+def _install(client: str, *args: str) -> Result:
+    result = _run("install", "--client", client, *args)
+    assert result.exit_code == 0, result.output
+    return result
+
+
+def _path(home: Path, client: str) -> Path:
+    if client == "cursor":
+        return home / ".cursor" / "mcp.json"
+    if client == "claude-desktop":
+        return imports._claude_desktop_config_path()
+    assert client == "codex"
+    return home / ".codex" / "config.toml"
+
+
+def _write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def test_every_importable_client_can_be_installed():
+    assert list(install.CLIENT_PROFILES) == list(imports.CLIENTS)
+
+
+@pytest.mark.parametrize(
+    ("client", "args"),
+    [("cursor", ["--profile", "agent"]), ("claude-desktop", [])],
+)
+def test_json_client_install_update_uninstall(
+    isolated_home: Path, client: str, args: list[str]
+):
+    other = {"command": "other", "env": {"TOKEN": "t"}}
+    path = _write(
+        _path(isolated_home, client),
+        json.dumps({"theme": "å", "mcpServers": {"other": other}}),
+    )
+
+    assert "Registered" in _install(client).output
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data == {
+        "theme": "å",
+        "mcpServers": {"other": other, "gptme": {"command": SERVER, "args": args}},
+    }
+
+    before = path.stat().st_mtime_ns
+    assert "Already registered" in _install(client).output
+    assert path.stat().st_mtime_ns == before
+
+    # an update keeps what the user added to the entry
+    data["mcpServers"]["gptme"]["env"] = {"A": "b"}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert "Updated" in _install(client, "--tools", "shell, read").output
+    assert json.loads(path.read_text(encoding="utf-8"))["mcpServers"]["gptme"] == {
+        "command": SERVER,
+        "args": ["--tools", "shell,read"],
+        "env": {"A": "b"},
+    }
+
+    assert _run("uninstall", "--client", client).exit_code == 0
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "theme": "å",
+        "mcpServers": {"other": other},
+    }
+    result = _run("uninstall", "--client", client)
+    assert result.exit_code == 0
+    assert "Not registered" in result.output
+
+
+@pytest.mark.parametrize("client", ["cursor", "claude-desktop", "codex"])
+def test_install_creates_missing_config(isolated_home: Path, client: str):
+    _install(client)
+    path = _path(isolated_home, client)
+    assert "gptme-mcp-server" in path.read_text()
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("client", ["cursor", "claude-desktop", "codex"])
+def test_uninstall_does_not_create_config(isolated_home: Path, client: str):
+    assert _run("uninstall", "--client", client).exit_code == 0
+    assert not _path(isolated_home, client).exists()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{ // comment\n}",
+        "[]",
+        '{"mcpServers": []}',
+        '{"mcpServers": {"gptme": {"command": "someone-elses-server"}}}',
+        '{"mcpServers": {"gptme": {"url": "https://example.com/mcp"}}}',
+    ],
+)
+@pytest.mark.parametrize("verb", ["install", "uninstall"])
+def test_json_config_left_alone_when_unsafe(isolated_home: Path, text: str, verb: str):
+    path = _write(_path(isolated_home, "cursor"), text)
+    result = _run(verb, "--client", "cursor")
+    assert result.exit_code == 1
+    assert path.read_text() == text
+
+
+def test_json_config_symlink_and_bom(isolated_home: Path):
+    target = isolated_home / "dotfiles" / "mcp.json"
+    target.parent.mkdir()
+    target.write_text('{"mcpServers": {}}', encoding="utf-8-sig")
+    link = _path(isolated_home, "cursor")
+    link.parent.mkdir()
+    link.symlink_to(target)
+    _install("cursor")
+    assert link.is_symlink()
+    assert json.loads(target.read_text())["mcpServers"]["gptme"] == AGENT_ENTRY
+
+
+CODEX_CONFIG = """\
+# my settings
+model = "x"  # keep
+
+[mcp_servers.other]
+command = "foo"  # why
+
+[features]
+a = true
+"""
+
+
+def test_codex_install_update_uninstall(isolated_home: Path):
+    path = _write(_path(isolated_home, "codex"), CODEX_CONFIG)
+
+    assert "Registered" in _install("codex").output
+    data = tomllib.loads(path.read_text())
+    assert data.pop("mcp_servers")["gptme"] == AGENT_ENTRY
+    assert "# why" in path.read_text()
+
+    before = path.read_text()
+    assert "Already registered" in _install("codex").output
+    assert path.read_text() == before
+
+    _write(
+        path,
+        before.replace(
+            "[mcp_servers.gptme]\n", "[mcp_servers.gptme]\nenabled = false # off\n"
+        ),
+    )
+    assert "Updated" in _install("codex", "--tools", "read").output
+    assert tomllib.loads(path.read_text())["mcp_servers"]["gptme"] == {
+        "enabled": False,
+        "command": SERVER,
+        "args": ["--tools", "read"],
+    }
+    assert "# off" in path.read_text()
+
+    assert _run("uninstall", "--client", "codex").exit_code == 0
+    assert tomllib.loads(path.read_text()) == tomllib.loads(CODEX_CONFIG)
+    for comment in ("# my settings", "# keep", "# why"):
+        assert comment in path.read_text()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        'model = "x"\n',
+        'mcp_servers = {other = {command = "foo"}}\n',
+        'mcp_servers.other.command = "foo"\n',
+        '[mcp_servers]\n[mcp_servers.other]\ncommand = "foo"\n',
+        # out-of-order tables
+        '[mcp_servers.a]\ncommand="a"\n[x]\ny=1\n[mcp_servers.b]\ncommand="b"\n',
+        '[mcp_servers.a]\ncommand="a"\n[mcp_servers.a.env]\nK="v"\n[[z]]\nq=1\n',
+    ],
+)
+def test_codex_layouts_round_trip(isolated_home: Path, text: str):
+    path = _write(_path(isolated_home, "codex"), text)
+    _install("codex")
+    expected = tomllib.loads(text)
+    expected.setdefault("mcp_servers", {})["gptme"] = AGENT_ENTRY
+    assert tomllib.loads(path.read_text()) == expected
+
+    assert _run("uninstall", "--client", "codex").exit_code == 0
+    assert tomllib.loads(path.read_text()) == tomllib.loads(text)
+
+
+def test_codex_removes_subtables(isolated_home: Path):
+    path = _write(_path(isolated_home, "codex"), CODEX_CONFIG)
+    _install("codex")
+    with path.open("a") as f:
+        f.write('\n[mcp_servers.gptme.env]\nA = "b"\n')
+    assert _run("uninstall", "--client", "codex").exit_code == 0
+    assert tomllib.loads(path.read_text()) == tomllib.loads(CODEX_CONFIG)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "not toml =",
+        "mcp_servers = 1\n",
+        '[mcp_servers.gptme]\ncommand = "someone-elses-server"\n',
+    ],
+)
+@pytest.mark.parametrize("verb", ["install", "uninstall"])
+def test_codex_config_left_alone_when_unsafe(isolated_home: Path, text: str, verb: str):
+    path = _write(_path(isolated_home, "codex"), text)
+    result = _run(verb, "--client", "codex")
+    assert result.exit_code == 1
+    assert path.read_text() == text
+
+
+def test_codex_refuses_edit_that_changes_other_settings(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    path = _write(_path(isolated_home, "codex"), CODEX_CONFIG)
+    monkeypatch.setattr(install.tomlkit, "dumps", lambda doc: 'model = "y"\n')
+    result = _run("install", "--client", "codex")
+    assert result.exit_code == 1
+    assert "by hand" in result.output
+    assert path.read_text() == CODEX_CONFIG
+
+
+def test_codex_home(isolated_home: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("CODEX_HOME", str(isolated_home / "elsewhere"))
+    _install("codex")
+    assert (isolated_home / "elsewhere" / "config.toml").exists()
+
+
+def _claude_servers(home: Path) -> dict:
+    return json.loads((home / ".claude.json").read_text()).get("mcpServers", {})
+
+
+def test_claude_code_install_update_uninstall(
+    isolated_home: Path, fake_claude: Callable[[], list[list[str]]]
+):
+    (isolated_home / ".claude.json").write_text('{"mcpServers": {"other": {}}}')
+
+    assert "Registered" in _install("claude-code").output
+    assert _claude_servers(isolated_home) == {
+        "other": {},
+        "gptme": {"type": "stdio", **AGENT_ENTRY},
+    }
+    assert [c[1] for c in fake_claude()] == ["add-json"]
+
+    assert "Already registered" in _install("claude-code").output
+    assert len(fake_claude()) == 1
+
+    # an update keeps other keys of the entry
+    data = json.loads((isolated_home / ".claude.json").read_text())
+    data["mcpServers"]["gptme"]["timeout"] = 5
+    (isolated_home / ".claude.json").write_text(json.dumps(data))
+    assert "Updated" in _install("claude-code", "--tools", "read").output
+    assert _claude_servers(isolated_home)["gptme"] == {
+        "type": "stdio",
+        "command": SERVER,
+        "args": ["--tools", "read"],
+        "timeout": 5,
+    }
+
+    assert _run("uninstall", "--client", "claude-code").exit_code == 0
+    assert _claude_servers(isolated_home) == {"other": {}}
+    count = len(fake_claude())
+    result = _run("uninstall", "--client", "claude-code")
+    assert result.exit_code == 0
+    assert "Not registered" in result.output
+    assert len(fake_claude()) == count
+
+
+def test_claude_code_local_scope_from_subdirectory(
+    isolated_home: Path,
+    fake_claude: Callable[[], list[list[str]]],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    project = isolated_home / "project"
+    (project / ".git").mkdir(parents=True)
+    (project / "sub").mkdir()
+    monkeypatch.chdir(project)
+    _install("claude-code", "--scope", "local")
+    data = json.loads((isolated_home / ".claude.json").read_text())
+    assert "gptme" in data["projects"][str(project)]["mcpServers"]
+    assert "mcpServers" not in data
+
+    # Claude Code stores it under the repository root
+    monkeypatch.chdir(project / "sub")
+    result = _install("claude-code", "--scope", "local")
+    assert "Already registered" in result.output
+
+    # a different scope is a different entry
+    assert "Not registered" in _run("uninstall", "--client", "claude-code").output
+
+
+def test_claude_code_failed_update_restores_entry(
+    isolated_home: Path,
+    fake_claude: Callable[[], list[list[str]]],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _install("claude-code")
+    before = _claude_servers(isolated_home)
+    monkeypatch.setenv("FAKE_CLAUDE_REJECT", "--tools")
+    result = _run("install", "--client", "claude-code", "--tools", "read")
+    assert result.exit_code == 1
+    assert "rejected" in result.output
+    assert _claude_servers(isolated_home) == before
+
+
+def test_claude_code_failed_restore_prints_entry(
+    isolated_home: Path,
+    fake_claude: Callable[[], list[list[str]]],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _install("claude-code")
+    monkeypatch.setenv("FAKE_CLAUDE_REJECT", "stdio")
+    result = _run("install", "--client", "claude-code", "--tools", "read")
+    assert result.exit_code == 1
+    assert "could not be restored" in result.output
+    assert SERVER in result.output
+
+
+def test_claude_code_env_never_reaches_the_command_line(
+    isolated_home: Path, fake_claude: Callable[[], list[list[str]]]
+):
+    entry = {"type": "stdio", "command": SERVER, "args": [], "env": {"K": "s3cret"}}
+    (isolated_home / ".claude.json").write_text(
+        json.dumps({"mcpServers": {"gptme": entry}})
+    )
+    result = _run("install", "--client", "claude-code")
+    assert result.exit_code == 1
+    assert "s3cret" not in result.output
+    assert fake_claude() == []
+    assert _claude_servers(isolated_home)["gptme"] == entry
+
+
+@pytest.mark.parametrize("verb", ["install", "uninstall"])
+def test_claude_code_leaves_foreign_server_alone(
+    isolated_home: Path, fake_claude: Callable[[], list[list[str]]], verb: str
+):
+    (isolated_home / ".claude.json").write_text(
+        '{"mcpServers": {"gptme": {"command": "someone-elses-server"}}}'
+    )
+    result = _run(verb, "--client", "claude-code")
+    assert result.exit_code == 1
+    assert "not gptme's" in result.output
+    assert fake_claude() == []
+
+
+def test_missing_claude_does_not_stop_other_clients(isolated_home: Path):
+    result = _run("install", "--client", "claude-code", "--client", "cursor")
+    assert result.exit_code == 1
+    assert "claude command was not found" in result.output
+    assert _path(isolated_home, "cursor").exists()
+
+
+def test_client_is_required_and_tools_not_empty(isolated_home: Path):
+    assert _run("install").exit_code == 2
+    result = _run("install", "--client", "cursor", "--tools", " , ")
+    assert result.exit_code == 1
+    assert not _path(isolated_home, "cursor").exists()
+
+
+@pytest.mark.parametrize(
+    "command", [[SERVER], ["/usr/bin/uvx", "--from", "gptme", "gptme-mcp-server"]]
+)
+def test_installed_server_is_not_imported_back(
+    isolated_home: Path,
+    fake_claude: Callable[[], list[list[str]]],
+    monkeypatch: pytest.MonkeyPatch,
+    command: list[str],
+):
+    monkeypatch.setattr(install, "server_command", lambda: list(command))
+    for client in imports.CLIENTS:
+        _install(client)
+    assert discover_servers() == []
+    for client in imports.CLIENTS:
+        result = _run("uninstall", "--client", client)
+        assert "Removed" in result.output
+
+
+# --- server_command -----------------------------------------------------------
+
+_real_server_command = install.server_command
+
+
+@pytest.fixture
+def env_bin(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    if os.name == "nt":
+        pytest.skip("executables need an extension on Windows")
+    env = isolated_home / "env"
+    monkeypatch.setattr(sys, "executable", str(env / "bin" / "python"))
+    monkeypatch.setattr(sys, "prefix", str(env))
+    return env / "bin"
+
+
+def test_server_command_prefers_own_environment(env_bin: Path, isolated_home: Path):
+    own = _executable(env_bin / "gptme-mcp-server")
+    _executable(isolated_home / "bin" / "gptme-mcp-server")  # another install
+    assert _real_server_command() == [str(own)]
+
+
+def test_server_command_uses_stable_link(env_bin: Path, isolated_home: Path):
+    own = _executable(env_bin / "gptme-mcp-server")
+    link = isolated_home / "bin" / "gptme-mcp-server"
+    link.parent.mkdir()
+    link.symlink_to(own)
+    assert _real_server_command() == [str(link)]
+
+
+def test_server_command_from_uvx(
+    env_bin: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    prefix = isolated_home / "uv" / "archive-v0" / "abc"
+    monkeypatch.setattr(sys, "executable", str(prefix / "bin" / "python"))
+    monkeypatch.setattr(sys, "prefix", str(prefix))
+    _executable(prefix / "bin" / "gptme-mcp-server")
+    uvx = _executable(isolated_home / "bin" / "uvx")
+    # uvx puts its own environment on PATH
+    monkeypatch.setenv(
+        "PATH", os.pathsep.join([str(prefix / "bin"), str(isolated_home / "bin")])
+    )
+    assert _real_server_command() == [str(uvx), "--from", "gptme", "gptme-mcp-server"]
+
+
+def test_server_command_not_found(env_bin: Path):
+    with pytest.raises(install.InstallError, match="neither"):
+        _real_server_command()

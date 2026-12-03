@@ -10,6 +10,7 @@ from ..config.user import get_user_config_paths
 from ..mcp.client import MCPClient
 from ..mcp.display import display_target as _display_target
 from ..mcp.imports import (
+    CLIENTS,
     IMPORT_ENV_VAR,
     ImportedServer,
     enabled_copy,
@@ -413,6 +414,83 @@ def mcp_serve(
 
     server = GptmeMCPServer(tool_names=tool_names, workspace=workspace)
     server.serve_stdio()
+
+
+def _client_option(func):
+    return click.option(
+        "--client",
+        "clients",
+        type=click.Choice(list(CLIENTS)),
+        multiple=True,
+        required=True,
+        help="MCP client to change; repeat for several.",
+    )(func)
+
+
+def _scope_option(func):
+    return click.option(
+        "--scope",
+        type=click.Choice(["user", "local"]),
+        default="user",
+        show_default=True,
+        help="Claude Code only: all projects, or just the current one.",
+    )(func)
+
+
+def _for_each_client(clients: tuple[str, ...], action) -> None:
+    """Run ``action`` per client, reporting every one before failing."""
+    from ..mcp.install import InstallError
+
+    failed = False
+    for client in dict.fromkeys(clients):
+        try:
+            click.echo(f"✅ {client}: {action(client)}")
+        except InstallError as e:
+            failed = True
+            click.echo(f"❌ {client}: {e}", err=True)
+    if failed:
+        sys.exit(1)
+
+
+@mcp.command("install")
+@_client_option
+@_scope_option
+@click.option(
+    "--tools",
+    default=None,
+    metavar="TOOLS",
+    help="Comma-separated list of tools to expose. Default: ask_model,search_chats "
+    "for Claude Code, Codex and Cursor; the server's default set for Claude Desktop.",
+)
+def mcp_install(clients: tuple[str, ...], scope: str, tools: str | None):
+    """Register gptme's MCP server in another MCP client.
+
+    Adds a server named "gptme" to the client's user configuration. Running it
+    again updates that entry. Other servers and settings are left alone.
+
+    \b
+    Examples:
+        gptme-util mcp install --client claude-code
+        gptme-util mcp install --client codex --client cursor
+    """
+    from ..mcp.install import install
+
+    _for_each_client(clients, lambda client: install(client, tools, scope))
+    if "claude-desktop" in clients:
+        click.echo("Restart Claude Desktop to pick up the change.")
+
+
+@mcp.command("uninstall")
+@_client_option
+@_scope_option
+def mcp_uninstall(clients: tuple[str, ...], scope: str):
+    """Remove gptme's MCP server from another MCP client.
+
+    Only removes the server named "gptme", and only if it runs gptme.
+    """
+    from ..mcp.install import uninstall
+
+    _for_each_client(clients, lambda client: uninstall(client, scope))
 
 
 @mcp.command("search")

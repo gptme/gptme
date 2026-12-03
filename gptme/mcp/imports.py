@@ -292,11 +292,15 @@ def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
     return found
 
 
-def _read_codex(workspace: Path | None, env: dict[str, str]) -> _Found:
+def _codex_config_path(env: dict[str, str]) -> Path:
     home = env.get("CODEX_HOME")
-    path = (Path(home).expanduser() if home else Path.home() / ".codex") / (
+    return (Path(home).expanduser() if home else Path.home() / ".codex") / (
         "config.toml"
     )
+
+
+def _read_codex(workspace: Path | None, env: dict[str, str]) -> _Found:
+    path = _codex_config_path(env)
     data = _load_toml(path)
     if not isinstance(data, dict):
         return []
@@ -353,7 +357,7 @@ def _read_codex(workspace: Path | None, env: dict[str, str]) -> _Found:
 
 
 def _read_cursor(workspace: Path | None, env: dict[str, str]) -> _Found:
-    path = Path.home() / ".cursor" / "mcp.json"
+    path = _cursor_config_path()
     data = _load_json(path)
     if not isinstance(data, dict):
         return []
@@ -361,6 +365,10 @@ def _read_cursor(workspace: Path | None, env: dict[str, str]) -> _Found:
     return _wrap(
         _servers_from_table(data.get("mcpServers"), env), "cursor", f"Cursor ({shown})"
     )
+
+
+def _cursor_config_path() -> Path:
+    return Path.home() / ".cursor" / "mcp.json"
 
 
 def _claude_desktop_config_path() -> Path:
