@@ -148,7 +148,11 @@ project directory; changing any definition field requires another review.
 A typed ``/mcp load`` or a prior server-client approval cannot skip this review.
 An override cannot grant trust to a repository definition: review it without
 overrides first. Even after review, every load still needs a person, so stored
-trust never enables auto-confirm or unattended execution. ``gptme-util mcp test``
+trust never enables auto-confirm or unattended execution. That per-load prompt
+also defaults to **No** for a repository server: trust covers the definition, not
+the scripts or packages it launches, which a ``git pull`` can change.
+gptme-server cannot show the repository review, so review the definition in a
+terminal before loading the server there. ``gptme-util mcp test``
 also asks separately to trust the raw definition, after its terminal-only
 connection prompt.
 

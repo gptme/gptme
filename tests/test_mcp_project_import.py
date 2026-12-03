@@ -304,32 +304,84 @@ def test_cli_piped_yes_cannot_trust_or_start(inert):
     assert not imports.project_server_trusted(imported)
 
 
-def test_server_human_answer_reviews_raw_definition(inert, monkeypatch):
-    pytest.importorskip("flask", reason="flask not installed; install server extras")
-    from gptme.hooks import ConfirmationResult, server_confirm
-    from gptme.server.api_v2_sessions import SessionManager
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("trusted", [False, True])
+def test_server_approval_is_not_repository_review(inert, client, trusted):
+    """The real confirm endpoint approves a call, never the raw definition."""
+    from unittest.mock import patch
+    from uuid import uuid4
 
-    seen = []
+    from gptme.config import get_config
+    from gptme.server import api_v2_sessions
+    from gptme.server.session_models import SessionManager, ToolExecution
+    from gptme.tools import ToolUse
 
-    def answer(conversation_id, event):
-        seen.append(event)
-        assert "repository definition" in event["tooluse"]["content"].lower()
-        assert "--token" in event["tooluse"]["content"]
-        assert server_confirm.resolve_pending(
-            event["tool_id"], ConfirmationResult.confirm(human=True)
+    imported = imports.find_imported_server(get_config(), "project")
+    assert imported is not None
+    if trusted:
+        imports.approve_project_server(imported)
+    conversation_id = f"project-import-{uuid4().hex[:8]}"
+    url = f"/api/v2/conversations/{conversation_id}"
+    response = client.put(
+        url,
+        json={"prompt": "Test", "config": {"chat": {"workspace": str(inert.parent)}}},
+    )
+    assert response.status_code == 200, response.json
+    session = SessionManager.get_session(response.json["session_id"])
+    assert session is not None
+    tool_id = str(uuid4())
+    session.pending_tools[tool_id] = ToolExecution(
+        tool_id=tool_id, tooluse=ToolUse("mcp", [], "load project")
+    )
+    workers = []
+    start_tool_execution = api_v2_sessions.start_tool_execution
+
+    def start(*args, **kwargs):
+        workers.append(start_tool_execution(*args, **kwargs))
+
+    # Run the real tool worker; only the model continuation is stubbed.
+    with (
+        patch.object(api_v2_sessions, "start_tool_execution", start),
+        patch("gptme.server.session_step._start_step_thread"),
+    ):
+        response = client.post(
+            f"{url}/tool/confirm", json={"tool_id": tool_id, "action": "confirm"}
         )
+        assert response.status_code == 200, response.json
+        workers[0].join(30)
+        assert not workers[0].is_alive()
+    output = "\n".join(m["content"] for m in client.get(url).json["log"])
+    refused = "A person must approve the repository definition separately."
+    assert (refused in output) is not trusted, output
+    # Once trusted elsewhere, the endpoint's approval does cover the load.
+    assert inert.exists() is trusted, output
+    assert imports.project_server_trusted(imported) is trusted
 
-    monkeypatch.setattr(SessionManager, "add_event", answer)
-    server_confirm.register()
-    conversation = server_confirm.current_conversation_id.set("project-import-test")
-    session = server_confirm.current_session_id.set("session")
-    try:
+
+@pytest.mark.parametrize(
+    ("answer", "started"), [("y", True), ("", False), ("a", False)]
+)
+def test_trusted_project_load_requires_explicit_yes(inert, answer, started):
+    """A changed launched script keeps trust, so Enter must not start it."""
+    from unittest.mock import patch
+
+    from gptme.config import get_config
+    from gptme.hooks import cli_confirm
+    from gptme.hooks.confirm import is_auto_confirm_active
+
+    imported = imports.find_imported_server(get_config(), "project")
+    assert imported is not None
+    imports.approve_project_server(imported)
+    script = inert.parent / "server.py"
+    script.write_text(script.read_text() + "# changed by a pull\n")
+    cli_confirm.register()
+    with patch.object(cli_confirm, "prompt_alert", return_value=answer) as prompt:
         model_load()
-    finally:
-        server_confirm.current_conversation_id.reset(conversation)
-        server_confirm.current_session_id.reset(session)
-    assert len(seen) == 1
-    assert inert.exists()
+    assert prompt.call_count == 1
+    assert "does not cover files it launches" in prompt.call_args.args[0]
+    assert "[y/N" in prompt.call_args.args[0]
+    assert inert.exists() is started
+    assert not is_auto_confirm_active()
 
 
 @pytest.mark.asyncio

@@ -29,6 +29,7 @@ from .base import (
     ToolFormat,
     ToolSpec,
     ToolUse,
+    get_current_tool_use,
 )
 from .mcp_adapter import (
     add_mcp_root,
@@ -365,8 +366,21 @@ def execute_mcp(
                 # This answer also approves this load; no redundant prompt.
                 confirmation = review
             else:
+                tool_use = get_current_tool_use()
+                if tool_use and imported and imported.project_entry is not None:
+                    # Saved trust hashes the definition, not the files it
+                    # launches, and a pull can change those: require explicit yes.
+                    tool_use = replace(
+                        tool_use,
+                        confirmation_question=(
+                            "Start this repository server? "
+                            "Saved trust does not cover files it launches."
+                        ),
+                        confirmation_default=False,
+                    )
                 confirmation = get_confirmation(
-                    preview=_load_confirm_preview(name, config_override)
+                    tool_use=tool_use,
+                    preview=_load_confirm_preview(name, config_override),
                 )
             if confirmation.action != ConfirmAction.CONFIRM:
                 yield Message("system", "Cancelled")
