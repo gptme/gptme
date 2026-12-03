@@ -47,6 +47,26 @@ def test_viewer_confirms_owners_tool(client, approval):
     assert start.call_args.args[1] is owner
 
 
+@pytest.mark.parametrize("action", ["confirm", "auto", "edit"])
+def test_client_approval_marks_only_the_approved_call(client, approval, action):
+    """The worker has no confirmation hook, so the answer travels on the call."""
+    conversation_id, owner, viewer, tool_id = approval
+    other = ToolExecution(
+        tool_id="other", tooluse=ToolUse("shell", [], "echo other"), auto_confirm=True
+    )
+    owner.pending_tools["other"] = other
+    with patch("gptme.server.api_v2_sessions.start_tool_execution") as start:
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/tool/confirm",
+            json={"tool_id": tool_id, "action": action, "content": "echo edited"},
+        )
+    assert response.status_code == 200
+    tooluse = start.call_args.args[3]
+    assert tooluse._human_approved
+    assert tooluse.content == ("echo edited" if action == "edit" else "echo approved")
+    assert not other.tooluse._human_approved
+
+
 def test_viewer_reconnect_sees_owners_pending_tool(client, approval):
     conversation_id, owner, viewer, tool_id = approval
     response = client.get(
@@ -242,12 +262,17 @@ def test_reconnect_does_not_lose_execution_during_connected_snapshot(client, app
         stream = response.iter_encoded()
         connected = json.loads(next(stream).decode().removeprefix("data: "))
         assert connected["pending_tools"][0]["tool_id"] == tool_id
+        _, snapshot_index = connected["event_cursor"].split(":")
         SessionManager.add_event(
             conversation_id, {"type": "tool_executing", "tool_id": tool_id}
         )
         assert b"ping" in next(stream)
         event = json.loads(next(stream).decode().removeprefix("data: "))
-        assert event == {"type": "tool_executing", "tool_id": tool_id}
+        assert event == {
+            "type": "tool_executing",
+            "tool_id": tool_id,
+            "event_cursor": f"{connected['session_id']}:{int(snapshot_index) + 1}",
+        }
     finally:
         response.close()
 

@@ -22,6 +22,7 @@ from ..message import Message
 from .confirm import ToolConfirmHook
 from .elicitation import ElicitationHook
 from .types import (
+    UNFIRED_HOOK_TYPES,
     CacheInvalidatedHook,
     CwdChangedHook,
     FilePostSaveHook,
@@ -39,6 +40,7 @@ from .types import (
     StopPropagation,
     ToolExecutePostHook,
     ToolExecutePreHook,
+    TurnBlockedHook,
 )
 
 logger = logging.getLogger(__name__)
@@ -132,6 +134,14 @@ class HookRegistry:
             enabled: Whether the hook is enabled (default True)
             async_mode: If True, run in background thread without blocking (default False)
         """
+        if reason := UNFIRED_HOOK_TYPES.get(hook_type):
+            logger.warning(
+                "Hook '%s' registered for %s, which gptme never triggers "
+                "(%s); it will not run.",
+                name,
+                hook_type.value,
+                reason,
+            )
         with self._lock:
             if hook_type not in self.hooks:
                 self.hooks[hook_type] = []
@@ -146,15 +156,16 @@ class HookRegistry:
             )
 
             # Check if hook with same name already exists
-            existing = [h for h in self.hooks[hook_type] if h.name == name]
-            if existing:
+            current = self.hooks[hook_type]
+            others = [h for h in current if h.name != name]
+            if len(others) != len(current):
                 logger.debug(f"Replacing existing hook '{name}' for {hook_type}")
-                self.hooks[hook_type] = [
-                    h for h in self.hooks[hook_type] if h.name != name
-                ]
 
-            self.hooks[hook_type].append(hook)
-            self.hooks[hook_type].sort()  # Sort by priority
+            # Publish a new sorted list instead of mutating the shared one:
+            # readers in other threads (server, MCP server) iterate it without
+            # the lock, and a list reads as empty for the whole of an in-place
+            # sort, so get_confirmation() would briefly auto-confirm.
+            self.hooks[hook_type] = sorted([*others, hook])  # Sort by priority
 
             logger.debug(
                 f"Registered hook '{name}' for {hook_type} (priority={priority})"
@@ -504,7 +515,7 @@ def register_hook(
 @overload
 def register_hook(
     name: str,
-    hook_type: Literal[HookType.FILE_SAVE_PRE],
+    hook_type: Literal[HookType.FILE_SAVE_PRE, HookType.FILE_PATCH_PRE],
     func: FilePreSaveHook,
     priority: int = 0,
     enabled: bool = True,
@@ -515,7 +526,7 @@ def register_hook(
 @overload
 def register_hook(
     name: str,
-    hook_type: Literal[HookType.FILE_SAVE_POST],
+    hook_type: Literal[HookType.FILE_SAVE_POST, HookType.FILE_PATCH_POST],
     func: FilePostSaveHook,
     priority: int = 0,
     enabled: bool = True,
@@ -573,7 +584,6 @@ def register_hook(
     hook_type: Literal[
         HookType.STEP_PRE,
         HookType.TURN_POST,
-        HookType.MESSAGE_TRANSFORM,
     ],
     func: MessageProcessHook,
     priority: int = 0,
@@ -610,6 +620,17 @@ def register_hook(
     func: ElicitationHook,
     priority: int = 0,
     enabled: bool = True,
+) -> None: ...
+
+
+@overload
+def register_hook(
+    name: str,
+    hook_type: Literal[HookType.TURN_BLOCKED],
+    func: TurnBlockedHook,
+    priority: int = 0,
+    enabled: bool = True,
+    async_mode: bool = False,
 ) -> None: ...
 
 

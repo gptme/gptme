@@ -89,6 +89,19 @@ def _get_mcp_client(server_name: str) -> MCPClient | None:
     return _mcp_clients.get(server_name) or _dynamic_servers.get(server_name)
 
 
+# Lazy: importing gptme.mcp pulls in the mcp SDK.
+def _scrub_error(error: object, server_name: str) -> str:
+    from ..mcp.imports import scrub_error
+
+    return scrub_error(error, server_name)
+
+
+def _needs_scrub(server_name: str) -> bool:
+    from ..mcp.imports import needs_scrub
+
+    return needs_scrub(server_name)
+
+
 def _extract_content_text(
     item: mcp_types.TextContent
     | mcp_types.ImageContent
@@ -179,7 +192,10 @@ def _restart_mcp_client(server_name: str, config: Config) -> MCPClient:
             old_client.loop.close()
             logger.debug(f"Closed old MCP client for {server_name}")
         except Exception as e:
-            logger.warning(f"Error closing old MCP client for {server_name}: {e}")
+            logger.warning(
+                f"Error closing old MCP client for {server_name}: "
+                f"{_scrub_error(e, server_name)}"
+            )
         # The old client is closed either way; drop it from the registry now so a
         # failed reconnect below does not leave a dead client registered (which
         # would make load_mcp_server() refuse with "already loaded" forever).
@@ -374,6 +390,15 @@ def create_mcp_tools(
 
     # Initialize connections to all servers
     for server_config in server_configs:
+        # A disabled server stays configured (so `/mcp load` can start it on
+        # demand) but must not connect at startup. Explicitly supplied servers
+        # come from a protocol host that already chose them.
+        if (
+            servers is None
+            and not server_config.enabled
+            and server_config.name not in _dynamic_servers
+        ):
+            continue
         client: MCPClient | None = None
         try:
             if clients is None and server_config.name in _dynamic_servers:
@@ -411,7 +436,10 @@ def create_mcp_tools(
                 try:
                     client.close()
                 except Exception:
-                    logger.debug("Failed to close rejected MCP client", exc_info=True)
+                    logger.debug(
+                        "Failed to close rejected MCP client",
+                        exc_info=not _needs_scrub(server_config.name),
+                    )
                 # Drop the closed client from the registry in all modes: a
                 # closed entry would make load_mcp_server() report the server
                 # as "already loaded" forever, blocking any retry.
@@ -426,12 +454,23 @@ def create_mcp_tools(
                         except Exception:
                             logger.debug(
                                 "Failed to close leftover MCP client after strict setup failure",
-                                exc_info=True,
+                                exc_info=not _needs_scrub(name),
                             )
+                # an imported server's cause chain would carry the unscrubbed text
                 raise RuntimeError(
-                    f"Failed to connect to MCP server {server_config.name!r}: {e}"
-                ) from e
-            logger.exception("Failed to connect to MCP server %s", server_config.name)
+                    f"Failed to connect to MCP server {server_config.name!r}: "
+                    f"{_scrub_error(e, server_config.name)}"
+                ) from (None if _needs_scrub(server_config.name) else e)
+            if _needs_scrub(server_config.name):
+                logger.error(
+                    "Failed to connect to MCP server %s: %s",
+                    server_config.name,
+                    _scrub_error(e, server_config.name),
+                )
+            else:
+                logger.exception(
+                    "Failed to connect to MCP server %s", server_config.name
+                )
 
     return tool_specs
 
@@ -514,10 +553,11 @@ def create_mcp_execute_function(
                 "system", "MCP operation interrupted. The server is still running."
             )
         except Exception as e:
-            logger.error(f"Error executing MCP tool {tool_name}: {e}")
+            error = _scrub_error(e, server_name)
+            logger.error(f"Error executing MCP tool {tool_name}: {error}")
 
             # Provide a helpful error message with parameter information
-            error_msg = f"Error executing tool: {e}\n\n"
+            error_msg = f"Error executing tool: {error}\n\n"
             if tool_def and tool_def.inputSchema:
                 error_msg += "Expected parameters:\n"
                 for param_name, param_info in tool_def.inputSchema.get(
@@ -641,13 +681,18 @@ def _mcp_layer_for_server(
     return config.user.mcp, None
 
 
-def load_mcp_server(name: str, config_override: dict | None = None) -> str:
+def load_mcp_server(
+    name: str, config_override: dict | None = None, *, human_approved: bool = False
+) -> str:
     """
     Dynamically load an MCP server during the session.
 
     Args:
         name: Server name (will search registries if not in config)
         config_override: Optional config overrides (command, args, url, etc.)
+        human_approved: Whether a person approved this load. Required for servers
+            imported from another MCP client, whose definitions can carry that
+            client's credentials.
 
     Returns:
         Status message
@@ -667,6 +712,21 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
     # Check if server is in config
     server_config = next((s for s in config.mcp.servers if s.name == name), None)
 
+    # Then servers discovered in other MCP clients (Claude Code, Codex, ...).
+    # Loading one adds a session-local, enabled copy to user.mcp below; it is
+    # never written to a config file.
+    from_import: str | None = None  # source description when imported
+    substituted: frozenset[str] = frozenset()  # possible tokens in its definition
+    if not server_config:
+        from ..mcp.imports import enabled_copy, find_imported_server
+
+        imported = find_imported_server(config, name)
+        if imported is not None:
+            logger.info(f"Loading MCP server '{name}' from {imported.source}")
+            server_config = enabled_copy(imported.config)
+            from_import = imported.source
+            substituted = imported.substituted
+
     # A fully-specified override (command or url) is enough to invent a
     # session-local server. Do that before a registry lookup so the documented
     # ``load my-server\n{"command": "uvx", "args": [...]}`` path works for a
@@ -676,6 +736,11 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
         return f"Failed to load server '{name}': config override must be a JSON object, got {type(config_override).__name__}"
     if config_override:
         for _field, _etype, _tname in [
+            # A list command (``["uvx", "x"]``) would otherwise be assigned raw
+            # to an existing server, or str()-coerced to "['uvx', 'x']" (#5152).
+            ("command", str, "a string"),
+            ("url", str, "a string"),
+            ("transport", str, "a string"),
             ("args", list, "a list"),
             ("env", dict, "a dict"),
             ("headers", dict, "a dict"),
@@ -708,13 +773,29 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
         if not server_info:
             return f"Server '{name}' not found in config or registries."
 
+        name = server_info.name
+        if name in _dynamic_servers or name in _mcp_clients:
+            return f"Server '{name}' is already loaded."
+
         # Create config from registry info
         server_config = MCPServerConfig(
-            name=server_info.name,
+            name=name,
             enabled=True,
             command=server_info.command,
             args=server_info.args,
             url=server_info.url,
+        )
+
+    # An imported definition only starts on a person's say-so. ``was_imported``
+    # covers reloads: unloading leaves the copy in user.mcp, and a registry lookup
+    # can resolve an alias to its name.
+    from ..mcp.imports import was_imported
+
+    if not human_approved and (from_import or was_imported(name)):
+        return (
+            f"Server '{name}' was not loaded: it is configured in another MCP client, "
+            f"so a person must approve starting it. Ask the user to run "
+            f"`/mcp load {name}`, or to add it to gptme's own MCP config."
         )
 
     # Apply config overrides. Save originals first so a failed connection can
@@ -813,6 +894,12 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
         # discovered: the available-tools cache (prompt/listing) and the
         # context-local loaded set (get_tools()/get_tool() selection+execution).
         _dynamic_servers[name] = client
+        if from_import:
+            # Only after a successful connect: a failed load rolls the entry
+            # back, and the name must not stay marked for a later definition.
+            from ..mcp.imports import mark_loaded
+
+            mark_loaded(name, from_import, substituted)
         if new_specs:
             from gptme.tools import (  # lazy import avoids circular
                 extend_tools_cache,
@@ -878,8 +965,9 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
         if previous_user_mcp is None:
             config.user.mcp = None
         set_config(config)
-        logger.error(f"Failed to load server '{name}': {e}")
-        return f"Failed to load server '{name}': {e}"
+        message = _scrub_error(e, name)
+        logger.error(f"Failed to load server '{name}': {message}")
+        return f"Failed to load server '{name}': {message}"
 
 
 def unload_mcp_server(name: str) -> str:
@@ -946,10 +1034,12 @@ def list_loaded_servers() -> str:
         Formatted list of loaded servers
     """
     from ..mcp.display import redact_url  # lazy: gptme.mcp imports the MCP client
+    from ..mcp.imports import get_imported_servers, url_origin, was_imported
 
     config = get_config()
+    imported = get_imported_servers(config)
 
-    if not config.mcp.servers:
+    if not config.mcp.servers and not imported:
         return "No MCP servers configured."
 
     output = ["# Loaded MCP Servers\n"]
@@ -961,7 +1051,20 @@ def list_loaded_servers() -> str:
         if server.command:
             output.append(f"  Command: `{server.command}`")
         elif server.url:
-            output.append(f"  URL: `{redact_url(server.url)}`")
+            url = (
+                url_origin(server.url)
+                if was_imported(server.name)
+                else redact_url(server.url)
+            )
+            output.append(f"  URL: `{url}`")
+        output.append("")
+
+    if imported:
+        output.append("# Available from other MCP clients (not started)\n")
+        output.append("Start one with `/mcp load <name>`.\n")
+        for entry in imported:
+            kind = "HTTP" if entry.config.is_http else "stdio"
+            output.append(f"- **{entry.config.name}** ({kind}) from {entry.source}")
         output.append("")
 
     return "\n".join(output)
@@ -1006,8 +1109,9 @@ def list_mcp_resources(server_name: str) -> str:
     except MCPInterruptedError:
         return "MCP operation interrupted. The server is still running."
     except Exception as e:
-        logger.error(f"Failed to list resources from {server_name}: {e}")
-        return f"Error listing resources: {e}"
+        error = _scrub_error(e, server_name)
+        logger.error(f"Failed to list resources from {server_name}: {error}")
+        return f"Error listing resources: {error}"
 
 
 def read_mcp_resource(server_name: str, uri: str) -> str:
@@ -1052,8 +1156,9 @@ def read_mcp_resource(server_name: str, uri: str) -> str:
     except MCPInterruptedError:
         return "MCP operation interrupted. The server is still running."
     except Exception as e:
-        logger.error(f"Failed to read resource {uri} from {server_name}: {e}")
-        return f"Error reading resource: {e}"
+        error = _scrub_error(e, server_name)
+        logger.error(f"Failed to read resource {uri} from {server_name}: {error}")
+        return f"Error reading resource: {error}"
 
 
 def list_mcp_resource_templates(server_name: str) -> str:
@@ -1097,8 +1202,9 @@ def list_mcp_resource_templates(server_name: str) -> str:
     except MCPInterruptedError:
         return "MCP operation interrupted. The server is still running."
     except Exception as e:
-        logger.error(f"Failed to list resource templates from {server_name}: {e}")
-        return f"Error listing resource templates: {e}"
+        error = _scrub_error(e, server_name)
+        logger.error(f"Failed to list resource templates from {server_name}: {error}")
+        return f"Error listing resource templates: {error}"
 
 
 def list_mcp_prompts(server_name: str) -> str:
@@ -1143,8 +1249,9 @@ def list_mcp_prompts(server_name: str) -> str:
     except MCPInterruptedError:
         return "MCP operation interrupted. The server is still running."
     except Exception as e:
-        logger.error(f"Failed to list prompts from {server_name}: {e}")
-        return f"Error listing prompts: {e}"
+        error = _scrub_error(e, server_name)
+        logger.error(f"Failed to list prompts from {server_name}: {error}")
+        return f"Error listing prompts: {error}"
 
 
 def get_mcp_prompt(
@@ -1194,8 +1301,9 @@ def get_mcp_prompt(
     except MCPInterruptedError:
         return "MCP operation interrupted. The server is still running."
     except Exception as e:
-        logger.error(f"Failed to get prompt '{name}' from {server_name}: {e}")
-        return f"Error getting prompt: {e}"
+        error = _scrub_error(e, server_name)
+        logger.error(f"Failed to get prompt '{name}' from {server_name}: {error}")
+        return f"Error getting prompt: {error}"
 
 
 # Roots functions - client-side configuration for MCP servers
@@ -1274,8 +1382,9 @@ def add_mcp_root(server_name: str, uri: str, name: str | None = None) -> str:
             return f"Added root '{name or uri}' to server '{server_name}'."
         return f"Root '{uri}' already exists for server '{server_name}'."
     except Exception as e:
-        logger.error(f"Failed to add root to {server_name}: {e}")
-        return f"Error adding root: {e}"
+        error = _scrub_error(e, server_name)
+        logger.error(f"Failed to add root to {server_name}: {error}")
+        return f"Error adding root: {error}"
 
 
 def remove_mcp_root(server_name: str, uri: str) -> str:
@@ -1303,8 +1412,9 @@ def remove_mcp_root(server_name: str, uri: str) -> str:
             return f"Removed root '{uri}' from server '{server_name}'."
         return f"Root '{uri}' not found in server '{server_name}'."
     except Exception as e:
-        logger.error(f"Failed to remove root from {server_name}: {e}")
-        return f"Error removing root: {e}"
+        error = _scrub_error(e, server_name)
+        logger.error(f"Failed to remove root from {server_name}: {error}")
+        return f"Error removing root: {error}"
 
 
 # Elicitation support functions
@@ -1415,7 +1525,9 @@ def _create_elicitation_handler(server_name: str):
             response = elicit(request)
             return _elicitation_response_to_mcp_result(response)
         except Exception as e:
-            logger.error(f"Elicitation error for {server_name}: {e}")
+            logger.error(
+                f"Elicitation error for {server_name}: {_scrub_error(e, server_name)}"
+            )
             return mcp_types.ErrorData(code=-32000, message=str(e))
 
     return elicitation_callback
@@ -1445,8 +1557,9 @@ def enable_mcp_elicitation(server_name: str) -> str:
         client.set_elicitation_callback(callback)
         return f"Elicitation enabled for server '{server_name}'. Server can now request user input."
     except Exception as e:
-        logger.error(f"Failed to enable elicitation for {server_name}: {e}")
-        return f"Error enabling elicitation: {e}"
+        error = _scrub_error(e, server_name)
+        logger.error(f"Failed to enable elicitation for {server_name}: {error}")
+        return f"Error enabling elicitation: {error}"
 
 
 def disable_mcp_elicitation(server_name: str) -> str:
@@ -1469,8 +1582,9 @@ def disable_mcp_elicitation(server_name: str) -> str:
         client.set_elicitation_callback(None)
         return f"Elicitation disabled for server '{server_name}'."
     except Exception as e:
-        logger.error(f"Failed to disable elicitation for {server_name}: {e}")
-        return f"Error disabling elicitation: {e}"
+        error = _scrub_error(e, server_name)
+        logger.error(f"Failed to disable elicitation for {server_name}: {error}")
+        return f"Error disabling elicitation: {error}"
 
 
 def get_mcp_elicitation_status(server_name: str | None = None) -> str:

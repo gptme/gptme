@@ -73,6 +73,96 @@ parameter values — are redacted). Declining or
 supplying no input skips the connection; ``mcp test`` exits unsuccessfully. Connecting to a stdio server runs its configured command,
 so approve only project servers you trust.
 
+Servers from other MCP clients
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If you already configured MCP servers in another client, gptme finds them
+without any extra setup. It reads:
+
+- **Claude Code**: user-scope servers in ``~/.claude.json`` (or
+  ``$CLAUDE_CONFIG_DIR/.claude.json``) and local-scope servers for the current
+  workspace. Servers you disabled for the project in Claude Code's ``/mcp`` are
+  skipped.
+  Servers bundled with plugins you installed and enabled at user scope
+  (``enabledPlugins`` in ``~/.claude/settings.json``) are listed as
+  ``plugin_<plugin>_<server>``. Plugins enabled only by a project's
+  ``.claude/settings.json`` are not imported, so a repository cannot add one.
+- **Codex**: ``[mcp_servers]`` in ``~/.codex/config.toml`` (or ``$CODEX_HOME``),
+  including ``bearer_token_env_var`` and ``env_http_headers``.
+- **Cursor**: ``~/.cursor/mcp.json``. ``${workspaceFolder}`` and
+  ``${workspaceFolderBasename}`` refer to gptme's workspace. They are not
+  expanded in ``command`` (a server using them there is skipped), but they are
+  in ``args`` and ``env``: an entry such as
+  ``python ${workspaceFolder}/server.py`` runs a file from the workspace, so
+  check the ``/mcp load`` confirmation before accepting it.
+- **Claude Desktop**: ``claude_desktop_config.json`` in the platform config
+  directory.
+
+These servers are **discovered, not started**. They never connect when gptme
+starts; they are listed by ``/mcp list`` and ``gptme-util mcp list`` with the
+file they came from, and connect only when you load one with
+``/mcp load <name>`` (which also works when ``[mcp] enabled = false``) or check
+it with ``gptme-util mcp test <name>``. The ``/mcp load`` confirmation shows the
+file the server came from and the expanded command and arguments (or the URL's
+origin). In the arguments it masks by position: the argument after a
+credential-named flag, a whole argument such as ``--token=...``,
+``API_KEY=...`` or ``Authorization: ...``, and an argument that is a value
+substituted from the environment. URL userinfo and credential-named query
+parameters are masked too. Nothing else inside a longer argument is masked, and
+neither is the command itself, the operand of a code flag such as ``-c`` or
+``-e``, or a value containing one of ``( ) ; { } | & $`` or a backtick. The
+preview can therefore show a secret rather than hide code.
+``gptme-util mcp list --json`` is
+the machine-readable form: names, types and sources only, no commands, env,
+headers or URLs, and it does not connect. A server defined in gptme's own config
+always wins over one with the same name from another client, and gptme's own
+MCP server is never imported into itself. Imported entries are kept in memory
+only: gptme does not copy them, or any secrets in their ``env`` or
+``headers``, into its config or conversation files.
+
+At session start the agent is told the *names* (and source client) of up to 20
+imported servers, so it knows it can ``/mcp load`` one on demand. These are
+serialized as untrusted JSON metadata in a separate user-role message, not as
+system instructions. Entries longer than 512 serialized characters are omitted
+rather than renamed; ``/mcp list`` shows the remaining servers. Commands, URLs
+and env are never included.
+
+Starting an imported server always takes a person. When the agent asks to load
+one, you are asked to approve it, and the load is **refused** when nobody
+answers: in non-interactive and ``--no-confirm`` runs, while auto-confirm is
+active, over ACP, and in subagents. Typing ``/mcp load <name>`` yourself counts
+as approval. ``gptme-util mcp test <name>`` shows the imported source and
+command (or redacted HTTP target), then asks before connecting; declining,
+pressing Enter or supplying no input does not start it. This requires an
+interactive terminal: piped input, even ``y``, cannot approve an imported
+connection. To use such a server in unattended runs, define it in gptme's own
+config.
+
+Some things do not carry over:
+
+- **Logins.** An HTTP server that another client signed in to with OAuth
+  (for example one added with ``claude mcp add --transport http``) goes
+  through gptme's own OAuth flow (see *OAuth for HTTP servers* below) the first time it is loaded.
+  gptme does not read other clients' stored tokens.
+- **claude.ai connectors** (Gmail, Google Drive, ...) belong to your claude.ai
+  account rather than a local config file, so they cannot be imported.
+- **Project files** a repository can ship, such as Claude Code's
+  ``.mcp.json`` or Cursor's ``.cursor/mcp.json``, are not imported. Use a
+  ``gptme.toml`` ``[mcp]`` section, which goes through project trust.
+- Plugin servers packaged as MCP bundles (``.mcpb``), or that need a plugin
+  option (``${user_config.KEY}``), are skipped.
+- WebSocket servers and ``headersHelper`` are not supported yet.
+
+Set ``GPTME_MCP_IMPORT`` (environment, or ``MCP_IMPORT`` under ``[env]`` in
+``config.toml``) to control this: ``0`` turns importing off, ``1`` (or unset)
+imports from every client, and a
+comma-separated list such as ``claude-code,codex`` limits it to those clients
+(``claude-code``, ``codex``, ``cursor``, ``claude-desktop``).
+
+Note that the per-server ``enabled = false`` setting works the same way for
+gptme's own servers: a disabled server does not connect at startup, and
+``/mcp load <name>`` starts it on demand.
+
 Management Tool
 ---------------
 
@@ -250,6 +340,9 @@ gptme provides CLI commands to manage and test your MCP servers:
     # List all configured MCP servers and check their health
     gptme-util mcp list
 
+    # JSON listing of configured and imported servers (no connection tests)
+    gptme-util mcp list --json
+
     # Test connection to a specific server
     gptme-util mcp test server-name
 
@@ -263,7 +356,7 @@ gptme as an MCP Server
 
 gptme can expose its own tools (shell, Python REPL, file read/save, browser, etc.) as an MCP server so that Claude Desktop, Cursor, and other MCP clients can use them directly.
 
-Quick start for Claude Desktop — add to ``~/.claude/claude_desktop_config.json``:
+Quick start for Claude Desktop — add to ``claude_desktop_config.json`` (``~/Library/Application Support/Claude/`` on macOS, ``%APPDATA%\Claude`` on Windows):
 
 .. code-block:: json
 
@@ -290,11 +383,31 @@ Running the server manually:
 
 Options:
 
-- ``--tools``: Comma-separated tool names to expose. Default: ``shell,ipython,save,append,read``. ``subagent`` and ``mcp`` are always excluded.
+- ``--profile``: Tool preset. ``default`` exposes ``shell,ipython,save,append,read``, which suits clients without a shell such as Claude Desktop. ``agent`` exposes ``ask_model,search_chats`` for coding agents (Claude Code, Codex, Cursor), which already have their own shell and file tools; see below.
+
+- ``--tools``: Comma-separated tool names to expose; overrides ``--profile``. ``subagent`` and ``mcp`` are always excluded.
 
 - ``--workspace DIR``: Working directory for all tool operations (default: current directory).
 
 - ``--log-level``: Log level sent to stderr (``DEBUG``, ``INFO``, ``WARNING``, ``ERROR``).
+
+**For coding agents.** Claude Code, Codex and Cursor already have a shell and file tools, so
+the default set would only add a second shell that bypasses the host's permission rules. Use the
+``agent`` profile instead, which exposes things they cannot do:
+
+.. code-block:: bash
+
+    claude mcp add gptme -- gptme-mcp-server --profile agent
+
+- ``ask_model``: run one prompt through any model gptme is configured for (``model`` as
+  ``provider/model``) and return the answer, for a second opinion, a cross-check or cheap fan-out.
+  The model has no tools and cannot see your files, and the prompt is sent to that provider.
+  Bounded: prompt up to 100,000 characters, ``max_tokens`` up to 8,000 (default 2,000),
+  ``timeout`` up to 600 s (default 120 s), answer truncated at 20,000 characters with the model's
+  reasoning left out, and at most 4 timed-out calls still running in the background.
+- ``search_chats``: search past gptme conversation logs and return the matching excerpts. Bounded:
+  up to 20 conversations, output truncated at 20,000 characters. The scan goes newest first and stops
+  after 30 s, returning what it found and saying that older conversations were not searched.
 
 The server is **session-backed**: one persistent gptme session per MCP connection, so the bash shell
 retains state, the Python REPL keeps variables, and file operations share a consistent working directory

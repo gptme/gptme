@@ -11,8 +11,6 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from dotenv import load_dotenv
-
 from .config import Config, set_config
 from .init import _register_core_compaction_hook, init_hooks, init_tools
 
@@ -29,6 +27,7 @@ def prepare_execution_environment(
     workspace: Path,
     tools: list[str] | None = None,
     chat_config: ChatConfig | None = None,
+    server: bool = False,
 ) -> tuple[Config, list[ToolSpec]]:
     """
     Prepare the execution environment with config, tools, and hooks.
@@ -39,12 +38,19 @@ def prepare_execution_environment(
     - Setting chat config (if provided)
     - Initializing tools
     - Initializing hooks
-    - Loading .env files
+
+    The workspace's ``.env`` is deliberately not loaded: it is repository
+    content, and the process environment decides what is trusted.
 
     Args:
         workspace: The workspace directory
         tools: Optional list of tools to initialize (defaults to all)
         chat_config: Optional ChatConfig to set on the config
+        server: Running inside the server. The hook registry is per-context,
+            so server worker threads start empty; this registers the server
+            elicitation hook so choice/form reach the web UI instead of falling
+            back to a terminal prompt (#5110). Confirmation is not re-registered:
+            the server confirms tool calls before this context executes them.
 
     Returns:
         Tuple of (Config, list of initialized ToolSpec)
@@ -58,12 +64,16 @@ def prepare_execution_environment(
 
     set_config(config)
 
-    # Load .env file if present
-    load_dotenv(dotenv_path=workspace / ".env")
-
     # Initialize tools and hooks
     initialized_tools = init_tools(tools)
     _register_core_compaction_hook()
     init_hooks()
+    if server:
+        from .hooks.server_elicit import register as register_server_elicit
+
+        # Match init_hooks(): an explicit allowlist replaces the default hooks.
+        allowlist = config.get_env("HOOK_ALLOWLIST")
+        if not allowlist or "server_elicit" in allowlist.split(","):
+            register_server_elicit()
 
     return config, initialized_tools

@@ -8,6 +8,8 @@ JSON/text/HTML output.
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -17,6 +19,9 @@ from gptme.util.capabilities_export import (
     redact_secret_like,
     render,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _fixture_snapshot(**overrides: object) -> dict:
@@ -284,6 +289,30 @@ def test_html_escapes_untrusted_snapshot_scalars():
     assert "&lt;b&gt;xss&lt;/b&gt;" in html
 
 
+def test_collect_live_shows_plugin_enabled_by_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry
+
+    (tmp_path / "gptme.toml").write_text('[plugins]\nenabled = ["gptme-fixture"]\n')
+    plugin = GptmePlugin(name="fixture-manifest")
+    entry_point = SimpleNamespace(
+        name="fixture", module="gptme_fixture.plugin", load=lambda: plugin
+    )
+    monkeypatch.setattr(
+        "gptme.plugins.entrypoints.entry_points", lambda *, group: [entry_point]
+    )
+    try:
+        snapshot = collect_live(tmp_path)
+    finally:
+        clear_registry()
+
+    assert {p["name"]: p["enabled"] for p in snapshot["plugins"]} == {
+        "fixture-manifest": True
+    }
+
+
 def test_collect_live_default_does_not_connect_mcp(tmp_path, monkeypatch):
     """Default collect_live must not call create_mcp_tools even if MCP is enabled."""
     (tmp_path / "gptme.toml").write_text(
@@ -313,35 +342,37 @@ def test_collect_live_default_does_not_connect_mcp(tmp_path, monkeypatch):
     assert any("pass --connect-mcp" in note for note in snap["limitations"])
 
 
+@pytest.mark.parametrize("server", ["discord", "docs/team"])
 def test_collect_live_mcp_allowlist_does_not_abort_default_export(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, server
 ):
     """MCP-qualified allowlist entries must not raise when connect_mcp=False."""
-    monkeypatch.setenv("TOOL_ALLOWLIST", "shell,discord.read_channel,discord.*")
+    monkeypatch.setenv("TOOL_ALLOWLIST", f"shell,{server}.read_channel,{server}.*")
     snap = collect_live(
         tmp_path, connect_mcp=False, generated_at="2026-09-02T00:00:00Z"
     )
     assert snap["schema_version"] == 1
     in_session = [t["name"] for t in snap["tools"] if t["in_session"]]
     assert "shell" in in_session
-    assert "discord.read_channel" not in in_session
+    assert f"{server}.read_channel" not in in_session
 
 
+@pytest.mark.parametrize("server", ["discord", "docs/team"])
 def test_collect_live_mcp_only_allowlist_does_not_abort_default_export(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, server
 ):
     """MCP-only allowlist must not raise when connect_mcp=False.
 
     Filtering every MCP-qualified entry must leave [], not None — None makes
     init_tools reload the original allowlist and ValueError with include_mcp=False.
     """
-    monkeypatch.setenv("TOOL_ALLOWLIST", "discord.read_channel,discord.*")
+    monkeypatch.setenv("TOOL_ALLOWLIST", f"{server}.read_channel,{server}.*")
     snap = collect_live(
         tmp_path, connect_mcp=False, generated_at="2026-09-02T00:00:00Z"
     )
     assert snap["schema_version"] == 1
     in_session = [t["name"] for t in snap["tools"] if t["in_session"]]
-    assert "discord.read_channel" not in in_session
+    assert f"{server}.read_channel" not in in_session
 
 
 def test_collect_live_clears_stale_mcp_clients_before_fresh_collection(

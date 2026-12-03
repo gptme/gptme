@@ -394,3 +394,28 @@ class TestRegisterUnregister:
 
         register()
         unregister()
+
+
+class TestResolveHookConfirmation:
+    """The /tool/confirm endpoint calls resolve_hook_confirmation for every
+    Execute click, but the normal server flow confirms tools before the worker
+    runs, so no hook-based confirmation is pending. That must not be logged as
+    a warning (it misled debugging of gptme/gptme#5110)."""
+
+    def test_no_pending_hook_confirmation_is_silent(self, caplog):
+        pytest.importorskip("flask")  # gptme.server needs the server extra
+        from gptme.server.session_step import resolve_hook_confirmation
+
+        with caplog.at_level("WARNING"):
+            resolve_hook_confirmation("tool-not-hook-gated", "confirm")
+        assert "Pending confirmation not found" not in caplog.text
+
+    def test_pending_hook_confirmation_is_resolved(self, mock_tool_use):
+        pytest.importorskip("flask")  # gptme.server needs the server extra
+        from gptme.server.session_step import resolve_hook_confirmation
+
+        pending = register_pending("tool-hook-gated", mock_tool_use, None)
+        resolve_hook_confirmation("tool-hook-gated", "skip")
+        assert pending.event.is_set()
+        assert pending.result is not None
+        assert pending.result.action.value == "skip"

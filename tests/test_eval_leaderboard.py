@@ -58,6 +58,17 @@ def test_normalize_model():
     assert normalize_model("some/unknown-model") == "some/unknown-model"
 
 
+def test_normalize_model_keeps_provider_pin_readable():
+    """A provider pin resolves its base name and keeps the pin as a tag."""
+    # parse_model_format keeps a non-format '@suffix' in the name, so the
+    # leaderboard must still resolve the human-readable base (gptme#5127).
+    assert normalize_model("openrouter/z-ai/glm-5@z-ai") == "GLM-5 (@z-ai)"
+    # A tool-format suffix is not a provider pin and never reaches display.
+    assert normalize_model("openai/gpt-4o@tool") == "GPT-4o"
+    # An unpinned row keeps the bare display name.
+    assert normalize_model("openrouter/z-ai/glm-5") == "GLM-5"
+
+
 def _create_eval_results(tmp_path: Path, runs: list[dict]) -> Path:
     """Helper to create eval results directory structure."""
     for run in runs:
@@ -760,6 +771,35 @@ def test_format_trends_html_uses_gptme_eval_cli(tmp_path):
     assert "gptme-eval --leaderboard --leaderboard-format html --trends" in output
 
 
+def test_sparse_format_does_not_hide_qualifying_trend():
+    """A format with many one-test days must not suppress a complete run (#5322)."""
+    rows = [
+        {
+            "model": "test-model",
+            "format": "tool",
+            "test": str(i),
+            "passed": True,
+            "run_dir": "20261126_120000Z",
+        }
+        for i in range(4)
+    ]
+    rows += [
+        {
+            "model": "test-model",
+            "format": "markdown",
+            "test": str(day),
+            "passed": True,
+            "run_dir": f"202611{day:02d}_120000Z",
+        }
+        for day in range(21, 26)
+    ]
+
+    result = compute_rate_trends(rows, min_tests=4, window_days=36500)
+
+    assert "test-model" in result["daily_rates"], result
+    assert result["daily_rates"]["test-model"] == [("2026-11-26", 1.0, 4, 4)]
+
+
 def test_normalize_model_openrouter_proxied():
     """OpenRouter-proxied models get display names with (OR) suffix."""
     assert (
@@ -1111,3 +1151,19 @@ def test_derive_test_sets_import_failure(monkeypatch):
     assert basic == frozenset()
     assert practical == frozenset()
     assert mock_warn.called
+
+
+def test_parse_model_format_keeps_provider_pin():
+    """A non-format `@` suffix (OpenRouter provider pin) stays in the model name."""
+    model, fmt = parse_model_format("openrouter/z-ai/glm-5@z-ai", "tool")
+    assert model == "openrouter/z-ai/glm-5@z-ai"
+    assert fmt == "tool"
+
+
+def test_tool_formats_match_tool_format_literal():
+    from typing import get_args
+
+    from gptme.eval.leaderboard import TOOL_FORMATS
+    from gptme.tools.base import ToolFormat
+
+    assert set(TOOL_FORMATS) == set(get_args(ToolFormat))

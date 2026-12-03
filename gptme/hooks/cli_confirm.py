@@ -102,6 +102,14 @@ def cli_confirm_hook(
         return ConfirmationResult.confirm()
 
     # Build the confirmation prompt
+    # Notify out-of-band sinks that the agent is about to block on the human.
+    from .types import emit_turn_blocked
+
+    emit_turn_blocked(
+        "confirmation",
+        f"Approve {tool_use.tool} execution",
+        tool=tool_use.tool,
+    )
     print_bell()  # Ring the bell before asking
     flush_stdin()
 
@@ -160,7 +168,7 @@ def _handle_response(
             _set_auto_confirm(int(num))
         else:
             _set_auto_confirm(None)  # Infinite auto-confirm
-        return ConfirmationResult.confirm()
+        return ConfirmationResult.confirm(human=True)
 
     # Help option
     if answer in ["help", "h", "?"]:
@@ -170,7 +178,7 @@ def _handle_response(
 
     # Yes/No options
     if answer in ["y", "yes", ""]:
-        return ConfirmationResult.confirm()
+        return ConfirmationResult.confirm(human=True)
 
     if answer in ["n", "no"]:
         return ConfirmationResult.skip("Declined by user")

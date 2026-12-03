@@ -16,7 +16,7 @@ from typing import (
     get_type_hints,
 )
 
-from flask import Blueprint, current_app, jsonify
+from flask import Blueprint, Response, current_app, jsonify
 from pydantic import BaseModel, Field
 
 from gptme.__version__ import __version__
@@ -33,7 +33,12 @@ API_VERSION = 2
 #     it continue to work (they just lose the UNREACHABLE notification).
 #   - The 502 path was itself new in revision 1 (PR #3555) and had no stable consumers
 #     outside the SetupWizard, which is updated in this PR to handle the new field.
-CONTRACT_REVISION = 2
+# Revision 3 — conversation metadata: additive GET/PATCH
+# /api/v2/conversations/<id>/metadata routes and the starred/description/tags/
+# pinned_order list-item fields. Additive and backward compatible, so this is a
+# CONTRACT_REVISION bump: clients can detect the capability instead of guessing
+# whether starring returns 405 (gptme/gptme#5187).
+CONTRACT_REVISION = 3
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +82,10 @@ class ConversationListItem(BaseModel):
     last_message_preview: str | None = Field(
         None, description="Preview of the last message"
     )
+    starred: bool = Field(False, description="Whether the conversation is starred")
+    description: str | None = Field(None, description="Conversation description")
+    tags: list[str] = Field(default_factory=list, description="Conversation tags")
+    pinned_order: int | None = Field(None, description="Pinned sort order")
 
 
 class Message(BaseModel):
@@ -611,6 +620,14 @@ class TranscriptTurn(BaseModel):
     ended_at: float | None = Field(
         None, description="Unix timestamp when this turn ended"
     )
+    turn_id: str | None = Field(
+        None,
+        description=(
+            "Stable id of this turn within the call. When turns carry ids, "
+            "deduplication is per turn, so a live call can post turns as they "
+            "happen; without ids, the whole call is deduplicated by call_sid."
+        ),
+    )
 
 
 class CallMetadata(BaseModel):
@@ -639,6 +656,56 @@ class TranscriptResponse(BaseModel):
     status: str = Field(..., description="Operation status (ok or already_acked)")
     conversation_id: str = Field(..., description="Conversation ID")
     messages_added: int = Field(..., description="Number of messages added")
+
+
+class VoiceProviderStatus(BaseModel):
+    """A realtime voice provider and whether it works on this server."""
+
+    id: str = Field(..., description="Provider id (openai, grok)")
+    label: str = Field(..., description="Display name")
+    available: bool = Field(..., description="Whether calls can use it now")
+    reason: str | None = Field(None, description="Why it is unavailable")
+
+
+class VoiceStatusResponse(BaseModel):
+    """Realtime voice availability, as configured on the server."""
+
+    available: bool = Field(..., description="Whether any provider works")
+    reason: str | None = Field(None, description="Why voice is unavailable")
+    providers: list[VoiceProviderStatus] = Field(..., description="Providers")
+    default_provider: str | None = Field(None, description="Provider used by default")
+
+
+class VoiceSessionRequest(BaseModel):
+    """Request a ticket for a voice call bound to a conversation."""
+
+    provider: str | None = Field(
+        None, description="Provider id; defaults to the server's default provider"
+    )
+
+
+class VoiceSessionResponse(BaseModel):
+    """Single-use ticket for opening the voice WebSocket.
+
+    In gateway mode only ``mode``, ``provider`` and ``ticket_url`` are set.
+    """
+
+    provider: str = Field(..., description="Provider the call will use")
+    ticket: str | None = Field(
+        None, description="Single-use ticket for the WebSocket URL"
+    )
+    path: str | None = Field(
+        None, description="WebSocket path; append ?ticket=<ticket>"
+    )
+    expires_in: float | None = Field(
+        None, description="Seconds until the ticket expires"
+    )
+    mode: str | None = Field(
+        None, description="'gateway' when a shared voice gateway takes the call"
+    )
+    ticket_url: str | None = Field(
+        None, description="Gateway mode: endpoint that issues the call's ticket"
+    )
 
 
 class AgentCreateRequest(BaseModel):
@@ -728,6 +795,13 @@ class ConversationConfigResponse(BaseModel):
     chat: ChatConfig = Field(..., description="Chat settings")
     env: dict[str, str] | None = Field(None, description="Environment overrides")
     mcp: dict[str, Any] | None = Field(None, description="MCP server configuration")
+    inherited_mcp: dict[str, Any] | None = Field(
+        None,
+        description=(
+            "Read-only user/project MCP state (switches and server names), set "
+            "when the conversation has no `mcp` of its own"
+        ),
+    )
 
 
 class ConversationConfigPatchRequest(BaseModel):
@@ -769,6 +843,24 @@ class JsonRpcResponse(BaseModel):
     id: str | int | None = Field(None, description="Request ID")
     result: dict[str, Any] | None = Field(None, description="Method result")
     error: dict[str, Any] | None = Field(None, description="Error object")
+
+
+class ConversationMetadataResponse(BaseModel):
+    """User-edited conversation metadata (metadata.toml sidecar)."""
+
+    starred: bool = Field(False, description="Whether the conversation is starred")
+    description: str | None = Field(None, description="Free-form description")
+    tags: list[str] = Field(default_factory=list, description="Tags")
+    pinned_order: int | None = Field(None, description="Sidebar pin position")
+
+
+class ConversationMetadataPatchRequest(BaseModel):
+    """Partial metadata update; ``null`` clears a field."""
+
+    starred: bool | None = Field(None, description="Star or unstar")
+    description: str | None = Field(None, description="Free-form description")
+    tags: list[str] | None = Field(None, description="Tags")
+    pinned_order: int | None = Field(None, description="Sidebar pin position")
 
 
 class ConversationConfigUpdateResponse(BaseModel):
@@ -1438,31 +1530,76 @@ def openapi_json():
     return jsonify(generate_openapi_spec())
 
 
+# Swagger UI is loaded from unpkg on the same origin that owns the auth cookie,
+# so every asset is pinned with Subresource Integrity and the page carries a CSP
+# that only allows those pinned assets plus same-origin script (no inline JS).
+# To bump the version, recompute each hash with:
+#   curl -fsSL <url> | openssl dgst -sha384 -binary | openssl base64 -A
+_SWAGGER_UI_BASE = "https://unpkg.com/swagger-ui-dist@5.9.0/"
+_SWAGGER_UI_SRI = {
+    "swagger-ui.css": "sha384-ZJ2d83jl4Lvr6GKYzXpvQUmu+8us6T5frIryNHoLuypLK61jUnnCWZWyyrnifLda",
+    "swagger-ui-bundle.js": "sha384-yrdF3mlUytUBwQyEVFAdwuUKEC9Qqrf+IUCgFgho4O5O6irf77pMjv36FN4eTpQD",
+    "swagger-ui-standalone-preset.js": "sha384-azzkurII4f+bjmZvm3hWhj7JezshyXtwobwneRyWCCIksK61Xi0Ry3xA2am9/TWp",
+}
+_SWAGGER_UI_CSP = "; ".join(
+    [
+        "default-src 'none'",
+        f"script-src 'self' {_SWAGGER_UI_BASE}",
+        # Swagger UI sets inline style attributes at runtime.
+        f"style-src 'unsafe-inline' {_SWAGGER_UI_BASE}",
+        "img-src 'self' data:",
+        "font-src 'self' data:",
+        "connect-src 'self'",
+        "base-uri 'none'",
+        "form-action 'none'",
+        "frame-ancestors 'none'",
+    ]
+)
+
+
+def _swagger_asset(name: str) -> str:
+    return (
+        f'src="{_SWAGGER_UI_BASE}{name}" integrity="{_SWAGGER_UI_SRI[name]}" '
+        'crossorigin="anonymous"'
+    )
+
+
 @docs_api.route("/")
 def swagger_ui():
     """Serve Swagger UI."""
-    return """
-<!DOCTYPE html>
+    css = _SWAGGER_UI_BASE + "swagger-ui.css"
+    html = f"""<!DOCTYPE html>
 <html>
 <head>
     <title>gptme API Documentation</title>
-    <link rel="stylesheet" type="text/css" href="https://unpkg.com/swagger-ui-dist@5.9.0/swagger-ui.css" />
+    <link rel="stylesheet" type="text/css" href="{css}" integrity="{_SWAGGER_UI_SRI["swagger-ui.css"]}" crossorigin="anonymous" />
 </head>
 <body>
     <div id="swagger-ui"></div>
-    <script src="https://unpkg.com/swagger-ui-dist@5.9.0/swagger-ui-bundle.js"></script>
-    <script src="https://unpkg.com/swagger-ui-dist@5.9.0/swagger-ui-standalone-preset.js"></script>
-    <script>
-        window.onload = function() {
-            SwaggerUIBundle({
-                url: '/api/docs/openapi.json',
-                dom_id: '#swagger-ui',
-                deepLinking: true,
-                presets: [SwaggerUIBundle.presets.apis, SwaggerUIStandalonePreset],
-                layout: "StandaloneLayout"
-            });
-        };
-    </script>
+    <script {_swagger_asset("swagger-ui-bundle.js")}></script>
+    <script {_swagger_asset("swagger-ui-standalone-preset.js")}></script>
+    <script src="/api/docs/swagger-init.js"></script>
 </body>
 </html>
-    """
+"""
+    response = Response(html, mimetype="text/html")
+    response.headers["Content-Security-Policy"] = _SWAGGER_UI_CSP
+    response.headers["X-Frame-Options"] = "DENY"
+    return response
+
+
+@docs_api.route("/swagger-init.js")
+def swagger_init():
+    """Bootstrap script for the Swagger UI page (kept out of line for the CSP)."""
+    js = """window.onload = function () {
+    SwaggerUIBundle({
+        url: '/api/docs/openapi.json',
+        dom_id: '#swagger-ui',
+        deepLinking: true,
+        validatorUrl: null,
+        presets: [SwaggerUIBundle.presets.apis, SwaggerUIStandalonePreset],
+        layout: 'StandaloneLayout'
+    });
+};
+"""
+    return Response(js, mimetype="text/javascript")

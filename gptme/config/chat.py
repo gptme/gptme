@@ -10,7 +10,7 @@ import os
 import sys
 import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -30,9 +30,17 @@ else:
 
 from ..context.config import parse_context_budget
 from ..util import path_with_tilde
-from .models import AgentConfig, MCPConfig
+from .models import (
+    AgentConfig,
+    MCPConfig,
+    _drop_malformed_env_entries,
+    _stringify_env,
+    mcp_dict_has_secret_values,
+    mcp_servers_by_name,
+    strip_inherited_mcp_secrets_dict,
+)
 from .project import get_project_config
-from .user import _back_up_before_reencoding, _read_config_text
+from .user import _back_up_before_reencoding, _read_config_text, load_user_config
 
 if TYPE_CHECKING:
     from ..tools.base import ToolFormat
@@ -165,7 +173,13 @@ class ChatConfig:
         return None
 
     @classmethod
-    def from_dict(cls, config_data: dict, *, create_workspace: bool = True) -> Self:
+    def from_dict(
+        cls,
+        config_data: dict,
+        *,
+        create_workspace: bool = True,
+        tolerate_malformed_env: bool = False,
+    ) -> Self:
         """Create a ChatConfig instance from a dictionary. Warns about unknown keys."""
         _logdir = config_data.pop("_logdir", None)
 
@@ -217,6 +231,15 @@ class ChatConfig:
         env = config_data.pop("env", {})
         if not isinstance(env, dict):
             raise ValueError("env must be an object")
+        # A conversation's saved config is user-editable state: a stray compound
+        # value must not make the conversation impossible to resume or list.
+        # API dictionaries still reject malformed values instead of dropping them.
+        if tolerate_malformed_env:
+            env_source = (
+                path_with_tilde(_logdir / "config.toml") if _logdir else "chat config"
+            )
+            env = _drop_malformed_env_entries(env, env_source)
+        env = _stringify_env(env)
         mcp_data = config_data.pop("mcp", None)
         if mcp_data is not None and not isinstance(mcp_data, dict):
             raise ValueError("mcp must be an object")
@@ -323,7 +346,11 @@ class ChatConfig:
             else:
                 config_data = tomlkit.loads(text).unwrap()
             config_data["_logdir"] = path
-            return cls.from_dict(config_data, create_workspace=create_workspace)
+            return cls.from_dict(
+                config_data,
+                create_workspace=create_workspace,
+                tolerate_malformed_env=True,
+            )
         except _CHAT_CONFIG_LOAD_ERRORS as e:
             logger.warning(f"Failed to load chat config from {chat_config_path}: {e}")
             # Keep _logdir unset so save() cannot overwrite an unreadable config
@@ -456,6 +483,29 @@ class ChatConfig:
         chat_config_path = self._logdir / "config.toml"
 
         config_dict = self.to_dict()
+        mcp_dict = config_dict.get("mcp")
+        if isinstance(mcp_dict, dict) and mcp_dict_has_secret_values(mcp_dict):
+            try:
+                project = get_project_config(self.workspace)
+                global_by_name = mcp_servers_by_name(
+                    project.mcp if project else None,
+                    load_user_config().mcp,
+                )
+            except (OSError, ValueError) as error:
+                # Cannot tell an inherited secret from a conversation-only one.
+                # Keep the file as written: save() runs on every conversation
+                # GET, so failing here would 500 reads of every conversation in
+                # a workspace whose config is unreadable.
+                logger.warning(
+                    "Could not load global MCP config to strip inherited "
+                    "secrets from %s: %s",
+                    chat_config_path,
+                    error,
+                )
+            else:
+                config_dict["mcp"] = strip_inherited_mcp_secrets_dict(
+                    mcp_dict, global_by_name
+                )
 
         # Load existing config as TOMLDocument to preserve formatting/comments
         if chat_config_path.exists():
@@ -577,7 +627,13 @@ class ChatConfig:
 
         # Load existing config if it exists
         config = cls.from_logdir(logdir)
-        defaults = cls()
+        default_workspace = config.workspace
+        if not is_new_conversation:
+            # A cwd match preserves the saved workspace on resume. If the cwd
+            # is gone, the caller's workspace can override the saved value.
+            with suppress(FileNotFoundError):
+                default_workspace = Path.cwd()
+        defaults = cls(workspace=default_workspace)
 
         # Apply CLI overrides for explicitly provided values
         for field_name in cli_config.__dataclass_fields__:

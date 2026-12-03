@@ -142,3 +142,110 @@ def test_summary_repo_tag_link_survives_amend(tmp_path: Path, monkeypatch):
     # the tag moved to the new commit and the link text is unchanged.
     assert _git(tmp_path, "rev-parse", "v0.2.0^{commit}") == bump_sha_after
     assert tag_link in out  # the already-generated changelog still has a live link
+
+
+class _Resp:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._payload
+
+
+def test_private_email_resolves_through_commit_author(tmp_path, monkeypatch):
+    # gptme#5051's author has a non-public commit email: user search finds
+    # nothing, but the commit API knows the login.
+    email = "2530622629@qq.com"
+    requested = []
+
+    def fake_get(url, **kwargs):
+        requested.append(url)
+        if "/search/users" in url:
+            return _Resp({"total_count": 0, "items": []})
+        return _Resp({"author": {"login": "monkey0108"}})
+
+    monkeypatch.setattr(build_changelog, "script_dir", tmp_path)
+    monkeypatch.setattr(build_changelog.requests, "get", fake_get)
+    monkeypatch.setattr(build_changelog, "contributor_emails", {email})
+    monkeypatch.setattr(
+        build_changelog, "contributor_commits", {email: [("gptme", "gptme", FULL)]}
+    )
+
+    assert "monkey0108" in build_changelog.get_all_contributors()
+    assert requested == [f"https://api.github.com/repos/gptme/gptme/commits/{FULL}"]
+    assert (
+        "monkey0108\t2530622629@qq.com"
+        in (tmp_path / "changelog_contributors.csv").read_text()
+    )
+
+
+def test_unpublished_commit_falls_back_to_older_published_commit(tmp_path, monkeypatch):
+    # Local release commands create a version-bump commit before generating the
+    # notes. That commit is not on GitHub, so its lookup 404s; an older
+    # published commit by the same author must still resolve the login.
+    email = "2530622629@qq.com"
+    bump_sha = "0" * 40
+    requested = []
+
+    def fake_get(url, **kwargs):
+        requested.append(url)
+        if "/search/users" in url:
+            return _Resp({"total_count": 0, "items": []})
+        if bump_sha in url:
+            raise build_changelog.requests.exceptions.HTTPError("404 Not Found")
+        return _Resp({"author": {"login": "monkey0108"}})
+
+    monkeypatch.setattr(build_changelog, "script_dir", tmp_path)
+    monkeypatch.setattr(build_changelog.requests, "get", fake_get)
+    monkeypatch.setattr(build_changelog, "contributor_emails", {email})
+    monkeypatch.setattr(
+        build_changelog,
+        "contributor_commits",
+        {email: [("gptme", "gptme", bump_sha), ("gptme", "gptme", FULL)]},
+    )
+
+    assert "monkey0108" in build_changelog.get_all_contributors()
+    assert requested == [
+        f"https://api.github.com/repos/gptme/gptme/commits/{bump_sha}",
+        f"https://api.github.com/repos/gptme/gptme/commits/{FULL}",
+    ]
+    assert (
+        "monkey0108\t2530622629@qq.com"
+        in (tmp_path / "changelog_contributors.csv").read_text()
+    )
+
+
+def test_commit_lookups_are_capped_per_email(tmp_path, monkeypatch):
+    # An email linked to no GitHub account returns a null author for every
+    # commit, so an uncapped loop would burn the whole API budget on one
+    # prolific unlinked author and drop later contributors.
+    email = "unlinked@example.com"
+    shas = [f"{i:040x}" for i in range(10)]
+    requested = []
+
+    def fake_get(url, **kwargs):
+        requested.append(url)
+        if "/search/users" in url:
+            return _Resp({"total_count": 0, "items": []})
+        return _Resp({"author": None})
+
+    monkeypatch.setattr(build_changelog, "script_dir", tmp_path)
+    monkeypatch.setattr(build_changelog.requests, "get", fake_get)
+    monkeypatch.setattr(build_changelog, "contributor_emails", {email})
+    monkeypatch.setattr(
+        build_changelog,
+        "contributor_commits",
+        {email: [("gptme", "gptme", sha) for sha in shas]},
+    )
+
+    build_changelog.get_all_contributors()
+
+    commit_lookups = [u for u in requested if "/commits/" in u]
+    assert len(commit_lookups) == build_changelog.MAX_COMMIT_LOOKUPS_PER_EMAIL
+    assert commit_lookups == [
+        f"https://api.github.com/repos/gptme/gptme/commits/{sha}"
+        for sha in shas[: build_changelog.MAX_COMMIT_LOOKUPS_PER_EMAIL]
+    ]

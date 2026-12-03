@@ -1930,6 +1930,19 @@ def test_split_markdown_tool_calls_adjacent_fences():
     assert any("echo world" in seg for seg in tool_segs)
 
 
+def test_split_markdown_tool_calls_wider_closer() -> None:
+    from gptme.tools import init_tools
+
+    init_tools(["shell"])
+    content = "```shell\nls -la\n```````\n\nNext:\n```shell\npwd\n```"
+
+    assert _split_markdown_tool_calls(content) == [
+        (True, "```shell\nls -la\n```"),
+        (False, "Next:"),
+        (True, "```shell\npwd\n```"),
+    ]
+
+
 def test_markdown_tool_renderable_extracts_name_and_code():
     """_markdown_tool_renderable returns a collapsible-ready (title, code, lang) tuple."""
     from gptme.tools import init_tools
@@ -3532,7 +3545,7 @@ async def test_slow_command_does_not_block_ui(tmp_path, monkeypatch):
     entered = threading.Event()
     release = threading.Event()
 
-    def slow_cmd(msg, manager):
+    def slow_cmd(msg, manager, **kwargs):
         entered.set()
         assert release.wait(5)
         print("compacted")
@@ -3576,7 +3589,7 @@ async def test_interrupt_during_command_returns_queued_input(tmp_path, monkeypat
     entered = threading.Event()
     release = threading.Event()
 
-    def slow_cmd(msg, manager):
+    def slow_cmd(msg, manager, **kwargs):
         entered.set()
         assert release.wait(5)
         return True
@@ -3607,7 +3620,7 @@ async def test_interrupt_during_command_returns_queued_input(tmp_path, monkeypat
 async def test_exit_command_does_not_submit_queued_prompt(tmp_path, monkeypatch):
     """A prompt queued behind /exit must not be sent while the app shuts down."""
 
-    def exit_cmd(msg, manager):
+    def exit_cmd(msg, manager, **kwargs):
         raise SystemExit
 
     monkeypatch.setattr("gptme.tui.app.execute_cmd", exit_cmd)

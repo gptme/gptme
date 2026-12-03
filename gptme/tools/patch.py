@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..config import get_config
+from ..hooks import HookType, trigger_hook
 from ..message import Message
 from ..util import path_with_tilde
 from ..util.ask_execute import execute_with_confirmation
@@ -25,6 +26,7 @@ from .base import (
     ToolUse,
     file_newline,
     get_path,
+    read_text_lf,
 )
 
 instructions = """
@@ -104,6 +106,11 @@ class Patch:
     updated: str
 
     def apply(self, content: str) -> str:
+        # ORIGINAL with a trailing content CR identifies a literal replacement.
+        # Otherwise the closing marker can leave the CR from its preceding CRLF.
+        updated = self.updated
+        if "\r\n" not in self.original and not self.original.endswith("\r"):
+            updated = normalize_patch_text(updated.removesuffix("\r"))
         # Fast path: try exact match first (backward compatible)
         first_match = content.find(self.original)
         if first_match != -1:
@@ -113,7 +120,7 @@ class Patch:
                     "original chunk is not unique (at least 2 matches found). "
                     "Provide more surrounding context to make the match unique."
                 )
-            new_content = content.replace(self.original, self.updated, 1)
+            new_content = content.replace(self.original, updated, 1)
             if new_content == content:
                 raise ValueError(
                     "patch did not change the file "
@@ -122,8 +129,8 @@ class Patch:
             return new_content
 
         # Fallback: try relaxed matching (treat whitespace-only lines as equivalent)
-        actual_original = self._find_relaxed_match(content)
-        if actual_original is None:
+        match_span = self._find_relaxed_match(content)
+        if match_span is None:
             # if original chunk not found, include file contents in error for fast recovery
             file_contents = (
                 f"Here are the actual file contents:\n```original\n{content}\n```"
@@ -132,8 +139,11 @@ class Patch:
             )
             raise ValueError(f"original chunk not found in file\n{file_contents}")
 
-        # Apply the replacement using the actual matched content
-        new_content = content.replace(actual_original, self.updated, 1)
+        # Splice at the matched lines. str.replace would hit the first
+        # occurrence of the matched text, which can be earlier in the file
+        # (e.g. the tail of a more-indented line) than the relaxed match.
+        start, end = match_span
+        new_content = content[:start] + updated + content[end:]
         if new_content == content:
             raise ValueError(
                 "patch did not change the file "
@@ -141,10 +151,11 @@ class Patch:
             )
         return new_content
 
-    def _find_relaxed_match(self, content: str) -> str | None:
+    def _find_relaxed_match(self, content: str) -> tuple[int, int] | None:
         """
         Find a match for self.original in content using relaxed whitespace matching.
-        Returns the actual matched substring from content, or None if no match found.
+        Returns the (start, end) character span of the matched lines in content,
+        or None if no match found.
         Treats lines with only whitespace as equivalent regardless of whitespace content.
         """
         original_lines = self.original.splitlines(keepends=True)
@@ -155,9 +166,7 @@ class Patch:
         for i in range(len(content_lines) - len(original_lines) + 1):
             window = content_lines[i : i + len(original_lines)]
             if self._lines_match_relaxed(window, original_lines):
-                # Found a match - extract the actual substring
-                actual_match = "".join(window)
-                matches.append((i, actual_match))
+                matches.append(i)
 
         if len(matches) == 0:
             return None
@@ -168,7 +177,13 @@ class Patch:
                 "Provide more surrounding context to make the match unique."
             )
 
-        return matches[0][1]
+        # Only calculate character offsets for the unique matching window.
+        i = matches[0]
+        start = sum(len(line) for line in content_lines[:i])
+        end = start + sum(
+            len(line) for line in content_lines[i : i + len(original_lines)]
+        )
+        return start, end
 
     def _lines_match_relaxed(
         self, window_lines: list[str], original_lines: list[str]
@@ -307,6 +322,15 @@ def apply(codeblock: str, content: str) -> str:
     return new_content
 
 
+def normalize_patch_text(text: str) -> str:
+    """Normalize model-emitted CRLF and lone CR in patch text to LF.
+
+    Only the patch is normalized. The file's own lone ``"\\r"`` characters are
+    content and must survive an edit elsewhere (see ``read_text_lf``).
+    """
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def preview_patch(content: str, path: Path | None) -> str | None:
     """Prepare preview content for patch operation."""
     try:
@@ -343,8 +367,9 @@ def execute_patch_impl(
         if path.exists() and not path.is_file():
             raise ValueError(f"Cannot patch non-regular file `{path}`")
 
-        with open(path, encoding="utf-8") as f:
-            original_content = f.read()
+        # Keep lone "\r" characters: universal-newline mode would turn them into
+        # line breaks on write-back, even far away from the patched hunk.
+        original_content = read_text_lf(path)
 
         # Apply the patch
         patched_content = apply(content, original_content)
@@ -363,15 +388,34 @@ def execute_patch_impl(
         # Re-check before the write: the read above is fast but not atomic with this write.
         if path.exists() and not path.is_file():
             raise ValueError(f"Cannot patch non-regular file `{path}`")
-        # Normalize \r\n → \n unconditionally: files are read in universal-newline
-        # mode so the content model is always LF-only. Python's newline= then
-        # applies the target ending exactly once (\n→\r\n for CRLF files, no-op
-        # for LF). Skipping this on LF files would let model-emitted \r\n create
-        # mixed line endings.
-        text = patched_content.replace("\r\n", "\n")
+        # The replacement was normalized to LF in Patch.apply(); the file's own
+        # lone CRs stay as content. Python's newline= then applies the target
+        # ending exactly once (\n→\r\n for CRLF files, no-op for LF).
+        text = patched_content
         # Validate UTF-8 before staging the replacement.
         text.encode("utf-8")
+
+        # file.patch.pre: same arguments as file.save.pre, so one hook function
+        # can serve both. ``content`` is the full patched file text.
+        yield from trigger_hook(
+            HookType.FILE_PATCH_PRE,
+            log=None,
+            workspace=None,
+            path=path,
+            content=text,
+        )
+
         write_text_preserving_original(path, text, newline=newline)
+
+        # file.patch.post: only after a successful write (as for file.save.post).
+        yield from trigger_hook(
+            HookType.FILE_PATCH_POST,
+            log=None,
+            workspace=None,
+            path=path,
+            content=text,
+            created=False,
+        )
 
         # Return success message with any warnings
         warnings_str = "\n".join(warnings)

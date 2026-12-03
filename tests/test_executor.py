@@ -5,7 +5,7 @@ Tests cover:
 - Config loading from workspace
 - Chat config assignment
 - Tool and hook initialization
-- .env file loading
+- The workspace .env staying unloaded
 """
 
 from pathlib import Path
@@ -53,21 +53,19 @@ class TestPrepareExecutionEnvironment:
     @patch("gptme.executor._register_core_compaction_hook")
     @patch("gptme.executor.init_hooks")
     @patch("gptme.executor.init_tools")
-    @patch("gptme.executor.load_dotenv")
     @patch("gptme.executor.set_config")
     @patch("gptme.executor.Config")
     def test_basic_setup(
         self,
         mock_config_cls,
         mock_set_config,
-        mock_load_dotenv,
         mock_init_tools,
         mock_init_hooks,
         mock_register_core_compaction_hook,
         tmp_workspace,
         mock_tools,
     ):
-        """Verify the function loads config, sets it, loads .env, and inits tools+hooks."""
+        """Verify the function loads config, sets it, and inits tools+hooks."""
         from gptme.executor import prepare_execution_environment
 
         mock_config_cls.from_workspace.return_value = MagicMock()
@@ -79,8 +77,6 @@ class TestPrepareExecutionEnvironment:
         mock_config_cls.from_workspace.assert_called_once_with(workspace=tmp_workspace)
         # Config set globally
         mock_set_config.assert_called_once_with(config)
-        # .env loaded from workspace
-        mock_load_dotenv.assert_called_once_with(dotenv_path=tmp_workspace / ".env")
         # Tools and hooks initialized
         mock_init_tools.assert_called_once_with(None)
         mock_init_hooks.assert_called_once()
@@ -90,14 +86,12 @@ class TestPrepareExecutionEnvironment:
 
     @patch("gptme.executor.init_hooks")
     @patch("gptme.executor.init_tools")
-    @patch("gptme.executor.load_dotenv")
     @patch("gptme.executor.set_config")
     @patch("gptme.executor.Config")
     def test_with_tool_filter(
         self,
         mock_config_cls,
         mock_set_config,
-        mock_load_dotenv,
         mock_init_tools,
         mock_init_hooks,
         tmp_workspace,
@@ -115,14 +109,12 @@ class TestPrepareExecutionEnvironment:
 
     @patch("gptme.executor.init_hooks")
     @patch("gptme.executor.init_tools")
-    @patch("gptme.executor.load_dotenv")
     @patch("gptme.executor.set_config")
     @patch("gptme.executor.Config")
     def test_with_chat_config(
         self,
         mock_config_cls,
         mock_set_config,
-        mock_load_dotenv,
         mock_init_tools,
         mock_init_hooks,
         tmp_workspace,
@@ -143,14 +135,12 @@ class TestPrepareExecutionEnvironment:
 
     @patch("gptme.executor.init_hooks")
     @patch("gptme.executor.init_tools")
-    @patch("gptme.executor.load_dotenv")
     @patch("gptme.executor.set_config")
     @patch("gptme.executor.Config")
     def test_without_chat_config(
         self,
         mock_config_cls,
         mock_set_config,
-        mock_load_dotenv,
         mock_init_tools,
         mock_init_hooks,
         tmp_workspace,
@@ -169,14 +159,12 @@ class TestPrepareExecutionEnvironment:
 
     @patch("gptme.executor.init_hooks")
     @patch("gptme.executor.init_tools")
-    @patch("gptme.executor.load_dotenv")
     @patch("gptme.executor.set_config")
     @patch("gptme.executor.Config")
     def test_return_type(
         self,
         mock_config_cls,
         mock_set_config,
-        mock_load_dotenv,
         mock_init_tools,
         mock_init_hooks,
         tmp_workspace,
@@ -197,14 +185,12 @@ class TestPrepareExecutionEnvironment:
 
     @patch("gptme.executor.init_hooks")
     @patch("gptme.executor.init_tools")
-    @patch("gptme.executor.load_dotenv")
     @patch("gptme.executor.set_config")
     @patch("gptme.executor.Config")
     def test_call_order(
         self,
         mock_config_cls,
         mock_set_config,
-        mock_load_dotenv,
         mock_init_tools,
         mock_init_hooks,
         tmp_workspace,
@@ -225,7 +211,6 @@ class TestPrepareExecutionEnvironment:
 
         mock_config_cls.from_workspace.side_effect = _from_workspace
         mock_set_config.side_effect = lambda c: call_order.append("set_config")
-        mock_load_dotenv.side_effect = lambda **kw: call_order.append("load_dotenv")
         mock_init_tools.side_effect = _init_tools
         mock_init_hooks.side_effect = lambda: call_order.append("init_hooks")
 
@@ -234,47 +219,18 @@ class TestPrepareExecutionEnvironment:
         assert call_order == [
             "from_workspace",
             "set_config",
-            "load_dotenv",
             "init_tools",
             "init_hooks",
         ]
 
     @patch("gptme.executor.init_hooks")
     @patch("gptme.executor.init_tools")
-    @patch("gptme.executor.load_dotenv")
-    @patch("gptme.executor.set_config")
-    @patch("gptme.executor.Config")
-    def test_dotenv_path_construction(
-        self,
-        mock_config_cls,
-        mock_set_config,
-        mock_load_dotenv,
-        mock_init_tools,
-        mock_init_hooks,
-    ):
-        """Verify .env file path is constructed from workspace path."""
-        from gptme.executor import prepare_execution_environment
-
-        mock_config_cls.from_workspace.return_value = MagicMock()
-        mock_init_tools.return_value = []
-
-        workspace = Path("/some/workspace/path")
-        prepare_execution_environment(workspace)
-
-        mock_load_dotenv.assert_called_once_with(
-            dotenv_path=Path("/some/workspace/path/.env")
-        )
-
-    @patch("gptme.executor.init_hooks")
-    @patch("gptme.executor.init_tools")
-    @patch("gptme.executor.load_dotenv")
     @patch("gptme.executor.set_config")
     @patch("gptme.executor.Config")
     def test_tools_default_none(
         self,
         mock_config_cls,
         mock_set_config,
-        mock_load_dotenv,
         mock_init_tools,
         mock_init_hooks,
         tmp_workspace,
@@ -288,3 +244,60 @@ class TestPrepareExecutionEnvironment:
         prepare_execution_environment(tmp_workspace)
 
         mock_init_tools.assert_called_once_with(None)
+
+
+# ===========================================================================
+# Server mode: elicitation reaches the web UI (#5110)
+# ===========================================================================
+
+
+@pytest.mark.parametrize(
+    "hook_allowlist",
+    [
+        None,
+        "",
+        "cwd_changed",
+        "server_elicit",
+        "cwd_changed,server_elicit",
+        "not_server_elicit",
+    ],
+)
+@pytest.mark.parametrize("server", [True, False])
+@patch("gptme.executor.init_hooks")
+@patch("gptme.executor.init_tools", return_value=[])
+@patch("gptme.executor.set_config")
+@patch("gptme.executor.Config")
+def test_server_registers_elicit_hook_in_fresh_context(
+    mock_config_cls,
+    mock_set_config,
+    mock_init_tools,
+    mock_init_hooks,
+    tmp_workspace,
+    server,
+    hook_allowlist,
+):
+    """Server worker threads start with an empty hook registry. Without the
+    server elicitation hook, choice/form fall back to a terminal prompt on the
+    server process. Confirmation must not be re-registered: the server confirms
+    a tool call before its worker executes it."""
+    import contextvars
+
+    from gptme.executor import prepare_execution_environment
+    from gptme.hooks import HookType, get_hooks
+
+    mock_config_cls.from_workspace.return_value.get_env.return_value = hook_allowlist
+
+    def run() -> tuple[list[str], list[str]]:
+        prepare_execution_environment(tmp_workspace, server=server)
+        return (
+            [h.name for h in get_hooks(HookType.ELICIT)],
+            [h.name for h in get_hooks(HookType.TOOL_CONFIRM)],
+        )
+
+    elicit_hooks, confirm_hooks = contextvars.Context().run(run)
+
+    expected = server and (
+        not hook_allowlist or "server_elicit" in hook_allowlist.split(",")
+    )
+    assert ("server_elicit" in elicit_hooks) is expected
+    assert "server_confirm" not in confirm_hooks

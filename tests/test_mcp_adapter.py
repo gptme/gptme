@@ -9,7 +9,7 @@ from mcp.types import ListToolsResult, Tool
 
 from gptme.config import Config, MCPConfig, MCPServerConfig
 from gptme.llm.utils import parameters2dict
-from gptme.mcp.registry import MCPServerInfo
+from gptme.mcp.registry import MCPRegistry, MCPServerInfo
 from gptme.message import Message
 from gptme.tools.mcp_adapter import (
     _build_tool_specs_for_server,
@@ -570,7 +570,16 @@ def test_load_mcp_server_from_config_override_without_prior_entry(
         _set_available_tools_cache(None)
 
 
-@pytest.mark.parametrize("override", [{"args": 42}, {"env": "FOO=1"}])
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"args": 42},
+        {"env": "FOO=1"},
+        # #5152: a list command was str()-coerced to "['uvx', 'x']"
+        {"command": ["uvx", "x"]},
+        {"url": ["http://localhost/mcp"]},
+    ],
+)
 def test_invalid_override_returns_failure_without_config_changes(
     override: dict,
 ) -> None:
@@ -581,6 +590,23 @@ def test_invalid_override_returns_failure_without_config_changes(
     assert "Failed to load server 'my-server'" in result
     assert cfg.user.mcp is None
     assert "my-server" not in _dynamic_servers
+
+
+@pytest.mark.parametrize(
+    "override", [{"command": ["uvx", "x"]}, {"url": 42}, {"transport": ["http"]}]
+)
+def test_invalid_override_on_configured_server_is_rejected(override: dict) -> None:
+    """A wrongly-typed command/url must not be assigned raw onto a known server (#5152)."""
+    cfg = Config()
+    existing = MCPServerConfig(name="known", command="uvx", args=["known-server"])
+    cfg.user.mcp = MCPConfig(enabled=True, servers=[existing])
+    with patch("gptme.tools.mcp_adapter.get_config", return_value=cfg):
+        result = load_mcp_server("known", override)
+    assert "Failed to load server 'known'" in result
+    assert "must be a string" in result
+    assert existing.command == "uvx"
+    assert existing.url == ""
+    assert "known" not in _dynamic_servers
 
 
 def test_load_mcp_server_override_without_command_or_url_still_needs_a_source():
@@ -618,6 +644,63 @@ def test_failed_override_load_restores_layer_enabled_flag(mock_mcp_client):
     assert "Failed to load" in result
     assert empty.user.mcp.servers == []
     assert empty.user.mcp.enabled is False
+
+
+@pytest.mark.parametrize(
+    "query", ["tiny", "io.github.example/tiny"], ids=["short-name", "canonical-id"]
+)
+def test_load_mcp_server_from_registry(query: str) -> None:
+    from gptme.mcp.client import MCPClient
+    from gptme.tools import get_tool
+    from gptme.tools.mcp import execute_mcp
+
+    canonical = "io.github.example/tiny"
+    cfg = Config()
+    cfg.user.mcp = MCPConfig(enabled=False, servers=[])
+    entry = MCPServerInfo(
+        name=canonical, description="Registry server", command="fixture", args=["tiny"]
+    )
+    tools = ListToolsResult(tools=[Tool(name="ping", inputSchema={"type": "object"})])
+    tool_name = f"{canonical}.ping"
+
+    with (
+        patch("gptme.tools.mcp_adapter.get_config", return_value=cfg),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch.object(
+            MCPRegistry, "search_official_registry", return_value=[entry]
+        ) as search,
+        patch.object(
+            MCPClient, "_setup_stdio_connection", return_value=(tools, MagicMock())
+        ) as setup_stdio,
+    ):
+        try:
+            (message,) = execute_mcp(f"load {query}", None, None)
+            assert (
+                message.content
+                == f"Successfully loaded server '{canonical}' with 1 tools: ping"
+            )
+            search.assert_called_once_with(query, limit=50)
+            setup_stdio.assert_awaited_once()
+            params = setup_stdio.await_args_list[0].args[0]
+            assert (params.command, params.args) == ("fixture", ["tiny"])
+            assert [server.name for server in cfg.mcp.servers] == [canonical]
+            assert list(_dynamic_servers) == [canonical]
+            assert _dynamic_server_tool_names == {canonical: [tool_name]}
+            assert get_tool(tool_name) is not None
+            assert load_mcp_server(query) == f"Server '{canonical}' is already loaded."
+            setup_stdio.assert_awaited_once()
+
+            assert (
+                unload_mcp_server(canonical)
+                == f"Successfully unloaded server '{canonical}'."
+            )
+            assert not cfg.mcp.servers[0].enabled
+            assert _dynamic_servers == {}
+            assert _dynamic_server_tool_names == {}
+            assert get_tool(tool_name) is None
+        finally:
+            for server_name in list(_dynamic_servers):
+                unload_mcp_server(server_name)
 
 
 @pytest.mark.parametrize("enabled", [False, True])
