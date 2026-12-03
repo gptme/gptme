@@ -105,6 +105,13 @@ MCP server is never imported into itself. Imported entries are kept in memory
 only: gptme does not copy them, or any secrets in their ``env`` or
 ``headers``, into its config or conversation files.
 
+At session start the agent is told the *names* (and source client) of up to 20
+imported servers, so it knows it can ``/mcp load`` one on demand. These are
+serialized as untrusted JSON metadata in a separate user-role message, not as
+system instructions. Entries longer than 512 serialized characters are omitted
+rather than renamed; ``/mcp list`` shows the remaining servers. Commands, URLs
+and env are never included.
+
 Some things do not carry over:
 
 - **Logins.** An HTTP server that another client signed in to with OAuth
