@@ -1197,7 +1197,18 @@ def _mask_argument(arg: str) -> str:
         if not _is_credential_flag(label[:-1]):
             return arg
     elif label.endswith("="):
-        if not _CREDENTIAL_NAME_RE.search(label):
+        # as an env key: a credential by whole word, shown if named as
+        # something about one ("TOKEN_COMMAND") or if the value is code
+        name = label[:-1]
+        words = _name_words(name)
+        if (
+            not (
+                words
+                and (words[-1] == "auth" or not _CREDENTIAL_WORDS.isdisjoint(words))
+            )
+            or _names_non_secret(name)
+            or _may_be_code(value)
+        ):
             return arg
     else:
         # "name:value" is also an image or host reference ("keycloak:24.0",

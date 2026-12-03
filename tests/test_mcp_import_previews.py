@@ -675,6 +675,41 @@ def test_load_prompt_shows_env_values_of_non_secret_credential_names(
     assert f"Environment: {key}={value}" in prompt
 
 
+@pytest.mark.parametrize(
+    "arg",
+    [
+        "TOKEN_COMMAND=./fetch.sh",
+        "SOPS_AGE_KEY_CMD=./evil.sh",
+        "PASSWORD_PROGRAM=./get-pass",
+        "MONKEYPATCH=./x.js",
+    ],
+)
+def test_load_prompt_shows_positional_pairs_named_as_something_else(
+    isolated_home: Path, arg: str
+) -> None:
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "env", "args": [arg, "server"]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join(['env', arg, 'server'])}" in prompt
+
+
+def test_load_prompt_still_hides_positional_credential_pair(
+    isolated_home: Path,
+) -> None:
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "env", "args": ["API_TOKEN=sekrit123"]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "Command: env 'API_TOKEN=***'" in prompt
+
+
 @pytest.mark.parametrize("key", ["API_TOKEN", "AUTH_HEADER", "SECRET_URL", "TOKEN_URI"])
 def test_load_prompt_hides_env_values_that_can_be_the_secret(
     isolated_home: Path, key: str
