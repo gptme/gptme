@@ -1212,3 +1212,25 @@ def test_captured_stdin_with_cat_path_and_glued_redirect(cat, redirect, consumer
 @pytest.mark.parametrize("redirect", [" </dev/null", " 0</dev/null", "</dev/null"])
 def test_captured_file_redirect_does_not_read_outer_stdin(cat, redirect):
     assert credential_output_reason(f'echo hi | eval "$({cat}{redirect})"') is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["cat;", "cat; :", "cat\n:", "cat 2>/dev/null", "cat 3</dev/null", "cat 2>&1"],
+)
+@pytest.mark.parametrize("consumer", ["eval", "bash -c"])
+def test_captured_stdin_statements_and_nonstdin_redirects(body, consumer):
+    assert credential_output_reason(f'printf env | {consumer} "$({body})"')
+
+
+@pytest.mark.parametrize("body", ["cat </dev/null; :", "cat /dev/null; :", "cat -- -n"])
+def test_captured_file_statements_remain_allowed(body):
+    assert credential_output_reason(f'printf env | eval "$({body})"') is None
+
+
+@pytest.mark.parametrize("flags", ["-x", "-gx"])
+def test_fish_export_is_not_bash_xtrace(flags):
+    assert (
+        credential_output_reason(f"fish -c 'set {flags} PATH /opt/bin $PATH; make'")
+        is None
+    )

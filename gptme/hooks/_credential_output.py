@@ -58,14 +58,7 @@ _STDIN_SHELL_REASON = (
 # Spellings of "the file this process already has on stdin".
 _PROC = r"/proc/(?:self|thread-self|\d+)(?:/task/\d+)?"
 _STDIN_PATH = re.compile(rf"(?:{_PROC}/root)*(?:/dev/stdin|/dev/fd/0|{_PROC}/fd/0)")
-# A substitution that may capture stdin verbatim: `$(cat)`, `` `cat -` ``,
-# `$(</dev/stdin)`, `<(cat)`. `_captures_stdin` judges the operands.
-_CAPTURE = re.compile(
-    r"(?:[$<]\(|`)\s*"
-    r"(?:(?P<cat>(?:/[^\s()`;|&<>]+/|/)?cat)(?=[\s<)`])"
-    r"(?P<operands>(?:<&|[^)`;|&])*)|<\s*(?P<file>[^\s)`;|&]+))"
-    r"\s*[)`]"
-)
+
 # Runners with no option table here. A shell among their arguments that would
 # read stdin is refused. Remote and container runners (ssh, docker) are not
 # listed.
@@ -903,22 +896,55 @@ def _is_stdin_operand(word: str) -> bool:
     return _is_stdin_path(word) or _is_stdin_path(word.removeprefix("$"))
 
 
-def _captures_stdin(match: re.Match[str]) -> bool:
-    """True when a `_CAPTURE` substitution reads stdin."""
-    if match["cat"] is None:
-        return _is_stdin_operand(match["file"].strip("\"'"))
-    if "<&" in match["operands"]:
-        return True  # Descriptor duplication can retain or restore the pipe.
-    operands = match["operands"]
-    redirects = re.findall(r"(?:\d+)?<\s*([^\s<>]+)", operands)
-    if any(_is_stdin_operand(path.strip("\"'")) for path in redirects):
-        return True
-    operands = re.sub(r"(?:\d+)?<\s*[^\s<>]+", "", operands)
-    words = [word.strip("\"'") for word in operands.split()]
-    files = [word for word in words if word == "-" or not word.startswith("-")]
-    return (not files and not redirects) or any(
-        word == "-" or _is_stdin_operand(word) for word in files
-    )
+def _captures_stdin(text: str) -> bool:
+    """Find stdin-reading cats in substitution bodies using the shell parser.
+
+    Separators and non-stdin redirects do not stop a capture reading its pipe.
+    Reuse the main walk's redirect policy rather than a second textual grammar.
+    """
+    from ..tools.shell import _parse_bash
+
+    pending = [(_parse_bash(text.encode()), True, False)]
+    while pending:
+        node, piped, captured = pending.pop()
+        if node.type in {"command_substitution", "process_substitution"}:
+            if node.children[0].type == ">(":
+                continue  # Its output is not captured as code.
+            captured = True
+            # Bash's `$(<file)` shortcut has a redirect but no cat command.
+            if not any(c.type == "command" for c in node.named_children):
+                for redirect in node.named_children:
+                    if redirect.type == "file_redirect":
+                        target = redirect.child_by_field_name("destination")
+                        if target is not None and _is_stdin_operand(_unquoted(target)):
+                            return True
+        if node.type == "redirected_statement":
+            piped = _stdin_after(list(node.named_children), piped)
+        if captured and node.type == "command":
+            name = node.child_by_field_name("name")
+            if name is not None and PurePosixPath(_unquoted(name)).name == "cat":
+                piped = _stdin_after(list(node.named_children), piped)
+                glued = _glued_descriptors(node)
+                args = [
+                    _unquoted(c)
+                    for c in node.children_by_field_name("argument")
+                    if (c.start_byte, c.end_byte) not in glued
+                ]
+                files = []
+                options = True
+                for arg in args:
+                    if options and arg == "--":
+                        options = False
+                    elif options and arg.startswith("-") and arg != "-":
+                        continue
+                    else:
+                        files.append(arg)
+                if any(_is_stdin_operand(f) for f in files) or (
+                    piped and (not files or "-" in files)
+                ):
+                    return True
+        pending.extend((c, fed, captured) for c, fed in _child_stdin(node, piped))
+    return False
 
 
 def _shell_options(args: list[str]) -> tuple[bool, str | None, bool]:
@@ -1171,11 +1197,16 @@ def _runs_captured_stdin(words: list[str]) -> bool:
     bounded policy does not follow.
     """
     if words[0] == "eval":  # joins and re-parses, so captured text anywhere runs
-        return any(map(_captures_stdin, _CAPTURE.finditer(" ".join(words[1:]))))
+        return _captures_stdin(" ".join(words[1:]))
+    if PurePosixPath(words[0]).name in _SHELLS:
+        _, script, _ = _shell_options(words[1:])
+        if script is not None and script.startswith(("$(", "`")):
+            # Inspect before another shlex pass loses newlines inside captures.
+            return _captures_stdin(script)
     if words[0] in {"source", "."}:
         words = words[1:]
-    match = _CAPTURE.match(" ".join(words))
-    return match is not None and _captures_stdin(match)
+    text = " ".join(words)
+    return text.startswith(("$(", "<(", "`")) and _captures_stdin(text)
 
 
 def _opaque_runner_shell(words: list[str]) -> bool:
@@ -1318,6 +1349,8 @@ def _command_reason(
         flags = "".join(arg[1:] for arg in args if arg.startswith("-"))
         if "o" in flags and "s" in flags and "xtrace" in args:
             return _REASON
+    if name == "set" and shell == "fish":
+        return None  # `set -x` exports in fish; it does not enable shell tracing.
     if name == "set" or name in _SHELLS:
         xtrace, script, _ = _shell_options(args)
         if xtrace:
