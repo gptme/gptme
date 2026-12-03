@@ -1057,31 +1057,27 @@ def find_secret_reach(
         # nothing left to scan would look like an unresolved operand and refuse
         # an ordinary search (`rg TODO src docs/*.md`). Expanding the globs first
         # spends the budget where it is needed to decide reach.
-        glob_operands = [
-            operand
-            for operand in files
-            if operand in patterns
-            and any(glob.has_magic(pattern) for pattern in patterns[operand])
-        ]
-        files = glob_operands + [
-            operand for operand in files if operand not in glob_operands
-        ]
-        for index, operand in enumerate(files):
-            # Never let one operand's shallow scan starve the rest: a
-            # glob-matched directory checked first used to drain the shared
-            # budget, so a later literal directory operand was never scanned
-            # and its secret went unchecked.
-            # Only operands that can spend scan budget (a glob, or a directory)
-            # take a share. A plain file costs nothing, so `grep -r X dir
-            # notes.txt` must still scan `dir` with the whole budget.
-            operands_left = sum(
-                1
-                for later in files[index:]
-                if any(
-                    glob.has_magic(pattern) or os.path.isdir(anchor(pattern))
-                    for pattern in patterns.get(later, [normalize(later)])
+        glob_operands: list[tuple[str, bool]] = []
+        literal_operands: list[tuple[str, bool]] = []
+        for operand in files:
+            candidates = patterns.get(operand, [normalize(operand)])
+            if operand in patterns and any(glob.has_magic(p) for p in candidates):
+                glob_operands.append((operand, True))
+            else:
+                literal_operands.append(
+                    (
+                        operand,
+                        any(
+                            glob.has_magic(p) or os.path.isdir(anchor(p))
+                            for p in candidates
+                        ),
+                    )
                 )
-            )
+        operands = glob_operands + literal_operands
+        # Only globs and directories take a share. Count each occurrence once
+        # (even repeated argv words) and reserve its share until it is processed.
+        operands_left = sum(needs_share for _, needs_share in operands)
+        for operand, needs_share in operands:
             if operand in patterns:
                 # Deduplicate: one raw word can be both the grep pattern and a
                 # file operand, and expanding it twice would burn the shared
@@ -1135,4 +1131,5 @@ def find_secret_reach(
                 )
                 if found is not None:
                     return found
+            operands_left -= needs_share
     return None
