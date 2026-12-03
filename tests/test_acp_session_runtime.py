@@ -1857,6 +1857,17 @@ def test_overlapping_successful_starts_create_one_session(monkeypatch, tmp_path)
     asyncio.run(_scenario())
 
 
+async def _signal_and_wait(entered: threading.Event, release: threading.Event) -> None:
+    """Set ``entered`` once this task is suspended, then wait for ``release``.
+
+    Setting it directly lets the test cancel and release before the wait is
+    reached. The wait then finishes without suspending, so the start completes
+    before its cancellation is delivered.
+    """
+    asyncio.get_running_loop().call_soon(entered.set)
+    await asyncio.to_thread(release.wait, 10)
+
+
 @pytest.mark.timeout(20)
 def test_cancelled_start_does_not_wedge_the_runtime(monkeypatch, tmp_path):
     """A cancelled start releases the loop so a later start still succeeds."""
@@ -1871,11 +1882,10 @@ def test_cancelled_start_does_not_wedge_the_runtime(monkeypatch, tmp_path):
             super().__init__(workspace, **kwargs)
             self.index = len(clients)
             clients.append(self)
-            entered.set()
 
         async def __aenter__(self):
             if self.index == 0:
-                await asyncio.to_thread(release.wait, 10)
+                await _signal_and_wait(entered, release)
             return self
 
         async def new_session(
@@ -1919,11 +1929,10 @@ def test_cancelled_start_releases_its_loop(monkeypatch, tmp_path):
             super().__init__(workspace, **kwargs)
             self.index = len(clients)
             clients.append(self)
-            entered.set()
 
         async def __aenter__(self):
             if self.index == 0:
-                await asyncio.to_thread(release.wait, 10)
+                await _signal_and_wait(entered, release)
             return self
 
         async def new_session(
@@ -1978,11 +1987,10 @@ def test_cancelled_start_with_failed_cleanup_leaves_runtime_usable(
             self.index = len(clients)
             self._process = object()
             clients.append(self)
-            entered.set()
 
         async def __aenter__(self):
             if self.index == 0:
-                await asyncio.to_thread(release.wait, 10)
+                await _signal_and_wait(entered, release)
             return self
 
         async def __aexit__(self, exc_type, exc, tb):
@@ -2035,11 +2043,10 @@ def test_cancelled_start_keeps_a_waiting_start_alive(monkeypatch, tmp_path):
             super().__init__(workspace, **kwargs)
             self.index = len(clients)
             clients.append(self)
-            entered.set()
 
         async def __aenter__(self):
             if self.index == 0:
-                await asyncio.to_thread(release.wait, 10)
+                await _signal_and_wait(entered, release)
             return self
 
         async def new_session(
@@ -2126,8 +2133,7 @@ def test_cancelled_start_release_cannot_interleave_loop_finally(monkeypatch, tmp
 
     class _GatedClient(_DummyClient):
         async def __aenter__(self):
-            entered.set()
-            await asyncio.to_thread(release.wait, 10)
+            await _signal_and_wait(entered, release)
             return self
 
         async def __aexit__(self, exc_type, exc, tb):
@@ -4021,7 +4027,8 @@ def test_acp_prompt_ids_persist_beyond_compacted_view(tmp_path, monkeypatch):
     (q0_full,) = [m for m in full if m.content == "q0"]
     assert (q0_full.metadata or {}).get("acp_prompt_id") == prompt_id
     assert (q0_full.metadata or {}).get("acp_prompt_sent") is True
-    assert full.index(q0_full) in sessions_mod._acp_answered_indices(full)
+    # Prompt ordinals, not message indices: "early" is prompt 0, q0 is prompt 1.
+    assert 1 in sessions_mod._acp_answered_indices(full)
 
     # The tag is on disk too, not only in memory.
     reloaded = LogManager.load(manager.logdir.name, lock=False)
@@ -4201,7 +4208,8 @@ def test_acp_prompt_ids_do_not_copy_reply_reserved_id_from_full_history(
     full = manager.log.messages
     (x_full,) = [m for m in full if m.role == "user"]
     assert (x_full.metadata or {}).get("acp_prompt_id") == view_id
-    assert full.index(x_full) not in sessions_mod._acp_answered_indices(full)
+    # Prompt ordinals, not message indices: the replacement is prompt 0.
+    assert 0 not in sessions_mod._acp_answered_indices(full)
 
 
 def test_acp_prompt_ids_repair_untagged_prompt_that_already_has_a_reply(
@@ -4235,7 +4243,8 @@ def test_acp_prompt_ids_repair_untagged_prompt_that_already_has_a_reply(
     full = manager.log.messages
     (q0_full,) = [m for m in full if m.content == "q0"]
     assert (q0_full.metadata or {}).get("acp_prompt_id") == prompt_id
-    assert full.index(q0_full) in sessions_mod._acp_answered_indices(full)
+    # Prompt ordinals, not message indices: q0 is the only prompt.
+    assert 0 in sessions_mod._acp_answered_indices(full)
 
 
 def test_acp_prompt_ids_skip_copying_id_already_held_by_copy_replies(
@@ -4277,7 +4286,8 @@ def test_acp_prompt_ids_skip_copying_id_already_held_by_copy_replies(
     full = manager.log.messages
     (x_full,) = [m for m in full if m.role == "user"]
     assert (x_full.metadata or {}).get("acp_prompt_id") != old_id
-    assert full.index(x_full) not in sessions_mod._acp_answered_indices(full)
+    # Prompt ordinals, not message indices: the replacement is prompt 0.
+    assert 0 not in sessions_mod._acp_answered_indices(full)
 
 
 def test_acp_prompt_ids_reach_inactive_views_after_edit_backup(tmp_path, monkeypatch):

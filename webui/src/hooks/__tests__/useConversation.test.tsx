@@ -722,6 +722,318 @@ describe('useConversation', () => {
     expect(conversations$.get('chat-placeholder')!.pendingTool.get()).toBeNull();
   });
 
+  it('asks for each approval of a batch in order', async () => {
+    // Hiding the first card left the server waiting for it: the turn never continued.
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => {
+      eventHandlers!.onToolPending!('first', { tool: 'shell', content: 'git status' }, false);
+      eventHandlers!.onToolPending!('second', { tool: 'shell', content: 'ls' }, false);
+    });
+    expect(conv$.pendingTool.get()?.id).toBe('first');
+    act(() => eventHandlers!.onToolExecuting!('first'));
+    expect(conv$.executingTool.get()?.tooluse.content).toBe('git status');
+    act(() => eventHandlers!.onToolComplete!('first', 1, true));
+    expect(conv$.pendingTool.get()?.id).toBe('second');
+    act(() => eventHandlers!.onToolExecuting!('second'));
+    act(() => eventHandlers!.onToolComplete!('second', 1, true));
+    expect(conv$.pendingTool.get()).toBeNull();
+    expect(conv$.announcedTools!.get()).toEqual([]);
+  });
+
+  it('asks for the rest of a batch restored on reconnect', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const tool = (tool_id: string) => ({
+      tool_id,
+      tooluse: { tool: 'shell', args: [], content: tool_id },
+      auto_confirm: false,
+    });
+    act(() =>
+      eventHandlers!.onReconnectState!({
+        generating: false,
+        pendingTools: [tool('first'), tool('second')],
+      })
+    );
+    act(() => {
+      eventHandlers!.onToolExecuting!('first');
+      eventHandlers!.onToolComplete!('first', 1, true);
+    });
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('second');
+  });
+
+  it('forgets a batch when a new generation starts', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => {
+      eventHandlers!.onToolPending!('first', { tool: 'shell' }, false);
+      eventHandlers!.onToolPending!('second', { tool: 'shell' }, false);
+      eventHandlers!.onToolExecuting!('first');
+      eventHandlers!.onMessageStart!();
+      eventHandlers!.onToolComplete!('first', 1, true);
+    });
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()).toBeNull();
+  });
+
+  it('shows a new approval after local Stop without waiting for a snapshot', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => eventHandlers!.onToolPending!('canceled', { tool: 'shell' }, false));
+    await act(async () => {
+      await result.current.interruptGeneration();
+    });
+    act(() => eventHandlers!.onToolPending!('live', { tool: 'shell' }, false));
+    expect(conv$.pendingTool.get()?.id).toBe('live');
+    expect(conv$.announcedTools!.get()?.map((tool) => tool.id)).toEqual(['live']);
+  });
+
+  it('does not reveal a canceled sibling when a tool completes during Stop', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => {
+      eventHandlers!.onToolPending!('running', { tool: 'shell' }, false);
+      eventHandlers!.onToolPending!('canceled', { tool: 'shell' }, false);
+      eventHandlers!.onToolExecuting!('running');
+    });
+    let finish!: () => void;
+    interruptGenerationApi.mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)));
+    let stopping!: Promise<void>;
+    act(() => {
+      stopping = result.current.interruptGeneration();
+      eventHandlers!.onToolComplete!('running', 1, true);
+    });
+    expect(conv$.pendingTool.get()).toBeNull();
+    expect(conv$.announcedTools!.get()).toEqual([]);
+    await act(async () => {
+      finish();
+      await stopping;
+    });
+  });
+
+  it('replaces the old approval batch when rerunning without generation_started', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => eventHandlers!.onToolPending!('old', { tool: 'shell' }, false));
+    rerunTools.mockImplementationOnce(async () => {
+      eventHandlers!.onToolPending!('first', { tool: 'shell' }, false);
+      eventHandlers!.onToolPending!('second', { tool: 'shell' }, false);
+    });
+    await act(async () => {
+      await result.current.rerunFromMessage(0);
+    });
+    expect(rerunTools).toHaveBeenCalledTimes(1);
+    expect(conv$.pendingTool.get()?.id).toBe('first');
+    act(() => {
+      eventHandlers!.onToolExecuting!('first');
+      eventHandlers!.onToolComplete!('first', 1, true);
+    });
+    expect(conv$.pendingTool.get()?.id).toBe('second');
+    expect(conv$.announcedTools!.get()?.map((tool) => tool.id)).toEqual(['second']);
+  });
+
+  it('stays busy while a rerun replaces the approval batch', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => eventHandlers!.onToolPending!('old', { tool: 'shell' }, false));
+    let finish!: () => void;
+    rerunTools.mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)));
+    let rerunning!: Promise<void>;
+    act(() => {
+      rerunning = result.current.rerunFromMessage(0);
+    });
+    // ChatInput flushes its queued prompt when all three of these are absent.
+    expect(conv$.pendingTool.get()).toBeNull();
+    expect(conv$.executingTool.get()).toBeNull();
+    expect(conv$.isGenerating.get()).toBe(true);
+    await act(async () => {
+      eventHandlers!.onToolPending!('replacement', { tool: 'shell' }, false);
+      finish();
+      await rerunning;
+    });
+    expect(conv$.pendingTool.get()?.id).toBe('replacement');
+    expect(interruptGenerationApi).not.toHaveBeenCalled();
+  });
+
+  it('reconciles outstanding approvals when Stop fails', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onToolPending!('still-pending', { tool: 'shell' }, false));
+    let failStop!: (error: Error) => void;
+    interruptGenerationApi.mockReturnValueOnce(
+      new Promise<void>((_resolve, reject) => (failStop = reject))
+    );
+    let stopping!: Promise<void>;
+    act(() => {
+      stopping = result.current.interruptGeneration();
+      // The original step can finish its approval pause after local Stop hid
+      // the card. That completion is not an acknowledgment of the Stop request.
+      eventHandlers!.onStepComplete!();
+    });
+    await act(async () => {
+      failStop(new Error('Network error'));
+      await stopping;
+    });
+    expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
+    act(() =>
+      eventHandlers!.onToolState!({
+        generating: false,
+        pendingTools: [
+          {
+            tool_id: 'still-pending',
+            tooluse: { tool: 'shell', args: [], content: 'pwd' },
+            auto_confirm: false,
+          },
+        ],
+      })
+    );
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('still-pending');
+    await act(async () => {
+      await result.current.confirmTool('confirm');
+    });
+    act(() => {
+      eventHandlers!.onToolExecuting!('still-pending');
+      eventHandlers!.onToolComplete!('still-pending', 1, true);
+      eventHandlers!.onMessageStart!();
+    });
+    // The failed Stop must not cancel the recovered turn's continuation.
+    expect(interruptGenerationApi).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconciles outstanding approvals when rerun and its fallback fail', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onToolPending!('still-pending', { tool: 'shell' }, false));
+    rerunTools.mockRejectedValueOnce(new Error('Network error'));
+    step.mockRejectedValueOnce(new Error('Network error'));
+    await act(async () => {
+      await result.current.rerunFromMessage(0);
+    });
+    expect(step).toHaveBeenCalledTimes(1);
+    expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
+    act(() =>
+      eventHandlers!.onToolState!({
+        generating: false,
+        pendingTools: [
+          {
+            tool_id: 'still-pending',
+            tooluse: { tool: 'shell', args: [], content: 'pwd' },
+            auto_confirm: false,
+          },
+        ],
+      })
+    );
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('still-pending');
+  });
+
+  it('keeps the approval on screen when an auto tool starts', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => {
+      eventHandlers!.onToolPending!('auto', { tool: 'shell', content: 'pwd' }, true);
+      eventHandlers!.onToolPending!('manual', { tool: 'shell', content: 'ls' }, false);
+      eventHandlers!.onToolExecuting!('auto');
+    });
+    expect(conv$.pendingTool.get()?.id).toBe('manual');
+  });
+
+  it('keeps a running tool when an announced sibling starts', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => {
+      eventHandlers!.onToolPending!('running', { tool: 'shell', content: 'make' }, false);
+      eventHandlers!.onToolExecuting!('running');
+      eventHandlers!.onToolPending!('auto', { tool: 'shell', content: 'pwd' }, true);
+      eventHandlers!.onToolPending!('manual', { tool: 'shell', content: 'ls' }, false);
+      eventHandlers!.onToolExecuting!('auto');
+    });
+    expect(conv$.executingTool.get()?.id).toBe('running');
+    expect(conv$.pendingTool.get()?.id).toBe('manual');
+  });
+
+  it('shows the rest of a batch after a Skip another viewer already made', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => {
+      eventHandlers!.onToolPending!('a', { tool: 'shell' }, false);
+      eventHandlers!.onToolPending!('b', { tool: 'shell' }, false);
+    });
+    primaryClient.getSessions = jest.fn().mockResolvedValue([]);
+    confirmToolApi.mockResolvedValueOnce(duplicate);
+    await act(async () => {
+      await result.current.confirmTool('skip');
+    });
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('b');
+  });
+
+  it('keeps the whole batch a deferred Skip reports', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const tool = (tool_id: string) => ({
+      tool_id,
+      tooluse: { tool: 'shell', args: [], content: tool_id },
+      auto_confirm: false,
+    });
+    act(() => eventHandlers!.onToolPending!('a', { tool: 'shell' }, false));
+    confirmToolApi.mockResolvedValueOnce({ ...deferredSkip, pendingTools: [tool('b'), tool('c')] });
+    await act(async () => {
+      await result.current.confirmTool('skip');
+    });
+    act(() => {
+      eventHandlers!.onToolExecuting!('b');
+      eventHandlers!.onToolComplete!('b', 1, true);
+    });
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('c');
+  });
+
+  it('asks again for a tool whose Skip failed after a sibling card appeared', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => {
+      eventHandlers!.onToolPending!('a', { tool: 'shell', content: 'a' }, false);
+      eventHandlers!.onToolPending!('b', { tool: 'shell', content: 'b' }, false);
+    });
+    let fail!: (error: Error) => void;
+    confirmToolApi.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject;
+      })
+    );
+    let skipping!: Promise<void>;
+    act(() => {
+      skipping = result.current.confirmTool('skip');
+    });
+    act(() => eventHandlers!.onToolComplete!('auto-sibling', 1, true));
+    expect(conv$.pendingTool.get()?.id).toBe('b');
+    await act(async () => {
+      fail(new Error('offline'));
+      await skipping;
+    });
+    // The client cannot tell whether another viewer ran "a" meanwhile.
+    expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
+    expect(conv$.pendingTool.get()?.id).toBe('b');
+    const tool = (tool_id: string) => ({
+      tool_id,
+      tooluse: { tool: 'shell', args: [], content: tool_id },
+      auto_confirm: false,
+    });
+    act(() =>
+      eventHandlers!.onToolState!({ generating: false, pendingTools: [tool('a'), tool('b')] })
+    );
+    act(() => {
+      eventHandlers!.onToolExecuting!('a');
+      eventHandlers!.onToolComplete!('a', 1, true);
+    });
+    expect(conv$.pendingTool.get()?.id).toBe('b');
+  });
+
   it('clears a duplicate approval without clearing a newer pending tool', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
@@ -2274,9 +2586,10 @@ describe('useConversation', () => {
           },
         ],
       });
-      // Queued before the server handled Stop: must not touch the stopped UI.
+      // Queued before the server handled Stop: must not restore a canceled card.
       act(() => eventHandlers!.onToolState!(snapshot('stale')));
-      expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('canceled');
+      expect(conversations$.get('chat-placeholder')!.pendingTool.get()).toBeNull();
+      expect(conversations$.get('chat-placeholder')!.announcedTools!.get()).toEqual([]);
 
       // Another viewer reruns two tools and skips the one displayed here.
       act(() => {

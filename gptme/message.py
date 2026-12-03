@@ -222,6 +222,8 @@ class MessageMetadata(TypedDict, total=False):
     # message loaded, recorded when the prompt was built (see
     # prompt_workspace and the agents_md_inject foreign-workspace guard).
     startup_agent_roots: list[str]
+    # Provider-visible context, not a conversational turn or retrieval query.
+    context_only: bool
     model: str
     # Parser active when the assistant message was generated. Replay must not
     # infer executable syntax from examples in another tool format.

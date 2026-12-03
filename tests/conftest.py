@@ -509,6 +509,15 @@ def isolate_output_format() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def no_mcp_client_imports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the developer's Claude Code/Codex/Cursor MCP servers out of tests.
+
+    tests/test_mcp_imports.py unsets this on an isolated HOME.
+    """
+    monkeypatch.setenv("GPTME_MCP_IMPORT", "0")
+
+
+@pytest.fixture(autouse=True)
 def no_memory_lessons(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[None]:

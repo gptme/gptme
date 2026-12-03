@@ -102,6 +102,11 @@ def test_rag_index_conversations_exports_user_assistant_only(tmp_path):
             {"role": "system", "content": "You are a helpful assistant."},
             {"role": "user", "content": "Hello, how are you?"},
             {"role": "assistant", "content": "I am doing well, thanks!"},
+            {
+                "role": "user",
+                "content": '[{"name": "metadata-only-server"}]',
+                "metadata": {"context_only": True},
+            },
         ],
     )
 
@@ -127,6 +132,7 @@ def test_rag_index_conversations_exports_user_assistant_only(tmp_path):
     assert "**Assistant**: I am doing well, thanks!" in content
     # System message should NOT appear
     assert "You are a helpful assistant" not in content
+    assert "metadata-only-server" not in content
 
 
 def test_rag_index_conversations_skips_empty(tmp_path):
