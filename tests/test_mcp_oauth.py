@@ -543,17 +543,24 @@ def test_new_session_listens_on_the_registered_port(
 ):
     """The stored registration names a port the server may match exactly (#5163)."""
     monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
-    port = _free_port()
-    _store_registration(tmp_path, port)
-    handler = build_oauth_provider("demo", URL, config_dir=tmp_path)
-    assert handler is not None
-    try:
-        redirect_uris = handler.provider.context.client_metadata.redirect_uris or []
-        assert [str(uri) for uri in redirect_uris] == [
-            f"http://127.0.0.1:{port}/callback"
-        ]
-    finally:
-        close_oauth_provider(handler)
+    for _ in range(5):
+        port = _free_port()
+        _store_registration(tmp_path, port)
+        handler = build_oauth_provider("demo", URL, config_dir=tmp_path)
+        assert handler is not None
+        try:
+            # Another process can take the candidate after _free_port closes.
+            # The occupied-port behavior is tested separately below.
+            if urlsplit(handler.receiver.redirect_uri).port != port:
+                continue
+            redirect_uris = handler.provider.context.client_metadata.redirect_uris or []
+            assert [str(uri) for uri in redirect_uris] == [
+                f"http://127.0.0.1:{port}/callback"
+            ]
+            return
+        finally:
+            close_oauth_provider(handler)
+    pytest.fail("could not reuse a registered port after five attempts")
 
 
 @pytest.mark.parametrize(
