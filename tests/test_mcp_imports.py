@@ -1672,6 +1672,8 @@ def test_load_prompt_does_not_hide_what_runs(
     "args",
     [
         ["--password", "correct horse sekrit staple"],
+        ["--api-key", "-abcdsekrit123"],
+        ["--password", "correct horse token sekrit staple"],
         ["--password=correct horse sekrit staple"],
         ["--auth-token", "Bearer correct horse sekrit"],
     ],
@@ -1722,7 +1724,7 @@ def test_load_prompt_masks_shell_assignment_without_hiding_command(
 def test_load_prompt_masks_substituted_passphrase(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("API_TOKEN", "correct horse battery staple")
+    monkeypatch.setenv("API_TOKEN", "correct horse token battery staple")
     _write_json(
         isolated_home / ".claude.json",
         {"mcpServers": {"s": {"command": "run-server", "args": ["${API_TOKEN}"]}}},
@@ -1732,7 +1734,7 @@ def test_load_prompt_masks_substituted_passphrase(
 
     assert "run-server" in prompt
     assert "***" in prompt
-    assert "correct horse battery staple" not in prompt
+    assert "correct horse token battery staple" not in prompt
 
 
 def test_load_prompt_shows_override_and_loaded_again(isolated_home: Path):

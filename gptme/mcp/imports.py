@@ -892,7 +892,7 @@ def url_origin(url: str) -> str:
 
 # "--token=x", "TOKEN=x" or "Authorization: x" inside one argument
 _INLINE_PAIR_RE = re.compile(r"([\w-]+)\s*[:=]\s*(.*)", re.DOTALL)
-_AUTH_SCHEME_RE = re.compile(r"(?:bearer|basic|token)\s+", re.IGNORECASE)
+_AUTH_SCHEME_RE = re.compile(r"^(?:bearer|basic|token)\s+", re.IGNORECASE)
 # Match the value's shell word, not the rest of the script. Quoted segments
 # and backslash escapes can contain spaces without ending the assignment.
 _SHELL_ASSIGNMENT_RE = re.compile(
@@ -914,7 +914,9 @@ def _launch_secrets(server: MCPServerConfig) -> set[str]:
     for arg, following in zip_longest(server.args, server.args[1:], fillvalue=""):
         if m := _INLINE_PAIR_RE.fullmatch(arg):
             pairs.append((m[1], m[2]))
-        elif arg.startswith("-") and not following.startswith("-"):
+        elif arg.startswith("-") and (
+            _CREDENTIAL_NAME_RE.search(arg) or not following.startswith("-")
+        ):
             pairs.append((arg, following))
     values = [(name, v) for name, v in pairs if _CREDENTIAL_NAME_RE.search(name)]
     values += [("", v) for v in _substituted_env]
