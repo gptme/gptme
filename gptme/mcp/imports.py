@@ -472,7 +472,7 @@ def _read_project_mcp(
     # an old trusted definition. User-owned client files still use the cache.
     try:
         payload = json.loads(path.read_bytes())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return []
     table = payload.get("mcpServers") if isinstance(payload, dict) else None
     if not isinstance(table, dict):
