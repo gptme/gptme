@@ -44,6 +44,7 @@ import logging
 import os
 import platform
 import re
+import shlex
 from collections import Counter
 from dataclasses import dataclass, replace
 from itertools import zip_longest
@@ -54,6 +55,8 @@ from urllib.parse import quote, unquote, urlsplit
 import tomllib
 
 from ..config.models import MCPServerConfig
+from ..config.trust import sanitize_for_prompt
+from .display import redact_url
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -128,6 +131,11 @@ class _UnresolvedVariable(ValueError):
     pass
 
 
+# Environment values substituted into imported entries this process that could be
+# tokens (long, or credential-named), for :func:`describe_launch` to mask.
+_substituted_env: set[str] = set()
+
+
 def _expand(
     value: str, env: dict[str, str], variables: dict[str, str] | None = None
 ) -> str:
@@ -148,7 +156,10 @@ def _expand(
         expr = expr.removeprefix("env:")
         name, sep, default = expr.partition(":-")
         if name in env:
-            return env[name]
+            value = env[name]
+            if len(value) >= _MIN_SECRET_LEN or _CREDENTIAL_NAME_RE.search(name):
+                _substituted_env.add(value)
+            return value
         if sep:
             return default
         raise _UnresolvedVariable(name)
@@ -186,7 +197,8 @@ def _server_from_entry(
         return _expand(value, env, variables)
 
     try:
-        # the workspace never supplies the executable: no ``variables`` here
+        # no workspace variables in ``command``. Args and env do get them, so
+        # the load prompt shows what they expand to (:func:`describe_launch`).
         command = _expand(
             str(entry.get("command") or ""),
             env,
@@ -644,6 +656,14 @@ def discover_servers(
     return result
 
 
+def _session_workspace(config: Config) -> Path:
+    if config.chat is not None and config.chat.workspace:
+        return Path(config.chat.workspace)
+    if config.project is not None and config.project._workspace:
+        return config.project._workspace
+    return Path.cwd()
+
+
 def get_imported_servers(config: Config) -> list[ImportedServer]:
     """Servers available from other clients that gptme's own config does not define."""
     # The process env wins over config.toml [env], as in Config.get_env.
@@ -653,13 +673,7 @@ def get_imported_servers(config: Config) -> list[ImportedServer]:
     clients = enabled_clients(setting)
     if not clients:
         return []
-    workspace = None
-    if config.chat is not None and config.chat.workspace:
-        workspace = Path(config.chat.workspace)
-    elif config.project is not None and config.project._workspace:
-        workspace = config.project._workspace
-    else:
-        workspace = Path.cwd()
+    workspace = _session_workspace(config)
     configured = {s.name for s in config.mcp.servers}
     return [
         s
@@ -711,9 +725,14 @@ _LITERALS = {"true", "false", "null", "none"}
 _PACKAGE_RUNNERS = {"npx", "pnpx", "bunx", "uvx"}
 _RUNNER_FLAGS = {"-y", "--yes", "-q", "--quiet"}
 _SCOPED_PACKAGE_RE = r"@[a-z0-9~-][a-z0-9._~-]*/"
+# a version or dist-tag only, so "mcp-server@<anything>" is not taken for one
+_VERSION_RE = (
+    r"@(?:latest|next|beta|[\^~]?v?\d{1,4}(?:\.(?:\d{1,8}|x)){0,3}"
+    r"(?:-(?:alpha|beta|rc|dev|pre|preview|next|canary)(?:[.-]?\d{1,14})*)?)"
+)
 _PACKAGE_RE = re.compile(
-    rf"({_SCOPED_PACKAGE_RE})?(?=[a-z])[a-z0-9._-]*mcp[a-z0-9._-]*(@[\w.^~-]+)?"
-    rf"|{_SCOPED_PACKAGE_RE}[a-z0-9~-][a-z0-9._~-]*(@[\w.^~-]+)?"
+    rf"({_SCOPED_PACKAGE_RE})?(?=[a-z])[a-z0-9._-]*mcp[a-z0-9._-]*({_VERSION_RE})?"
+    rf"|{_SCOPED_PACKAGE_RE}[a-z0-9~-][a-z0-9._~-]*({_VERSION_RE})?"
 )
 
 
@@ -867,6 +886,107 @@ def url_origin(url: str) -> str:
         return "<hidden>"
     suffix = "/…" if parts.path.strip("/") or parts.query else ""
     return f"{parts.scheme}://{host}{suffix}"
+
+
+# --- load prompt --------------------------------------------------------------
+
+# "--token=x", "TOKEN=x" or "Authorization: x" inside one argument
+_INLINE_PAIR_RE = re.compile(r"([\w-]+)\s*[:=]\s*(.*)", re.DOTALL)
+_AUTH_SCHEME_RE = re.compile(r"(?:bearer|basic|token)\s+", re.IGNORECASE)
+
+
+def _launch_secrets(server: MCPServerConfig) -> set[str]:
+    """Credentials to mask in :func:`describe_launch`.
+
+    Much narrower than :func:`_secret_values`: the user is approving this
+    command, and masking every long value would hide inline code, flags and
+    image names. Only a single token that is labelled as a credential, or came
+    from the environment, is hidden.
+    """
+    pairs = []
+    for arg, following in zip_longest(server.args, server.args[1:], fillvalue=""):
+        if m := _INLINE_PAIR_RE.fullmatch(arg):
+            pairs.append((m[1], m[2]))
+        elif arg.startswith("-") and not following.startswith("-"):
+            pairs.append((arg, following))
+    values = [v for name, v in pairs if _CREDENTIAL_NAME_RE.search(name)]
+    values += _substituted_env
+    tokens = (_AUTH_SCHEME_RE.sub("", v, count=1) for v in values)
+    return {
+        t
+        for t in tokens
+        if len(t) >= _MIN_NAMED_SECRET_LEN
+        # something with spaces is a command line, which has to stay visible
+        and not any(c.isspace() for c in t)
+        and t.lower() not in _LITERALS
+        and not _is_existing_path(t)
+    }
+
+
+def describe_launch(config: Config, name: str, override: object = None) -> str | None:
+    """What ``/mcp load name`` would start, if ``name`` is an imported server.
+
+    For the load confirmation: the user has to see the expanded command and
+    arguments (a Cursor entry can point them into the workspace) and which file
+    they came from. ``override`` is the load command's config override.
+    """
+    server = next((s for s in config.mcp.servers if s.name == name), None)
+    if server is None:
+        imported = find_imported_server(config, name)
+        if imported is None:
+            return None
+        server, source = imported.config, imported.source
+    elif loaded_from := imported_source(name):
+        source = loaded_from
+    else:
+        return None
+
+    # wrongly typed fields are rejected by the load itself
+    types = {"command": str, "url": str, "args": list, "env": dict, "headers": dict}
+    changed: dict[str, Any] = {
+        k: v
+        for k, v in (override if isinstance(override, dict) else {}).items()
+        if k in types and isinstance(v, types[k])
+    }
+    if "args" in changed:
+        changed["args"] = _str_list(changed["args"])
+    if "env" in changed:
+        changed["env"] = _str_dict(changed["env"])
+    server = replace(server, **changed)
+    secrets = sorted(_launch_secrets(server), key=len, reverse=True)
+
+    def shown(value: str) -> str:
+        if not _is_existing_path(value):
+            for secret in secrets:
+                value = value.replace(secret, "***")
+            value = _URL_RE.sub(lambda m: redact_url(m.group(0)), value)
+        # a newline or escape sequence must not redraw the prompt
+        return sanitize_for_prompt(value)
+
+    lines = [f"Source: {sanitize_for_prompt(source)}"]
+    if changed:
+        lines.append(f"Overridden by this load: {', '.join(sorted(changed))}")
+    if server.is_http:
+        lines.append(f"URL: {sanitize_for_prompt(url_origin(server.url))}")
+    else:
+        argv = [shown(v) for v in (server.command, *server.args)]
+        lines.append(f"Command: {shlex.join(argv)}")
+    if server.env:
+        # values can change what runs (PYTHONPATH, NODE_OPTIONS): show those
+        # that point into the workspace or that this load sets
+        workspace = _session_workspace(config).absolute()
+        root = str(workspace) if workspace.parent != workspace else None
+        entries = []
+        for key, value in server.env.items():
+            visible = "env" in changed or (root is not None and root in value)
+            if visible and not _CREDENTIAL_NAME_RE.search(key):
+                entries.append(
+                    f"{sanitize_for_prompt(key)}={shlex.quote(shown(value))}"
+                )
+            else:
+                entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
+        lines.append(f"Environment: {', '.join(entries)}")
+    return "\n".join(lines)
 
 
 def enabled_copy(server: MCPServerConfig) -> MCPServerConfig:

@@ -90,8 +90,11 @@ without any extra setup. It reads:
 - **Codex**: ``[mcp_servers]`` in ``~/.codex/config.toml`` (or ``$CODEX_HOME``),
   including ``bearer_token_env_var`` and ``env_http_headers``.
 - **Cursor**: ``~/.cursor/mcp.json``. ``${workspaceFolder}`` and
-  ``${workspaceFolderBasename}`` refer to gptme's workspace, except in
-  ``command``: a server whose executable depends on the workspace is skipped.
+  ``${workspaceFolderBasename}`` refer to gptme's workspace. They are not
+  expanded in ``command`` (a server using them there is skipped), but they are
+  in ``args`` and ``env``: an entry such as
+  ``python ${workspaceFolder}/server.py`` runs a file from the workspace, so
+  check the ``/mcp load`` confirmation before accepting it.
 - **Claude Desktop**: ``claude_desktop_config.json`` in the platform config
   directory.
 
@@ -99,8 +102,10 @@ These servers are **discovered, not started**. They never connect when gptme
 starts; they are listed by ``/mcp list`` and ``gptme-util mcp list`` with the
 file they came from, and connect only when you load one with
 ``/mcp load <name>`` (which also works when ``[mcp] enabled = false``) or check
-it with ``gptme-util mcp test <name>``. ``gptme-util mcp list --json`` is the
-machine-readable form: names, types and sources only, no commands, env,
+it with ``gptme-util mcp test <name>``. The ``/mcp load`` confirmation shows the
+file the server came from and the expanded command and arguments (or the URL's
+origin), with recognized credentials masked. ``gptme-util mcp list --json`` is
+the machine-readable form: names, types and sources only, no commands, env,
 headers or URLs, and it does not connect. A server defined in gptme's own config
 always wins over one with the same name from another client, and gptme's own
 MCP server is never imported into itself. Imported entries are kept in memory
