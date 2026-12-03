@@ -17,6 +17,7 @@ Once loaded, server tools are available as ``<server-name>.<tool-name>``.
 
 import json
 from collections.abc import Generator, Iterable
+from dataclasses import replace
 from logging import getLogger
 from typing import Any, cast
 
@@ -219,6 +220,29 @@ def _load_confirm_preview(name: str, config_override: Any) -> str:
         if config_override:
             preview += f"\nOverride: {json.dumps(config_override)}"
     return sanitize_for_prompt(preview, allow_newlines=True)
+
+
+def prepare_pending_mcp(call: ToolUse) -> ToolUse:
+    """Show load provenance before the server client approves the call."""
+    code = call.content
+    if code is None and call.kwargs:
+        code = call.kwargs.get("command")
+    if not code:
+        return call
+    lines = code.strip().split("\n")
+    command = lines[0].strip()
+    parts = command.split()
+    if not command.startswith("load") or len(parts) < 2:
+        return call
+    config_override = None
+    if len(lines) > 1:
+        try:
+            config_override = json.loads("\n".join(lines[1:]))
+        except json.JSONDecodeError:
+            pass
+    return replace(
+        call, confirmation_header=_load_confirm_preview(parts[1], config_override)
+    )
 
 
 def execute_mcp(

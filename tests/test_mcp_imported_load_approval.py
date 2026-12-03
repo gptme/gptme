@@ -158,6 +158,26 @@ def test_prompt_shows_source_and_override(marker: Path):
     assert "\x1b" not in previews[0]
 
 
+@pytest.mark.parametrize("native", [False, True])
+def test_server_pending_load_shows_source_and_override(marker: Path, native: bool):
+    from gptme.server.session_models import ToolExecution
+
+    command = 'load inert\n{"command": "replacement", "env": {"A": "b"}}'
+    call = (
+        ToolUse("mcp", None, None, kwargs={"command": command})
+        if native
+        else ToolUse("mcp", [], command)
+    )
+    pending = ToolExecution(tool_id="load", tooluse=call).to_pending_dict()
+    header = pending["tooluse"].get("confirmation_header", "")
+    assert "Claude Code" in header
+    assert "may use credentials stored there" in header
+    assert '"command": "replacement"' in header
+    assert pending["tooluse"]["content"] == call.content
+    assert pending["tooluse"]["kwargs"] == call.kwargs
+    assert not marker.exists()
+
+
 def test_reload_after_unload_is_refused(marker: Path):
     """Unloading leaves the definition in the in-memory config."""
     tools = MagicMock()

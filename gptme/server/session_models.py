@@ -103,6 +103,10 @@ class ToolExecution:
             self.tooluse = prepare_pending_memory(
                 self.tooluse, workspace=self.workspace
             )
+        elif self.tooluse.tool == "mcp":
+            from ..tools.mcp import prepare_pending_mcp
+
+            self.tooluse = prepare_pending_mcp(self.tooluse)
 
     def to_pending_dict(self) -> dict:
         """One approval payload for initial detection, rerun and reconnect."""
