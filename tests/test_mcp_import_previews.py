@@ -235,6 +235,36 @@ def test_load_prompt_masks_credential_flag_spellings(isolated_home: Path, flag: 
     assert f"Command: {shlex.join(['run-server', flag, '***'])}" in prompt
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["run", "-e", "NODE_OPTIONS=${BOOT}", "image"],
+        ["run", "--env", "NODE_OPTIONS=${BOOT}", "image"],
+        ["run", "--env=NODE_OPTIONS=${BOOT}", "image"],
+        ["run", "-eNODE_OPTIONS=${BOOT}", "image"],
+        ["run", "-e", "${PAIR}", "image"],
+    ],
+)
+def test_load_prompt_shows_code_loading_settings_in_args(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
+):
+    boot = "--require ./bootstrap --import=https://u:pw-sekrit@host.example/x"
+    monkeypatch.setenv("BOOT", boot)
+    monkeypatch.setenv("PAIR", f"NODE_OPTIONS={boot}")
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "docker", "args": args}}},
+    )
+    expanded = [
+        a.replace("${BOOT}", boot).replace("${PAIR}", f"NODE_OPTIONS={boot}")
+        for a in args
+    ]
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join(['docker', *expanded])}" in prompt
+
+
 def test_command_catch_all_without_optional_mcp_sdk(isolated_home: Path):
     import builtins
 

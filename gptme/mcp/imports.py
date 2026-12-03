@@ -1133,6 +1133,15 @@ def _mask_value(value: str) -> str:
     return f"{scheme}***"
 
 
+def _is_code_setting(arg: str) -> bool:
+    """True for ``NAME=value`` setting a code-loading variable in ``args``.
+
+    Also in the ``--env=NAME=value`` and ``-eNAME=value`` forms containers take.
+    """
+    name, sep, _ = arg.removeprefix("--env=").removeprefix("-e").partition("=")
+    return bool(sep) and name == name.upper() and is_code_env(name)
+
+
 def _mask_argument(arg: str, substituted: frozenset[str]) -> str:
     """Mask ``arg`` if it is, as a whole, a labelled or substituted value."""
     if arg in substituted:
@@ -1176,6 +1185,11 @@ def _shown_args(
     shown = []
     previous = ""
     for index, arg in enumerate(args):
+        if _is_code_setting(arg):
+            # never masked, like the same setting in ``env``
+            shown.append(sanitize_for_prompt(arg))
+            previous = arg
+            continue
         if _CODE_FLAG_RE.fullmatch(previous) and not (container and previous == "-e"):
             value = arg
         elif _CREDENTIAL_FLAG_RE.fullmatch(previous) and not arg.startswith("--"):

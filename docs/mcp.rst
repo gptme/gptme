@@ -121,7 +121,8 @@ name, or when it is what an interpreter or package runner (``node``,
 ``python``, ``npx``, ``uv run`` and the like) is asked to run. Environment
 settings that make a process load or execute code, such as ``NODE_OPTIONS``,
 ``JAVA_TOOL_OPTIONS``, ``PYTHONPATH``, ``BASH_ENV``, ``LD_*``, ``DYLD_*`` and
-askpass programs, are never masked, including any credentials inside them. Other
+askpass programs, are never masked, including any credentials inside them,
+whether they are set in ``env`` or as a ``NAME=value`` argument. Other
 environment values containing the workspace path stay visible too, even for
 credential-like names. Generated Claude plugin paths stay readable before the
 directories exist.
