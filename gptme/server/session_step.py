@@ -501,15 +501,49 @@ def _close_revoked_calls(
     # The revoked reply still needs its results; unlike CLI resume, a trailing
     # user message here is not evidence that the tool turn has already ended.
     tool_turn = [m for m in manager.log.messages if m.role != "user"]
-    for call_id in unanswered_call_ids(tool_turn):
-        _append_and_notify(
-            manager,
-            session,
-            Message(
-                "system",
-                "Tool call interrupted before it returned a result.",
-                call_id=call_id,
-            ),
+    call_ids = unanswered_call_ids(tool_turn)
+    if not call_ids:
+        return
+    messages = list(manager.log.messages)
+    assistant_index = next(
+        i for i in range(len(messages) - 1, -1, -1) if messages[i].role == "assistant"
+    )
+    user_index = next(
+        (
+            i
+            for i in range(assistant_index + 1, len(messages))
+            if messages[i].role == "user"
+        ),
+        None,
+    )
+    anchor = messages[user_index - 1] if user_index is not None else None
+    for call_id in call_ids:
+        result = Message(
+            "system",
+            "Tool call interrupted before it returned a result.",
+            call_id=call_id,
+        )
+        if anchor is None:
+            _append_and_notify(manager, session, result)
+        else:
+            # Keep hook context, but put results before it: OpenAI requires
+            # contiguous results and Anthropic requires result blocks first.
+            def is_anchor(m: Message, anchor: Message | None = anchor) -> bool:
+                return m == anchor
+
+            manager.insert_after(is_anchor, result)
+            anchor = result
+    if user_index is not None:
+        log_dict = manager.to_dict(branches=True)
+        SessionManager.add_event(
+            conversation_id,
+            {
+                "type": "conversation_edited",
+                "index": user_index,
+                "truncated": False,
+                "log": log_dict.get("log", []),
+                "branches": log_dict.get("branches", {}),
+            },
         )
 
 
@@ -2177,10 +2211,14 @@ def step(
                 # registration. Answer its saved calls before releasing the
                 # reservation, and never clear a replacement step's marker.
                 if session._unregistered_tool_branch is not None:
-                    _close_revoked_calls(
-                        conversation_id, session, session._unregistered_tool_branch
-                    )
-                    session._unregistered_tool_branch = None
+                    try:
+                        _close_revoked_calls(
+                            conversation_id, session, session._unregistered_tool_branch
+                        )
+                    except Exception:
+                        logger.exception("Failed to close unregistered tool calls")
+                    finally:
+                        session._unregistered_tool_branch = None
                 if skill_outcome == "failed" or session.interrupted:
                     # A failed/revoked checkpoint chain must not resume after
                     # an unrelated user turn. Only its epoch owner can clear

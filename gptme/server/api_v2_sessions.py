@@ -1722,7 +1722,12 @@ def api_conversation_interrupt(conversation_id: str):
                     sess.pending_tools.clear()
                     sess.checkpoint_needs_continuation = False
         for branch in revoked_branches:
-            _close_revoked_calls(conversation_id, session, branch)
+            try:
+                _close_revoked_calls(conversation_id, session, branch)
+            except Exception:
+                logger.exception(
+                    "Failed to close revoked tool calls on branch %s", branch
+                )
         # Wake blocked hooks only after every session's continuation is revoked.
         # Do this even if the generation flag was already cleared while waiting.
         if cancel_pending_elicitations(conversation_id):

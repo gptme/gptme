@@ -490,8 +490,20 @@ def test_interrupt_answers_native_call_before_registration(
     messages = LogManager.load(conversation_id, branch=branch, lock=False).log.messages
     assert unanswered_call_ids(messages) == []
     assert sum(m.call_id == "call_gap" for m in messages) == 1
-    assert messages[-3].call_id == "call_gap"
+    call_index = next(
+        i for i, m in enumerate(messages) if "@shell(call_gap)" in m.content
+    )
+    assert messages[call_index + 1].call_id == "call_gap"
     assert [m.content for m in messages[-2:]] == ["never mind", "ok"]
+    if interrupt_at == "hook_user":
+        assert messages[call_index + 2].content == "hook follow-up"
+        edits = [e for e in session.events if e["type"] == "conversation_edited"]
+        assert edits
+        edit = edits[-1]
+        assert edit["type"] == "conversation_edited"
+        edited_log = dict(edit)["log"]
+        assert isinstance(edited_log, list)
+        assert edited_log[call_index + 1]["call_id"] == "call_gap"
 
     from gptme.llm.llm_anthropic import _prepare_messages_for_api
     from gptme.tools.shell import tool as shell_tool
@@ -506,6 +518,16 @@ def test_interrupt_answers_native_call_before_registration(
     ]
     assert [kind for _, kind in blocks] == ["tool_use", "tool_result"]
     assert blocks[1][0] == blocks[0][0] + 1
+    result_blocks = payload[blocks[1][0]]["content"]
+    assert isinstance(result_blocks, list)
+    assert result_blocks[0]["type"] == "tool_result"
+
+    from gptme.llm.llm_openai import _prepare_messages_for_api as prepare_openai
+
+    openai_payload, _ = prepare_openai(list(messages), "openai/gpt-4o", [shell_tool])
+    native_index = next(i for i, m in enumerate(openai_payload) if m.get("tool_calls"))
+    assert openai_payload[native_index + 1]["role"] == "tool"
+    assert openai_payload[native_index + 1]["tool_call_id"] == "call_gap"
 
 
 def test_rerun_interrupted_native_call_keeps_one_provider_result(client):
@@ -592,8 +614,9 @@ def test_rerun_interrupted_native_call_keeps_one_provider_result(client):
     assert "hi" in outputs[0]["output"]
 
 
+@pytest.mark.parametrize("cleanup_fails", [False, True])
 @pytest.mark.parametrize("stop_at", ["generation_post", "turn_post", "auto_name"])
-def test_post_generation_stop_closes_unregistered_calls(client, stop_at):
+def test_post_generation_stop_closes_unregistered_calls(client, stop_at, cleanup_fails):
     """A clean hook stop must not leave a saved native call or stale marker."""
     from gptme.config import ChatConfig
     from gptme.hooks import HookType, register_hook, unregister_hook
@@ -621,13 +644,26 @@ def test_post_generation_stop_closes_unregistered_calls(client, stop_at):
         raise SessionCompleteException("Stopped by hook")
         yield  # pragma: no cover
 
+    def hook_context(manager, **kwargs):
+        yield Message("user", "hook follow-up")
+
+    register_hook("test_stop_context", HookType.TURN_POST, hook_context, priority=0)
+
     hook_type = (
         HookType.TURN_POST if stop_at == "turn_post" else HookType.GENERATION_POST
     )
     if stop_at != "auto_name":
         register_hook("test_post_generation_stop", hook_type, stop_after_reply)
+    from gptme.server.session_step import _close_revoked_calls
+
     try:
         with (
+            patch(
+                "gptme.server.session_step._close_revoked_calls",
+                side_effect=OSError("cleanup unavailable")
+                if cleanup_fails
+                else _close_revoked_calls,
+            ),
             patch("gptme.server.session_step.prepare_execution_environment"),
             patch(
                 "gptme.server.session_step._chat_complete",
@@ -650,18 +686,109 @@ def test_post_generation_stop_closes_unregistered_calls(client, stop_at):
                 auto_confirm=True,
             )
     finally:
+        unregister_hook("test_stop_context")
         if stop_at != "auto_name":
             unregister_hook("test_post_generation_stop")
     execute.assert_not_called()
     assert session.last_error == ("name failed" if stop_at == "auto_name" else None)
     assert not session.generating
     assert session._unregistered_tool_branch is None
+    assert session.generating_since is None
+    assert any(e["type"] == "step_complete" for e in session.events)
     messages = LogManager.load(conversation_id, lock=False).log.messages
-    assert unanswered_call_ids(messages) == []
-    assert sum(m.call_id == "call_stop" for m in messages) == 1
+    if not cleanup_fails:
+        assert unanswered_call_ids(messages) == []
+        assert sum(m.call_id == "call_stop" for m in messages) == 1
+        call_index = next(
+            i for i, m in enumerate(messages) if "@shell(call_stop)" in m.content
+        )
+        assert messages[call_index + 1].call_id == "call_stop"
+        assert any(m.content == "hook follow-up" for m in messages[call_index + 2 :])
     response = client.post(
         f"/api/v2/conversations/{conversation_id}/interrupt",
         json={"session_id": session.id},
     )
     assert response.status_code == 200
     assert not session.interrupted
+
+
+def test_interrupt_cleanup_failure_still_cancels_hooks_and_notifies(client, approval):
+    """One broken branch must not prevent the rest of the interrupt."""
+    conversation_id, owner, viewer, tool_id = approval
+    owner.pending_tools[tool_id].branch = "broken"
+    viewer.pending_tools["other"] = ToolExecution(
+        tool_id="other", tooluse=ToolUse("shell", [], "echo other"), branch="healthy"
+    )
+    attempted = []
+
+    def close_branch(conversation_id, session, branch):
+        attempted.append(branch)
+        if branch == "broken":
+            raise OSError("log unavailable")
+
+    with (
+        patch(
+            "gptme.server.api_v2_sessions._close_revoked_calls",
+            side_effect=close_branch,
+        ),
+        patch(
+            "gptme.server.api_v2_sessions.list_pending_elicitations",
+            return_value=["hook"],
+        ),
+        patch(
+            "gptme.server.api_v2_sessions.cancel_pending_elicitations", return_value=1
+        ) as cancel,
+    ):
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/interrupt",
+            json={"session_id": owner.id},
+        )
+    assert response.status_code == 200
+    assert set(attempted) == {"broken", "healthy"}
+    cancel.assert_called_once_with(conversation_id)
+    for session in (owner, viewer):
+        assert session.interrupted
+        assert not session.pending_tools
+        assert any(e["type"] == "interrupted" for e in session.events)
+
+
+@pytest.mark.parametrize("branch", ["main", "alternate"])
+def test_revoked_results_precede_hook_context_in_compacted_view(client, branch):
+    """All results stay contiguous in the active view and full branch history."""
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.server.session_step import _close_revoked_calls
+
+    conversation_id = f"revoked-view-{uuid.uuid4().hex[:8]}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "Test"}
+    )
+    session = SessionManager.get_session(response.json["session_id"])
+    assert session is not None
+    manager = LogManager.load(conversation_id, lock=False)
+    manager.branch(branch)
+    manager.create_view("compacted", [Message("system", "summary")])
+    manager.switch_view("compacted")
+    manager.append(Message("user", "run both"))
+    manager.append(
+        Message(
+            "assistant",
+            '@shell(call_one): {"command": "echo one"}\n@shell(call_two): {"command": "echo two"}',
+            metadata={"tool_format": "tool"},
+        )
+    )
+    manager.append(Message("user", "hook follow-up"))
+    with SessionManager.conversation_lock(conversation_id):
+        _close_revoked_calls(conversation_id, session, branch)
+        _close_revoked_calls(conversation_id, session, branch)
+    saved = LogManager.load(conversation_id, branch=branch, lock=False)
+    for messages in (saved.log.messages, saved.full_log.messages):
+        call_index = next(
+            i for i, m in enumerate(messages) if "@shell(call_one)" in m.content
+        )
+        assert [m.call_id for m in messages[call_index + 1 :]] == [
+            "call_one",
+            "call_two",
+            None,
+        ]
+        assert messages[-1].content == "hook follow-up"
