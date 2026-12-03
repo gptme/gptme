@@ -344,8 +344,13 @@ def rag_index_conversations(
         for conv_file in conv_files:
             conv_id = conv_file.parent.name
             msgs = list(_gen_read_jsonl(conv_file))
-            # Only include user and assistant messages — system prompts add noise
-            content_msgs = [m for m in msgs if m.role in ("user", "assistant")]
+            # Index dialogue, not system prompts or injected configuration data.
+            content_msgs = [
+                m
+                for m in msgs
+                if m.role in ("user", "assistant")
+                and not (m.metadata or {}).get("context_only")
+            ]
             if not content_msgs:
                 continue
 
