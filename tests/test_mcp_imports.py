@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import threading
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -22,6 +23,7 @@ from gptme.mcp.imports import (
     enabled_clients,
     get_imported_servers,
 )
+from gptme.tools.mcp import execute_mcp
 from gptme.tools.mcp_adapter import (
     _dynamic_server_tool_names,
     _dynamic_servers,
@@ -1193,6 +1195,7 @@ def test_claude_code_plugin_name_collisions_stay_distinct(
     assert {s.config.command: s.config.name for s in again} == before
 
 
+
 def _advert(isolated_home: Path, names: list[str], **kwargs):
     from gptme.tools.mcp import advertise_imported_servers
 
@@ -1470,3 +1473,115 @@ def test_advert_is_not_used_to_name_or_summarize_a_conversation(
     summary = "".join(m.content for m in prompt_chat_history())
     assert "User: Find the deployment guide" in summary
     assert "roam" not in summary
+
+
+def test_cursor_predefined_variables(isolated_home: Path, tmp_path: Path):
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    _write_json(
+        isolated_home / ".cursor" / "mcp.json",
+        {
+            "mcpServers": {
+                "fs": {
+                    "command": "npx",
+                    "args": ["-y", "pkg", "${workspaceFolder}"],
+                    "env": {
+                        "NAME": "${workspaceFolderBasename}",
+                        "DIR": "${workspaceFolder}${/}a${pathSeparator}b",
+                    },
+                },
+                "repo-bin": {"command": "${workspaceFolder}/bin/server"},
+            }
+        },
+    )
+
+    (server,) = discover_servers(["cursor"], workspace, env={})
+
+    assert server.config.name == "fs"
+    assert server.config.args == ["-y", "pkg", str(workspace)]
+    assert server.config.env == {
+        "NAME": "proj",
+        "DIR": f"{workspace}{os.sep}a{os.sep}b",
+    }
+    # without a workspace they stay unresolved
+    assert discover_servers(["cursor"], None, env={}) == []
+
+
+def test_workspace_variables_are_cursor_only(isolated_home: Path, tmp_path: Path):
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"fs": {"command": "x", "args": ["${workspaceFolder}"]}}},
+    )
+
+    assert discover_servers(["claude-code"], tmp_path, env={}) == []
+
+
+@pytest.mark.parametrize(
+    "package",
+    ["@modelcontextprotocol/server-filesystem", "mcp-server-filesystem@1.2.0"],
+)
+def test_scrub_keeps_allowed_dirs_and_package(tmp_path: Path, package: str):
+    allowed = tmp_path / "My Projects"
+    allowed.mkdir()
+    server = MCPServerConfig(
+        name="fs",
+        command="npx",
+        args=["-y", package, str(allowed), f"--root={tmp_path}"],
+        env={"BASE_DIR": str(allowed)},
+    )
+    message = f"{package}: /etc/x not in {allowed}; ENOENT '{tmp_path}/src/a.ts'"
+
+    assert imports.scrub(message, server) == message
+
+
+def test_scrub_still_masks_what_looks_like_nothing(tmp_path: Path):
+    server = MCPServerConfig(
+        name="s",
+        command="npx",
+        # not a package position, a missing path, a credential-named path
+        args=[
+            "--opaque",
+            "mcp-opaquevalue1",
+            "/no/such/opaquevalue2",
+            "--key-file",
+            str(tmp_path),
+        ],
+    )
+
+    result = imports.scrub(
+        f"bad mcp-opaquevalue1 /no/such/opaquevalue2 {tmp_path}", server
+    )
+
+    assert result == "bad *** *** ***"
+
+
+def test_scrub_credential_name_false_matches():
+    server = MCPServerConfig(
+        name="s",
+        command="x",
+        env={
+            "GIT_AUTHOR": "Erin",
+            "ENV_PASSTHROUGH": "HOME",
+            "BYPASS_CACHE": "true",
+            "AUTHORIZATION": "t0kn",
+        },
+    )
+
+    result = imports.scrub("Erin HOME true t0kn", server)
+
+    assert result == "Erin HOME true ***"
+
+
+def test_command_catch_all_scrubs_imported_error(isolated_home: Path):
+    imports.enabled_copy(
+        MCPServerConfig(name="s", command="x", args=["--token=argsekrit123"])
+    )
+
+    with patch(
+        "gptme.tools.mcp.search_mcp_servers",
+        side_effect=RuntimeError("boom argsekrit123"),
+    ):
+        (message,) = list(execute_mcp("search x", None, None))
+
+    assert "sekrit" not in message.content
+    assert "boom" in message.content

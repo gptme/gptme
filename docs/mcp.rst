@@ -89,7 +89,9 @@ without any extra setup. It reads:
   ``.claude/settings.json`` are not imported, so a repository cannot add one.
 - **Codex**: ``[mcp_servers]`` in ``~/.codex/config.toml`` (or ``$CODEX_HOME``),
   including ``bearer_token_env_var`` and ``env_http_headers``.
-- **Cursor**: ``~/.cursor/mcp.json``.
+- **Cursor**: ``~/.cursor/mcp.json``. ``${workspaceFolder}`` and
+  ``${workspaceFolderBasename}`` refer to gptme's workspace, except in
+  ``command``: a server whose executable depends on the workspace is skipped.
 - **Claude Desktop**: ``claude_desktop_config.json`` in the platform config
   directory.
 

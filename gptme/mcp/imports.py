@@ -128,18 +128,23 @@ class _UnresolvedVariable(ValueError):
     pass
 
 
-def _expand(value: str, env: dict[str, str]) -> str:
+def _expand(
+    value: str, env: dict[str, str], variables: dict[str, str] | None = None
+) -> str:
     """Expand ``${VAR}``, ``${VAR:-default}``, ``${env:VAR}`` and ``${userHome}``.
 
-    These cover Claude Code's and Cursor's interpolation syntax. A variable
-    with no value and no default raises, so a server is never started with a
-    literal ``${TOKEN}`` in its command or headers.
+    These cover Claude Code's and Cursor's interpolation syntax; ``variables``
+    holds a client's other predefined names (see :func:`_cursor_variables`). A
+    variable with no value and no default raises, so a server is never started
+    with a literal ``${TOKEN}`` in its command or headers.
     """
 
     def sub(m: re.Match[str]) -> str:
         expr = m.group(1)
         if expr == "userHome":
             return str(Path.home())
+        if variables and expr in variables:
+            return variables[expr]
         expr = expr.removeprefix("env:")
         name, sep, default = expr.partition(":-")
         if name in env:
@@ -164,7 +169,10 @@ def _str_list(value: Any) -> list[str]:
 
 
 def _server_from_entry(
-    name: str, entry: Any, env: dict[str, str]
+    name: str,
+    entry: Any,
+    env: dict[str, str],
+    variables: dict[str, str] | None = None,
 ) -> MCPServerConfig | None:
     """Translate a Claude Code / Cursor / Claude Desktop style entry."""
     if not isinstance(entry, dict):
@@ -173,16 +181,21 @@ def _server_from_entry(
     if kind in ("ws", "websocket", "sdk"):
         logger.debug(f"Skipping imported MCP server {name!r}: {kind} not supported")
         return None
+
+    def expand(value: str) -> str:
+        return _expand(value, env, variables)
+
     try:
-        command = _expand(str(entry.get("command") or ""), env)
-        args = [_expand(a, env) for a in _str_list(entry.get("args"))]
-        url = _expand(str(entry.get("url") or entry.get("serverUrl") or ""), env)
-        server_env = {
-            k: _expand(v, env) for k, v in _str_dict(entry.get("env")).items()
-        }
-        headers = {
-            k: _expand(v, env) for k, v in _str_dict(entry.get("headers")).items()
-        }
+        # the workspace never supplies the executable: no ``variables`` here
+        command = _expand(
+            str(entry.get("command") or ""),
+            env,
+            {k: v for k, v in (variables or {}).items() if k in _SEPARATOR_VARS},
+        )
+        args = [expand(a) for a in _str_list(entry.get("args"))]
+        url = expand(str(entry.get("url") or entry.get("serverUrl") or ""))
+        server_env = {k: expand(v) for k, v in _str_dict(entry.get("env")).items()}
+        headers = {k: expand(v) for k, v in _str_dict(entry.get("headers")).items()}
     except _UnresolvedVariable as e:
         logger.debug(f"Skipping imported MCP server {name!r}: ${{{e}}} is not set")
         return None
@@ -208,7 +221,10 @@ _Found = list[tuple[str, "ImportedServer | None"]]
 
 
 def _servers_from_table(
-    table: Any, env: dict[str, str], skip: Iterable[str] = ()
+    table: Any,
+    env: dict[str, str],
+    skip: Iterable[str] = (),
+    variables: dict[str, str] | None = None,
 ) -> list[tuple[str, MCPServerConfig | None]]:
     if not isinstance(table, dict):
         return []
@@ -216,7 +232,9 @@ def _servers_from_table(
     return [
         (
             str(name),
-            None if name in skipped else _server_from_entry(str(name), entry, env),
+            None
+            if name in skipped
+            else _server_from_entry(str(name), entry, env, variables),
         )
         for name, entry in table.items()
     ]
@@ -492,15 +510,29 @@ def _read_codex(workspace: Path | None, env: dict[str, str]) -> _Found:
     return found
 
 
+_SEPARATOR_VARS = ("pathSeparator", "/")
+
+
+def _cursor_variables(workspace: Path | None) -> dict[str, str]:
+    """Cursor's predefined interpolation names, for gptme's ``workspace``."""
+    variables = dict.fromkeys(_SEPARATOR_VARS, os.sep)
+    if workspace is not None:
+        root = workspace.absolute()
+        variables["workspaceFolder"] = str(root)
+        variables["workspaceFolderBasename"] = root.name
+    return variables
+
+
 def _read_cursor(workspace: Path | None, env: dict[str, str]) -> _Found:
     path = Path.home() / ".cursor" / "mcp.json"
     data = _load_json(path)
     if not isinstance(data, dict):
         return []
     shown = _tilde(path)
-    return _wrap(
-        _servers_from_table(data.get("mcpServers"), env), "cursor", f"Cursor ({shown})"
+    servers = _servers_from_table(
+        data.get("mcpServers"), env, variables=_cursor_variables(workspace)
     )
+    return _wrap(servers, "cursor", f"Cursor ({shown})")
 
 
 def _claude_desktop_config_path() -> Path:
@@ -669,8 +701,19 @@ _URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,30}://[^\s'\"<>`]+")
 _MIN_SECRET_LEN = 8
 # ... unless their name says they are a credential
 _MIN_NAMED_SECRET_LEN = 4
+# not "AUTHOR" or "PASSTHROUGH"; "authorization" still counts
 _CREDENTIAL_NAME_RE = re.compile(
-    r"pass|pwd|secret|token|key|auth|cookie|credential", re.IGNORECASE
+    r"pass(?!through)|pwd|secret|token|key|auth(?!or(?!i[sz]))|cookie|credential",
+    re.IGNORECASE,
+)
+_LITERALS = {"true", "false", "null", "none"}
+# launchers whose first argument, after only these flags, names a package
+_PACKAGE_RUNNERS = {"npx", "pnpx", "bunx", "uvx"}
+_RUNNER_FLAGS = {"-y", "--yes", "-q", "--quiet"}
+_SCOPED_PACKAGE_RE = r"@[a-z0-9~-][a-z0-9._~-]*/"
+_PACKAGE_RE = re.compile(
+    rf"({_SCOPED_PACKAGE_RE})?(?=[a-z])[a-z0-9._-]*mcp[a-z0-9._-]*(@[\w.^~-]+)?"
+    rf"|{_SCOPED_PACKAGE_RE}[a-z0-9~-][a-z0-9._~-]*(@[\w.^~-]+)?"
 )
 
 
@@ -698,6 +741,7 @@ def _named_credentials(server: MCPServerConfig) -> list[str]:
             pairs.append((flag, value if sep else following))
     values = [v for name, v in pairs if _CREDENTIAL_NAME_RE.search(name)]
     values += [part for v in values for part in v.split()]
+    values = [v for v in values if v.lower() not in _LITERALS]
     try:
         password = urlsplit(server.url).password
     except ValueError:
@@ -705,14 +749,49 @@ def _named_credentials(server: MCPServerConfig) -> list[str]:
     return [*values, password] if password else values
 
 
+def _is_existing_path(value: str) -> bool:
+    """True for an absolute path, or ``--flag=/path``, that exists here."""
+    if value.startswith("-"):
+        value = value.partition("=")[2]
+    try:
+        path = Path(value)
+        return path.is_absolute() and path.exists()
+    except (OSError, ValueError):
+        return False
+
+
+def _package_arg(server: MCPServerConfig) -> str | None:
+    """The package a runner such as ``npx -y <package>`` is asked to start."""
+    if Path(server.command).stem not in _PACKAGE_RUNNERS:
+        return None
+    for arg in server.args:
+        if arg not in _RUNNER_FLAGS:
+            return arg if _PACKAGE_RE.fullmatch(arg) else None
+    return None
+
+
 def _secret_values(server: MCPServerConfig) -> set[str]:
-    values = [*server.args, *server.env.values(), *server.headers.values()]
+    """Strings to mask wherever they appear in a message.
+
+    Errors have to stay usable, so what is plainly not a credential is kept:
+    existing paths (a filesystem server's allowed directories) and the package
+    name. A value named as a credential is masked whatever it looks like.
+    """
+    package = _package_arg(server)
+    args = [a for a in server.args if a != package]
+    values = [
+        v
+        for v in (*args, *server.env.values(), *server.headers.values())
+        if not _is_existing_path(v)
+    ]
     # the token in "Bearer <token>", "--key=<token>" or a cookie can be quoted alone
     values += [part for v in values for part in re.split(r"[\s=;,]+", v)]
     # only URLs are split on "/": file paths and package names stay readable
     urls = [server.url, *(v for v in values if "://" in v)]
     values += [part for url in urls for part in _url_components(url)]
-    secrets = [v for v in values if len(v) >= _MIN_SECRET_LEN]
+    secrets = [
+        v for v in values if len(v) >= _MIN_SECRET_LEN and not _is_existing_path(v)
+    ]
     secrets += [
         v for v in _named_credentials(server) if len(v) >= _MIN_NAMED_SECRET_LEN
     ]
@@ -759,6 +838,14 @@ def scrub_error(error: object, name: str) -> str:
     text = str(error)
     for server in _scrub_registry.get(name, []):
         text = scrub(text, server)
+    return text
+
+
+def scrub_any_error(error: object) -> str:
+    """:func:`scrub_error` for a handler that doesn't know which server failed."""
+    text = str(error)
+    for name in list(_scrub_registry):
+        text = scrub_error(text, name)
     return text
 
 
