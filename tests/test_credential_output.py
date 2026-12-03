@@ -1082,3 +1082,38 @@ def test_allows_stdin_shell_lookalikes(command):
 def test_leading_redirect_keeps_a_trailing_descriptor(template, descriptor, trailing):
     """The `2` of `2>&1` is not a word of the command being moved."""
     assert credential_output_reason(template.format(descriptor, trailing))
+
+
+@pytest.mark.parametrize("runner", ["su", "runuser"])
+@pytest.mark.parametrize("shell", ["fish", "csh", "tcsh"])
+def test_su_refuses_a_shell_whose_options_are_not_parsed(runner, shell):
+    command = f"{runner} -s /bin/{shell} -c '{shell} --command env'"
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "operand",
+    [
+        "",
+        " -",
+        " -u",
+        " -- -",
+        " /dev/fd/0",
+        " '/dev/stdin'",
+        " /proc/self/fd/0",
+        " x -",
+    ],
+)
+def test_captured_stdin_is_refused_for_every_stdin_spelling(operand):
+    assert credential_output_reason(f'printf env | eval "$(cat{operand})"')
+    assert credential_output_reason(f"printf env | eval `cat{operand}`")
+
+
+@pytest.mark.parametrize("path", ["/dev/fd/0", "/proc/self/fd/0", "/dev//stdin"])
+def test_captured_stdin_redirect_is_refused(path):
+    assert credential_output_reason(f'printf env | bash -c "$(< {path})"')
+
+
+@pytest.mark.parametrize("operand", ["setup.sh", "./a b.txt", "-n /etc/os-release"])
+def test_captured_file_is_not_stdin(operand):
+    assert credential_output_reason(f'echo hi | eval "$(cat {operand})"') is None

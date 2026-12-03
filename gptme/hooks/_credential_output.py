@@ -26,6 +26,9 @@ _SHELLS = {"bash", "sh", "dash", "zsh", "ksh"} | {
     "tcsh",
     "fish",
 }
+# Shells whose options `_shell_options` does not model (`fish --command env`), so
+# su and runuser must not accept them as a place to run a checked `-c` script.
+_UNPARSED_SHELLS = {"csh", "tcsh", "fish"}
 # Literal variable names. printenv of named operands prints only those values,
 # so it follows the same secret-name rule as echo "$NAME"; compgen -e (names
 # only) is not a value dump.
@@ -55,10 +58,12 @@ _STDIN_SHELL_REASON = (
 # Spellings of "the file this process already has on stdin".
 _PROC = r"/proc/(?:self|thread-self|\d+)(?:/task/\d+)?"
 _STDIN_PATH = re.compile(rf"(?:{_PROC}/root)*(?:/dev/stdin|/dev/fd/0|{_PROC}/fd/0)")
-# A substitution that captures stdin verbatim: `$(cat)`, `` `cat -` ``,
-# `$(</dev/stdin)`, `<(cat)`.
-_STDIN_CAPTURE = re.compile(
-    r"(?:[$<]\(|`)\s*(?:cat(?:\s+(?:-|/dev/stdin))?|<\s*/dev/stdin)\s*[)`]"
+# A substitution that may capture stdin verbatim: `$(cat)`, `` `cat -` ``,
+# `$(</dev/stdin)`, `<(cat)`. `_captures_stdin` judges the operands.
+_CAPTURE = re.compile(
+    r"(?:[$<]\(|`)\s*"
+    r"(?:(?P<cat>cat)(?P<operands>(?:\s+[^\s)`;|&]+)*)|<\s*(?P<file>[^\s)`;|&]+))"
+    r"\s*[)`]"
 )
 # Runners with no option table here. A shell among their arguments that would
 # read stdin is refused. Remote and container runners (ssh, docker) are not
@@ -476,7 +481,7 @@ def _read_su(args: list[str], *, runuser: bool, permute: bool) -> list[str] | No
             command = value
         elif option in {"-u", "--user"}:
             direct = True
-    if PurePosixPath(shell).name not in _SHELLS:
+    if PurePosixPath(shell).name not in _SHELLS - _UNPARSED_SHELLS:
         # An unknown shell runs code this policy cannot read (`-s /usr/bin/env`).
         return None
     if command is not None:
@@ -883,6 +888,15 @@ def _is_stdin_operand(word: str) -> bool:
     return _is_stdin_path(word) or _is_stdin_path(word.removeprefix("$"))
 
 
+def _captures_stdin(match: re.Match[str]) -> bool:
+    """True when a `_CAPTURE` substitution reads stdin."""
+    if match["cat"] is None:
+        return _is_stdin_operand(match["file"].strip("\"'"))
+    words = [word.strip("\"'") for word in match["operands"].split()]
+    files = [word for word in words if word == "-" or not word.startswith("-")]
+    return not files or any(word == "-" or _is_stdin_operand(word) for word in files)
+
+
 def _shell_options(args: list[str]) -> tuple[bool, str | None, bool]:
     """Return xtrace enabled, -c script, and whether stdin supplies shell code."""
     i = 0
@@ -1129,10 +1143,11 @@ def _runs_captured_stdin(words: list[str]) -> bool:
     bounded policy does not follow.
     """
     if words[0] == "eval":  # joins and re-parses, so captured text anywhere runs
-        return bool(_STDIN_CAPTURE.search(" ".join(words[1:])))
+        return any(map(_captures_stdin, _CAPTURE.finditer(" ".join(words[1:]))))
     if words[0] in {"source", "."}:
         words = words[1:]
-    return bool(_STDIN_CAPTURE.match(" ".join(words)))
+    match = _CAPTURE.match(" ".join(words))
+    return match is not None and _captures_stdin(match)
 
 
 def _opaque_runner_shell(words: list[str]) -> bool:
