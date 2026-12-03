@@ -1515,8 +1515,11 @@ def foreign_checkout(tmp_path: Path, monkeypatch):
     return checkout, owners
 
 
+@pytest.mark.parametrize("recorded_checkout", [False, True])
 def test_foreign_instruction_discovery_avoids_redundant_ownership_scans(
-    foreign_checkout: tuple[Path, dict[Path, int]], monkeypatch: pytest.MonkeyPatch
+    foreign_checkout: tuple[Path, dict[Path, int]],
+    monkeypatch: pytest.MonkeyPatch,
+    recorded_checkout: bool,
 ) -> None:
     from gptme.prompts import workspace
 
@@ -1532,6 +1535,15 @@ def test_foreign_instruction_discovery_avoids_redundant_ownership_scans(
     root_rules.write_text("Root's rules")
     owners[root_rules] = 0
 
+    boundary = workspace._trusted_checkout(checkout) if recorded_checkout else None
+    if recorded_checkout:
+        assert boundary is not None
+
+    def discover() -> list[Path]:
+        if recorded_checkout:
+            return workspace.find_agent_files_in_tree(deep, checkout=boundary)
+        return workspace.find_agent_files_in_tree(deep, vouching_workspace=checkout)
+
     original_owner = workspace._file_owner_uid
     ancestor_checks = 0
 
@@ -1542,7 +1554,7 @@ def test_foreign_instruction_discovery_avoids_redundant_ownership_scans(
         return original_owner(path, follow_symlinks=follow_symlinks)
 
     monkeypatch.setattr(workspace, "_file_owner_uid", count_owner)
-    assert workspace.find_agent_files_in_tree(deep, vouching_workspace=checkout) == [
+    assert discover() == [
         checkout / "pkg" / "AGENTS.md",
         *foreign_rules,
         root_rules,
@@ -1551,7 +1563,7 @@ def test_foreign_instruction_discovery_avoids_redundant_ownership_scans(
 
     # A subsequent walk must still check whether the checkout owner owns the path.
     owners[ancestor] = 1001
-    assert workspace.find_agent_files_in_tree(deep, vouching_workspace=checkout) == [
+    assert discover() == [
         checkout / "pkg" / "AGENTS.md",
         root_rules,
     ]
@@ -1577,14 +1589,15 @@ def test_subdirectory_rules_load_the_same_from_start_and_mid_session(
     def injected(msgs):
         return any("pkg rules" in getattr(m, "content", "") for m in msgs)
 
+    log = Log(get_prompt([], prompt="short", workspace=checkout, interactive=False))
     _loaded_agent_files_var.set(set())
-    assert injected(on_cwd_changed(Log(), checkout, str(checkout), str(sub), None))
+    assert injected(on_cwd_changed(log, checkout, str(checkout), str(sub), None))
 
     _loaded_agent_files_var.set(set())
     use = ToolUse("read", [], None, kwargs={"path": str(sub / "main.py")})
     assert injected(
         on_tool_execute_post(
-            ToolExecutePostData(log=Log(), workspace=checkout, tool_use=use)
+            ToolExecutePostData(log=log, workspace=checkout, tool_use=use)
         )
     )
     _loaded_agent_files_var.set(None)
@@ -1699,29 +1712,97 @@ def test_symlink_inside_the_checkout_keeps_the_exception(
     assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == [link]
 
 
-def test_removing_git_mid_session_does_not_widen_trust(foreign_checkout):
-    from gptme.prompts.workspace import find_agent_files_in_tree
+def test_removing_git_mid_session_does_not_widen_trust(
+    foreign_checkout: tuple[Path, dict[Path, int]],
+) -> None:
+    from contextvars import Context
+
+    from gptme.hooks.agents_md_inject import on_cwd_changed
+    from gptme.logmanager import Log
 
     outer, _ = foreign_checkout
     (outer / "AGENTS.md").write_text("outer rules")
     nested = outer / "vendor" / "nested"
     (nested / ".git").mkdir(parents=True)
-    assert find_agent_files_in_tree(nested, vouching_workspace=nested) == []
+    first = Log(Context().run(get_prompt, [], prompt="short", workspace=nested))
+    assert all("outer rules" not in msg.content for msg in first)
     (nested / ".git").rmdir()
-    assert find_agent_files_in_tree(outer, vouching_workspace=nested) == []
+    assert not list(on_cwd_changed(first, nested, str(nested), str(outer), None))
 
 
-def test_second_session_does_not_widen_the_first_ones_trust(foreign_checkout):
-    from gptme.prompts.workspace import _trusted_checkout, find_agent_files_in_tree
+def test_second_session_does_not_widen_the_first_ones_trust(
+    foreign_checkout: tuple[Path, dict[Path, int]],
+) -> None:
+    from contextvars import Context
+
+    from gptme.hooks.agents_md_inject import on_cwd_changed
+    from gptme.logmanager import Log
 
     outer, _ = foreign_checkout
     (outer / "AGENTS.md").write_text("outer rules")
     nested = outer / "vendor" / "nested"
     (nested / ".git").mkdir(parents=True)
-    _trusted_checkout(nested, refresh=True)
+    first = Log(Context().run(get_prompt, [], prompt="short", workspace=nested))
     (nested / ".git").rmdir()
-    _trusted_checkout(nested, refresh=True)
-    assert find_agent_files_in_tree(outer, vouching_workspace=nested) == []
+
+    second = Context().run(get_prompt, [], prompt="short", workspace=nested)
+    assert any("outer rules" in msg.content for msg in second)
+    assert not list(on_cwd_changed(first, nested, str(nested), str(outer), None))
+    rebuilt = Context().run(
+        get_prompt, [], prompt="short", workspace=nested, previous_messages=first
+    )
+    assert all("outer rules" not in msg.content for msg in rebuilt)
+    assert not list(on_cwd_changed(Log(rebuilt), nested, str(nested), str(outer), None))
+
+
+def test_new_conversation_uses_current_checkout_root(
+    foreign_checkout: tuple[Path, dict[Path, int]], tmp_path: Path
+) -> None:
+    from contextvars import Context
+
+    from gptme.hooks.agents_md_inject import on_cwd_changed
+    from gptme.hooks.tool_target_instructions import on_tool_execute_post
+    from gptme.hooks.types import ToolExecutePostData
+    from gptme.logmanager import LogManager
+    from gptme.tools import ToolUse
+
+    outer, _ = foreign_checkout
+    (outer / "AGENTS.md").write_text("outer rules")
+    nested = outer / "vendor" / "nested"
+    (nested / ".git").mkdir(parents=True)
+    (nested / "AGENTS.md").write_text("nested rules")
+
+    for name in ("first", "second"):
+        if name == "second":
+            (nested / ".git").rmdir()
+        messages = Context().run(
+            get_prompt, [], prompt="short", workspace=nested, interactive=False
+        )
+        manager = LogManager.load(tmp_path / name, initial_msgs=messages, create=True)
+        manager.write()
+
+    first = LogManager.load(tmp_path / "first").log
+    second = LogManager.load(tmp_path / "second").log
+    assert any("nested rules" in msg.content for msg in first)
+    assert all("outer rules" not in msg.content for msg in first)
+    assert any("nested rules" in msg.content for msg in second)
+    assert any("outer rules" in msg.content for msg in second), (
+        "new conversation did not load the outer checkout's instructions"
+    )
+
+    sibling = outer / "pkg"
+    for log, expected in ((first, False), (second, True)):
+        cwd_messages = Context().run(
+            list, on_cwd_changed(log, nested, str(nested), str(sibling), None)
+        )
+        use = ToolUse("read", [], None, kwargs={"path": str(sibling / "main.py")})
+        tool_data = ToolExecutePostData(log=log, workspace=nested, tool_use=use)
+        tool_messages = Context().run(list, on_tool_execute_post(tool_data))
+        for injected in (cwd_messages, tool_messages):
+            assert (
+                any("pkg rules" in getattr(msg, "content", "") for msg in injected)
+                is expected
+            )
 
 
 def test_linked_github_directory_in_a_shared_parent_is_skipped(
@@ -1802,23 +1883,42 @@ def test_intermediate_directory_symlink_owner_is_checked(
 
 
 def test_workspace_alias_cannot_refresh_trust_mid_session(
-    foreign_checkout, requires_symlinks
-):
-    from gptme.prompts.workspace import _trusted_checkout, find_agent_files_in_tree
+    foreign_checkout: tuple[Path, dict[Path, int]], requires_symlinks: None
+) -> None:
+    from contextvars import Context
+
+    from gptme.config import ChatConfig
+    from gptme.hooks.agents_md_inject import on_cwd_changed
+    from gptme.logmanager import Log
 
     checkout, owners = foreign_checkout
     alias = checkout.parent / "workspace"
     alias.symlink_to(checkout, target_is_directory=True)
-    _trusted_checkout(alias, refresh=True)
+    first = Log(Context().run(get_prompt, [], prompt="short", workspace=alias))
     other = checkout.parent / "other-checkout"
     other.mkdir()
     (other / ".git").mkdir()
     (other / "AGENTS.md").write_text("other checkout rules")
+    config = ChatConfig.from_dict({"chat": {"workspace": str(alias)}})
     owners[other] = 1001
     alias.unlink()
     alias.symlink_to(other, target_is_directory=True)
 
-    assert find_agent_files_in_tree(other, vouching_workspace=alias) == []
+    assert not Context().run(
+        list, on_cwd_changed(first, alias, str(checkout), str(other), None)
+    )
+    assert not Context().run(
+        list, on_cwd_changed(first, config.workspace, str(checkout), str(other), None)
+    )
+    assert any(
+        "pkg rules" in getattr(msg, "content", "")
+        for msg in Context().run(
+            list,
+            on_cwd_changed(
+                first, config.workspace, str(checkout), str(checkout / "pkg"), None
+            ),
+        )
+    )
 
 
 @pytest.mark.parametrize("startup", [False, True])

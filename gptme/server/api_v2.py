@@ -3746,6 +3746,7 @@ def api_conversation_config_patch(conversation_id: str):
                     model=chat_config.model,
                     workspace=chat_config.workspace,
                     agent_path=chat_config.agent,
+                    previous_messages=existing_system_msgs,
                 )
             )
             if had_webui_html_hint:

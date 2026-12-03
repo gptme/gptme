@@ -194,6 +194,13 @@ class ResponsesOutput(TypedDict):
     items: list[ResponsesTextItem | ResponsesCallItem]
 
 
+class CheckoutTrustMetadata(TypedDict):
+    """Trusted checkout boundary recorded when a conversation starts."""
+
+    root: str
+    owner: int
+
+
 class MessageMetadata(TypedDict, total=False):
     """
     Metadata stored with each message.
@@ -222,6 +229,8 @@ class MessageMetadata(TypedDict, total=False):
     # message loaded, recorded when the prompt was built (see
     # prompt_workspace and the agents_md_inject foreign-workspace guard).
     startup_agent_roots: list[str]
+    # Checkout boundaries for the conversation, keyed by selected directory.
+    checkout_trust: dict[str, CheckoutTrustMetadata]
     # Resolved source path to captured content hash for startup instructions.
     startup_agent_instructions: dict[str, str]
     # Provider-visible context, not a conversational turn or retrieval query.

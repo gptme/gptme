@@ -4,14 +4,14 @@ import os
 import re
 import stat
 import subprocess
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..config import config_path, get_config, get_project_config
 from ..memory import MemoryStore, resolve_roots
 from ..memory.policy import POLICY_FILENAME
-from ..message import Message
+from ..message import CheckoutTrustMetadata, Message
 from ..util.context import md_codeblock
 from ..util.context_dedup import _content_hash
 from ..util.git_cmd import git_inspect_cmd
@@ -27,6 +27,9 @@ if TYPE_CHECKING:
     from ..util.uri import FilePath
 
 logger = logging.getLogger(__name__)
+
+# Canonical checkout root and the UID vouched for within it.
+CheckoutTrust = tuple[Path, int]
 
 CONTEXT_FILE_ORDER: dict[str, int] = {
     "README.md": 10,
@@ -366,7 +369,7 @@ def _symlink_scope(agent_file: Path) -> Path | None:
 
 def _is_loadable_agent_file(
     agent_file: Path,
-    vouching_workspace: Path | None = None,
+    checkout: CheckoutTrust | None = None,
     *,
     selected_entries: list[Path] | None = None,
 ) -> bool:
@@ -450,7 +453,12 @@ def _is_loadable_agent_file(
     return True
 
 
-def read_agent_file(agent_file: Path, workspace: Path | None = None) -> str:
+def read_agent_file(
+    agent_file: Path,
+    workspace: Path | None = None,
+    *,
+    checkout: CheckoutTrust | None = None,
+) -> str:
     """Validate and read discovered instructions without reopening a mutable path.
 
     Resolve the selecting links once, then open the canonical path component by
@@ -460,7 +468,9 @@ def read_agent_file(agent_file: Path, workspace: Path | None = None) -> str:
     """
     entries = _agent_file_entries(agent_file)
     selected = [entry.lstat() for entry in entries]
-    if not _is_loadable_agent_file(agent_file, workspace, selected_entries=entries):
+    if workspace is not None:
+        checkout = _trusted_checkout(workspace)
+    if not _is_loadable_agent_file(agent_file, checkout, selected_entries=entries):
         raise OSError(f"Not an eligible instruction file: {agent_file}")
     target = entries[-1]
     if target.name not in AGENT_FILES and target.suffix.lower() != ".md":
@@ -512,30 +522,11 @@ def read_agent_file(agent_file: Path, workspace: Path | None = None) -> str:
         return stream.read()
 
 
-# Checkout root and owner recorded per session workspace. Later scans reuse it, so
-# a ``.git`` removed mid-session cannot widen the trusted area to a parent.
-_trusted_checkouts: dict[Path, tuple[Path, int]] = {}
-
-
-def _trusted_checkout(
-    workspace: Path | None, *, refresh: bool = False
-) -> tuple[Path, int] | None:
-    """Root and owner of the checkout a session started in.
-
-    Session start passes ``refresh``, which may narrow the recorded root but not
-    widen it: another session in the same workspace may still rely on it. A
-    restarted server has nothing recorded and looks it up on the next scan.
-    """
-    if workspace is None:
-        return None
-    # Key by the caller's stable spelling, not a symlink's mutable destination.
-    key = workspace.absolute()
-    if not refresh and key in _trusted_checkouts:
-        return _trusted_checkouts[key]
+def _trusted_checkout(workspace: Path) -> CheckoutTrust | None:
+    """Capture the current checkout boundary for a newly opened workspace."""
     start = workspace.resolve()
     owner = _file_owner_uid(start)
     if owner is None:
-        _trusted_checkouts.pop(key, None)
         return None
 
     home_dir = Path.home().resolve()
@@ -549,15 +540,55 @@ def _trusted_checkout(
             break
         if dir_path == home_dir:
             break
-    recorded = _trusted_checkouts.get(key)
-    if recorded is not None and recorded[1] == owner:
-        if not root.is_relative_to(recorded[0]):
-            root = recorded[0]
-    _trusted_checkouts[key] = (root, owner)
     return root, owner
 
 
-def _checkout_owner_vouches_for(target: Path, checkout: tuple[Path, int]) -> bool:
+def _capture_checkout_trust(
+    *workspaces: Path | None,
+) -> dict[str, CheckoutTrustMetadata]:
+    trust: dict[str, CheckoutTrustMetadata] = {}
+    for workspace in workspaces:
+        if workspace is None:
+            continue
+        key = str(workspace.absolute())
+        if key in trust:
+            continue
+        resolved = workspace.resolve()
+        if (checkout := _trusted_checkout(resolved)) is not None:
+            root, owner = checkout
+            entry: CheckoutTrustMetadata = {"root": str(root), "owner": owner}
+            trust[key] = entry
+            # ChatConfig can canonicalize the path when it reloads. Match only
+            # the original spelling or the canonical spelling captured here.
+            trust.setdefault(str(resolved), entry)
+    return trust
+
+
+def _recorded_checkout_trust(
+    messages: Iterable[Message],
+) -> dict[str, CheckoutTrustMetadata]:
+    """Read the startup snapshot from the log, including after a server reload."""
+    for msg in messages:
+        if msg.role != "system":
+            break
+        if msg.metadata and "checkout_trust" in msg.metadata:
+            return msg.metadata["checkout_trust"]
+    # Legacy conversations lack a recorded boundary. Do not infer one from
+    # mutable workspace paths or checkout markers mid-conversation.
+    return {}
+
+
+def _checkout_for_workspace(
+    trust: dict[str, CheckoutTrustMetadata], workspace: Path | None
+) -> CheckoutTrust | None:
+    if workspace is not None and (entry := trust.get(str(workspace.absolute()))):
+        root, owner = Path(entry["root"]), entry["owner"]
+        if root.is_absolute():
+            return root, owner
+    return None
+
+
+def _checkout_owner_vouches_for(target: Path, checkout: CheckoutTrust) -> bool:
     """Whether the checkout owner owns every directory from its root to target.
 
     Starting a session in a directory is the user's decision to trust that
@@ -585,6 +616,7 @@ def find_agent_files_in_tree(
     exclude: set[str] | None = None,
     *,
     vouching_workspace: Path | None = None,
+    checkout: CheckoutTrust | None = None,
 ) -> list[Path]:
     """Find agent instruction files from home down to the given directory.
 
@@ -599,15 +631,16 @@ def find_agent_files_in_tree(
     Used by both :func:`~gptme.prompts.prompt_workspace` at session start and the
     ``agents_md_inject`` hook mid-session when the CWD changes.
 
-    ``vouching_workspace`` is the directory the session started in. Its owner
-    vouches for agent files they own inside its checkout (see
-    ``_checkout_owner_vouches_for``). Session start and both mid-session hooks
-    pass it, so the same files load whichever way a directory is reached.
+    Pass the conversation's recorded ``checkout`` to vouch for its owner.
+    Standalone callers can pass ``vouching_workspace`` to discover a boundary
+    for this scan. Ownership along the selected path is checked each time.
     """
     result: list[Path] = []
     home_dir = Path.home().resolve()
     target = directory.resolve()
     _exclude = exclude or set()
+    if vouching_workspace is not None:
+        checkout = _trusted_checkout(vouching_workspace)
 
     dirs_to_check: list[Path] = []
     current = target
@@ -627,9 +660,7 @@ def find_agent_files_in_tree(
     for dir_path in dirs_to_check:
         for filename in AGENT_FILES:
             agent_file = dir_path / filename
-            if agent_file.exists() and _is_loadable_agent_file(
-                agent_file, vouching_workspace
-            ):
+            if agent_file.exists() and _is_loadable_agent_file(agent_file, checkout):
                 resolved = str(agent_file.resolve())
                 if resolved not in _exclude:
                     if filename in _cross_tool_files:
@@ -650,6 +681,8 @@ def prompt_workspace(
     include_context_cmd: bool = False,
     include_user_context: bool = True,
     include_runtime_context: bool = True,
+    *,
+    checkout_trust: dict[str, CheckoutTrustMetadata] | None = None,
 ) -> Generator[Message, None, None]:
     """Generate the workspace context prompt.
 
@@ -718,14 +751,18 @@ def prompt_workspace(
     #    Skipped when include_user_context=False: eval workspaces often live under
     #    ~/.local/share/gptme/, so without this guard ~/AGENTS.md would still leak.
     if include_user_context:
-        _trusted_checkout(workspace, refresh=True)
+        checkout = (
+            _trusted_checkout(workspace)
+            if checkout_trust is None
+            else _checkout_for_workspace(checkout_trust, workspace)
+        )
         for agent_file in find_agent_files_in_tree(
             workspace_resolved,
             exclude=seen_paths,
-            vouching_workspace=workspace,
+            checkout=checkout,
         ):
             try:
-                content = read_agent_file(agent_file, workspace)
+                content = read_agent_file(agent_file, checkout=checkout)
             except (OSError, UnicodeError) as exc:
                 logger.warning("Could not read agent file %s: %s", agent_file, exc)
                 continue
