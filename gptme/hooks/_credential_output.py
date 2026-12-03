@@ -62,7 +62,8 @@ _STDIN_PATH = re.compile(rf"(?:{_PROC}/root)*(?:/dev/stdin|/dev/fd/0|{_PROC}/fd/
 # `$(</dev/stdin)`, `<(cat)`. `_captures_stdin` judges the operands.
 _CAPTURE = re.compile(
     r"(?:[$<]\(|`)\s*"
-    r"(?:(?P<cat>cat)(?P<operands>(?:\s+(?:<&|[^\s)`;|&])+)*)|<\s*(?P<file>[^\s)`;|&]+))"
+    r"(?:(?P<cat>(?:/[^\s()`;|&<>]+/|/)?cat)(?=[\s<)`])"
+    r"(?P<operands>(?:<&|[^)`;|&])*)|<\s*(?P<file>[^\s)`;|&]+))"
     r"\s*[)`]"
 )
 # Runners with no option table here. A shell among their arguments that would
@@ -908,9 +909,16 @@ def _captures_stdin(match: re.Match[str]) -> bool:
         return _is_stdin_operand(match["file"].strip("\"'"))
     if "<&" in match["operands"]:
         return True  # Descriptor duplication can retain or restore the pipe.
-    words = [word.strip("\"'") for word in match["operands"].split()]
+    operands = match["operands"]
+    redirects = re.findall(r"(?:\d+)?<\s*([^\s<>]+)", operands)
+    if any(_is_stdin_operand(path.strip("\"'")) for path in redirects):
+        return True
+    operands = re.sub(r"(?:\d+)?<\s*[^\s<>]+", "", operands)
+    words = [word.strip("\"'") for word in operands.split()]
     files = [word for word in words if word == "-" or not word.startswith("-")]
-    return not files or any(word == "-" or _is_stdin_operand(word) for word in files)
+    return (not files and not redirects) or any(
+        word == "-" or _is_stdin_operand(word) for word in files
+    )
 
 
 def _shell_options(args: list[str]) -> tuple[bool, str | None, bool]:
@@ -1497,7 +1505,9 @@ def _fed_code_reason(node: "Node", body: "Node", depth: int, shell: str) -> str 
     if not fed:
         return None
     text = (body.text or b"").decode()
-    if credential_output_reason(text, depth + 1, shell, True) != _STDIN_SHELL_REASON:
+    # This is the same body the main walk checks, not another shell layer.
+    # Use the per-call cache directly: depth zero must not clear it mid-walk.
+    if _checked(text, depth, shell, True) != _STDIN_SHELL_REASON:
         return None
     words = _unwrap(_command_words_only(_words(body)))
     name = PurePosixPath(words[0]).name if words else ""

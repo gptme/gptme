@@ -1188,3 +1188,27 @@ def test_nested_here_strings_stay_cheap(monkeypatch):
         command = f"{{ {command}; }} <<<a"
     credential_output_reason(command)
     assert calls < 500  # 430,000 without the cache
+
+
+@pytest.mark.parametrize("count", range(7, 10))
+@pytest.mark.parametrize("prefix", ["", "bash -c "])
+def test_fed_shell_at_depth_limit_fails_closed(count, prefix):
+    body = "eval " * count + "bash"
+    if prefix:
+        body = prefix + "'" + body + "'"
+    assert credential_output_reason(f"{body} <<EOF\nenv\nEOF")
+
+
+@pytest.mark.parametrize("cat", ["cat", "/bin/cat", "/usr/bin/cat"])
+@pytest.mark.parametrize(
+    "redirect", ["", " </dev/stdin", " 0</dev/stdin", "<&0", "</dev/stdin"]
+)
+@pytest.mark.parametrize("consumer", ["eval", "bash -c"])
+def test_captured_stdin_with_cat_path_and_glued_redirect(cat, redirect, consumer):
+    assert credential_output_reason(f'echo env | {consumer} "$({cat}{redirect})"')
+
+
+@pytest.mark.parametrize("cat", ["cat", "/bin/cat", "/usr/bin/cat"])
+@pytest.mark.parametrize("redirect", [" </dev/null", " 0</dev/null", "</dev/null"])
+def test_captured_file_redirect_does_not_read_outer_stdin(cat, redirect):
+    assert credential_output_reason(f'echo hi | eval "$({cat}{redirect})"') is None
