@@ -81,7 +81,10 @@ _SUBCOMMANDS = {
     "pipx": {"run"},
 }
 # flags that take no value, so the operand after one is not the flag's
-_SWITCHES = {"-y", "--yes", "-q", "--quiet", "-u", "-B", "-I", "-E", "-O"}
+_SWITCHES = {
+    *("-y", "--yes", "-q", "--quiet", "-u", "-B", "-I", "-E", "-O"),
+    *("--inspect", "--inspect-brk", "--enable-source-maps", "--no-warnings"),
+}
 
 
 def is_code_env(name: str) -> bool:
@@ -100,7 +103,8 @@ def script_args(command: str, args: list[str]) -> int:
 
     That is everything up to and including the script, module or package. An
     operand right after a flag that might take a value doesn't end the search,
-    unless it clearly is the script. 0 if ``command`` is not an interpreter.
+    even if it looks like a script: it may be a preload ("--require ./x.js").
+    0 if ``command`` is not an interpreter.
     """
     stem = Path(command).stem.lower()
     # "python3.12" has the stem "python3"
@@ -116,7 +120,7 @@ def script_args(command: str, args: list[str]) -> int:
             )
             # "-m module", "-jar file", "-c code": what follows is for it
             names_code = previous in ("-m", "-jar", "-c", "-lc", "-e", "--eval")
-            if not takes_value or names_code or is_script_path(arg):
+            if not takes_value or names_code:
                 return index + 1
         previous = arg
     return len(args)

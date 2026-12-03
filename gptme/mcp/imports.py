@@ -1081,10 +1081,13 @@ _INLINE_PAIR_RE = re.compile(r"(-[^=\s]*=|[\w-]+(?:=|:\s*))(.*)", re.DOTALL)
 _AUTH_SCHEME_RE = re.compile(r"^(?:bearer|basic|token)\s+", re.IGNORECASE)
 # Only flags that plausibly take a credential value, not boolean auth switches
 # or substring matches such as "monkey". Ambiguous flags stay visible.
+# The flag has to end in the credential word ("--api-key", "--apiKey",
+# "--clientsecret"), which leaves "--monkey-patch" or "--token-file" alone.
 _CREDENTIAL_FLAG_RE = re.compile(
-    r"-{1,2}(?!(?:no|skip|disable|enable|require|use)[-_])"
-    r"(?:\w+[-_])*(?:password|passwd|passphrase|pwd|secret|token|key|auth|"
-    r"authorization|cookie|credential)(?:[-_](?:token|key|secret|value|password))?",
+    r"-{1,2}(?!-|(?:no|skip|disable|enable|require|use)(?:[-_]|(?-i:[A-Z])))"
+    r"[\w-]*(?:password|passwd|passphrase|pwd|secret|token|key|auth|"
+    r"authorization|cookie|credential)s?"
+    r"(?:[-_]?(?:token|key|secret|value|password|id))?",
     re.IGNORECASE,
 )
 # the argument after one of these is code ("-lc" and "-Ic" end in "-c")

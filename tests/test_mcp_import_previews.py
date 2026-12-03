@@ -52,7 +52,14 @@ def test_load_prompt_keeps_execution_environment_visible(
 
 
 @pytest.mark.parametrize(
-    "flag", ["--no-auth", "--skip-auth", "--disable-token-check", "--monkey-patch"]
+    "flag",
+    [
+        "--no-auth",
+        "--noAuth",
+        "--skip-auth",
+        "--disable-token-check",
+        "--monkey-patch",
+    ],
 )
 @pytest.mark.parametrize("operand", ["./server.js", "--allow-write"])
 def test_load_prompt_keeps_boolean_flag_operands_visible(
@@ -92,6 +99,8 @@ def test_load_prompt_keeps_plugin_data_path_before_first_run(
     [
         ("node", ["${SCRIPT}"]),
         ("node", ["--inspect", "${BARE}"]),
+        ("node", ["--require", "./bootstrap.js", "${BARE}"]),
+        ("node", ["-r", "./bootstrap.js", "${BARE}"]),
         ("python3", ["-u", "${BARE}"]),
         ("python3", ["-m", "${BARE}"]),
         ("uv", ["run", "${BARE}"]),
@@ -198,6 +207,28 @@ def test_load_prompt_shows_code_loading_env_unmasked(
     prompt = _load_prompt(_config_with([]), "load s")
 
     assert f"Environment: {key}={shlex.quote(value)}" in prompt
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "--apiKey",
+        "--accessToken",
+        "--clientSecret",
+        "--apikey",
+        "--authtoken",
+        "--access-key-id",
+    ],
+)
+def test_load_prompt_masks_credential_flag_spellings(isolated_home: Path, flag: str):
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "args": [flag, "sekrit123"]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join(['run-server', flag, '***'])}" in prompt
 
 
 def test_command_catch_all_without_optional_mcp_sdk(isolated_home: Path):
