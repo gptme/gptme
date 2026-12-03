@@ -528,11 +528,17 @@ def _unwrap_parallel(args: list[str]) -> list[str] | None:
         return None  # a Perl expression computes the replacement
 
     # Columns and transforms (`{2}`, `{.}`) are not modelled. That is harmless
-    # for data, but not where the template can run the result as a command.
+    # for data, but not where the template can run the result as a command. A
+    # runner counts anywhere here: an unknown wrapper (`unshare env {.}`) can
+    # put it behind the command word.
     reshaped = any(option in {"-C", "--colsep"} for option, _ in options) or any(
         match not in {"{}", replacement} for match in placeholders.findall(text)
     )
-    if reshaped and placeholders.search(text) and runs_inputs:
+    if (
+        reshaped
+        and placeholders.search(text)
+        and (runs_inputs or _names(text) & _runs_arguments())
+    ):
         return None
 
     def line(word: str) -> str:

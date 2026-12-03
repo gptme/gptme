@@ -400,7 +400,9 @@ profile/config files can change how the command is read. Batching options
 (``-n``, ``-N``, ``-m``, ``-X``, ``-L``, ``-l`` and their long forms) and
 multiple input sources are refused when the template runs its inputs as code
 or selects its executable from them. Ordinary data consumers such as ``gzip``
-and ``echo`` remain supported with ``--plain``. This policy does not inspect
+and ``echo`` remain supported with ``--plain``. With column or transform
+replacements (``{2}``, ``{.}``) or ``--colsep``, a template naming a shell or
+other runner anywhere is refused, even as data. This policy does not inspect
 script files or turn GNU Parallel into a sandbox.
 
 Benign forms include ``env NAME=value command``, ``env -i ... command``,

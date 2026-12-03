@@ -55,6 +55,21 @@ def test_parallel_unmodelled_job_shapes_are_refused(command: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
+        # Unknown exec wrappers put the runner behind the command word.
+        "parallel --plain unshare env {.} ::: printenv.x",
+        "parallel --plain busybox sh -c {1} ::: 'printenv API_KEY'",
+        "parallel --plain --colsep , busybox sh -c {} ::: 'printenv API_KEY'",
+        # Deliberately conservative: a runner name as data is refused too.
+        "parallel --plain echo sh {1} {2} ::: a ::: b",
+    ],
+)
+def test_parallel_reshaped_templates_refuse_runner_names_anywhere(command: str) -> None:
+    assert credential_output_reason(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "parallel echo ::: a",
         "PARALLEL='--arg-sep @@' parallel sh -c @@ env",
         "parallel -J p sh -c @@ env",
@@ -78,7 +93,6 @@ def test_parallel_requires_explicit_plain_mode(command: str) -> None:
         "parallel --plain echo {1} {2} ::: a ::: b",
         "parallel --plain -q bash -c 'echo ready' ::: x",
         "parallel --plain -n2 echo sh ::: a b",
-        "parallel --plain echo sh {1} {2} ::: a ::: b",
         "parallel --plain -n2 echo /bin/sh ::: a b",
         "parallel --plain -n2 printf '%s\\n' bash ::: a b",
         "parallel --plain -n2 X=1 echo sh ::: a b",
