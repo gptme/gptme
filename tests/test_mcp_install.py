@@ -242,7 +242,9 @@ def test_boolean_launcher_flags_allow_removal_not_replacement(
 @pytest.mark.parametrize(
     "selection", [["--tools", "ask_model"], ["--profile=default"], []]
 )
-@pytest.mark.parametrize("launcher", ["/bin/uvx", "/bin/uvx.exe"])
+@pytest.mark.parametrize(
+    "launcher", ["/bin/uvx", "/bin/uvx.exe", "/bin/uvx.EXE", "/bin/uvx.CmD"]
+)
 def test_reinstall_keeps_selection_unless_tools_explicit(
     isolated_home: Path,
     fake_claude: Callable[[], list[list[str]]],
@@ -859,7 +861,14 @@ def test_client_is_required_and_tools_not_empty(isolated_home: Path):
 
 
 @pytest.mark.parametrize(
-    "command", [[SERVER], ["/usr/bin/uvx", "--from", "gptme", "gptme-mcp-server"]]
+    "command",
+    [
+        [SERVER],
+        [SERVER + ".EXE"],
+        [SERVER + ".CmD"],
+        ["/usr/bin/uvx", "--from", "gptme", "gptme-mcp-server"],
+        ["/usr/bin/uvx.EXE", "--from", "gptme", "gptme-mcp-server.EXE"],
+    ],
 )
 def test_installed_server_is_not_imported_back(
     isolated_home: Path,
@@ -872,6 +881,8 @@ def test_installed_server_is_not_imported_back(
         _install(client)
     assert discover_servers() == []
     for client in imports.CLIENTS:
+        assert "Already registered" in _install(client).output
+    for client in imports.CLIENTS:
         result = _run("uninstall", "--client", client)
         assert "Removed" in result.output
 
@@ -881,6 +892,11 @@ def test_installed_server_is_not_imported_back(
     [
         (SERVER, [], True),
         ("gptme-mcp-server.exe", ["--profile", "agent"], True),
+        ("gptme-mcp-server.EXE", ["--profile", "agent"], True),
+        ("gptme-util.CmD", ["mcp", "serve"], True),
+        ("uvx.EXE", ["--from", "gptme", "gptme-util.EXE", "mcp", "serve"], True),
+        ("uvx.EXE", ["other.EXE", "gptme-mcp-server.EXE"], False),
+        ("cat", ["gptme-mcp-server.EXE"], False),
         ("gptme-util", ["mcp", "serve", "--tools", "read"], True),
         ("uvx", ["--from", "gptme", "gptme-mcp-server"], True),
         ("/bin/uvx", ["--from=gptme", "gptme-mcp-server@1.2"], True),

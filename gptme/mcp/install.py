@@ -35,6 +35,7 @@ from .imports import (
     _claude_desktop_config_path,
     _codex_config_path,
     _cursor_config_path,
+    _executable_name,
     _str_list,
     _tilde,
     _up_to_git_root,
@@ -129,7 +130,7 @@ def _launched(argv: list[str]) -> list[str]:
             if option not in _LAUNCHER_VALUE_OPTIONS:
                 return []
             rest = rest[1:] if sep else rest[2:]
-        return rest
+        return [_executable_name(rest[0]), *rest[1:]] if rest else []
     return argv
 
 
@@ -141,9 +142,7 @@ def _runs_gptme(entry: Any) -> bool:
     """
     if not isinstance(entry, dict):
         return False
-    name = Path(str(entry.get("command") or "")).name
-    for suffix in (".exe", ".cmd"):
-        name = name.removesuffix(suffix)
+    name = _executable_name(str(entry.get("command") or ""))
     argv = _launched([name, *_str_list(entry.get("args"))])
     if not argv:
         return False
@@ -167,9 +166,7 @@ def _update_entry(
 ) -> dict[str, Any]:
     # We own the executable, not hand-added server or launcher options.
     # Only the plain package selector is safe to replace with a direct command.
-    name = Path(str(existing.get("command") or "")).name
-    for suffix in (".exe", ".cmd"):
-        name = name.removesuffix(suffix)
+    name = _executable_name(str(existing.get("command") or ""))
     raw = [name, *_str_list(existing.get("args"))]
     argv = _launched(raw)
     prefix = raw[: len(raw) - len(argv)]
@@ -187,8 +184,6 @@ def _update_entry(
     if (prefix and prefix not in plain_launchers) or argv[0] not in {
         "gptme-util",
         "gptme-mcp-server",
-        "gptme-mcp-server.exe",
-        "gptme-mcp-server.cmd",
     }:
         raise InstallError(
             "The gptme entry has custom arguments in its launcher. Update it in "
@@ -206,9 +201,7 @@ def _update_entry(
         args = args[1:] if sep else args[2:]
     if keep_selection:
         desired_args = _str_list(entry.get("args"))
-        desired_name = (
-            Path(entry["command"]).name.removesuffix(".exe").removesuffix(".cmd")
-        )
+        desired_name = _executable_name(entry["command"])
         desired_argv = _launched([desired_name, *desired_args])
         launcher_args = desired_args[: len(desired_args) - len(desired_argv) + 1]
         return {**entry, "args": [*launcher_args, *selection]}

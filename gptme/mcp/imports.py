@@ -408,12 +408,18 @@ CLIENTS: dict[str, Callable[[Path | None, dict[str, str]], _Found]] = {
 
 
 # the executable or package, optionally versioned; not e.g. a "...-server-data" dir
-_GPTME_SERVER_RE = re.compile(r"gptme-mcp-server(\.exe|\.cmd)?((@|==|>=).*)?")
+_GPTME_SERVER_RE = re.compile(r"gptme-mcp-server(?i:\.exe|\.cmd)?((@|==|>=).*)?")
+
+
+def _executable_name(command: str) -> str:
+    """Basename without a Windows executable suffix, regardless of suffix case."""
+    name = Path(command).name
+    return name[:-4] if name.lower().endswith((".exe", ".cmd")) else name
 
 
 def _is_gptme_server(server: MCPServerConfig) -> bool:
     """True for gptme's own MCP server, which must not be imported into gptme."""
-    tokens = [Path(t).name for t in (server.command, *server.args) if t]
+    tokens = [_executable_name(t) for t in (server.command, *server.args) if t]
     if any(_GPTME_SERVER_RE.fullmatch(t) for t in tokens):
         return True
     # `gptme-util mcp serve`, possibly behind uvx/pipx/etc.
