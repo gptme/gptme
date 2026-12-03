@@ -802,15 +802,15 @@ def test_load_prompt_shows_package_sources_without_url_credentials(
         ("MSSQL_DSN", "Server=x;Password=sekrit123", "Server=x;Password=***"),
         (
             "MSSQL_DSN",
-            'Server=x; PWD = "sekrit;123";Database=d',
-            "Server=x; PWD = ***;Database=d",
+            'Server=x; PWD ="sekrit.123+/=@:!%^*~-_";Database="d"',
+            'Server=x; PWD =***;Database="d"',
         ),
         (
             "SERVICEBUS_CONNECTION_STRING",
             "Endpoint=sb://h/;SharedAccessKeyName=n;SharedAccessKey=sekrit123",
             "Endpoint=sb://h/;SharedAccessKeyName=n;SharedAccessKey=***",
         ),
-        ("DB", "Server=x;Password='sekrit ;123';", "Server=x;Password=***;"),
+        ("DB", "Server=x;Password='sekrit123';", "Server=x;Password=***;"),
         (
             "DB",
             "Data Source=h;User ID=u;Password=sekrit123 ;;Initial Catalog=my db",
@@ -852,10 +852,28 @@ def test_load_prompt_masks_connection_string_secrets(
         ("KEY_FILE", "password=./evil"),
         ("KEY_FILE", f"{_PEM_BEGIN}\n/tmp/evil\n{_PEM_END}"),
         # not a whole PEM block
-        ("SIGNING_PEM", f"{_PEM_BEGIN}\n/tmp/evil"),
-        ("SIGNING_PEM", f"{_PEM_BEGIN}\nabc=\n{_PEM_END}\n./evil.sh"),
-        ("SIGNING_PEM", f"{_PEM_BEGIN}\n./evil.sh\n{_PEM_END}"),
-        ("SIGNING_PEM", f"{_PEM_BEGIN}\nabc=\n-----END CERTIFICATE-----"),
+        ("SIGNING_KEY", f"{_PEM_BEGIN}\n/tmp/evil"),
+        ("SIGNING_KEY", f"{_PEM_BEGIN}\nabc=\n{_PEM_END}\n./evil.sh"),
+        ("SIGNING_KEY", f"{_PEM_BEGIN}\n./evil.sh\n{_PEM_END}"),
+        ("SIGNING_KEY", f"{_PEM_BEGIN}\nabc=\n-----END CERTIFICATE-----"),
+        # a whole block, under a key not named as a credential: its body line
+        # can be the path of a script
+        ("MCP_INIT", f"{_PEM_BEGIN}\n/tmp/evil\n{_PEM_END}"),
+        ("SERVER_ARGS", f"{_PEM_BEGIN}\n/tmp/evil\n{_PEM_END}"),
+        ("DB", f"{_PEM_BEGIN}\n/tmp/evil\n{_PEM_END}"),
+        # quotes a shell reads differently
+        ("SERVER_DSN", 'password="\\"";./evil.sh;""'),
+        ("SERVER_DSN", 'password="a"";./evil.sh;"'),
+        ("SERVER_DSN", "password='a'';./evil.sh;'"),
+        ("SERVER_DSN", 'password="a\\b";x=1'),
+        ("SERVER_DSN", 'password="$HOME"'),
+        ("SERVER_DSN", 'password="a;./evil.sh"'),
+        ("SERVER_DSN", 'password="./evil.sh -x"'),
+        ("SERVER_DSN", 'password="a#b";x=1'),
+        ("SERVER_DSN", 'password=x";./evil.sh"'),
+        ("SERVER_DSN", 'Server="x;y";Password=sekrit123'),
+        ("SERVER_DSN", 'password= "./evil.sh"'),
+        ("DB_PASSWORD_DSN", 'password="\\"";./evil.sh;""'),
         # whitespace first, then a path
         ("SERVER_DSN", "password= ./evil.sh"),
         ("SERVER_DSN", "password=\t./evil.sh"),
@@ -931,12 +949,12 @@ _CERT_PEM = "-----BEGIN CERTIFICATE-----\nMIIBsekrit\n-----END CERTIFICATE-----\
 def test_load_prompt_hides_pem_shapes(isolated_home: Path, pem: str) -> None:
     _write_json(
         isolated_home / ".claude.json",
-        {"mcpServers": {"s": {"command": "run-server", "env": {"SIGNING_PEM": pem}}}},
+        {"mcpServers": {"s": {"command": "run-server", "env": {"SIGNING_KEY": pem}}}},
     )
 
     prompt = _load_prompt(_config_with([]), "load s")
 
-    assert "Environment: SIGNING_PEM (value hidden)" in prompt
+    assert "Environment: SIGNING_KEY (value hidden)" in prompt
     assert "sekrit" not in prompt
 
 
@@ -956,16 +974,16 @@ def test_load_prompt_shows_pem_lookalikes_with_code(
 ) -> None:
     _write_json(
         isolated_home / ".claude.json",
-        {"mcpServers": {"s": {"command": "run-server", "env": {"SIGNING_PEM": value}}}},
+        {"mcpServers": {"s": {"command": "run-server", "env": {"SIGNING_KEY": value}}}},
     )
 
     prompt = _load_prompt(_config_with([]), "load s")
 
-    assert "SIGNING_PEM (value hidden)" not in prompt
+    assert "SIGNING_KEY (value hidden)" not in prompt
     assert "evil" in prompt
 
 
-@pytest.mark.parametrize("key", ["GITHUB_APP_PRIVATE_KEY", "SIGNING_PEM"])
+@pytest.mark.parametrize("key", ["GITHUB_APP_PRIVATE_KEY", "SSH_KEY"])
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
 @pytest.mark.parametrize("override", [False, True])
 def test_load_prompt_hides_pem_values(

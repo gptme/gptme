@@ -1094,7 +1094,8 @@ _CONTAINER_RUNNERS = {"docker", "podman", "nerdctl"}
 # a value with any of these may be code, so the load prompt shows it as is
 _CODE_CHARS_RE = re.compile(r"[(){};|&$`<>\s]")
 # Secret shapes recognised in env values before the code rule. Both are narrow,
-# and neither applies to a key that may hold code, so that they cannot hide it.
+# and apply only to keys named as holding such a secret: an ordinary or code key
+# is not at risk of having its value hidden by them.
 # Private keys: nothing but PEM blocks, one or more, each with the encrypted-key
 # headers if it has them
 _PEM_BLOCK = (
@@ -1109,13 +1110,14 @@ _PEM_BLOCKS_RE = re.compile(rf"\s*(?:{_PEM_BLOCK}\s*)+")
 # A credential field of a connection string ("...;AccountKey=x"): the whole value
 # has to be ";"-separated "name=value" segments without these characters
 _SHELL_CHARS_RE = re.compile(r"[|&$`()<>\r\n]")
-_QUOTED = r""""(?:[^"]|"")*"|'(?:[^']|'')*'"""
-_QUOTED_RE = re.compile(_QUOTED)
-# one segment, or an empty one, with its ";". A quoted value may contain ";"
+# one segment, or an empty one, with its ";"
 _SEGMENT_RE = re.compile(
-    rf"(?: *(?P<name>[A-Za-z0-9._][A-Za-z0-9 ._]*)="
-    rf"(?P<value> *(?:{_QUOTED})|[^;]*))? *(?:;|\Z)"
+    r"(?: *(?P<name>[A-Za-z0-9._][A-Za-z0-9 ._]*)=(?P<value>[^;]*))? *(?:;|\Z)"
 )
+# the only quoted values allowed: a shell may read anything else in quotes (a
+# backslash, another quote, ";") differently than a connection string does
+_PLAIN = r"[A-Za-z0-9._+/=@:!%^*~-]*"
+_PLAIN_QUOTED_RE = re.compile(rf""""{_PLAIN}"|'{_PLAIN}'""")
 _CONNECTION_SECRET_NAMES = frozenset(
     "password pwd accountkey sharedaccesskey secret token".split()
 )
@@ -1185,8 +1187,9 @@ def _mask_value(value: str) -> str:
 def _mask_connection_secrets(value: str) -> str:
     """Mask the credential fields of a value that is a connection string.
 
-    Anything else is returned as it is, as it may be code. So is an unquoted
-    field value with whitespace: "token=x ./run.sh" runs ``./run.sh``.
+    Anything else is returned as it is, as it may be code: so is any value with
+    quotes other than around one plain field value. A field value with
+    whitespace is not masked: "token=x ./run.sh" runs ``./run.sh``.
     """
     if _SHELL_CHARS_RE.search(value):
         return value
@@ -1198,13 +1201,13 @@ def _mask_connection_secrets(value: str) -> str:
             return value
         position = m.end()
         segment = m[0]
+        # whitespace is checked on the value as written: "x= ./run.sh"
+        raw = (m["value"] or "").rstrip()
+        secret = raw.strip()
+        if ('"' in secret or "'" in secret) and not _PLAIN_QUOTED_RE.fullmatch(secret):
+            return value
         if (m["name"] or "").rstrip().lower() in _CONNECTION_SECRET_NAMES:
-            # whitespace is checked on the value as written: "x= ./run.sh"
-            raw = m["value"].rstrip()
-            secret = raw.strip()
-            if secret and (
-                _QUOTED_RE.fullmatch(secret) or not any(c.isspace() for c in raw)
-            ):
+            if secret and not any(c.isspace() for c in raw):
                 start = segment.index(secret, m.start("value") - m.start())
                 segment = f"{segment[:start]}***{segment[start + len(secret) :]}"
         shown.append(segment)
@@ -1393,15 +1396,15 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
             secret_shapes = not (
                 is_code_env(key) or is_package_source_env(key) or _names_non_secret(key)
             )
-            # a private key is not code, though it starts with "-"
-            if secret_shapes and _is_pem_blocks(value):
+            credential = secret_shapes and bool(_CREDENTIAL_NAME_RE.search(key))
+            # a private key is not code, though it starts with "-". Only under a
+            # credential name: a "block" can hold the path of a script
+            if credential and _is_pem_blocks(value):
                 entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
                 continue
             # only keys that hold one: "MCP_INIT" or "SERVER_ARGS" may hold code
-            words = _name_words(key)
-            connection = secret_shapes and (
-                not _CONNECTION_KEY_WORDS.isdisjoint(words)
-                or bool(_CREDENTIAL_NAME_RE.search(key))
+            connection = credential or (
+                secret_shapes and not _CONNECTION_KEY_WORDS.isdisjoint(_name_words(key))
             )
             masked = _mask_connection_secrets(value) if connection else value
             if is_code_env(key):

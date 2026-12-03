@@ -147,15 +147,22 @@ credential-like names) or the load overrides ``env``. A credential-like name
 whose last word says the value is something else, as for flags
 (``TOKEN_COMMAND``, ``KEY_FILE``, ``API_KEY_HELPER``), is shown too, except when
 that word is ``url``, ``uri`` or ``header``, whose value can be the secret
-itself. Two secret shapes are recognised before these rules in the remaining
-``env`` values, except under any name ending in such a "something else" word
-(``SERVER_COMMAND``, ``KEY_FILE``). A value that is exactly one PEM block (the ``-----BEGIN`` line, base64 lines and
-the matching ``-----END`` line) is hidden. In a value that consists only of
-``;``-separated ``name=value`` segments (names of letters, digits, spaces, dots
-and underscores) and has no newline, backtick or one of ``| & $ ( ) < >``, the
+itself. Two secret shapes are recognised before these rules, never in a
+code-loading or package-source key or under a name ending in such a "something
+else" word (``SERVER_COMMAND``, ``KEY_FILE``). Under a credential-like name, a
+value that consists only of well-formed PEM blocks (the ``-----BEGIN`` line,
+optional ``Proc-Type`` and ``DEK-Info`` lines, base64 lines and the matching
+``-----END`` line; newlines may be written as a literal ``\n``) is hidden.
+Under a credential-like name or a key with a word such as ``DSN``,
+``CONNECTION`` or ``DB``, a value that consists only of ``;``-separated
+``name=value`` segments (names of letters, digits, spaces, dots and
+underscores) and has no newline, backtick or one of ``| & $ ( ) < >`` has the
 value of a ``password``, ``pwd``, ``accountkey``, ``sharedaccesskey``,
-``secret`` or ``token`` field is masked, unless it is unquoted and contains
-whitespace. Generated Claude plugin paths stay readable before the directories
+``secret`` or ``token`` field masked, unless it contains whitespace or has
+whitespace before it. No field is masked if any field value has a quote
+character, unless that value is one quoted string of only letters, digits and
+``. _ - + / = @ : ! % ^ * ~``.
+Generated Claude plugin paths stay readable before the directories
 exist.
 ``gptme-util mcp list --json`` is
 the machine-readable form: names, types and sources only, no commands, env,
