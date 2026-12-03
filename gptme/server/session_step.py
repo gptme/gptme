@@ -600,13 +600,105 @@ def _close_revoked_calls(
         )
 
 
-def _mark_if_revoked(session: ConversationSession, tool_id: str, msg: Message):
-    """Turn a result into a plain note if an interrupt already answered its call.
+def _dangling_call_ids(messages: list[Message]) -> list[str]:
+    """Unanswered or displaced calls of the latest native assistant reply.
 
+    Unlike :func:`unanswered_call_ids`, a later user or hook message does not
+    end the turn: on the server it can follow a saved call whose result was
+    never written, or precede a late result. Results must directly follow the
+    call in call order, even when all of them were eventually written.
+    """
+    for i in range(len(messages) - 1, -1, -1):
+        message = messages[i]
+        if message.role != "assistant" or not any(
+            t.call_id
+            for t in ToolUse.iter_from_content(
+                message.content, (message.metadata or {}).get("tool_format")
+            )
+        ):
+            continue
+        ordered_ids = [
+            t.call_id
+            for t in ToolUse.iter_from_content(
+                message.content, (message.metadata or {}).get("tool_format")
+            )
+            if t.call_id
+        ]
+        return [
+            call_id
+            for offset, call_id in enumerate(ordered_ids, start=1)
+            if i + offset >= len(messages)
+            or messages[i + offset].role != "system"
+            or messages[i + offset].call_id != call_id
+        ]
+    return []
+
+
+def _repair_dangling_calls(
+    conversation_id: str, session: ConversationSession | None, branch: str
+) -> bool:
+    """Answer native calls that no live server state owns any more.
+
+    Pending approvals, executing workers and failed interrupt cleanup own a
+    saved call while this process holds them. A server restart, or deleting
+    the owning session, discards that state and leaves the call without a
+    result, which strict native-tool providers reject. Close such calls as
+    interrupted, ordered right after their call, before a new provider request
+    or transcript append uses the history.
+
+    Returns whether the log was repaired. Raises if the repair cannot be
+    written: the caller must then refuse to proceed rather than admit the
+    malformed history. Caller holds ``conversation_lock``.
+    """
+    if SessionManager.conversation_pending_call_cleanup(conversation_id):
+        return False
+    sessions = SessionManager.get_sessions_for_conversation(conversation_id)
+    if any(
+        tool_branch == branch
+        for owner in sessions
+        for tool_id, tool_branch in owner._executing_tool_branches.items()
+        if tool_id not in owner._revoked_tools
+    ) or any(
+        tool.branch == branch and tool.tooluse.call_id
+        for owner in sessions
+        for tool in owner.pending_tools.values()
+    ):
+        return False
+    try:
+        manager = LogManager.load(conversation_id, branch=branch, lock=False)
+    except FileNotFoundError:
+        return False
+    dangling = _dangling_call_ids(manager.log.messages)
+    if not dangling:
+        return False
+    logger.warning(
+        "Repairing %d unanswered or displaced tool call(s) in %s (branch %s)",
+        len(dangling),
+        conversation_id,
+        branch,
+    )
+    _close_revoked_calls(
+        conversation_id,
+        session
+        or ConversationSession(
+            id=f"repair-{uuid.uuid4()}", conversation_id=conversation_id
+        ),
+        branch,
+    )
+    return True
+
+
+def _mark_if_revoked(session: ConversationSession, tool_id: str, msg: Message):
+    """Turn a revoked or deleted worker's result into a plain note.
+
+    A deleted session is no longer an owner visible to dangling-call repair.
     The conversation may have moved on since, and strict providers reject a
     tool result that does not follow its call. Caller holds ``conversation_lock``.
     """
-    if msg.call_id is None or tool_id not in session._revoked_tools:
+    if msg.call_id is None or (
+        tool_id not in session._revoked_tools
+        and SessionManager.get_session(session.id) is session
+    ):
         return msg
     return replace(
         msg,
@@ -1630,6 +1722,23 @@ def step(
     # this line could see the epoch of a replacement step if interrupt + /step
     # ran while the thread was descheduled.
     my_step_seq = step_seq if step_seq is not None else session.step_seq
+    # A call saved by an earlier server run, or by a deleted session, has no
+    # in-memory owner left to answer it. Close it before hooks append to the
+    # turn or any provider sees it; a failed repair fails the step instead.
+    if _dangling_call_ids(manager.log.messages):
+        with SessionManager.conversation_lock(conversation_id), session.step_lock:
+            if session.step_seq == my_step_seq and not session.interrupted:
+                try:
+                    repaired = _repair_dangling_calls(conversation_id, session, branch)
+                except Exception as e:
+                    raise RuntimeError(
+                        "Could not close unanswered tool calls from an earlier "
+                        f"run; refusing to send incomplete history: {e}"
+                    ) from e
+                if repaired:
+                    manager = LogManager.load(
+                        conversation_id, branch=branch, lock=False
+                    )
     with session.step_lock:
         if session.step_seq != my_step_seq or session.interrupted:
             return
@@ -2783,7 +2892,10 @@ def start_tool_execution(
                 # before that interrupt would then elect a continuation on top
                 # of the newer turn, replaying an answer the client already saw
                 # (or resurrecting a task that was reported completed).
-                owns_epoch = session.step_seq == my_seq
+                owns_epoch = (
+                    session.step_seq == my_seq
+                    and SessionManager.get_session(session.id) is session
+                )
                 # Only outstanding tools from *this* epoch block the reply.
                 # A tool left over from an older epoch is already excluded by
                 # ``owns_epoch`` when it finishes, so waiting on it here would

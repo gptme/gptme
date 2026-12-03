@@ -72,6 +72,7 @@ from .session_step import (  # noqa: F401
     _append_and_notify,
     _close_revoked_calls,
     _get_use_acp_default,
+    _repair_dangling_calls,
     _run_health_check,
     _start_acp_step_thread,
     _start_step_thread,
@@ -1543,6 +1544,23 @@ def api_conversation_transcript(conversation_id: str):
                     {"error": "generation in progress, retry later", "retry": True}
                 ),
                 409,
+            )
+        # No live state owns a call left unanswered by an earlier server run
+        # (or a deleted session). Close it before the transcript follows it.
+        try:
+            _repair_dangling_calls(conversation_id, None, "main")
+        except Exception:
+            logger.exception(
+                "Failed to close unanswered tool calls before transcript append"
+            )
+            return (
+                flask.jsonify(
+                    {
+                        "error": "could not close unanswered tool calls, retry later",
+                        "retry": True,
+                    }
+                ),
+                503,
             )
 
         with LogManager.load(conversation_id, lock=True, create=True) as manager:
