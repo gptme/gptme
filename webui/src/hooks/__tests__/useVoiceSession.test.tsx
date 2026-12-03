@@ -625,6 +625,12 @@ describe('useVoiceSession', () => {
       expect(sockets[1].url).toBe('wss://voice.example/voice?x=y&resume=r1');
       expect(sockets[1].binaryType).toBe('arraybuffer');
 
+      // Open, but not carrying the call yet: nothing may be sent into it.
+      lastWorkletPort()!.onmessage!({ data: pcm16Buffer([9]) } as MessageEvent);
+      expect(result.current.sendText('too early')).toBe(false);
+      result.current.commit();
+      expect(sockets[1].sentMessages).toEqual([]);
+
       act(() => sockets[1].emit(ready('r2', { resumed: true })));
       expect(result.current.state).toBe('recording');
 

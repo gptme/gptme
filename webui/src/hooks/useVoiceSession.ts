@@ -33,6 +33,8 @@ export interface UseVoiceSessionReturn {
 
 interface Session {
   ws: WebSocket;
+  /** Whether *ws* carries the call: its server has said "ready". */
+  ready: boolean;
   player: PCMPlayer;
   audioCtx: AudioContext;
   stream: MediaStream;
@@ -48,6 +50,11 @@ interface Session {
  * (e.g. to fetch a single-use ticket from the gptme server). Empty/null disables.
  */
 export type VoiceTarget = string | (() => Promise<string>) | null;
+
+/** Whether *session* can be sent to; not true of an unanswered rejoin attempt. */
+function isLive(session: Session | null): session is Session {
+  return !!session?.ready && session.ws.readyState === WebSocket.OPEN;
+}
 
 function detach(ws: WebSocket): void {
   ws.onopen = null;
@@ -179,6 +186,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
           // Stash session before async events can fire
           const session: Session = {
             ws: new WebSocket(url),
+            ready: false,
             player: player!,
             audioCtx: ctx!,
             stream: stream!,
@@ -199,7 +207,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
 
             // Wire worklet output → WebSocket
             workletNode.port.onmessage = (e: MessageEvent<ArrayBuffer>) => {
-              if (session.ws.readyState === WebSocket.OPEN) session.ws.send(e.data);
+              if (isLive(session)) session.ws.send(e.data);
             };
 
             // Start level meter loop
@@ -225,6 +233,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
           const rejoin = (token: string, deadline: number) => {
             clearTimeout(session.rejoinTimer);
             detach(session.ws);
+            session.ready = false;
             if (Date.now() + REJOIN_DELAY_MS >= deadline) {
               fail('Voice connection lost');
               return;
@@ -266,6 +275,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
                 };
                 if (msg.type === 'ready') {
                   carriesCall = true;
+                  session.ready = true;
                   clearTimeout(session.rejoinTimer);
                   session.resume =
                     msg.resume_token && msg.resume_grace_seconds
@@ -342,16 +352,14 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
   }, [cleanup, releasePending]);
 
   const commit = useCallback(() => {
-    const ws = sessionRef.current?.ws;
-    if (ws?.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'commit' }));
-    }
+    const session = sessionRef.current;
+    if (isLive(session)) session.ws.send(JSON.stringify({ type: 'commit' }));
   }, []);
 
   const sendText = useCallback((text: string) => {
-    const ws = sessionRef.current?.ws;
-    if (ws?.readyState !== WebSocket.OPEN) return false;
-    ws.send(JSON.stringify({ type: 'text', text }));
+    const session = sessionRef.current;
+    if (!isLive(session)) return false;
+    session.ws.send(JSON.stringify({ type: 'text', text }));
     return true;
   }, []);
 
