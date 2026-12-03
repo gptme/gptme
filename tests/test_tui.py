@@ -3035,7 +3035,7 @@ def test_tui_accepts_prompt_arguments():
 def test_tui_accepts_option_like_prompts():
     from gptme.tui.main import main
 
-    params = main.make_context("gptme-tui", ["-foo"]).params
+    params = main.make_context("gptme-tui", ["--", "-foo"]).params
     assert params["prompts"] == ("-foo",)
 
 
@@ -4614,3 +4614,46 @@ async def test_status_distinguishes_retained_log_from_provider_input(tmp_path):
         text = str(app.query_one("#status", Static).render())
         assert "last input 1k/10k (10%)" in text
         assert "log ~" in text
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--modle", "x"],
+        ["--nonsense-flag", "hello"],
+        ["-n", "name", "--modle", "x"],
+        ["-r", "--modle", "x"],
+        ["-vx", "hello"],
+    ],
+)
+def test_unknown_leading_option_never_starts_tui(args, monkeypatch):
+    """A mistyped option must not become prompt text (#5214)."""
+    from click.testing import CliRunner
+
+    from gptme.tui import main as tui_main
+
+    started: list[bool] = []
+    monkeypatch.setattr(
+        tui_main.main, "callback", lambda **kwargs: started.append(True)
+    )
+    result = CliRunner().invoke(tui_main.main, args)
+    assert result.exit_code == 2, result.output
+    assert "No such option" in result.output
+    assert not started
+
+
+@pytest.mark.parametrize(
+    ("args", "prompts"),
+    [
+        (["--", "--modle"], ("--modle",)),
+        (["hello", "--modle"], ("hello", "--modle")),
+        (["hello", "-", "--list"], ("hello", "-", "--list")),
+        (["hello", "-n", "name"], ("hello",)),
+        (["--name", "--modle", "hello"], ("hello",)),
+    ],
+)
+def test_tui_option_like_prompt_text_is_preserved(args, prompts):
+    from gptme.tui import main as tui_main
+
+    with tui_main.main.make_context("gptme-tui", args) as ctx:
+        assert ctx.params["prompts"] == prompts

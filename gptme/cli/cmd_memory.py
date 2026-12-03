@@ -451,6 +451,14 @@ def memory_match(
             "or a hook payload session_id",
             err=True,
         )
+    for lesson_dir in lesson_dirs:
+        if lesson_dir.expanduser().is_dir():
+            continue
+        message = f"--lesson-dir {str(lesson_dir)!r} is not an existing directory"
+        # Same rule as above: a typo fails by hand, but never blocks a hook.
+        if source != "-":
+            raise click.UsageError(message)
+        click.echo(f"Warning: {message}", err=True)
     lessons = (
         lesson_candidates(lesson_dirs, include_default=with_lessons)
         if text.strip() and (with_lessons or lesson_dirs)

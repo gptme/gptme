@@ -892,3 +892,27 @@ def test_lesson_candidates_discovery_failure_keeps_memories(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "broken lesson dir" in captured.err
+
+
+@pytest.mark.parametrize("missing", ["nope", "a-file"])
+def test_match_rejects_lesson_dir_that_is_not_a_directory(lesson_env, missing):
+    """A mistyped --lesson-dir must not read as "no lesson matched" (#5214)."""
+    path = lesson_env.parent / missing
+    if missing == "a-file":
+        path.write_text("")
+    args = ["memory", "match", "--lesson-dir", str(path), "--prompt"]
+    result = CliRunner().invoke(util_main, [*args, "x"])
+    assert result.exit_code == 2, result.output
+    assert "--lesson-dir" in result.output
+
+    # A hook payload only warns: exit 2 would block a PreToolUse hook. The
+    # other, valid directory still delivers.
+    if missing == "nope":
+        hook = CliRunner().invoke(
+            util_main,
+            [*args, "-", "--lesson-dir", str(lesson_env), "--format", "json"],
+            input=INCIDENT_USER_PROMPT,
+        )
+        assert hook.exit_code == 0, hook.output
+        assert "--lesson-dir" in hook.stderr
+        assert len(json.loads(hook.stdout)["hits"]) == 1
