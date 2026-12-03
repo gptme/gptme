@@ -228,6 +228,20 @@ class TestFindHeredocRegions:
         assert is_denylisted(cmd)[0] is True
         assert is_allowlisted(cmd) is False
 
+    def test_tab_stripping_applies_to_the_joined_line(self):
+        # Bash strips leading tabs after joining continued lines, so the tab
+        # before ``OF`` stays and the body runs to the later ``EOF``.
+        cmd = "cat <<-EOF\nE\\\n\tOF\ncat <<X\nEOF\ngit add .\nX\n"
+        denied, _, _ = is_denylisted(cmd)
+        assert denied
+        assert not is_allowlisted(cmd)
+
+    @pytest.mark.parametrize("split", ["\tE\\\nOF", "\t\\\n\tEOF"])
+    def test_tab_stripped_split_delimiter_terminates(self, split: str):
+        cmd = f"cat <<-EOF\nbody\n{split}\ngit add .\n"
+        denied, _, _ = is_denylisted(cmd)
+        assert denied
+
     def test_quoted_split_delimiter_stays_body(self):
         # A quoted delimiter makes the body literal: bash does not remove
         # backslash-newline pairs, so the split delimiter does not terminate.
