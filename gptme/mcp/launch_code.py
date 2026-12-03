@@ -80,10 +80,18 @@ _SUBCOMMANDS = {
     "yarn": {"run", "dlx", "exec"},
     "pipx": {"run"},
 }
-# flags that take no value, so the operand after one is not the flag's
+# flags that take no value, so the operand after one is not the flag's. Per
+# command: "-I" is a switch to python but takes a directory in ruby and perl.
+_PYTHON_SWITCHES = {"-u", "-B", "-I", "-E", "-O", "-q"}
+_RUNNER_SWITCHES = {"-y", "--yes", "-q", "--quiet"}
 _SWITCHES = {
-    *("-y", "--yes", "-q", "--quiet", "-u", "-B", "-I", "-E", "-O"),
-    *("--inspect", "--inspect-brk", "--enable-source-maps", "--no-warnings"),
+    "python": _PYTHON_SWITCHES,
+    "python3": _PYTHON_SWITCHES,
+    "npx": _RUNNER_SWITCHES,
+    "pnpx": _RUNNER_SWITCHES,
+    "bunx": _RUNNER_SWITCHES,
+    "uvx": _RUNNER_SWITCHES,
+    "node": {"--inspect", "--inspect-brk", "--enable-source-maps", "--no-warnings"},
 }
 
 
@@ -116,7 +124,7 @@ def script_args(command: str, args: list[str]) -> int:
             takes_value = (
                 previous.startswith("-")
                 and "=" not in previous
-                and previous not in _SWITCHES
+                and previous not in _SWITCHES.get(stem, ())
             )
             # "-m module", "-jar file", "-c code": what follows is for it
             names_code = previous in ("-m", "-jar", "-c", "-lc", "-e", "--eval")
