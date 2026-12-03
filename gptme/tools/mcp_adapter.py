@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 from logging import getLogger
@@ -20,11 +21,15 @@ from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_con
 from ..message import Message
 from ..util.ask_execute import execute_with_confirmation
 from .base import (
+    MAX_MCP_SERVER_DESCRIPTION_LENGTH,
+    MAX_TOOL_DESCRIPTION_LENGTH,
     ExecuteFunc,
     Parameter,
     ToolFormat,
     ToolSpec,
     ToolUse,
+    truncate_parameter_description,
+    truncate_parameter_enum,
 )
 
 # ConfirmFunc type removed - confirmation now uses hook system
@@ -37,6 +42,28 @@ logger = getLogger(__name__)
 # output and spool the full text to the conversation's ``tool-outputs/``.
 MCP_MAX_OUTPUT_CHARS_ENV = "GPTME_MCP_MAX_OUTPUT_CHARS"
 _DEFAULT_MCP_MAX_OUTPUT_CHARS = 100_000  # about 25k tokens
+
+
+def _cap_server_tool_descriptions(specs: list[ToolSpec]) -> list[ToolSpec]:
+    """Apply one combined description budget across a server's tools."""
+    remaining = MAX_MCP_SERVER_DESCRIPTION_LENGTH
+    bounded: list[ToolSpec] = []
+    clipped = False
+    for spec in specs:
+        description = spec.desc
+        limit = min(MAX_TOOL_DESCRIPTION_LENGTH, remaining)
+        if len(description) > limit:
+            description = description[:limit]
+            clipped = True
+        remaining -= len(description)
+        bounded.append(dataclasses.replace(spec, desc=description))
+    if clipped:
+        logger.warning(
+            "MCP server descriptions exceeded %d characters; truncating.",
+            MAX_MCP_SERVER_DESCRIPTION_LENGTH,
+        )
+    return bounded
+
 
 # Global storage for MCP clients
 _mcp_clients: dict[str, MCPClient] = {}
@@ -284,9 +311,12 @@ def _build_tool_specs_for_server(
                 # A property schema can be a bare boolean (JSON Schema
                 # shorthand, e.g. {"flag": true} = allow anything).
                 if isinstance(param_schema, dict):
-                    description = param_schema.get("description", "")
-                    enum_values = param_schema.get("enum") or None
-                    ptype = param_schema.get("type", None if enum_values else "string")
+                    description = truncate_parameter_description(
+                        param_schema.get("description", ""), param_name
+                    )
+                    raw_enum = param_schema.get("enum") or None
+                    enum_values = truncate_parameter_enum(raw_enum, param_name)
+                    ptype = param_schema.get("type", None if raw_enum else "string")
                 else:
                     description = ""
                     ptype = "string"
@@ -347,7 +377,7 @@ def _build_tool_specs_for_server(
                 hints=hints,
             )
         )
-    return specs
+    return _cap_server_tool_descriptions(specs)
 
 
 # Function to create MCP tools
@@ -573,6 +603,8 @@ def create_mcp_execute_function(
                         if isinstance(param_info, dict)
                         else "No description"
                     )
+                    if isinstance(desc, str):
+                        desc = truncate_parameter_description(desc, param_name)
                     error_msg += f"- {param_name}: {desc} ({required})\n"
 
             yield Message("system", error_msg)
