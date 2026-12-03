@@ -1074,8 +1074,9 @@ def test_load_connects_only_to_the_approved_registry_entry(
 
 @pytest.mark.parametrize("server_approval", [False, True], ids=["cli", "server"])
 @pytest.mark.parametrize("transport", ["http", "stdio"])
+@pytest.mark.parametrize("listed", [True, False], ids=["found", "not-found"])
 def test_registry_approval_refuses_a_new_configured_definition(
-    server_approval: bool, transport: str
+    server_approval: bool, transport: str, listed: bool
 ) -> None:
     """A config entry appearing during approval cannot replace the registry entry."""
     from mcp.types import ListToolsResult
@@ -1107,12 +1108,15 @@ def test_registry_approval_refuses_a_new_configured_definition(
             MCPClient, "connect", return_value=(ListToolsResult(tools=[]), MagicMock())
         ) as connect,
     ):
-        get.return_value.json.return_value = _registry_answer(name, approved)
+        get.return_value.json.return_value = (
+            _registry_answer(name, approved) if listed else {"servers": []}
+        )
 
         def approve(
             tool_use: ToolUse | None = None, preview: str | None = None
         ) -> ConfirmationResult:
-            assert preview is not None and approved in preview
+            assert preview is not None
+            assert (approved in preview) is listed
             assert config.user.mcp is not None
             config.user.mcp.servers.append(replacement)
             return ConfirmationResult.confirm()
@@ -1120,7 +1124,7 @@ def test_registry_approval_refuses_a_new_configured_definition(
         with patch("gptme.tools.mcp.get_confirmation", side_effect=approve):
             if server_approval:
                 call = prepare_pending_mcp(ToolUse("mcp", [], f"load {name}"))
-                assert approved in (call.confirmation_header or "")
+                assert (approved in (call.confirmation_header or "")) is listed
                 config.user.mcp.servers.append(replacement)
                 (message,) = replace(call, _human_approved=True).execute()
             else:

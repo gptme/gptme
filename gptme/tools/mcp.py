@@ -303,7 +303,7 @@ def prepare_pending_mcp(call: ToolUse) -> ToolUse:
     """
     from ..mcp.registry import RegistryResolution
 
-    call = replace(call, _mcp_registry=RegistryResolution("", None))
+    call = replace(call, _mcp_registry=RegistryResolution("", None, looked_up=False))
     code = call.content
     if code is None and call.kwargs:
         code = call.kwargs.get("command")
@@ -325,7 +325,7 @@ def prepare_pending_mcp(call: ToolUse) -> ToolUse:
     return replace(
         call,
         confirmation_header=_load_confirm_preview(name, config_override, resolution),
-        _mcp_registry=resolution or RegistryResolution(name, None),
+        _mcp_registry=resolution or RegistryResolution(name, None, looked_up=False),
     )
 
 
@@ -413,7 +413,7 @@ def execute_mcp(
             elif call._mcp_registry.name == name:
                 resolution = call._mcp_registry
             else:
-                resolution = RegistryResolution(name, None)
+                resolution = RegistryResolution(name, None, looked_up=False)
 
             imported = find_imported_server(get_config(), name)
             if imported is not None and not project_server_trusted(imported):
@@ -485,7 +485,8 @@ def execute_mcp(
                 expected_import=imported,
                 # After an approval the load never asks the registry itself,
                 # even if the config changed and it now would need to.
-                registry_resolution=resolution or RegistryResolution(name, None),
+                registry_resolution=resolution
+                or RegistryResolution(name, None, looked_up=False),
             )
             yield Message("system", result)
 

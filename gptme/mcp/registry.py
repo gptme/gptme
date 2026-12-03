@@ -91,6 +91,7 @@ class RegistryResolution:
 
     name: str  # as requested
     info: MCPServerInfo | None
+    looked_up: bool = True  # False when approval used config/imports/overrides
 
 
 class MCPRegistry:

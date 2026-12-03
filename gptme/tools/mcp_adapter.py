@@ -799,11 +799,11 @@ def load_mcp_server(
             from_import = imported.source
             substituted = imported.substituted
 
-    # Approval of a registry entry cannot authorize a configured/imported
-    # definition that appeared while the person was reviewing the destination.
+    # Approval of a registry lookup (including a miss) cannot authorize a
+    # configured/imported definition that appeared while approval was pending.
     if (
         registry_resolution is not None
-        and registry_resolution.info is not None
+        and registry_resolution.looked_up
         and server_config is not None
     ):
         return f"Server '{name}' was not loaded: definition changed; review it again."

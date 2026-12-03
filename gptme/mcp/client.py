@@ -19,7 +19,12 @@ import anyio
 import httpx
 import mcp.types as types  # Import all types
 from mcp import ClientSession, McpError
-from mcp.client.auth import OAuthFlowError, OAuthRegistrationError, OAuthTokenError
+from mcp.client.auth import (
+    OAuthClientProvider,
+    OAuthFlowError,
+    OAuthRegistrationError,
+    OAuthTokenError,
+)
 from mcp.client.session import RequestContext
 from mcp.client.sse import sse_client
 from mcp.client.stdio import StdioServerParameters, stdio_client
@@ -791,11 +796,11 @@ class MCPClient:
         if not session_id:
             return
         headers = {**headers, "mcp-session-id": session_id}
-        if self._oauth_provider is not None:
-            # Not the provider itself: on a 401 it would refresh or open the
-            # browser consent page while the client is closing.
+        if isinstance(auth, OAuthClientProvider):
+            # Use this session's provider, not a later connection's credentials.
+            # Never run its auth flow: on a 401 it could open the consent page.
+            tokens = auth.context.current_tokens
             auth = None
-            tokens = self._oauth_provider.provider.context.current_tokens
             if tokens is not None:
                 headers["Authorization"] = f"Bearer {tokens.access_token}"
         if self._http_protocol_version:

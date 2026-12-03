@@ -1446,8 +1446,9 @@ def test_mcp_call_tool_single_text_block_is_unchanged():
 
 
 @pytest.mark.timeout(10)
+@pytest.mark.parametrize("provider_replaced", [False, True])
 def test_session_delete_never_starts_an_oauth_flow(
-    no_http_proxy: None, tmp_path: Path
+    no_http_proxy: None, tmp_path: Path, provider_replaced: bool
 ) -> None:
     """An expired token at close gets one DELETE, not a refresh or consent page."""
     import asyncio
@@ -1486,9 +1487,18 @@ def test_session_delete_never_starts_an_oauth_flow(
         client = MCPClient(config=Config())
         client._oauth_provider = handler
         client._http_session = (url, {}, handler.provider, lambda: "session-1")
+        other = None
+        if provider_replaced:
+            other = build_oauth_provider(
+                "other", url, config_dir=tmp_path, can_prompt=True
+            )
+            assert other is not None
+            other.provider.context.current_tokens = OAuthToken(access_token="other")
+            client._oauth_provider = other
         try:
             asyncio.run(client._terminate_http_session())
         finally:
+            close_oauth_provider(other)
             close_oauth_provider(handler)
             httpd.shutdown()
             thread.join(timeout=2)
