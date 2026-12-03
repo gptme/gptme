@@ -57,25 +57,49 @@ def _get_local_server_info(name: str) -> str | None:
     """
     from ..config import get_config
     from ..mcp.display import redact_url
+    from ..mcp.imports import (
+        find_imported_server,
+        imported_source,
+        url_origin,
+        was_imported,
+    )
 
     config = get_config()
     local_server = next((s for s in config.mcp.servers if s.name == name), None)
+    origin = "configured locally"
+    # Imported args can hold credentials expanded from the environment
+    # (``--token=${TOKEN}``), and this text is saved in the conversation, so
+    # only count them, both before and after the server is loaded.
+    hide_args = was_imported(name)
+    if source := imported_source(name):
+        origin = f"loaded from {source}"
 
     if not local_server:
-        return None
+        imported = find_imported_server(config, name)
+        if imported is None:
+            return None
+        local_server = imported.config
+        origin = f"from {imported.source}, not started; `/mcp load {name}` starts it"
+        hide_args = True
 
-    result = f"# {local_server.name} (configured locally)\n\n"
+    result = f"# {local_server.name} ({origin})\n\n"
     result += f"**Type:** {'HTTP' if local_server.is_http else 'stdio'}\n"
     result += f"**Enabled:** {'Yes' if local_server.enabled else 'No'}\n\n"
 
     if local_server.is_http:
-        result += f"**URL:** {redact_url(local_server.url)}\n"
+        url = (
+            url_origin(local_server.url) if hide_args else redact_url(local_server.url)
+        )
+        result += f"**URL:** {url}\n"
         if local_server.headers:
             result += f"**Headers:** {len(local_server.headers)} configured\n"
     else:
         result += f"**Command:** {local_server.command}\n"
         if local_server.args:
-            result += f"**Args:** {', '.join(local_server.args)}\n"
+            if hide_args:
+                result += f"**Args:** {len(local_server.args)} (hidden)\n"
+            else:
+                result += f"**Args:** {', '.join(local_server.args)}\n"
 
     return result
 
@@ -502,7 +526,8 @@ tool = ToolSpec(
 Use mcp to discover, load, inspect, and manage MCP servers:
 - `/mcp search <capability>` finds new servers
 - `/mcp load <server-name>` loads one
-- `/mcp list` shows what is already loaded
+- `/mcp list` shows what is already loaded, plus servers the user configured
+  in other MCP clients (Claude Code, Codex, ...) that can be loaded by name
 
 Do not use mcp to call loaded tools; invoke them directly as
 `<server-name>.<tool-name>`.
