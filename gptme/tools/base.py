@@ -56,6 +56,7 @@ from ..util.workspace import (
 if TYPE_CHECKING:
     from ..hooks import HookFunc
     from ..logmanager import Log
+    from ..mcp.registry import RegistryResolution
 
 logger = logging.getLogger(__name__)
 _DICT_CHANGED_DURING_ITERATION = "dictionary changed size during iteration"
@@ -980,6 +981,11 @@ class ToolUse:
     # Runtime-only destination selected before a server approval, never serialized
     # into model arguments or persisted assistant messages.
     _memory_root: tuple[str, Path] | None = field(
+        default=None, compare=False, repr=False
+    )
+    # Runtime-only registry entry shown with a server approval of an MCP load;
+    # the load uses it instead of asking the registry again.
+    _mcp_registry: RegistryResolution | None = field(
         default=None, compare=False, repr=False
     )
 

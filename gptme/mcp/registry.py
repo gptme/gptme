@@ -81,6 +81,18 @@ class MCPServerInfo:
         }
 
 
+@dataclass(frozen=True)
+class RegistryResolution:
+    """The one registry answer a load is approved with.
+
+    ``info`` is None when the registry had nothing to offer; a load given such a
+    resolution fails instead of asking again.
+    """
+
+    name: str  # as requested
+    info: MCPServerInfo | None
+
+
 class MCPRegistry:
     """Interface to search and discover MCP servers from registries."""
 

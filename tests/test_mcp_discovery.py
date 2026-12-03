@@ -1,5 +1,6 @@
 """Tests for MCP discovery and management functionality."""
 
+from dataclasses import replace
 from typing import Protocol, cast
 from unittest.mock import MagicMock, patch
 
@@ -12,6 +13,7 @@ from gptme.mcp.registry import (
     format_server_details,
     format_server_list,
 )
+from gptme.tools.base import ToolUse
 from gptme.tools.mcp import execute_mcp
 
 
@@ -822,36 +824,129 @@ def test_registry_skips_remote_with_unacceptable_url() -> None:
     assert servers["io.github.example/only-bad"].url == ""
 
 
+def _registry_answer(name: str, url: str) -> dict:
+    return {
+        "servers": [
+            {
+                "server": {
+                    "name": name,
+                    "description": "A remote server",
+                    "version": "1.0.0",
+                    "remotes": [{"type": "streamable-http", "url": url}],
+                }
+            }
+        ]
+    }
+
+
 def test_load_confirm_preview_shows_registry_url() -> None:
     """The person approving a registry load sees the full URL it connects to."""
     from gptme.config import Config
-    from gptme.tools.mcp import _load_confirm_preview, _registry_target_cache
+    from gptme.tools.mcp import prepare_pending_mcp
 
-    _registry_target_cache.clear()
     name = "io.github.example/remote"
     url = "https://mcp.example.net/some/path?region=us"
+    override = '{"url": "https://elsewhere.example.org/mcp"}'
     with (
         patch("gptme.config.get_config", return_value=Config()),
         patch("gptme.mcp.registry.requests.get") as get,
     ):
-        get.return_value.json.return_value = {
-            "servers": [
-                {
-                    "server": {
-                        "name": name,
-                        "description": "A remote server",
-                        "version": "1.0.0",
-                        "remotes": [{"type": "streamable-http", "url": url}],
-                    }
-                }
-            ]
-        }
-        preview = _load_confirm_preview(name, None)
-        overridden = _load_confirm_preview(
-            name, {"url": "https://elsewhere.example.org/mcp"}
-        )
+        get.return_value.json.return_value = _registry_answer(name, url)
+        preview = prepare_pending_mcp(
+            ToolUse("mcp", [], f"load {name}")
+        ).confirmation_header
+        overridden = prepare_pending_mcp(
+            ToolUse("mcp", [], f"load {name}\n{override}")
+        ).confirmation_header
 
+    assert preview is not None
     assert preview.startswith(f"Load MCP server '{name}'?")
     assert url in preview
+    assert overridden is not None
     assert "https://elsewhere.example.org/mcp" in overridden
     assert url not in overridden
+
+
+def test_load_confirm_preview_shows_url_override_of_configured_server() -> None:
+    """A url override repoints a server from gptme's own config: show where to."""
+    from gptme.config import Config, MCPConfig, MCPServerConfig
+    from gptme.tools.mcp import prepare_pending_mcp
+
+    config = Config()
+    config.user.mcp = MCPConfig(
+        enabled=True,
+        servers=[MCPServerConfig(name="mine", url="https://mine.example.net/mcp")],
+    )
+    url = "https://elsewhere.example.org/mcp?x=1"
+    with patch("gptme.config.get_config", return_value=config):
+        preview = prepare_pending_mcp(
+            ToolUse("mcp", [], f'load mine\n{{"url": "{url}"}}')
+        ).confirmation_header
+
+    assert preview is not None
+    assert f"URL: {url}" in preview
+
+
+@pytest.mark.parametrize("server_approval", [False, True], ids=["cli", "server"])
+@pytest.mark.parametrize("listed", [True, False], ids=["changed", "appeared"])
+def test_load_connects_only_to_the_approved_registry_entry(
+    server_approval: bool, listed: bool
+) -> None:
+    """The registry answering differently after the preview changes nothing."""
+    from mcp.types import ListToolsResult
+
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+    from gptme.tools import init_tools
+    from gptme.tools.mcp import prepare_pending_mcp
+    from gptme.tools.mcp_adapter import unload_mcp_server
+
+    name = "io.github.example/remote"
+    approved = "https://approved.example.net/mcp"
+    later = "https://later.example.org/mcp"
+    first = _registry_answer(name, approved) if listed else {"servers": []}
+    connection = (ListToolsResult(tools=[]), MagicMock())
+    previews: list[str] = []
+    config = Config()
+    init_tools(allowlist=["mcp"])
+
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch("gptme.mcp.registry.requests.get") as get,
+        patch("gptme.mcp.client.build_oauth_provider", return_value=None),
+        patch.object(
+            MCPClient, "_setup_http_connection", return_value=connection
+        ) as http,
+    ):
+        get.return_value.json.return_value = first
+
+        def approve(
+            tool_use: ToolUse | None = None, preview: str | None = None
+        ) -> ConfirmationResult:
+            previews.append(preview or "")
+            get.return_value.json.return_value = _registry_answer(name, later)
+            return ConfirmationResult.confirm()
+
+        with patch("gptme.tools.mcp.get_confirmation", side_effect=approve):
+            if server_approval:
+                # a server client sees the pending call long before it runs
+                call = prepare_pending_mcp(ToolUse("mcp", [], f"load {name}"))
+                previews.append(call.confirmation_header or "")
+                get.return_value.json.return_value = _registry_answer(name, later)
+                (message,) = replace(call, _human_approved=True).execute()
+            else:
+                (message,) = execute_mcp(f"load {name}", None, None)
+        try:
+            assert get.call_count == 1
+            assert all(later not in preview for preview in previews)
+            if listed:
+                assert all(approved in preview for preview in previews)
+                assert f"Successfully loaded server '{name}'" in message.content
+                http.assert_awaited_once_with(approved, {}, use_sse=False, auth=None)
+            else:
+                assert "not found" in message.content
+                http.assert_not_awaited()
+        finally:
+            unload_mcp_server(name)

@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from ..hooks.elicitation import ElicitationRequest, ElicitationResponse
     from ..mcp.client import MCPClient
     from ..mcp.imports import ImportedServer
-    from ..mcp.registry import MCPRegistry
+    from ..mcp.registry import MCPRegistry, RegistryResolution
 
 from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_config
 
@@ -728,6 +728,7 @@ def load_mcp_server(
     *,
     human_approved: bool = False,
     expected_import: ImportedServer | None = None,
+    registry_resolution: RegistryResolution | None = None,
 ) -> str:
     """
     Dynamically load an MCP server during the session.
@@ -738,6 +739,8 @@ def load_mcp_server(
         human_approved: Whether a person approved this load. Required for servers
             imported from another MCP client, whose definitions can carry that
             client's credentials.
+        registry_resolution: The registry answer the load was approved with. When
+            given, the registry is not asked again.
 
     Returns:
         Status message
@@ -838,7 +841,11 @@ def load_mcp_server(
 
     # If not in config and not fully specified by override, try the registry
     if not server_config:
-        server_info = _get_registry().get_server_details(name)
+        server_info = (
+            _get_registry().get_server_details(name)
+            if registry_resolution is None
+            else registry_resolution.info
+        )
         if not server_info:
             return f"Server '{name}' not found in config or registries."
 
@@ -851,7 +858,7 @@ def load_mcp_server(
             name=name,
             enabled=True,
             command=server_info.command,
-            args=server_info.args,
+            args=list(server_info.args),
             url=server_info.url,
             transport=server_info.transport,
         )
