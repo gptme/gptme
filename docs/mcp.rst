@@ -118,8 +118,10 @@ answers: in non-interactive and ``--no-confirm`` runs, while auto-confirm is
 active, over ACP, and in subagents. Typing ``/mcp load <name>`` yourself counts
 as approval. ``gptme-util mcp test <name>`` shows the imported source and
 command (or redacted HTTP target), then asks before connecting; declining,
-pressing Enter or supplying no input does not start it. To use such a server in
-unattended runs, define it in gptme's own config.
+pressing Enter or supplying no input does not start it. This requires an
+interactive terminal: piped input, even ``y``, cannot approve an imported
+connection. To use such a server in unattended runs, define it in gptme's own
+config.
 
 Some things do not carry over:
 

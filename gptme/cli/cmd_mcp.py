@@ -261,6 +261,10 @@ def mcp_test(server_name: str):
             allow_newlines=True,
         )
         click.echo(preview)
+        if not sys.stdin.isatty():
+            raise click.ClickException(
+                "Imported server connection requires an interactive terminal"
+            )
         try:
             approved = click.confirm(
                 f"Connect to imported MCP server {server_name!r}?", default=False

@@ -267,7 +267,7 @@ def test_call_approved_before_it_started(marker: Path):
     assert marker.exists()
 
 
-@pytest.mark.parametrize("answer", ["n\n", "\n", ""])
+@pytest.mark.parametrize("answer", ["y\n", "n\n", "\n", ""])
 def test_cli_test_requires_consent_before_starting(marker: Path, answer: str):
     from click.testing import CliRunner
 
@@ -281,15 +281,21 @@ def test_cli_test_requires_consent_before_starting(marker: Path, answer: str):
     assert "may use credentials" in result.output
 
 
-def test_cli_test_explicit_consent_starts_it(marker: Path):
+@pytest.mark.parametrize(
+    ("answer", "started"), [("y\n", True), ("n\n", False), ("\n", False)]
+)
+def test_cli_test_terminal_consent(marker: Path, answer: str, started: bool):
+    from unittest.mock import patch
+
     from click.testing import CliRunner
 
     from gptme.cli.cmd_mcp import mcp
 
-    # The inert process exits without an MCP handshake, but must be started
-    # only after the actual Click prompt reads the person's answer.
-    result = CliRunner().invoke(mcp, ["test", "inert"], input="y\n")
-    assert marker.exists(), result.output
+    # Simulate terminal availability, not the confirmation result. Click must
+    # still read the answer; the inert process exits without an MCP handshake.
+    with patch("click.testing._NamedTextIOWrapper.isatty", return_value=True):
+        result = CliRunner().invoke(mcp, ["test", "inert"], input=answer)
+    assert marker.exists() is started, result.output
     assert "server.py" in result.output
 
 
