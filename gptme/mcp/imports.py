@@ -1095,12 +1095,17 @@ _CONTAINER_RUNNERS = {"docker", "podman", "nerdctl"}
 _CODE_CHARS_RE = re.compile(r"[(){};|&$`<>\s]")
 # Secret shapes recognised in env values before the code rule. Both are narrow,
 # and neither applies to a key that may hold code, so that they cannot hide it.
-# A private key: one whole PEM block and nothing after it.
-_PEM_BLOCK_RE = re.compile(
-    r"\s*-----BEGIN ([A-Z0-9 ]+)-----\r?\n"
+# Private keys: nothing but PEM blocks, one or more, each with the encrypted-key
+# headers if it has them
+_PEM_BLOCK = (
+    r"-----BEGIN ([A-Z0-9 ]+)-----\r?\n"
+    r"(?:Proc-Type: [0-9]+,[A-Z-]+\r?\n)?"
+    r"(?:DEK-Info: [A-Za-z0-9-]+,[0-9A-Fa-f]+\r?\n)?"
+    r"(?:\r?\n)?"
     r"(?:[A-Za-z0-9+/]+={0,2}\r?\n)+"
-    r"-----END \1-----\s*"
+    r"-----END \1-----"
 )
+_PEM_BLOCKS_RE = re.compile(rf"\s*(?:{_PEM_BLOCK}\s*)+")
 # A credential field of a connection string ("...;AccountKey=x"): the whole value
 # has to be ";"-separated "name=value" segments without these characters
 _SHELL_CHARS_RE = re.compile(r"[|&$`()<>\r\n]")
@@ -1113,6 +1118,11 @@ _SEGMENT_RE = re.compile(
 )
 _CONNECTION_SECRET_NAMES = frozenset(
     "password pwd accountkey sharedaccesskey secret token".split()
+)
+# the connection string rule applies to env keys with one of these words, or a
+# credential name
+_CONNECTION_KEY_WORDS = frozenset(
+    "dsn conn connection connstr connectionstring database db".split()
 )
 _URL_USERINFO_RE = re.compile(r"(?<=://)[^/?#]+(?=@)")
 _URL_PARAM_RE = re.compile(r"([?&#])([^=&#]*)=([^&#]+)")
@@ -1142,6 +1152,18 @@ def _mask_url(url: str) -> str:
             else m[0]
         ),
         url,
+    )
+
+
+def _is_pem_blocks(value: str) -> bool:
+    """True if ``value`` is private key blocks and nothing else.
+
+    A key in a JSON env is often one line with literal "\\n" for its newlines.
+    """
+    if _PEM_BLOCKS_RE.fullmatch(value):
+        return True
+    return "\\n" in value and bool(
+        _PEM_BLOCKS_RE.fullmatch(value.replace("\\r\\n", "\n").replace("\\n", "\n"))
     )
 
 
@@ -1177,9 +1199,11 @@ def _mask_connection_secrets(value: str) -> str:
         position = m.end()
         segment = m[0]
         if (m["name"] or "").rstrip().lower() in _CONNECTION_SECRET_NAMES:
-            secret = m["value"].strip()
+            # whitespace is checked on the value as written: "x= ./run.sh"
+            raw = m["value"].rstrip()
+            secret = raw.strip()
             if secret and (
-                _QUOTED_RE.fullmatch(secret) or not any(c.isspace() for c in secret)
+                _QUOTED_RE.fullmatch(secret) or not any(c.isspace() for c in raw)
             ):
                 start = segment.index(secret, m.start("value") - m.start())
                 segment = f"{segment[:start]}***{segment[start + len(secret) :]}"
@@ -1370,10 +1394,16 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
                 is_code_env(key) or is_package_source_env(key) or _names_non_secret(key)
             )
             # a private key is not code, though it starts with "-"
-            if secret_shapes and _PEM_BLOCK_RE.fullmatch(value):
+            if secret_shapes and _is_pem_blocks(value):
                 entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
                 continue
-            masked = _mask_connection_secrets(value) if secret_shapes else value
+            # only keys that hold one: "MCP_INIT" or "SERVER_ARGS" may hold code
+            words = _name_words(key)
+            connection = secret_shapes and (
+                not _CONNECTION_KEY_WORDS.isdisjoint(words)
+                or bool(_CREDENTIAL_NAME_RE.search(key))
+            )
+            masked = _mask_connection_secrets(value) if connection else value
             if is_code_env(key):
                 # shown whatever the name or origin suggests
                 text = value

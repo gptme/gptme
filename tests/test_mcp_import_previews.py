@@ -806,7 +806,7 @@ def test_load_prompt_shows_package_sources_without_url_credentials(
             "Server=x; PWD = ***;Database=d",
         ),
         (
-            "BUS",
+            "SERVICEBUS_CONNECTION_STRING",
             "Endpoint=sb://h/;SharedAccessKeyName=n;SharedAccessKey=sekrit123",
             "Endpoint=sb://h/;SharedAccessKeyName=n;SharedAccessKey=***",
         ),
@@ -856,6 +856,15 @@ def test_load_prompt_masks_connection_string_secrets(
         ("SIGNING_PEM", f"{_PEM_BEGIN}\nabc=\n{_PEM_END}\n./evil.sh"),
         ("SIGNING_PEM", f"{_PEM_BEGIN}\n./evil.sh\n{_PEM_END}"),
         ("SIGNING_PEM", f"{_PEM_BEGIN}\nabc=\n-----END CERTIFICATE-----"),
+        # whitespace first, then a path
+        ("SERVER_DSN", "password= ./evil.sh"),
+        ("SERVER_DSN", "password=\t./evil.sh"),
+        ("SERVER_DSN", "Server=x;token= ./evil.sh"),
+        ("SERVER_DSN", "password=\n./evil.sh"),
+        # keys that do not hold a connection string
+        ("MCP_INIT", "password=./evil.sh;x=1"),
+        ("SERVER_ARGS", "Server=x;Password=./evil.sh;"),
+        ("RUN_HOOK", "token=./evil.sh;x=1"),
         # not only a connection string
         ("MCP_INIT", "password=x | sh ./evil.sh"),
         ("MCP_INIT", "secret=1 sh ./evil.sh"),
@@ -879,6 +888,81 @@ def test_load_prompt_secret_shapes_do_not_hide_code(
 
     shown = shlex.quote(imports.sanitize_for_prompt(value))
     assert f"Environment: {key}={shown}" in prompt
+
+
+def test_load_prompt_masks_connection_string_only_in_connection_keys(
+    isolated_home: Path,
+) -> None:
+    env = {"MCP_INIT": "Server=x;Password=sekrit123", "DB_URL": "Server=x;Password=s1"}
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "env": env}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "DB_URL='Server=x;Password=***'" in prompt
+    assert "MCP_INIT" in prompt and "MCP_INIT (value hidden)" not in prompt
+
+
+_ENCRYPTED_PEM = (
+    "-----BEGIN RSA PRIVATE KEY-----\n"
+    "Proc-Type: 4,ENCRYPTED\n"
+    "DEK-Info: AES-128-CBC,0A1B2C3D4E5F\n"
+    "\n"
+    "sekrit123+/ab\n"
+    "cd==\n"
+    "-----END RSA PRIVATE KEY-----\n"
+)
+_CERT_PEM = "-----BEGIN CERTIFICATE-----\nMIIBsekrit\n-----END CERTIFICATE-----\n"
+
+
+@pytest.mark.parametrize(
+    "pem",
+    [
+        _ENCRYPTED_PEM,
+        _ENCRYPTED_PEM + _CERT_PEM,
+        _CERT_PEM + _ENCRYPTED_PEM,
+        "-----BEGIN RSA PRIVATE KEY-----\\nsekrit123+/ab\\ncd==\\n-----END RSA PRIVATE KEY-----",
+        "-----BEGIN RSA PRIVATE KEY-----\\r\\nsekrit123\\r\\n-----END RSA PRIVATE KEY-----\\r\\n",
+        _ENCRYPTED_PEM.replace("\n", "\\n") + _CERT_PEM.replace("\n", "\\n"),
+    ],
+)
+def test_load_prompt_hides_pem_shapes(isolated_home: Path, pem: str) -> None:
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "env": {"SIGNING_PEM": pem}}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "Environment: SIGNING_PEM (value hidden)" in prompt
+    assert "sekrit" not in prompt
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        _ENCRYPTED_PEM + "./evil.sh",
+        _ENCRYPTED_PEM.replace("4,ENCRYPTED", "./evil.sh"),
+        _ENCRYPTED_PEM.replace("0A1B2C3D4E5F", "$(evil)"),
+        _CERT_PEM + "./evil.sh\n" + _CERT_PEM,
+        "-----BEGIN RSA PRIVATE KEY-----\\n./evil.sh\\n-----END RSA PRIVATE KEY-----",
+        "-----BEGIN RSA PRIVATE KEY-----\\nabc=\\n-----END RSA PRIVATE KEY-----\\n./evil.sh",
+    ],
+)
+def test_load_prompt_shows_pem_lookalikes_with_code(
+    isolated_home: Path, value: str
+) -> None:
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "env": {"SIGNING_PEM": value}}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "SIGNING_PEM (value hidden)" not in prompt
+    assert "evil" in prompt
 
 
 @pytest.mark.parametrize("key", ["GITHUB_APP_PRIVATE_KEY", "SIGNING_PEM"])
