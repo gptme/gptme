@@ -426,9 +426,16 @@ This file currently supports a few options:
      timeout = 30
      priority = 10
 
-  Commands run in the workspace with ``GPTME_HOOK_EVENT``, ``GPTME_LOGDIR``,
-  ``GPTME_WORKSPACE``, and the current ``GPTME_MODEL`` in their environment.
-  A failure or timeout is logged and does not alter the session result.
+  Commands receive ``GPTME_HOOK_EVENT``, ``GPTME_LOGDIR``, ``GPTME_WORKSPACE``,
+  and the current ``GPTME_MODEL`` in their environment. For ``session.end``,
+  commands keep the startup workspace as their working directory so relative
+  script paths do not select files from another conversation's checkout.
+  Global end hooks receive the ended conversation's workspace in
+  ``GPTME_WORKSPACE`` (falling back to the startup workspace if it is gone);
+  project end hooks receive the startup workspace. Use ``GPTME_WORKSPACE``
+  explicitly for workspace-specific data, or change directory inside a trusted
+  script after it has started. A failure or timeout is logged and does not alter
+  the session result.
 
 
   .. warning::
