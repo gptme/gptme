@@ -629,6 +629,7 @@ def prompt_workspace(
     #      e.g., ~/Programming/AGENTS.md -> ~/Programming/gptme/AGENTS.md -> workspace
     agent_files: list[Path] = []  # Agent instruction files (AGENTS.md, etc.)
     captured_instructions: dict[Path, str] = {}
+    captured_sources: dict[str, str] = {}
     context_files: list[Path] = []  # Regular context files (README, etc.)
     seen_paths: set[str] = set()
     configured_paths: dict[Path, list[Path]] = {}
@@ -678,11 +679,13 @@ def prompt_workspace(
                 logger.warning("Could not read agent file %s: %s", agent_file, exc)
                 continue
             resolved = str(agent_file.resolve())
+            content_hash = _content_hash(content)
             agent_files.append(agent_file)
             captured_instructions[agent_file] = content
+            captured_sources[resolved] = content_hash
             seen_paths.add(resolved)
             loaded_agent_files.add(resolved)
-            loaded_agent_files.add(f"{_HASH_PREFIX}{_content_hash(content)}")
+            loaded_agent_files.add(f"{_HASH_PREFIX}{content_hash}")
             logger.debug(f"Loaded agent file from tree: {agent_file}")
 
     # Determine which additional file patterns to use (from config or defaults)
@@ -851,6 +854,9 @@ def prompt_workspace(
     valid_agent_files: list[FilePath] = [f for f in agent_files if f.exists()]
     if valid_agent_files:
         agent_file_list = "\n".join(f"- {file}" for file in valid_agent_files)
+        metadata: MessageMetadata = _startup_metadata(valid_agent_files) or {}
+        if captured_sources:
+            metadata["startup_agent_instructions"] = captured_sources
         yield Message(
             "system",
             "## Agent Instructions\n\n"
@@ -862,7 +868,7 @@ def prompt_workspace(
                 for path, content in captured_instructions.items()
             ),
             files=[f for f in valid_agent_files if f not in captured_instructions],
-            metadata=_startup_metadata(valid_agent_files),
+            metadata=metadata or None,
         )
 
     # Yield context files separately (informational, not directives)

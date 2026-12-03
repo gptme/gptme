@@ -17,7 +17,7 @@ tracking pre/post CWD values.
 In server mode (Flask), ContextVars don't propagate across HTTP request contexts, so
 _loaded_agent_files_var starts as None on each request. To avoid re-injecting
 already-loaded files, _get_loaded_files() falls back to scanning the conversation log
-for <agent-instructions> system messages when the ContextVar is empty.
+for startup provenance and <agent-instructions> system messages.
 
 Agent-identity guard: instruction files inside a *different gptme agent workspace*
 (a directory whose ``gptme.toml`` declares an ``[agent]`` name other than the
@@ -68,13 +68,19 @@ def _derive_loaded_files_from_log(log: Log) -> set[str]:
 
     Used in server mode where ContextVars don't propagate across HTTP request
     contexts, causing _loaded_agent_files_var to start as None each request.
-    Parses <agent-instructions source="..."> tags in system messages to rebuild
-    the loaded-files set from the persistent conversation state.
+    Uses the active startup prompt's recorded sources and parses
+    <agent-instructions source="..."> tags for later injections.
 
     Also records content hashes (prefixed with ``ch:``) so that worktree copies
     with the same content but a different path are not re-injected.
     """
     loaded: set[str] = set()
+    for msg in _current_prompt_messages(log):
+        if msg.metadata:
+            sources = msg.metadata.get("startup_agent_instructions", {})
+            loaded.update(sources)
+            loaded.update(f"{_HASH_PREFIX}{digest}" for digest in sources.values())
+
     for msg in log.messages:
         if msg.role == "system":
             # Extract source paths from opening tags (works even if closing tag missing).
