@@ -994,6 +994,9 @@ class ToolUse:
     _mcp_definition: LoadDefinition | None = field(
         default=None, compare=False, repr=False
     )
+    # Runtime-only: the load override shown with that approval. The load is
+    # refused unless it runs with the same one.
+    _mcp_override: str | None = field(default=None, compare=False, repr=False)
 
     def execute(
         self,

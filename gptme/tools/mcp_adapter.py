@@ -782,6 +782,7 @@ def load_mcp_server(
         return f"Server '{name}' was not loaded: definition changed; review it again."
 
     from_import: str | None = None  # source description when imported
+    invented_from: str | None = None  # what else defined a server no layer has
     imported = None
     retained = loaded_project_import(config, name)
     if expected_import is not None and server_config is not None and retained is None:
@@ -856,6 +857,7 @@ def load_mcp_server(
                 )
             except (TypeError, ValueError) as e:
                 return f"Failed to load server '{name}': invalid config override: {e}"
+            invented_from = "a load override"
 
     # If not in config and not fully specified by override, try the registry
     if not server_config:
@@ -887,6 +889,7 @@ def load_mcp_server(
             return f"Server '{name}' is already loaded."
 
         # Create config from registry info
+        invented_from = "a registry entry"
         server_config = MCPServerConfig(
             name=name,
             enabled=True,
@@ -908,6 +911,12 @@ def load_mcp_server(
             f"`/mcp load {name}`, or to add it to gptme's own MCP config."
         )
 
+    # the caller's own override edits the definition; one that only a load
+    # override defines is already labelled as such
+    overridden = invented_from != "a load override" and any(
+        key in (config_override or {})
+        for key in ("command", "args", "url", "env", "headers", "transport")
+    )
     if retained is not None and imported is not None:
         # Refresh the retained in-memory layer, not just the merged lookup:
         # connect() reads that layer. Preserve rollback on connection failure.
@@ -1059,6 +1068,21 @@ def load_mcp_server(
             if permitted:
                 load_dynamic_tool_specs(permitted)
         _dynamic_server_tool_names[name] = [spec.name for spec in new_specs]
+
+        # The entry outlives an unload: a later load prompt must not name a
+        # config file as the source of what this load added or changed.
+        from ..mcp.display import mark_session_entry
+
+        if config_added:
+            mark_session_entry(
+                server_config,
+                added_from="another MCP client" if from_import else invented_from,
+                overridden=overridden,
+            )
+        elif overridden:
+            mark_session_entry(
+                owned if owned is not None else server_config, overridden=True
+            )
 
         tool_names = [tool.name for tool in tools.tools]
         return f"Successfully loaded server '{name}' with {len(tool_names)} tools: {', '.join(tool_names)}"

@@ -59,7 +59,7 @@ import tomllib
 
 from ..config.models import MCPServerConfig
 from ..config.trust import sanitize_for_prompt
-from .display import redact_url, server_sources
+from .display import redact_url, server_sources, session_changes
 from .launch_code import is_code_env, is_package_source_env
 
 if TYPE_CHECKING:
@@ -1384,6 +1384,8 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
         server, source = imported.config, imported.source
     elif loaded := _loaded_from_import.get(name):
         source = loaded
+        if session_changes(server)[1]:
+            source += ", changed by an earlier load override"
     else:
         own = True
         source = next(iter(server_sources(config, name)), "gptme config")

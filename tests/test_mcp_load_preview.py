@@ -10,7 +10,8 @@ import pytest
 
 from gptme.config import Config, MCPConfig, MCPServerConfig, ProjectConfig
 from gptme.hooks.confirm import ConfirmationResult
-from gptme.mcp import imports
+from gptme.mcp import display, imports
+from gptme.mcp.registry import MCPServerInfo, RegistryResolution
 from gptme.tools import ToolUse, init_tools, mcp_adapter
 from gptme.tools.mcp import execute_mcp, prepare_pending_mcp
 
@@ -32,6 +33,7 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[P
         mcp_adapter._dynamic_servers.clear()
         mcp_adapter._dynamic_server_tool_names.clear()
         mcp_adapter._mcp_clients.clear()
+        display._session_entries.clear()
 
     clear()
     yield home
@@ -205,3 +207,123 @@ def test_server_approval_edit_cannot_load_another_server(pending: str):
     assert "Server 'b' was not loaded" in message.content
     assert "review it again" in message.content
     client.connect.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("shown", "executed", "loads"),
+    [
+        ('load a\n{"command": "shown-cmd"}', "load a", False),
+        ("load a", 'load a\n{"command": "unseen-cmd"}', False),
+        (
+            'load a\n{"command": "shown-cmd"}',
+            'load a\n{"command": "unseen-cmd"}',
+            False,
+        ),
+        ('load a\n{"env": {"A": "1"}}', 'load a\n{"env": {"A": "2"}}', False),
+        ("load a", "load a\n{}", False),
+        ("load a\n{}", "load a", False),
+        ("load a", "load a", True),
+        ("load a\n{}", "load a\n{ }", True),
+        (
+            'load a\n{"command": "shown-cmd", "args": []}',
+            'load a\n{"args": [],\n "command": "shown-cmd"}',
+            True,
+        ),
+    ],
+)
+def test_server_approval_runs_only_the_override_it_showed(
+    shown: str, executed: str, loads: bool
+):
+    init_tools(allowlist=["mcp"])
+    config = _config_with([MCPServerConfig(name="a", command="configured-cmd")])
+    client = MagicMock()
+    client.connect.return_value = (MagicMock(tools=[]), MagicMock())
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch("gptme.mcp.client.MCPClient", return_value=client),
+    ):
+        call = prepare_pending_mcp(ToolUse("mcp", [], shown))
+        edited = replace(call, content=executed, _human_approved=True)
+        (message,) = edited.execute()
+
+    if loads:
+        assert "Successfully loaded server 'a'" in message.content
+        client.connect.assert_called_once()
+    else:
+        assert "showed a different override; review it again" in message.content
+        client.connect.assert_not_called()
+        assert config.user.mcp is not None
+        assert config.user.mcp.servers[0].command == "configured-cmd"
+
+
+@pytest.mark.parametrize(
+    ("kind", "source"),
+    [
+        ("registry", "Source: this session only, added from a registry entry"),
+        ("override", "Source: this session only, added from a load override"),
+        ("changed", "config.toml), changed by an earlier load override"),
+        ("imported", ".claude.json), changed by an earlier load override"),
+        ("plain", "config.toml)"),
+    ],
+)
+def test_reload_prompt_does_not_credit_a_file_for_session_changes(
+    isolated_home: Path, kind: str, source: str
+):
+    """Entries a load added or edited stay in memory after unload."""
+    init_tools(allowlist=["mcp"])
+    configured = kind in ("changed", "plain")
+    config = _config_with(
+        [MCPServerConfig(name="s", command="file-cmd")] if configured else []
+    )
+    if kind == "imported":
+        (isolated_home / ".claude.json").write_text(
+            json.dumps({"mcpServers": {"s": {"command": "file-cmd"}}})
+        )
+    override = (
+        {"command": "other-cmd"}
+        if kind in ("override", "changed", "imported")
+        else None
+    )
+    resolution = None
+    if kind == "registry":
+        info = MCPServerInfo(name="s", description="", command="registry-cmd")
+        resolution = RegistryResolution("s", info)
+    client = MagicMock()
+    client.connect.return_value = (MagicMock(tools=[]), MagicMock())
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch("gptme.mcp.client.MCPClient", return_value=client),
+    ):
+        loaded = mcp_adapter.load_mcp_server(
+            "s", override, human_approved=True, registry_resolution=resolution
+        )
+        assert "Successfully loaded" in loaded
+        mcp_adapter.unload_mcp_server("s")
+        prompt = _load_prompt(config, "load s")
+
+    (line,) = [x for x in prompt.splitlines() if x.startswith("Source: ")]
+    assert source in line
+    if kind in ("registry", "override"):
+        assert "config.toml" not in prompt
+    if kind == "plain":
+        assert "override" not in line
+
+
+def test_failed_load_leaves_no_session_mark():
+    config = _config_with([MCPServerConfig(name="s", command="file-cmd")])
+    client = MagicMock()
+    client.connect.side_effect = RuntimeError("boom")
+    with (
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch("gptme.mcp.client.MCPClient", return_value=client),
+    ):
+        message = mcp_adapter.load_mcp_server("s", {"command": "other-cmd"})
+    assert "Failed to load" in message
+    prompt = _load_prompt(config, "load s")
+    assert "override" not in prompt
+    assert "Command: file-cmd" in prompt

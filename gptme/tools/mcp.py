@@ -294,6 +294,21 @@ def _resolve_registry_load(
     return RegistryResolution(name, info)
 
 
+def _override_text(lines: list[str]) -> str | None:
+    """The override of a load command in comparable form, None without one.
+
+    JSON is re-serialized, so layout and key order do not count. ``{}`` and no
+    override differ.
+    """
+    if len(lines) < 2:
+        return None
+    text = "\n".join(lines[1:])
+    try:
+        return json.dumps(json.loads(text), sort_keys=True)
+    except json.JSONDecodeError:
+        return text
+
+
 def prepare_pending_mcp(call: ToolUse) -> ToolUse:
     """Show load provenance before the server client approves the call.
 
@@ -332,6 +347,7 @@ def prepare_pending_mcp(call: ToolUse) -> ToolUse:
         confirmation_header=_load_confirm_preview(name, config_override, resolution),
         _mcp_registry=resolution or RegistryResolution(name, None, looked_up=False),
         _mcp_definition=definition,
+        _mcp_override=_override_text(lines),
     )
 
 
@@ -426,6 +442,14 @@ def execute_mcp(
                         "system",
                         f"Server '{name}' was not loaded: "
                         "the approval did not show it; review it again.",
+                    )
+                    return
+                # the override sets what runs, so it must be the one shown
+                if _override_text(lines) != call._mcp_override:
+                    yield Message(
+                        "system",
+                        f"Server '{name}' was not loaded: "
+                        "the approval showed a different override; review it again.",
                     )
                     return
                 resolution = call._mcp_registry
