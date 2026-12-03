@@ -1079,10 +1079,32 @@ def test_diagnose_http_auth_failure_does_not_read_body(
     assert closed == [True]
 
 
+@pytest.mark.parametrize(
+    ("status", "location"),
+    [(302, "/mcp/"), (307, "https://other.example/mcp")],
+)
+def test_streamable_http_redirect_keeps_origin_and_method(
+    status: int, location: str
+) -> None:
+    import asyncio
+
+    import httpx
+
+    from gptme.mcp.client import _check_streamable_http_redirect
+
+    request = httpx.Request("POST", "https://mcp.example/mcp")
+    response = httpx.Response(status, headers={"Location": location}, request=request)
+    with pytest.raises(httpx.HTTPStatusError, match="redirect changes"):
+        asyncio.run(_check_streamable_http_redirect(response))
+
+
 @pytest.mark.parametrize("status", [401, 500])
+@pytest.mark.parametrize(
+    "redirect", [False, True], ids=["direct", "same-origin-redirect"]
+)
 @pytest.mark.timeout(5)
 def test_streamable_http_tool_status_error_is_not_retried(
-    no_http_proxy: None, status: int
+    no_http_proxy: None, status: int, redirect: bool
 ) -> None:
     import http.server
     import json
@@ -1105,6 +1127,12 @@ def test_streamable_http_tool_status_error_is_not_retried(
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if redirect and self.path == "/mcp":
+                self.send_response(307)
+                self.send_header("Location", "/mcp/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             method = request["method"]
             body = b""
             response_status = 202

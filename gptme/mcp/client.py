@@ -89,6 +89,40 @@ class MCPUnknownOutcomeError(MCPToolCallError):
     """A sent tool call failed without a confirmed response."""
 
 
+async def _check_streamable_http_redirect(response: httpx.Response) -> None:
+    """Keep the legacy HTTPX redirect path within the SDK's modern boundary."""
+    if not response.has_redirect_location:
+        return
+    current = response.request.url
+    target = current.join(response.headers["location"])
+    same_origin = (current.scheme, current.host, current.port) == (
+        target.scheme,
+        target.host,
+        target.port,
+    )
+    secure_upgrade = (
+        current.scheme == "http"
+        and target.scheme == "https"
+        and current.host == target.host
+        and current.port is None
+        and target.port is None
+    )
+    if (
+        (same_origin or secure_upgrade)
+        and (not target.userinfo or target.userinfo == current.userinfo)
+        and (
+            response.request.method in {"GET", "HEAD"}
+            or response.status_code in {307, 308}
+        )
+    ):
+        return
+    raise httpx.HTTPStatusError(
+        "MCP redirect changes the request origin or method",
+        request=response.request,
+        response=response,
+    )
+
+
 class _StreamableHTTPClient(httpx.AsyncClient):
     """Report a failed tool POST to its waiter before the SDK loses the error."""
 
@@ -99,15 +133,33 @@ class _StreamableHTTPClient(httpx.AsyncClient):
     async def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
         # send() returns after HTTPX has finished handling auth, so an OAuth
         # challenge that the auth flow recovers from does not fail the tool.
-        response = await super().send(request, **kwargs)
         status = self._tool_status
+        is_tool_request = False
         if (
             status is not None
             and not status.done()
             and request.method == "POST"
+            and request.headers.get("Content-Type", "").partition(";")[0]
+            == "application/json"
+        ):
+            # SDK-managed redirects rebuild the Request around a ByteStream.
+            # Read the in-memory JSON before sending so content is available
+            # for classifying the final response on both SDK transport paths.
+            try:
+                payload = json.loads(await request.aread())
+            except (ValueError, httpx.StreamError):
+                pass
+            else:
+                is_tool_request = (
+                    isinstance(payload, dict) and payload.get("method") == "tools/call"
+                )
+        response = await super().send(request, **kwargs)
+        if (
+            status is not None
+            and not status.done()
+            and is_tool_request
             and response.is_error
             and response.status_code != 404  # The SDK reports session expiry itself.
-            and json.loads(request.content).get("method") == "tools/call"
         ):
             status.set_result(response.status_code)
         return response
@@ -809,7 +861,11 @@ class MCPClient:
                     auth: httpx.Auth | None = None,
                 ) -> _StreamableHTTPClient:
                     client = _StreamableHTTPClient(
-                        headers=headers, timeout=timeout, auth=auth
+                        headers=headers,
+                        timeout=timeout,
+                        auth=auth,
+                        follow_redirects=True,
+                        event_hooks={"response": [_check_streamable_http_redirect]},
                     )
                     self._streamable_http_client = client
                     return client
