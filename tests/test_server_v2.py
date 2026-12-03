@@ -4,6 +4,7 @@ import random
 import time
 import unittest.mock
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, cast
@@ -5040,6 +5041,201 @@ def test_v2_same_branch_two_session_tools_coalesce_to_one_continuation(
             clear_pending(conversation_id)
 
     assert started_continuations == [(session_b.id, "main")]
+
+
+def _run_failing_tool_worker(
+    v2_conv: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    while_starting: Callable[[str, Any], None] = lambda *_: None,
+    reserved: bool = False,
+) -> tuple[Any, list[BaseException | None]]:
+    """Fail a tool worker's startup after ``while_starting`` ran against its claim.
+
+    Returns the worker's session and the exceptions that ended the thread.
+    """
+    import threading
+
+    import gptme.server.session_step as step_mod
+    from gptme.server.session_models import SessionManager, ToolExecution
+    from gptme.tools import ToolUse
+
+    conversation_id = v2_conv["conversation_id"]
+    session = SessionManager.get_session(v2_conv["session_id"])
+    assert session is not None
+    session.pending_tools["tool-fails"] = ToolExecution(
+        tool_id="tool-fails",
+        tooluse=ToolUse("shell", [], "echo main", call_id="call-fails"),
+        branch="main",
+    )
+    if reserved:
+        session.generating = True
+        session.generating_since = datetime.now(tz=timezone.utc)
+
+    starting = threading.Event()
+    fail_now = threading.Event()
+    thread_errors: list[BaseException | None] = []
+
+    def fail_startup(**_kwargs: object) -> None:
+        starting.set()
+        assert fail_now.wait(timeout=5)
+        raise RuntimeError("startup failed")
+
+    monkeypatch.setattr(step_mod, "prepare_execution_environment", fail_startup)
+    monkeypatch.setattr(
+        threading, "excepthook", lambda args: thread_errors.append(args.exc_value)
+    )
+    worker = step_mod.start_tool_execution(
+        conversation_id,
+        session,
+        "tool-fails",
+        None,
+        "openai/mock-model",
+        ChatConfig(),
+        branch="main",
+        reserved=reserved,
+    )
+    try:
+        assert starting.wait(timeout=3)
+        while_starting(conversation_id, session)
+    finally:
+        fail_now.set()
+        worker.join(timeout=3)
+    assert not worker.is_alive()
+    return session, thread_errors
+
+
+@pytest.mark.parametrize("reserved", [False, True])
+def test_tool_startup_failure_drains_sibling_continuation(
+    v2_conv: dict[str, str], monkeypatch: pytest.MonkeyPatch, reserved: bool
+) -> None:
+    """A reply queued behind a worker's claim starts when that worker dies."""
+    import gptme.server.session_step as step_mod
+    from gptme.server.session_models import PendingToolContinuation, SessionManager
+
+    conversation_id = v2_conv["conversation_id"]
+    sibling = SessionManager.create_session(conversation_id)
+    started: list[tuple[str, str]] = []
+
+    def record_start(_conv_id, session, _model, _workspace, branch="main", **_kwargs):
+        started.append((session.id, branch))
+        return True
+
+    def queue_sibling(conv_id: str, _session: Any) -> None:
+        SessionManager.queue_tool_continuation(
+            conv_id,
+            PendingToolContinuation(
+                session=sibling,
+                model="openai/mock-model",
+                workspace=Path("/tmp"),
+                branch="alt",
+                step_seq=sibling.step_seq,
+            ),
+        )
+        # The worker's claim keeps the conversation busy, so this must wait.
+        assert step_mod._drain_pending_tool_continuations(conv_id) is False
+        assert started == []
+
+    monkeypatch.setattr(step_mod, "_start_step_thread", record_start)
+    retries: list[str] = []
+    monkeypatch.setattr(SessionManager, "retry_deferred_watch_wakes", retries.append)
+    try:
+        session, errors = _run_failing_tool_worker(
+            v2_conv, monkeypatch, while_starting=queue_sibling, reserved=reserved
+        )
+        assert [str(e) for e in errors] == ["startup failed"]
+        assert started == [(sibling.id, "alt")]
+        # The started reply owns the conversation: a wake now would be refused.
+        assert retries == []
+        assert session.generating is False
+        # The failed call stays approvable.
+        assert "tool-fails" in session.pending_tools
+        assert not session._executing_tools
+    finally:
+        SessionManager.remove_session(sibling.id)
+        SessionManager.clear_pending_continuations(conversation_id)
+
+
+def test_tool_startup_failure_retries_deferred_watch_wakes(
+    v2_conv: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no queued reply, wakes refused during the claim are retried."""
+    from gptme.server.session_models import SessionManager
+
+    retries: list[str] = []
+    monkeypatch.setattr(SessionManager, "retry_deferred_watch_wakes", retries.append)
+    _, errors = _run_failing_tool_worker(v2_conv, monkeypatch)
+    assert [str(e) for e in errors] == ["startup failed"]
+    assert retries == [v2_conv["conversation_id"]]
+
+
+def test_tool_startup_failure_releases_reservation(
+    v2_conv: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reserved worker (/rerun) that dies at startup must not wedge the chat."""
+    session, errors = _run_failing_tool_worker(v2_conv, monkeypatch, reserved=True)
+    assert [str(e) for e in errors] == ["startup failed"]
+    assert session.generating is False
+    assert session.generating_since is None
+
+
+def test_tool_startup_failure_survives_failing_wake_retry(
+    v2_conv: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing drain or wake must not replace the worker's own exception."""
+    from gptme.server.session_models import SessionManager
+
+    def fail_retry(_conversation_id: str) -> None:
+        raise OSError("wake failed")
+
+    monkeypatch.setattr(SessionManager, "retry_deferred_watch_wakes", fail_retry)
+    _, errors = _run_failing_tool_worker(v2_conv, monkeypatch)
+    assert [str(e) for e in errors] == ["startup failed"]
+
+
+def test_tool_startup_failure_leaves_newer_generation_alone(
+    v2_conv: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stale worker's failure neither releases nor drains into a newer step."""
+    import gptme.server.session_step as step_mod
+    from gptme.server.session_models import PendingToolContinuation, SessionManager
+
+    conversation_id = v2_conv["conversation_id"]
+    sibling = SessionManager.create_session(conversation_id)
+    started: list[str] = []
+
+    def record_start(_conv_id, session, *_args, **_kwargs):
+        started.append(session.id)
+        return True
+
+    def supersede(conv_id: str, session: Any) -> None:
+        SessionManager.queue_tool_continuation(
+            conv_id,
+            PendingToolContinuation(
+                session=sibling,
+                model="openai/mock-model",
+                workspace=Path("/tmp"),
+                branch="alt",
+                step_seq=sibling.step_seq,
+            ),
+        )
+        with session.step_lock:
+            session.step_seq += 1
+            session.generating = True
+
+    monkeypatch.setattr(step_mod, "_start_step_thread", record_start)
+    try:
+        session, _ = _run_failing_tool_worker(
+            v2_conv, monkeypatch, while_starting=supersede, reserved=True
+        )
+        assert session.generating is True
+        assert started == []
+        assert SessionManager.pop_pending_continuation(conversation_id) is not None
+    finally:
+        with session.step_lock:
+            session.generating = False
+        SessionManager.remove_session(sibling.id)
+        SessionManager.clear_pending_continuations(conversation_id)
 
 
 def test_drain_pending_tool_continuations_releases_reservation_on_dispatch_failure(

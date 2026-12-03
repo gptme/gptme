@@ -2291,6 +2291,10 @@ def start_tool_execution(
         set_workspace_cwd(str(chat_config.workspace))
 
         preclaimed_tool_id: str | None = tool_id if preclaimed else None
+        # Read by the failure handler below, which also runs when startup fails
+        # before the election sets them.
+        start_continuation = False
+        continuation_seq: int | None = None
         try:
             # Prepare execution environment (config, tools, hooks, .env)
             prepare_execution_environment(
@@ -2606,9 +2610,7 @@ def start_tool_execution(
             # Elect exactly one continuation while holding the same lock used to
             # add and remove execution claims. This makes quiescence observation
             # and generation reservation one atomic state transition.
-            start_continuation = False
             queued_continuation = False
-            continuation_seq: int | None = None
             with SessionManager.conversation_lock(conversation_id), session.step_lock:
                 # A worker only owns the current generation epoch while the
                 # ``step_seq`` it captured at queue time is still current.
@@ -2753,6 +2755,18 @@ def start_tool_execution(
                     if session.step_seq == release_seq:
                         session.generating = False
                         session.generating_since = None
+            # This worker's claim made the conversation busy, so a sibling
+            # branch may have queued its reply (or a watch wake was refused)
+            # meanwhile. Nothing else runs on this exit, so start that work
+            # here. Best-effort: never replace the worker's own exception.
+            try:
+                if not _drain_pending_tool_continuations(conversation_id):
+                    SessionManager.retry_deferred_watch_wakes(conversation_id)
+            except Exception:
+                logger.exception(
+                    "Failed to resume queued work after a tool worker failure in %s",
+                    conversation_id,
+                )
             raise
         finally:
             if preclaimed_tool_id is not None:
