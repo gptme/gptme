@@ -113,11 +113,12 @@ package runner is asked to run. In the arguments it masks only credentials: the
 value of a credential flag, the value in a whole argument such as
 ``API_KEY=...`` or ``Authorization: ...``, and URL userinfo and credential-named
 query parameters. A credential flag has a word such as ``token``, ``key``,
-``secret``, ``password``, ``cookie`` or ``authorization`` in its name
-(``--github-token x``, ``--openai-api-key=x``), does not end in a word such as
-``file``, ``path``, ``command`` or ``id``, and does not start with ``no``,
-``skip``, ``disable``, ``require``, ``use``, ``enable``, ``without``, ``allow``
-or ``with``. ``auth`` on its own does not count (``--auth-hook`` is shown).
+``secret``, ``password``, ``cookie`` or ``authorization`` in its name, or ends
+in ``auth`` (``--github-token x``, ``--openai-api-key=x``, ``--basic-auth x``).
+It also does not end in a word such as ``file``, ``path``, ``command`` or
+``id``, and does not start with ``no``, ``skip``, ``disable``, ``require``,
+``use``, ``enable``, ``without``, ``allow`` or ``with``. ``auth`` anywhere else
+does not count (``--auth-hook`` is shown).
 Nothing else inside a longer argument is masked, and neither is the command
 itself, the operand of a code flag such as ``-c`` or ``-e``, or a value
 containing one of ``( ) ; { } | & $`` or a backtick. The preview can

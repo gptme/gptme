@@ -1063,7 +1063,6 @@ _AUTH_SCHEME_RE = re.compile(r"^(?:bearer|basic|token)\s+", re.IGNORECASE)
 # Words break at "-", "_" and camelCase humps.
 _FLAG_RE = re.compile(r"--?([A-Za-z0-9_-]+)")
 _FLAG_WORD_BREAK_RE = re.compile(r"[-_]+|(?<=[a-z0-9])(?=[A-Z])")
-# "auth" alone is too ambiguous: "--auth-hook" and the like can name code
 _CREDENTIAL_WORDS = frozenset(
     "token tokens key apikey secret secrets password passwd pass passphrase pwd "
     "credential credentials bearer pat cookie authorization authtoken accesstoken "
@@ -1131,7 +1130,8 @@ def _is_credential_flag(flag: str) -> bool:
         bool(words)
         and words[0] not in _SWITCH_PREFIXES
         and words[-1] not in _NON_VALUE_SUFFIXES
-        and not _CREDENTIAL_WORDS.isdisjoint(words)
+        # "auth" counts only as the last word: "--auth-hook" can name code
+        and (words[-1] == "auth" or not _CREDENTIAL_WORDS.isdisjoint(words))
     )
 
 
