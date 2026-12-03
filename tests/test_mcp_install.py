@@ -620,6 +620,58 @@ def test_claude_code_remove_error_checks_actual_state(
         assert [c[1] for c in fake_claude()] == ["add-json"]
 
 
+def test_claude_code_refuses_changed_entry_before_remove(
+    isolated_home: Path,
+    fake_claude: Callable[[], list[list[str]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install("claude-code")
+    read_entry = install._claude_code_entry
+    changed = {"type": "stdio", **AGENT_ENTRY, "env": {"TOKEN": "new"}}
+    calls = 0
+
+    def read_then_change(scope: str) -> dict:
+        nonlocal calls
+        entry = read_entry(scope)
+        assert isinstance(entry, dict)
+        calls += 1
+        if calls == 1:
+            (isolated_home / ".claude.json").write_text(
+                json.dumps({"mcpServers": {"gptme": changed}})
+            )
+        return entry
+
+    monkeypatch.setattr(install, "_claude_code_entry", read_then_change)
+    result = _run("install", "--client", "claude-code", "--tools", "read")
+    assert result.exit_code == 1
+    assert "changed meanwhile" in result.output
+    assert _claude_servers(isolated_home)["gptme"] == changed
+    assert [c[1] for c in fake_claude()] == ["add-json"]
+
+
+def test_claude_code_reports_restoration_after_rollback_timeout(
+    isolated_home: Path,
+    fake_claude: Callable[[], list[list[str]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install("claude-code")
+    before = _claude_servers(isolated_home)
+    monkeypatch.setenv("FAKE_CLAUDE_REJECT", "--tools")
+    run_claude = install._claude
+
+    def write_then_timeout(*args: str) -> None:
+        run_claude(*args)
+        if args[0] == "add-json":
+            raise install.InstallError("claude mcp add-json: timed out")
+
+    monkeypatch.setattr(install, "_claude", write_then_timeout)
+    result = _run("install", "--client", "claude-code", "--tools", "read")
+    assert result.exit_code == 1
+    assert "previous entry was restored" in result.output
+    assert "could not be restored" not in result.output
+    assert _claude_servers(isolated_home) == before
+
+
 @pytest.mark.parametrize("installed", ["updated", "previous", "foreign"])
 def test_claude_code_failed_add_checks_actual_entry_before_restore(
     isolated_home: Path,

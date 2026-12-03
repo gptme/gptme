@@ -461,6 +461,10 @@ def _install_claude_code(
             f"The entry in {where} sets environment variables. Update it there, "
             "or run `gptme-util mcp uninstall --client claude-code` first."
         )
+    # Detect intervening edits before remove. Claude has no compare-and-remove
+    # command, so the final check-to-command race cannot be eliminated here.
+    if _claude_code_entry(scope) != existing:
+        raise InstallError(f"The entry in {where} was changed meanwhile. Try again.")
     # add-json refuses a name that exists, so updating means replacing it.
     try:
         _claude("remove", "-s", scope, SERVER_NAME)
@@ -485,6 +489,11 @@ def _install_claude_code(
         try:
             add(existing)
         except InstallError:
+            if _claude_code_entry(scope) == existing:
+                raise InstallError(
+                    f"{e}. The previous entry was restored "
+                    "(confirmed after command error)."
+                ) from e
             raise InstallError(
                 f"{e}. The previous entry was removed and could not be restored: "
                 f"{json.dumps(existing)}"
