@@ -741,7 +741,7 @@ def test_write_terminal_error_retries_briefly_when_prompt_queue_holds_lifecycle_
 
         config = _fake_config(tmp_path)
         monkeypatch.setattr("gptme.config.setup_config_from_cli", lambda **_: config)
-        monkeypatch.setattr("gptme.tools.init_tools", lambda _: [])
+        monkeypatch.setattr("gptme.tools.init_tools", lambda *_, **__: [])
         monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **_: None)
         monkeypatch.setattr("gptme.telemetry.shutdown_telemetry", lambda: None)
 
