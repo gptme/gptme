@@ -291,6 +291,11 @@ from gptme.tools.base import ToolUse
         'find . -name "$API_KEY" -prune -o -print',
         'find . -name "$API_KEY" -exec find {} \\;',
         'find . -exec find . -name "$API_KEY" \\;',
+        # An echo/printf action anywhere keeps the whole-command scan.
+        'find . -exec test -n "$API_KEY" \\; -exec echo ready \\;',
+        'find . -exec cat "$API_KEY" \\; -exec echo ready \\;',
+        "find . -maxdepth 0 -exec echo r \\; -name x -exec true $';' -exec echo \"$API_KEY\" \\;",
+        'find . -exec echo r \\; -name "$API_KEY" -exec ls -d {} \\;',
         "watch --interval 1 env",
         "taskset --cpu-list 0 env",
         'bash --rcfile "$(printenv)" 2>&1 <<< : <<< :',
@@ -446,8 +451,6 @@ def test_credential_output_is_blocked(command, monkeypatch):
         "zsh -c 'setopt extendedglob'",
         "zsh -c 'unsetopt xtrace'",
         "find . -maxdepth 0 -exec true \\; -exec echo hi \\;",
-        'find . -exec test -n "$API_KEY" \\; -exec echo ready \\;',
-        'find . -exec test -n "$API_KEY" \\; -exec echo {} \\;',
         'find . -name "$API_KEY" -exec true \\;',
         'find . -name "$API_KEY" -delete',
         'find . -print -name "$API_KEY"',
@@ -455,18 +458,18 @@ def test_credential_output_is_blocked(command, monkeypatch):
         'find . -name "${#API_KEY}" -print',
         'find . -name "{a,b}" -exec test -n "$API_KEY" \\;',
         'find . -name \\{a,b} -exec test -n "$API_KEY" \\;',
-        'find "$HOME" -exec test -n "$API_KEY" \\; -exec echo {} \\;',
+        'find "$HOME" -exec test -n "$API_KEY" \\; -print',
         "find . -name {a,b} -exec echo {} \\;",
-        'find . -exec printf "%s" ready \\; -exec test -z "$API_KEY" \\;',
-        'env A=1 find . -exec test -n "$API_KEY" \\; -execdir echo ready {} +',
-        'find . -name -exec -exec test -n "$API_KEY" \\; -exec echo ready \\;',
-        'find . -path -printf -exec test -n "$API_KEY" \\; -exec echo ready \\;',
-        'find . -fprintf /dev/null -exec -exec test -n "$API_KEY" \\; -exec echo ready \\;',
+        'find . -print -exec test -z "$API_KEY" \\;',
+        'env A=1 find . -exec test -n "$API_KEY" \\; -print',
+        'find . -name -exec -exec test -n "$API_KEY" \\; -print',
+        'find . -path -printf -exec test -n "$API_KEY" \\; -print',
+        'find . -fprintf /dev/null -exec -exec test -n "$API_KEY" \\; -print',
         'find . -printf "%p\\n" -exec test -n "$API_KEY" \\;',
         'find . -fprintf /dev/null "%p\\n" -exec test -n "$API_KEY" \\;',
-        'find . ! -fstype -name -exec test -n "$API_KEY" \\; -exec echo ready \\;',
-        'find . -exec find . -exec test -n "$API_KEY" {} + -exec echo ready {} + \\;',
-        'find . -execdir sudo find . -name "$API_KEY" -exec true {} + -exec echo ready {} + \\;',
+        'find . ! -fstype -name -exec test -n "$API_KEY" \\; -print',
+        'find . -exec find . -exec test -n "$API_KEY" {} + -print \\;',
+        'find . -execdir sudo find . -name "$API_KEY" -exec true {} + -print \\;',
         'find . -maxdepth 0 -exec test -n "$API_KEY" \\;',
         'find . -maxdepth 0 -ok true {} \\; -exec test -n "$API_KEY" \\;',
         "watch --interval 1 echo hi",
@@ -598,14 +601,14 @@ def test_find_exec_command_position_secrets_are_credential_output(
 @pytest.mark.parametrize(
     "command",
     [
-        'env -C /tmp find . -exec test -n "$API_KEY" \\; -exec echo ready \\;',
-        'nice -n 5 find . -exec test -n "$API_KEY" \\; -exec echo ready \\;',
+        'env -C /tmp find . -exec test -n "$API_KEY" \\; -print',
+        'nice -n 5 find . -exec test -n "$API_KEY" \\; -print',
         'env A="${#API_KEY}" find . -exec echo ready \\;',
-        'find . -exec env A=1 test -n "$API_KEY" \\; -exec echo ready \\;',
-        'find . -exec nice -n 5 test -n "$API_KEY" \\; -exec echo ready \\;',
+        'find . -exec env A=1 test -n "$API_KEY" \\; -print',
+        'find . -exec nice -n 5 test -n "$API_KEY" \\; -print',
     ],
 )
-def test_find_wrappers_without_secrets_keep_the_narrow_check(
+def test_find_wrappers_without_secrets_are_allowed(
     command: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")

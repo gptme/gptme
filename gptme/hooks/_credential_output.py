@@ -757,17 +757,21 @@ def _find_action_ranges(args: list[str]) -> list[tuple[str, int, int]]:
     return spans
 
 
-def _find_exec_ranges(args: list[str]) -> list[tuple[int, int]]:
-    """Return argv slices for the commands in `find` execution actions."""
-    return [
-        (start, end)
-        for action, start, end in _find_action_ranges(args)
-        if action in _FIND_EXEC_ACTIONS
-    ]
-
-
 def _find_exec_commands(args: list[str]) -> list[list[str]]:
-    return [args[start:end] for start, end in _find_exec_ranges(args)]
+    """Return the command of every `find -exec ... ;` (or `+`) action."""
+    commands: list[list[str]] = []
+    index = 0
+    while index < len(args):
+        if args[index] in {"-exec", "-execdir", "-ok", "-okdir"}:
+            command: list[str] = []
+            index += 1
+            while index < len(args) and args[index] not in {";", "+"}:
+                command.append(args[index])
+                index += 1
+            if command:
+                commands.append(command)
+        index += 1
+    return commands
 
 
 def _find_output_positions(args: list[str]) -> list[int]:
@@ -1351,6 +1355,38 @@ def _find_print_arguments(args: list[str], arguments: list["Node"]) -> list["Nod
     return printed
 
 
+def _find_action_command_reason(
+    args: list[str], depth: int, shell: str, piped: bool
+) -> str | None:
+    """Check `find` actions as its grammar splits them, past data like `-name -exec`."""
+    for action, start, end in _find_action_ranges(args):
+        if action not in _FIND_EXEC_ACTIONS:
+            continue
+        command = _unwrap(args[start:end], keep_find=True)
+        if command and PurePosixPath(command[0]).name == "find":
+            reason = _find_action_command_reason(command[1:], depth, shell, piped)
+        else:
+            reason = _command_reason(command, depth, shell, piped)
+        if reason:
+            return reason
+    return None
+
+
+def _find_reason(
+    node: "Node", raw_words: list[str], depth: int, shell: str, piped: bool
+) -> str | None:
+    """Extra `find` checks on top of the whole-command scan: they only add refusals."""
+    words = _unwrap(raw_words, keep_find=True)
+    if not words or PurePosixPath(words[0]).name != "find":
+        return None
+    if reason := _find_action_command_reason(words[1:], depth, shell, piped):
+        return reason
+    arguments = node.children_by_field_name("argument")
+    if _prints_secret_expansion(_find_print_arguments(words[1:], arguments)):
+        return _REASON
+    return None
+
+
 def _plain_template(template: list[str]) -> bool:
     """True when a parallel template is one ordinary command with data inputs."""
     text = " ".join(template)
@@ -1539,9 +1575,7 @@ def credential_output_reason(
             if raw_words and PurePosixPath(raw_words[0]).name == "env":
                 if any(arg.startswith("BASH_XTRACEFD=") for arg in raw_words[1:]):
                     return _REASON
-            outer = _unwrap(raw_words, keep_find=True)
-            is_find = bool(outer) and PurePosixPath(outer[0]).name == "find"
-            words = _unwrap(outer) if is_find else outer
+            words = _unwrap(raw_words)
             ordered_redirects = sorted(
                 [*node.named_children, *redirects], key=lambda child: child.start_byte
             )
@@ -1550,17 +1584,22 @@ def credential_output_reason(
             )
             if reason := _command_reason(words, depth, shell, feeds_code):
                 return reason
-            arguments = node.children_by_field_name("argument")
-            if is_find:
-                print_args = _find_print_arguments(outer[1:], arguments)
-            elif words and PurePosixPath(words[0]).name in {"echo", "printf"}:
-                print_args = arguments
-            else:
-                print_args = []
-            if _parallel_may_print(raw_words):
-                print_args = arguments
-            if _prints_secret_expansion(print_args):
-                return _REASON
+            # A find with several actions stays one `find` word; each action is
+            # a command of its own, so `-exec echo "$API_KEY" \\; -exec true \\;`
+            # still prints the value.
+            actions = (
+                [_unwrap(action) for action in _find_exec_commands(words[1:])]
+                if words and PurePosixPath(words[0]).name == "find"
+                else [words]
+            )
+            if any(
+                action and PurePosixPath(action[0]).name in {"echo", "printf"}
+                for action in actions
+            ) or _parallel_may_print(raw_words):
+                if _prints_secret_expansion(node.children_by_field_name("argument")):
+                    return _REASON
+            if reason := _find_reason(node, raw_words, depth, shell, feeds_code):
+                return reason
             span = (node.start_byte, node.end_byte, node.type)
             if span not in herestring_overridden:
                 if reason := _herestring_reason(node, words, depth):
