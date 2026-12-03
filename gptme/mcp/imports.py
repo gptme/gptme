@@ -1063,16 +1063,21 @@ _AUTH_SCHEME_RE = re.compile(r"^(?:bearer|basic|token)\s+", re.IGNORECASE)
 # Words break at "-", "_" and camelCase humps.
 _FLAG_RE = re.compile(r"--?([A-Za-z0-9_-]+)")
 _FLAG_WORD_BREAK_RE = re.compile(r"[-_]+|(?<=[a-z0-9])(?=[A-Z])")
+# "auth" alone is too ambiguous: "--auth-hook" and the like can name code
 _CREDENTIAL_WORDS = frozenset(
-    "token key apikey secret password passwd pass pwd credential credentials "
-    "bearer pat auth".split()
+    "token tokens key apikey secret secrets password passwd pass passphrase pwd "
+    "credential credentials bearer pat cookie authorization authtoken accesstoken "
+    "clientsecret".split()
 )
 _NON_VALUE_SUFFIXES = frozenset(
     # "header": the value is a whole header, which is matched as a labelled pair
     "command cmd file path dir url uri env var name id type mode header helper".split()
 )
-# a switch turning something off ("--no-auth") takes no value
-_NEGATIONS = frozenset({"no", "skip", "disable"})
+# a flag starting with one of these is a switch ("--no-token", "--with-token")
+# and takes no value
+_SWITCH_PREFIXES = frozenset(
+    "no skip disable require use enable without allow with".split()
+)
 # the argument after one of these is code ("-lc" and "-Ic" end in "-c")
 _CODE_FLAG_RE = re.compile(r"-[A-Za-z]{0,3}c|-e|-r|--eval|eval")
 # ... except that "-e" sets an environment variable for these
@@ -1124,7 +1129,7 @@ def _is_credential_flag(flag: str) -> bool:
     words = [w.lower() for w in _FLAG_WORD_BREAK_RE.split(m[1]) if w]
     return (
         bool(words)
-        and words[0] not in _NEGATIONS
+        and words[0] not in _SWITCH_PREFIXES
         and words[-1] not in _NON_VALUE_SUFFIXES
         and not _CREDENTIAL_WORDS.isdisjoint(words)
     )
