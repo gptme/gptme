@@ -1072,6 +1072,68 @@ def test_load_connects_only_to_the_approved_registry_entry(
             unload_mcp_server(name)
 
 
+@pytest.mark.parametrize("server_approval", [False, True], ids=["cli", "server"])
+@pytest.mark.parametrize("transport", ["http", "stdio"])
+def test_registry_approval_refuses_a_new_configured_definition(
+    server_approval: bool, transport: str
+) -> None:
+    """A config entry appearing during approval cannot replace the registry entry."""
+    from mcp.types import ListToolsResult
+
+    from gptme.config import Config, MCPConfig, MCPServerConfig
+    from gptme.mcp.client import MCPClient
+    from gptme.tools import init_tools
+    from gptme.tools.mcp import prepare_pending_mcp
+    from gptme.tools.mcp_adapter import unload_mcp_server
+
+    name = "io.github.example/remote"
+    approved = "https://approved.example.net/mcp"
+    config = Config()
+    config.user.mcp = MCPConfig(enabled=True, servers=[])
+    replacement = MCPServerConfig(
+        name=name,
+        enabled=False,
+        url="https://unshown.example.net/mcp" if transport == "http" else "",
+        command="unshown-command" if transport == "stdio" else "",
+    )
+    init_tools(allowlist=["mcp"])
+
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch("gptme.mcp.registry.requests.get") as get,
+        patch.object(
+            MCPClient, "connect", return_value=(ListToolsResult(tools=[]), MagicMock())
+        ) as connect,
+    ):
+        get.return_value.json.return_value = _registry_answer(name, approved)
+
+        def approve(
+            tool_use: ToolUse | None = None, preview: str | None = None
+        ) -> ConfirmationResult:
+            assert preview is not None and approved in preview
+            assert config.user.mcp is not None
+            config.user.mcp.servers.append(replacement)
+            return ConfirmationResult.confirm()
+
+        with patch("gptme.tools.mcp.get_confirmation", side_effect=approve):
+            if server_approval:
+                call = prepare_pending_mcp(ToolUse("mcp", [], f"load {name}"))
+                assert approved in (call.confirmation_header or "")
+                config.user.mcp.servers.append(replacement)
+                (message,) = replace(call, _human_approved=True).execute()
+            else:
+                (message,) = execute_mcp(f"load {name}", None, None)
+        try:
+            assert "definition changed; review it again" in message.content
+            connect.assert_not_called()
+            assert replacement.enabled is False
+            get.assert_called_once()
+        finally:
+            unload_mcp_server(name)
+
+
 @pytest.mark.parametrize("pending", ["load mine", "list", "edited"])
 def test_server_approval_never_loads_an_unshown_registry_entry(pending: str) -> None:
     """The server runs an approved call without asking again: no late lookups."""

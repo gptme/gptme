@@ -799,6 +799,15 @@ def load_mcp_server(
             from_import = imported.source
             substituted = imported.substituted
 
+    # Approval of a registry entry cannot authorize a configured/imported
+    # definition that appeared while the person was reviewing the destination.
+    if (
+        registry_resolution is not None
+        and registry_resolution.info is not None
+        and server_config is not None
+    ):
+        return f"Server '{name}' was not loaded: definition changed; review it again."
+
     # A fully-specified override (command or url) is enough to invent a
     # session-local server. Do that before a registry lookup so the documented
     # ``load my-server\n{"command": "uvx", "args": [...]}`` path works for a
