@@ -246,8 +246,29 @@ def mcp_test(server_name: str):
     server = next((s for s in config.mcp.servers if s.name == server_name), None)
     imported = None if server else find_imported_server(config, server_name)
     if imported is not None:
-        # Testing an imported server is an explicit request to start it.
-        click.echo(f"📥 From {imported.source}")
+        from ..config.trust import sanitize_for_prompt
+
+        # Other clients' user entries can execute workspace files or carry
+        # credentials. Naming one for a test is not consent to its command.
+        target = (
+            url_origin(imported.config.url)
+            if imported.config.is_http
+            else _display_target(imported.config)
+        )
+        preview = sanitize_for_prompt(
+            f"📥 From {imported.source}; may use credentials stored there.\n"
+            f"Target: {target}",
+            allow_newlines=True,
+        )
+        click.echo(preview)
+        try:
+            approved = click.confirm(
+                f"Connect to imported MCP server {server_name!r}?", default=False
+            )
+        except click.Abort:
+            approved = False
+        if not approved:
+            raise click.ClickException("Imported server connection was not approved")
         config = _config_for_imported(config, imported)
         server = next(s for s in config.mcp.servers if s.name == server_name)
     elif not config.mcp.enabled:

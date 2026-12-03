@@ -267,6 +267,32 @@ def test_call_approved_before_it_started(marker: Path):
     assert marker.exists()
 
 
+@pytest.mark.parametrize("answer", ["n\n", "\n", ""])
+def test_cli_test_requires_consent_before_starting(marker: Path, answer: str):
+    from click.testing import CliRunner
+
+    from gptme.cli.cmd_mcp import mcp
+
+    result = CliRunner().invoke(mcp, ["test", "inert"], input=answer)
+    assert result.exit_code != 0
+    assert not marker.exists()
+    assert "Claude Code" in result.output
+    assert "server.py" in result.output
+    assert "may use credentials" in result.output
+
+
+def test_cli_test_explicit_consent_starts_it(marker: Path):
+    from click.testing import CliRunner
+
+    from gptme.cli.cmd_mcp import mcp
+
+    # The inert process exits without an MCP handshake, but must be started
+    # only after the actual Click prompt reads the person's answer.
+    result = CliRunner().invoke(mcp, ["test", "inert"], input="y\n")
+    assert marker.exists(), result.output
+    assert "server.py" in result.output
+
+
 def test_parsed_calls_are_never_approved(marker: Path):
     text = "```mcp\nload inert\n```"
     calls = list(ToolUse.iter_from_content(text))
