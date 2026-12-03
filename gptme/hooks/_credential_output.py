@@ -1228,8 +1228,6 @@ def _prints_secret_expansion(arguments: list["Node"]) -> bool:
 
 def _find_print_arguments(args: list[str], arguments: list["Node"]) -> list["Node"]:
     spans = _find_action_ranges(args)
-    if not spans:
-        return []
     # Wrappers can remove a prefix; the find operands still form a suffix of
     # the outer argv. If the AST and lexer disagree, retain the broad check.
     operands = arguments[-len(args) :]
@@ -1241,9 +1239,27 @@ def _find_print_arguments(args: list[str], arguments: list["Node"]) -> list["Nod
             return arguments
     except ValueError:
         return arguments
-    printed: list[Node] = []
+    # Starting paths can appear in both output and diagnostics. Unclassified
+    # words may also be repeated in syntax errors. Only exclude known spans,
+    # then put back operands that find itself can disclose (including errors).
+    covered = {index for _, start, end in spans for index in range(start, end)}
+    printed = [node for index, node in enumerate(operands) if index not in covered]
+    silent_patterns = {
+        "-name",
+        "-iname",
+        "-path",
+        "-ipath",
+        "-wholename",
+        "-iwholename",
+        "-lname",
+        "-ilname",
+    }
     for primary, start, end in spans:
-        if primary in _FIND_PRINTING_ACTIONS:
+        if primary not in _FIND_EXEC_ACTIONS and primary not in silent_patterns:
+            # Numeric, identity, reference-file and regex operands can all be
+            # quoted in error messages, even with no printing action.
+            printed.extend(operands[start:end])
+        elif primary in _FIND_PRINTING_ACTIONS:
             printed.extend(operands[start:end])
         elif primary in _FIND_EXEC_ACTIONS:
             action = _unwrap(args[start:end], keep_find=True)

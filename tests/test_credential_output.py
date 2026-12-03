@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -459,6 +460,51 @@ def test_credential_output_is_blocked(command, monkeypatch):
 def test_benign_commands_are_not_credential_output(command, monkeypatch):
     monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
     assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'find "$API_KEY" -maxdepth 0 -exec echo {} \\;',
+        'find "$API_KEY" -maxdepth 0 -exec true \\;',
+        'find "$API_KEY"',
+        'env A=1 find "$API_KEY" -exec echo {} \\;',
+        'find . -user "x$API_KEY" -exec echo ready \\;',
+        'find . -type "$API_KEY" -exec echo ready \\;',
+        'find . -perm "$API_KEY" -exec echo ready \\;',
+        'find . -mtime "$API_KEY" -exec echo ready \\;',
+        'find . -maxdepth "$API_KEY" -exec echo ready \\;',
+        'find . -newer "$API_KEY" -exec echo ready \\;',
+        'find . -newermt "$API_KEY" -exec echo ready \\;',
+        'find . -regex "[$API_KEY" -exec echo ready \\;',
+        'find . -exec find "$API_KEY" -exec echo {} + \\;',
+    ],
+)
+def test_find_paths_and_diagnostic_operands_are_credential_output(
+    command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
+
+
+@pytest.mark.parametrize("mode", ["path", "missing", "user", "regex"])
+def test_find_discloses_synthetic_operands(mode: str, tmp_path: Path) -> None:
+    """Check real find semantics without expanding or executing any live secret."""
+    marker = "gptme-synthetic-operand-96114d770b44"
+    if mode == "path":
+        path = tmp_path / marker
+        path.mkdir()
+        args = [str(path), "-maxdepth", "0", "-exec", "echo", "{}", ";"]
+    elif mode == "missing":
+        args = [str(tmp_path / marker), "-exec", "true", ";"]
+    elif mode == "user":
+        args = [str(tmp_path), "-user", marker, "-exec", "echo", "ready", ";"]
+    else:
+        args = [str(tmp_path), "-regex", "[" + marker, "-exec", "echo", "ready", ";"]
+    result = subprocess.run(
+        ["find", *args], capture_output=True, text=True, check=False
+    )
+    assert marker in result.stdout + result.stderr
 
 
 @pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh not installed")
