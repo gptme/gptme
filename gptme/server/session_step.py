@@ -496,16 +496,42 @@ def _close_revoked_calls(
     Nothing may separate a call from its result, so it has to be answered
     before the next user turn. Caller holds ``conversation_lock``.
     """
+    owners = SessionManager.get_sessions_for_conversation(conversation_id)
+    timestamps = {
+        timestamp
+        for owner in owners
+        if owner.interrupted or owner._unregistered_tool_branch == branch
+        for timestamp in [owner._tool_reply_timestamps.get(branch)]
+        if timestamp is not None
+    }
+    if timestamps:
+        for timestamp in sorted(timestamps):
+            _close_revoked_reply(conversation_id, session, branch, timestamp)
+    else:
+        _close_revoked_reply(conversation_id, session, branch, None)
+    for owner in owners:
+        owner._tool_reply_timestamps.pop(branch, None)
+
+
+def _close_revoked_reply(
+    conversation_id: str,
+    session: ConversationSession,
+    branch: str,
+    timestamp: datetime | None,
+) -> None:
     manager = LogManager.load(conversation_id, branch=branch, lock=False)
     # TURN_POST hooks can append user-role context before tools are registered.
     # The revoked reply still needs its results; unlike CLI resume, a trailing
     # user message here is not evidence that the tool turn has already ended.
-    messages = list(manager.log.messages)
+    messages = list(
+        manager.full_log.messages if timestamp is not None else manager.log.messages
+    )
     assistant_index = next(
         (
             i
             for i in range(len(messages) - 1, -1, -1)
             if messages[i].role == "assistant"
+            and (timestamp is None or messages[i].timestamp == timestamp)
             and any(
                 t.call_id
                 for t in ToolUse.iter_from_content(
@@ -517,6 +543,8 @@ def _close_revoked_calls(
         None,
     )
     if assistant_index is None:
+        # An edit/truncate may have removed the pending reply altogether.
+        # Its calls are gone too; never answer a different assistant in its place.
         return
     assistant = messages[assistant_index]
     ordered_ids = [
@@ -546,7 +574,7 @@ def _close_revoked_calls(
         )
         for call_id in call_ids
     ]
-    if user_index is None:
+    if user_index is None and timestamp is None:
         for result in interrupted_results:
             _append_and_notify(manager, session, result)
     else:
@@ -592,7 +620,7 @@ def _close_revoked_calls(
             conversation_id,
             {
                 "type": "conversation_edited",
-                "index": user_index,
+                "index": user_index if user_index is not None else assistant_index + 1,
                 "truncated": False,
                 "log": log_dict.get("log", []),
                 "branches": log_dict.get("branches", {}),
@@ -2140,6 +2168,10 @@ def step(
             # and auto-naming finish and pending_tools is populated below.
             if tooluses:
                 session._unregistered_tool_branch = branch
+            if any(tool.call_id for tool in tooluses):
+                session._tool_reply_timestamps[branch] = msg.timestamp
+            else:
+                session._tool_reply_timestamps.pop(branch, None)
             _append_and_notify(manager, session, msg)
 
         # Trigger GENERATION_POST hooks (as the CLI loop does after `reply()`).
@@ -2594,6 +2626,13 @@ def start_tool_execution(
                             tool_exec.step_seq
                         )
                         session._executing_tool_branches[current_tool_id] = branch
+                        if (
+                            tool_exec.tooluse.call_id
+                            and tool_exec.assistant_msg_timestamp
+                        ):
+                            session._tool_reply_timestamps[branch] = (
+                                tool_exec.assistant_msg_timestamp
+                            )
                         if preclaimed_tool_id == current_tool_id:
                             preclaimed_tool_id = None
                     elif preclaimed_tool_id == current_tool_id:
@@ -2855,6 +2894,14 @@ def start_tool_execution(
                         session._executing_tool_epochs.pop(claimed_tool_id, None)
                         session._executing_tool_branches.pop(claimed_tool_id, None)
                         session._revoked_tools.discard(claimed_tool_id)
+                        if (
+                            session.step_seq == my_seq
+                            and not session._executing_tools
+                            and not session.pending_tools
+                            and branch not in session._failed_cleanup_branches
+                            and session._unregistered_tool_branch != branch
+                        ):
+                            session._tool_reply_timestamps.pop(branch, None)
 
             # Compact after tool results, before the continuation provider call.
             # Serialize with the same conversation lock as tool-result appends

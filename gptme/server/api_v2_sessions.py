@@ -1760,6 +1760,11 @@ def api_conversation_interrupt(conversation_id: str):
                     )
                     revoked_branches.update(sess._executing_tool_branches.values())
                     revoked_branches.update(sess._failed_cleanup_branches)
+                    for tool in sess.pending_tools.values():
+                        if tool.tooluse.call_id and tool.assistant_msg_timestamp:
+                            sess._tool_reply_timestamps[tool.branch] = (
+                                tool.assistant_msg_timestamp
+                            )
                     sess.pending_tools.clear()
                     sess.checkpoint_needs_continuation = False
         for branch in revoked_branches:

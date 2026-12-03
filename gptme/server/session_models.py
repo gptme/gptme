@@ -178,6 +178,11 @@ class ConversationSession(BaseSession):
     # Saved reply whose calls are not registered yet (post-generation hooks and
     # auto-naming may block). Guard with step_lock, like reply commit/registration.
     _unregistered_tool_branch: str | None = None
+    # Identity of the generated native-call reply on each branch. Hooks can add
+    # their own assistant messages before registration, so log position is not
+    # reply identity. Retain across failed cleanup retries; retire once the
+    # current batch drains or cleanup succeeds.
+    _tool_reply_timestamps: dict[str, datetime] = field(default_factory=dict)
     # Failed interrupt cleanup outlives pending/finished workers. Retry via
     # interrupt before allowing another generation into the conversation.
     _failed_cleanup_branches: set[str] = field(default_factory=set)
