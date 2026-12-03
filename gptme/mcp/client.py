@@ -52,6 +52,8 @@ logger = logging.getLogger(__name__)
 
 # Bound close() waits for the in-flight operation and for transport teardown.
 MCP_CLOSE_TIMEOUT_S = 5.0
+# The session DELETE is a courtesy to the server; never let it hold up a close.
+MCP_SESSION_DELETE_TIMEOUT_S = 2.0
 _T = TypeVar("_T")
 _Connection = tuple[types.ListToolsResult, ClientSession]
 
@@ -654,6 +656,12 @@ class MCPClient:
         # stdio read stream; its writer closes when the server's stdout hits EOF.
         self._read_stream: Any = None
         self._streamable_http_client: _StreamableHTTPClient | None = None
+        # What ending a streamable-HTTP session needs: (url, headers, auth,
+        # session id getter), and the protocol version the server agreed to.
+        self._http_session: (
+            tuple[str, dict, httpx.Auth | None, Callable[[], str | None]] | None
+        ) = None
+        self._http_protocol_version: str | None = None
         # An uncertain call is never replayed; the next independent call can
         # safely reconnect before sending anything on this failed session.
         self._tool_transport_failed = False
@@ -765,6 +773,46 @@ class MCPClient:
                 task.cancel()
             raise
 
+    async def _terminate_http_session(self) -> None:
+        """Tell a streamable-HTTP server that this session is over.
+
+        The SDK sends the DELETE from inside its own teardown, so it is lost
+        whenever the transport already failed (a 4xx/5xx on a tool call, a
+        dropped stream): that failure cancels the task group the DELETE would
+        run in, and closes the HTTP client with it. Send it from here instead,
+        on a fresh client, once per session. Best effort: any failure is logged
+        and ignored.
+        """
+        session, self._http_session = self._http_session, None
+        if session is None:
+            return
+        url, headers, auth, get_session_id = session
+        session_id = get_session_id()
+        if not session_id:
+            return
+        # A failed OAuth flow means the credentials were rejected; the DELETE
+        # would only restart the consent flow while the client is closing.
+        if self._oauth_provider is not None and self._oauth_provider.last_error:
+            return
+        headers = {**headers, "mcp-session-id": session_id}
+        if self._http_protocol_version:
+            headers["mcp-protocol-version"] = self._http_protocol_version
+        try:
+            async with asyncio.timeout(MCP_SESSION_DELETE_TIMEOUT_S):
+                # No redirects: the DELETE is a courtesy and carries credentials.
+                async with httpx.AsyncClient(
+                    headers=headers,
+                    auth=auth,
+                    timeout=MCP_SESSION_DELETE_TIMEOUT_S,
+                    follow_redirects=False,
+                ) as client:
+                    await client.delete(url)
+        except Exception:
+            logger.debug(
+                "MCP session DELETE failed",
+                exc_info=not needs_scrub(self._server_name),
+            )
+
     async def _close_stack(self) -> None:
         if self.stack is not None:
             stack, self.stack = self.stack, None
@@ -772,6 +820,10 @@ class MCPClient:
                 await stack.aclose()
 
     async def _close_connection(self) -> None:
+        # From this task, not the connection task: a transport failure cancels
+        # the scope the connection task runs in, and a DELETE sent there is
+        # cancelled before it leaves.
+        await self._terminate_http_session()
         if self._connection_task is None:
             await self._close_stack()
             return
@@ -909,6 +961,8 @@ class MCPClient:
         """Set up HTTP connection and maintain it"""
         self._read_stream = None
         self._streamable_http_client = None
+        self._http_session = None
+        self._http_protocol_version = None
         self.stack = AsyncExitStack()
         await self.stack.__aenter__()
 
@@ -941,9 +995,12 @@ class MCPClient:
                         headers=headers,
                         auth=auth,
                         httpx_client_factory=httpx_client_factory,
+                        # _terminate_http_session() ends the session instead.
+                        terminate_on_close=False,
                     )
                 )
-                read, write, _ = transport
+                read, write, get_session_id = transport
+                self._http_session = (url, dict(headers), auth, get_session_id)
 
             csession = ClientSession(
                 read,
@@ -957,9 +1014,10 @@ class MCPClient:
             if not self.session:
                 raise RuntimeError("Failed to initialize session")
 
-            await asyncio.wait_for(
+            initialized = await asyncio.wait_for(
                 self.session.initialize(), timeout=_initialize_timeout(auth)
             )
+            self._http_protocol_version = str(initialized.protocolVersion)
             tools = await asyncio.wait_for(self.session.list_tools(), timeout=10.0)
             self.tools = tools
 

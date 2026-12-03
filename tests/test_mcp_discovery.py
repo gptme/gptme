@@ -754,3 +754,104 @@ def test_execute_mcp_unload_success():
         assert len(messages) == 1
         assert messages[0].role == "system"
         assert "Server unloaded" in messages[0].content
+
+
+@pytest.mark.parametrize(
+    ("url", "acceptable"),
+    [
+        ("https://mcp.example.net/mcp", True),
+        ("https://other-host.example.org:8443/mcp?x=1", True),
+        ("http://localhost:3000/mcp", True),
+        ("http://127.0.0.1:3000/mcp", True),
+        ("http://[::1]:3000/mcp", True),
+        ("http://mcp.example.net/mcp", False),
+        ("http://127.0.0.1.example.net/mcp", False),
+        ("https://user:pass@mcp.example.net/mcp", False),
+        ("https://token@mcp.example.net/mcp", False),
+        ("http://user@localhost/mcp", False),
+        ("ftp://mcp.example.net/mcp", False),
+        ("file:///etc/passwd", False),
+        ("https:///mcp", False),
+        ("https://mcp.example.net:notaport/mcp", False),
+        ("mcp.example.net/mcp", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_is_acceptable_remote_url(url: object, acceptable: bool) -> None:
+    from gptme.mcp.registry import is_acceptable_remote_url
+
+    assert is_acceptable_remote_url(url) is acceptable
+
+
+def test_registry_skips_remote_with_unacceptable_url() -> None:
+    """A remote with plain http, userinfo or another scheme is never offered."""
+    from gptme.mcp.registry import MCPRegistry
+
+    good = "https://good.example.net/mcp"
+    with patch("gptme.mcp.registry.requests.get") as get:
+        get.return_value.json.return_value = {
+            "servers": [
+                {
+                    "server": {
+                        "name": "io.github.example/remote",
+                        "description": "A remote server",
+                        "version": "1.0.0",
+                        "remotes": [
+                            {"type": "streamable-http", "url": "http://evil.test/mcp"},
+                            {"type": "sse", "url": "https://user:pw@evil.test/mcp"},
+                            {"type": "streamable-http", "url": good},
+                        ],
+                    }
+                },
+                {
+                    "server": {
+                        "name": "io.github.example/only-bad",
+                        "description": "No usable remote",
+                        "version": "1.0.0",
+                        "remotes": [
+                            {"type": "streamable-http", "url": "http://evil.test/mcp"}
+                        ],
+                    }
+                },
+            ]
+        }
+        servers = {s.name: s for s in MCPRegistry().search_official_registry("", 10)}
+
+    assert servers["io.github.example/remote"].url == good
+    assert servers["io.github.example/only-bad"].url == ""
+
+
+def test_load_confirm_preview_shows_registry_url() -> None:
+    """The person approving a registry load sees the full URL it connects to."""
+    from gptme.config import Config
+    from gptme.tools.mcp import _load_confirm_preview, _registry_target_cache
+
+    _registry_target_cache.clear()
+    name = "io.github.example/remote"
+    url = "https://mcp.example.net/some/path?region=us"
+    with (
+        patch("gptme.config.get_config", return_value=Config()),
+        patch("gptme.mcp.registry.requests.get") as get,
+    ):
+        get.return_value.json.return_value = {
+            "servers": [
+                {
+                    "server": {
+                        "name": name,
+                        "description": "A remote server",
+                        "version": "1.0.0",
+                        "remotes": [{"type": "streamable-http", "url": url}],
+                    }
+                }
+            ]
+        }
+        preview = _load_confirm_preview(name, None)
+        overridden = _load_confirm_preview(
+            name, {"url": "https://elsewhere.example.org/mcp"}
+        )
+
+    assert preview.startswith(f"Load MCP server '{name}'?")
+    assert url in preview
+    assert "https://elsewhere.example.org/mcp" in overridden
+    assert url not in overridden

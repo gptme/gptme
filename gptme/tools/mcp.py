@@ -16,6 +16,7 @@ Once loaded, server tools are available as ``<server-name>.<tool-name>``.
 """
 
 import json
+import time
 from collections.abc import Generator, Iterable
 from dataclasses import replace
 from logging import getLogger
@@ -32,6 +33,7 @@ from .base import (
     get_current_tool_use,
 )
 from .mcp_adapter import (
+    _get_registry,
     add_mcp_root,
     disable_mcp_elicitation,
     enable_mcp_elicitation,
@@ -222,7 +224,48 @@ def _load_confirm_preview(name: str, config_override: Any) -> str:
             preview += f"\nOverride: {json.dumps(config_override)}"
     if launch := describe_launch(get_config(), name, config_override):
         preview += f"\n{launch}"
+    elif registry_target := _registry_load_target(name, config_override):
+        preview += f"\n{registry_target}"
     return sanitize_for_prompt(preview, allow_newlines=True)
+
+
+# A load is previewed up to twice (the pending call, then its confirmation);
+# reuse one registry lookup for both.
+_REGISTRY_TARGET_TTL_S = 30.0
+_registry_target_cache: dict[str, tuple[float, str | None]] = {}
+
+
+def _registry_load_target(name: str, config_override: Any) -> str | None:
+    """Where loading ``name`` would connect, when it comes from a registry.
+
+    A server that is neither configured nor imported is started from a registry
+    entry the user has not seen. Show the full remote URL (registry URLs are
+    https without userinfo, see ``is_acceptable_remote_url``) so the host is
+    visible at the point of approval.
+    """
+    from ..config import get_config
+
+    override = config_override if isinstance(config_override, dict) else {}
+    if any(s.name == name for s in get_config().mcp.servers):
+        return None
+    if isinstance(override.get("url"), str) and override["url"]:
+        return f"URL: {override['url']}"
+    if override.get("command"):
+        return None
+    now = time.monotonic()
+    cached = _registry_target_cache.get(name)
+    if cached is None or now - cached[0] > _REGISTRY_TARGET_TTL_S:
+        try:
+            info = _get_registry().get_server_details(name)
+        except Exception:
+            return None
+        target = (
+            f"Registry server '{info.name}' connects to: {info.url}"
+            if info is not None and info.url
+            else None
+        )
+        cached = _registry_target_cache[name] = (now, target)
+    return cached[1]
 
 
 def prepare_pending_mcp(call: ToolUse) -> ToolUse:

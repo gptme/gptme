@@ -679,7 +679,8 @@ def test_load_mcp_server_from_registry(query: str) -> None:
                 message.content
                 == f"Successfully loaded server '{canonical}' with 1 tools: ping"
             )
-            search.assert_called_once_with(query, limit=50)
+            # the load confirmation looks the server up as well
+            search.assert_called_with(query, limit=50)
             setup_stdio.assert_awaited_once()
             params = setup_stdio.await_args_list[0].args[0]
             assert (params.command, params.args) == ("fixture", ["tiny"])
