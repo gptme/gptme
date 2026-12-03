@@ -907,8 +907,8 @@ def _launch_secrets(server: MCPServerConfig) -> set[str]:
     Much narrower than :func:`_secret_values`: the user is approving this
     command, and masking every long value would hide inline code, flags and
     image names. Only a value that is labelled as a credential, or came from
-    the environment, is hidden. It may contain spaces (a passphrase) only
-    when a flag labels it.
+    the environment, is hidden. Passphrases may contain spaces; shell
+    assignments are masked separately without hiding the rest of the script.
     """
     pairs = []
     for arg, following in zip_longest(server.args, server.args[1:], fillvalue=""):
@@ -925,7 +925,7 @@ def _launch_secrets(server: MCPServerConfig) -> set[str]:
         if len(t) >= _MIN_NAMED_SECRET_LEN
         # otherwise something with spaces is a command line, which has to
         # stay visible ("API_KEY=x; ./run.sh" as a shell argument)
-        and (name.startswith("-") or not any(c.isspace() for c in t))
+        and (not name or name.startswith("-") or not any(c.isspace() for c in t))
         and t.lower() not in _LITERALS
         and not _is_existing_path(t)
     }

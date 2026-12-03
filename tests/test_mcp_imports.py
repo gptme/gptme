@@ -1719,6 +1719,22 @@ def test_load_prompt_masks_shell_assignment_without_hiding_command(
     assert "correct horse battery staple" not in prompt
 
 
+def test_load_prompt_masks_substituted_passphrase(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("API_TOKEN", "correct horse battery staple")
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "args": ["${API_TOKEN}"]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "run-server" in prompt
+    assert "***" in prompt
+    assert "correct horse battery staple" not in prompt
+
+
 def test_load_prompt_shows_override_and_loaded_again(isolated_home: Path):
     _write_json(
         isolated_home / ".claude.json",
