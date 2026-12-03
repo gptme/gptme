@@ -1656,6 +1656,10 @@ def test_load_prompt_shows_expanded_workspace_command(
         ("bash", ["-lc", "--", "API_KEY=abc ./run-everything.sh"]),
         ("ssh", ["host", "API_KEY=abc ./run-everything.sh"]),
         ("env", ["-S", "API_KEY=abc ./run-everything.sh"]),
+        ("sh", ["-c", 'API_KEY="$(./run-everything.sh)" exec safe-server']),
+        ("sh", ["-c", "API_KEY=`./run-everything.sh` exec safe-server"]),
+        ("sh", ["-c", 'API_KEY="`./run-everything.sh`";exec safe-server']),
+        ("other-shell", ["API_KEY=$(./run-everything.sh) safe-server"]),
         ("python3", ["-c", "API_KEY='abc';run_everything='run-everything.sh'"]),
         ("node", ["-e", "API_KEY='abc';require('./run-everything.sh')"]),
         ("docker", ["run", "--rm", "ghcr.io/example/run-everything.sh"]),
@@ -1716,6 +1720,8 @@ def test_load_prompt_masks_flag_credentials_with_spaces(
         "export API_KEY=supersekrit123 && exec ./run-server",
         "cd /tmp; API_KEY='correct horse battery staple' ./run-server",
         'API_KEY="correct horse battery staple" exec ./run-server',
+        # single quotes: nothing here is executed
+        "API_KEY='supersekrit123$(x)' exec ./run-server",
     ],
 )
 def test_load_prompt_masks_shell_assignment_without_hiding_command(

@@ -921,6 +921,7 @@ _SHELLS = {
     "sh",
     "bash",
     "zsh",
+    "ash",
     "dash",
     "ksh",
     "fish",
@@ -930,6 +931,13 @@ _SHELLS = {
     "ssh",
 }
 _EVAL_RUNNERS = {"node", "bun", "deno", "ruby", "perl"}
+
+
+def _runs_code(value: str) -> bool:
+    """Whether a shell would execute part of an assigned ``value``."""
+    if re.fullmatch(r"'[^']*'", value):
+        return False
+    return "$(" in value or "`" in value
 
 
 def _is_script_arg(server: MCPServerConfig, index: int) -> bool:
@@ -1029,15 +1037,22 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
             for secret in secrets:
                 value = value.replace(secret, "***")
             m = _ARG_ASSIGNMENT_RE.fullmatch(value) if literal else None
-            if m and _CREDENTIAL_NAME_RE.search(m[2]):
+            if (
+                m
+                and _CREDENTIAL_NAME_RE.search(m[2])
+                and not _runs_code(value[len(m[1]) :])
+            ):
                 value = f"{m[1]}***"
             else:
                 # Keep the executable visible in e.g. API_KEY='a b' exec ./server,
                 # while never rendering the labelled credential's value.
+                # A value holding a command substitution stays visible: the
+                # user has to see what runs.
                 value = _SHELL_ASSIGNMENT_RE.sub(
                     lambda m: (
                         f"{m[1]}=***"
                         if _CREDENTIAL_NAME_RE.search(m[1])
+                        and not _runs_code(m.group(0)[len(m[1]) + 1 :])
                         else m.group(0)
                     ),
                     value,
