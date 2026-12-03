@@ -135,6 +135,10 @@ def test_load_prompt_keeps_execution_environment_visible(
         "--without-token",
         "--allow-token",
         "--with-token",
+        "--password-stdin",
+        "--ask-pass",
+        "--ask-vault-pass",
+        "--askPass",
     ],
 )
 @pytest.mark.parametrize("operand", ["./server.js", "--allow-write"])
@@ -167,6 +171,15 @@ def test_load_prompt_keeps_boolean_flag_operands_visible(
         "--require-auth",
         "--use-auth",
         "--with-token",
+        "--password-stdin",
+        "--ask-pass",
+        "--token-script",
+        "--credential-process",
+        "--credential-helper",
+        "--token-exec",
+        "--key-program",
+        "--APITokenFile",
+        "--OAuth",
     ],
 )
 @pytest.mark.parametrize("inline", [False, True])
@@ -388,6 +401,16 @@ def test_load_prompt_shows_code_loading_env_unmasked(
         "--tokens",
         "--secrets",
         "--sort-key",
+        "--apitoken",
+        "--apisecret",
+        "--secretkey",
+        "--privatekey",
+        "--accesskey",
+        "--dbpassword",
+        "--clientid-secret",
+        "--APIToken",
+        "--APISecret",
+        "--DBPassword",
     ],
 )
 @pytest.mark.parametrize("inline", [False, True])
@@ -434,6 +457,39 @@ def test_load_prompt_shows_code_loading_settings_in_args(
     prompt = _load_prompt(_config_with([]), "load s")
 
     assert f"Command: {shlex.join(['docker', *expanded])}" in prompt
+
+
+@pytest.mark.parametrize(
+    ("key", "template", "shown"),
+    [
+        ("SLACK_TOKEN_URL", "https://hooks.example{root}/t0ken-sekrit", False),
+        ("API_TOKEN", "t0ken-sekrit{root}", False),
+        ("API_TOKEN", "{root}-sibling/t0ken-sekrit", False),
+        ("SETTING", "https://hooks.example{root}/t0ken-sekrit", False),
+        ("API_TOKEN", "{root}", True),
+        ("API_TOKEN", "{root}/bin/token-source", True),
+        ("SETTING", "{root}/config.json", True),
+    ],
+)
+def test_load_prompt_matches_workspace_env_values_on_path_boundaries(
+    isolated_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    template: str,
+    shown: bool,
+):
+    monkeypatch.chdir(tmp_path)
+    value = template.format(root=tmp_path)
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "env": {key: value}}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    expected = f"{key}={shlex.quote(value)}" if shown else f"{key} (value hidden)"
+    assert f"Environment: {expected}" in prompt
 
 
 def test_command_catch_all_without_optional_mcp_sdk(isolated_home: Path):

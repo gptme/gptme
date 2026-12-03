@@ -115,10 +115,12 @@ value of a credential flag, the value in a whole argument such as
 query parameters. A credential flag has a word such as ``token``, ``key``,
 ``secret``, ``password``, ``cookie`` or ``authorization`` in its name, or ends
 in ``auth`` (``--github-token x``, ``--openai-api-key=x``, ``--basic-auth x``).
-It also does not end in a word such as ``file``, ``path``, ``command`` or
-``id``, and does not start with ``no``, ``skip``, ``disable``, ``require``,
-``use``, ``enable``, ``without``, ``allow`` or ``with``. ``auth`` anywhere else
-does not count (``--auth-hook`` is shown).
+It also does not end in a word such as ``file``, ``path``, ``command``,
+``script``, ``process``, ``stdin`` or ``id``, and does not start with ``no``,
+``skip``, ``disable``, ``require``, ``use``, ``enable``, ``without``,
+``allow``, ``with`` or ``ask``. ``auth`` anywhere else does not count
+(``--auth-hook`` is shown). Words are matched whole, so fused names count only
+if gptme lists them (``--apitoken``, ``--secretkey``, ``--dbpassword``).
 Nothing else inside a longer argument is masked, and neither is the command
 itself, the operand of a code flag such as ``-c`` or ``-e``, or a value
 containing one of ``( ) ; { } | & $`` or a backtick. The preview can
@@ -127,8 +129,8 @@ process load or execute code, such as ``NODE_OPTIONS``, ``JAVA_TOOL_OPTIONS``,
 ``PYTHONPATH``, ``BASH_ENV``, ``LD_*``, ``DYLD_*`` and askpass programs, are
 never masked, including any credentials inside them, whether they are set in
 ``env`` or as a ``NAME=value`` argument. Other ``env`` values are hidden unless
-they contain the workspace path (then shown even under credential-like names) or
-the load overrides ``env``. Generated Claude plugin paths stay readable before
+they are the workspace path or a path below it (then shown even under
+credential-like names) or the load overrides ``env``. Generated Claude plugin paths stay readable before
 the directories exist.
 ``gptme-util mcp list --json`` is
 the machine-readable form: names, types and sources only, no commands, env,

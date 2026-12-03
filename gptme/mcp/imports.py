@@ -1060,22 +1060,26 @@ _AUTH_SCHEME_RE = re.compile(r"^(?:bearer|basic|token)\s+", re.IGNORECASE)
 # A flag takes a credential value if a word of its name is a credential word,
 # unless its last word says the value is something else (a file, a command, an
 # id). Whole words only: "--monkey", "--noauth" and "--authors" stay visible.
-# Words break at "-", "_" and camelCase humps.
+# Words break at "-", "_" and camelCase humps, also after an acronym ("APIToken").
 _FLAG_RE = re.compile(r"--?([A-Za-z0-9_-]+)")
-_FLAG_WORD_BREAK_RE = re.compile(r"[-_]+|(?<=[a-z0-9])(?=[A-Z])")
+# two capitals before an acronym break, so "OAuth" stays one word
+_FLAG_WORD_BREAK_RE = re.compile(
+    r"[-_]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z]{2})(?=[A-Z][a-z])"
+)
 _CREDENTIAL_WORDS = frozenset(
     "token tokens key apikey secret secrets password passwd pass passphrase pwd "
     "credential credentials bearer pat cookie authorization authtoken accesstoken "
-    "clientsecret".split()
+    "clientsecret apitoken apisecret secretkey privatekey accesskey dbpassword".split()
 )
 _NON_VALUE_SUFFIXES = frozenset(
     # "header": the value is a whole header, which is matched as a labelled pair
-    "command cmd file path dir url uri env var name id type mode header helper".split()
+    "command cmd file path dir url uri env var name id type mode header helper "
+    "stdin script process exec program".split()
 )
 # a flag starting with one of these is a switch ("--no-token", "--with-token")
 # and takes no value
 _SWITCH_PREFIXES = frozenset(
-    "no skip disable require use enable without allow with".split()
+    "no skip disable require use enable without allow with ask".split()
 )
 # the argument after one of these is code ("-lc" and "-Ic" end in "-c")
 _CODE_FLAG_RE = re.compile(r"-[A-Za-z]{0,3}c|-e|-r|--eval|eval")
@@ -1245,7 +1249,7 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
         lines.append(f"Command: {shlex.join(argv)}")
     if server.env:
         # values can change what runs (PYTHONPATH, NODE_OPTIONS): show those
-        # that do, point into the workspace or that this load sets
+        # that do, are a path in the workspace or that this load sets
         workspace = _session_workspace(config).absolute()
         root = str(workspace) if workspace.parent != workspace else None
         entries = []
@@ -1255,7 +1259,9 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
                 text = value
             else:
                 # a workspace path may be code even under a credential-like name
-                workspace_value = root is not None and root in value
+                workspace_value = root is not None and (
+                    value == root or value.startswith((f"{root}/", root + os.sep))
+                )
                 plugin_path = key in {
                     "CLAUDE_PLUGIN_ROOT",
                     "CLAUDE_PLUGIN_DATA",
