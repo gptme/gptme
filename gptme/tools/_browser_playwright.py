@@ -29,6 +29,7 @@ from ._browser_format import format_snapshot as _format_snapshot
 from ._browser_thread import (
     BrowserThread,
     _is_connection_error,
+    _is_remote_cdp_endpoint,
     get_context_options,
     set_storage_state_override,
 )
@@ -100,10 +101,12 @@ TIMED_OUT_SNAPSHOT_TIMEOUT_MS = 3_000
 def _create_page(browser: Browser, **context_kwargs) -> _ManagedPage:
     """Create a page, reusing the session context for CDP connections.
 
-    CDP mode  → opens a new **tab** in an isolated session context so that
-    parallel gptme instances sharing the same Chrome don't collide. The shared
-    context already carries the default locale/geolocation; per-call request
-    headers are applied to the individual tab.
+    CDP mode  → opens a new **tab** in a session context so that parallel gptme
+    instances sharing the same local Chrome don't collide. A remote provider
+    already owns a default context and may not support creating another one, so
+    its context is reused instead. The shared context already carries the
+    default locale/geolocation; per-call request headers are applied to the
+    individual tab.
     Launched  → creates an isolated context with the given options.
     """
     global _session_owner
@@ -116,8 +119,16 @@ def _create_page(browser: Browser, **context_kwargs) -> _ManagedPage:
         if ctx is None:
             # Explicit resets discard authentication; rebuild lazily for all
             # entry points, including read_url() without an interactive page.
-            ctx = browser.new_context(**get_context_options())
+            reused_remote_context = False
+            if _is_remote_cdp_endpoint(_browser.cdp_url):
+                contexts = browser.contexts
+                if contexts:
+                    ctx = contexts[0]
+                    reused_remote_context = True
+            if ctx is None:
+                ctx = browser.new_context(**get_context_options())
             _browser._session_context = ctx
+            _browser._session_context_owned = not reused_remote_context
         _session_owner = _conversation_key()
         page = ctx.new_page()
         page.set_default_navigation_timeout(NAVIGATION_TIMEOUT_MS)
@@ -663,8 +674,10 @@ def _close_current_page() -> None:
     if _is_cdp_connection() and _browser is not None:
         # Reset authentication together with ownership, including explicit close.
         ctx = _browser._session_context
+        owned = getattr(_browser, "_session_context_owned", True)
         _browser._session_context = None
-        if ctx is not None:
+        _browser._session_context_owned = True
+        if ctx is not None and owned:
             try:
                 ctx.close()
             except Exception:
@@ -1002,15 +1015,18 @@ def _do_load_browser_state(browser: Browser | None, path: str) -> str:
 
     if cdp and _browser is not None:
         if _browser._session_context is not None:
-            try:
-                _browser._session_context.close()
-            except Exception:
-                pass
+            if getattr(_browser, "_session_context_owned", True):
+                try:
+                    _browser._session_context.close()
+                except Exception:
+                    pass
             _browser._session_context = None
+            _browser._session_context_owned = True
 
         # CDP mode reuses a session context for future tabs; refresh it now so
         # the next open_page() does not keep using the pre-load cookies.
         _browser._session_context = replacement
+        _browser._session_context_owned = True
         _session_owner = _conversation_key()
         return (
             f"Browser state loaded from {resolved}; CDP session context refreshed. "

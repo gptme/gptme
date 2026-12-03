@@ -1,5 +1,6 @@
 import contextvars
 import importlib
+import ipaddress
 import logging
 import shutil
 import time
@@ -9,6 +10,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Lock, Thread
 from typing import Any, Literal, TypeVar, cast
+from urllib.parse import urlparse
 
 from playwright.sync_api import Browser, BrowserContext, Playwright, sync_playwright
 
@@ -138,6 +140,32 @@ def _is_connection_error(error: Exception) -> bool:
     )
 
 
+def _is_remote_cdp_endpoint(cdp_url: str | None) -> bool:
+    """Return True when the CDP endpoint points away from this machine.
+
+    Hosted Chrome providers expose a browser-level WSS endpoint whose default
+    context is managed by the provider. Such providers may only support that
+    one context, so the session must reuse it instead of calling
+    ``browser.new_context()`` (gptme#5589).
+    """
+    if not cdp_url:
+        return False
+    endpoint = cdp_url.strip()
+    if not endpoint:
+        return False
+    # A bare channel name (``chrome``/``msedge``) starts a local browser.
+    if "://" not in endpoint and ":" not in endpoint:
+        return False
+    parsed = urlparse(endpoint if "://" in endpoint else f"//{endpoint}")
+    host = parsed.hostname
+    if not host:
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host != "localhost" and not host.endswith(".localhost")
+
+
 @dataclass
 class Command:
     func: Callable
@@ -262,8 +290,11 @@ class BrowserThread:
         self.ready = Event()
         self._init_error: Exception | None = None
         # Session-scoped context for CDP connections — isolates this gptme
-        # session from other agents/tabs sharing the same browser.
+        # session from other agents/tabs sharing the same browser. A remote
+        # provider may lend us its default context instead; that context is not
+        # ours to close.
         self._session_context: BrowserContext | None = None
+        self._session_context_owned = True
         self.thread = Thread(target=self._run, daemon=True)
         self.thread.start()
         # Wait for browser to be ready
@@ -292,11 +323,13 @@ class BrowserThread:
                 # Drop any session context bound to the old (now dead) connection
                 # so we don't open tabs on a stale context after a reconnect.
                 if self._session_context is not None:
-                    try:
-                        self._session_context.close()
-                    except Exception:
-                        pass
+                    if self._session_context_owned:
+                        try:
+                            self._session_context.close()
+                        except Exception:
+                            pass
                     self._session_context = None
+                    self._session_context_owned = True
                 browser = _connect_or_launch_browser(
                     playwright, self.cdp_url, self.engine, self.executable_path
                 )
@@ -387,13 +420,16 @@ class BrowserThread:
             self.ready.set()  # Prevent hanging in __init__
             raise
         finally:
-            # Close session context before browser
+            # Close session context before browser. A context borrowed from a
+            # remote provider belongs to that provider, so only drop the handle.
             if self._session_context is not None:
-                try:
-                    self._session_context.close()
-                except Exception:
-                    logger.debug("Error closing session context during cleanup")
+                if self._session_context_owned:
+                    try:
+                        self._session_context.close()
+                    except Exception:
+                        logger.debug("Error closing session context during cleanup")
                 self._session_context = None
+                self._session_context_owned = True
 
             # Close browser with isolated error handling
             if browser is not None:
