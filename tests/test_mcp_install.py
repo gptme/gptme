@@ -113,6 +113,47 @@ def _write(path: Path, text: str) -> Path:
     return path
 
 
+@pytest.mark.parametrize("client", list(install.CLIENT_PROFILES))
+@pytest.mark.parametrize("wrapper", [False, True])
+@pytest.mark.parametrize("tools", [[], ["--tools", "read"]])
+def test_install_refuses_to_drop_custom_arguments(
+    isolated_home: Path,
+    fake_claude: Callable[[], list[list[str]]],
+    client: str,
+    wrapper: bool,
+    tools: list[str],
+) -> None:
+    entry = {
+        "command": "uvx" if wrapper else SERVER,
+        "args": [
+            *(["--from", "gptme", "gptme-mcp-server"] if wrapper else []),
+            "--profile",
+            "agent",
+            "--workspace",
+            "/my/project",
+        ],
+    }
+    if client == "claude-code":
+        path = _write(
+            isolated_home / ".claude.json", json.dumps({"mcpServers": {"gptme": entry}})
+        )
+    elif client == "codex":
+        path = _write(
+            _path(isolated_home, client),
+            install.tomlkit.dumps({"mcp_servers": {"gptme": entry}}),
+        )
+    else:
+        path = _write(
+            _path(isolated_home, client), json.dumps({"mcpServers": {"gptme": entry}})
+        )
+    before = path.read_bytes()
+    result = _run("install", "--client", client, *tools)
+    assert result.exit_code == 1, result.output
+    assert "custom arguments" in result.output
+    assert path.read_bytes() == before
+    assert fake_claude() == []
+
+
 def test_every_importable_client_can_be_installed():
     assert list(install.CLIENT_PROFILES) == list(imports.CLIENTS)
 

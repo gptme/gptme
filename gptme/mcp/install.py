@@ -159,7 +159,24 @@ def _require_own(entry: Any, where: str) -> None:
 
 
 def _is_current(existing: dict[str, Any], entry: dict[str, Any]) -> bool:
-    return all(existing.get(k) == v for k, v in entry.items())
+    if all(existing.get(k) == v for k, v in entry.items()):
+        return True
+    # We own the executable and tool selection, not hand-added server options.
+    # Refuse rather than guess how to merge arguments (including launcher args).
+    name = Path(str(existing.get("command") or "")).name
+    for suffix in (".exe", ".cmd"):
+        name = name.removesuffix(suffix)
+    argv = _launched([name, *_str_list(existing.get("args"))])
+    args = argv[3:] if argv[:3] == ["gptme-util", "mcp", "serve"] else argv[1:]
+    while args:
+        option, sep, _ = args[0].partition("=")
+        if option not in {"--profile", "--tools"} or (not sep and len(args) < 2):
+            raise InstallError(
+                "The gptme entry has custom arguments. Update it in the client's "
+                "configuration; left it unchanged."
+            )
+        args = args[1:] if sep else args[2:]
+    return False
 
 
 # --- file access --------------------------------------------------------------

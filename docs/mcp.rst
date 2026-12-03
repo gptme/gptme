@@ -360,7 +360,9 @@ Coding agents get the ``agent`` profile described below and Claude Desktop the d
 ``--tools`` to choose others. For Claude Code the server is registered for all projects and can be
 turned off per project in ``/mcp``; use ``--scope local`` for the current project only. Running the
 command again updates the entry. ``gptme-util mcp uninstall --client ...`` removes it. Only a server
-named ``gptme`` that runs gptme is changed. Restart Claude Desktop to pick up a change.
+named ``gptme`` that runs gptme is changed. If you added server arguments such as ``--workspace``
+or ``--log-level`` by hand, install refuses to overwrite them; update that entry in the client's
+configuration instead. Other entry fields are preserved. Restart Claude Desktop to pick up a change.
 
 **For coding agents.** Claude Code, Codex and Cursor already have a shell and file tools, so
 the default set would only add a second shell that bypasses the host's permission rules. Use the
