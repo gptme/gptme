@@ -922,7 +922,7 @@ def _captures_stdin(text: str) -> bool:
             piped = _stdin_after(list(node.named_children), piped)
         if captured and node.type == "command":
             name = node.child_by_field_name("name")
-            if name is not None and PurePosixPath(_unquoted(name)).name == "cat":
+            if name is not None:
                 piped = _stdin_after(list(node.named_children), piped)
                 glued = _glued_descriptors(node)
                 args = [
@@ -930,6 +930,13 @@ def _captures_stdin(text: str) -> bool:
                     for c in node.children_by_field_name("argument")
                     if (c.start_byte, c.end_byte) not in glued
                 ]
+                words = _unwrap([_unquoted(name), *args])
+                if not words or PurePosixPath(words[0]).name != "cat":
+                    pending.extend(
+                        (c, fed, captured) for c, fed in _child_stdin(node, piped)
+                    )
+                    continue
+                args = words[1:]
                 files = []
                 options = True
                 for arg in args:
@@ -1231,7 +1238,7 @@ def _stdin_code_shell(words: list[str], depth: int, shell: str) -> str | None:
     if _command_reason(command, depth, shell, piped=True) != _STDIN_SHELL_REASON:
         return None
     name = PurePosixPath(command[0]).name
-    return name if name in _SHELLS else "sh"
+    return name if name in _SHELLS and _runs_stdin_as_code(command) else "zsh"
 
 
 def _command_reason(
@@ -1350,7 +1357,8 @@ def _command_reason(
         if "o" in flags and "s" in flags and "xtrace" in args:
             return _REASON
     if name == "set" and shell == "fish":
-        return None  # `set -x` exports in fish; it does not enable shell tracing.
+        # Named `set -x` exports; without names the same flags list values.
+        return None if any(not arg.startswith("-") for arg in args) else _REASON
     if name == "set" or name in _SHELLS:
         xtrace, script, _ = _shell_options(args)
         if xtrace:

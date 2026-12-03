@@ -1245,3 +1245,22 @@ def test_captured_stdin_expands_before_consumer_redirect(consumer):
 def test_compound_fed_code_checks_zsh_named_values(body):
     assert credential_output_reason(f"{body} <<'EOF'\ntypeset API_KEY\nEOF")
     assert credential_output_reason(f"{body} <<'EOF'\nprintf ok\nEOF") is None
+
+
+@pytest.mark.parametrize("wrapper", ["command", "builtin", "env", "command --"])
+def test_wrapped_cat_capture_reads_stdin(wrapper):
+    assert credential_output_reason(f'printf env | eval "$({wrapper} cat)"')
+    assert (
+        credential_output_reason(f'printf env | eval "$({wrapper} cat /dev/null)"')
+        is None
+    )
+
+
+def test_herestring_uses_conservative_dialect_for_nested_shell():
+    assert credential_output_reason("bash -c zsh <<< 'typeset API_KEY'")
+    assert credential_output_reason("bash -c zsh <<< 'printf ok'") is None
+
+
+@pytest.mark.parametrize("flags", ["-x", "-gx", "--global --export"])
+def test_fish_export_without_name_is_a_variable_dump(flags):
+    assert credential_output_reason(f"fish -c 'set {flags}'")
