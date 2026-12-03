@@ -1200,15 +1200,18 @@ def test_streamable_http_tool_status_error_is_not_retried(
             thread.join(timeout=2)
 
 
+@pytest.mark.parametrize("redirect", ["direct", "same-origin", "cross-origin"])
 @pytest.mark.parametrize("failure", ["none", "http-500", "stalled-call"])
 @pytest.mark.timeout(30)
 def test_streamable_http_session_is_deleted_once_after_any_close(
-    no_http_proxy: None, failure: str
+    no_http_proxy: None, failure: str, redirect: str
 ) -> None:
     """The session DELETE is sent on a clean close and after a transport failure.
 
     The SDK sends it from inside its own teardown, which a failed transport
-    cancels first, so the server kept the session until it timed out.
+    cancels first, so the server kept the session until it timed out. The
+    DELETE follows a same-origin redirect like the connection does, and never
+    takes the credentials to another origin.
     """
     import http.server
     import json
@@ -1232,8 +1235,17 @@ def test_streamable_http_session_is_deleted_once_after_any_close(
             self.end_headers()
             self.wfile.write(body)
 
+        def _redirected(self) -> bool:
+            # A server that only answers at /mcp/ and redirects /mcp there.
+            if redirect != "direct" and self.path == "/mcp":
+                self._reply(307, Location="/mcp/")
+                return True
+            return False
+
         def do_POST(self) -> None:
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self._redirected():
+                return
             method = request["method"]
             if "id" not in request:
                 return self._reply(202)
@@ -1267,8 +1279,15 @@ def test_streamable_http_session_is_deleted_once_after_any_close(
             self._reply(405)
 
         def do_DELETE(self) -> None:
+            if redirect == "cross-origin" and self.path == "/mcp/":
+                # Same server under another host name: a different origin.
+                away = f"http://localhost:{httpd.server_port}/away"
+                return self._reply(307, Location=away)
+            if self._redirected():
+                return
             deletes.append(
                 {
+                    "path": self.path,
                     "session": self.headers.get("Mcp-Session-Id"),
                     "version": self.headers.get("Mcp-Protocol-Version"),
                     "auth": self.headers.get("Authorization"),
@@ -1308,8 +1327,12 @@ def test_streamable_http_session_is_deleted_once_after_any_close(
             httpd.shutdown()
             thread.join(timeout=2)
 
+    if redirect == "cross-origin":
+        assert deletes == []
+        return
     assert deletes == [
         {
+            "path": "/mcp/" if redirect == "same-origin" else "/mcp",
             "session": "session-1",
             "version": "2025-03-26",
             "auth": "Bearer test-token",

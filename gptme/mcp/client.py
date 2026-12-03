@@ -807,12 +807,14 @@ class MCPClient:
             headers["mcp-protocol-version"] = self._http_protocol_version
         try:
             async with asyncio.timeout(MCP_SESSION_DELETE_TIMEOUT_S):
-                # No redirects: the DELETE is a courtesy and carries credentials.
+                # Same redirect policy as the connection: the DELETE carries
+                # credentials, so it may only follow a same-origin redirect.
                 async with httpx.AsyncClient(
                     headers=headers,
                     auth=auth,
                     timeout=MCP_SESSION_DELETE_TIMEOUT_S,
-                    follow_redirects=False,
+                    follow_redirects=True,
+                    event_hooks={"response": [_check_streamable_http_redirect]},
                 ) as client:
                     await client.delete(url)
         except Exception:
