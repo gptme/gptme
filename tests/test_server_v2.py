@@ -4376,6 +4376,158 @@ def test_v2_confirmed_tool_blocks_interjected_message_and_step(client: FlaskClie
     assert all("INTERJECTED" not in c for c in contents)
 
 
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("hang_in", ["setup", "execute"])
+def test_v2_interrupted_hung_tool_does_not_block_next_turn(
+    client: FlaskClient, hang_in: str
+):
+    """After /interrupt, a hung tool must not block /step or that turn's tool replies."""
+    import threading
+
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager
+    from gptme.server.session_step import prepare_execution_environment
+    from gptme.tools import init_tools
+
+    init_tools(["shell"])
+    convname = f"test-hung-tool-{random.randint(0, 1000000)}"
+    put_resp = client.put(
+        f"/api/v2/conversations/{convname}",
+        json={
+            "prompt": "none",
+            "messages": [
+                {"role": "user", "content": "run command"},
+                {"role": "assistant", "content": "```shell\nsleep 999\n```"},
+            ],
+        },
+    )
+    assert put_resp.status_code == 200
+    session_id = put_resp.get_json()["session_id"]
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+
+    rerun_resp = client.post(
+        f"/api/v2/conversations/{convname}/rerun",
+        json={"session_id": session_id},
+    )
+    assert rerun_resp.status_code == 200
+    tool_id = rerun_resp.get_json()["tool_ids"][0]
+
+    hung = threading.Event()
+    release = threading.Event()
+    hung_threads: list[threading.Thread] = []
+    streams: list[str] = []
+
+    def hang_once():
+        if not hung.is_set():
+            hung_threads.append(threading.current_thread())
+            hung.set()
+            release.wait(timeout=30)
+
+    def fake_setup(*args, **kwargs):
+        if hang_in == "setup":
+            hang_once()
+        return prepare_execution_environment(*args, **kwargs)
+
+    def fake_execute(*_args, **_kwargs):
+        if hang_in == "execute":
+            hang_once()
+        yield Message("system", "Ran command")
+
+    def fake_stream(*_args, **_kwargs):
+        streams.append("FINAL_REPLY" if streams else "```shell\necho next\n```")
+        yield streams[-1] + "\n"
+
+    step_mod = "gptme.server.session_step"
+    with (
+        unittest.mock.patch(f"{step_mod}.prepare_execution_environment", fake_setup),
+        unittest.mock.patch("gptme.tools.base.ToolUse.execute", fake_execute),
+        unittest.mock.patch(f"{step_mod}._stream", fake_stream),
+        unittest.mock.patch(f"{step_mod}._try_auto_name_and_notify"),
+        unittest.mock.patch(f"{step_mod}._compact_after_tool_results"),
+    ):
+        try:
+            confirm_resp = client.post(
+                f"/api/v2/conversations/{convname}/tool/confirm",
+                json={
+                    "session_id": session_id,
+                    "tool_id": tool_id,
+                    "action": "confirm",
+                },
+            )
+            assert confirm_resp.status_code == 200
+            assert hung.wait(timeout=5), "tool worker did not hang"
+
+            interrupt_resp = client.post(
+                f"/api/v2/conversations/{convname}/interrupt",
+                json={"session_id": session_id},
+            )
+            assert interrupt_resp.status_code == 200
+
+            step_resp = client.post(
+                f"/api/v2/conversations/{convname}/step",
+                json={
+                    "session_id": session_id,
+                    "model": "openai/mock-model",
+                    "auto_confirm": True,
+                },
+            )
+            assert step_resp.status_code == 200, step_resp.get_json()
+
+            # The new turn runs its own tool and still gets the follow-up reply.
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and (
+                len(streams) < 2 or session.generating
+            ):
+                time.sleep(0.01)
+            assert len(streams) == 2, "follow-up reply waited on the hung tool"
+            assert not session.generating
+
+            if hang_in == "execute":
+                # The tool can still write its result, so mutations keep waiting.
+                delete_resp = client.delete(f"/api/v2/conversations/{convname}")
+                assert delete_resp.status_code == 409
+        finally:
+            release.set()
+            for thread in hung_threads:
+                thread.join(timeout=5)
+
+    assert len(streams) == 2, "the revoked tool must not start another reply"
+    assert not session._executing_tools
+
+
+def test_v2_rerun_allowed_while_interrupted_tool_is_still_executing(
+    client: FlaskClient,
+):
+    """/rerun waits on current-epoch tools only, like /step."""
+    from gptme.server.session_models import SessionManager
+
+    conv = create_conversation(client)
+    conversation_id = conv["conversation_id"]
+    session_id = conv["session_id"]
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    session._executing_tools.add("tool-hung")
+    session._executing_tool_epochs["tool-hung"] = session.step_seq
+    try:
+        interrupt_resp = client.post(
+            f"/api/v2/conversations/{conversation_id}/interrupt",
+            json={"session_id": session_id},
+        )
+        assert interrupt_resp.status_code == 200
+        rerun_resp = client.post(
+            f"/api/v2/conversations/{conversation_id}/rerun",
+            json={"session_id": session_id},
+        )
+    finally:
+        session._executing_tools.discard("tool-hung")
+        session._executing_tool_epochs.pop("tool-hung", None)
+
+    # Past the busy guard: this conversation just has nothing to rerun.
+    assert rerun_resp.status_code == 400, rerun_resp.get_json()
+    assert rerun_resp.get_json()["error"] == "No assistant message found"
+
+
 def test_v2_delete_rejected_during_approval_to_worker_handoff(client: FlaskClient):
     """DELETE must 409 between manual tool approval and the worker loading the log."""
     import threading

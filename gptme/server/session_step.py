@@ -1376,7 +1376,7 @@ def _start_acp_step_thread(
             if (
                 SessionManager.conversation_generating(conversation_id)
                 or SessionManager.command_is_active(conversation_id)
-                or SessionManager.conversation_executing_tools(conversation_id)
+                or SessionManager.conversation_executing_current_tools(conversation_id)
             ):
                 return False
             session.generating = True
@@ -2166,7 +2166,7 @@ def _drain_pending_tool_continuations(conversation_id: str) -> bool:
         if (
             SessionManager.conversation_generating(conversation_id)
             or SessionManager.command_is_active(conversation_id)
-            or SessionManager.conversation_executing_tools(conversation_id)
+            or SessionManager.conversation_executing_current_tools(conversation_id)
         ):
             return False
         while True:
@@ -2647,7 +2647,7 @@ def start_tool_execution(
                     if reserved or (
                         not SessionManager.conversation_generating(conversation_id)
                         and not SessionManager.command_is_active(conversation_id)
-                        and not SessionManager.conversation_executing_tools(
+                        and not SessionManager.conversation_executing_current_tools(
                             conversation_id
                         )
                     ):
@@ -2844,7 +2844,7 @@ def _start_step_thread(
             if (
                 SessionManager.conversation_generating(conversation_id)
                 or SessionManager.command_is_active(conversation_id)
-                or SessionManager.conversation_executing_tools(conversation_id)
+                or SessionManager.conversation_executing_current_tools(conversation_id)
             ):
                 return False
             superseded = False

@@ -521,6 +521,23 @@ class SessionManager:
         )
 
     @classmethod
+    def conversation_executing_current_tools(cls, conversation_id: str) -> bool:
+        """Return whether a tool that can still start a reply is executing.
+
+        Reply reservations wait only on these. A tool from an older epoch was
+        revoked by an interrupt: it never elects a reply and may be hung.
+        Conversation mutations use ``conversation_executing_tools``, which also
+        waits for revoked tools. A tool without an epoch is not yet claimed by
+        its worker and counts as current. Caller holds ``conversation_lock``.
+        """
+        return any(
+            session._executing_tool_epochs.get(tool_id, session.step_seq)
+            == session.step_seq
+            for session in cls.get_sessions_for_conversation(conversation_id)
+            for tool_id in list(session._executing_tools)
+        )
+
+    @classmethod
     def queue_tool_continuation(
         cls, conversation_id: str, continuation: PendingToolContinuation
     ) -> None:

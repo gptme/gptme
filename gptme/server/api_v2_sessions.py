@@ -641,7 +641,7 @@ def api_conversation_step(conversation_id: str):
         if (
             SessionManager.conversation_generating(conversation_id)
             or SessionManager.command_is_active(conversation_id)
-            or SessionManager.conversation_executing_tools(conversation_id)
+            or SessionManager.conversation_executing_current_tools(conversation_id)
         ):
             return flask.jsonify({"error": "Generation already in progress"}), 409
         if _has_queued_execution(conversation_id):
@@ -1258,7 +1258,7 @@ def api_conversation_rerun(conversation_id: str):
         if (
             SessionManager.conversation_generating(conversation_id)
             or SessionManager.command_is_active(conversation_id)
-            or SessionManager.conversation_executing_tools(conversation_id)
+            or SessionManager.conversation_executing_current_tools(conversation_id)
         ):
             return flask.jsonify(
                 {"error": "Cannot rerun while generation is in progress"}
@@ -1698,6 +1698,12 @@ def api_conversation_interrupt(conversation_id: str):
                     sess.generating = False
                     sess.generating_since = None
                     sess.interrupted = True
+                    # A worker that has not claimed its tool yet now finds
+                    # nothing to run, so drop its reservation: it has no epoch
+                    # and would otherwise count as current.
+                    sess._executing_tools.intersection_update(
+                        sess._executing_tool_epochs
+                    )
                     # Revoke every worker queued under the previous epoch, even
                     # when a later explicit /step clears the boolean marker.
                     sess.step_seq += 1
