@@ -1277,7 +1277,8 @@ def test_advertised_commands_run_through_execute_mcp(isolated_home: Path):
         loaded = list(execute_mcp(load.replace("<name>", "srv00"), [], None))
         listed = list(execute_mcp(list_, [], None))
 
-    loader.assert_called_once_with("srv00", None, human_approved=False)
+    loader.assert_called_once()
+    assert loader.call_args.args == ("srv00", None)
     assert loaded[0].content == "loaded"
     assert "srv24" in listed[0].content
     assert "Unknown MCP command" not in listed[0].content

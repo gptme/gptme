@@ -314,10 +314,48 @@ def execute_mcp(
             name = parts[1]
             config_override = command_args or None
 
-            # Ask for confirmation
-            confirmation = get_confirmation(
-                preview=_load_confirm_preview(name, config_override)
+            from ..config import get_config
+            from ..mcp.imports import (
+                approve_project_server,
+                describe_project_server,
+                find_imported_server,
+                project_server_trusted,
             )
+
+            imported = find_imported_server(get_config(), name)
+            if imported is not None and not project_server_trusted(imported):
+                # This is a separate decision about the raw repo definition.
+                # Never reuse the outer ToolUse's approval (e.g. a typed command
+                # or server approval before this raw definition was displayed).
+                # Overrides do not grant lasting trust to a different definition.
+                if config_override:
+                    yield Message(
+                        "system",
+                        "Review the repository definition without overrides first.",
+                    )
+                    return
+                review = get_confirmation(
+                    tool_use=ToolUse("mcp", [], f"load {name}"),
+                    preview=(
+                        describe_project_server(imported)
+                        + "\n\n"
+                        + _load_confirm_preview(name, None)
+                    ),
+                    default_confirm=False,
+                )
+                if review.action != ConfirmAction.CONFIRM or not review.human:
+                    yield Message(
+                        "system",
+                        "A person must approve the repository definition separately.",
+                    )
+                    return
+                approve_project_server(imported)
+                # This answer also approves this load; no redundant prompt.
+                confirmation = review
+            else:
+                confirmation = get_confirmation(
+                    preview=_load_confirm_preview(name, config_override)
+                )
             if confirmation.action != ConfirmAction.CONFIRM:
                 yield Message("system", "Cancelled")
                 return
@@ -326,6 +364,7 @@ def execute_mcp(
                 name,
                 config_override,
                 human_approved=approved_by_human(confirmation),
+                expected_import=imported,
             )
             yield Message("system", result)
 

@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
     from ..hooks.elicitation import ElicitationRequest, ElicitationResponse
     from ..mcp.client import MCPClient
+    from ..mcp.imports import ImportedServer
     from ..mcp.registry import MCPRegistry
 
 from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_config
@@ -682,7 +683,11 @@ def _mcp_layer_for_server(
 
 
 def load_mcp_server(
-    name: str, config_override: dict | None = None, *, human_approved: bool = False
+    name: str,
+    config_override: dict | None = None,
+    *,
+    human_approved: bool = False,
+    expected_import: ImportedServer | None = None,
 ) -> str:
     """
     Dynamically load an MCP server during the session.
@@ -715,12 +720,36 @@ def load_mcp_server(
     # Then servers discovered in other MCP clients (Claude Code, Codex, ...).
     # Loading one adds a session-local, enabled copy to user.mcp below; it is
     # never written to a config file.
+    from ..mcp.imports import (
+        enabled_copy,
+        find_imported_server,
+        loaded_project_import,
+        project_server_trusted,
+    )
+
     from_import: str | None = None  # source description when imported
     substituted: frozenset[str] = frozenset()  # possible tokens in its definition
-    if not server_config:
-        from ..mcp.imports import enabled_copy, find_imported_server
-
+    imported = None
+    retained = loaded_project_import(name)
+    if expected_import is not None and server_config is not None and retained is None:
+        return (
+            f"Server '{name}' was not loaded: configuration changed; review it again."
+        )
+    if not server_config or retained is not None:
         imported = find_imported_server(config, name)
+        # Never silently fall back to a different definition after approval, or
+        # use a retained copy when its repository definition disappeared.
+        if (expected_import is not None and imported != expected_import) or (
+            retained is not None
+            and (imported is None or imported.project_entry is None)
+        ):
+            return f"Server '{name}' was not loaded: imported definition changed; review it again."
+        if imported is not None and not project_server_trusted(imported):
+            return (
+                f"Server '{name}' was not loaded: its repository definition "
+                "needs a separate human review in an interactive `/mcp load` "
+                "or `gptme-util mcp test`."
+            )
         if imported is not None:
             logger.info(f"Loading MCP server '{name}' from {imported.source}")
             server_config = enabled_copy(imported.config)
@@ -798,6 +827,19 @@ def load_mcp_server(
             f"`/mcp load {name}`, or to add it to gptme's own MCP config."
         )
 
+    if retained is not None and imported is not None:
+        # Refresh the retained in-memory layer, not just the merged lookup:
+        # connect() reads that layer. Preserve rollback on connection failure.
+        config_override = {
+            "command": imported.config.command,
+            "args": list(imported.config.args),
+            "url": imported.config.url,
+            "env": dict(imported.config.env),
+            "headers": dict(imported.config.headers),
+            "transport": imported.config.transport,
+            **(config_override or {}),
+        }
+
     # Apply config overrides. Save originals first so a failed connection can
     # restore the merged-copy entry to its pre-load state.
     was_server_config_fields: dict[str, object] | None = None
@@ -808,6 +850,7 @@ def load_mcp_server(
             "url": server_config.url,
             "env": dict(server_config.env or {}),
             "headers": dict(server_config.headers or {}),
+            "transport": server_config.transport,
         }
         if "command" in config_override:
             server_config.command = config_override["command"]
@@ -819,6 +862,8 @@ def load_mcp_server(
             server_config.env = config_override["env"]
         if "headers" in config_override:
             server_config.headers = config_override["headers"]
+        if "transport" in config_override:
+            server_config.transport = config_override["transport"]
 
     # Persist onto a writable layer. Config.mcp is a merged copy, so appending
     # there is a no-op and connect() would later raise "No MCP server config
@@ -851,9 +896,10 @@ def load_mcp_server(
             "url": owned.url,
             "env": dict(owned.env or {}),
             "headers": dict(owned.headers or {}),
+            "transport": owned.transport,
         }
     if owned is not None and config_override:
-        for _f in ("command", "args", "url", "env", "headers"):
+        for _f in ("command", "args", "url", "env", "headers", "transport"):
             if _f in config_override:
                 setattr(owned, _f, config_override[_f])
     # The owning layer supplies the server entry, but the highest MCP layer
@@ -880,7 +926,11 @@ def load_mcp_server(
         from ..mcp.client import MCPClient
 
         # Create client and connect
-        client = MCPClient(config=config)
+        client = (
+            MCPClient(config=config, cwd=imported.project_dir)
+            if imported is not None and imported.project_dir is not None
+            else MCPClient(config=config)
+        )
         tools, session = client.connect(name)
 
         # Build ToolSpecs BEFORE publishing the client: a spec-building error
@@ -899,7 +949,7 @@ def load_mcp_server(
             # back, and the name must not stay marked for a later definition.
             from ..mcp.imports import mark_loaded
 
-            mark_loaded(name, from_import, substituted)
+            mark_loaded(name, from_import, substituted, project_import=imported)
         if new_specs:
             from gptme.tools import (  # lazy import avoids circular
                 extend_tools_cache,

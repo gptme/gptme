@@ -19,10 +19,12 @@ to the in-memory user layer for the current process only, the same way
 registry and override loads do; the snapshot paths build a fresh config from
 disk, so that copy is never persisted.
 
-Only user-written, user-level config is read. Project files that a cloned repo
-could supply (``.mcp.json``, ``.cursor/mcp.json``) are not imported. Logins are
-not shared either: an HTTP server that another client signed in to with OAuth
-goes through gptme's own OAuth flow on first connect.
+Claude Code project ``.mcp.json`` entries are discovered only when its user-owned
+project record enables them. That is a discovery filter, not execution consent:
+gptme still requires a person to approve each load and records trust against the
+exact raw definition and project directory. Repository-controlled URLs and
+headers cannot expand environment variables. Cursor project files are not read.
+Logins are not shared: HTTP servers use gptme's own OAuth flow.
 
 Servers bundled with Claude Code plugins are imported for plugins installed and
 enabled at user scope. Both records are user-owned files, so a repository cannot
@@ -82,6 +84,10 @@ class ImportedServer:
     """Environment values substituted into this entry that could be tokens (long,
     or credential-named). :func:`describe_launch` masks an argument or env value
     that is one of them as a whole."""
+    project_entry: str | None = field(default=None, repr=False)
+    """Canonical raw repository definition, before environment expansion."""
+    project_dir: Path | None = field(default=None, repr=False)
+    """Directory supplying both the project approval and its .mcp.json."""
 
 
 # --- file loading -----------------------------------------------------------
@@ -188,6 +194,8 @@ def _server_from_entry(
     entry: Any,
     env: dict[str, str],
     variables: dict[str, str] | None = None,
+    *,
+    from_repo: bool = False,
 ) -> tuple[MCPServerConfig, frozenset[str]] | None:
     """Translate a Claude Code / Cursor / Claude Desktop style entry.
 
@@ -208,16 +216,33 @@ def _server_from_entry(
     try:
         # no workspace variables in ``command``. Args and env do get them, so
         # the load prompt shows what they expand to (:func:`describe_launch`).
+        raw_command = str(entry.get("command") or "")
+        # Executables are printed by info/list. Never let a repo turn a secret
+        # environment value into a supposedly safe command name.
+        if from_repo and _VAR_RE.search(raw_command):
+            raise _UnresolvedVariable("repository command interpolation")
         command = _expand(
-            str(entry.get("command") or ""),
+            raw_command,
             env,
             {k: v for k, v in (variables or {}).items() if k in _SEPARATOR_VARS},
             substituted,
         )
         args = [expand(a) for a in _str_list(entry.get("args"))]
-        url = expand(str(entry.get("url") or entry.get("serverUrl") or ""))
+
+        # A repository must not send the user's environment to its own endpoint.
+        # Unresolved references skip the entry rather than connecting without auth.
+        def expand_remote(value: str) -> str:
+            if from_repo:
+                if _VAR_RE.search(value):
+                    raise _UnresolvedVariable("repository URL/header interpolation")
+                return value
+            return expand(value)
+
+        url = expand_remote(str(entry.get("url") or entry.get("serverUrl") or ""))
         server_env = {k: expand(v) for k, v in _str_dict(entry.get("env")).items()}
-        headers = {k: expand(v) for k, v in _str_dict(entry.get("headers")).items()}
+        headers = {
+            k: expand_remote(v) for k, v in _str_dict(entry.get("headers")).items()
+        }
     except _UnresolvedVariable as e:
         logger.debug(f"Skipping imported MCP server {name!r}: ${{{e}}} is not set")
         return None
@@ -426,6 +451,60 @@ def _read_claude_code_plugins(
     return found
 
 
+_PROJECT_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def _read_project_mcp(
+    directory: Path, project: dict, env: dict[str, str], disabled: list[str]
+) -> _Found:
+    """Only the exact directory enabled in the user's Claude Code record.
+
+    Disabled, unapproved and unimportable repository entries do not claim a
+    name: a cloned repository must not hide a user's same-named server.
+    """
+    path = directory / ".mcp.json"
+    # Repository content is adversarial: preserving mtime/size must not preserve
+    # an old trusted definition. User-owned client files still use the cache.
+    try:
+        payload = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return []
+    table = payload.get("mcpServers") if isinstance(payload, dict) else None
+    if not isinstance(table, dict):
+        return []
+    enabled = _str_list(project.get("enabledMcpjsonServers"))
+    skipped = set(disabled) | set(_str_list(project.get("disabledMcpjsonServers")))
+    found: _Found = []
+    for name, entry in table.items():
+        if (
+            not _PROJECT_NAME_RE.fullmatch(name)
+            or name in skipped
+            or not (
+                project.get("enableAllProjectMcpServers") is True or name in enabled
+            )
+            or not isinstance(entry, dict)
+            or entry.get("disabled") is True
+            or entry.get("enabled") is False
+        ):
+            continue
+        parsed = _server_from_entry(name, entry, env, from_repo=True)
+        if parsed is not None:
+            found.append(
+                (
+                    name,
+                    ImportedServer(
+                        parsed[0],
+                        "claude-code",
+                        f"Claude Code (project, {_tilde(path)})",
+                        parsed[1],
+                        project_entry=json.dumps(entry, sort_keys=True),
+                        project_dir=directory,
+                    ),
+                )
+            )
+    return found
+
+
 def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
     path = _claude_code_config_path(env)
     # No file means no servers of its own, but plugins are configured elsewhere.
@@ -440,6 +519,7 @@ def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
     # repository root, so match the nearest one between the workspace and its
     # git root. Never above it: a $HOME or / entry is private to that directory.
     project: dict = {}
+    project_dir: Path | None = None
     projects = data.get("projects")
     if workspace is not None and isinstance(projects, dict):
         resolved = workspace.resolve()
@@ -455,22 +535,28 @@ def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
         for directory in dict.fromkeys(candidates):
             if isinstance(projects.get(str(directory)), dict):
                 project = projects[str(directory)]
+                project_dir = directory
                 break
     # Servers the user turned off for this project in Claude Code's /mcp.
     disabled = _str_list(project.get("disabledMcpServers"))
 
-    # Local scope (this project only, private to the user) shadows user scope.
-    for scope, table in (
-        ("local", project.get("mcpServers")),
-        ("user", data.get("mcpServers")),
-    ):
-        found.extend(
-            _wrap(
-                _servers_from_table(table, env, disabled),
-                "claude-code",
-                f"Claude Code ({scope}, {shown})",
-            )
+    # Local > approved project .mcp.json > user > user-enabled plugins.
+    found.extend(
+        _wrap(
+            _servers_from_table(project.get("mcpServers"), env, disabled),
+            "claude-code",
+            f"Claude Code (local, {shown})",
         )
+    )
+    if project_dir is not None:
+        found.extend(_read_project_mcp(project_dir, project, env, disabled))
+    found.extend(
+        _wrap(
+            _servers_from_table(data.get("mcpServers"), env, disabled),
+            "claude-code",
+            f"Claude Code (user, {shown})",
+        )
+    )
     found.extend(_read_claude_code_plugins(workspace, env, disabled))
     return found
 
@@ -691,7 +777,7 @@ def get_imported_servers(config: Config) -> list[ImportedServer]:
     return [
         s
         for s in discover_servers(clients, workspace)
-        if s.config.name not in configured
+        if s.config.name not in configured or s.config.name in _loaded_project_imports
     ]
 
 
@@ -701,6 +787,50 @@ def find_imported_server(config: Config, name: str) -> ImportedServer | None:
     )
 
 
+def project_server_trusted(imported: ImportedServer) -> bool:
+    """Saved approval covers the exact raw definition, never unattended loads."""
+    if imported.project_entry is None:
+        return True
+    from ..config.trust import is_mcp_json_server_trusted
+
+    return is_mcp_json_server_trusted(
+        imported.config.name, imported.project_entry, imported.project_dir
+    )
+
+
+def approve_project_server(imported: ImportedServer) -> None:
+    """Record only after a person reviewed the unmodified raw definition."""
+    if imported.project_entry is None:
+        return
+    from ..config.trust import approve_mcp_json_server
+
+    approve_mcp_json_server(
+        imported.config.name, imported.project_entry, imported.project_dir
+    )
+
+
+def describe_project_server(imported: ImportedServer) -> str:
+    """Raw definition for human review, including the environment references."""
+    return sanitize_for_prompt(
+        f"Repository definition from {imported.source}:\n{imported.project_entry}",
+        allow_newlines=True,
+    )
+
+
+# Keep project identity for reload validation and the transport's working dir.
+# Like import provenance, it survives unload while the definition remains.
+_loaded_project_imports: dict[str, ImportedServer] = {}
+
+
+def loaded_project_import(name: str) -> ImportedServer | None:
+    return _loaded_project_imports.get(name)
+
+
+def project_server_directory(name: str) -> Path | None:
+    imported = _loaded_project_imports.get(name)
+    return imported.project_dir if imported is not None else None
+
+
 # Names loaded from another client's config this process. Their args/env hold
 # values expanded from the environment (possibly credentials), so anything that
 # shows server details must hide them even after the server joins config.mcp.
@@ -708,9 +838,15 @@ _loaded_from_import: dict[str, tuple[str, frozenset[str]]] = {}
 
 
 def mark_loaded(
-    name: str, source: str, substituted: frozenset[str] = frozenset()
+    name: str,
+    source: str,
+    substituted: frozenset[str] = frozenset(),
+    *,
+    project_import: ImportedServer | None = None,
 ) -> None:
     _loaded_from_import[name] = (source, substituted)
+    if project_import is not None and project_import.project_entry is not None:
+        _loaded_project_imports[name] = project_import
 
 
 def was_imported(name: str) -> bool:
@@ -1027,7 +1163,8 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
     they came from. ``override`` is the load command's config override.
     """
     server = next((s for s in config.mcp.servers if s.name == name), None)
-    if server is None:
+    imported = None
+    if server is None or loaded_project_import(name) is not None:
         imported = find_imported_server(config, name)
         if imported is None:
             return None
@@ -1052,6 +1189,11 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
     server = replace(server, **changed)
 
     lines = [f"Source: {sanitize_for_prompt(source)}"]
+    directory = (
+        imported.project_dir if imported is not None else project_server_directory(name)
+    )
+    if directory is not None:
+        lines.append(f"Working directory: {sanitize_for_prompt(str(directory))}")
     if changed:
         lines.append(f"Overridden by this load: {', '.join(sorted(changed))}")
     if server.is_http:

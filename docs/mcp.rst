@@ -82,7 +82,10 @@ without any extra setup. It reads:
 - **Claude Code**: user-scope servers in ``~/.claude.json`` (or
   ``$CLAUDE_CONFIG_DIR/.claude.json``) and local-scope servers for the current
   workspace. Servers you disabled for the project in Claude Code's ``/mcp`` are
-  skipped.
+  skipped. Project ``.mcp.json`` servers are discovered only if you enabled them
+  in the matching project record in your user-owned ``.claude.json``
+  (``enabledMcpjsonServers`` or ``enableAllProjectMcpServers``). This only allows
+  discovery; it does not approve starting them in gptme.
   Servers bundled with plugins you installed and enabled at user scope
   (``enabledPlugins`` in ``~/.claude/settings.json``) are listed as
   ``plugin_<plugin>_<server>``. Plugins enabled only by a project's
@@ -138,6 +141,28 @@ interactive terminal: piped input, even ``y``, cannot approve an imported
 connection. To use such a server in unattended runs, define it in gptme's own
 config.
 
+Repository ``.mcp.json`` servers require a separate human review of the raw
+repository definition before their first load. The review also shows the
+expanded launch command. Approval is pinned to the exact definition and its
+project directory; changing any definition field requires another review.
+A typed ``/mcp load`` or a prior server-client approval cannot skip this review.
+An override cannot grant trust to a repository definition: review it without
+overrides first. Even after review, every load still needs a person, so stored
+trust never enables auto-confirm or unattended execution. ``gptme-util mcp test``
+also asks separately to trust the raw definition, after its terminal-only
+connection prompt.
+
+Only the ``.mcp.json`` in the directory named by the nearest matching Claude
+Code project record is read. A nested repository file cannot inherit a parent
+record's approval. Unapproved, disabled or unsupported project entries do not
+hide your same-named user servers. Names must be 1–64 plain ASCII letters,
+digits, dots, underscores or hyphens, starting with a letter or digit. Environment
+references in repository commands, URLs or headers are rejected rather than
+expanded; args and env references are shown at review time. Relative paths run
+from the directory supplying the reviewed ``.mcp.json``, including reconnects.
+Imported provenance
+and secret hiding remain in effect after unloading a server.
+
 Some things do not carry over:
 
 - **Logins.** An HTTP server that another client signed in to with OAuth
@@ -146,8 +171,7 @@ Some things do not carry over:
   gptme does not read other clients' stored tokens.
 - **claude.ai connectors** (Gmail, Google Drive, ...) belong to your claude.ai
   account rather than a local config file, so they cannot be imported.
-- **Project files** a repository can ship, such as Claude Code's
-  ``.mcp.json`` or Cursor's ``.cursor/mcp.json``, are not imported. Use a
+- **Cursor project files** (``.cursor/mcp.json``) are not imported. Use a
   ``gptme.toml`` ``[mcp]`` section, which goes through project trust.
 - Plugin servers packaged as MCP bundles (``.mcpb``), or that need a plugin
   option (``${user_config.KEY}``), are skipped.

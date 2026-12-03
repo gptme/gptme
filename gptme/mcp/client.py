@@ -531,9 +531,10 @@ def _open_stdio_server_errlog(server_name: str) -> _StdioServerErrlog:
 class MCPClient:
     """A client for interacting with MCP servers"""
 
-    def __init__(self, config: Config | None = None):
-        """Initialize the client with optional config"""
+    def __init__(self, config: Config | None = None, *, cwd: Path | None = None):
+        """Initialize the client with optional config and a pinned project cwd."""
         self.config = config or get_config()
+        self._cwd = cwd
         self.loop = asyncio.new_event_loop()
         # Serializes _run_async() with close() so a cancel/shutdown thread cannot
         # run_until_complete (or close) the private loop while a tool call is
@@ -891,8 +892,14 @@ class MCPClient:
             # Stdio MCP server
             env = {**os.environ, **(server.env or {})}
 
+            from .imports import project_server_directory
+
             params = StdioServerParameters(
-                command=server.command, args=server.args, env=env
+                command=server.command,
+                args=server.args,
+                env=env,
+                cwd=getattr(self, "_cwd", None)
+                or project_server_directory(server_name),
             )
             self._close_errlog()
             errlog = self._errlog = _open_stdio_server_errlog(server_name)

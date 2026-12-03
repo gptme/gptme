@@ -274,6 +274,23 @@ def mcp_test(server_name: str):
             approved = False
         if not approved:
             raise click.ClickException("Imported server connection was not approved")
+        from ..mcp.imports import (
+            approve_project_server,
+            describe_project_server,
+            project_server_trusted,
+        )
+
+        if not project_server_trusted(imported):
+            click.echo(describe_project_server(imported))
+            try:
+                trusted = click.confirm(
+                    "Trust this repository definition?", default=False
+                )
+            except click.Abort:
+                trusted = False
+            if not trusted:
+                raise click.ClickException("Repository definition was not approved")
+            approve_project_server(imported)
         config = _config_for_imported(config, imported)
         server = next(s for s in config.mcp.servers if s.name == server_name)
     elif not config.mcp.enabled:
@@ -295,7 +312,11 @@ def mcp_test(server_name: str):
 
     client: MCPClient | None = None
     try:
-        client = MCPClient(config)
+        client = (
+            MCPClient(config, cwd=imported.project_dir)
+            if imported is not None and imported.project_dir is not None
+            else MCPClient(config)
+        )
         tools, session = client.connect(server_name)
         click.echo("✅ Connected successfully!")
         click.echo(f"📋 Available tools ({len(tools.tools)}):")
