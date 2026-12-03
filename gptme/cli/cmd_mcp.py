@@ -250,6 +250,11 @@ def mcp_test(server_name: str):
 
         # Other clients' user entries can execute workspace files or carry
         # credentials. Naming one for a test is not consent to its command.
+        # Refuse before displaying args, which may contain expanded credentials.
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise click.ClickException(
+                "Imported server connection requires an interactive terminal"
+            )
         target = (
             url_origin(imported.config.url)
             if imported.config.is_http
@@ -261,10 +266,6 @@ def mcp_test(server_name: str):
             allow_newlines=True,
         )
         click.echo(preview)
-        if not sys.stdin.isatty():
-            raise click.ClickException(
-                "Imported server connection requires an interactive terminal"
-            )
         try:
             approved = click.confirm(
                 f"Connect to imported MCP server {server_name!r}?", default=False

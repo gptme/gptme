@@ -276,9 +276,9 @@ def test_cli_test_requires_consent_before_starting(marker: Path, answer: str):
     result = CliRunner().invoke(mcp, ["test", "inert"], input=answer)
     assert result.exit_code != 0
     assert not marker.exists()
-    assert "Claude Code" in result.output
-    assert "server.py" in result.output
-    assert "may use credentials" in result.output
+    assert "interactive terminal" in result.output
+    assert "server.py" not in result.output
+    assert "Target:" not in result.output
 
 
 @pytest.mark.parametrize(
