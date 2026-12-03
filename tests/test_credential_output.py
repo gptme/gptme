@@ -1148,3 +1148,8 @@ def test_quoted_or_moved_saved_pipe_descriptor(descriptor):
 @pytest.mark.parametrize("redirect", ["", "< "])
 def test_stdin_path_with_dot_components(path, redirect):
     assert credential_output_reason(f"echo env | bash {redirect}{path}")
+
+
+@pytest.mark.parametrize("redirect", ["<&0", "0<&0", '<&"0"', "<& 0"])
+def test_captured_stdin_with_descriptor_redirect(redirect):
+    assert credential_output_reason(f'printf env | eval "$(cat {redirect})"')

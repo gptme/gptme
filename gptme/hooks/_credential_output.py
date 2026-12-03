@@ -62,7 +62,7 @@ _STDIN_PATH = re.compile(rf"(?:{_PROC}/root)*(?:/dev/stdin|/dev/fd/0|{_PROC}/fd/
 # `$(</dev/stdin)`, `<(cat)`. `_captures_stdin` judges the operands.
 _CAPTURE = re.compile(
     r"(?:[$<]\(|`)\s*"
-    r"(?:(?P<cat>cat)(?P<operands>(?:\s+[^\s)`;|&]+)*)|<\s*(?P<file>[^\s)`;|&]+))"
+    r"(?:(?P<cat>cat)(?P<operands>(?:\s+(?:<&|[^\s)`;|&])+)*)|<\s*(?P<file>[^\s)`;|&]+))"
     r"\s*[)`]"
 )
 # Runners with no option table here. A shell among their arguments that would
@@ -898,6 +898,8 @@ def _captures_stdin(match: re.Match[str]) -> bool:
     """True when a `_CAPTURE` substitution reads stdin."""
     if match["cat"] is None:
         return _is_stdin_operand(match["file"].strip("\"'"))
+    if "<&" in match["operands"]:
+        return True  # Descriptor duplication can retain or restore the pipe.
     words = [word.strip("\"'") for word in match["operands"].split()]
     files = [word for word in words if word == "-" or not word.startswith("-")]
     return not files or any(word == "-" or _is_stdin_operand(word) for word in files)
