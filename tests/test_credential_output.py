@@ -1234,3 +1234,14 @@ def test_fish_export_is_not_bash_xtrace(flags):
         credential_output_reason(f"fish -c 'set {flags} PATH /opt/bin $PATH; make'")
         is None
     )
+
+
+@pytest.mark.parametrize("consumer", ["eval", "bash -c"])
+def test_captured_stdin_expands_before_consumer_redirect(consumer):
+    assert credential_output_reason(f'printf env | {consumer} "$(cat)" </dev/null')
+
+
+@pytest.mark.parametrize("body", ["{ zsh; }", "(zsh)", "bash -c zsh"])
+def test_compound_fed_code_checks_zsh_named_values(body):
+    assert credential_output_reason(f"{body} <<'EOF'\ntypeset API_KEY\nEOF")
+    assert credential_output_reason(f"{body} <<'EOF'\nprintf ok\nEOF") is None

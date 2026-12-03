@@ -1544,7 +1544,10 @@ def _fed_code_reason(node: "Node", body: "Node", depth: int, shell: str) -> str 
         return None
     words = _unwrap(_command_words_only(_words(body)))
     name = PurePosixPath(words[0]).name if words else ""
-    child_shell = name if name in _SHELLS else "sh"
+    # Only a direct stdin-reading shell establishes the payload's dialect.
+    # A group or `bash -c zsh` may hand stdin to zsh: use its conservative
+    # named-value rule rather than assume the intermediate runner consumes it.
+    child_shell = name if name in _SHELLS and _runs_stdin_as_code(words) else "zsh"
     for code in fed:
         if reason := credential_output_reason(code, depth + 1, shell=child_shell):
             return reason
@@ -1635,6 +1638,8 @@ def _checked(command: str, depth: int, shell: str, piped: bool) -> str | None:
             feeds_code = _stdin_after(ordered_redirects, piped) and _keeps_stdin(
                 raw_words
             )
+            if outer and words and _runs_captured_stdin(words):
+                return _STDIN_SHELL_REASON
             if reason := _command_reason(words, depth, shell, feeds_code):
                 return reason
             # A find with several actions stays one `find` word; each action is
