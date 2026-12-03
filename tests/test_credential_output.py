@@ -1117,3 +1117,34 @@ def test_captured_stdin_redirect_is_refused(path):
 @pytest.mark.parametrize("operand", ["setup.sh", "./a b.txt", "-n /etc/os-release"])
 def test_captured_file_is_not_stdin(operand):
     assert credential_output_reason(f'echo hi | eval "$(cat {operand})"') is None
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    ["X='a\nb'", "X=$'a\nb'", "X=$(echo\nhi)", "X=${Y:-a\nb}", "X=`echo\nhi`"],
+)
+@pytest.mark.parametrize(("body", "blocked"), [("env", True), ("echo ok", False)])
+def test_multiline_assignment_before_fed_shell(assignment, body, blocked):
+    assert (
+        bool(credential_output_reason(f"{assignment} <<EOF bash\n{body}\nEOF"))
+        == blocked
+    )
+
+
+@pytest.mark.parametrize("descriptor", ['"3"', "'3'", "3-", '"3-"'])
+def test_quoted_or_moved_saved_pipe_descriptor(descriptor):
+    assert credential_output_reason(f"echo env | bash 3<&0 </dev/null <&{descriptor}")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "./../../../../dev/stdin",
+        ".//../dev/stdin",
+        "/dev/./fd/../../self/fd/0",
+        "/./dev/./fd/../../self/fd/0",
+    ],
+)
+@pytest.mark.parametrize("redirect", ["", "< "])
+def test_stdin_path_with_dot_components(path, redirect):
+    assert credential_output_reason(f"echo env | bash {redirect}{path}")

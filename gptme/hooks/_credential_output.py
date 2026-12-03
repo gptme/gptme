@@ -90,9 +90,9 @@ _VARIABLE_DESCRIPTOR = re.compile(
 # as part of the redirect. Each shell word alternative starts differently, so
 # the repetition cannot backtrack exponentially.
 _WORD_PART = (
-    r"(?:'[^'\n]*'|\$'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\])*\""
-    r"|\$\(\((?:[^()\n]|\([^()\n]*\))*\)\)|\$\([^()\n]*\)|\$\{[^{}\n]*\}"
-    r"|\$(?![({'])|`[^`\n]*`|\\.|[^\s;|&()<>'\"`$\\])"
+    r"(?:'[^']*'|\$'(?:\\[\s\S]|[^'\\])*'|\"(?:\\[\s\S]|[^\"\\])*\""
+    r"|\$\(\((?:[^()]|\([^()]*\))*\)\)|\$\([^()]*\)|\$\{[^{}]*\}"
+    r"|\$(?![({'])|`[^`]*`|\\[\s\S]|[^\s;|&()<>'\"`$\\])"
 )
 _PREFIX_ASSIGNMENT = rf"[A-Za-z_]\w*(?:\[[^\]\n]*\])?\+?={_WORD_PART}*"
 _REDIRECT = (
@@ -162,6 +162,12 @@ def _glued_descriptors(node: "Node") -> list[tuple[int, int]]:
 
 def _is_stdin_path(path: str) -> bool:
     """True for any lexical spelling of stdin (`/dev//stdin`, `/dev/./fd/0`)."""
+    # Remove dot/empty components before recognizing the symlink, but preserve
+    # `..`: collapsing it before `/dev/fd` would change the kernel's meaning.
+    absolute = path.startswith("/")
+    path = ("/" if absolute else "") + "/".join(
+        part for part in path.split("/") if part not in {"", "."}
+    )
     if not path.startswith(("/", "../")):
         return False
     # `/dev/fd` links to `/proc/self/fd`, which matters for a `..` after it.
@@ -1082,7 +1088,11 @@ def _stdin_after(redirects: list["Node"], piped: bool) -> bool:
         elif redirect.type == "file_redirect" and any(
             c.type == "<&" for c in redirect.children
         ):
-            if any(c.type == "number" and c.text != b"0" for c in redirect.children):
+            targets = [
+                c for c in redirect.named_children if c.type != "file_descriptor"
+            ]
+            target_fd = _unquoted(targets[-1]).removesuffix("-") if targets else ""
+            if target_fd.isdecimal() and target_fd != "0":
                 piped = saved
         elif redirect.type == "file_redirect" and any(
             c.type in {"<", "<>"} for c in redirect.children
