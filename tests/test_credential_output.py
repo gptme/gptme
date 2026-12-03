@@ -529,6 +529,89 @@ def test_find_paths_and_diagnostic_operands_are_credential_output(
     assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
 
 
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        'env -C "$API_KEY"',
+        'env -C"$API_KEY"',
+        'env --chdir="$API_KEY"',
+        'env -u "$API_KEY"',
+        'env A="$API_KEY"',
+        'nice -n "$API_KEY"',
+        'nice --adjustment="$API_KEY"',
+        'timeout -s "$API_KEY" 5',
+        'timeout -k "$API_KEY" 5',
+        'stdbuf -o "$API_KEY"',
+        'ionice -c "$API_KEY"',
+        'chrt "$API_KEY"',
+        'taskset "$API_KEY"',
+        'taskset -c "$API_KEY"',
+        'flock "$API_KEY"',
+        'flock -w "$API_KEY" lock',
+        'sudo -u "$API_KEY"',
+        'doas -u "$API_KEY"',
+        'runuser -u "$API_KEY" --',
+        'exec -a "$API_KEY"',
+        'time -o "$API_KEY"',
+        'xargs -I "$API_KEY"',
+        'nohup env -C "$API_KEY"',
+    ],
+)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{} find . -exec echo ready \\;",
+        "find . -exec {} find . -exec echo ready \\; \\;",
+        "find . -exec {} true \\; -exec echo ready \\;",
+    ],
+)
+def test_find_wrapper_operands_are_credential_output(
+    wrapper: str, template: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wrappers repeat their operands in diagnostics: keep the broad find check."""
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    command = template.format(wrapper)
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        '"$API_KEY"',
+        'nohup "$API_KEY"',
+        'timeout "$API_KEY"',
+        'ionice -p "$API_KEY"',
+        'flock "$API_KEY" -c true',
+        'script -qc true "$API_KEY"',
+        'su -s /bin/sh -c "$API_KEY"',
+        'nohup su -s /bin/sh -c "$API_KEY"',
+    ],
+)
+def test_find_exec_command_position_secrets_are_credential_output(
+    action: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    command = f"find . -exec {action} \\; -exec echo ready \\;"
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'env -C /tmp find . -exec test -n "$API_KEY" \\; -exec echo ready \\;',
+        'nice -n 5 find . -exec test -n "$API_KEY" \\; -exec echo ready \\;',
+        'env A="${#API_KEY}" find . -exec echo ready \\;',
+        'find . -exec env A=1 test -n "$API_KEY" \\; -exec echo ready \\;',
+        'find . -exec nice -n 5 test -n "$API_KEY" \\; -exec echo ready \\;',
+    ],
+)
+def test_find_wrappers_without_secrets_keep_the_narrow_check(
+    command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is None
+
+
 @pytest.mark.parametrize("mode", ["path", "missing", "user", "regex"])
 def test_find_discloses_synthetic_operands(mode: str, tmp_path: Path) -> None:
     """Check real find semantics without expanding or executing any live secret."""

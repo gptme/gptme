@@ -662,6 +662,8 @@ _STRICT_WRAPPERS: dict[str, Callable[[list[str]], list[str] | None]] = {
     "watch": _unwrap_watch,
     "parallel": _unwrap_parallel,
 }
+# Every command name `_unwrap` may strip.
+_WRAPPER_NAMES = {*_WRAPPER_VALUE_OPTIONS, *_STRICT_WRAPPERS, *_STRING_WRAPPERS, "env"}
 
 
 _COMMAND_STRING_FLAG = re.compile(r"-[A-Za-z]*?c(.*)", re.DOTALL)
@@ -1299,6 +1301,10 @@ def _find_print_arguments(args: list[str], arguments: list["Node"]) -> list["Nod
             return arguments
     except ValueError:
         return arguments
+    # Wrappers repeat their own operands in diagnostics (`env -C`, `nice -n`),
+    # so a secret anywhere in the stripped prefix keeps the broad check.
+    if _prints_secret_expansion(arguments[: -len(operands)]):
+        return arguments
     # An expanding word (`-name {x,-o,-printf,"$KEY"}`) can add actions or move
     # operands between them, so none of the spans below can be trusted.
     if any(_may_split(node) for node in operands):
@@ -1322,10 +1328,20 @@ def _find_print_arguments(args: list[str], arguments: list["Node"]) -> list["Nod
         elif primary in _FIND_PRINTING_ACTIONS:
             printed.extend(operands[start:end])
         elif primary in _FIND_EXEC_ACTIONS:
-            action = _unwrap(args[start:end], keep_find=True)
-            if not action:
-                continue
-            name = PurePosixPath(action[0]).name
+            words = args[start:end]
+            action = _unwrap(words, keep_find=True)
+            name = PurePosixPath(action[0]).name if action else ""
+            # Wrapper operands and the command word show up in diagnostics. A
+            # rewritten or still-wrapped command has no safe prefix to pick.
+            head = len(words) - len(action) + 1
+            if (
+                words[head - 1 :] != action
+                or name in _WRAPPER_NAMES
+                or any(PurePosixPath(w).name in _STRICT_WRAPPERS for w in words[:head])
+            ):
+                head = len(words)
+            if _prints_secret_expansion(operands[start : start + head]):
+                return arguments
             if name in {"echo", "printf"}:
                 printed.extend(operands[start:end])
             elif name == "find":
