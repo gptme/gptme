@@ -825,3 +825,112 @@ def test_revoked_results_precede_hook_context_in_compacted_view(
             None,
         ]
         assert messages[-1].content == "hook follow-up"
+
+
+@pytest.mark.parametrize("executing", [False, True])
+def test_failed_registered_cleanup_blocks_turns_until_retry(
+    client, approval, executing
+):
+    """Revoked work remains retryable after pending and executing state is gone."""
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.server.session_step import _start_step_thread
+
+    conversation_id, owner, viewer, tool_id = approval
+    manager = LogManager.load(conversation_id, lock=False)
+    manager.append(
+        Message(
+            "assistant",
+            '@shell(call_retry): {"command": "echo hi"}',
+            metadata={"tool_format": "tool"},
+        )
+    )
+    if executing:
+        owner.pending_tools.clear()
+        owner._executing_tools.add(tool_id)
+        owner._executing_tool_epochs[tool_id] = owner.step_seq
+        owner._executing_tool_branches[tool_id] = "main"
+    with patch(
+        "gptme.server.api_v2_sessions._close_revoked_calls",
+        side_effect=OSError("storage unavailable"),
+    ):
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/interrupt",
+            json={"session_id": viewer.id},
+        )
+    assert response.status_code == 200
+    assert not owner.pending_tools
+    # Simulate the worker exiting before another client retries interruption.
+    owner._executing_tools.clear()
+    owner._executing_tool_epochs.clear()
+    owner._executing_tool_branches.clear()
+    for route in ("step", "rerun"):
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/{route}",
+            json={"session_id": viewer.id, "model": "openai/gpt-4o"},
+        )
+        assert response.status_code == 409, (route, response.json)
+    with patch("gptme.server.session_step.threading.Thread") as thread:
+        assert not _start_step_thread(
+            conversation_id,
+            viewer,
+            "openai/gpt-4o",
+            manager.workspace,
+            new_user_turn=True,
+        )
+    thread.assert_not_called()
+    assert SessionManager._conversation_busy(conversation_id, [owner, viewer])
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}/interrupt",
+        json={"session_id": viewer.id},
+    )
+    assert response.status_code == 200
+    messages = LogManager.load(conversation_id, lock=False).log.messages
+    assert [m.call_id for m in messages if m.call_id] == ["call_retry"]
+    assert not SessionManager._conversation_busy(conversation_id, [owner, viewer])
+
+
+def test_unregistered_cleanup_blocks_every_reservation_path(client, approval):
+    from gptme.logmanager import LogManager
+    from gptme.server.session_step import (
+        _drain_pending_tool_continuations,
+        _start_acp_step_thread,
+        _start_step_thread,
+    )
+
+    conversation_id, owner, viewer, _ = approval
+    owner.pending_tools.clear()
+    owner._unregistered_tool_branch = "main"
+    manager = LogManager.load(conversation_id, lock=False)
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}/rerun",
+        json={"session_id": viewer.id},
+    )
+    assert response.status_code == 409
+    with patch("gptme.server.session_step.threading.Thread") as thread:
+        assert not _start_step_thread(
+            conversation_id,
+            viewer,
+            "openai/gpt-4o",
+            manager.workspace,
+            new_user_turn=True,
+        )
+        assert not _start_acp_step_thread(conversation_id, viewer, manager.workspace)
+        with patch.object(SessionManager, "pop_pending_continuation") as pop:
+            assert not _drain_pending_tool_continuations(conversation_id)
+        pop.assert_not_called()
+    thread.assert_not_called()
+    assert SessionManager._conversation_busy(conversation_id, [owner, viewer])
+
+
+def test_live_unregistered_generation_reports_generation_in_progress(client, approval):
+    conversation_id, owner, viewer, _ = approval
+    owner.pending_tools.clear()
+    owner.generating = True
+    owner._unregistered_tool_branch = "main"
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}/step",
+        json={"session_id": viewer.id, "model": "openai/gpt-4o"},
+    )
+    assert response.status_code == 409
+    assert response.json["error"] == "Generation already in progress"

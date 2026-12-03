@@ -178,6 +178,9 @@ class ConversationSession(BaseSession):
     # Saved reply whose calls are not registered yet (post-generation hooks and
     # auto-naming may block). Guard with step_lock, like reply commit/registration.
     _unregistered_tool_branch: str | None = None
+    # Failed interrupt cleanup outlives pending/finished workers. Retry via
+    # interrupt before allowing another generation into the conversation.
+    _failed_cleanup_branches: set[str] = field(default_factory=set)
     # Tools that have been popped from pending_tools but not yet written their
     # results. Used to prevent the continuation step from starting before all
     # concurrent tool threads have finished writing.
@@ -607,6 +610,14 @@ class SessionManager:
             session.event_flag.set()
 
     @classmethod
+    def conversation_pending_call_cleanup(cls, conversation_id: str) -> bool:
+        """Whether saved native calls still need interruption results."""
+        return any(
+            item._unregistered_tool_branch is not None or item._failed_cleanup_branches
+            for item in cls.get_sessions_for_conversation(conversation_id)
+        )
+
+    @classmethod
     def _conversation_busy(
         cls, conversation_id: str, sessions: list[ConversationSession]
     ) -> bool:
@@ -618,6 +629,7 @@ class SessionManager:
         return (
             cls.conversation_generating(conversation_id)
             or cls.command_is_active(conversation_id)
+            or cls.conversation_pending_call_cleanup(conversation_id)
             or any(item.pending_tools or item._executing_tools for item in sessions)
         )
 

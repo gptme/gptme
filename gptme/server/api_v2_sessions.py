@@ -639,21 +639,18 @@ def api_conversation_step(conversation_id: str):
     # config PATCH. A PATCH completed before this acquisition must affect the
     # worker; one arriving afterward sees generating=True and returns 409.
     with SessionManager.conversation_lock(conversation_id), session.step_lock:
-        if any(
-            owner._unregistered_tool_branch is not None
-            for owner in SessionManager.get_sessions_for_conversation(conversation_id)
-        ):
-            return flask.jsonify(
-                {
-                    "error": "Tool-call cleanup is pending; retry interrupt before stepping"
-                }
-            ), 409
         if (
             SessionManager.conversation_generating(conversation_id)
             or SessionManager.command_is_active(conversation_id)
             or SessionManager.conversation_executing_current_tools(conversation_id)
         ):
             return flask.jsonify({"error": "Generation already in progress"}), 409
+        if SessionManager.conversation_pending_call_cleanup(conversation_id):
+            return flask.jsonify(
+                {
+                    "error": "Tool-call cleanup is pending; retry interrupt before stepping"
+                }
+            ), 409
         if _has_queued_execution(conversation_id):
             return flask.jsonify(
                 {"error": "Cannot step while tools are waiting to run"}
@@ -1274,6 +1271,12 @@ def api_conversation_rerun(conversation_id: str):
                 {"error": "Cannot rerun while generation is in progress"}
             ), 409
 
+        if SessionManager.conversation_pending_call_cleanup(conversation_id):
+            return flask.jsonify(
+                {
+                    "error": "Tool-call cleanup is pending; retry interrupt before rerunning"
+                }
+            ), 409
         if _has_queued_execution(conversation_id):
             return flask.jsonify(
                 {"error": "Cannot rerun while tools are waiting to run"}
@@ -1700,6 +1703,7 @@ def api_conversation_interrupt(conversation_id: str):
                     or sess.pending_tools
                     or sess._executing_tools
                     or sess._unregistered_tool_branch is not None
+                    or sess._failed_cleanup_branches
                     or has_elicitation
                 )
                 if active:
@@ -1726,12 +1730,17 @@ def api_conversation_interrupt(conversation_id: str):
                         t.branch for t in sess.pending_tools.values()
                     )
                     revoked_branches.update(sess._executing_tool_branches.values())
+                    revoked_branches.update(sess._failed_cleanup_branches)
                     sess.pending_tools.clear()
                     sess.checkpoint_needs_continuation = False
         for branch in revoked_branches:
             try:
                 _close_revoked_calls(conversation_id, session, branch)
             except Exception:
+                # Keep retry state even when pending tools were discarded and
+                # the last executing worker exits before the next interrupt.
+                with session.step_lock:
+                    session._failed_cleanup_branches.add(branch)
                 logger.exception(
                     "Failed to close revoked tool calls on branch %s", branch
                 )
@@ -1742,6 +1751,7 @@ def api_conversation_interrupt(conversation_id: str):
                     with sess.step_lock:
                         if sess._unregistered_tool_branch == branch:
                             sess._unregistered_tool_branch = None
+                        sess._failed_cleanup_branches.discard(branch)
                         sess._revoked_tools.update(
                             tool_id
                             for tool_id, tool_branch in sess._executing_tool_branches.items()
