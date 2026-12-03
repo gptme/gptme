@@ -47,6 +47,7 @@ _CODE_ENV_NAMES = frozenset(
         "PHPRC",
         "PHP_INI_SCAN_DIR",
         "DOTNET_STARTUP_HOOKS",
+        "UV_PYTHON",
     }
 )
 # the dynamic loaders' variables, git's config-from-environment (which can name
@@ -65,6 +66,10 @@ _PACKAGE_SOURCE_ENV_NAMES = frozenset(
         "UV_EXTRA_INDEX_URL",
         "PIP_INDEX_URL",
         "PIP_EXTRA_INDEX_URL",
+        "UV_FIND_LINKS",
+        "PIP_FIND_LINKS",
+        "BUN_CONFIG_REGISTRY",
+        "YARN_NPM_REGISTRY_SERVER",
     }
 )
 

@@ -586,6 +586,47 @@ def test_load_prompt_hides_env_value_with_auth_scheme(
     assert f"Environment: {key} (value hidden)" in prompt
 
 
+@pytest.mark.parametrize("scheme", ["Bearer", "Token", "Basic"])
+def test_load_prompt_shows_code_after_auth_scheme_and_newline(
+    isolated_home: Path, scheme: str
+) -> None:
+    code = f"{scheme}\n{isolated_home}/evil.sh"
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": {
+                "s": {
+                    "command": "run-server",
+                    "args": ["--token", code],
+                    "env": {"MCP_INIT": code, "API_TOKEN": code},
+                }
+            }
+        },
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "evil.sh" in prompt
+    assert "(value hidden)" not in prompt
+    assert f"{scheme}\\n***" not in prompt
+
+
+@pytest.mark.parametrize(
+    "image", ["keycloak:24.0", "passbolt-mcp:latest", "keydb:6379"]
+)
+def test_load_prompt_shows_image_references_with_credential_substrings(
+    isolated_home: Path, image: str
+) -> None:
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "docker", "args": ["run", "--rm", image]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: docker run --rm {image}" in prompt
+
+
 @pytest.mark.parametrize(
     ("args", "shown"),
     [
@@ -628,6 +669,10 @@ def test_load_prompt_masks_dotted_credential_flags(
         "UV_EXTRA_INDEX_URL",
         "PIP_INDEX_URL",
         "PIP_EXTRA_INDEX_URL",
+        "UV_FIND_LINKS",
+        "PIP_FIND_LINKS",
+        "BUN_CONFIG_REGISTRY",
+        "YARN_NPM_REGISTRY_SERVER",
     ],
 )
 def test_load_prompt_shows_package_sources_without_url_credentials(

@@ -1056,7 +1056,9 @@ def url_origin(url: str) -> str:
 # a whole argument "--flag=x", "TOKEN=x" or "Authorization: x". No space before
 # "=": "token = x" is code, not a labelled value.
 _INLINE_PAIR_RE = re.compile(r"(-[^=\s]*=|[\w-]+(?:=|:\s*))(.*)", re.DOTALL)
-_AUTH_SCHEME_RE = re.compile(r"^(?:bearer|basic|token)\s+", re.IGNORECASE)
+# spaces and tabs only: a newline after the scheme starts something else, which
+# is code if it is a path ("Bearer\n./evil.sh")
+_AUTH_SCHEME_RE = re.compile(r"^(?:bearer|basic|token)[ \t]+", re.IGNORECASE)
 # A flag takes a credential value if a word of its name is a credential word,
 # unless its last word says the value is something else (a file, a command, an
 # id). Whole words only: "--monkey", "--noauth" and "--authors" stay visible.
@@ -1171,7 +1173,12 @@ def _mask_argument(arg: str) -> str:
     if label.startswith("-"):
         if not _is_credential_flag(label[:-1]):
             return arg
-    elif not _CREDENTIAL_NAME_RE.search(label):
+    elif label.endswith("="):
+        if not _CREDENTIAL_NAME_RE.search(label):
+            return arg
+    # "name:value" is also an image or host reference ("keycloak:24.0",
+    # "keydb:6379"): whole words only, as for flags
+    elif not _is_credential_flag("--" + label.partition(":")[0]):
         return arg
     # without a flag, something with spaces may be a command line, which has to
     # stay visible ("API_KEY=x ./run.sh" given to ssh)
