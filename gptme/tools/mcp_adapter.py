@@ -847,7 +847,12 @@ def load_mcp_server(
             else registry_resolution.info
         )
         if not server_info:
-            return f"Server '{name}' not found in config or registries."
+            if registry_resolution is None:
+                return f"Server '{name}' not found in config or registries."
+            return (
+                f"Server '{name}' not found in config, and its approval showed no "
+                "registry entry. Request the load again."
+            )
 
         name = server_info.name
         if name in _dynamic_servers or name in _mcp_clients:

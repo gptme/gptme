@@ -276,7 +276,15 @@ def _resolve_registry_load(
 
 
 def prepare_pending_mcp(call: ToolUse) -> ToolUse:
-    """Show load provenance before the server client approves the call."""
+    """Show load provenance before the server client approves the call.
+
+    Records what the registry showed for this approval, even when that is
+    nothing: the server does not ask again before executing, so a later lookup
+    would load something nobody saw.
+    """
+    from ..mcp.registry import RegistryResolution
+
+    call = replace(call, _mcp_registry=RegistryResolution("", None))
     code = call.content
     if code is None and call.kwargs:
         code = call.kwargs.get("command")
@@ -293,13 +301,12 @@ def prepare_pending_mcp(call: ToolUse) -> ToolUse:
             config_override = json.loads("\n".join(lines[1:]))
         except json.JSONDecodeError:
             pass
-    resolution = _resolve_registry_load(parts[1], config_override)
+    name = parts[1]
+    resolution = _resolve_registry_load(name, config_override)
     return replace(
         call,
-        confirmation_header=_load_confirm_preview(
-            parts[1], config_override, resolution
-        ),
-        _mcp_registry=resolution,
+        confirmation_header=_load_confirm_preview(name, config_override, resolution),
+        _mcp_registry=resolution or RegistryResolution(name, None),
     )
 
 
@@ -379,11 +386,15 @@ def execute_mcp(
             )
             from ..mcp.registry import RegistryResolution
 
-            # A server approval already showed a registry entry: keep that one.
+            # After a server approval, only what it showed may be used; an edit
+            # that names another server gets nothing from the registry.
             call = get_current_tool_use()
-            resolution = call._mcp_registry if call else None
-            if resolution is None or resolution.name != name:
+            if call is None or call._mcp_registry is None:
                 resolution = _resolve_registry_load(name, config_override)
+            elif call._mcp_registry.name == name:
+                resolution = call._mcp_registry
+            else:
+                resolution = RegistryResolution(name, None)
 
             imported = find_imported_server(get_config(), name)
             if imported is not None and not project_server_trusted(imported):

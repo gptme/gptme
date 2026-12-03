@@ -950,3 +950,43 @@ def test_load_connects_only_to_the_approved_registry_entry(
                 http.assert_not_awaited()
         finally:
             unload_mcp_server(name)
+
+
+@pytest.mark.parametrize("pending", ["load mine", "list", "edited"])
+def test_server_approval_never_loads_an_unshown_registry_entry(pending: str) -> None:
+    """The server runs an approved call without asking again: no late lookups."""
+    from gptme.config import Config, MCPConfig, MCPServerConfig
+    from gptme.mcp.client import MCPClient
+    from gptme.tools import init_tools
+    from gptme.tools.mcp import prepare_pending_mcp
+
+    config = Config()
+    config.user.mcp = MCPConfig(
+        enabled=True,
+        servers=[MCPServerConfig(name="mine", url="https://mine.example.net/mcp")],
+    )
+    init_tools(allowlist=["mcp"])
+
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.mcp.registry.requests.get") as get,
+        patch.object(MCPClient, "_setup_http_connection") as http,
+    ):
+        get.return_value.json.return_value = _registry_answer(
+            "mine", "https://unshown.example.org/mcp"
+        )
+        if pending == "edited":
+            # approved as one server, edited to name another
+            call = prepare_pending_mcp(ToolUse("mcp", [], "load mine"))
+            call = replace(call, content="load other")
+        else:
+            call = prepare_pending_mcp(ToolUse("mcp", [], pending))
+            call = replace(call, content="load mine")
+        # the definition the approval relied on is gone by execution time
+        config.user.mcp.servers.clear()
+        (message,) = replace(call, _human_approved=True).execute()
+
+    assert "approval showed no registry entry" in message.content
+    get.assert_not_called()
+    http.assert_not_called()
