@@ -799,3 +799,35 @@ def test_loaded_project_is_not_advertised_until_unloaded(inert, monkeypatch):
     assert "Successfully" in mcp_adapter.unload_mcp_server("project")
     assert any(s.config.name == "project" for s in imports.get_imported_servers(config))
     assert '"name": "project"' in get_imported_servers_prompt()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["enter", "a", "y"])
+async def test_tui_repository_trust_requires_explicit_yes(inert, answer):
+    import asyncio
+
+    tui = pytest.importorskip("gptme.tui.app")
+    from gptme.config import get_config
+    from gptme.logmanager import LogManager
+
+    manager = LogManager([], logdir=inert.parent / "tui-log", lock=False)
+    app = tui.GptmeApp(manager, workspace=inert.parent)
+    async with app.run_test() as pilot:
+        loading = asyncio.create_task(asyncio.to_thread(model_load))
+        for _ in range(100):
+            await pilot.pause()
+            if isinstance(app.screen, tui.ConfirmScreen):
+                break
+            await asyncio.sleep(0.01)
+        assert isinstance(app.screen, tui.ConfirmScreen)
+        assert not app.screen.confirmation_default
+        await pilot.press(answer)
+        if answer == "a":
+            assert not app.auto_confirm
+            assert isinstance(app.screen, tui.ConfirmScreen)
+            await pilot.press("n")
+        await asyncio.wait_for(loading, timeout=10)
+        assert inert.exists() is (answer == "y")
+        imported = imports.find_imported_server(get_config(), "project")
+        assert imported is not None
+        assert imports.project_server_trusted(imported) is (answer == "y")

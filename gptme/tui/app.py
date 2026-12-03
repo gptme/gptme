@@ -2172,7 +2172,8 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
     """Modal asking the user to confirm a tool execution."""
 
     BINDINGS = [
-        Binding("y,enter", "confirm", "Execute"),
+        Binding("y", "confirm", "Execute"),
+        Binding("enter", "default", "Default answer"),
         Binding("n,escape", "skip", "Skip"),
         Binding("a", "auto", "Auto-confirm session"),
     ]
@@ -2181,6 +2182,10 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
         super().__init__()
         self.tool_name = tool_use.tool if tool_use else "tool"
         self.confirmation_header = tool_use.confirmation_header if tool_use else None
+        self.confirmation_default = tool_use.confirmation_default if tool_use else True
+        self.confirmation_question = (
+            tool_use.confirmation_question if tool_use else None
+        ) or f"Execute {self.tool_name}?"
         content = preview or (tool_use.preview_content if tool_use else "") or ""
         self.preview_content = content
         self.lang = _get_lang_for_tool(self.tool_name, content)
@@ -2188,12 +2193,16 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
     def compose(self) -> ComposeResult:
         with Vertical(id="confirm-dialog"):
             yield Static(
-                Text(f"Execute {self.tool_name}?", style="bold"), id="confirm-title"
+                Text(self.confirmation_question, style="bold"), id="confirm-title"
             )
             # key hints go above the preview: a tall preview can push the
             # dialog past the (height-capped) inline region and clip its end
             yield Static(
-                Text("[y] execute   [n] skip   [a] auto-confirm session"),
+                Text(
+                    "[y/enter] execute   [n] skip   [a] auto-confirm session"
+                    if self.confirmation_default
+                    else "[y] execute   [n/enter] skip"
+                ),
                 id="confirm-help",
             )
             if self.confirmation_header:
@@ -2211,10 +2220,18 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
     def action_confirm(self) -> None:
         self.dismiss(ConfirmationResult.confirm(human=True))
 
+    def action_default(self) -> None:
+        if self.confirmation_default:
+            self.action_confirm()
+        else:
+            self.action_skip()
+
     def action_skip(self) -> None:
         self.dismiss(ConfirmationResult.skip("Declined by user"))
 
     def action_auto(self) -> None:
+        if not self.confirmation_default:
+            return
         cast("GptmeApp", self.app).auto_confirm = True
         self.dismiss(ConfirmationResult.confirm(human=True))
 
