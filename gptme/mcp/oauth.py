@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
 from mcp.client.auth import OAuthClientProvider, OAuthFlowError, TokenStorage
+from mcp.client.auth.utils import extract_field_from_www_auth
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 from pydantic import AnyUrl, ValidationError
 
@@ -423,7 +424,11 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             next_request = await flow.__anext__()
             while True:
                 response = yield next_request
-                if response.status_code == 401:
+                if response.status_code == 401 or (
+                    response.status_code == 403
+                    and extract_field_from_www_auth(response, "error")
+                    == "insufficient_scope"
+                ):
                     self._drop_unusable_registration()
                 next_request = await flow.asend(response)
         except StopAsyncIteration:

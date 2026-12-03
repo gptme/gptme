@@ -635,6 +635,7 @@ def test_token_identity_check_and_write_are_atomic(
                     (
                         "import asyncio, sys; from pathlib import Path; "
                         "from gptme.mcp.oauth import FileTokenStorage; "
+                        "print('ready', flush=True); "
                         "from mcp.shared.auth import OAuthClientInformationFull, OAuthToken; "
                         "s = FileTokenStorage(Path(sys.argv[1])); "
                         "asyncio.run(s.set_client_info(OAuthClientInformationFull(client_id='client-2', "
@@ -642,10 +643,15 @@ def test_token_identity_check_and_write_are_atomic(
                         "asyncio.run(s.set_tokens(OAuthToken(access_token='new-1', token_type='Bearer')))"
                     ),
                     str(path),
-                ]
+                ],
+                stdout=subprocess.PIPE,
+                text=True,
             )
+            assert writer.stdout is not None
+            assert writer.stdout.readline().strip() == "ready"
             try:
-                # With a lock the writer waits until our transaction finishes.
+                # Imports are finished. With a lock the writer waits until our
+                # transaction finishes, rather than replacing our snapshot.
                 writer.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 pass
@@ -679,8 +685,9 @@ def test_two_sessions_never_share_the_registered_port():
 
 
 @pytest.mark.parametrize("can_prompt", [True, False])
+@pytest.mark.parametrize("challenge", [401, 403])
 def test_taken_registered_port_registers_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, can_prompt: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, can_prompt: bool, challenge: int
 ):
     """A server matching redirect URIs exactly still authorizes on another port."""
     import httpx
@@ -705,7 +712,10 @@ def test_taken_registered_port_registers_again(
             )
         if path == "/mcp":
             ok = request.headers.get("Authorization") == "Bearer new"
-            return httpx.Response(200 if ok else 401)
+            return httpx.Response(
+                200 if ok else challenge,
+                headers={"WWW-Authenticate": 'Bearer error="insufficient_scope"'},
+            )
         return httpx.Response(404)
 
     def browser(url: str) -> bool:
