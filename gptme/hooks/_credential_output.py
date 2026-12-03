@@ -471,8 +471,8 @@ def _unwrap_parallel(args: list[str]) -> list[str] | None:
     runs_inputs = _parallel_runs_inputs(
         shlex.join(template) if quote else text, placeholders
     )
-    # We model one input per job, not batches or Cartesian/linked sources.
-    # Those modes are safe for ordinary data consumers, but not runners whose
+    # We model one input word per job, not batches, columns or Cartesian/linked
+    # sources. Those modes are safe for ordinary data consumers, but not runners whose
     # executable/script can be assembled from several input words.
     source_count = sum(option in {"-a", "--arg-file"} for option, _ in options)
     file_source = False
@@ -497,6 +497,8 @@ def _unwrap_parallel(args: list[str]) -> list[str] | None:
             "--max-args",
             "--max-replace-args",
             "--max-lines",
+            "-C",
+            "--colsep",
         }
         for option, _ in options
     )

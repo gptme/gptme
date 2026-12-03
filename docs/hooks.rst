@@ -397,8 +397,8 @@ source text or variable values.
 GNU Parallel invocations require an explicit ``--plain`` option, for example
 ``parallel --plain -j4 gzip ::: a b``. Without it, environment options and
 profile/config files can change how the command is read. Batching options
-(``-n``, ``-N``, ``-m``, ``-X``, ``-L``, ``-l`` and their long forms) and
-multiple input sources are refused when the template runs its inputs as code
+(``-n``, ``-N``, ``-m``, ``-X``, ``-L``, ``-l`` and their long forms), column
+splitting (``-C``, ``--colsep``) and multiple input sources are refused when the template runs its inputs as code
 or selects its executable from them. Ordinary data consumers such as ``gzip``
 and ``echo`` remain supported with ``--plain``. With column or transform
 replacements (``{2}``, ``{.}``) or ``--colsep``, a template naming a shell or
