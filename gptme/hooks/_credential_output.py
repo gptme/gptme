@@ -47,6 +47,10 @@ _REDIRECT_WORDS = frozenset(
 )
 
 
+# The `0` of an explicit stdin heredoc (`0<<EOF`, `0<<-EOF`).
+_STDIN_HEREDOC = re.compile(rb"(?<![^\s;|&()])0(?=<<(?!<))")
+
+
 def _command_words_only(words: list[str]) -> list[str]:
     """Drop redirection operators and their operands from a command's words.
 
@@ -80,6 +84,30 @@ def _glued_descriptors(node: "Node") -> list[tuple[int, int]]:
         if source[c.end_byte - root.start_byte : c.end_byte - root.start_byte + 1]
         in {b"<", b">"}
     ]
+
+
+def _without_stdin_heredoc_descriptor(root: "Node") -> str | None:
+    """The script with `0<<` spelled `<<`, or None if it has no such heredoc.
+
+    tree-sitter does not parse an explicit stdin descriptor on a heredoc:
+    `bash 0<<EOF` becomes an ERROR node, and in `0<<EOF bash` the `0` is read
+    as the command name. Either way the heredoc is never seen as shell code.
+    """
+    source = root.text or b""
+    spans: set[int] = set()
+    pending = [(root, False)]
+    while pending:
+        node, broken = pending.pop()
+        broken = broken or node.type == "ERROR"
+        start = node.start_byte - root.start_byte
+        leading = node.type == "command_name" and node.text == b"0"
+        if broken or leading:
+            end = node.end_byte - root.start_byte + 2  # room for the `<<`
+            spans.update(m.start() for m in _STDIN_HEREDOC.finditer(source, start, end))
+        pending.extend((child, broken) for child in node.children)
+    if not spans:
+        return None
+    return bytes(b for i, b in enumerate(source) if i not in spans).decode()
 
 
 def _words(node: "Node") -> list[str]:
@@ -647,9 +675,14 @@ def _find_exec_commands(args: list[str]) -> list[list[str]]:
     return commands
 
 
-def _unwrap(words: list[str]) -> list[str]:
-    """Unwrap command/builtin/exec/sudo/env and other runner prefixes."""
-    while words:
+def _unwrap(
+    words: list[str], until: Callable[[list[str]], bool] | None = None
+) -> list[str]:
+    """Unwrap command/builtin/exec/sudo/env and other runner prefixes.
+
+    ``until`` stops early, at the first command position it accepts.
+    """
+    while words and not (until and until(words)):
         name, args = PurePosixPath(words[0]).name, words[1:]
         if (
             name in _STRING_WRAPPERS
@@ -819,29 +852,73 @@ def _runs_stdin_as_code(words: list[str]) -> bool:
     return False
 
 
+def _reads_arg_file(args: list[str]) -> bool:
+    """True when xargs takes its arguments from a file, leaving stdin alone."""
+    skip_value = False
+    for arg in args:
+        if skip_value:
+            skip_value = False
+            continue
+        if arg == "--" or not arg.startswith("-") or arg == "-":
+            return False  # the command starts; its options are not xargs'
+        if arg.startswith("--"):
+            option = arg.partition("=")[0]
+            # GNU getopt accepts abbreviations; only `--arg-file` starts `--a`.
+            if len(option) > 2 and "--arg-file".startswith(option):
+                return True
+            skip_value = arg in _WRAPPER_LONG_VALUE
+            continue
+        for pos, letter in enumerate(arg[1:], start=1):
+            if letter == "a":
+                return True
+            if letter in "eil":
+                break  # optional value, attached only
+            if f"-{letter}" in _WRAPPER_VALUE_OPTIONS["xargs"]:
+                skip_value = pos == len(arg) - 1
+                break
+    return False
+
+
+def _takes_pipe(words: list[str]) -> bool:
+    """True for a command that turns the pipe into arguments of what it runs.
+
+    xargs does so unless it reads an argument file, and so does `parallel
+    TEMPLATE`. `parallel --pipe` forwards the pipe, and `parallel` without a
+    template runs the lines as commands.
+    """
+    name, args = PurePosixPath(words[0]).name, words[1:]
+    if name == "xargs":
+        return not _reads_arg_file(args)
+    if name == "parallel":
+        parts = _parallel_parts(args)
+        if parts is None:
+            return False
+        options, template, _ = parts
+        forwards = {"--pipe", "--spreadstdin", "--pipepart", "--pipe-part"}
+        if {option for option, _ in options} & forwards:
+            return False
+        return bool(template) and not template[0].startswith("{")
+    return False
+
+
 def _keeps_stdin(words: list[str]) -> bool:
     """False when a runner in front of the shell gives it something else to read.
 
-    xargs and `parallel TEMPLATE` consume the pipe themselves and turn it into
-    arguments; `parallel --pipe` forwards it, and `parallel` without a template
-    runs the lines as commands.
+    Only command positions count: in `exec -a xargs bash` the word `xargs` is
+    the name bash is given.
     """
-    for index, word in enumerate(words):
-        name = PurePosixPath(word).name
-        if name in _SHELLS:
-            break
-        if name == "xargs":
-            return False
-        if name == "parallel":
-            parts = _parallel_parts(words[index + 1 :])
-            if parts is None:
-                break
-            options, template, _ = parts
-            forwards = {"--pipe", "--spreadstdin", "--pipepart", "--pipe-part"}
-            if {option for option, _ in options} & forwards:
-                break
-            return not template or template[0].startswith("{")
-    return True
+    command = _unwrap(words, until=_takes_pipe)
+    return not (command and _takes_pipe(command))
+
+
+def _unquoted(node: "Node") -> str:
+    """A redirect target as the shell reads it: `"/dev/stdin"` is `/dev/stdin`."""
+    text = (node.text or b"").decode()
+    try:
+        # `$'…'` and `$"…"` are quotes too; shlex would keep their `$`.
+        return "".join(shlex.split(re.sub(r"\$(?=[\"'])", "", text)))
+    except ValueError:
+        return text
 
 
 def _stdin_after(redirects: list["Node"], piped: bool) -> bool:
@@ -869,7 +946,7 @@ def _stdin_after(redirects: list["Node"], piped: bool) -> bool:
             target = targets[0]
             if target.type == "process_substitution":
                 piped = True
-            elif (target.text or b"").decode() not in _STDIN_PATHS:
+            elif _unquoted(target) not in _STDIN_PATHS:
                 piped = False
     return piped
 
@@ -1187,6 +1264,10 @@ def credential_output_reason(
     from ..tools.shell import _parse_bash
 
     root = _parse_bash(command.encode())
+    # Checked as well as the script as written, so this can only add refusals.
+    if (plain := _without_stdin_heredoc_descriptor(root)) is not None:
+        if reason := credential_output_reason(plain, depth + 1, shell, piped):
+            return reason
     pending = [(root, piped)]
     # Statements whose redirect tree-sitter hoisted above the command it feeds.
     redirected: dict[tuple[int, int, str], list[Node]] = {}
