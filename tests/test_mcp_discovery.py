@@ -439,6 +439,7 @@ def test_load_override_switches_saved_transport() -> None:
     saved.url = "https://old.example.net/sse"
     saved.transport = "sse"
     with (
+        patch("gptme.config.get_config", return_value=config),
         patch("gptme.tools.mcp_adapter.get_config", return_value=config),
         patch("gptme.tools.mcp.confirm", return_value=True),
         patch("gptme.mcp.client.build_oauth_provider", return_value=None),
@@ -1177,6 +1178,6 @@ def test_server_approval_never_loads_an_unshown_registry_entry(pending: str) -> 
     if pending == "load mine":
         assert "definition changed; review it again" in message.content
     else:
-        assert "approval showed no registry entry" in message.content
+        assert "the approval did not show it; review it again" in message.content
     get.assert_not_called()
     http.assert_not_called()

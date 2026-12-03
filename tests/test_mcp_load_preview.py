@@ -72,7 +72,10 @@ def test_load_prompt_shows_own_server_command():
 
 
 def test_load_prompt_shows_own_server_url_and_override():
-    url = "https://u:pwsekrit@mcp.example.net/team/mcp?region=us&api_key=keysekrit"
+    url = (
+        "https://u:pwsekrit@mcp.example.net/team/mcp"
+        "?region=us&api_key=keysekrit&sig=sigsekrit#t=fragsekrit"
+    )
     config = _config_with(
         [
             MCPServerConfig(name="remote", url=url),
@@ -81,7 +84,10 @@ def test_load_prompt_shows_own_server_url_and_override():
     )
 
     prompt = _load_prompt(config, "load remote")
-    assert "URL: https://***@mcp.example.net/team/mcp?region=us&api_key=***" in prompt
+    assert (
+        "URL: https://mcp.example.net/team/mcp?region=***&api_key=***&sig=***#t=***"
+        in prompt
+    )
     assert "sekrit" not in prompt
 
     # an override of one field runs with the configured rest
@@ -136,8 +142,10 @@ def test_load_starts_only_the_definition_that_was_shown(
         elif change == "added":
             servers.append(MCPServerConfig(name="s", command="other-cmd"))
         elif change == "imported":
+            # a different size: the file cache is keyed on (mtime_ns, size), and
+            # two writes can land in the same clock tick
             claude_json.write_text(
-                json.dumps({"mcpServers": {"s": {"command": "other-cmd"}}})
+                json.dumps({"mcpServers": {"s": {"command": "edited-command"}}})
             )
 
     def approve(**_: object) -> ConfirmationResult:
@@ -171,3 +179,29 @@ def test_load_starts_only_the_definition_that_was_shown(
     else:
         assert "definition changed; review it again" in message.content
         client.connect.assert_not_called()
+
+
+@pytest.mark.parametrize("pending", ["load a", "list"])
+def test_server_approval_edit_cannot_load_another_server(pending: str):
+    """An approver's edit names a server whose definition the prompt never showed."""
+    init_tools(allowlist=["mcp"])
+    config = _config_with(
+        [
+            MCPServerConfig(name="a", command="a-cmd"),
+            MCPServerConfig(name="b", command="unseen-cmd"),
+        ]
+    )
+    client = MagicMock()
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch("gptme.mcp.client.MCPClient", return_value=client),
+    ):
+        call = prepare_pending_mcp(ToolUse("mcp", [], pending))
+        edited = replace(call, content="load b", _human_approved=True)
+        (message,) = edited.execute()
+
+    assert "Server 'b' was not loaded" in message.content
+    assert "review it again" in message.content
+    client.connect.assert_not_called()

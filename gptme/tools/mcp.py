@@ -412,29 +412,31 @@ def execute_mcp(
             )
             from ..mcp.registry import RegistryResolution
 
-            # After a server approval, only what it showed may be used; an edit
-            # that names another server gets nothing from the registry.
+            # A server client's approval recorded what it showed, and only that
+            # may be used. An approver's edit can name another server: nobody saw
+            # its definition (a repo's gptme.toml may override the user's own).
             call = get_current_tool_use()
+            shown = None
             if call is None or call._mcp_registry is None:
                 resolution = _resolve_registry_load(name, config_override)
-            elif call._mcp_registry.name == name:
-                resolution = call._mcp_registry
             else:
-                resolution = RegistryResolution(name, None, looked_up=False)
-            definition = load_definition(get_config(), name)
-            if (
-                call is not None
-                and call._mcp_definition is not None
-                and call._mcp_definition.name == name
-            ):
-                if call._mcp_definition != definition:
-                    # ask for nothing: what was approved no longer exists
+                shown = call._mcp_definition
+                if shown is None or shown.name != name:
                     yield Message(
                         "system",
                         f"Server '{name}' was not loaded: "
-                        "definition changed; review it again.",
+                        "the approval did not show it; review it again.",
                     )
                     return
+                resolution = call._mcp_registry
+            definition = load_definition(get_config(), name)
+            if shown is not None and shown != definition:
+                # ask for nothing: what was approved no longer exists
+                yield Message(
+                    "system",
+                    f"Server '{name}' was not loaded: definition changed; review it again.",
+                )
+                return
 
             imported = find_imported_server(get_config(), name)
             if imported is not None and not project_server_trusted(imported):

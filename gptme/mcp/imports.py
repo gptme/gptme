@@ -59,7 +59,7 @@ import tomllib
 
 from ..config.models import MCPServerConfig
 from ..config.trust import sanitize_for_prompt
-from .display import server_sources
+from .display import redact_url, server_sources
 from .launch_code import is_code_env, is_package_source_env
 
 if TYPE_CHECKING:
@@ -1412,7 +1412,7 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
             url = url_origin(server.url)
         else:
             # an override is shown as it is anyway
-            url = server.url if "url" in changed else _mask_url(server.url)
+            url = server.url if "url" in changed else redact_url(server.url)
         lines.append(f"URL: {sanitize_for_prompt(url)}")
     else:
         # the executable is never masked: it is what the user approves
