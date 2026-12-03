@@ -447,7 +447,9 @@ def _read_claude_code_plugins(
             name = f"{name}_{digest[:6]}"
         parsed = None
         if raw not in skipped:
-            parsed = _server_from_entry(name, entry, {**env, **plugin_env})
+            parsed = _server_from_entry(
+                name, entry, {**env, **plugin_env}, variables=plugin_env
+            )
         if parsed is not None and parsed[0].command:
             parsed[0].env = {**plugin_env, **parsed[0].env}
         found.extend(
@@ -1076,6 +1078,14 @@ def url_origin(url: str) -> str:
 # "=": "token = x" is code, not a labelled value.
 _INLINE_PAIR_RE = re.compile(r"(-[^=\s]*=|[\w-]+(?:=|:\s*))(.*)", re.DOTALL)
 _AUTH_SCHEME_RE = re.compile(r"^(?:bearer|basic|token)\s+", re.IGNORECASE)
+# Only flags that plausibly take a credential value, not boolean auth switches
+# or substring matches such as "monkey". Ambiguous flags stay visible.
+_CREDENTIAL_FLAG_RE = re.compile(
+    r"-{1,2}(?!(?:no|skip|disable|enable|require|use)[-_])"
+    r"(?:\w+[-_])*(?:password|passwd|passphrase|pwd|secret|token|key|auth|"
+    r"authorization|cookie|credential)(?:[-_](?:token|key|secret|value|password))?",
+    re.IGNORECASE,
+)
 # the argument after one of these is code ("-lc" and "-Ic" end in "-c")
 _CODE_FLAG_RE = re.compile(r"-[A-Za-z]{0,3}c|-e|-r|--eval|eval")
 # ... except that "-e" sets an environment variable for these
@@ -1160,11 +1170,7 @@ def _shown_args(
     for arg in args:
         if _CODE_FLAG_RE.fullmatch(previous) and not (container and previous == "-e"):
             value = arg
-        elif (
-            previous.startswith("-")
-            and not _INLINE_PAIR_RE.fullmatch(previous)
-            and _CREDENTIAL_NAME_RE.search(previous)
-        ):
+        elif _CREDENTIAL_FLAG_RE.fullmatch(previous) and not arg.startswith("--"):
             value = _mask_value(arg)
         else:
             value = _mask_argument(arg, substituted)
@@ -1228,11 +1234,23 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
         root = str(workspace) if workspace.parent != workspace else None
         entries = []
         for key, value in server.env.items():
-            visible = "env" in changed or (root is not None and root in value)
-            if _CREDENTIAL_NAME_RE.search(key):
+            # Workspace paths may execute code even when their names look like
+            # credentials (GIT_ASKPASS). Substituted runtime options can too.
+            workspace_value = root is not None and root in value
+            plugin_path = key in {
+                "CLAUDE_PLUGIN_ROOT",
+                "CLAUDE_PLUGIN_DATA",
+                "CLAUDE_PROJECT_DIR",
+            }
+            visible = "env" in changed or workspace_value or plugin_path
+            if _CREDENTIAL_NAME_RE.search(key) and not workspace_value:
                 visible = bool(_CODE_CHARS_RE.search(value))
             if visible:
-                text = _mask_value(value) if value in substituted else value
+                text = (
+                    _mask_value(value)
+                    if value in substituted and not workspace_value and not plugin_path
+                    else value
+                )
                 text = _URL_RE.sub(lambda m: _mask_url(m[0]), text)
                 entries.append(
                     f"{sanitize_for_prompt(key)}="
