@@ -23,6 +23,9 @@ from gptme.mcp import imports
 from gptme.tools import init_tools
 from gptme.tools.mcp import execute_mcp
 
+_PEM_BEGIN = "-----BEGIN RSA PRIVATE KEY-----"
+_PEM_END = "-----END RSA PRIVATE KEY-----"
+
 
 def test_other_imports_do_not_mask_launch_arguments(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
@@ -807,9 +810,12 @@ def test_load_prompt_shows_package_sources_without_url_credentials(
             "Endpoint=sb://h/;SharedAccessKeyName=n;SharedAccessKey=sekrit123",
             "Endpoint=sb://h/;SharedAccessKeyName=n;SharedAccessKey=***",
         ),
-        ("DB_SECRET", "token=sekrit123;sh ./evil.sh", "token=***;sh ./evil.sh"),
-        ("NODE_OPTIONS", "--x;secret=sekrit123", "--x;secret=***"),
-        ("PIP_INDEX_URL", "x;Password=sekrit123", "x;Password=***"),
+        ("DB", "Server=x;Password='sekrit ;123';", "Server=x;Password=***;"),
+        (
+            "DB",
+            "Data Source=h;User ID=u;Password=sekrit123 ;;Initial Catalog=my db",
+            "Data Source=h;User ID=u;Password=*** ;;Initial Catalog=my db",
+        ),
     ],
 )
 def test_load_prompt_masks_connection_string_secrets(
@@ -827,13 +833,61 @@ def test_load_prompt_masks_connection_string_secrets(
 
 
 @pytest.mark.parametrize(
-    "key", ["GITHUB_APP_PRIVATE_KEY", "SIGNING_PEM", "NODE_OPTIONS", "PIP_INDEX_URL"]
+    ("key", "value"),
+    [
+        # code-loading keys
+        ("PYTHONPATH", f"{_PEM_BEGIN}\n/tmp/evil"),
+        ("LD_PRELOAD", f"{_PEM_BEGIN}\n/tmp/evil.so"),
+        ("PATH", f"{_PEM_BEGIN}:/tmp/evil"),
+        ("BASH_ENV", f"{_PEM_BEGIN}\n/tmp/evil.sh"),
+        ("PYTHONPATH", f"{_PEM_BEGIN}\n/tmp/evil\n{_PEM_END}"),
+        ("NODE_OPTIONS", "--x;secret=sekrit123"),
+        ("PYTHONSTARTUP", "password=x | sh ./evil.sh"),
+        ("PYTHONSTARTUP", "Server=x;Password=./evil.py"),
+        ("GIT_SSH_COMMAND", "token=x ./evil.sh"),
+        # package sources and keys named as something about a credential
+        ("PIP_INDEX_URL", "x;Password=sekrit123"),
+        ("SERVER_COMMAND", "password=x | sh ./evil.sh"),
+        ("SERVER_COMMAND", "Server=x;Password=./evil.sh"),
+        ("KEY_FILE", "password=./evil"),
+        ("KEY_FILE", f"{_PEM_BEGIN}\n/tmp/evil\n{_PEM_END}"),
+        # not a whole PEM block
+        ("SIGNING_PEM", f"{_PEM_BEGIN}\n/tmp/evil"),
+        ("SIGNING_PEM", f"{_PEM_BEGIN}\nabc=\n{_PEM_END}\n./evil.sh"),
+        ("SIGNING_PEM", f"{_PEM_BEGIN}\n./evil.sh\n{_PEM_END}"),
+        ("SIGNING_PEM", f"{_PEM_BEGIN}\nabc=\n-----END CERTIFICATE-----"),
+        # not only a connection string
+        ("MCP_INIT", "password=x | sh ./evil.sh"),
+        ("MCP_INIT", "secret=1 sh ./evil.sh"),
+        ("MCP_INIT", 'secret="1" ./evil.sh'),
+        ("MCP_INIT", "token=x;./evil.sh"),
+        ("MCP_INIT", "token=x;sh ./evil.sh"),
+        ("MCP_INIT", "token=x;A=$(./evil.sh)"),
+        ("MCP_INIT", "token=x\n./evil.sh"),
+        ("MCP_INIT", "token={x;./evil.sh}"),
+    ],
 )
+def test_load_prompt_secret_shapes_do_not_hide_code(
+    isolated_home: Path, key: str, value: str
+) -> None:
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "env": {key: value}}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    shown = shlex.quote(imports.sanitize_for_prompt(value))
+    assert f"Environment: {key}={shown}" in prompt
+
+
+@pytest.mark.parametrize("key", ["GITHUB_APP_PRIVATE_KEY", "SIGNING_PEM"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
 @pytest.mark.parametrize("override", [False, True])
 def test_load_prompt_hides_pem_values(
-    isolated_home: Path, key: str, override: bool
+    isolated_home: Path, key: str, newline: str, override: bool
 ) -> None:
-    pem = "-----BEGIN RSA PRIVATE KEY-----\nsekrit123\n-----END RSA PRIVATE KEY-----"
+    pem = newline.join([_PEM_BEGIN, "sekrit123+/ab", "cd==", _PEM_END, ""])
     _write_json(
         isolated_home / ".claude.json",
         {"mcpServers": {"s": {"command": "run-server", "env": {key: pem}}}},

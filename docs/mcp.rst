@@ -131,18 +131,15 @@ starts with ``-`` or contains whitespace (other than after ``Bearer``,
 ``NAME=value`` argument is masked if any word of the name is a credential word
 or ``auth`` (``AUTH_HEADER=...``), unless the last word says the value is
 something else (``TOKEN_COMMAND``; not ``url``, ``uri`` or ``header``). The
-preview can therefore show a secret rather than hide code. Two secret shapes in
-``env``
-are recognised before any rule below, whatever the key: a value starting with a
-PEM header (``-----BEGIN``) is hidden, and in a connection string the value of a
-``;``-separated ``password``, ``pwd``, ``accountkey``, ``sharedaccesskey``,
-``secret`` or ``token`` field is masked. Environment settings that make a
-process load or execute code, such as ``NODE_OPTIONS``, ``JAVA_TOOL_OPTIONS``,
-``PYTHONPATH``, ``BASH_ENV``, ``LD_*``, ``DYLD_*`` and askpass programs, are
-otherwise never masked, including any credentials inside them, whether they are
-set in ``env`` or as a ``NAME=value`` argument. Package sources
+preview can therefore show a secret rather than hide code. Environment settings
+that make a process load or execute code, such as ``NODE_OPTIONS``,
+``JAVA_TOOL_OPTIONS``, ``PYTHONPATH``, ``BASH_ENV``, ``LD_*``, ``DYLD_*`` and
+askpass programs, are never masked, including any credentials inside them,
+whether they are set in ``env`` or as a ``NAME=value`` argument. Package sources
 (``NPM_CONFIG_REGISTRY``, ``UV_INDEX``, ``UV_DEFAULT_INDEX``, ``UV_INDEX_URL``,
-``UV_EXTRA_INDEX_URL``, ``PIP_INDEX_URL``, ``PIP_EXTRA_INDEX_URL``) are shown
+``UV_EXTRA_INDEX_URL``, ``UV_FIND_LINKS``, ``PIP_INDEX_URL``,
+``PIP_EXTRA_INDEX_URL``, ``PIP_FIND_LINKS``, ``BUN_CONFIG_REGISTRY``,
+``YARN_NPM_REGISTRY_SERVER``) are shown
 with only URL userinfo and credential-named query parameters masked. Other
 ``env`` values are hidden unless they may be code by the same rule as above,
 they are the workspace path or a path below it (then shown even under
@@ -150,7 +147,15 @@ credential-like names) or the load overrides ``env``. A credential-like name
 whose last word says the value is something else, as for flags
 (``TOKEN_COMMAND``, ``KEY_FILE``, ``API_KEY_HELPER``), is shown too, except when
 that word is ``url``, ``uri`` or ``header``, whose value can be the secret
-itself. Generated Claude plugin paths stay readable before the directories
+itself. Two secret shapes are recognised before these rules in the remaining
+``env`` values, except under any name ending in such a "something else" word
+(``SERVER_COMMAND``, ``KEY_FILE``). A value that is exactly one PEM block (the ``-----BEGIN`` line, base64 lines and
+the matching ``-----END`` line) is hidden. In a value that consists only of
+``;``-separated ``name=value`` segments (names of letters, digits, spaces, dots
+and underscores) and has no newline, backtick or one of ``| & $ ( ) < >``, the
+value of a ``password``, ``pwd``, ``accountkey``, ``sharedaccesskey``,
+``secret`` or ``token`` field is masked, unless it is unquoted and contains
+whitespace. Generated Claude plugin paths stay readable before the directories
 exist.
 ``gptme-util mcp list --json`` is
 the machine-readable form: names, types and sources only, no commands, env,

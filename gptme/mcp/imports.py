@@ -1093,14 +1093,26 @@ _CODE_FLAG_RE = re.compile(r"-[A-Za-z]{0,3}c|-e|-r|--eval|eval")
 _CONTAINER_RUNNERS = {"docker", "podman", "nerdctl"}
 # a value with any of these may be code, so the load prompt shows it as is
 _CODE_CHARS_RE = re.compile(r"[(){};|&$`<>\s]")
-# Secret shapes recognised in env values before the code rule, whatever the key:
-# a value starting with a PEM header, and a credential field of a connection
-# string ("...;AccountKey=x"). A quoted or braced field value may contain ";".
-_PEM_HEADER = "-----BEGIN"
-_CONNECTION_SECRET_RE = re.compile(
-    r"""((?:^|;)\s*(?:password|pwd|accountkey|sharedaccesskey|secret|token)\s*=\s*)"""
-    r"""(?=[^;\s])(?:"(?:[^"]|"")*"|'(?:[^']|'')*'|\{(?:[^}]|\}\})*\})?[^;]*""",
-    re.IGNORECASE,
+# Secret shapes recognised in env values before the code rule. Both are narrow,
+# and neither applies to a key that may hold code, so that they cannot hide it.
+# A private key: one whole PEM block and nothing after it.
+_PEM_BLOCK_RE = re.compile(
+    r"\s*-----BEGIN ([A-Z0-9 ]+)-----\r?\n"
+    r"(?:[A-Za-z0-9+/]+={0,2}\r?\n)+"
+    r"-----END \1-----\s*"
+)
+# A credential field of a connection string ("...;AccountKey=x"): the whole value
+# has to be ";"-separated "name=value" segments without these characters
+_SHELL_CHARS_RE = re.compile(r"[|&$`()<>\r\n]")
+_QUOTED = r""""(?:[^"]|"")*"|'(?:[^']|'')*'"""
+_QUOTED_RE = re.compile(_QUOTED)
+# one segment, or an empty one, with its ";". A quoted value may contain ";"
+_SEGMENT_RE = re.compile(
+    rf"(?: *(?P<name>[A-Za-z0-9._][A-Za-z0-9 ._]*)="
+    rf"(?P<value> *(?:{_QUOTED})|[^;]*))? *(?:;|\Z)"
+)
+_CONNECTION_SECRET_NAMES = frozenset(
+    "password pwd accountkey sharedaccesskey secret token".split()
 )
 _URL_USERINFO_RE = re.compile(r"(?<=://)[^/?#]+(?=@)")
 _URL_PARAM_RE = re.compile(r"([?&#])([^=&#]*)=([^&#]+)")
@@ -1149,11 +1161,30 @@ def _mask_value(value: str) -> str:
 
 
 def _mask_connection_secrets(value: str) -> str:
-    """Mask only the credential fields of a connection string.
+    """Mask the credential fields of a value that is a connection string.
 
-    The rest stays as it is, so nothing outside those fields is hidden.
+    Anything else is returned as it is, as it may be code. So is an unquoted
+    field value with whitespace: "token=x ./run.sh" runs ``./run.sh``.
     """
-    return _CONNECTION_SECRET_RE.sub(r"\1***", value)
+    if _SHELL_CHARS_RE.search(value):
+        return value
+    shown = []
+    position = 0
+    while position < len(value):
+        m = _SEGMENT_RE.match(value, position)
+        if m is None:
+            return value
+        position = m.end()
+        segment = m[0]
+        if (m["name"] or "").rstrip().lower() in _CONNECTION_SECRET_NAMES:
+            secret = m["value"].strip()
+            if secret and (
+                _QUOTED_RE.fullmatch(secret) or not any(c.isspace() for c in secret)
+            ):
+                start = segment.index(secret, m.start("value") - m.start())
+                segment = f"{segment[:start]}***{segment[start + len(secret) :]}"
+        shown.append(segment)
+    return "".join(shown)
 
 
 def _name_words(name: str) -> list[str]:
@@ -1330,22 +1361,25 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
     if server.env:
         # values can change what runs (PYTHONPATH, NODE_OPTIONS): show those
         # that do, may be code, are a path in the workspace or that this load
-        # sets, except for the secret shapes above
+        # sets, except for the secret shapes above in keys that cannot hold code
         workspace = _session_workspace(config).absolute()
         root = str(workspace) if workspace.parent != workspace else None
         entries = []
         for key, value in server.env.items():
+            secret_shapes = not (
+                is_code_env(key) or is_package_source_env(key) or _names_non_secret(key)
+            )
             # a private key is not code, though it starts with "-"
-            if value.lstrip().startswith(_PEM_HEADER):
+            if secret_shapes and _PEM_BLOCK_RE.fullmatch(value):
                 entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
                 continue
-            masked = _mask_connection_secrets(value)
+            masked = _mask_connection_secrets(value) if secret_shapes else value
             if is_code_env(key):
                 # shown whatever the name or origin suggests
-                text = masked
+                text = value
             elif is_package_source_env(key):
                 # where the code is downloaded from: only URL credentials are
-                text = _URL_RE.sub(lambda m: _mask_url(m[0]), masked)
+                text = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
             else:
                 # a workspace path may be code even under a credential-like name
                 workspace_value = root is not None and (
