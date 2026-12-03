@@ -1214,7 +1214,6 @@ def test_advertise_names_only(isolated_home: Path):
     msgs = _advert(isolated_home, ["roam"])
     assert len(msgs) == 1 and msgs[0].hide
     assert "roam (claude-code)" in msgs[0].content
-    assert "mcp load <name>" in msgs[0].content
     assert "secret" not in msgs[0].content and "s3cret" not in msgs[0].content
 
 
@@ -1222,6 +1221,31 @@ def test_advertise_is_bounded(isolated_home: Path):
     msgs = _advert(isolated_home, [f"srv{i:02d}" for i in range(25)])
     assert msgs[0].content.count("(claude-code)") == 20
     assert "and 5 more" in msgs[0].content
+
+
+def test_advertised_commands_run_through_execute_mcp(isolated_home: Path):
+    import re
+
+    from gptme.tools.mcp import execute_mcp
+
+    names = [f"srv{i:02d}" for i in range(25)]
+    content = _advert(isolated_home, names)[0].content
+    # take the commands from the notice itself, as an agent following it would
+    load, list_ = sorted(re.findall(r"`([^`]+)`", content), key=len, reverse=True)
+
+    config = _config_with([], enabled=False)
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp.confirm", return_value=True),
+        patch("gptme.tools.mcp.load_mcp_server", return_value="loaded") as loader,
+    ):
+        loaded = list(execute_mcp(load.replace("<name>", "srv00"), [], None))
+        listed = list(execute_mcp(list_, [], None))
+
+    loader.assert_called_once_with("srv00", None)
+    assert loaded[0].content == "loaded"
+    assert "srv24" in listed[0].content
+    assert "Unknown MCP command" not in listed[0].content
 
 
 def test_advertise_skips_when_none_or_already_injected(isolated_home: Path):

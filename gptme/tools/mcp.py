@@ -73,7 +73,7 @@ def advertise_imported_servers(
     initial_msgs: list[Message] | None = None,
     **kwargs: Any,
 ) -> Generator[Message, None, None]:
-    """Tell the agent which servers from other MCP clients it can load with ``mcp load``.
+    """Tell the agent which servers from other MCP clients it can load.
 
     Names and client only: never commands, URLs or env. Bounded to
     ``_MAX_ADVERTISED_SERVERS`` names so the token cost stays flat.
@@ -102,12 +102,12 @@ def advertise_imported_servers(
         shown = imported[:_MAX_ADVERTISED_SERVERS]
         lines = [f"- {s.config.name} ({s.client})" for s in shown]
         if len(imported) > len(shown):
-            lines.append(f"- ... and {len(imported) - len(shown)} more (`mcp list`)")
+            lines.append(f"- ... and {len(imported) - len(shown)} more (`list`)")
         yield Message(
             "system",
             f"{_IMPORTED_SENTINEL}\n"
             "MCP servers the user configured in other clients are available. "
-            "Load one on demand with the mcp tool (`mcp load <name>`); loading starts the "
+            "Load one on demand with the mcp tool (`load <name>`); loading starts the "
             "server, so only do it when the task needs it:\n" + "\n".join(lines),
             hide=True,
         )
@@ -144,7 +144,7 @@ def _get_local_server_info(name: str) -> str | None:
         if imported is None:
             return None
         local_server = imported.config
-        origin = f"from {imported.source}, not started; `mcp load {name}` starts it"
+        origin = f"from {imported.source}, not started; `/mcp load {name}` starts it"
         hide_args = True
 
     result = f"# {local_server.name} ({origin})\n\n"
