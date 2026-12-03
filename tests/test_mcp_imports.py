@@ -796,8 +796,9 @@ def test_cli_test_scrubs_imported_error(isolated_home: Path):
         patch.dict("os.environ", _SECRETS),
         patch("gptme.cli.cmd_mcp.Config.from_workspace", return_value=config),
         patch("gptme.cli.cmd_mcp.MCPClient", return_value=client),
+        patch("click.testing._NamedTextIOWrapper.isatty", return_value=True),
     ):
-        result = CliRunner().invoke(mcp, ["test", "h"])
+        result = CliRunner().invoke(mcp, ["test", "h"], input="y\n")
 
     assert result.exit_code == 1
     assert "Connection failed" in result.output

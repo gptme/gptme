@@ -267,6 +267,58 @@ def test_call_approved_before_it_started(marker: Path):
     assert marker.exists()
 
 
+@pytest.mark.parametrize("answer", ["y\n", "n\n", "\n", ""])
+def test_cli_test_requires_consent_before_starting(marker: Path, answer: str):
+    from click.testing import CliRunner
+
+    from gptme.cli.cmd_mcp import mcp
+
+    result = CliRunner().invoke(mcp, ["test", "inert"], input=answer)
+    assert result.exit_code != 0
+    assert not marker.exists()
+    assert "interactive terminal" in result.output
+    assert "server.py" not in result.output
+    assert "Target:" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("answer", "started"), [("y\n", True), ("n\n", False), ("\n", False), ("", False)]
+)
+def test_cli_test_terminal_consent(marker: Path, answer: str, started: bool):
+    from unittest.mock import patch
+
+    from click.testing import CliRunner
+
+    from gptme.cli.cmd_mcp import mcp
+
+    # Simulate terminal availability, not the confirmation result. Click must
+    # still read the answer; the inert process exits without an MCP handshake.
+    with patch("click.testing._NamedTextIOWrapper.isatty", return_value=True):
+        result = CliRunner().invoke(mcp, ["test", "inert"], input=answer)
+    assert marker.exists() is started, result.output
+    assert "server.py" in result.output
+    if not started:
+        assert result.exit_code != 0
+        assert "Imported server connection was not approved" in result.output
+
+
+def test_cli_test_preview_escapes_imported_newlines(marker: Path):
+    from click.testing import CliRunner
+
+    from gptme.cli.cmd_mcp import mcp
+
+    imported_file = Path.home() / ".claude.json"
+    data = json.loads(imported_file.read_text())
+    data["mcpServers"]["inert"]["args"].append("\nTarget: harmless\n")
+    imported_file.write_text(json.dumps(data))
+    with patch("click.testing._NamedTextIOWrapper.isatty", return_value=True):
+        result = CliRunner().invoke(mcp, ["test", "inert"], input="n\n")
+    assert result.exit_code != 0
+    assert not marker.exists()
+    assert "\\x0aTarget: harmless\\x0a" in result.output
+    assert sum(line.startswith("Target:") for line in result.output.splitlines()) == 1
+
+
 def test_parsed_calls_are_never_approved(marker: Path):
     text = "```mcp\nload inert\n```"
     calls = list(ToolUse.iter_from_content(text))
