@@ -38,6 +38,9 @@ _UNPARSED_REASON = (
 )
 
 
+_ANY_POSITIVE_POSITIONAL = "*"  # Widened state, not a concrete argument index.
+
+
 class _SecretWord(str):
     """An argv word containing a value expansion, kept intact by wrapper slices."""
 
@@ -915,6 +918,48 @@ def _command_reason(words: list[str], depth: int, shell: str) -> str | None:
     return None
 
 
+def _set_may_replace_positionals(args: list[str]) -> bool:
+    """Recognize option-only forms of set; treat unfamiliar forms conservatively."""
+    words = iter(args)
+    for word in words:
+        if word in {"-o", "+o"}:
+            option = next(words, "")
+            if not option or _IDENTIFIER.fullmatch(option):
+                continue
+        elif re.fullmatch(r"[-+][abCefhmnuvx]+", word):
+            continue
+        return True  # An operand, '--', or options we do not model.
+    return False
+
+
+def _widen_secret_positionals(
+    root: "Node", secret_positionals: frozenset[str]
+) -> frozenset[str]:
+    """Do not retain exact indexes if a shell may modify its arguments."""
+    if not secret_positionals:
+        return secret_positionals
+
+    # This is a syntax walk, not a shell interpreter. Conservatively widen
+    # for the whole script, including for mutations on conditional paths.
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.type == "command":
+            words = _words(node)
+            # Only builtins dispatched in this shell can change its arguments.
+            while words and words[0] in {"builtin", "command"}:
+                words = _unwrap_wrapper(words[0], words[1:]) or []
+            if words:
+                name = words[0]
+                if (name == "shift" and secret_positionals - {"0"}) or (
+                    name == "set" and _set_may_replace_positionals(words[1:])
+                ):
+                    # The builtins can change $1 onward, but leave $0 alone.
+                    return secret_positionals | {_ANY_POSITIVE_POSITIONAL}
+        pending.extend(node.named_children)
+    return secret_positionals
+
+
 def _has_secret_expansion(node: "Node", secret_positionals: frozenset[str]) -> bool:
     pending = [node]
     while pending:
@@ -928,6 +973,11 @@ def _has_secret_expansion(node: "Node", secret_positionals: frozenset[str]) -> b
             if not (
                 _SECRET_NAME.search(name)
                 or name in secret_positionals
+                or (
+                    _ANY_POSITIVE_POSITIONAL in secret_positionals
+                    and name.isdecimal()
+                    and name != "0"
+                )
                 or (name in {"@", "*"} and secret_positionals - {"0"})
             ):
                 continue
@@ -1079,6 +1129,7 @@ def credential_output_reason(
     from ..tools.shell import _parse_bash
 
     root = _parse_bash(command.encode(errors="surrogateescape"))
+    _secret_positionals = _widen_secret_positionals(root, _secret_positionals)
     pending = [root]
     # tree-sitter Node wrappers are ephemeral, so identity is by span.
     # Commands whose own here-string was overridden by a later one: only that
