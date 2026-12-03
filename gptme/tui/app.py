@@ -4576,7 +4576,7 @@ class GptmeApp(App):
         if is_message_command(text):
             # A real /command; paths like /tmp/foo.md fall through as prose.
             # Explicit @paths are attached by _submit via include_paths.
-            self._handle_command(text)
+            self._handle_command(text, from_user=True)
             return
         if self.generating and extract_urls(text):
             # confirm URL fetching now, not when the queued prompt is sent
@@ -4623,7 +4623,7 @@ class GptmeApp(App):
         self._quitting = True
         self.exit()
 
-    def _handle_command(self, text: str) -> None:
+    def _handle_command(self, text: str, *, from_user: bool = False) -> None:
         """Run a slash-command through the CLI command registry."""
 
         cmd = text.split()[0].lstrip("/")
@@ -4678,13 +4678,22 @@ class GptmeApp(App):
         self._terminal_outcome = "done"
         self._set_state(f"running /{cmd}…")
         self.run_worker(
-            functools.partial(self._command_worker, msg, cmd, before),
+            functools.partial(
+                self._command_worker, msg, cmd, before, from_user=from_user
+            ),
             thread=True,
             group="command",
         )
 
-    def _command_worker(self, msg: Message, cmd: str, before: list[Message]) -> None:
-        result = self._execute_command(msg, cmd)
+    def _command_worker(
+        self,
+        msg: Message,
+        cmd: str,
+        before: list[Message],
+        *,
+        from_user: bool = False,
+    ) -> None:
+        result = self._execute_command(msg, cmd, from_user=from_user)
         # from (a copy of) the chat context, like the generation worker: the
         # callback, and widgets it mounts (e.g. the chat re-rendered after
         # /compact), run in the context it's sent from, and this thread's own
@@ -4715,7 +4724,9 @@ class GptmeApp(App):
             # e.g. /skill:<name> already started a turn, which dispatches later
             self.call_later(self._dispatch_queue)
 
-    def _execute_command(self, msg: Message, cmd: str) -> _CommandResult:
+    def _execute_command(
+        self, msg: Message, cmd: str, *, from_user: bool = False
+    ) -> _CommandResult:
         """Run a registry command, capturing output. Thread-safe: no UI calls."""
         # capture command output (print/rich console both write to sys.stdout);
         # give commands an empty stdin so ones that prompt interactively fail
@@ -4731,7 +4742,7 @@ class GptmeApp(App):
                     with skill_invocation_owner(
                         self.manager.logdir, self._skill_session_id
                     ):
-                        return execute_cmd(msg, self.manager, from_user=True)
+                        return execute_cmd(msg, self.manager, from_user=from_user)
 
                 handled = self._chat_ctx.run(execute_owned_command)
         except SystemExit:  # /exit

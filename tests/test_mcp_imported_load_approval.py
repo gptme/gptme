@@ -210,6 +210,56 @@ def test_model_written_command_is_not(marker: Path):
     assert not marker.exists()
 
 
+@pytest.mark.parametrize("typed", [False, True], ids=["queued", "typed"])
+def test_cli_loop_command_approval_requires_typed_input(
+    marker: Path, monkeypatch: pytest.MonkeyPatch, typed: bool
+):
+    import importlib
+
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+
+    chat = importlib.import_module("gptme.chat")
+    init_hooks(interactive=False)
+    manager = LogManager([], logdir=marker.parent / "conversation", lock=False)
+    command = Message("user", "/mcp load inert")
+    inputs = iter([command, None] if typed else [None])
+    monkeypatch.setattr(chat, "_get_user_input", lambda *a, **kw: next(inputs))
+    monkeypatch.setattr(chat, "_drain_external_prompt_queue", lambda *a: None)
+    monkeypatch.setattr(chat, "_should_prompt_for_input", lambda *a: True)
+    chat._run_chat_loop(
+        manager=manager,
+        prompt_queue=[] if typed else [command],
+        stream=False,
+        interactive=True,
+    )
+    assert marker.exists() is typed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typed", [False, True], ids=["startup", "typed"])
+async def test_tui_command_approval_requires_typed_input(marker: Path, typed: bool):
+    app_module = pytest.importorskip("gptme.tui.app")
+    from gptme.logmanager import LogManager
+
+    command = "/mcp load inert"
+    manager = LogManager([], logdir=marker.parent / "conversation", lock=False)
+    app = app_module.GptmeApp(
+        manager,
+        workspace=marker.parent,
+        initial_prompts=[] if typed else [command],
+    )
+    app.auto_confirm = True
+    async with app.run_test() as pilot:
+        if typed:
+            app.query_one("#input", app_module.ChatInput).text = command
+            await pilot.press("enter")
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert marker.exists() is typed
+
+
 def test_call_approved_before_it_started(marker: Path):
     """The server collects the answer before its worker, which has no hook."""
     init_hooks(interactive=False)
