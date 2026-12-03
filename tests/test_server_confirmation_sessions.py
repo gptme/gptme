@@ -719,6 +719,8 @@ def test_interrupt_cleanup_failure_still_cancels_hooks_and_notifies(client, appr
     viewer.pending_tools["other"] = ToolExecution(
         tool_id="other", tooluse=ToolUse("shell", [], "echo other"), branch="healthy"
     )
+    owner._executing_tool_branches["running-broken"] = "broken"
+    owner._executing_tool_branches["running-healthy"] = "healthy"
     attempted = []
 
     def close_branch(conversation_id, session, branch):
@@ -745,6 +747,8 @@ def test_interrupt_cleanup_failure_still_cancels_hooks_and_notifies(client, appr
         )
     assert response.status_code == 200
     assert set(attempted) == {"broken", "healthy"}
+    assert "running-broken" not in owner._revoked_tools
+    assert "running-healthy" in owner._revoked_tools
     cancel.assert_called_once_with(conversation_id)
     for session in (owner, viewer):
         assert session.interrupted
@@ -752,8 +756,11 @@ def test_interrupt_cleanup_failure_still_cancels_hooks_and_notifies(client, appr
         assert any(e["type"] == "interrupted" for e in session.events)
 
 
+@pytest.mark.parametrize("completed", [False, True])
 @pytest.mark.parametrize("branch", ["main", "alternate"])
-def test_revoked_results_precede_hook_context_in_compacted_view(client, branch):
+def test_revoked_results_precede_hook_context_in_compacted_view(
+    client, branch, completed
+):
     """All results stay contiguous in the active view and full branch history."""
     from gptme.logmanager import LogManager
     from gptme.message import Message
@@ -778,6 +785,8 @@ def test_revoked_results_precede_hook_context_in_compacted_view(client, branch):
         )
     )
     manager.append(Message("user", "hook follow-up"))
+    if completed:
+        manager.append(Message("system", "one finished", call_id="call_one"))
     with SessionManager.conversation_lock(conversation_id):
         _close_revoked_calls(conversation_id, session, branch)
         _close_revoked_calls(conversation_id, session, branch)

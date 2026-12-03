@@ -534,6 +534,31 @@ def _close_revoked_calls(
             manager.insert_after(is_anchor, result)
             anchor = result
     if user_index is not None:
+        assistant = messages[assistant_index]
+        ordered_ids = [
+            t.call_id
+            for t in ToolUse.iter_from_content(
+                assistant.content, (assistant.metadata or {}).get("tool_format")
+            )
+            if t.call_id
+        ]
+
+        def order_results(stored: list[Message]) -> list[Message]:
+            index = next((i for i, m in enumerate(stored) if m == assistant), None)
+            if index is None:
+                return stored
+            suffix = stored[index + 1 :]
+            results = [m for m in suffix if m.call_id in ordered_ids]
+            results.sort(key=lambda m: ordered_ids.index(m.call_id or ""))
+            return (
+                stored[: index + 1]
+                + results
+                + [m for m in suffix if m.call_id not in ordered_ids]
+            )
+
+        # A completed sibling tool can already have returned after hook text.
+        # Move those results too, without losing their output or duplicating it.
+        manager.map_logs(order_results)
         log_dict = manager.to_dict(branches=True)
         SessionManager.add_event(
             conversation_id,
