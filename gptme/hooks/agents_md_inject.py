@@ -376,7 +376,9 @@ def _partition_foreign(
 def _session_checkout(log: Log | None, workspace: Path | None) -> CheckoutTrust | None:
     if log is None:
         return _trusted_checkout(workspace) if workspace is not None else None
-    return _checkout_for_workspace(_recorded_checkout_trust(log.messages), workspace)
+    return _checkout_for_workspace(
+        _recorded_checkout_trust(log.messages) or {}, workspace
+    )
 
 
 def inject_agent_instruction_files(

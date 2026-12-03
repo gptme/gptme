@@ -158,3 +158,94 @@ def test_new_conversation_uses_current_checkout_root(
                 any("pkg rules" in getattr(msg, "content", "") for msg in injected)
                 is expected
             )
+
+
+def test_legacy_prompt_rebuild_records_checkout_for_later_hooks(
+    foreign_checkout: tuple[Path, dict[Path, int]],
+) -> None:
+    from contextvars import Context
+
+    from gptme.hooks.agents_md_inject import _session_checkout
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    checkout, _ = foreign_checkout
+    project = checkout / "pkg"
+    original = [Message("system", "Legacy prompt", pinned=True), Message("user", "Hi")]
+    rebuilt = Context().run(
+        get_prompt,
+        [],
+        prompt="short",
+        workspace=project,
+        previous_messages=original,
+        prompt_generation="legacy-rebuild",
+    )
+
+    assert any("pkg rules" in message.content for message in rebuilt)
+    history = Log(original + rebuilt)
+    assert _session_checkout(history, project) == (checkout, 1000)
+    next_prompt = Context().run(
+        get_prompt, [], prompt="short", workspace=project, previous_messages=history
+    )
+    assert next_prompt[0].metadata == {
+        "checkout_trust": {str(project): {"root": str(checkout), "owner": 1000}}
+    }
+
+
+def test_empty_recorded_snapshot_is_not_a_legacy_log(
+    foreign_checkout: tuple[Path, dict[Path, int]],
+) -> None:
+    from contextvars import Context
+
+    from gptme.message import Message
+
+    checkout, _ = foreign_checkout
+    project = checkout / "pkg"
+    rebuilt = Context().run(
+        get_prompt,
+        [],
+        prompt="short",
+        workspace=project,
+        previous_messages=[
+            Message("system", "Pinned", metadata={"checkout_trust": {}})
+        ],
+    )
+
+    assert all("pkg rules" not in message.content for message in rebuilt)
+    assert rebuilt[0].metadata == {"checkout_trust": {}}
+
+
+@pytest.mark.parametrize("setting", ["workspace", "agent"])
+def test_config_patch_records_explicit_checkout_selection(
+    foreign_checkout: tuple[Path, dict[Path, int]],
+    client,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str,
+) -> None:
+    from gptme.hooks.agents_md_inject import _session_checkout
+    from gptme.logmanager import LogManager
+    from gptme.prompts.workspace import _recorded_checkout_trust
+
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    _, owners = foreign_checkout
+    conversation = f"checkout-selection-{setting}"
+    url = f"/api/v2/conversations/{conversation}"
+    assert client.put(url, json={"prompt": "Initial prompt"}).status_code == 200
+    baseline = _recorded_checkout_trust(LogManager.load(conversation, lock=False).log)
+    assert baseline is not None
+
+    project = logs / conversation / "new-project"
+    (project / ".git").mkdir(parents=True)
+    owners[project] = 1000
+    (project / "AGENTS.md").write_text("Newly selected project rules")
+    response = client.patch(f"{url}/config", json={"chat": {setting: str(project)}})
+    assert response.status_code == 200, response.get_json()
+    reloaded = LogManager.load(conversation, lock=False).log
+    assert any("Newly selected project rules" in msg.content for msg in reloaded)
+    assert _session_checkout(reloaded, project) == (project, 1000)
+    recorded = _recorded_checkout_trust(reloaded)
+    assert recorded is not None
+    assert all(recorded[key] == value for key, value in baseline.items())
+    assert recorded[str(project)] == {"root": str(project), "owner": 1000}

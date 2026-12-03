@@ -566,16 +566,26 @@ def _capture_checkout_trust(
 
 def _recorded_checkout_trust(
     messages: Iterable[Message],
-) -> dict[str, CheckoutTrustMetadata]:
+) -> dict[str, CheckoutTrustMetadata] | None:
     """Read the startup snapshot from the log, including after a server reload."""
-    for msg in messages:
+    history = iter(messages)
+    for msg in history:
         if msg.role != "system":
             break
         if msg.metadata and "checkout_trust" in msg.metadata:
             return msg.metadata["checkout_trust"]
-    # Legacy conversations lack a recorded boundary. Do not infer one from
-    # mutable workspace paths or checkout markers mid-conversation.
-    return {}
+    # A legacy conversation can first record its boundary in a replacement
+    # prompt appended by /model or /tools load rather than the startup prefix.
+    for msg in reversed(list(history)):
+        if (
+            msg.role == "system"
+            and msg.pinned
+            and msg.metadata
+            and "prompt_generation" in msg.metadata
+            and "checkout_trust" in msg.metadata
+        ):
+            return msg.metadata["checkout_trust"]
+    return None
 
 
 def _checkout_for_workspace(

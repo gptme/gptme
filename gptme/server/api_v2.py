@@ -3638,6 +3638,7 @@ def api_conversation_config_patch(conversation_id: str):
         # path when workspace is absent (adding it as a side effect via the
         # `elif _logdir and (_logdir / "workspace").exists()` branch).
         workspace_in_patch = isinstance(chat_patch, dict) and "workspace" in chat_patch
+        agent_in_patch = isinstance(chat_patch, dict) and "agent" in chat_patch
 
         try:
             _restore_conversation_mcp_secrets(
@@ -3657,7 +3658,8 @@ def api_conversation_config_patch(conversation_id: str):
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
 
-        stored_mcp = ChatConfig.from_logdir(logdir, create_workspace=False).mcp
+        existing_config = ChatConfig.from_logdir(logdir, create_workspace=False)
+        stored_mcp = existing_config.mcp
         if _mcp_patch_is_inherit_default(request_config.mcp) and stored_mcp is None:
             request_config.mcp = None
 
@@ -3680,7 +3682,7 @@ def api_conversation_config_patch(conversation_id: str):
         # save, and conversations legitimately have external workspaces (created
         # via the CLI, or via PUT with an explicit workspace).
         if workspace_in_patch:
-            existing_workspace = ChatConfig.from_logdir(logdir).workspace
+            existing_workspace = existing_config.workspace
             if request_config.workspace != existing_workspace:
                 if not request_config.workspace.is_relative_to(logdir.resolve()):
                     return flask.jsonify(
@@ -3738,6 +3740,24 @@ def api_conversation_config_patch(conversation_id: str):
                 _WEBUI_HTML_HINT in m.content for m in existing_system_msgs
             )
 
+            selected_checkout_paths = tuple(
+                new
+                for supplied, requested, old, new in (
+                    (
+                        workspace_in_patch,
+                        request_config.workspace,
+                        existing_config.workspace,
+                        chat_config.workspace,
+                    ),
+                    (
+                        agent_in_patch,
+                        request_config.agent,
+                        existing_config.agent,
+                        chat_config.agent,
+                    ),
+                )
+                if supplied and new is not None and new == requested and new != old
+            )
             new_system_msgs = list(
                 get_prompt(
                     tools=tools,
@@ -3746,7 +3766,8 @@ def api_conversation_config_patch(conversation_id: str):
                     model=chat_config.model,
                     workspace=chat_config.workspace,
                     agent_path=chat_config.agent,
-                    previous_messages=existing_system_msgs,
+                    previous_messages=manager.log.messages,
+                    selected_checkout_paths=selected_checkout_paths,
                 )
             )
             if had_webui_html_hint:
