@@ -2242,7 +2242,7 @@ def step(
                         )
                     except Exception:
                         logger.exception("Failed to close unregistered tool calls")
-                    finally:
+                    else:
                         session._unregistered_tool_branch = None
                 if skill_outcome == "failed" or session.interrupted:
                     # A failed/revoked checkpoint chain must not resume after

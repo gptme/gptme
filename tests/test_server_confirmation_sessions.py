@@ -692,7 +692,7 @@ def test_post_generation_stop_closes_unregistered_calls(client, stop_at, cleanup
     execute.assert_not_called()
     assert session.last_error == ("name failed" if stop_at == "auto_name" else None)
     assert not session.generating
-    assert session._unregistered_tool_branch is None
+    assert session._unregistered_tool_branch == ("main" if cleanup_fails else None)
     assert session.generating_since is None
     assert any(e["type"] == "step_complete" for e in session.events)
     messages = LogManager.load(conversation_id, lock=False).log.messages
@@ -704,12 +704,21 @@ def test_post_generation_stop_closes_unregistered_calls(client, stop_at, cleanup
         )
         assert messages[call_index + 1].call_id == "call_stop"
         assert any(m.content == "hook follow-up" for m in messages[call_index + 2 :])
+    if cleanup_fails:
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/step",
+            json={"session_id": session.id, "model": "openai/gpt-4o"},
+        )
+        assert response.status_code == 409
     response = client.post(
         f"/api/v2/conversations/{conversation_id}/interrupt",
         json={"session_id": session.id},
     )
     assert response.status_code == 200
-    assert not session.interrupted
+    assert session.interrupted == cleanup_fails
+    assert session._unregistered_tool_branch is None
+    messages = LogManager.load(conversation_id, lock=False).log.messages
+    assert sum(m.call_id == "call_stop" for m in messages) == 1
 
 
 def test_interrupt_cleanup_failure_still_cancels_hooks_and_notifies(client, approval):

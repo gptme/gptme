@@ -639,6 +639,15 @@ def api_conversation_step(conversation_id: str):
     # config PATCH. A PATCH completed before this acquisition must affect the
     # worker; one arriving afterward sees generating=True and returns 409.
     with SessionManager.conversation_lock(conversation_id), session.step_lock:
+        if any(
+            owner._unregistered_tool_branch is not None
+            for owner in SessionManager.get_sessions_for_conversation(conversation_id)
+        ):
+            return flask.jsonify(
+                {
+                    "error": "Tool-call cleanup is pending; retry interrupt before stepping"
+                }
+            ), 409
         if (
             SessionManager.conversation_generating(conversation_id)
             or SessionManager.command_is_active(conversation_id)
@@ -1713,7 +1722,6 @@ def api_conversation_interrupt(conversation_id: str):
                     sess.finish_skill_turn("abandoned")
                     if sess._unregistered_tool_branch is not None:
                         revoked_branches.add(sess._unregistered_tool_branch)
-                        sess._unregistered_tool_branch = None
                     revoked_branches.update(
                         t.branch for t in sess.pending_tools.values()
                     )
@@ -1732,6 +1740,8 @@ def api_conversation_interrupt(conversation_id: str):
                     conversation_id
                 ):
                     with sess.step_lock:
+                        if sess._unregistered_tool_branch == branch:
+                            sess._unregistered_tool_branch = None
                         sess._revoked_tools.update(
                             tool_id
                             for tool_id, tool_branch in sess._executing_tool_branches.items()
