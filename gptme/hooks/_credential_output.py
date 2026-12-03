@@ -61,9 +61,33 @@ def _command_words_only(words: list[str]) -> list[str]:
     return words
 
 
+def _glued_descriptors(node: "Node") -> list[tuple[int, int]]:
+    """Spans of descriptors that tree-sitter parsed as arguments.
+
+    `bash 0< f` gives `bash` an argument `0`, which would look like a script
+    (and `env 0< f` like a command). The shell runs `bash` with no argument.
+    """
+    numbers = [c for c in node.children if c.type == "number"]
+    if not numbers:
+        return []
+    root = node
+    while root.parent is not None:
+        root = root.parent
+    source = root.text or b""
+    return [
+        (c.start_byte, c.end_byte)
+        for c in numbers
+        if source[c.end_byte - root.start_byte : c.end_byte - root.start_byte + 1]
+        in {b"<", b">"}
+    ]
+
+
 def _words(node: "Node") -> list[str]:
     """Read literal argv after leading assignment nodes, preserving quoted args."""
     text = node.text or b""
+    # Last first, so earlier offsets stay valid.
+    for start, end in reversed(_glued_descriptors(node)):
+        text = text[: start - node.start_byte] + text[end - node.start_byte :]
     name = node.child_by_field_name("name")
     if name is not None:
         text = text[name.start_byte - node.start_byte :]
@@ -1047,7 +1071,10 @@ def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None
             raw.extend(shlex.split((name.text or b"").decode()))
         except ValueError:
             return None
+    glued = _glued_descriptors(node)
     for child in node.children_by_field_name("argument"):
+        if (child.start_byte, child.end_byte) in glued:
+            continue
         try:
             raw.extend(shlex.split((child.text or b"").decode()))
         except ValueError:
