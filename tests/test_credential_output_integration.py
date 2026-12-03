@@ -155,6 +155,12 @@ def test_non_enforcing_modes_retain_auto_confirm_behavior(
         ("printenv -- -API_KEY SESSION_LABEL", True),
         ("env | grep '^SESSION_LABEL='", True),
         ('echo "$(test -n "$API_KEY" && printf configured)"', False),
+        ('''sh -c 'echo "$0"' label "$API_KEY"''', False),
+        ('''sh -c 'echo "${1:+configured}"' _ "$API_KEY"''', False),
+        ('''sh -c 'echo "$@"' "$API_KEY"''', False),
+        ('''sh -c 'echo "$@"' _ "$API_KEY"''', True),
+        (r"""find . -exec test -n "$API_KEY" \; -exec echo ready \;""", False),
+        ('echo ready 2>"$API_KEY"', False),
     ],
 )
 def test_review_regressions_through_confirmation_chain(
@@ -167,6 +173,56 @@ def test_review_regressions_through_confirmation_chain(
     if blocked:
         assert received == []
         assert any("Blocked by guardrail" in message.content for message in messages)
+    else:
+        assert received == [command]
+        assert [message.content for message in messages] == [SYNTHETIC_MARKER]
+
+
+@pytest.mark.parametrize("shape", ["native", "markdown"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        pytest.param(r"find . 2>/dev/null -exec echo VALUE \;", id="find-redirect"),
+        pytest.param(r"find . -exec $'echo' VALUE \;", id="find-ansi-c"),
+        pytest.param(r"find . -exec $'\x65c'ho VALUE \;", id="find-ansi-c-escape"),
+        pytest.param(r"find . -Bnewer -exec -exec echo VALUE \;", id="find-Bnewer"),
+        pytest.param(r"find . -Btime -exec -exec echo VALUE \;", id="find-Btime"),
+        pytest.param(r"find . -flags -exec -exec echo VALUE \;", id="find-flags"),
+        pytest.param("""sh -c 'echo "$1"' _ VALUE""", id="shell-arg-one"),
+        pytest.param("""bash -c 'printf %s "$0"' VALUE""", id="shell-arg-zero"),
+        pytest.param(
+            r"""find . -exec sh -c 'echo "$1"' _ VALUE \;""",
+            id="find-shell-arg",
+        ),
+        pytest.param(
+            r"""find . -exec true \; 2>/dev/null -exec sh -c 'echo "$1"' "" VALUE \;""",
+            id="find-multiple-actions",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("value", "blocked"),
+    [
+        pytest.param('"$API_KEY"', True, id="secret-expansion"),
+        pytest.param('"$SESSION_LABEL"', False, id="ordinary-expansion"),
+        pytest.param("'$API_KEY'", False, id="literal"),
+    ],
+)
+def test_credential_output_find_and_shell_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+    template: str,
+    value: str,
+    blocked: bool,
+) -> None:
+    _register_chain(monkeypatch, "enforce")
+    command = template.replace("VALUE", value)
+    messages, received = _execute_synthetic(command, shape)
+    if blocked:
+        assert received == [], "Credential-output commands must not reach the executor"
+        assert any(
+            "Credential output blocked" in message.content for message in messages
+        )
     else:
         assert received == [command]
         assert [message.content for message in messages] == [SYNTHETIC_MARKER]
