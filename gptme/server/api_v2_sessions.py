@@ -70,6 +70,7 @@ from .session_models import (
 )
 from .session_step import (  # noqa: F401
     _append_and_notify,
+    _close_revoked_calls,
     _get_use_acp_default,
     _run_health_check,
     _start_acp_step_thread,
@@ -1679,6 +1680,7 @@ def api_conversation_interrupt(conversation_id: str):
     # Hold the conversation lock so a concurrent reservation can't slip in
     # between clearing one session and the next.
     interrupted = False
+    revoked_branches: set[str] = set()
     with SessionManager.conversation_lock(conversation_id):
         has_elicitation = bool(list_pending_elicitations(conversation_id))
         SessionManager.clear_pending_continuations(conversation_id)
@@ -1708,8 +1710,15 @@ def api_conversation_interrupt(conversation_id: str):
                     # when a later explicit /step clears the boolean marker.
                     sess.step_seq += 1
                     sess.finish_skill_turn("abandoned")
+                    revoked_branches.update(
+                        t.branch for t in sess.pending_tools.values()
+                    )
+                    revoked_branches.update(sess._executing_tool_branches.values())
+                    sess._revoked_tools.update(sess._executing_tool_branches)
                     sess.pending_tools.clear()
                     sess.checkpoint_needs_continuation = False
+        for branch in revoked_branches:
+            _close_revoked_calls(conversation_id, session, branch)
         # Wake blocked hooks only after every session's continuation is revoked.
         # Do this even if the generation flag was already cleared while waiting.
         if cancel_pending_elicitations(conversation_id):

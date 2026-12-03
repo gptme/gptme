@@ -38,6 +38,7 @@ from ..telemetry import trace_function
 from ..tools import ToolUse, get_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
 from ..tools.autocompact.recovery import recover_reply
+from ..tools.base import unanswered_call_ids
 from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
@@ -484,6 +485,42 @@ def _append_and_notify(manager: LogManager, session: ConversationSession, msg: M
             "type": "message_added",
             "message": msg2dict(msg, manager.workspace, manager.logdir),
         },
+    )
+
+
+def _close_revoked_calls(
+    conversation_id: str, session: ConversationSession, branch: str
+) -> None:
+    """Answer the native tool calls an interrupt revoked on ``branch``.
+
+    Nothing may separate a call from its result, so it has to be answered
+    before the next user turn. Caller holds ``conversation_lock``.
+    """
+    manager = LogManager.load(conversation_id, branch=branch, lock=False)
+    for call_id in unanswered_call_ids(manager.log.messages):
+        _append_and_notify(
+            manager,
+            session,
+            Message(
+                "system",
+                "Tool call interrupted before it returned a result.",
+                call_id=call_id,
+            ),
+        )
+
+
+def _mark_if_revoked(session: ConversationSession, tool_id: str, msg: Message):
+    """Turn a result into a plain note if an interrupt already answered its call.
+
+    The conversation may have moved on since, and strict providers reject a
+    tool result that does not follow its call. Caller holds ``conversation_lock``.
+    """
+    if msg.call_id is None or tool_id not in session._revoked_tools:
+        return msg
+    return replace(
+        msg,
+        call_id=None,
+        content=f"Late output from interrupted tool call {msg.call_id}:\n\n{msg.content}",
     )
 
 
@@ -2332,6 +2369,7 @@ def start_tool_execution(
                         session._executing_tool_epochs[current_tool_id] = (
                             tool_exec.step_seq
                         )
+                        session._executing_tool_branches[current_tool_id] = branch
                         if preclaimed_tool_id == current_tool_id:
                             preclaimed_tool_id = None
                     elif preclaimed_tool_id == current_tool_id:
@@ -2412,6 +2450,8 @@ def start_tool_execution(
                     with SessionManager.conversation_lock(conversation_id):
                         session._executing_tools.discard(current_tool_id)
                         session._executing_tool_epochs.pop(current_tool_id, None)
+                        session._executing_tool_branches.pop(current_tool_id, None)
+                        session._revoked_tools.discard(current_tool_id)
                     raise
 
                 claimed_tool_id = current_tool_id
@@ -2495,7 +2535,13 @@ def start_tool_execution(
                                 conversation_id, branch=branch, lock=False
                             )
                             for tool_output in tool_outputs:
-                                _append_and_notify(manager, session, tool_output)
+                                _append_and_notify(
+                                    manager,
+                                    session,
+                                    _mark_if_revoked(
+                                        session, current_tool_id, tool_output
+                                    ),
+                                )
                     except Exception as e:
                         logger.exception(f"Error executing tool {tooluse.tool}: {e}")
                         tool_exec.status = ToolStatus.FAILED
@@ -2529,7 +2575,11 @@ def start_tool_execution(
                                 ),
                                 duration_ms,
                             )
-                            _append_and_notify(manager, session, msg)
+                            _append_and_notify(
+                                manager,
+                                session,
+                                _mark_if_revoked(session, current_tool_id, msg),
+                            )
 
                     # The event and persisted result report the same execution duration.
                     if tool_exec.started_at is not None:
@@ -2579,6 +2629,8 @@ def start_tool_execution(
                     with SessionManager.conversation_lock(conversation_id):
                         session._executing_tools.discard(claimed_tool_id)
                         session._executing_tool_epochs.pop(claimed_tool_id, None)
+                        session._executing_tool_branches.pop(claimed_tool_id, None)
+                        session._revoked_tools.discard(claimed_tool_id)
 
             # Compact after tool results, before the continuation provider call.
             # Serialize with the same conversation lock as tool-result appends

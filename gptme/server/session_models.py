@@ -182,6 +182,10 @@ class ConversationSession(BaseSession):
     # Epoch each executing tool was queued under (see ToolExecution.step_seq).
     # Guard with conversation_lock, alongside _executing_tools.
     _executing_tool_epochs: dict[str, int] = field(default_factory=dict)
+    # Log branch of each claimed tool, so an interrupt can answer its call.
+    _executing_tool_branches: dict[str, str] = field(default_factory=dict)
+    # Claimed tools revoked by an interrupt, which already answered their call.
+    _revoked_tools: set[str] = field(default_factory=set)
     # Bounded, conversation-local approval receipts. Guard with conversation_lock;
     # duplicates must not schedule another worker or masquerade as missing tools.
     handled_tools: dict[str, None] = field(default_factory=dict)

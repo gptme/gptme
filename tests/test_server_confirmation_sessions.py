@@ -301,3 +301,106 @@ def test_worker_startup_failure_releases_approval_receipt(client, approval):
         )
     assert tool_id in owner.pending_tools
     assert tool_id not in owner.handled_tools
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_revoked_native_call_is_answered_before_the_next_turn(client, fails):
+    """A tool that outlives an interrupt must not append a result for its call."""
+    import threading
+
+    from gptme.config import ChatConfig
+    from gptme.llm.llm_anthropic import _prepare_messages_for_api
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.server.session_step import start_tool_execution
+    from gptme.tools.shell import tool as shell_tool
+
+    conversation_id = f"revoked-{uuid.uuid4().hex[:8]}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "Test"}
+    )
+    assert response.status_code == 200
+    session = SessionManager.get_session(response.json["session_id"])
+    assert session is not None
+
+    request = Message(
+        "assistant",
+        '@shell(call_a): {"command": "sleep 60"}',
+        metadata={"tool_format": "tool"},
+    )
+    manager = LogManager.load(conversation_id, lock=False)
+    manager.append(Message("user", "run it"))
+    manager.append(request)
+    session.pending_tools["tool-a"] = ToolExecution(
+        tool_id="tool-a",
+        tooluse=ToolUse(
+            "shell",
+            [],
+            None,
+            call_id="call_a",
+            kwargs={"command": "sleep 60"},
+            _format="tool",
+        ),
+        auto_confirm=True,
+        assistant_msg_timestamp=request.timestamp,
+    )
+    started = threading.Event()
+    finish = threading.Event()
+
+    def execute(*args, **kwargs):
+        started.set()
+        assert finish.wait(5)
+        if fails:
+            raise RuntimeError("late failure")
+        return [Message("system", "late success", call_id="call_a")]
+
+    with (
+        patch("gptme.server.session_step.prepare_execution_environment"),
+        patch("gptme.tools.ToolUse.execute", side_effect=execute),
+        patch("gptme.server.session_step._start_step_thread") as continuation,
+    ):
+        thread = start_tool_execution(
+            conversation_id, session, "tool-a", None, "local/test", ChatConfig()
+        )
+        try:
+            assert started.wait(5)
+            response = client.post(
+                f"/api/v2/conversations/{conversation_id}/interrupt",
+                json={"session_id": session.id},
+            )
+            assert response.status_code == 200
+            # The conversation moves on while the revoked tool is still running.
+            manager = LogManager.load(conversation_id, lock=False)
+            manager.append(Message("user", "never mind"))
+            manager.append(Message("assistant", "ok"))
+        finally:
+            finish.set()
+            thread.join(5)
+    assert not thread.is_alive()
+    continuation.assert_not_called()
+
+    messages = LogManager.load(conversation_id, lock=False).log.messages
+    start = next(i for i, m in enumerate(messages) if "call_a" in m.content)
+    turn = messages[start:]
+    assert [(m.role, m.call_id) for m in turn] == [
+        ("assistant", None),
+        ("system", "call_a"),
+        ("user", None),
+        ("assistant", None),
+        ("system", None),
+    ]
+    assert ("late failure" if fails else "late success") in turn[-1].content
+    assert not session._revoked_tools
+    assert not session._executing_tool_branches
+
+    # Anthropic requires exactly one result, directly after the call.
+    payload, _, _ = _prepare_messages_for_api(list(messages), [shell_tool])
+    blocks = [
+        (index, block["type"])
+        for index, message in enumerate(payload)
+        if isinstance(message["content"], list)
+        for block in message["content"]
+        if block["type"] in ("tool_use", "tool_result")
+    ]
+    assert [kind for _, kind in blocks] == ["tool_use", "tool_result"]
+    assert blocks[1][0] == blocks[0][0] + 1
