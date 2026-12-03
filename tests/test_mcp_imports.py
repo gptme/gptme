@@ -1851,7 +1851,9 @@ def test_load_prompt_masks_by_position_only(
 def test_load_prompt_never_masks_the_executable(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch, command: str
 ):
-    monkeypatch.setenv(command[2:-1], "/opt/venv-sekrit/bin/python")
+    executable = isolated_home / "missing-venv/bin/python"
+    assert not executable.exists()
+    monkeypatch.setenv(command[2:-1], str(executable))
     _write_json(
         isolated_home / ".claude.json",
         {"mcpServers": {"s": {"command": command, "args": ["-m", "srv", command]}}},
@@ -1859,7 +1861,7 @@ def test_load_prompt_never_masks_the_executable(
 
     prompt = _load_prompt(_config_with([]), "load s")
 
-    assert "Command: /opt/venv-sekrit/bin/python -m srv '***'" in prompt
+    assert f"Command: {shlex.quote(str(executable))} -m srv '***'" in prompt
 
 
 def test_load_prompt_masks_only_credential_url_parts(isolated_home: Path):

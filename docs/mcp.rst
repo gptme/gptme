@@ -118,7 +118,9 @@ neither is the command itself, the operand of a code flag such as ``-c`` or
 preview can therefore show a secret rather than hide code. Environment values
 containing the workspace path stay visible too, even for credential-like names
 such as ``GIT_ASKPASS`` or substituted runtime options such as ``NODE_OPTIONS``:
-these can select code to execute. Generated Claude plugin paths stay readable
+these can select code to execute. Known execution settings (including
+``NODE_OPTIONS``, ``PYTHONPATH`` and askpass programs) stay visible even when
+using relative paths. Generated Claude plugin paths stay readable
 before the directories exist.
 ``gptme-util mcp list --json`` is
 the machine-readable form: names, types and sources only, no commands, env,

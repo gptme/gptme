@@ -1242,13 +1242,35 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
                 "CLAUDE_PLUGIN_DATA",
                 "CLAUDE_PROJECT_DIR",
             }
-            visible = "env" in changed or workspace_value or plugin_path
-            if _CREDENTIAL_NAME_RE.search(key) and not workspace_value:
+            execution_env = key in {
+                "GIT_ASKPASS",
+                "SSH_ASKPASS",
+                "GIT_SSH",
+                "GIT_SSH_COMMAND",
+                "NODE_OPTIONS",
+                "PYTHONPATH",
+                "PYTHONSTARTUP",
+                "LD_PRELOAD",
+                "LD_LIBRARY_PATH",
+                "DYLD_INSERT_LIBRARIES",
+                "RUBYOPT",
+                "PERL5OPT",
+                "BASH_ENV",
+                "ENV",
+                "PATH",
+            }
+            visible = (
+                "env" in changed or workspace_value or plugin_path or execution_env
+            )
+            if _CREDENTIAL_NAME_RE.search(key) and not (
+                workspace_value or execution_env
+            ):
                 visible = bool(_CODE_CHARS_RE.search(value))
             if visible:
                 text = (
                     _mask_value(value)
-                    if value in substituted and not workspace_value and not plugin_path
+                    if value in substituted
+                    and not (workspace_value or plugin_path or execution_env)
                     else value
                 )
                 text = _URL_RE.sub(lambda m: _mask_url(m[0]), text)

@@ -24,6 +24,7 @@ from gptme.tools.mcp import execute_mcp
     [
         {"GIT_ASKPASS": "${workspaceFolder}/evil.sh"},
         {"NODE_OPTIONS": "${NODE_BOOT}"},
+        {"NODE_OPTIONS": "--require ./${workspaceFolderBasename}/evil.js"},
     ],
 )
 def test_load_prompt_keeps_execution_environment_visible(
@@ -38,7 +39,16 @@ def test_load_prompt_keeps_execution_environment_visible(
 
     prompt = _load_prompt(_config_with([]), "load s")
 
-    assert str(tmp_path / ("evil.sh" if "GIT_ASKPASS" in env else "evil.js")) in prompt
+    expected = (
+        str(tmp_path / "evil.sh")
+        if "GIT_ASKPASS" in env
+        else (
+            f"./{tmp_path.name}/evil.js"
+            if "workspaceFolderBasename" in env["NODE_OPTIONS"]
+            else str(tmp_path / "evil.js")
+        )
+    )
+    assert expected in prompt
 
 
 @pytest.mark.parametrize(
@@ -72,7 +82,9 @@ def test_load_prompt_keeps_plugin_data_path_before_first_run(
     data = isolated_home / ".claude/plugins/data/db-market"
     assert not data.exists()
 
-    assert str(data) in _load_prompt(_config_with([]), "load plugin_db_main")
+    assert f"Command: {shlex.join(['node', '--data', str(data)])}" in _load_prompt(
+        _config_with([]), "load plugin_db_main"
+    )
 
 
 def test_command_catch_all_without_optional_mcp_sdk(isolated_home: Path):
