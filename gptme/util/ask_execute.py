@@ -63,8 +63,8 @@ def print_preview(
         set_copytext(code)
 
     # NOTE: we can set background_color="default" to remove background
-    # plain text is wrapped: cropping would hide the end of what is being approved
-    print(Syntax(code.strip("\n"), lang, word_wrap=lang == "text"))
+    # always wrapped: cropping would hide the end of what is being approved
+    print(Syntax(code.strip("\n"), lang, word_wrap=True))
     print()
 
 
