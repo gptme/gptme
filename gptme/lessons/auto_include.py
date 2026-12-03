@@ -589,7 +589,7 @@ def auto_include_lessons(
     # Get last user message
     user_msg = None
     for msg in reversed(messages):
-        if msg.role == "user":
+        if msg.role == "user" and not (msg.metadata or {}).get("context_only"):
             user_msg = msg
             break
 

@@ -82,15 +82,17 @@ def _is_harness_user_message(m: "Message") -> bool:
 
     Harness-injected user messages are the auto-reply/budget nudges, the
     stuck-loop nudge, the verification-failure message (each wrapped in the
-    reserved ``<system>`` tag), and autocompaction checkpoint requests (tagged
-    by ``compaction_checkpoint_view`` metadata). Only trusted provenance and
-    the checkpoint metadata count: a real user message can *quote* the marker
+    reserved ``<system>`` tag), autocompaction checkpoint requests (tagged by
+    ``compaction_checkpoint_view`` metadata), and ``context_only`` hook data
+    such as the imported MCP server list. Only trusted provenance and this
+    metadata count: a real user message can *quote* the marker
     or even paste text that starts with ``<system>`` without being harness
     output, and either must still end the episode.
     """
-    if "compaction_checkpoint_view" in (m.metadata or {}):
+    metadata = m.metadata or {}
+    if "compaction_checkpoint_view" in metadata or metadata.get("context_only"):
         return True
-    return (m.metadata or {}).get("harness_nudge") is True
+    return metadata.get("harness_nudge") is True
 
 
 def _is_auto_reply_message(m: "Message") -> bool:

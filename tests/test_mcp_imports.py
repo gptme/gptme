@@ -1378,3 +1378,96 @@ def test_advertise_turn_pre_preserves_rag_query(isolated_home: Path) -> None:
     ):
         assert len(list(_rag_context_hook(manager.log, workspace=None))) == 1
     retrieve.assert_called_once_with("Find the deployment guide", rag_config, None)
+
+
+@pytest.mark.parametrize("advert_first", [True, False])
+def test_advert_is_not_read_as_the_user_query(
+    isolated_home: Path, advert_first: bool
+) -> None:
+    """SESSION_START puts the advert before the prompt, TURN_PRE after it."""
+    from gptme.hooks.knowledge_inject import _query_from_msgs
+    from gptme.message import Message
+    from gptme.tools.complete import current_episode
+    from gptme.tools.lessons import _extract_message_content
+
+    advert = _advert(isolated_home, ["roam"])
+    prompt = Message("user", "Find the deployment guide")
+    reply = Message("assistant", "Looking.")
+    log = [*advert, prompt, reply] if advert_first else [prompt, *advert, reply]
+
+    assert _query_from_msgs(log) == prompt.content
+    assert _extract_message_content(log) == f"{prompt.content} {reply.content}"
+    # not a new human turn
+    assert current_episode(log)[-1] is reply
+    if not advert_first:
+        assert current_episode(log) == [*advert, reply]
+
+
+def test_advert_alone_gives_no_user_query(isolated_home: Path) -> None:
+    from gptme.hooks.knowledge_inject import _query_from_msgs
+    from gptme.tools.lessons import _extract_message_content
+
+    advert = _advert(isolated_home, ["roam"])
+    assert _query_from_msgs(advert) is None
+    assert _extract_message_content(advert) == ""
+
+
+def test_advert_is_not_matched_by_lesson_auto_include(isolated_home: Path) -> None:
+    from gptme.lessons.auto_include import auto_include_lessons
+    from gptme.message import Message
+
+    advert = _advert(isolated_home, ["roam"])
+    prompt = Message("user", "Find the deployment guide")
+    with (
+        patch("gptme.lessons.auto_include.LessonIndex") as index,
+        patch("gptme.lessons.auto_include.LessonMatcher") as matcher,
+    ):
+        index.return_value.lessons = [object()]
+        matcher.return_value.match.return_value = []
+        auto_include_lessons([prompt, *advert])
+    assert matcher.return_value.match.call_args.args[1].message == prompt.content
+
+
+def test_advert_name_does_not_trigger_namespace_hint(isolated_home: Path) -> None:
+    from gptme.hooks.mcp_namespace_hint import mcp_namespace_hint
+    from gptme.message import Message
+
+    advert = _advert(isolated_home, ["@roam"])
+    with patch("gptme.tools.mcp_adapter.get_mcp_clients") as clients:
+        list(mcp_namespace_hint([Message("user", "hi"), *advert]))
+    clients.assert_not_called()
+
+
+def test_advert_is_not_used_to_name_or_summarize_a_conversation(
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.prompts import prompt_chat_history
+    from gptme.util.auto_naming import _generate_llm_name
+
+    advert = _advert(isolated_home, ["roam"])
+    log = [
+        *advert,
+        Message("user", "Find the deployment guide for the staging cluster"),
+        Message(
+            "assistant",
+            "The deployment guide lives in the docs folder, under operations.",
+        ),
+    ]
+
+    with patch("gptme.util.summary.complete_summary") as complete:
+        complete.return_value = "deployment-guide"
+        _generate_llm_name(log, "test/model")
+    prompt = "".join(m.content for m in complete.call_args.args[0])
+    assert "roam" not in prompt
+    assert "deployment guide" in prompt
+
+    logs = tmp_path / "logs"
+    (logs / "conv").mkdir(parents=True)
+    LogManager(log, logdir=logs / "conv", lock=False).write()
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    monkeypatch.setenv("GPTME_CHAT_HISTORY", "true")
+    summary = "".join(m.content for m in prompt_chat_history())
+    assert "User: Find the deployment guide" in summary
+    assert "roam" not in summary

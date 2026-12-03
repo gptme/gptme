@@ -55,6 +55,8 @@ def _query_from_msgs(msgs: list[Message]) -> str | None:
     for msg in reversed(msgs):
         if getattr(msg, "role", None) != "user":
             continue
+        if (getattr(msg, "metadata", None) or {}).get("context_only"):
+            continue
         content = getattr(msg, "content", None)
         if isinstance(content, str) and content.strip():
             return content
