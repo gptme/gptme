@@ -16,6 +16,7 @@ Once loaded, server tools are available as ``<server-name>.<tool-name>``.
 """
 
 import json
+import shlex
 from collections.abc import Generator, Iterable
 from dataclasses import replace
 from logging import getLogger
@@ -241,6 +242,17 @@ def _load_confirm_preview(
     elif resolution and resolution.info and resolution.info.url:
         info = resolution.info
         preview += f"\nRegistry server '{info.name}' connects to: {info.url}"
+    elif resolution and resolution.info and resolution.info.command:
+        # A package entry runs a command: show exactly what will be started,
+        # including an args override, which replaces the registry's arguments.
+        info = resolution.info
+        args = info.args
+        if isinstance(config_override, dict) and isinstance(
+            override_args := config_override.get("args"), list
+        ):
+            args = [str(a) for a in override_args]
+        argv = [sanitize_for_prompt(w) for w in [info.command, *args]]
+        preview += f"\nRegistry server '{info.name}' runs: {shlex.join(argv)}"
     return sanitize_for_prompt(preview, allow_newlines=True)
 
 

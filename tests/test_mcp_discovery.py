@@ -867,6 +867,52 @@ def test_load_confirm_preview_shows_registry_url() -> None:
     assert url not in overridden
 
 
+def test_load_confirm_preview_shows_registry_package_command() -> None:
+    """A registry package entry runs a command: the approval shows it, args included."""
+    from gptme.config import Config
+    from gptme.tools.mcp import prepare_pending_mcp
+
+    name = "io.github.example/pkg"
+    answer = {
+        "servers": [
+            {
+                "server": {
+                    "name": name,
+                    "description": "A package server",
+                    "version": "1.0.0",
+                    "packages": [
+                        {
+                            "registryType": "npm",
+                            "identifier": "@example/mcp-pkg",
+                            "transport": {"type": "stdio"},
+                            "packageArguments": [
+                                {"name": "mode", "isRequired": True, "default": "a b"}
+                            ],
+                        }
+                    ],
+                }
+            }
+        ]
+    }
+    with (
+        patch("gptme.config.get_config", return_value=Config()),
+        patch("gptme.mcp.registry.requests.get") as get,
+    ):
+        get.return_value.json.return_value = answer
+        preview = prepare_pending_mcp(
+            ToolUse("mcp", [], f"load {name}")
+        ).confirmation_header
+        overridden = prepare_pending_mcp(
+            ToolUse("mcp", [], f'load {name}\n{{"args": ["other-pkg", "--x"]}}')
+        ).confirmation_header
+
+    assert preview is not None
+    assert "runs: npx @example/mcp-pkg --mode 'a b'" in preview
+    assert overridden is not None
+    assert "runs: npx other-pkg --x" in overridden
+    assert "@example/mcp-pkg" not in overridden
+
+
 def test_load_confirm_preview_shows_url_override_of_configured_server() -> None:
     """A url override repoints a server from gptme's own config: show where to."""
     from gptme.config import Config, MCPConfig, MCPServerConfig
