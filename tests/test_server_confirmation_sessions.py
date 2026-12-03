@@ -842,6 +842,75 @@ def test_revoked_results_precede_hook_context_in_compacted_view(
     ]
 
 
+@pytest.mark.parametrize("branch", ["main", "alternate"])
+def test_cleanup_retry_reorders_already_completed_results(client, approval, branch):
+    """Workers can finish after a failed interrupt and before its retry."""
+    from gptme.logmanager import LogManager
+    from gptme.logmanager.eventlog import recover_messages
+    from gptme.message import Message
+
+    conversation_id, owner, viewer, tool_id = approval
+    manager = LogManager.load(conversation_id, lock=False)
+    manager.branch(branch)
+    manager.append(
+        Message(
+            "assistant",
+            '@shell(call_retry): {"command": "echo hi"}',
+            metadata={"tool_format": "tool"},
+        )
+    )
+    manager.append(Message("user", "hook follow-up"))
+    owner.pending_tools.clear()
+    owner._executing_tools.add(tool_id)
+    owner._executing_tool_epochs[tool_id] = owner.step_seq
+    owner._executing_tool_branches[tool_id] = branch
+    with patch(
+        "gptme.server.api_v2_sessions._close_revoked_calls",
+        side_effect=OSError("storage unavailable"),
+    ):
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/interrupt",
+            json={"session_id": viewer.id},
+        )
+    assert response.status_code == 200
+    assert tool_id not in owner._revoked_tools
+    manager.append(Message("system", "finished during failure", call_id="call_retry"))
+    owner._executing_tools.clear()
+    owner._executing_tool_epochs.clear()
+    owner._executing_tool_branches.clear()
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}/interrupt",
+        json={"session_id": viewer.id},
+    )
+    assert response.status_code == 200
+    saved = LogManager.load(conversation_id, branch=branch, lock=False)
+    assert [m.call_id for m in saved.log.messages[-2:]] == ["call_retry", None]
+    recovery_dir = (
+        saved.logdir if branch == "main" else saved.logdir / "branches" / branch
+    )
+    recovered = recover_messages(recovery_dir)
+    assert recovered is not None
+    assert [m.get("call_id") for m in recovered[-2:]] == ["call_retry", None]
+    from gptme.llm.llm_anthropic import _prepare_messages_for_api
+    from gptme.llm.llm_openai import _prepare_messages_for_api as prepare_openai
+    from gptme.tools.shell import tool as shell_tool
+
+    payload, _, _ = _prepare_messages_for_api(list(saved.log.messages), [shell_tool])
+    result_message = next(
+        m
+        for m in payload
+        if isinstance(m["content"], list)
+        and any(b["type"] == "tool_result" for b in m["content"])
+    )
+    assert result_message["content"][0]["type"] == "tool_result"
+    openai_payload, _ = prepare_openai(
+        list(saved.log.messages), "openai/gpt-4o", [shell_tool]
+    )
+    call_index = next(i for i, m in enumerate(openai_payload) if m.get("tool_calls"))
+    assert openai_payload[call_index + 1]["role"] == "tool"
+    assert not SessionManager.conversation_pending_call_cleanup(conversation_id)
+
+
 @pytest.mark.parametrize("executing", [False, True])
 def test_failed_registered_cleanup_blocks_turns_until_retry(
     client, approval, executing
@@ -905,6 +974,22 @@ def test_failed_registered_cleanup_blocks_turns_until_retry(
     assert not SessionManager._conversation_busy(conversation_id, [owner, viewer])
 
 
+@pytest.mark.parametrize("marker", ["failed", "unregistered"])
+def test_idle_sweep_preserves_pending_call_cleanup(client, approval, marker):
+    from datetime import datetime, timedelta, timezone
+
+    conversation_id, owner, viewer, _ = approval
+    owner.pending_tools.clear()
+    if marker == "failed":
+        viewer._failed_cleanup_branches.add("main")
+    else:
+        viewer._unregistered_tool_branch = "main"
+    viewer.last_activity = datetime.now(tz=timezone.utc) - timedelta(hours=2)
+    SessionManager.clean_inactive_sessions()
+    assert SessionManager.get_session(viewer.id) is viewer
+    assert SessionManager.conversation_pending_call_cleanup(conversation_id)
+
+
 def test_unregistered_cleanup_blocks_every_reservation_path(client, approval):
     from gptme.logmanager import LogManager
     from gptme.server.session_step import (
@@ -957,6 +1042,9 @@ def test_transcript_waits_for_native_tool_turn(client, approval, state):
     from gptme.logmanager import LogManager
 
     conversation_id, owner, viewer, tool_id = approval
+    owner.pending_tools[tool_id].tooluse = ToolUse(
+        "shell", [], "echo hi", call_id="call_voice"
+    )
     if state != "pending":
         owner.pending_tools.clear()
     if state == "executing":
@@ -978,6 +1066,21 @@ def test_transcript_waits_for_native_tool_turn(client, approval, state):
     assert response.status_code == 409
     assert response.json["retry"] is True
     assert len(LogManager.load(conversation_id, lock=False).log.messages) == before
+
+
+def test_transcript_allows_non_native_pending_approval(client, approval):
+    conversation_id, owner, viewer, tool_id = approval
+    assert owner.pending_tools[tool_id].tooluse.call_id is None
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}/transcript",
+        json={
+            "turns": [{"role": "user", "text": "voice after markdown tool"}],
+            "call_metadata": {"call_sid": "test-non-native-voice"},
+        },
+    )
+    assert response.status_code == 200
+    assert response.json["messages_added"] == 1
+    assert tool_id in owner.pending_tools
 
 
 def test_transcript_can_follow_successfully_revoked_hung_tool(client, approval):

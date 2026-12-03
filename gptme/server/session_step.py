@@ -502,12 +502,27 @@ def _close_revoked_calls(
     # user message here is not evidence that the tool turn has already ended.
     tool_turn = [m for m in manager.log.messages if m.role != "user"]
     call_ids = unanswered_call_ids(tool_turn)
-    if not call_ids:
-        return
     messages = list(manager.log.messages)
     assistant_index = next(
-        i for i in range(len(messages) - 1, -1, -1) if messages[i].role == "assistant"
+        (
+            i
+            for i in range(len(messages) - 1, -1, -1)
+            if messages[i].role == "assistant"
+        ),
+        None,
     )
+    if assistant_index is None:
+        return
+    assistant = messages[assistant_index]
+    ordered_ids = [
+        t.call_id
+        for t in ToolUse.iter_from_content(
+            assistant.content, (assistant.metadata or {}).get("tool_format")
+        )
+        if t.call_id
+    ]
+    if not ordered_ids:
+        return
     user_index = next(
         (
             i
@@ -528,15 +543,8 @@ def _close_revoked_calls(
         for result in interrupted_results:
             _append_and_notify(manager, session, result)
     else:
-        assistant = messages[assistant_index]
-        ordered_ids = [
-            t.call_id
-            for t in ToolUse.iter_from_content(
-                assistant.content, (assistant.metadata or {}).get("tool_format")
-            )
-            if t.call_id
-        ]
-
+        # A failed cleanup may have let every worker finish after hook context.
+        # Repair that ordering even when there are no missing results to add.
         def order_results(stored: list[Message]) -> list[Message]:
             # Message equality compares only role/content, not turn identity.
             index = next(

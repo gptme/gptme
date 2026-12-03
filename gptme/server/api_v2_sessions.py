@@ -1531,10 +1531,11 @@ def api_conversation_transcript(conversation_id: str):
             or SessionManager.conversation_executing_current_tools(conversation_id)
             or SessionManager.conversation_pending_call_cleanup(conversation_id)
             or any(
-                owner.pending_tools
+                tool.tooluse.call_id
                 for owner in SessionManager.get_sessions_for_conversation(
                     conversation_id
                 )
+                for tool in owner.pending_tools.values()
             )
         ):
             return (
