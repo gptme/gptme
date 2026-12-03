@@ -577,6 +577,8 @@ describe('useVoiceSession', () => {
 
     beforeEach(() => {
       sockets = [];
+      // The level meter would otherwise re-render on every fake millisecond.
+      jest.spyOn(window, 'requestAnimationFrame').mockReturnValue(1);
       (window.WebSocket as unknown as jest.Mock).mockImplementation((url: string) => {
         const ws = new MockWebSocket(url);
         sockets.push(ws);
@@ -606,7 +608,7 @@ describe('useVoiceSession', () => {
         hook.result.current.start();
       });
       await flushMicrotasks();
-      jest.useFakeTimers();
+      jest.useFakeTimers({ doNotFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
       act(() => sockets[0].emit(firstReady));
       expect(hook.result.current.state).toBe('recording');
       return hook;
