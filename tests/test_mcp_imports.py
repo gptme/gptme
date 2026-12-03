@@ -1315,3 +1315,66 @@ def test_advertise_ignores_sentinel_in_tool_output(isolated_home: Path):
     msgs = _advert(isolated_home, ["roam"], initial_msgs=[quoted])
     assert len(msgs) == 2
     assert json.loads(msgs[1].content) == [{"name": "roam", "client": "claude-code"}]
+
+
+@pytest.mark.parametrize(
+    ("history", "should_prompt"),
+    [
+        ([], True),
+        ([("user", "question")], False),
+        ([("user", "question"), ("assistant", "answer")], True),
+        ([("user", "question"), ("system", "tool result")], False),
+        ([("system", "startup prompt")], True),
+        ([("user", "question"), ("system", "Interrupted by user")], True),
+    ],
+)
+def test_advertise_does_not_change_input_decision(
+    isolated_home: Path, history: list[tuple[str, str]], should_prompt: bool
+) -> None:
+    from gptme.chat import _should_prompt_for_input
+    from gptme.hooks import HookRegistry, HookType
+    from gptme.logmanager import Log
+    from gptme.message import Message
+    from gptme.tools.mcp import tool
+
+    _advert(isolated_home, ["roam"])
+    registry = HookRegistry()
+    for name, (kind, func, priority) in tool.hooks.items():
+        registry.register(name, HookType(kind), func, priority)
+    messages = [Message(role, text) for role, text in history]  # type: ignore[arg-type]
+    with patch("gptme.config.get_config", return_value=_config_with([], enabled=False)):
+        messages.extend(registry.trigger(HookType.SESSION_START, initial_msgs=messages))
+    assert len(messages) == len(history) + 2
+    assert _should_prompt_for_input(Log(messages)) is should_prompt
+
+
+def test_advertise_turn_pre_preserves_rag_query(isolated_home: Path) -> None:
+    from types import SimpleNamespace
+
+    from gptme.config import RagConfig
+    from gptme.hooks import HookRegistry, HookType
+    from gptme.message import Message
+    from gptme.tools.mcp import tool
+    from gptme.tools.rag import _rag_context_hook
+
+    _advert(isolated_home, ["roam"])
+    registry = HookRegistry()
+    for name, (kind, func, priority) in tool.hooks.items():
+        registry.register(name, HookType(kind), func, priority)
+    manager = SimpleNamespace(log=[Message("user", "Find the deployment guide")])
+    with patch("gptme.config.get_config", return_value=_config_with([], enabled=False)):
+        manager.log.extend(registry.trigger(HookType.TURN_PRE, manager=manager))
+    assert len(manager.log) == 3
+    rag_config = RagConfig(enabled=True)
+    with (
+        patch("gptme.tools.rag._has_gptme_rag", return_value=True),
+        patch(
+            "gptme.tools.rag.get_project_config",
+            return_value=SimpleNamespace(rag=rag_config),
+        ),
+        patch(
+            "gptme.tools.rag.get_rag_context", return_value=Message("system", "context")
+        ) as retrieve,
+    ):
+        assert len(list(_rag_context_hook(manager.log, workspace=None))) == 1
+    retrieve.assert_called_once_with("Find the deployment guide", rag_config, None)

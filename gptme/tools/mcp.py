@@ -132,8 +132,14 @@ def advertise_imported_servers(
             "Load one on demand with the mcp tool (`load <name>`); loading starts the "
             "server, so only do it when the task needs it." + more,
             hide=True,
+            metadata={"context_only": True},
         )
-        yield Message("user", "[" + ", ".join(entries) + "]", hide=True)
+        yield Message(
+            "user",
+            "[" + ", ".join(entries) + "]",
+            hide=True,
+            metadata={"context_only": True},
+        )
     except Exception as e:  # never block session start
         logger.debug(f"Could not advertise imported MCP servers: {e}")
 

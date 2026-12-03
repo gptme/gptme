@@ -478,7 +478,10 @@ def _rag_context_hook(
     if not rag_config.enabled:
         return
 
-    last_msg = messages[-1] if messages else None
+    last_msg = next(
+        (m for m in reversed(messages) if not (m.metadata or {}).get("context_only")),
+        None,
+    )
     if last_msg and last_msg.role == "user":
         try:
             # Get context using gptme-rag CLI
