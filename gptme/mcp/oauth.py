@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib
 import json
 import logging
 import os
@@ -27,10 +28,11 @@ import sys
 import tempfile
 import threading
 import webbrowser
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
 from mcp.client.auth import OAuthClientProvider, OAuthFlowError, TokenStorage
@@ -40,7 +42,7 @@ from pydantic import AnyUrl, ValidationError
 from ..dirs import get_config_dir
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Iterator
 
     import httpx
 
@@ -98,6 +100,40 @@ def token_storage_path(
     return base / TOKEN_DIRNAME / f"{_slug(server_name)}-{digest}.json"
 
 
+try:
+    _fcntl: Any = importlib.import_module("fcntl")
+except ImportError:  # pragma: no cover - Windows
+    _fcntl = None
+
+try:
+    _msvcrt: Any = importlib.import_module("msvcrt")
+except ImportError:  # pragma: no cover - POSIX
+    _msvcrt = None
+
+
+@contextmanager
+def _token_write_lock(path: Path) -> Iterator[None]:
+    # Lock a stable sidecar: os.replace changes the token file's inode.
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with path.with_name(f".{path.name}.lock").open("a+b") as lock:
+        if _fcntl is not None:
+            _fcntl.flock(lock, _fcntl.LOCK_EX)
+        elif _msvcrt is not None:  # pragma: no cover - Windows
+            if lock.seek(0, os.SEEK_END) == 0:
+                lock.write(b"\0")
+                lock.flush()
+            lock.seek(0)
+            _msvcrt.locking(lock.fileno(), _msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            if _fcntl is not None:
+                _fcntl.flock(lock, _fcntl.LOCK_UN)
+            elif _msvcrt is not None:  # pragma: no cover - Windows
+                lock.seek(0)
+                _msvcrt.locking(lock.fileno(), _msvcrt.LK_UNLCK, 1)
+
+
 class FileTokenStorage(TokenStorage):
     """Persist client registration and tokens as one private JSON file.
 
@@ -132,13 +168,25 @@ class FileTokenStorage(TokenStorage):
             return {}
         return data if isinstance(data, dict) else {}
 
-    def _write(self, key: str, value: dict | None) -> None:
-        data = self._read()
-        if value is None:
-            data.pop(key, None)
-        else:
+    def _write(self, key: str, value: dict) -> None:
+        with _token_write_lock(self.path):
+            data = self._read()
+            stored = data.get("client_info")
+            stored_id = stored.get("client_id") if isinstance(stored, dict) else None
+            if key == "tokens" and self._client_id and stored_id != self._client_id:
+                # Validate and save under the same cross-process lock.
+                logger.debug(
+                    "MCP OAuth: registration changed, not caching these tokens"
+                )
+                return
+            if key == "client_info" and stored_id != value.get("client_id"):
+                # Registration can succeed before browser consent fails. Never
+                # leave the previous client's tokens paired with the new client.
+                data.pop("tokens", None)
             data[key] = value
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self._save(data)
+
+    def _save(self, data: dict) -> None:
         fd, tmp_name = tempfile.mkstemp(dir=self.path.parent, prefix=".tmp-")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -165,13 +213,6 @@ class FileTokenStorage(TokenStorage):
             return None
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
-        stored = self._read().get("client_info")
-        stored_id = stored.get("client_id") if isinstance(stored, dict) else None
-        if self._client_id and stored_id and stored_id != self._client_id:
-            # Another session registered again; tokens are bound to their client,
-            # so ours would not work with the stored registration.
-            logger.debug("MCP OAuth: registration changed, not caching these tokens")
-            return
         self._write("tokens", tokens.model_dump(mode="json", exclude_none=True))
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:

@@ -79,8 +79,9 @@ def test_file_storage_roundtrips_tokens_and_client_info(tmp_path: Path):
     assert asyncio.run(storage.get_tokens()) is None
     assert asyncio.run(storage.get_client_info()) is None
 
-    asyncio.run(storage.set_tokens(_token()))
+    # The SDK saves registration before exchanging the authorization code.
     asyncio.run(storage.set_client_info(_client_info()))
+    asyncio.run(storage.set_tokens(_token()))
 
     tokens = asyncio.run(storage.get_tokens())
     info = asyncio.run(storage.get_client_info())
@@ -589,6 +590,79 @@ def test_tokens_of_a_replaced_registration_are_not_cached(tmp_path: Path):
         assert stored.access_token == "new-1"
 
     asyncio.run(run())
+
+
+def test_replacing_registration_discards_old_tokens(tmp_path: Path):
+    """Abandoning browser consent must not leave tokens for a different client."""
+
+    async def run() -> None:
+        storage = FileTokenStorage(tmp_path / "t.json")
+        await storage.set_client_info(_client_info())
+        await storage.set_tokens(_token())
+        # Saving the same registration preserves its tokens.
+        await storage.set_client_info(_client_info())
+        assert await storage.get_tokens() is not None
+        await storage.set_client_info(
+            _client_info().model_copy(update={"client_id": "client-2"})
+        )
+        assert await storage.get_tokens() is None
+
+    asyncio.run(run())
+
+
+def test_token_identity_check_and_write_are_atomic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A second process cannot replace registration between validation and save."""
+    import subprocess
+    import sys
+
+    path = tmp_path / "t.json"
+    old = FileTokenStorage(path)
+    asyncio.run(old.set_client_info(_client_info()))
+    asyncio.run(old.set_tokens(_token("old-1")))
+    read = old._read
+    writer = None
+
+    def read_while_another_process_registers():
+        nonlocal writer
+        data = read()
+        if writer is None:
+            writer = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import asyncio, sys; from pathlib import Path; "
+                        "from gptme.mcp.oauth import FileTokenStorage; "
+                        "from mcp.shared.auth import OAuthClientInformationFull, OAuthToken; "
+                        "s = FileTokenStorage(Path(sys.argv[1])); "
+                        "asyncio.run(s.set_client_info(OAuthClientInformationFull(client_id='client-2', "
+                        "redirect_uris=['http://127.0.0.1:1235/callback']))); "
+                        "asyncio.run(s.set_tokens(OAuthToken(access_token='new-1', token_type='Bearer')))"
+                    ),
+                    str(path),
+                ]
+            )
+            try:
+                # With a lock the writer waits until our transaction finishes.
+                writer.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+        return data
+
+    monkeypatch.setattr(old, "_read", read_while_another_process_registers)
+    try:
+        asyncio.run(old.set_tokens(_token("old-2")))
+        assert writer is not None
+        assert writer.wait(timeout=10) == 0
+        data = json.loads(path.read_text())
+        assert data["client_info"]["client_id"] == "client-2"
+        assert data["tokens"]["access_token"] == "new-1"
+    finally:
+        if writer is not None and writer.poll() is None:
+            writer.kill()
+            writer.wait(timeout=5)
 
 
 def test_two_sessions_never_share_the_registered_port():
