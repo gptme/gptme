@@ -600,6 +600,81 @@ def _close_revoked_calls(
         )
 
 
+def _dangling_call_ids(messages: list[Message]) -> list[str]:
+    """Unanswered calls of the latest assistant reply that made native calls.
+
+    Unlike :func:`unanswered_call_ids`, a later user or hook message does not
+    end the turn: on the server it can follow a saved call whose result was
+    never written, and the result must still be inserted after the call.
+    """
+    for i in range(len(messages) - 1, -1, -1):
+        message = messages[i]
+        if message.role != "assistant" or not any(
+            t.call_id
+            for t in ToolUse.iter_from_content(
+                message.content, (message.metadata or {}).get("tool_format")
+            )
+        ):
+            continue
+        return unanswered_call_ids(
+            [message] + [m for m in messages[i + 1 :] if m.role == "system"]
+        )
+    return []
+
+
+def _repair_dangling_calls(
+    conversation_id: str, session: ConversationSession | None, branch: str
+) -> bool:
+    """Answer native calls that no live server state owns any more.
+
+    Pending approvals, executing workers and failed interrupt cleanup own a
+    saved call while this process holds them. A server restart, or deleting
+    the owning session, discards that state and leaves the call without a
+    result, which strict native-tool providers reject. Close such calls as
+    interrupted, ordered right after their call, before a new provider request
+    or transcript append uses the history.
+
+    Returns whether the log was repaired. Raises if the repair cannot be
+    written: the caller must then refuse to proceed rather than admit the
+    malformed history. Caller holds ``conversation_lock``.
+    """
+    if SessionManager.conversation_pending_call_cleanup(conversation_id):
+        return False
+    sessions = SessionManager.get_sessions_for_conversation(conversation_id)
+    if any(
+        tool_branch == branch
+        for owner in sessions
+        for tool_branch in owner._executing_tool_branches.values()
+    ) or any(
+        tool.branch == branch and tool.tooluse.call_id
+        for owner in sessions
+        for tool in owner.pending_tools.values()
+    ):
+        return False
+    try:
+        manager = LogManager.load(conversation_id, branch=branch, lock=False)
+    except FileNotFoundError:
+        return False
+    dangling = _dangling_call_ids(manager.log.messages)
+    if not dangling:
+        return False
+    logger.warning(
+        "Closing %d unanswered tool call(s) left by an earlier server run in %s (branch %s)",
+        len(dangling),
+        conversation_id,
+        branch,
+    )
+    _close_revoked_calls(
+        conversation_id,
+        session
+        or ConversationSession(
+            id=f"repair-{uuid.uuid4()}", conversation_id=conversation_id
+        ),
+        branch,
+    )
+    return True
+
+
 def _mark_if_revoked(session: ConversationSession, tool_id: str, msg: Message):
     """Turn a result into a plain note if an interrupt already answered its call.
 
@@ -1630,6 +1705,23 @@ def step(
     # this line could see the epoch of a replacement step if interrupt + /step
     # ran while the thread was descheduled.
     my_step_seq = step_seq if step_seq is not None else session.step_seq
+    # A call saved by an earlier server run, or by a deleted session, has no
+    # in-memory owner left to answer it. Close it before hooks append to the
+    # turn or any provider sees it; a failed repair fails the step instead.
+    if _dangling_call_ids(manager.log.messages):
+        with SessionManager.conversation_lock(conversation_id), session.step_lock:
+            if session.step_seq == my_step_seq and not session.interrupted:
+                try:
+                    repaired = _repair_dangling_calls(conversation_id, session, branch)
+                except Exception as e:
+                    raise RuntimeError(
+                        "Could not close unanswered tool calls from an earlier "
+                        f"run; refusing to send incomplete history: {e}"
+                    ) from e
+                if repaired:
+                    manager = LogManager.load(
+                        conversation_id, branch=branch, lock=False
+                    )
     with session.step_lock:
         if session.step_seq != my_step_seq or session.interrupted:
             return
