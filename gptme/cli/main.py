@@ -1797,7 +1797,18 @@ def _has_http_status_code(e: BaseException, emsg: str, codes: tuple[int, ...]) -
     for match in re.finditer(rf"(?<![\w.])(?:{code_alt})(?![\w]|\.\d)", emsg):
         before = emsg[: match.start()]
         after = emsg[match.end() :]
-        if re.search(r"\b(?:pid|port|line)\s*[:=#]?\s*$", before, re.IGNORECASE):
+        # Path segments, ``host:503``, ``file.py:404`` and ``1,404`` are not
+        # statuses; a compact ``"status":403`` or ``code:401`` is.
+        if before.endswith(("/", "\\", ",")) or (
+            before.endswith(":")
+            and not re.search(
+                r"(?:status|code|http|error)[\"']?:$", before, re.IGNORECASE
+            )
+        ):
+            continue
+        if re.search(
+            r"\b(?:pid|port|line|char|column)\s*[:=#]?\s*$", before, re.IGNORECASE
+        ):
             continue
         if re.match(r"\s*(?:tokens?|ms|sec(?:ond)?s?|bytes?)\b", after, re.IGNORECASE):
             continue

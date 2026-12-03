@@ -268,6 +268,58 @@ def _stop_child(proc: subprocess.Popen[str], timeout: float = 5.0) -> None:
             "generic",
             1,
         ),
+        # Regression: parse positions, ports, paths and grouped numbers
+        (
+            json.JSONDecodeError("Expecting value", " " * 403, 403),
+            "generic",
+            1,
+        ),
+        (
+            ValueError("Expecting value: line 1 column 404 (char 9)"),
+            "generic",
+            1,
+        ),
+        (
+            RuntimeError("Failed to connect to 127.0.0.1:503"),
+            "generic",
+            1,
+        ),
+        (
+            RuntimeError("Failed to connect to localhost:401"),
+            "generic",
+            1,
+        ),
+        (
+            FileNotFoundError("No such file: /srv/data/404"),
+            "generic",
+            1,
+        ),
+        (
+            RuntimeError(r"No such file: C:\data\404"),
+            "generic",
+            1,
+        ),
+        (
+            RuntimeError("Crash at file.py:404"),
+            "generic",
+            1,
+        ),
+        (
+            RuntimeError("Processed 1,404 records"),
+            "generic",
+            1,
+        ),
+        # A compact status field is still a status despite the preceding colon
+        (
+            RuntimeError('{"error":{"code":401}}'),
+            "auth_error",
+            cli.EXIT_AUTH_ERROR,
+        ),
+        (
+            RuntimeError("status_code:503"),
+            "model_unavailable",
+            cli.EXIT_MODEL_UNAVAIL,
+        ),
         # Genuine standalone / HTTP-status messages must still classify properly
         (
             RuntimeError("401 Unauthorized"),
