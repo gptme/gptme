@@ -768,6 +768,12 @@ always wins over one with the same name from another client, and gptme’s own
 MCP server is never imported into itself. Imported entries are kept in memory
 only: gptme does not copy them, or any secrets in their <code class="docutils literal notranslate"><span class="pre">env</span></code> or
 <code class="docutils literal notranslate"><span class="pre">headers</span></code>, into its config or conversation files.</p>
+<p>At session start the agent is told the <em>names</em> (and source client) of up to 20
+imported servers, so it knows it can <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">load</span></code> one on demand. These are
+serialized as untrusted JSON metadata in a separate user-role message, not as
+system instructions. Entries longer than 512 serialized characters are omitted
+rather than renamed; <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">list</span></code> shows the remaining servers. Commands, URLs
+and env are never included.</p>
 <p>Some things do not carry over:</p>
 <ul class="simple">
 <li><p><strong>Logins.</strong> An HTTP server that another client signed in to with OAuth
