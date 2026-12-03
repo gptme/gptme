@@ -56,6 +56,7 @@ from ..util.workspace import (
 if TYPE_CHECKING:
     from ..hooks import HookFunc
     from ..logmanager import Log
+    from ..mcp.imports import LoadDefinition
     from ..mcp.registry import RegistryResolution
 
 logger = logging.getLogger(__name__)
@@ -986,6 +987,11 @@ class ToolUse:
     # Runtime-only registry entry shown with a server approval of an MCP load;
     # the load uses it instead of asking the registry again.
     _mcp_registry: RegistryResolution | None = field(
+        default=None, compare=False, repr=False
+    )
+    # Runtime-only: the config definition shown with that approval. The load is
+    # refused if it is no longer the same.
+    _mcp_definition: LoadDefinition | None = field(
         default=None, compare=False, repr=False
     )
 

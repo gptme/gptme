@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
     from ..hooks.elicitation import ElicitationRequest, ElicitationResponse
     from ..mcp.client import MCPClient
-    from ..mcp.imports import ImportedServer
+    from ..mcp.imports import ImportedServer, LoadDefinition
     from ..mcp.registry import MCPRegistry, RegistryResolution
 
 from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_config
@@ -729,6 +729,7 @@ def load_mcp_server(
     human_approved: bool = False,
     expected_import: ImportedServer | None = None,
     registry_resolution: RegistryResolution | None = None,
+    expected_definition: LoadDefinition | None = None,
 ) -> str:
     """
     Dynamically load an MCP server during the session.
@@ -741,6 +742,9 @@ def load_mcp_server(
             client's credentials.
         registry_resolution: The registry answer the load was approved with. When
             given, the registry is not asked again.
+        expected_definition: The config definition shown when the load was
+            approved. The load is refused if it has changed since, was removed,
+            or has appeared.
 
     Returns:
         Status message
@@ -766,9 +770,16 @@ def load_mcp_server(
     from ..mcp.imports import (
         enabled_copy,
         find_imported_server,
+        load_definition,
         loaded_project_import,
         project_server_trusted,
     )
+
+    if (
+        expected_definition is not None
+        and load_definition(config, name) != expected_definition
+    ):
+        return f"Server '{name}' was not loaded: definition changed; review it again."
 
     from_import: str | None = None  # source description when imported
     imported = None

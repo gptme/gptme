@@ -361,7 +361,8 @@ nitpick_ignore = [
     ("py:class", "collections.abc.Generator"),
     ("py:class", "collections.abc.Callable"),
     ("py:class", "pathlib.Path"),
-    # TYPE_CHECKING-only type of a private runtime field on ToolUse
+    # TYPE_CHECKING-only types of private runtime fields on ToolUse
+    ("py:class", "LoadDefinition"),
     ("py:class", "RegistryResolution"),
     ("py:class", "pathlib._local.Path"),
     ("py:class", "flask.app.Flask"),

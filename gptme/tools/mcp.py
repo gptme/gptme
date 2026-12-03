@@ -320,12 +320,18 @@ def prepare_pending_mcp(call: ToolUse) -> ToolUse:
             config_override = json.loads("\n".join(lines[1:]))
         except json.JSONDecodeError:
             pass
+    from ..config import get_config
+    from ..mcp.imports import load_definition
+
     name = parts[1]
+    # before the preview: a change in between then refuses the load
+    definition = load_definition(get_config(), name)
     resolution = _resolve_registry_load(name, config_override)
     return replace(
         call,
         confirmation_header=_load_confirm_preview(name, config_override, resolution),
         _mcp_registry=resolution or RegistryResolution(name, None, looked_up=False),
+        _mcp_definition=definition,
     )
 
 
@@ -401,6 +407,7 @@ def execute_mcp(
                 approve_project_server,
                 describe_project_server,
                 find_imported_server,
+                load_definition,
                 project_server_trusted,
             )
             from ..mcp.registry import RegistryResolution
@@ -414,6 +421,20 @@ def execute_mcp(
                 resolution = call._mcp_registry
             else:
                 resolution = RegistryResolution(name, None, looked_up=False)
+            definition = load_definition(get_config(), name)
+            if (
+                call is not None
+                and call._mcp_definition is not None
+                and call._mcp_definition.name == name
+            ):
+                if call._mcp_definition != definition:
+                    # ask for nothing: what was approved no longer exists
+                    yield Message(
+                        "system",
+                        f"Server '{name}' was not loaded: "
+                        "definition changed; review it again.",
+                    )
+                    return
 
             imported = find_imported_server(get_config(), name)
             if imported is not None and not project_server_trusted(imported):
@@ -487,6 +508,7 @@ def execute_mcp(
                 # even if the config changed and it now would need to.
                 registry_resolution=resolution
                 or RegistryResolution(name, None, looked_up=False),
+                expected_definition=definition,
             )
             yield Message("system", result)
 

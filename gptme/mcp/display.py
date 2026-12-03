@@ -12,9 +12,34 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 
 if TYPE_CHECKING:
-    from ..config import MCPServerConfig
+    from ..config import Config, MCPServerConfig
 
 _REDACTED_VALUE = "***"
+
+
+def server_sources(config: Config, name: str) -> list[str]:
+    """Return the config layers that define server ``name``, strongest first.
+
+    ``Config.mcp`` keeps the first entry it sees for a name (chat, then project,
+    then user) and drops the others whole, so the first layer listed supplied
+    every field and the rest were shadowed without any field merging.
+    """
+    from ..config.user import get_user_config_paths
+    from ..util import path_with_tilde
+
+    user_path = path_with_tilde(get_user_config_paths()[0])
+    layers = (
+        (config.chat, "chat config"),
+        (config.project, "project config (gptme.toml)"),
+        (config.user, f"user config ({user_path})"),
+    )
+    return [
+        label
+        for layer, label in layers
+        if layer
+        and layer.mcp
+        and any(server.name == name for server in layer.mcp.servers)
+    ]
 
 
 def _redact_param_values(params: str) -> str:
