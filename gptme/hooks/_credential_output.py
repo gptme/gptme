@@ -719,6 +719,11 @@ _FIND_EXEC_ACTIONS = {"-exec", "-execdir", "-ok", "-okdir"}
 _FIND_PRINTING_ACTIONS = set(
     "-ok -okdir -printf -fprintf -fprint -fprint0 -fls".split()
 )
+# Name tests: find does not repeat these operands, but what it prints afterwards
+# depends on what they matched.
+_FIND_PATTERN_PRIMARIES = set(
+    "-name -iname -path -ipath -wholename -iwholename -lname -ilname".split()
+)
 
 
 def _find_action_ranges(args: list[str]) -> list[tuple[str, int, int]]:
@@ -761,6 +766,30 @@ def _find_exec_ranges(args: list[str]) -> list[tuple[int, int]]:
 
 def _find_exec_commands(args: list[str]) -> list[list[str]]:
     return [args[start:end] for start, end in _find_exec_ranges(args)]
+
+
+def _find_output_positions(args: list[str]) -> list[int]:
+    """Return the argv positions of the actions through which `find` prints."""
+    spans = _find_action_ranges(args)
+    covered = {index for _, start, end in spans for index in range(start, end)}
+    bare = {i: word for i, word in enumerate(args) if i not in covered}
+    positions = [i for i, w in bare.items() if w in {"-print", "-print0", "-ls"}]
+    acts = bool(positions) or "-delete" in bare.values()
+    for primary, start, end in spans:
+        if primary in _FIND_PRINTING_ACTIONS:
+            positions.append(start)
+        elif primary in _FIND_EXEC_ACTIONS:
+            action = _unwrap(args[start:end], keep_find=True)
+            name = PurePosixPath(action[0]).name if action else ""
+            if name in {"echo", "printf"} or (
+                name == "find" and _find_output_positions(action[1:])
+            ):
+                positions.append(start)
+        else:
+            continue
+        acts = True
+    # With no action of its own, find prints every match.
+    return positions if acts else [len(args)]
 
 
 def _unwrap(
@@ -1244,18 +1273,14 @@ def _find_print_arguments(args: list[str], arguments: list["Node"]) -> list["Nod
     # then put back operands that find itself can disclose (including errors).
     covered = {index for _, start, end in spans for index in range(start, end)}
     printed = [node for index, node in enumerate(operands) if index not in covered]
-    silent_patterns = {
-        "-name",
-        "-iname",
-        "-path",
-        "-ipath",
-        "-wholename",
-        "-iwholename",
-        "-lname",
-        "-ilname",
-    }
+    last_output = max(_find_output_positions(args), default=-1)
     for primary, start, end in spans:
-        if primary not in _FIND_EXEC_ACTIONS and primary not in silent_patterns:
+        if primary in _FIND_PATTERN_PRIMARIES:
+            # Which names (or how many lines) appear afterwards reveals the
+            # pattern: planted files or `*a*`, `*ab*` recover it piece by piece.
+            if start < last_output:
+                printed.extend(operands[start:end])
+        elif primary not in _FIND_EXEC_ACTIONS:
             # Numeric, identity, reference-file and regex operands can all be
             # quoted in error messages, even with no printing action.
             printed.extend(operands[start:end])
