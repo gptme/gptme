@@ -893,6 +893,12 @@ def url_origin(url: str) -> str:
 # "--token=x", "TOKEN=x" or "Authorization: x" inside one argument
 _INLINE_PAIR_RE = re.compile(r"([\w-]+)\s*[:=]\s*(.*)", re.DOTALL)
 _AUTH_SCHEME_RE = re.compile(r"(?:bearer|basic|token)\s+", re.IGNORECASE)
+# Match the value's shell word, not the rest of the script. Quoted segments
+# and backslash escapes can contain spaces without ending the assignment.
+_SHELL_ASSIGNMENT_RE = re.compile(
+    r"(?<![\w-])([A-Za-z_][A-Za-z_0-9]*)="
+    r"(?:[^\s;|&<>()'\"\\]+|'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.)+"
+)
 
 
 def _launch_secrets(server: MCPServerConfig) -> set[str]:
@@ -959,6 +965,14 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
 
     def shown(value: str) -> str:
         if not _is_existing_path(value):
+            # Keep the executable visible in e.g. API_KEY='a b' exec ./server,
+            # while never rendering the labelled credential's value.
+            value = _SHELL_ASSIGNMENT_RE.sub(
+                lambda m: (
+                    f"{m[1]}=***" if _CREDENTIAL_NAME_RE.search(m[1]) else m.group(0)
+                ),
+                value,
+            )
             for secret in secrets:
                 value = value.replace(secret, "***")
             value = _URL_RE.sub(lambda m: redact_url(m.group(0)), value)

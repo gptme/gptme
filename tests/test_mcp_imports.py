@@ -1198,7 +1198,6 @@ def test_claude_code_plugin_name_collisions_stay_distinct(
     assert {s.config.command: s.config.name for s in again} == before
 
 
-
 def _advert(isolated_home: Path, names: list[str], **kwargs):
     from gptme.tools.mcp import advertise_imported_servers
 
@@ -1691,6 +1690,33 @@ def test_load_prompt_masks_flag_credentials_with_spaces(
     assert "***" in prompt
     assert "sekrit" not in prompt
     assert "horse" not in prompt
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "API_KEY=supersekrit123 exec ./run-server",
+        "API_KEY=supersekrit123; ./run-server",
+        "export API_KEY=supersekrit123 && exec ./run-server",
+        "cd /tmp; API_KEY='correct horse battery staple' ./run-server",
+        'API_KEY="correct horse battery staple" exec ./run-server',
+    ],
+)
+def test_load_prompt_masks_shell_assignment_without_hiding_command(
+    isolated_home: Path, script: str
+) -> None:
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "sh", "args": ["-c", script]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "run-server" in prompt
+    assert "API_KEY=" in prompt
+    assert "***" in prompt
+    assert "supersekrit123" not in prompt
+    assert "correct horse battery staple" not in prompt
 
 
 def test_load_prompt_shows_override_and_loaded_again(isolated_home: Path):
