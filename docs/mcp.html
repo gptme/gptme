@@ -793,7 +793,11 @@ and env are never included.</p>
 one, you are asked to approve it, and the load is <strong>refused</strong> when nobody
 answers: in non-interactive and <code class="docutils literal notranslate"><span class="pre">--no-confirm</span></code> runs, while auto-confirm is
 active, over ACP, and in subagents. Typing <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">load</span> <span class="pre">&lt;name&gt;</span></code> yourself counts
-as approval. To use such a server in unattended runs, define it in gptme’s own
+as approval. <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">test</span> <span class="pre">&lt;name&gt;</span></code> shows the imported source and
+command (or redacted HTTP target), then asks before connecting; declining,
+pressing Enter or supplying no input does not start it. This requires an
+interactive terminal: piped input, even <code class="docutils literal notranslate"><span class="pre">y</span></code>, cannot approve an imported
+connection. To use such a server in unattended runs, define it in gptme’s own
 config.</p>
 <p>Some things do not carry over:</p>
 <ul class="simple">
