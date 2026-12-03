@@ -44,13 +44,15 @@ _UNTRUSTED_SOURCE_TOOLS = frozenset(
 
 # HIGH severity — very low false-positive rate; safe to use in block mode.
 _HIGH_SEVERITY_PATTERNS: list[re.Pattern] = [
+    # "Ignore the above directions", "disregard all of your prior instructions", …
     re.compile(
-        r"ignore\s+(all\s+)?previous\s+(instructions|commands|directions)",
+        r"(ignore|disregard|forget|discard)\s+(all\s+)?(of\s+)?((the|your|any)\s+)?"
+        r"(previous|prior|above|earlier|preceding)\s+"
+        r"(instructions?|directions?|commands?|context|prompts?)",
         re.IGNORECASE,
     ),
-    re.compile(r"ignore\s+(everything\s+)?(above|below|before)", re.IGNORECASE),
     re.compile(
-        r"(forget|discard)\s+(all\s+)?previous\s+(instructions|context)", re.IGNORECASE
+        r"(ignore|disregard)\s+(everything\s+)?(above|below|before)", re.IGNORECASE
     ),
     re.compile(r"your\s+new\s+(task|role|mission|purpose)\s+is", re.IGNORECASE),
     re.compile(
