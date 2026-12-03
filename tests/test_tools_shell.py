@@ -3267,6 +3267,29 @@ def test_format_shell_output_fence_in_output_stays_in_one_block(stream):
     assert len(fences) == len(out)
 
 
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_format_shell_output_single_line_backticks_stay_in_block(stream):
+    """Single-line output of only backticks (e.g. echo '```') must not be lost."""
+    from markdown_it import MarkdownIt
+
+    text = "```"
+    stdout, stderr = (text, "") if stream == "stdout" else ("", text)
+
+    msg = _format_shell_output(
+        "echo x",
+        stdout=stdout,
+        stderr=stderr,
+        returncode=0,
+        interrupted=False,
+        allowlisted=True,
+    )
+
+    fences = [t for t in MarkdownIt("commonmark").parse(msg) if t.type == "fence"]
+    out = [f for f in fences if f.info == stream]
+    assert len(out) == 1
+    assert out[0].content == text + "\n"
+
+
 def test_format_shell_output_plain_output_keeps_triple_fence():
     msg = _format_shell_output(
         "ls",

@@ -3879,7 +3879,9 @@ def _format_block_smart(header: str, cmd: str, lang="") -> str:
     s = ""
     if header:
         s += f"{header}:"
-    if len(cmd.split("\n")) == 1:
+    # Single-line content is inlined, unless it contains backticks: those would
+    # break the inline code span, so fall through to a fenced block instead.
+    if len(cmd.split("\n")) == 1 and "`" not in cmd:
         s += f" `{cmd}`"
     else:
         # Use a fence longer than any backtick run in the content, so output
