@@ -812,6 +812,8 @@ def _is_stdin_operand(word: str) -> bool:
         return True
     # shlex preserves the `$` in ANSI-C quoted operands (`$'/dev/stdin'`).
     # Conservatively recognize that spelling too; do not evaluate expansions.
+    if word.startswith("$") and "\\" in word:
+        return True  # ANSI-C escapes can compute a stdin path; do not guess.
     return _is_stdin_path(word) or _is_stdin_path(word.removeprefix("$"))
 
 
@@ -1350,20 +1352,26 @@ def credential_output_reason(
     herestring_overridden: set[tuple[int, int, str]] = set()
     while pending:
         node, piped = pending.pop()
-        if redirects := redirected.get((node.start_byte, node.end_byte, node.type)):
+        redirects = redirected.get((node.start_byte, node.end_byte, node.type), [])
+        # A command can contain early redirects while its parent holds later
+        # ones. Apply their combined source order once, not parent-first.
+        if redirects and node.type not in {"command", "declaration_command"}:
             piped = _stdin_after(redirects, piped)
         if node.type == "variable_assignment":
             name = node.child_by_field_name("name")
             if name and name.text == b"BASH_XTRACEFD":
                 return _REASON
         if node.type in {"command", "declaration_command"}:
-            raw_words = _words(node)
+            raw_words = _command_words_only(_words(node))
             # env assignments are words rather than variable_assignment nodes.
             if raw_words and PurePosixPath(raw_words[0]).name == "env":
                 if any(arg.startswith("BASH_XTRACEFD=") for arg in raw_words[1:]):
                     return _REASON
             words = _unwrap(raw_words)
-            feeds_code = _stdin_after(node.named_children, piped) and _keeps_stdin(
+            ordered_redirects = sorted(
+                [*node.named_children, *redirects], key=lambda child: child.start_byte
+            )
+            feeds_code = _stdin_after(ordered_redirects, piped) and _keeps_stdin(
                 raw_words
             )
             if reason := _command_reason(words, depth, shell, feeds_code):

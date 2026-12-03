@@ -710,6 +710,8 @@ def test_strict_wrapper_parsing_allows(command):
         "echo env | script -q -- /dev/null",
         "echo env | bash $'/dev/stdin'",
         "echo env | source $'/dev/stdin'",
+        r"echo env | bash $'/dev/std\x69n'",
+        "bash <<< : < <(printf 'env\\n')",
         r"echo env | find . -maxdepth 0 -exec bash \;",
         "echo env | bash -c bash",
         "echo env | su root -c sh",
