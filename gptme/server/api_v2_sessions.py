@@ -1525,9 +1525,17 @@ def api_conversation_transcript(conversation_id: str):
         # A running step or command holds its own copy of the log. Pending,
         # executing or unclosed native calls must also keep their results next
         # to their assistant turn; the voice caller retries once it is closed.
-        if SessionManager._conversation_busy(
-            conversation_id,
-            SessionManager.get_sessions_for_conversation(conversation_id),
+        if (
+            SessionManager.conversation_generating(conversation_id)
+            or SessionManager.command_is_active(conversation_id)
+            or SessionManager.conversation_executing_current_tools(conversation_id)
+            or SessionManager.conversation_pending_call_cleanup(conversation_id)
+            or any(
+                owner.pending_tools
+                for owner in SessionManager.get_sessions_for_conversation(
+                    conversation_id
+                )
+            )
         ):
             return (
                 flask.jsonify(

@@ -800,11 +800,14 @@ def test_revoked_results_precede_hook_context_in_compacted_view(
             call_id="old_call",
         )
     )
-    manager.append(Message("user", "run both"))
+    # Imported messages can share second-resolution timestamps across roles.
+    prompt = Message("user", "run both")
+    manager.append(prompt)
     manager.append(
         Message(
             "assistant",
             '@shell(call_one): {"command": "echo one"}\n@shell(call_two): {"command": "echo two"}',
+            timestamp=prompt.timestamp,
             metadata={"tool_format": "tool"},
         )
     )
@@ -963,3 +966,26 @@ def test_transcript_waits_for_native_tool_turn(client, approval, state):
     assert response.status_code == 409
     assert response.json["retry"] is True
     assert len(LogManager.load(conversation_id, lock=False).log.messages) == before
+
+
+def test_transcript_can_follow_successfully_revoked_hung_tool(client, approval):
+    conversation_id, owner, viewer, tool_id = approval
+    owner.pending_tools.clear()
+    owner._executing_tools.add(tool_id)
+    owner._executing_tool_epochs[tool_id] = owner.step_seq
+    owner._executing_tool_branches[tool_id] = "main"
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}/interrupt",
+        json={"session_id": viewer.id},
+    )
+    assert response.status_code == 200
+    assert tool_id in owner._revoked_tools
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}/transcript",
+        json={
+            "turns": [{"role": "user", "text": "voice after interruption"}],
+            "call_metadata": {"call_sid": "test-revoked-voice"},
+        },
+    )
+    assert response.status_code == 200
+    assert response.json["messages_added"] == 1

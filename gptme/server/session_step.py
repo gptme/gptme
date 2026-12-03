@@ -540,7 +540,13 @@ def _close_revoked_calls(
         def order_results(stored: list[Message]) -> list[Message]:
             # Message equality compares only role/content, not turn identity.
             index = next(
-                (i for i, m in enumerate(stored) if m.timestamp == assistant.timestamp),
+                (
+                    i
+                    for i in range(len(stored) - 1, -1, -1)
+                    if stored[i].role == "assistant"
+                    and stored[i].timestamp == assistant.timestamp
+                    and stored[i].content == assistant.content
+                ),
                 None,
             )
             if index is None:
