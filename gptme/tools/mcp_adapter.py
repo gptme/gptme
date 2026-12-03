@@ -748,7 +748,7 @@ def load_mcp_server(
     from_import: str | None = None  # source description when imported
     substituted: frozenset[str] = frozenset()  # possible tokens in its definition
     imported = None
-    retained = loaded_project_import(name)
+    retained = loaded_project_import(config, name)
     if expected_import is not None and server_config is not None and retained is None:
         return (
             f"Server '{name}' was not loaded: configuration changed; review it again."
@@ -967,7 +967,13 @@ def load_mcp_server(
             # back, and the name must not stay marked for a later definition.
             from ..mcp.imports import mark_loaded
 
-            mark_loaded(name, from_import, substituted, project_import=imported)
+            mark_loaded(
+                name,
+                from_import,
+                substituted,
+                project_import=imported,
+                server_config=owned if owned is not None else server_config,
+            )
         if new_specs:
             from gptme.tools import (  # lazy import avoids circular
                 extend_tools_cache,

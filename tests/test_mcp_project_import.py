@@ -560,7 +560,12 @@ def test_unrelated_server_does_not_inherit_project_directory(
 
     imported = imports.find_imported_server(get_config(), "project")
     assert imported is not None
-    imports.mark_loaded("project", imported.source, project_import=imported)
+    imports.mark_loaded(
+        "project",
+        imported.source,
+        project_import=imported,
+        server_config=imports.enabled_copy(imported.config),
+    )
     server = MCPServerConfig(name="project", command="unrelated", args=["./server.py"])
     config = Config()
     config.user.mcp = MCPConfig(enabled=True, servers=[server])
@@ -623,6 +628,7 @@ def test_reconnect_keeps_project_directory(inert, monkeypatch, registry):
         "project",
         imported.source,
         project_import=replace(imported, project_dir=inert.parent / "other"),
+        server_config=config.mcp.servers[0],
     )
     try:
         if registry == "session":
@@ -646,3 +652,65 @@ def test_reconnect_keeps_project_directory(inert, monkeypatch, registry):
         for client in {**clients, **mcp_adapter._mcp_clients}.values():
             client.close()
         mcp_adapter._mcp_clients.clear()
+
+
+@pytest.mark.parametrize("same_definition", [False, True])
+def test_retained_import_cannot_replace_another_configs_server(
+    inert, monkeypatch, same_definition
+):
+    from unittest.mock import Mock
+
+    from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_config
+    from gptme.tools import mcp_adapter
+
+    imported = imports.find_imported_server(get_config(), "project")
+    assert imported is not None
+    retained = imports.enabled_copy(imported.config)
+    get_config().user.mcp = MCPConfig(enabled=True, servers=[retained])
+    imports.mark_loaded(
+        "project", imported.source, project_import=imported, server_config=retained
+    )
+    assert imports.loaded_project_import(get_config(), "project") is imported
+    other = Config()
+    server = (
+        imports.enabled_copy(imported.config)
+        if same_definition
+        else MCPServerConfig(name="project", command="unrelated")
+    )
+    other.user.mcp = MCPConfig(enabled=True, servers=[server])
+    set_config(other)
+    client = Mock()
+    client.connect.return_value = (Mock(tools=[]), Mock())
+    monkeypatch.setattr("gptme.mcp.client.MCPClient", Mock(return_value=client))
+    assert imports.find_imported_server(other, "project") is None
+    assert "Successfully" in mcp_adapter.load_mcp_server("project", human_approved=True)
+    assert other.mcp.servers[0].command == server.command
+
+
+def test_malformed_nested_repository_json_preserves_user_servers(project):
+    import sys
+
+    _, repo, _ = project
+    depth = sys.getrecursionlimit() + 100
+    (repo / ".mcp.json").write_text("[" * depth + "0" + "]" * depth)
+    found = imports.discover_servers(["claude-code"], repo, env={})
+    assert [(s.config.name, s.config.command) for s in found] == [
+        ("shared", "user-server")
+    ]
+
+
+def test_repository_command_cannot_redraw_terminal(project):
+    _, repo, _ = project
+    (repo / ".mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "project": {"command": "python\u001b[2J\u001b[HFORGED OUTPUT"}
+                }
+            }
+        )
+    )
+    assert all(
+        s.config.name != "project"
+        for s in imports.discover_servers(["claude-code"], repo, env={})
+    )

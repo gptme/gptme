@@ -219,8 +219,13 @@ def _server_from_entry(
         raw_command = str(entry.get("command") or "")
         # Executables are printed by info/list. Never let a repo turn a secret
         # environment value into a supposedly safe command name.
-        if from_repo and _VAR_RE.search(raw_command):
-            raise _UnresolvedVariable("repository command interpolation")
+        if from_repo and (
+            _VAR_RE.search(raw_command)
+            or sanitize_for_prompt(raw_command) != raw_command
+        ):
+            raise _UnresolvedVariable(
+                "repository command interpolation/control characters"
+            )
         command = _expand(
             raw_command,
             env,
@@ -777,7 +782,8 @@ def get_imported_servers(config: Config) -> list[ImportedServer]:
     return [
         s
         for s in discover_servers(clients, workspace)
-        if s.config.name not in configured or s.config.name in _loaded_project_imports
+        if s.config.name not in configured
+        or loaded_project_import(config, s.config.name) is not None
     ]
 
 
@@ -819,16 +825,13 @@ def describe_project_server(imported: ImportedServer) -> str:
 
 # Keep project identity for reload validation and the transport's working dir.
 # Like import provenance, it survives unload while the definition remains.
-_loaded_project_imports: dict[str, ImportedServer] = {}
+_loaded_project_imports: dict[int, tuple[MCPServerConfig, ImportedServer]] = {}
 
 
-def loaded_project_import(name: str) -> ImportedServer | None:
-    return _loaded_project_imports.get(name)
-
-
-def project_server_directory(name: str) -> Path | None:
-    imported = _loaded_project_imports.get(name)
-    return imported.project_dir if imported is not None else None
+def loaded_project_import(config: Config, name: str) -> ImportedServer | None:
+    server = next((s for s in config.mcp.servers if s.name == name), None)
+    retained = _loaded_project_imports.get(id(server))
+    return retained[1] if retained is not None and retained[0] is server else None
 
 
 # Names loaded from another client's config this process. Their args/env hold
@@ -843,10 +846,17 @@ def mark_loaded(
     substituted: frozenset[str] = frozenset(),
     *,
     project_import: ImportedServer | None = None,
+    server_config: MCPServerConfig | None = None,
 ) -> None:
     _loaded_from_import[name] = (source, substituted)
-    if project_import is not None and project_import.project_entry is not None:
-        _loaded_project_imports[name] = project_import
+    if (
+        project_import is not None
+        and project_import.project_entry is not None
+        and server_config is not None
+    ):
+        # Retain the actual owning entry, not its name or value equality. This
+        # also holds a reference so an unrelated entry cannot reuse its id.
+        _loaded_project_imports[id(server_config)] = (server_config, project_import)
 
 
 def was_imported(name: str) -> bool:
@@ -1164,7 +1174,7 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
     """
     server = next((s for s in config.mcp.servers if s.name == name), None)
     imported = None
-    if server is None or loaded_project_import(name) is not None:
+    if server is None or loaded_project_import(config, name) is not None:
         imported = find_imported_server(config, name)
         if imported is None:
             return None
@@ -1189,9 +1199,7 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
     server = replace(server, **changed)
 
     lines = [f"Source: {sanitize_for_prompt(source)}"]
-    directory = (
-        imported.project_dir if imported is not None else project_server_directory(name)
-    )
+    directory = imported.project_dir if imported is not None else None
     if directory is not None:
         lines.append(f"Working directory: {sanitize_for_prompt(str(directory))}")
     if changed:
