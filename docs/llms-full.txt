@@ -7579,7 +7579,13 @@ Delete a conversation by ID.
 
    /delete              # List recent conversations with IDs
    /delete abc123       # Delete conversation with ID abc123
-   /delete --force xyz  # Delete without confirmation
+   /delete --force xyz  # Delete without confirmation (-f also works)
+   /delete -- --force notes  # Confirm deletion of the literal ID "--force notes"
+
+Only a leading ``--force`` or ``-f`` skips confirmation. After the command
+and optional flag or ``--`` terminator, surrounding whitespace is trimmed
+while spaces inside the ID are preserved. For example,
+``/delete draft --force`` asks to delete the ID ``draft --force``.
 
 .. note::
    Cannot delete the currently active conversation. Start a new conversation first.
@@ -21490,7 +21496,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 314,212 source lines · 441,187 test lines · generated 2026-12-03T08:25:56+00:00
+Profile: **monorepo** · 314,237 source lines · 441,349 test lines · generated 2026-12-03T09:38:16+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21543,7 +21549,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 113,593 | 10,933 | 9% | 2026-12-03 |
+| Core | 113,618 | 10,933 | 9% | 2026-12-03 |
 | Tools | 61,184 | 0 | 0% | 2026-12-03 |
 | Web UI | 51,220 | 45,596 | 47% | 2026-12-03 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
@@ -21554,7 +21560,7 @@ Counts exclude prose and configuration files.
 | Desktop | 3,232 | 267 | 8% | 2026-12-01 |
 | docs | 472 | 0 | 0% | 2026-12-03 |
 | .github | 88 | 0 | 0% | 2026-12-02 |
-| Tests | 0 | 384,108 | 100% | 2026-12-03 |
+| Tests | 0 | 384,270 | 100% | 2026-12-03 |
 
 # Trend (weekly git samples)
 
@@ -21567,7 +21573,7 @@ Counts exclude prose and configuration files.
 | 2026-W46 | b4420fea79 | 284,215 | 365,853 | `gptme/tui/app.py` (5,447) |
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
-| 2026-W49 | d3ccc9ad4c | 314,212 | 441,187 | `gptme/tui/app.py` (5,884) |
+| 2026-W49 | bd19bf9acd | 314,237 | 441,349 | `gptme/tui/app.py` (5,884) |
 
 
    :parser: myst_parser.parsers.docutils_

@@ -793,9 +793,14 @@ After saving and closing, the edited conversation is loaded.</p>
 <p><strong>Alias:</strong> <code class="docutils literal notranslate"><span class="pre">/rm</span></code></p>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>/delete              # List recent conversations with IDs
 /delete abc123       # Delete conversation with ID abc123
-/delete --force xyz  # Delete without confirmation
+/delete --force xyz  # Delete without confirmation (-f also works)
+/delete -- --force notes  # Confirm deletion of the literal ID "--force notes"
 </pre></div>
 </div>
+<p>Only a leading <code class="docutils literal notranslate"><span class="pre">--force</span></code> or <code class="docutils literal notranslate"><span class="pre">-f</span></code> skips confirmation. After the command
+and optional flag or <code class="docutils literal notranslate"><span class="pre">--</span></code> terminator, surrounding whitespace is trimmed
+while spaces inside the ID are preserved. For example,
+<code class="docutils literal notranslate"><span class="pre">/delete</span> <span class="pre">draft</span> <span class="pre">--force</span></code> asks to delete the ID <code class="docutils literal notranslate"><span class="pre">draft</span> <span class="pre">--force</span></code>.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <p>Cannot delete the currently active conversation. Start a new conversation first.</p>
