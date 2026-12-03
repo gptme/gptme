@@ -601,11 +601,12 @@ def _close_revoked_calls(
 
 
 def _dangling_call_ids(messages: list[Message]) -> list[str]:
-    """Unanswered calls of the latest assistant reply that made native calls.
+    """Unanswered or displaced calls of the latest native assistant reply.
 
     Unlike :func:`unanswered_call_ids`, a later user or hook message does not
     end the turn: on the server it can follow a saved call whose result was
-    never written, and the result must still be inserted after the call.
+    never written, or precede a late result. Results must directly follow the
+    call in call order, even when all of them were eventually written.
     """
     for i in range(len(messages) - 1, -1, -1):
         message = messages[i]
@@ -616,9 +617,20 @@ def _dangling_call_ids(messages: list[Message]) -> list[str]:
             )
         ):
             continue
-        return unanswered_call_ids(
-            [message] + [m for m in messages[i + 1 :] if m.role == "system"]
-        )
+        ordered_ids = [
+            t.call_id
+            for t in ToolUse.iter_from_content(
+                message.content, (message.metadata or {}).get("tool_format")
+            )
+            if t.call_id
+        ]
+        return [
+            call_id
+            for offset, call_id in enumerate(ordered_ids, start=1)
+            if i + offset >= len(messages)
+            or messages[i + offset].role != "system"
+            or messages[i + offset].call_id != call_id
+        ]
     return []
 
 
@@ -660,7 +672,7 @@ def _repair_dangling_calls(
     if not dangling:
         return False
     logger.warning(
-        "Closing %d unanswered tool call(s) left by an earlier server run in %s (branch %s)",
+        "Repairing %d unanswered or displaced tool call(s) in %s (branch %s)",
         len(dangling),
         conversation_id,
         branch,

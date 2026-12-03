@@ -364,6 +364,33 @@ def test_revoked_worker_does_not_block_repair_of_a_newer_call(client, admission)
         owner._revoked_tools.clear()
 
 
+@pytest.mark.parametrize("admission", ["step", "transcript"])
+def test_restart_repairs_completed_results_displaced_by_hook_context(client, admission):
+    """A result written after failed cleanup still needs ordering repair on resume."""
+    conversation_id, _, manager, request = _conversation(client)
+    manager.append(Message("system", "b", call_id="call_b"))
+    _restart(conversation_id)
+    session = SessionManager.create_session(conversation_id)
+    if admission == "step":
+        sent = _step(conversation_id, session, manager.workspace)
+        assert len(sent) == 1
+    else:
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/transcript",
+            json={
+                "turns": [{"role": "user", "text": "voice turn"}],
+                "call_metadata": {"call_sid": "completed-displaced"},
+            },
+        )
+        assert response.status_code == 200, response.json
+    messages = LogManager.load(conversation_id, lock=False).log.messages
+    index = next(i for i, m in enumerate(messages) if m.content == request.content)
+    assert [m.call_id for m in messages[index + 1 : index + 3]] == ["call_a", "call_b"]
+    assert messages[index + 2].content == "b"
+    assert messages[index + 3].content == "hook context"
+    _assert_provider_payloads(messages)
+
+
 def test_answered_history_is_not_rewritten(client):
     """A complete native turn costs no rewrite or edit event on every step."""
     conversation_id, session, manager, _ = _conversation(client)
