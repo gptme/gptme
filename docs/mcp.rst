@@ -104,7 +104,11 @@ file they came from, and connect only when you load one with
 ``/mcp load <name>`` (which also works when ``[mcp] enabled = false``) or check
 it with ``gptme-util mcp test <name>``. The ``/mcp load`` confirmation shows the
 file the server came from and the expanded command and arguments (or the URL's
-origin), with recognized credentials masked. ``gptme-util mcp list --json`` is
+origin). In the arguments it masks values of credential-named flags and
+assignments, values substituted from the environment, and URL userinfo and
+credential-named query parameters. The command itself, and any value containing
+one of ``( ) ; { } | & $`` or a backtick, is shown as is, so the preview can
+show a secret rather than hide code. ``gptme-util mcp list --json`` is
 the machine-readable form: names, types and sources only, no commands, env,
 headers or URLs, and it does not connect. A server defined in gptme's own config
 always wins over one with the same name from another client, and gptme's own

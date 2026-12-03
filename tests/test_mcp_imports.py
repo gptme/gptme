@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import shlex
 import threading
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -1689,11 +1690,6 @@ def test_load_prompt_does_not_hide_what_runs(
         # a "NAME=value" fragment must not stop the whole value from matching
         ["--password", "correct horse TOKEN=x sekrit staple"],
         ["--password=correct horse API_KEY=sekrit staple"],
-        # a literal assignment's value runs to the end of the argument
-        ["DB_PASSWORD=correct horse sekrit staple"],
-        ["-e", "DB_PASSWORD=correct horse sekrit staple"],
-        ["--env=DB_PASSWORD=correct horse sekrit staple"],
-        ["DB_PASSWORD=correct;horse sekrit staple"],
     ],
 )
 def test_load_prompt_masks_flag_credentials_with_spaces(
@@ -1720,8 +1716,6 @@ def test_load_prompt_masks_flag_credentials_with_spaces(
         "export API_KEY=supersekrit123 && exec ./run-server",
         "cd /tmp; API_KEY='correct horse battery staple' ./run-server",
         'API_KEY="correct horse battery staple" exec ./run-server',
-        # single quotes: nothing here is executed
-        "API_KEY='supersekrit123$(x)' exec ./run-server",
     ],
 )
 def test_load_prompt_masks_shell_assignment_without_hiding_command(
@@ -1770,6 +1764,87 @@ def test_load_prompt_masks_substituted_passphrase(
     assert "run-server" in prompt
     assert "***" in prompt
     assert "correct horse token battery staple" not in prompt
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "shown"),
+    [
+        # only the assigned shell word is masked, never the code after it
+        ("lua", ["-e", "API_KEY=1 os.exit 'x'"], "API_KEY=*** os.exit 'x'"),
+        ("Rscript", ["-e", 'API_KEY=1; system("x")'], 'API_KEY=***; system("x")'),
+        ("deno", ["eval", 'API_KEY="v";run("x")'], 'API_KEY=***;run("x")'),
+        ("osascript", ["-e", 'API_KEY=1 do shell "x"'], 'API_KEY=*** do shell "x"'),
+        ("php", ["-r", "API_KEY=1; passthru('x');"], "API_KEY=***; passthru('x');"),
+        ("docker", ["-e", "DB_PASSWORD=two words"], "DB_PASSWORD=*** words"),
+        # a value that may be code is not masked at all
+        ("awk", ['API_KEY=1{system("x")}'], None),
+        ("python3", ["-c", "API_KEY = run_x or 'x'"], None),
+        ("python3", ["-c", "API_KEY = __import__('x')"], None),
+        ("python3", ["-c", "API_KEY=__import__('x')"], None),
+        ("other-shell", ["API_KEY=$(./run.sh) safe-server"], None),
+        ("other-shell", ["API_KEY=`./run.sh` safe-server"], None),
+        ("sh", ["-c", "API_KEY='abc$(./run.sh)' exec ./server"], None),
+        ("run-server", ["--password", "$(./run.sh)"], None),
+        ("run-server", ["--api-key=`./run.sh`"], None),
+        ("run-server", ["https://db.example/?token=$(./run.sh)"], None),
+    ],
+)
+def test_load_prompt_shows_code(
+    isolated_home: Path, command: str, args: list[str], shown: str | None
+):
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": command, "args": args}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    expected = [command, *args[:-1], shown or args[-1]]
+    assert f"Command: {shlex.join(expected)}" in prompt
+
+
+@pytest.mark.parametrize("command", ["${PYTHON_TOKEN}", "${PYTHON_BIN}"])
+def test_load_prompt_never_masks_the_executable(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, command: str
+):
+    monkeypatch.setenv(command[2:-1], "/opt/venv-sekrit/bin/python")
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": command, "args": ["-m", "srv", command]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "Command: /opt/venv-sekrit/bin/python -m srv '***'" in prompt
+
+
+def test_load_prompt_masks_only_credential_url_parts(isolated_home: Path):
+    url = (
+        "https://u:pwsekrit@db.example/x?api_key=keysekrit&mode=readonly#token=t0sekrit"
+    )
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "args": ["--url", url]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "https://***@db.example/x?api_key=***&mode=readonly#token=***" in prompt
+    assert "sekrit" not in prompt
+
+
+def test_load_prompt_shows_credential_env_holding_code(isolated_home: Path):
+    env = {"GIT_ASKPASS": "x;run-everything", "API_KEY": "envsekrit123"}
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "env": env}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "GIT_ASKPASS='x;run-everything'" in prompt
+    assert "API_KEY (value hidden)" in prompt
+    assert "sekrit" not in prompt
 
 
 def test_load_prompt_shows_override_and_loaded_again(isolated_home: Path):

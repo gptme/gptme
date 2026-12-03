@@ -56,7 +56,6 @@ import tomllib
 
 from ..config.models import MCPServerConfig
 from ..config.trust import sanitize_for_prompt
-from .display import redact_url
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -900,8 +899,9 @@ def url_origin(url: str) -> str:
 
 # --- load prompt --------------------------------------------------------------
 
-# "--token=x", "TOKEN=x" or "Authorization: x" inside one argument
-_INLINE_PAIR_RE = re.compile(r"([\w-]+)\s*[:=]\s*(.*)", re.DOTALL)
+# "--token=x", "TOKEN=x" or "Authorization: x" inside one argument. No space
+# before "=": "token = x" is code, not a labelled value.
+_INLINE_PAIR_RE = re.compile(r"([\w-]+)(?:=|:\s*)(.*)", re.DOTALL)
 _AUTH_SCHEME_RE = re.compile(r"^(?:bearer|basic|token)\s+", re.IGNORECASE)
 # Match the value's shell word, not the rest of the script. Quoted segments
 # and backslash escapes can contain spaces without ending the assignment.
@@ -909,76 +909,53 @@ _SHELL_ASSIGNMENT_RE = re.compile(
     r"(?<![\w-])([A-Za-z_][A-Za-z_0-9]*)="
     r"(?:[^\s;|&<>()'\"\\]+|'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.)+"
 )
+# a value with any of these may be code, so the load prompt shows it as is
+_CODE_CHARS_RE = re.compile(r"[(){};|&$`]")
+_URL_USERINFO_RE = re.compile(r"(?<=://)[^/?#]+(?=@)")
+_URL_PARAM_RE = re.compile(r"([?&#])([^=&#]*)=([^&#]+)")
 
 
-# an argument that is itself "NAME=value", also behind a flag as in "--env="
-_ARG_ASSIGNMENT_RE = re.compile(r"((?:--?[\w-]+=)?([A-Za-z_]\w*)=).+", re.DOTALL)
-# flags and programs whose following arguments can be code
-_CODE_FLAG_RE = re.compile(
-    r"-[A-Za-z]*c[A-Za-z]*|-S|--(?:command|eval|split-string)|/[ck]|-Command"
-)
-_SHELLS = {
-    "sh",
-    "bash",
-    "zsh",
-    "ash",
-    "dash",
-    "ksh",
-    "fish",
-    "cmd",
-    "powershell",
-    "pwsh",
-    "ssh",
-}
-_EVAL_RUNNERS = {"node", "bun", "deno", "ruby", "perl"}
+def _mask(value: str) -> str:
+    """``***``, unless ``value`` may be code, which has to stay visible."""
+    return value if _CODE_CHARS_RE.search(value) else "***"
 
 
-def _runs_code(value: str) -> bool:
-    """Whether a shell would execute part of an assigned ``value``."""
-    if re.fullmatch(r"'[^']*'", value):
-        return False
-    return "$(" in value or "`" in value
-
-
-def _is_script_arg(server: MCPServerConfig, index: int) -> bool:
-    """Whether ``server.args[index]`` may be code rather than one literal value.
-
-    In code, only the shell word after "NAME=" belongs to an assignment, and the
-    rest must stay visible. In a literal argument the value runs to its end.
-    """
-    arg = server.args[index]
-    flag, sep, _ = arg.partition("=")
-    if sep and _CODE_FLAG_RE.fullmatch(flag):
-        return True
-    before = [server.command, *server.args[:index]]
-    if before[-1] == "--":
-        before.pop()
-    programs = {Path(v).stem.lower() for v in before}
-    return bool(
-        _CODE_FLAG_RE.fullmatch(before[-1])
-        or programs & _SHELLS
-        or (before[-1] in ("-e", "-p") and programs & _EVAL_RUNNERS)
+def _mask_url(url: str) -> str:
+    """Mask a URL's userinfo and credential-named query or fragment values."""
+    url = _URL_USERINFO_RE.sub(lambda m: _mask(m[0]), url, count=1)
+    return _URL_PARAM_RE.sub(
+        lambda m: (
+            f"{m[1]}{m[2]}={_mask(m[3])}"
+            if _CREDENTIAL_NAME_RE.search(unquote(m[2]))
+            else m[0]
+        ),
+        url,
     )
 
 
+def _mask_assignment(m: re.Match[str]) -> str:
+    """Mask the shell word assigned to a credential name."""
+    word = m[0][len(m[1]) + 1 :]
+    # "TOKEN=read_token()": the word runs on into a call
+    called = m.string.startswith("(", m.end())
+    if called or not _CREDENTIAL_NAME_RE.search(m[1]):
+        return m[0]
+    return f"{m[1]}={_mask(word)}"
+
+
 def _launch_secrets(server: MCPServerConfig) -> set[str]:
-    """Credentials to mask in :func:`describe_launch`.
+    """Values to mask in the arguments :func:`describe_launch` shows.
 
     Much narrower than :func:`_secret_values`: the user is approving this
-    command, and masking every long value would hide inline code, flags and
-    image names. Only a value that is labelled as a credential, or came from
-    the environment, is hidden. Passphrases may contain spaces; shell
-    assignments are masked separately without hiding the rest of the script.
+    command, so visibility wins ties. Only the value of a credential-named flag
+    or assignment, or one substituted from the environment, is hidden, and never
+    one that may be code. Flag values may contain spaces; other assignments are
+    masked one shell word at a time (:func:`_mask_assignment`).
     """
     pairs = []
-    for i, (arg, following) in enumerate(
-        zip_longest(server.args, server.args[1:], fillvalue="")
-    ):
+    for arg, following in zip_longest(server.args, server.args[1:], fillvalue=""):
         if m := _INLINE_PAIR_RE.fullmatch(arg):
-            # in a script, "KEY=x;./run" is more than a value: leave it to
-            # _SHELL_ASSIGNMENT_RE, which masks only the assigned word
-            if not (_SHELL_ASSIGNMENT_RE.match(arg) and _is_script_arg(server, i)):
-                pairs.append((m[1], m[2]))
+            pairs.append((m[1], m[2]))
         elif arg.startswith("-") and (
             _CREDENTIAL_NAME_RE.search(arg) or not following.startswith("-")
         ):
@@ -991,9 +968,10 @@ def _launch_secrets(server: MCPServerConfig) -> set[str]:
         for name, t in tokens
         if len(t) >= _MIN_NAMED_SECRET_LEN
         # otherwise something with spaces is a command line, which has to
-        # stay visible ("API_KEY=x; ./run.sh" as a shell argument)
+        # stay visible ("API_KEY=x ./run.sh" as a shell argument)
         and (not name or name.startswith("-") or not any(c.isspace() for c in t))
         and t.lower() not in _LITERALS
+        and not _CODE_CHARS_RE.search(t)
         and not _is_existing_path(t)
     }
 
@@ -1030,34 +1008,14 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
     server = replace(server, **changed)
     secrets = sorted(_launch_secrets(server), key=len, reverse=True)
 
-    def shown(value: str, literal: bool = False) -> str:
+    def shown(value: str) -> str:
         if not _is_existing_path(value):
             # whole secrets first: masking a "NAME=x" fragment inside one would
             # stop it from matching and leave the rest visible
             for secret in secrets:
                 value = value.replace(secret, "***")
-            m = _ARG_ASSIGNMENT_RE.fullmatch(value) if literal else None
-            if (
-                m
-                and _CREDENTIAL_NAME_RE.search(m[2])
-                and not _runs_code(value[len(m[1]) :])
-            ):
-                value = f"{m[1]}***"
-            else:
-                # Keep the executable visible in e.g. API_KEY='a b' exec ./server,
-                # while never rendering the labelled credential's value.
-                # A value holding a command substitution stays visible: the
-                # user has to see what runs.
-                value = _SHELL_ASSIGNMENT_RE.sub(
-                    lambda m: (
-                        f"{m[1]}=***"
-                        if _CREDENTIAL_NAME_RE.search(m[1])
-                        and not _runs_code(m.group(0)[len(m[1]) + 1 :])
-                        else m.group(0)
-                    ),
-                    value,
-                )
-            value = _URL_RE.sub(lambda m: redact_url(m.group(0)), value)
+            value = _SHELL_ASSIGNMENT_RE.sub(_mask_assignment, value)
+            value = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
         # a newline or escape sequence must not redraw the prompt
         return sanitize_for_prompt(value)
 
@@ -1067,11 +1025,9 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
     if server.is_http:
         lines.append(f"URL: {sanitize_for_prompt(url_origin(server.url))}")
     else:
-        argv = [shown(server.command)]
-        argv += [
-            shown(v, literal=not _is_script_arg(server, i))
-            for i, v in enumerate(server.args)
-        ]
+        # the executable is never masked: it is what the user approves
+        argv = [sanitize_for_prompt(server.command)]
+        argv += [shown(v) for v in server.args]
         lines.append(f"Command: {shlex.join(argv)}")
     if server.env:
         # values can change what runs (PYTHONPATH, NODE_OPTIONS): show those
@@ -1081,7 +1037,9 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
         entries = []
         for key, value in server.env.items():
             visible = "env" in changed or (root is not None and root in value)
-            if visible and not _CREDENTIAL_NAME_RE.search(key):
+            if _CREDENTIAL_NAME_RE.search(key):
+                visible = bool(_CODE_CHARS_RE.search(value))
+            if visible:
                 entries.append(
                     f"{sanitize_for_prompt(key)}={shlex.quote(shown(value))}"
                 )
