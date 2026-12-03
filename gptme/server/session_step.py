@@ -2171,8 +2171,16 @@ def step(
         # off, so the compare-and-clear below is atomic with respect to that
         # handoff.
         released = False
-        with session.step_lock:
+        with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq == my_step_seq:
+                # A hook stop or post-generation failure can bypass tool
+                # registration. Answer its saved calls before releasing the
+                # reservation, and never clear a replacement step's marker.
+                if session._unregistered_tool_branch is not None:
+                    _close_revoked_calls(
+                        conversation_id, session, session._unregistered_tool_branch
+                    )
+                    session._unregistered_tool_branch = None
                 if skill_outcome == "failed" or session.interrupted:
                     # A failed/revoked checkpoint chain must not resume after
                     # an unrelated user turn. Only its epoch owner can clear

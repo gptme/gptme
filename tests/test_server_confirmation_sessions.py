@@ -579,3 +579,89 @@ def test_rerun_interrupted_native_call_keeps_one_provider_result(client):
     assert results[0]["tool_use_id"] == "call_retry"
     assert "interrupted" in str(results[0]["content"])
     assert "hi" in str(results[0]["content"])
+
+    from gptme.llm.llm_openai import _prepare_messages_for_responses_api
+
+    _, inputs, _ = _prepare_messages_for_responses_api(
+        list(messages), "openai/gpt-5", [shell_tool]
+    )
+    outputs = [item for item in inputs if item.get("type") == "function_call_output"]
+    assert len(outputs) == 1
+    assert outputs[0]["call_id"] == "call_retry"
+    assert "interrupted" in outputs[0]["output"]
+    assert "hi" in outputs[0]["output"]
+
+
+@pytest.mark.parametrize("stop_at", ["generation_post", "turn_post", "auto_name"])
+def test_post_generation_stop_closes_unregistered_calls(client, stop_at):
+    """A clean hook stop must not leave a saved native call or stale marker."""
+    from gptme.config import ChatConfig
+    from gptme.hooks import HookType, register_hook, unregister_hook
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.server.session_step import step
+    from gptme.tools.base import unanswered_call_ids
+    from gptme.tools.complete import SessionCompleteException
+
+    conversation_id = f"post-generation-stop-{uuid.uuid4().hex[:8]}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "Test"}
+    )
+    assert response.status_code == 200
+    session = SessionManager.get_session(response.json["session_id"])
+    assert session is not None
+    manager = LogManager.load(conversation_id, lock=False)
+    manager.append(Message("user", "run it"))
+    config = ChatConfig.load_or_create(manager.logdir, ChatConfig())
+    config.tool_format = "tool"
+    config.save()
+    session.generating = True
+
+    def stop_after_reply(message=None, manager=None, **kwargs):
+        raise SessionCompleteException("Stopped by hook")
+        yield  # pragma: no cover
+
+    hook_type = (
+        HookType.TURN_POST if stop_at == "turn_post" else HookType.GENERATION_POST
+    )
+    if stop_at != "auto_name":
+        register_hook("test_post_generation_stop", hook_type, stop_after_reply)
+    try:
+        with (
+            patch("gptme.server.session_step.prepare_execution_environment"),
+            patch(
+                "gptme.server.session_step._chat_complete",
+                return_value=('@shell(call_stop): {"command": "echo hi"}', None),
+            ),
+            patch("gptme.server.session_step.start_tool_execution") as execute,
+            patch(
+                "gptme.server.session_step._try_auto_name_and_notify",
+                side_effect=RuntimeError("name failed")
+                if stop_at == "auto_name"
+                else None,
+            ),
+        ):
+            step(
+                conversation_id,
+                session,
+                "anthropic/claude-sonnet-4-5",
+                manager.workspace,
+                stream=False,
+                auto_confirm=True,
+            )
+    finally:
+        if stop_at != "auto_name":
+            unregister_hook("test_post_generation_stop")
+    execute.assert_not_called()
+    assert session.last_error == ("name failed" if stop_at == "auto_name" else None)
+    assert not session.generating
+    assert session._unregistered_tool_branch is None
+    messages = LogManager.load(conversation_id, lock=False).log.messages
+    assert unanswered_call_ids(messages) == []
+    assert sum(m.call_id == "call_stop" for m in messages) == 1
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}/interrupt",
+        json={"session_id": session.id},
+    )
+    assert response.status_code == 200
+    assert not session.interrupted
