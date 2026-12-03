@@ -716,6 +716,7 @@ def load_mcp_server(
     # Loading one adds a session-local, enabled copy to user.mcp below; it is
     # never written to a config file.
     from_import: str | None = None  # source description when imported
+    substituted: frozenset[str] = frozenset()  # possible tokens in its definition
     if not server_config:
         from ..mcp.imports import enabled_copy, find_imported_server
 
@@ -724,6 +725,7 @@ def load_mcp_server(
             logger.info(f"Loading MCP server '{name}' from {imported.source}")
             server_config = enabled_copy(imported.config)
             from_import = imported.source
+            substituted = imported.substituted
 
     # A fully-specified override (command or url) is enough to invent a
     # session-local server. Do that before a registry lookup so the documented
@@ -897,7 +899,7 @@ def load_mcp_server(
             # back, and the name must not stay marked for a later definition.
             from ..mcp.imports import mark_loaded
 
-            mark_loaded(name, from_import)
+            mark_loaded(name, from_import, substituted)
         if new_specs:
             from gptme.tools import (  # lazy import avoids circular
                 extend_tools_cache,

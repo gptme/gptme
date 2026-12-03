@@ -18,6 +18,7 @@ from rich.console import Console
 
 from gptme.cli.cmd_mcp import mcp
 from gptme.config import Config, MCPConfig, MCPServerConfig
+from gptme.hooks.confirm import ConfirmationResult
 from gptme.mcp import imports
 from gptme.mcp.imports import (
     IMPORT_ENV_VAR,
@@ -68,7 +69,6 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[P
     imports._file_cache.clear()
     imports._loaded_from_import.clear()
     imports._scrub_registry.clear()
-    imports._substituted_env.clear()
     yield home
     imports._loaded_from_import.clear()
     imports._scrub_registry.clear()
@@ -1594,12 +1594,15 @@ def _load_prompt(config: Config, code: str) -> str:
     """The confirmation text of an ``/mcp load``, which is then declined."""
     with (
         patch("gptme.config.get_config", return_value=config),
-        patch("gptme.tools.mcp.confirm", return_value=False) as confirm,
+        patch(
+            "gptme.tools.mcp.get_confirmation",
+            return_value=ConfirmationResult.skip(),
+        ) as confirm,
         patch("gptme.tools.mcp.load_mcp_server") as load,
     ):
         list(execute_mcp(code, None, None))
     load.assert_not_called()
-    return confirm.call_args.args[0]
+    return confirm.call_args.kwargs["preview"]
 
 
 def test_load_prompt_shows_expanded_workspace_command(
@@ -1942,3 +1945,53 @@ def test_text_preview_wraps_instead_of_cropping():
             console.print(item)
 
     assert "ENDMARK" in captured.get()
+
+
+def test_load_prompt_scopes_substituted_values_to_their_entry(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MCP_PACKAGE", "chrome-devtools-mcp")
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": {
+                "uses-var": {"command": "run-server", "args": ["${MCP_PACKAGE}"]},
+                "literal": {
+                    "command": "run-server",
+                    "args": ["chrome-devtools-mcp", "--pkg=chrome-devtools-mcp"],
+                },
+            }
+        },
+    )
+    config = _config_with([])
+
+    literal = _load_prompt(config, "load literal")
+    substituted = _load_prompt(config, "load uses-var")
+    assert (
+        "Command: run-server chrome-devtools-mcp --pkg=chrome-devtools-mcp" in literal
+    )
+    assert "Command: run-server '***'" in substituted
+
+
+def test_load_prompt_masks_substituted_value_after_load(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPAQUE", "opaque-sekrit-value")
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "args": ["${OPAQUE}"]}}},
+    )
+    config = _config_with([])
+    tools, client = MagicMock(tools=[]), MagicMock()
+    client.connect.return_value = (tools, MagicMock())
+    with (
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch("gptme.mcp.client.MCPClient", return_value=client),
+    ):
+        result = load_mcp_server("s", human_approved=True)
+    assert "Successfully loaded" in result, result
+    # the loaded copy is now in config, no longer discovered as an import
+    prompt = _load_prompt(config, "load s")
+
+    assert "Command: run-server '***'" in prompt
