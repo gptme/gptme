@@ -1191,3 +1191,74 @@ def test_claude_code_plugin_name_collisions_stay_distinct(
     imports._file_cache.clear()
     again = discover_servers(["claude-code"], tmp_path, env={})
     assert {s.config.command: s.config.name for s in again} == before
+
+
+def _advert(isolated_home: Path, names: list[str], **kwargs):
+    from gptme.tools.mcp import advertise_imported_servers
+
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": {
+                n: {"command": f"{n}-secret-cmd", "env": {"TOKEN": "s3cret"}}
+                for n in names
+            }
+        },
+    )
+    config = _config_with([], enabled=False)
+    with patch("gptme.config.get_config", return_value=config):
+        return list(advertise_imported_servers(**kwargs))
+
+
+def test_advertise_names_only(isolated_home: Path):
+    msgs = _advert(isolated_home, ["roam"])
+    assert len(msgs) == 1 and msgs[0].hide
+    assert "roam (claude-code)" in msgs[0].content
+    assert "mcp load <name>" in msgs[0].content
+    assert "secret" not in msgs[0].content and "s3cret" not in msgs[0].content
+
+
+def test_advertise_is_bounded(isolated_home: Path):
+    msgs = _advert(isolated_home, [f"srv{i:02d}" for i in range(25)])
+    assert msgs[0].content.count("(claude-code)") == 20
+    assert "and 5 more" in msgs[0].content
+
+
+def test_advertise_skips_when_none_or_already_injected(isolated_home: Path):
+    assert _advert(isolated_home, []) == []
+    first = _advert(isolated_home, ["roam"])
+    assert _advert(isolated_home, ["roam"], initial_msgs=first) == []
+
+
+def test_advertise_checks_loaded_history_and_registers_turn_pre(isolated_home: Path):
+    from types import SimpleNamespace
+
+    from gptme.hooks import HookType
+    from gptme.message import Message
+    from gptme.tools.mcp import tool
+
+    hooks = {name: spec[0] for name, spec in tool.hooks.items()}
+    assert HookType.SESSION_START.value in hooks.values()
+    assert HookType.TURN_PRE.value in hooks.values()
+
+    # resumed conversation without a notice: TURN_PRE (manager only) injects it
+    # ``LogManager.log`` is the message list; use that real shape, not a
+    # ``.messages`` wrapper the production manager never has.
+    manager = SimpleNamespace(log=[Message("user", "hi")])
+    first = _advert(isolated_home, ["roam"], manager=manager)
+    assert len(first) == 1
+
+    # once the notice is in the loaded log, later turns stay silent
+    manager.log.append(first[0])
+    assert _advert(isolated_home, ["roam"], manager=manager) == []
+
+
+def test_advertise_ignores_sentinel_in_tool_output(isolated_home: Path):
+    """A tool output that happens to quote the sentinel is not our advert."""
+    from gptme.message import Message
+
+    quoted = Message("system", "output:\n<!-- gptme:mcp-imported-servers -->\n")
+    assert quoted.hide is False
+    msgs = _advert(isolated_home, ["roam"], initial_msgs=[quoted])
+    assert len(msgs) == 1
+    assert "roam (claude-code)" in msgs[0].content

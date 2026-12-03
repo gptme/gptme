@@ -16,11 +16,11 @@ Once loaded, server tools are available as ``<server-name>.<tool-name>``.
 """
 
 import json
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from logging import getLogger
-from typing import cast
+from typing import Any, cast
 
-from ..hooks import confirm
+from ..hooks import HookType, confirm
 from ..message import Message
 from .base import (
     Parameter,
@@ -48,6 +48,71 @@ from .mcp_adapter import (
 )
 
 logger = getLogger(__name__)
+
+
+_IMPORTED_SENTINEL = "<!-- gptme:mcp-imported-servers -->"
+_MAX_ADVERTISED_SERVERS = 20
+
+
+def _has_advert(msgs: Iterable[Message] | None) -> bool:
+    # Tool outputs (shell, read, MCP results) are also system messages, so a
+    # plain substring check would let any pasted/quoted copy of the sentinel
+    # suppress the advert for the rest of the conversation. Only the hidden
+    # message we yield starts with the sentinel.
+    return any(
+        getattr(m, "role", None) == "system"
+        and getattr(m, "hide", False)
+        and isinstance(getattr(m, "content", None), str)
+        and m.content.startswith(_IMPORTED_SENTINEL)
+        for m in (msgs or [])
+    )
+
+
+def advertise_imported_servers(
+    manager: Any = None,
+    initial_msgs: list[Message] | None = None,
+    **kwargs: Any,
+) -> Generator[Message, None, None]:
+    """Tell the agent which servers from other MCP clients it can load with ``mcp load``.
+
+    Names and client only: never commands, URLs or env. Bounded to
+    ``_MAX_ADVERTISED_SERVERS`` names so the token cost stays flat.
+
+    Discovery uses ``get_imported_servers(get_config())`` — the same call
+    ``/mcp list`` and ``/mcp load`` make — so every advertised name is one the
+    agent can actually load.
+    """
+    try:
+        from ..config import get_config
+        from ..mcp.imports import get_imported_servers
+
+        # SESSION_START passes ``initial_msgs``; TURN_PRE passes the manager.
+        # ``LogManager.log`` is the message list, while a plain object may carry
+        # a ``.messages`` attribute — accept both, or dedup never fires in
+        # production and the advert is re-injected every turn.
+        log = getattr(manager, "log", None)
+        history = getattr(log, "messages", None)
+        if history is None and isinstance(log, list):
+            history = log
+        if _has_advert(history) or _has_advert(initial_msgs):
+            return
+        imported = get_imported_servers(get_config())
+        if not imported:
+            return
+        shown = imported[:_MAX_ADVERTISED_SERVERS]
+        lines = [f"- {s.config.name} ({s.client})" for s in shown]
+        if len(imported) > len(shown):
+            lines.append(f"- ... and {len(imported) - len(shown)} more (`mcp list`)")
+        yield Message(
+            "system",
+            f"{_IMPORTED_SENTINEL}\n"
+            "MCP servers the user configured in other clients are available. "
+            "Load one on demand with the mcp tool (`mcp load <name>`); loading starts the "
+            "server, so only do it when the task needs it:\n" + "\n".join(lines),
+            hide=True,
+        )
+    except Exception as e:  # never block session start
+        logger.debug(f"Could not advertise imported MCP servers: {e}")
 
 
 def _get_local_server_info(name: str) -> str | None:
@@ -79,7 +144,7 @@ def _get_local_server_info(name: str) -> str | None:
         if imported is None:
             return None
         local_server = imported.config
-        origin = f"from {imported.source}, not started; `/mcp load {name}` starts it"
+        origin = f"from {imported.source}, not started; `mcp load {name}` starts it"
         hide_args = True
 
     result = f"# {local_server.name} ({origin})\n\n"
@@ -544,6 +609,21 @@ Other commands:
     examples=examples,
     execute=execute_mcp,
     block_types=["mcp"],
+    hooks={
+        "advertise_imported": (
+            HookType.SESSION_START.value,
+            advertise_imported_servers,
+            0,
+        ),
+        # ACP/TUI sessions and resumed CLI conversations never fire
+        # SESSION_START with the new notice kept; the sentinel check makes
+        # this a no-op once the advert is in the log.
+        "advertise_imported_turn_pre": (
+            HookType.TURN_PRE.value,
+            advertise_imported_servers,
+            0,
+        ),
+    },
     commands={
         "mcp search": _cmd_mcp_search,
         "mcp info": _cmd_mcp_info,
