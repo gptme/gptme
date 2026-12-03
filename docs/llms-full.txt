@@ -15685,7 +15685,12 @@ without any extra setup. It reads:
   ``.claude/settings.json`` are not imported, so a repository cannot add one.
 - **Codex**: ``[mcp_servers]`` in ``~/.codex/config.toml`` (or ``$CODEX_HOME``),
   including ``bearer_token_env_var`` and ``env_http_headers``.
-- **Cursor**: ``~/.cursor/mcp.json``.
+- **Cursor**: ``~/.cursor/mcp.json``. ``${workspaceFolder}`` and
+  ``${workspaceFolderBasename}`` refer to gptme's workspace. They are not
+  expanded in ``command`` (a server using them there is skipped), but they are
+  in ``args`` and ``env``: an entry such as
+  ``python ${workspaceFolder}/server.py`` runs a file from the workspace, so
+  check the ``/mcp load`` confirmation before accepting it.
 - **Claude Desktop**: ``claude_desktop_config.json`` in the platform config
   directory.
 
@@ -15693,8 +15698,18 @@ These servers are **discovered, not started**. They never connect when gptme
 starts; they are listed by ``/mcp list`` and ``gptme-util mcp list`` with the
 file they came from, and connect only when you load one with
 ``/mcp load <name>`` (which also works when ``[mcp] enabled = false``) or check
-it with ``gptme-util mcp test <name>``. ``gptme-util mcp list --json`` is the
-machine-readable form: names, types and sources only, no commands, env,
+it with ``gptme-util mcp test <name>``. The ``/mcp load`` confirmation shows the
+file the server came from and the expanded command and arguments (or the URL's
+origin). In the arguments it masks by position: the argument after a
+credential-named flag, a whole argument such as ``--token=...``,
+``API_KEY=...`` or ``Authorization: ...``, and an argument that is a value
+substituted from the environment. URL userinfo and credential-named query
+parameters are masked too. Nothing else inside a longer argument is masked, and
+neither is the command itself, the operand of a code flag such as ``-c`` or
+``-e``, or a value containing one of ``( ) ; { } | & $`` or a backtick. The
+preview can therefore show a secret rather than hide code.
+``gptme-util mcp list --json`` is
+the machine-readable form: names, types and sources only, no commands, env,
 headers or URLs, and it does not connect. A server defined in gptme's own config
 always wins over one with the same name from another client, and gptme's own
 MCP server is never imported into itself. Imported entries are kept in memory
@@ -21496,7 +21511,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 314,237 source lines · 441,349 test lines · generated 2026-12-03T09:38:16+00:00
+Profile: **monorepo** · 314,548 source lines · 441,874 test lines · generated 2026-12-03T10:14:01+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21522,7 +21537,7 @@ Counts exclude prose and configuration files.
 
 # Over threshold
 
-- **≥ 1,500 lines** (36): `gptme/tui/app.py` (5,884), `gptme/server/api_v2.py` (4,921), `gptme/tools/shell.py` (4,228), `gptme/llm/llm_openai.py` (3,496), `webui/src/utils/api.ts` (3,140), `gptme/tools/computer.py` (2,968), `gptme/tools/subagent/api.py` (2,962), `gptme/server/session_step.py` (2,916), `gptme/tools/shell_background.py` (2,550), `gptme/acp/agent.py` (2,435), `gptme/cli/doctor.py` (2,409), `gptme/logmanager/manager.py` (2,264), `gptme/cli/util.py` (2,224), `gptme/tools/subagent/execution.py` (2,218), `gptme/llm/llm_anthropic.py` (2,213), `gptme/cli/cmd_computer.py` (2,143), `webui/src/components/ChatInput.tsx` (1,983), `gptme/cli/main.py` (1,945), `webui/src/hooks/useConversation.ts` (1,936), `gptme/chat.py` (1,918), `gptme/util/gh.py` (1,905), `gptme/tools/autocompact/resume.py` (1,824), `gptme/tools/base.py` (1,747), `webui/src/utils/smd.js` (1,728), `gptme/server/api_v2_sessions.py` (1,711), `gptme/codeblock.py` (1,704), `gptme/config/user.py` (1,679), `tauri/src-tauri/src/lib.rs` (1,669), `gptme/hooks/workspace_agents.py` (1,641), `gptme/tools/mcp_adapter.py` (1,617), `gptme/server/openapi_docs.py` (1,605), `gptme/tools/browser.py` (1,550), `gptme/tools/python.py` (1,547), `gptme/util/review.py` (1,514), `gptme/llm/__init__.py` (1,507), `gptme/tools/gh.py` (1,504)
+- **≥ 1,500 lines** (36): `gptme/tui/app.py` (5,884), `gptme/server/api_v2.py` (4,921), `gptme/tools/shell.py` (4,228), `gptme/llm/llm_openai.py` (3,496), `webui/src/utils/api.ts` (3,140), `gptme/tools/computer.py` (2,968), `gptme/tools/subagent/api.py` (2,962), `gptme/server/session_step.py` (2,916), `gptme/tools/shell_background.py` (2,550), `gptme/acp/agent.py` (2,435), `gptme/cli/doctor.py` (2,409), `gptme/logmanager/manager.py` (2,264), `gptme/cli/util.py` (2,224), `gptme/tools/subagent/execution.py` (2,218), `gptme/llm/llm_anthropic.py` (2,213), `gptme/cli/cmd_computer.py` (2,143), `webui/src/components/ChatInput.tsx` (1,983), `gptme/cli/main.py` (1,945), `webui/src/hooks/useConversation.ts` (1,936), `gptme/chat.py` (1,918), `gptme/util/gh.py` (1,905), `gptme/tools/autocompact/resume.py` (1,824), `gptme/tools/base.py` (1,747), `webui/src/utils/smd.js` (1,728), `gptme/server/api_v2_sessions.py` (1,711), `gptme/codeblock.py` (1,704), `gptme/config/user.py` (1,679), `tauri/src-tauri/src/lib.rs` (1,669), `gptme/hooks/workspace_agents.py` (1,641), `gptme/tools/mcp_adapter.py` (1,619), `gptme/server/openapi_docs.py` (1,605), `gptme/tools/browser.py` (1,550), `gptme/tools/python.py` (1,547), `gptme/util/review.py` (1,514), `gptme/llm/__init__.py` (1,507), `gptme/tools/gh.py` (1,504)
 - **≥ 3,000 lines** (5): `gptme/tui/app.py` (5,884), `gptme/server/api_v2.py` (4,921), `gptme/tools/shell.py` (4,228), `gptme/llm/llm_openai.py` (3,496), `webui/src/utils/api.ts` (3,140)
 
 # Hotspots (size × churn)
@@ -21549,8 +21564,8 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 113,618 | 10,933 | 9% | 2026-12-03 |
-| Tools | 61,184 | 0 | 0% | 2026-12-03 |
+| Core | 113,921 | 10,933 | 9% | 2026-12-03 |
+| Tools | 61,192 | 0 | 0% | 2026-12-03 |
 | Web UI | 51,220 | 45,596 | 47% | 2026-12-03 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
 | Server | 22,528 | 0 | 0% | 2026-12-03 |
@@ -21560,7 +21575,7 @@ Counts exclude prose and configuration files.
 | Desktop | 3,232 | 267 | 8% | 2026-12-01 |
 | docs | 472 | 0 | 0% | 2026-12-03 |
 | .github | 88 | 0 | 0% | 2026-12-02 |
-| Tests | 0 | 384,270 | 100% | 2026-12-03 |
+| Tests | 0 | 384,795 | 100% | 2026-12-03 |
 
 # Trend (weekly git samples)
 
@@ -21573,7 +21588,7 @@ Counts exclude prose and configuration files.
 | 2026-W46 | b4420fea79 | 284,215 | 365,853 | `gptme/tui/app.py` (5,447) |
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
-| 2026-W49 | bd19bf9acd | 314,237 | 441,349 | `gptme/tui/app.py` (5,884) |
+| 2026-W49 | 5355a12549 | 314,548 | 441,874 | `gptme/tui/app.py` (5,884) |
 
 
    :parser: myst_parser.parsers.docutils_

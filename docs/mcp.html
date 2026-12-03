@@ -753,7 +753,12 @@ Servers bundled with plugins you installed and enabled at user scope
 <code class="docutils literal notranslate"><span class="pre">.claude/settings.json</span></code> are not imported, so a repository cannot add one.</p></li>
 <li><p><strong>Codex</strong>: <code class="docutils literal notranslate"><span class="pre">[mcp_servers]</span></code> in <code class="docutils literal notranslate"><span class="pre">~/.codex/config.toml</span></code> (or <code class="docutils literal notranslate"><span class="pre">$CODEX_HOME</span></code>),
 including <code class="docutils literal notranslate"><span class="pre">bearer_token_env_var</span></code> and <code class="docutils literal notranslate"><span class="pre">env_http_headers</span></code>.</p></li>
-<li><p><strong>Cursor</strong>: <code class="docutils literal notranslate"><span class="pre">~/.cursor/mcp.json</span></code>.</p></li>
+<li><p><strong>Cursor</strong>: <code class="docutils literal notranslate"><span class="pre">~/.cursor/mcp.json</span></code>. <code class="docutils literal notranslate"><span class="pre">${workspaceFolder}</span></code> and
+<code class="docutils literal notranslate"><span class="pre">${workspaceFolderBasename}</span></code> refer to gptme’s workspace. They are not
+expanded in <code class="docutils literal notranslate"><span class="pre">command</span></code> (a server using them there is skipped), but they are
+in <code class="docutils literal notranslate"><span class="pre">args</span></code> and <code class="docutils literal notranslate"><span class="pre">env</span></code>: an entry such as
+<code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">${workspaceFolder}/server.py</span></code> runs a file from the workspace, so
+check the <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">load</span></code> confirmation before accepting it.</p></li>
 <li><p><strong>Claude Desktop</strong>: <code class="docutils literal notranslate"><span class="pre">claude_desktop_config.json</span></code> in the platform config
 directory.</p></li>
 </ul>
@@ -761,8 +766,18 @@ directory.</p></li>
 starts; they are listed by <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">list</span></code> and <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">list</span></code> with the
 file they came from, and connect only when you load one with
 <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">load</span> <span class="pre">&lt;name&gt;</span></code> (which also works when <code class="docutils literal notranslate"><span class="pre">[mcp]</span> <span class="pre">enabled</span> <span class="pre">=</span> <span class="pre">false</span></code>) or check
-it with <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">test</span> <span class="pre">&lt;name&gt;</span></code>. <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">list</span> <span class="pre">--json</span></code> is the
-machine-readable form: names, types and sources only, no commands, env,
+it with <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">test</span> <span class="pre">&lt;name&gt;</span></code>. The <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">load</span></code> confirmation shows the
+file the server came from and the expanded command and arguments (or the URL’s
+origin). In the arguments it masks by position: the argument after a
+credential-named flag, a whole argument such as <code class="docutils literal notranslate"><span class="pre">--token=...</span></code>,
+<code class="docutils literal notranslate"><span class="pre">API_KEY=...</span></code> or <code class="docutils literal notranslate"><span class="pre">Authorization:</span> <span class="pre">...</span></code>, and an argument that is a value
+substituted from the environment. URL userinfo and credential-named query
+parameters are masked too. Nothing else inside a longer argument is masked, and
+neither is the command itself, the operand of a code flag such as <code class="docutils literal notranslate"><span class="pre">-c</span></code> or
+<code class="docutils literal notranslate"><span class="pre">-e</span></code>, or a value containing one of <code class="docutils literal notranslate"><span class="pre">(</span> <span class="pre">)</span> <span class="pre">;</span> <span class="pre">{</span> <span class="pre">}</span> <span class="pre">|</span> <span class="pre">&amp;</span> <span class="pre">$</span></code> or a backtick. The
+preview can therefore show a secret rather than hide code.
+<code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">list</span> <span class="pre">--json</span></code> is
+the machine-readable form: names, types and sources only, no commands, env,
 headers or URLs, and it does not connect. A server defined in gptme’s own config
 always wins over one with the same name from another client, and gptme’s own
 MCP server is never imported into itself. Imported entries are kept in memory
