@@ -199,10 +199,9 @@ _ACTION_RESULT_PATTERNS = [
 # Reference patterns - content likely to be referenced later
 # Unix paths: /path/to/file.ext, ~/path/to/file, /usr/bin/script (extension optional)
 # Windows paths: C:\path\to\file.ext, C:/path/to/file (extension optional)
-# Exclude trailing punctuation/separators ('.', '/', '\') so sentence-ending
-# periods and trailing directory slashes do not prevent later reference matches.
+# Matches may end in '.', '/' or '\'; _find_absolute_paths() strips those.
 _FILE_PATH_PATTERN = re.compile(
-    r"(?:[/~][a-zA-Z0-9_\-./]*[a-zA-Z0-9_\-]|[A-Za-z]:[/\\][a-zA-Z0-9_\-./\\]*[a-zA-Z0-9_\-])"
+    r"(?:[/~][a-zA-Z0-9_\-./]+(?:\.[a-zA-Z0-9]+)?|[A-Za-z]:[/\\][a-zA-Z0-9_\-./\\]+(?:\.[a-zA-Z0-9]+)?)"
 )
 # Relative paths the absolute/home/drive pattern misses, e.g. src/config.py.
 # Requires at least one slash and a file extension so "and/or" does not match.
@@ -278,7 +277,7 @@ def _score_reference_potential(sentence: str) -> float:
     score = 0.0
 
     # File paths (Unix: /path/file.ext, ~/path, Windows: C:\path\file.ext)
-    if _FILE_PATH_PATTERN.search(sentence):
+    if _find_absolute_paths(sentence):
         score += 1.0
 
     # URLs
@@ -478,6 +477,18 @@ def compress_content(content: str, target_ratio: float = 0.7) -> str:
 _PRUNE_MIN_AGE = 3
 
 
+def _find_absolute_paths(content: str) -> set[str]:
+    """Return absolute, home and drive paths without trailing punctuation.
+
+    Sentence-ending periods and trailing separators would otherwise prevent
+    later reference matches. Stripping them here rather than in the pattern
+    avoids quadratic backtracking on long runs of separators.
+    """
+    stripped = (match.rstrip("./\\") for match in _FILE_PATH_PATTERN.findall(content))
+    # Drop matches that were only a "/", "~" or "X:\\" prefix.
+    return {path for path in stripped if len(path) > 1 and not path.endswith(":")}
+
+
 def _extract_file_paths(content: str) -> set[str]:
     """Return all file-path-like tokens found in content.
 
@@ -500,7 +511,7 @@ def _extract_file_paths(content: str) -> set[str]:
         ):
             bare_paths.add(candidate)
     return (
-        set(_FILE_PATH_PATTERN.findall(content))
+        _find_absolute_paths(content)
         | set(_RELATIVE_FILE_PATH_PATTERN.findall(content))
         | bare_paths
     )

@@ -4,6 +4,7 @@ Covers score_tool_output_relevance() and prune_stale_tool_outputs(), which
 form the pre-pass that drops stale tool results before Phase 1-3 fire.
 """
 
+import time
 from datetime import datetime, timezone
 
 from gptme.llm.models import get_default_model, get_model
@@ -151,6 +152,15 @@ def test_bare_filename_extraction_ignores_versions_and_prose():
         _extract_file_paths("Upgrade 1.2 to v1.2.3 and python3.11, e.g. now. Done.")
         == set()
     )
+
+
+def test_path_extraction_stays_fast_on_long_separator_runs():
+    """A separator run with no valid path ending must not backtrack quadratically."""
+    from gptme.tools.autocompact.scoring import _extract_file_paths
+
+    start = time.perf_counter()
+    assert _extract_file_paths("/." * 50_000) == set()
+    assert time.perf_counter() - start < 5
 
 
 def test_referenced_path_with_trailing_period_is_kept():
