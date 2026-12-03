@@ -407,7 +407,9 @@ def test_revoked_native_call_is_answered_before_the_next_turn(client, fails):
 
 
 @pytest.mark.parametrize("branch", ["main", "alternate"])
-@pytest.mark.parametrize("interrupt_at", ["generation_post", "auto_name", "hook_user"])
+@pytest.mark.parametrize(
+    "interrupt_at", ["generation_post", "auto_name", "hook_user", "hook_assistant"]
+)
 def test_interrupt_answers_native_call_before_registration(
     client, interrupt_at, branch
 ):
@@ -454,8 +456,15 @@ def test_interrupt_answers_native_call_before_registration(
     def hooks(hook_type, *args, **kwargs):
         if interrupt_at == "generation_post" and hook_type == HookType.GENERATION_POST:
             interrupt()
-        if interrupt_at == "hook_user" and hook_type == HookType.TURN_POST:
-            return [Message("user", "hook follow-up")]
+        if (
+            interrupt_at in ("hook_user", "hook_assistant")
+            and hook_type == HookType.TURN_POST
+        ):
+            return [
+                Message("user", "hook follow-up")
+                if interrupt_at == "hook_user"
+                else Message("assistant", "hook follow-up")
+            ]
         return []
 
     with (
@@ -468,7 +477,7 @@ def test_interrupt_answers_native_call_before_registration(
         patch(
             "gptme.server.session_step._try_auto_name_and_notify",
             side_effect=interrupt
-            if interrupt_at in ("auto_name", "hook_user")
+            if interrupt_at in ("auto_name", "hook_user", "hook_assistant")
             else None,
         ),
         patch("gptme.server.session_step.start_tool_execution") as execute,
@@ -902,7 +911,9 @@ def test_cleanup_retry_reorders_already_completed_results(client, approval, bran
         if isinstance(m["content"], list)
         and any(b["type"] == "tool_result" for b in m["content"])
     )
-    assert result_message["content"][0]["type"] == "tool_result"
+    result_content = result_message["content"]
+    assert isinstance(result_content, list)
+    assert result_content[0]["type"] == "tool_result"
     openai_payload, _ = prepare_openai(
         list(saved.log.messages), "openai/gpt-4o", [shell_tool]
     )

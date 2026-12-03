@@ -500,14 +500,19 @@ def _close_revoked_calls(
     # TURN_POST hooks can append user-role context before tools are registered.
     # The revoked reply still needs its results; unlike CLI resume, a trailing
     # user message here is not evidence that the tool turn has already ended.
-    tool_turn = [m for m in manager.log.messages if m.role != "user"]
-    call_ids = unanswered_call_ids(tool_turn)
     messages = list(manager.log.messages)
     assistant_index = next(
         (
             i
             for i in range(len(messages) - 1, -1, -1)
             if messages[i].role == "assistant"
+            and any(
+                t.call_id
+                for t in ToolUse.iter_from_content(
+                    messages[i].content,
+                    (messages[i].metadata or {}).get("tool_format"),
+                )
+            )
         ),
         None,
     )
@@ -521,13 +526,15 @@ def _close_revoked_calls(
         )
         if t.call_id
     ]
-    if not ordered_ids:
-        return
+    tool_turn = [assistant] + [
+        m for m in messages[assistant_index + 1 :] if m.role == "system"
+    ]
+    call_ids = unanswered_call_ids(tool_turn)
     user_index = next(
         (
             i
             for i in range(assistant_index + 1, len(messages))
-            if messages[i].role == "user"
+            if messages[i].role != "system"
         ),
         None,
     )
