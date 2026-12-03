@@ -1044,6 +1044,11 @@ returned as a single command.</p>
 <dt class="sig sig-object py">
 <span class="sig-prename descclassname"><span class="pre">gptme.tools.shell.</span></span><span class="sig-name descname"><span class="pre">strip_ansi_codes</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">text</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span></span></dt>
 <dd><p>Strip ANSI escape sequences from text.</p>
+<p>The pattern is the shared one, so a private-mode sequence like the
+<code class="docutils literal notranslate"><span class="pre">[?25l</span></code> that hides the cursor is removed too; the local pattern only
+matched digits and semicolons before the final letter and left it in the
+output. Carriage returns are kept: they are how a progress line is meant to
+read, and the caller counts lines after this.</p>
 </dd></dl>
 
 <dl class="py function">
