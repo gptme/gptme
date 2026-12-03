@@ -517,3 +517,136 @@ def test_auth_failure_says_the_oauth_flow_ran(monkeypatch: pytest.MonkeyPatch):
     assert plain is not None and "did not run the MCP OAuth" in plain
     assert oauth is not None and "ran the MCP OAuth authorization-code flow" in oauth
     assert "OAuth protected-resource metadata" in oauth
+
+
+def _store_registration(config_dir: Path, port: int) -> FileTokenStorage:
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    storage = FileTokenStorage(token_storage_path("demo", URL, config_dir=config_dir))
+    info = OAuthClientInformationFull(
+        client_id="stored",
+        redirect_uris=[AnyUrl(f"http://127.0.0.1:{port}/callback")],
+    )
+    asyncio.run(storage.set_client_info(info))
+    return storage
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def test_new_session_listens_on_the_registered_port(tmp_path: Path):
+    """The stored registration names a port the server may match exactly (#5163)."""
+    port = _free_port()
+    _store_registration(tmp_path, port)
+    handler = build_oauth_provider("demo", URL, config_dir=tmp_path)
+    assert handler is not None
+    try:
+        redirect_uris = handler.provider.context.client_metadata.redirect_uris or []
+        assert [str(uri) for uri in redirect_uris] == [
+            f"http://127.0.0.1:{port}/callback"
+        ]
+    finally:
+        close_oauth_provider(handler)
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "http://127.0.0.1:80/callback",
+        "http://127.0.0.1:70000/callback",
+        "http://example.com:8080/callback",
+        "http://127.0.0.1:8080/other",
+        17,
+    ],
+)
+def test_registered_port_ignores_unusable_redirect_uris(tmp_path: Path, uri: object):
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps({"client_info": {"redirect_uris": [uri]}}))
+    assert FileTokenStorage(path).registered_port() is None
+
+
+def test_two_sessions_never_share_the_registered_port():
+    first = LoopbackReceiver()
+    try:
+        port = urlsplit(first.redirect_uri).port
+        second = LoopbackReceiver(port=port)
+        try:
+            assert urlsplit(second.redirect_uri).port != port
+        finally:
+            second.close()
+    finally:
+        first.close()
+
+
+@pytest.mark.parametrize("can_prompt", [True, False])
+def test_taken_registered_port_registers_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, can_prompt: bool
+):
+    """A server matching redirect URIs exactly still authorizes on another port."""
+    import httpx
+
+    blocker = LoopbackReceiver()
+    port = urlsplit(blocker.redirect_uri).port
+    assert port is not None
+    storage = _store_registration(tmp_path, port)
+    registered = {"stored": [f"http://127.0.0.1:{port}/callback"]}
+    authorized: list[str] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/register":
+            body = json.loads(request.content)
+            registered["fresh"] = body["redirect_uris"]
+            return httpx.Response(201, json={**body, "client_id": "fresh"})
+        if path == "/token":
+            return httpx.Response(
+                200, json={"access_token": "new", "token_type": "Bearer"}
+            )
+        if path == "/mcp":
+            ok = request.headers.get("Authorization") == "Bearer new"
+            return httpx.Response(200 if ok else 401)
+        return httpx.Response(404)
+
+    def browser(url: str) -> bool:
+        params = dict(httpx.URL(url).params)
+        redirect = params["redirect_uri"]
+        # What the MCP SDK server does: an exact match, port included.
+        assert redirect in registered[params["client_id"]]
+        authorized.append(redirect)
+        target = f"{redirect}?code=c&state={params['state']}"
+        threading.Thread(
+            target=lambda: urllib.request.urlopen(target, timeout=5).read(),
+            daemon=True,
+        ).start()
+        return True
+
+    monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", browser)
+    handler = build_oauth_provider(
+        "demo", URL, config_dir=tmp_path, can_prompt=can_prompt, timeout=10
+    )
+    assert handler is not None
+
+    async def call() -> int:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(server), auth=handler.provider
+        ) as client:
+            return (await client.get(URL)).status_code
+
+    try:
+        if can_prompt:
+            assert asyncio.run(call()) == 200
+            assert authorized == [handler.receiver.redirect_uri]
+        else:
+            # Nobody can authorize: keep the registration another process uses.
+            with pytest.raises(OAuthLoginUnavailable):
+                asyncio.run(call())
+            assert "fresh" not in registered
+    finally:
+        close_oauth_provider(handler)
+        blocker.close()
+    info = asyncio.run(storage.get_client_info())
+    assert info is not None
+    assert info.client_id == ("fresh" if can_prompt else "stored")

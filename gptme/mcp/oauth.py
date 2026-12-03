@@ -52,6 +52,9 @@ DEFAULT_FLOW_TIMEOUT_S = 300.0
 OAUTH_ENV_VAR = "GPTME_MCP_OAUTH"
 _DISABLED_VALUES = frozenset({"0", "false", "no", "off"})
 _CALLBACK_PATH = "/callback"
+_LOOPBACK_REDIRECT = re.compile(
+    rf"http://127\.0\.0\.1:(?P<port>[0-9]{{1,5}}){re.escape(_CALLBACK_PATH)}"
+)
 # A browser may open the socket before it sends the request (preconnect), and a
 # stale connection must not hold a worker forever.
 _REQUEST_TIMEOUT_S = 30
@@ -177,16 +180,36 @@ class FileTokenStorage(TokenStorage):
             "client_info", client_info.model_dump(mode="json", exclude_none=True)
         )
 
+    def registered_port(self) -> int | None:
+        """Port of the loopback redirect URI in the stored registration, if any."""
+        raw = self._read().get("client_info")
+        uris = raw.get("redirect_uris") if isinstance(raw, dict) else None
+        for uri in uris if isinstance(uris, list) else []:
+            match = _LOOPBACK_REDIRECT.fullmatch(uri) if isinstance(uri, str) else None
+            if match and 1024 <= int(match["port"]) <= 65535:
+                return int(match["port"])
+        return None
+
+
+class _CallbackServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # Two processes must never listen on one port, or a redirect could reach the
+    # wrong one. SO_REUSEPORT allows that, and so does SO_REUSEADDR on Windows.
+    # Elsewhere SO_REUSEADDR only skips TIME_WAIT.
+    allow_reuse_port = False
+    allow_reuse_address = sys.platform != "win32"
+
 
 class LoopbackReceiver:
     """One-shot HTTP listener for the authorization redirect (RFC 8252 §7.3).
 
-    The port is chosen by the OS before the client metadata is built, because
-    the redirect URI is part of the registration and must not change between
-    registration and callback.
+    The port is fixed before the client metadata is built, because the redirect
+    URI is part of the registration and must not change between registration and
+    callback. ``port`` asks for the one a stored registration names; if it is
+    taken, the OS chooses another.
     """
 
-    def __init__(self, host: str = "127.0.0.1") -> None:
+    def __init__(self, host: str = "127.0.0.1", port: int | None = None) -> None:
         self._result: tuple[str, str | None] | None = None
         self._error: str | None = None
         self._done = threading.Event()
@@ -232,8 +255,13 @@ class LoopbackReceiver:
 
         # One thread per connection: a browser that opens the socket early would
         # otherwise block the actual callback in a single-threaded server.
-        self._httpd = ThreadingHTTPServer((host, 0), _Handler)
-        self._httpd.daemon_threads = True
+        try:
+            self._httpd = _CallbackServer((host, port or 0), _Handler)
+        except OSError:
+            if not port:
+                raise
+            logger.debug(f"MCP OAuth: registered port {port} is taken, using another")
+            self._httpd = _CallbackServer((host, 0), _Handler)
         self._closed = False
         self._thread = threading.Thread(
             target=self._httpd.serve_forever, name="gptme-mcp-oauth", daemon=True
@@ -311,11 +339,28 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
     swallowed by the streamable-HTTP transport, which only reports a
     cancellation. Without this record the caller would blame a cached token
     that may not even exist (#5152).
+
+    With ``can_reauthorize``, it also drops a registration that does not cover
+    this session's redirect URI before a full authorization, so the SDK registers
+    again instead of sending a URI the server rejects. Without a person to
+    authorize, the stored registration stays: another process may be using it.
     """
 
-    def __init__(self, *args, errors: list[Exception], **kwargs) -> None:
+    def __init__(
+        self, *args, errors: list[Exception], can_reauthorize: bool, **kwargs
+    ) -> None:
         super().__init__(*args, **kwargs)
         self._errors = errors
+        self._can_reauthorize = can_reauthorize
+
+    def _drop_unusable_registration(self) -> None:
+        info = self.context.client_info
+        ours = self.context.client_metadata.redirect_uris
+        if not (self._can_reauthorize and info and info.redirect_uris and ours):
+            return
+        if str(ours[0]) not in {str(uri) for uri in info.redirect_uris}:
+            logger.debug("MCP OAuth: registered redirect URI is stale, re-registering")
+            self.context.client_info = None
 
     async def async_auth_flow(
         self, request: httpx.Request
@@ -325,6 +370,8 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             next_request = await flow.__anext__()
             while True:
                 response = yield next_request
+                if response.status_code == 401:
+                    self._drop_unusable_registration()
                 next_request = await flow.asend(response)
         except StopAsyncIteration:
             return
@@ -376,7 +423,11 @@ def build_oauth_provider(
     if not oauth_enabled():
         return None
 
-    receiver = LoopbackReceiver()
+    storage = FileTokenStorage(
+        token_storage_path(server_name, url, config_dir=config_dir)
+    )
+    # Servers may match the redirect URI exactly, port included.
+    receiver = LoopbackReceiver(port=storage.registered_port())
     metadata = OAuthClientMetadata(
         redirect_uris=[AnyUrl(receiver.redirect_uri)],
         client_name="gptme",
@@ -420,13 +471,12 @@ def build_oauth_provider(
     provider = _RecordingOAuthClientProvider(
         server_url=url,
         client_metadata=metadata,
-        storage=FileTokenStorage(
-            token_storage_path(server_name, url, config_dir=config_dir)
-        ),
+        storage=storage,
         redirect_handler=redirect_handler,
         callback_handler=callback_handler,
         timeout=timeout,
         errors=errors,
+        can_reauthorize=interactive,
     )
     return OAuthHandler(provider=provider, receiver=receiver, errors=errors)
 
