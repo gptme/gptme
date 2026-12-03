@@ -16,7 +16,16 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from tree_sitter import Node
 
-_SHELLS = {"bash", "sh", "dash", "zsh", "ksh"}
+_SHELLS = {"bash", "sh", "dash", "zsh", "ksh"} | {
+    "ash",
+    "rbash",
+    "mksh",
+    "yash",
+    "posh",
+    "csh",
+    "tcsh",
+    "fish",
+}
 # Literal variable names. printenv of named operands prints only those values,
 # so it follows the same secret-name rule as echo "$NAME"; compgen -e (names
 # only) is not a value dump.
@@ -44,7 +53,20 @@ _STDIN_SHELL_REASON = (
     "code that cannot be checked. Pass the command with -c or use a script file."
 )
 # Spellings of "the file this process already has on stdin".
-_STDIN_PATHS = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
+_PROC = r"/proc/(?:self|thread-self|\d+)(?:/task/\d+)?"
+_STDIN_PATH = re.compile(rf"(?:{_PROC}/root)*(?:/dev/stdin|/dev/fd/0|{_PROC}/fd/0)")
+# A substitution that captures stdin verbatim: `$(cat)`, `` `cat -` ``,
+# `$(</dev/stdin)`, `<(cat)`.
+_STDIN_CAPTURE = re.compile(
+    r"(?:[$<]\(|`)\s*(?:cat(?:\s+(?:-|/dev/stdin))?|<\s*/dev/stdin)\s*[)`]"
+)
+# Runners with no option table here. A shell among their arguments that would
+# read stdin is refused. Remote and container runners (ssh, docker) are not
+# listed.
+_OPAQUE_RUNNERS = frozenset(
+    "chronic chroot fakeroot ltrace nsenter numactl prlimit setpriv strace "
+    "systemd-run unbuffer unshare".split()
+)
 
 
 _REDIRECT_WORDS = frozenset(
@@ -54,14 +76,47 @@ _REDIRECT_WORDS = frozenset(
 
 # An explicit stdin descriptor on a redirect (`0<<EOF`, `00<<<x`, `00< f`).
 _STDIN_DESCRIPTOR = re.compile(rb"(?<![^\s;|&()])0+(?=<)")
-# Assignments before a heredoc that precedes its command (`X=1 <<EOF bash`):
-# tree-sitter then reads the command as part of the redirect.
-_ASSIGNMENTS_BEFORE_HEREDOC = re.compile(
-    rb"((?:^|[;|&({\n]|\b(?:then|do|else)\b)[ \t]*)"
-    rb"(?:[A-Za-z_]\w*\+?="
-    rb"(?:'[^']*'|\"[^\"]*\"|\$\([^()]*\)|[^\s;|&()<>'\"])*[ \t]+)+"
-    rb"(?=<<)"
+# `{fd}<&0` opens a new descriptor, never stdin, but parses as an argument.
+_VARIABLE_DESCRIPTOR = re.compile(
+    r"(?<![^\s;|&()])\{[A-Za-z_]\w*\}(?:<&|>&|<>|>>|<(?![<(])|>(?!\())[ \t]*[^\s;|&()<>]+"
 )
+# Assignments and redirections written before their command (`X=1 <<EOF bash`,
+# `a[0]=1 < /dev/stdin bash`, `time {fd}<&0 bash`): tree-sitter reads the command
+# as part of the redirect. Each shell word alternative starts differently, so
+# the repetition cannot backtrack exponentially.
+_WORD_PART = (
+    r"(?:'[^'\n]*'|\$'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\])*\""
+    r"|\$\(\((?:[^()\n]|\([^()\n]*\))*\)\)|\$\([^()\n]*\)|\$\{[^{}\n]*\}"
+    r"|\$(?![({'])|`[^`\n]*`|\\.|[^\s;|&()<>'\"`$\\])"
+)
+_PREFIX_ASSIGNMENT = rf"[A-Za-z_]\w*(?:\[[^\]\n]*\])?\+?={_WORD_PART}*"
+_REDIRECT = (
+    r"(?:\{[A-Za-z_]\w*\}|\d+)?(?:<<<|<<-?|<&|>&|<>|>>|>\||&>>?|<(?!\()|>(?!\())"
+    rf"[ \t]*{_WORD_PART}+"
+)
+_COMMAND_START = (
+    r"(?:^|[;\n]|(?<!>)\||(?<![<>])&(?!>)|\(|\{(?=\s)"
+    r"|\b(?:then|do|else|if|elif|while|until)\b)[ \t]*"
+)
+_LEADING_PREFIX = re.compile(
+    rf"(?P<start>{_COMMAND_START})"
+    r"(?:(?:!|time(?:[ \t]+-p)?)[ \t]+)*"
+    rf"(?P<prefix>(?:(?:{_PREFIX_ASSIGNMENT}|{_REDIRECT})[ \t]+)+)"
+    rf"(?P<command>(?!#){_WORD_PART}+(?:[ \t]+(?!#){_WORD_PART}+)*)"
+)
+_PREFIX_ITEM = re.compile(rf"(?P<assignment>{_PREFIX_ASSIGNMENT})|{_REDIRECT}")
+
+
+def _move_prefix(match: re.Match[str]) -> str:
+    """`X=1 <&0 bash -s` as `bash -s <&0`, which the parser reads correctly."""
+    redirects = [
+        item[0]
+        for item in _PREFIX_ITEM.finditer(match["prefix"])
+        if not item["assignment"]
+    ]
+    if not redirects:
+        return match[0]  # plain assignments parse correctly
+    return match["start"] + " ".join([match["command"], *redirects])
 
 
 def _command_words_only(words: list[str]) -> list[str]:
@@ -103,7 +158,7 @@ def _is_stdin_path(path: str) -> bool:
     """True for any lexical spelling of stdin (`/dev//stdin`, `/dev/./fd/0`)."""
     if not path.startswith("/"):
         return False
-    return posixpath.normpath("/" + path.lstrip("/")) in _STDIN_PATHS
+    return bool(_STDIN_PATH.fullmatch(posixpath.normpath("/" + path.lstrip("/"))))
 
 
 # Expansions and globs: the shell decides at run time which file this names.
@@ -149,6 +204,7 @@ _WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
     "taskset": {"-c"},
     "flock": {"-w", "-E"},
     "doas": {"-u", "-C"},
+    "busybox": set(),
 }
 # Positional words a wrapper takes before the command (`chrt 10 cmd`,
 # `taskset 0x1 cmd`, `flock lockfile cmd`).
@@ -181,6 +237,7 @@ def _long_table(flags: str = "", values: str = "") -> tuple[frozenset[str], ...]
 _WRAPPER_LONG_OPTIONS = {
     "command": _long_table(),
     "builtin": _long_table(),
+    "busybox": _long_table("list list-full install"),
     "exec": _long_table(),
     "nohup": _long_table(),
     "doas": _long_table(),
@@ -202,15 +259,16 @@ _WRAPPER_LONG_OPTIONS = {
     "stdbuf": _long_table(values="input output error"),
     "setsid": _long_table("ctty fork wait"),
     "chrt": _long_table(
-        "pid batch deadline fifo idle other rr reset-on-fork all-tasks max verbose",
+        "pid batch deadline ext fifo idle other rr reset-on-fork all-tasks max verbose",
         "sched-runtime sched-period sched-deadline",
     ),
     "ionice": _long_table("ignore", "class classdata pid pgid uid"),
     # `--cpu-list` is followed by the list, which the unwrap skips as its value.
     "taskset": _long_table("all-tasks pid", "cpu-list"),
     "flock": _long_table(
-        "shared exclusive unlock nonblock nonblocking nb close command no-fork verbose",
-        "timeout wait conflict-exit-code",
+        "shared exclusive unlock nonblock nonblocking nb close command no-fork verbose "
+        "fcntl",
+        "timeout wait conflict-exit-code start length",
     ),
 }
 
@@ -224,8 +282,11 @@ def _long_option(name: str, word: str) -> tuple[str, bool] | None:
     flags, values = _WRAPPER_LONG_OPTIONS[name]
     option, equals, _ = word.partition("=")
     if option not in flags | values:
-        matches = [known for known in flags | values if known.startswith(option)]
-        if len(matches) != 1:
+        matches = sorted(
+            (known for known in flags | values if known.startswith(option)), key=len
+        )
+        # Aliases that extend each other (`--nonblock`, `--nonblocking`) agree.
+        if not matches or not all(known.startswith(matches[0]) for known in matches):
             return None
         option = matches[0]
     return option, option in values and not equals
@@ -1016,9 +1077,20 @@ def _stdin_after(redirects: list["Node"], piped: bool) -> bool:
     return piped
 
 
+_SIMPLE_COMMANDS = frozenset(
+    {
+        "command",
+        "declaration_command",
+        "unset_command",
+        "variable_assignment",
+        "variable_assignments",
+    }
+)
+
+
 def _last_command(node: "Node") -> "Node":
     """The command a redirect hoisted over a pipeline or list really belongs to."""
-    while node.type in {"pipeline", "list"} and node.named_children:
+    while node.type in {"pipeline", "list", "negated_command"} and node.named_children:
         node = node.named_children[-1]
     return node
 
@@ -1036,6 +1108,42 @@ def _child_stdin(node: "Node", piped: bool) -> list[tuple["Node", bool]]:
     return [(c, piped) for c in children]
 
 
+def _runs_captured_stdin(words: list[str]) -> bool:
+    """True when stdin is captured and run: `eval "$(cat)"`, `. <(cat)`, `$(cat)`.
+
+    Variable indirection (`read c; eval "$c"`) is dynamic code, which this
+    bounded policy does not follow.
+    """
+    if words[0] in {"eval", "source", "."}:
+        words = words[1:]
+    return bool(_STDIN_CAPTURE.match(" ".join(words)))
+
+
+def _opaque_runner_shell(words: list[str]) -> bool:
+    """True when an unparsed runner is handed a shell that would read stdin."""
+    if PurePosixPath(words[0]).name not in _OPAQUE_RUNNERS:
+        return False
+    return any(
+        PurePosixPath(word).name in _SHELLS and _runs_stdin_as_code(words[index:])
+        for index, word in enumerate(words)
+        if index
+    )
+
+
+def _stdin_code_shell(words: list[str], depth: int, shell: str) -> str | None:
+    """The shell dialect that would run this command's stdin as code, if any.
+
+    Covers more than shells: `sudo -s`, `script`, `bash -c bash`.
+    """
+    command = _unwrap(words)
+    if not command:
+        return None
+    if _command_reason(command, depth, shell, piped=True) != _STDIN_SHELL_REASON:
+        return None
+    name = PurePosixPath(command[0]).name
+    return name if name in _SHELLS else "sh"
+
+
 def _command_reason(
     words: list[str], depth: int, shell: str, piped: bool = False
 ) -> str | None:
@@ -1049,7 +1157,11 @@ def _command_reason(
         and _wrapper_command_index(name, args) == _UNKNOWN_OPTION
     ):
         return _UNKNOWN_OPTION_REASON
-    if piped and _runs_stdin_as_code(words):
+    if piped and (
+        _runs_stdin_as_code(words)
+        or _runs_captured_stdin(words)
+        or _opaque_runner_shell(words)
+    ):
         return _STDIN_SHELL_REASON
     if name == "find":
         # `_unwrap` leaves a find with several actions intact: every action runs.
@@ -1203,14 +1315,10 @@ def _parallel_may_print(words: list[str]) -> bool:
     return "parallel" in names and bool({"echo", "printf"} & names)
 
 
-def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None:
+def _herestring_reason(node: "Node", depth: int) -> str | None:
     """Check shell code fed to a shell through a here-string (`bash <<< 'env'`)."""
-    if not words or PurePosixPath(words[0]).name not in _SHELLS:
-        return None
-    shell = PurePosixPath(words[0]).name
     # Rebuild argv from the name and argument fields (node.text also carries
-    # the redirect), then unwrap wrappers so `sudo bash -s <<< env` is read as
-    # bash's own options rather than sudo's.
+    # the redirect), so `sudo bash -s <<< env` is read as bash's own options.
     raw: list[str] = []
     name = node.child_by_field_name("name")
     if name is not None:
@@ -1226,12 +1334,10 @@ def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None
             raw.extend(shlex.split((child.text or b"").decode()))
         except ValueError:
             return None
-    unwrapped = _unwrap(raw)
-    if not unwrapped or PurePosixPath(unwrapped[0]).name != shell:
-        return None
     # A here-string is shell code only when stdin supplies the code. With `-c`
     # or a script operand it is ordinary stdin data, like a heredoc there.
-    if not _shell_options(unwrapped[1:])[2]:
+    shell = _stdin_code_shell(raw, depth, "bash")
+    if shell is None:
         return None
     for child in node.named_children:
         if child.type != "herestring_redirect":
@@ -1315,6 +1421,42 @@ def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
     return credential_output_reason(" ".join(parts), depth + 1, shell=shell)
 
 
+def _fed_code_reason(node: "Node", body: "Node", depth: int, shell: str) -> str | None:
+    """Check heredocs and here-strings on a statement whose stdin is run as code.
+
+    `body` may be any command or compound statement: `sudo -s <<EOF`,
+    `{ bash; } <<EOF`.
+    """
+    heredocs = [
+        child
+        for redirect in node.named_children
+        if redirect.type == "heredoc_redirect"
+        for child in redirect.named_children
+        if child.type == "heredoc_body"
+    ]
+    fed = [(child.text or b"").decode() for child in heredocs]
+    # Read here-strings from the text: the parser drops `<<<` after `{ …; }`.
+    for source, index in _herestring_offsets(node):
+        if index >= body.end_byte - node.start_byte:
+            operand = source[index + 3 :].decode().strip()
+            try:
+                fed.append(" ".join(shlex.split(operand)))
+            except ValueError:
+                fed.append(operand)
+    if not fed:
+        return None
+    text = (body.text or b"").decode()
+    if credential_output_reason(text, depth + 1, shell, True) != _STDIN_SHELL_REASON:
+        return None
+    words = _unwrap(_command_words_only(_words(body)))
+    name = PurePosixPath(words[0]).name if words else ""
+    child_shell = name if name in _SHELLS else "sh"
+    for code in fed:
+        if reason := credential_output_reason(code, depth + 1, shell=child_shell):
+            return reason
+    return None
+
+
 def credential_output_reason(
     command: str, depth: int = 0, shell: str = "bash", piped: bool = False
 ) -> str | None:
@@ -1335,12 +1477,13 @@ def credential_output_reason(
 
     # tree-sitter misreads some redirect spellings (`bash 0<<EOF`,
     # `X=1 00<<EOF bash`), so also check the script without the descriptor and
-    # the assignments. Both are checked, so this can only add refusals.
+    # with prefixes moved behind their command. Both are checked, so this can
+    # only add refusals.
     source = command.encode()
-    plain = _STDIN_DESCRIPTOR.sub(b"", source)
-    plain = _ASSIGNMENTS_BEFORE_HEREDOC.sub(rb"\1", plain)
-    if plain != source:
-        if reason := credential_output_reason(plain.decode(), depth + 1, shell, piped):
+    plain = _STDIN_DESCRIPTOR.sub(b"", source).decode()
+    plain = _LEADING_PREFIX.sub(_move_prefix, _VARIABLE_DESCRIPTOR.sub("", plain))
+    if plain != command:
+        if reason := credential_output_reason(plain, depth + 1, shell, piped):
             return reason
     root = _parse_bash(source)
     pending = [(root, piped)]
@@ -1353,10 +1496,16 @@ def credential_output_reason(
     while pending:
         node, piped = pending.pop()
         redirects = redirected.get((node.start_byte, node.end_byte, node.type), [])
+        # A simple command expands its words before applying its redirections,
+        # so substitutions in them may still read the outer stdin.
+        outer = piped and node.type in _SIMPLE_COMMANDS
         # A command can contain early redirects while its parent holds later
         # ones. Apply their combined source order once, not parent-first.
         if redirects and node.type not in {"command", "declaration_command"}:
             piped = _stdin_after(redirects, piped)
+        if redirects and outer:
+            # Words after a redirect parse as part of it.
+            pending.extend((redirect, True) for redirect in redirects)
         if node.type == "variable_assignment":
             name = node.child_by_field_name("name")
             if name and name.text == b"BASH_XTRACEFD":
@@ -1392,7 +1541,7 @@ def credential_output_reason(
                     return _REASON
             span = (node.start_byte, node.end_byte, node.type)
             if span not in herestring_overridden:
-                if reason := _herestring_reason(node, words, depth):
+                if reason := _herestring_reason(node, depth):
                     return reason
         if node.type == "redirected_statement":
             body = node.child_by_field_name("body")
@@ -1401,6 +1550,9 @@ def credential_output_reason(
                 redirected[(body.start_byte, body.end_byte, body.type)] = [
                     c for c in node.named_children if c.type.endswith("_redirect")
                 ]
+            if body is not None:
+                if reason := _fed_code_reason(node, body, depth, shell):
+                    return reason
             words = _unwrap(_command_words_only(_words(body))) if body else []
             if words and PurePosixPath(words[0]).name in _SHELLS:
                 _, _, stdin_code = _shell_options(words[1:])
@@ -1434,5 +1586,5 @@ def credential_output_reason(
                     # from the raw statement text instead.
                     if reason := _herestring_raw_reason(node, depth, shell=child_shell):
                         return reason
-        pending.extend(_child_stdin(node, piped))
+        pending.extend(_child_stdin(node, piped or outer))
     return None

@@ -933,3 +933,123 @@ def test_long_option_bypasses_are_refused(command):
 )
 def test_long_options_and_redirects_that_stay_allowed(command):
     assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"{prefix}<<EOF bash\nenv\nEOF{suffix}"
+        for prefix, suffix in [
+            ("a[0]=1 ", ""),
+            ("X=$((1+2)) ", ""),
+            ("X=$((1+(2*3))) ", ""),
+            ("X=a\\<b ", ""),
+            ("X=${Y}z ", ""),
+            ("{fd}<&0 ", ""),
+            ("2>/dev/null ", ""),
+            ("! ", ""),
+            ("time ", ""),
+            ("time -p X=1 ", ""),
+            ("if ", "\nthen :; fi"),
+            ("while X=1 ", "\ndo break; done"),
+            ("until ", "\ndo :; done"),
+            ("if :; then :; elif ", "\nthen :; fi"),
+        ]
+    ]
+    + [
+        f"echo env | {prefix} bash"
+        for prefix in [
+            "X=1 < /dev/stdin",
+            "X=1 0< /dev/stdin",
+            "X=1 <&0",
+            "a[0]=1 <&0",
+            "X=1 2>&1 < /dev/stdin",
+            "{fd}<&0",
+            "! X=1 <&0",
+        ]
+    ]
+    + [
+        f"echo env | {command}"
+        for path in [
+            "/proc/thread-self/fd/0",
+            "/proc/$$/fd/0",
+            "/proc/1234/fd/0",
+            "/proc/self/task/12/fd/0",
+            "/proc/self/root/dev/stdin",
+        ]
+        for command in [f"bash {path}", f"bash < {path}", f"source {path}"]
+    ]
+    + [
+        f"echo env | {command}"
+        for command in [
+            'cat < /dev/null "$(bash)"',
+            'echo "$(bash)" < /dev/null',
+            "echo $(bash) < /dev/null",
+            "X=$(bash) cat < /dev/null",
+            "export X=$(bash) < /dev/null",
+            '! echo "$(bash)" < /dev/null',
+            "bash {fd}<&0",
+        ]
+    ]
+    + [
+        command
+        for consumer in [
+            "sudo -s",
+            "sudo -i",
+            "sudo --shell",
+            "doas -s",
+            "script -q /dev/null",
+            "bash -c bash",
+            "sh -c 'bash -s'",
+            "nice sudo -s",
+            "(bash)",
+            "{ bash; }",
+        ]
+        for command in [f"{consumer} <<EOF\nenv\nEOF", f"{consumer} <<< env"]
+    ]
+    + [
+        f"echo env | {command}"
+        for shell in ["ash", "rbash", "mksh", "csh", "fish", "busybox sh"]
+        for command in [shell, f"nohup {shell}"]
+    ]
+    + [
+        f"echo env | {runner} bash"
+        for runner in ["unshare -r", "chroot /", "strace -f", "setpriv --nnp"]
+    ]
+    + [
+        f"echo env | {command}"
+        for capture in ["$(cat)", "$(cat -)", "$(</dev/stdin)", "`cat`"]
+        for command in [
+            f'eval "{capture}"',
+            f'bash -c "{capture}"',
+            f"bash -c 'eval \"{capture}\"'",
+        ]
+    ]
+    + ["echo env | source <(cat)", "bash -c '. <(cat)' <<EOF\nenv\nEOF"],
+)
+def test_blocks_stdin_shell_variants(command):
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "flock --nonb /tmp/lock true",
+        "flock --fcntl --start 0 --length 8 /tmp/lock true",
+        "chrt --ext 0 true",
+        "X=1 <<EOF cat\nhello\nEOF",
+        "if X=1 < input grep -q x; then :; fi",
+        "time X=1 2>/dev/null make test",
+        "sudo -s <<EOF\nls\nEOF",
+        "bash -c bash <<< ls",
+        "{ cat; } <<< env",
+        "echo hi | strace -f cat",
+        "echo hi | strace bash -c 'echo ok'",
+        'echo hi | echo "$(cat)"',
+        'echo hi | bash -c \'x="$(cat)"; echo "$x"\'',
+        'eval "$(ssh-agent -s)"',
+        "cat < /proc/self/status",
+    ],
+)
+def test_allows_stdin_shell_lookalikes(command):
+    assert not credential_output_reason(command)
