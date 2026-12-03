@@ -282,7 +282,7 @@ def test_cli_test_requires_consent_before_starting(marker: Path, answer: str):
 
 
 @pytest.mark.parametrize(
-    ("answer", "started"), [("y\n", True), ("n\n", False), ("\n", False)]
+    ("answer", "started"), [("y\n", True), ("n\n", False), ("\n", False), ("", False)]
 )
 def test_cli_test_terminal_consent(marker: Path, answer: str, started: bool):
     from unittest.mock import patch
@@ -297,6 +297,9 @@ def test_cli_test_terminal_consent(marker: Path, answer: str, started: bool):
         result = CliRunner().invoke(mcp, ["test", "inert"], input=answer)
     assert marker.exists() is started, result.output
     assert "server.py" in result.output
+    if not started:
+        assert result.exit_code != 0
+        assert "Imported server connection was not approved" in result.output
 
 
 def test_cli_test_preview_escapes_imported_newlines(marker: Path):
