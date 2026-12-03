@@ -19,6 +19,7 @@ Findings pinned here:
 """
 
 import sys
+import threading
 import unittest.mock
 from pathlib import Path
 
@@ -375,8 +376,28 @@ def test_cli_step_pre_claims_every_branch(logs_dir, monkeypatch) -> None:
         sb.reset_background_jobs(cid, all_conversations=False)
 
 
+@pytest.fixture
+def kill_notice_finished(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
+    """Let tests join the asynchronous notice wake before inspecting its effects."""
+    from gptme.tools import shell_background as sb
+
+    finished = threading.Event()
+    wake = sb._wake_server_for_kill_notice
+
+    def tracked_wake(job) -> None:
+        try:
+            wake(job)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(sb, "_wake_server_for_kill_notice", tracked_wake)
+    return finished
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="uses printf")
-def test_late_kill_notice_wakes_idle_conversation(logs_dir, armed) -> None:
+def test_late_kill_notice_wakes_idle_conversation(
+    logs_dir, armed, kill_notice_finished
+) -> None:
     """A kill after completion delivery is a new event, not an idle queue leak."""
     from gptme.tools import shell_background as sb
 
@@ -394,6 +415,7 @@ def test_late_kill_notice_wakes_idle_conversation(logs_dir, armed) -> None:
         started.reset_mock()
 
         sb._record_kill_reason(job, "Processes left over were killed.")
+        assert kill_notice_finished.wait(10)
 
         started.assert_called_once()
         (message,) = [call.args[0] for call in manager.append.call_args_list]
@@ -405,9 +427,111 @@ def test_late_kill_notice_wakes_idle_conversation(logs_dir, armed) -> None:
         _cleanup_job(cid, job)
 
 
+def test_late_kill_wake_does_not_block_memory_guard(
+    logs_dir, armed, monkeypatch
+) -> None:
+    """The guard must kill and return even while notice delivery is blocked."""
+    from gptme.tools import shell_background as sb
+    from gptme.tools.shell_memory import MemoryGuard, Target
+
+    cid = "matrix-shell-kill-blocked-wake"
+    job = sb.BackgroundJob(
+        0, "printf done", unittest.mock.Mock(), 0, conversation_id=cid
+    )
+    job._completion_notified = True  # the original completion was delivered
+    sb._jobs_for(cid)[job.id] = job
+    entered = threading.Event()
+    release = threading.Event()
+    delivered = threading.Event()
+    killed = threading.Event()
+    checked = threading.Event()
+    session = SessionManager.create_session(cid)
+    real_wake = SessionManager.request_watch_wake
+
+    def blocked_wake(*args, **kwargs) -> bool:
+        entered.set()
+        assert release.wait(10)
+        try:
+            return real_wake(*args, **kwargs)
+        finally:
+            delivered.set()
+
+    monkeypatch.setattr(SessionManager, "request_watch_wake", blocked_wake)
+    guard = MemoryGuard(memory=lambda: (1000, 0.01, False), rss=lambda: {123: 500})
+    target = Target(
+        pgid=123,
+        label="background job #0",
+        kill=killed.set,
+        alive=lambda: True,
+        on_killed=lambda reason: sb._record_kill_reason(job, reason),
+    )
+    guard._targets[target.pgid] = target  # no polling thread or real process
+
+    def check() -> None:
+        try:
+            assert guard.check() is target
+        finally:
+            checked.set()
+
+    worker = threading.Thread(target=check, daemon=True)
+    try:
+        worker.start()
+        assert entered.wait(5)
+        # Do not release delivery until the guard has killed AND returned.
+        assert killed.wait(1), "notice delivery blocked the memory-pressure kill"
+        assert checked.wait(1), "notice delivery blocked further guard checks"
+    finally:
+        release.set()
+        worker.join(timeout=10)
+        assert delivered.wait(10)
+        SessionManager.remove_session(session.id)
+        sb.reset_background_jobs(cid, all_conversations=False)
+    manager, started = armed
+    started.assert_called_once()
+    (message,) = [call.args[0] for call in manager.append.call_args_list]
+    assert "system memory was nearly exhausted" in message.content
+    assert not _queued(job)
+
+
+@pytest.mark.parametrize("failure", ["thread_start", "wake"])
+def test_late_kill_notice_survives_wake_failure(
+    logs_dir, monkeypatch, kill_notice_finished, failure
+) -> None:
+    """An unavailable doorbell must neither prevent killing nor lose the notice."""
+    from gptme.tools import shell_background as sb
+
+    cid = f"matrix-shell-late-kill-{failure}"
+    job = sb.BackgroundJob(
+        0, "printf done", unittest.mock.Mock(), 0, conversation_id=cid
+    )
+    job._completion_notified = True
+    sb._jobs_for(cid)[job.id] = job
+    if failure == "thread_start":
+        monkeypatch.setattr(
+            sb.threading.Thread, "start", unittest.mock.Mock(side_effect=RuntimeError)
+        )
+    else:
+        monkeypatch.setattr(
+            sb,
+            "wake_server_for_completed_jobs",
+            unittest.mock.Mock(side_effect=RuntimeError),
+        )
+    try:
+        sb._record_kill_reason(job, "Processes left over were killed.")
+        if failure == "wake":
+            assert kill_notice_finished.wait(10)
+        assert _queued(job)
+        step_manager = unittest.mock.Mock(chat_id=cid, current_branch="main")
+        (message,) = list(sb.background_job_completion_hook(step_manager))
+        assert "Processes left over were killed." in message.content
+        assert not _queued(job)
+    finally:
+        sb.reset_background_jobs(cid, all_conversations=False)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="uses printf")
 def test_kill_during_failed_wake_keeps_the_completion(
-    logs_dir, monkeypatch: pytest.MonkeyPatch
+    logs_dir, monkeypatch: pytest.MonkeyPatch, kill_notice_finished
 ) -> None:
     """A kill recorded while a wake holds the claimed completion must not
     replace that completion with only the late notice when the wake fails."""
@@ -437,6 +561,7 @@ def test_kill_during_failed_wake_keeps_the_completion(
             unittest.mock.MagicMock(return_value=[object()]),
         )
         assert sb.wake_server_for_completed_jobs(cid) is False
+        assert kill_notice_finished.wait(10)
 
         step_manager = unittest.mock.Mock(chat_id=cid, current_branch="main")
         (message,) = list(sb.background_job_completion_hook(step_manager))

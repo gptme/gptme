@@ -1726,7 +1726,27 @@ def _record_kill_reason(job: BackgroundJob, reason: str) -> None:
         job._late_kill_notice = reason
         _completion_queue.put(job)
     # The original completion may already have woken and finished a step.
-    # Ring again for this new notice, outside the job lock like _notify_completion.
+    # The memory guard records the reason BEFORE killing the process group.
+    # Never make it wait for server admission (which takes conversation_lock).
+    # Queue synchronously above so even a failed thread start leaves STEP_PRE
+    # and the step-end retry able to deliver the notice.
+    try:
+        threading.Thread(
+            target=_wake_server_for_kill_notice,
+            args=(job,),
+            name=f"shell-job-{job.id}-kill-notice",
+            daemon=True,
+        ).start()
+    except Exception:
+        logger.debug(
+            "Could not schedule background job #%s kill notice wake",
+            job.id,
+            exc_info=True,
+        )
+
+
+def _wake_server_for_kill_notice(job: BackgroundJob) -> None:
+    """Ring the late-notice doorbell without blocking the memory guard."""
     try:
         wake_server_for_completed_jobs(job.conversation_id)
     except Exception:
