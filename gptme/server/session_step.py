@@ -565,6 +565,13 @@ def _close_revoked_calls(
         # Insert all missing results and move completed siblings in one rewrite,
         # before hook context, without equality-based intermediate anchors.
         manager.map_logs(order_results)
+        # Recovery replays the branch, not its selected compacted view.
+        from ..logmanager import eventlog
+
+        manager._write_event_log(
+            eventlog.EVENT_MESSAGE_EDIT,
+            messages=manager._branches[branch].messages,
+        )
         log_dict = manager.to_dict(branches=True)
         SessionManager.add_event(
             conversation_id,

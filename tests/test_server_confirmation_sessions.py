@@ -828,6 +828,18 @@ def test_revoked_results_precede_hook_context_in_compacted_view(
             None,
         ]
         assert messages[-1].content == "hook follow-up"
+    from gptme.logmanager.eventlog import recover_messages
+
+    recovery_dir = (
+        saved.logdir if branch == "main" else saved.logdir / "branches" / branch
+    )
+    recovered = recover_messages(recovery_dir)
+    assert recovered is not None
+    assert [m.get("call_id") for m in recovered[-3:]] == [
+        "call_one",
+        "call_two",
+        None,
+    ]
 
 
 @pytest.mark.parametrize("executing", [False, True])
