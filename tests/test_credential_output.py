@@ -789,9 +789,9 @@ def test_shell_reading_code_from_pipe_is_refused(command):
         "bash 0<<EOF\necho ok\nEOF\n",
         "cat 0<<EOF\nhello\nEOF\n",
         "echo $((0<<2))",
-        "ls *.sh | parallel bash",
-        "cat list | parallel gzip",
-        "yes | parallel echo",
+        "ls *.sh | parallel --plain bash",
+        "cat list | parallel --plain gzip",
+        "yes | parallel --plain echo",
     ],
 )
 def test_pipes_that_do_not_feed_shell_code_are_allowed(command):
