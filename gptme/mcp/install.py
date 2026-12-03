@@ -408,6 +408,16 @@ def _install_claude_code(entry: dict[str, Any], scope: str) -> str:
     try:
         add({**existing, **entry})
     except InstallError as e:
+        # A failed command (notably a timeout) may already have saved the entry.
+        # Never try to restore over an entry that is actually present.
+        current = _claude_code_entry(scope)
+        if current == {**existing, **entry}:
+            return f"Updated in {where} (confirmed after command error)"
+        if current is not None:
+            raise InstallError(
+                f"{e}. An entry is still present in {where}; "
+                "left it unchanged. Inspect it before retrying."
+            ) from e
         try:
             add(existing)
         except InstallError:
@@ -438,12 +448,18 @@ def _json_path(client: str) -> Path:
     )
 
 
+def _validate_scope(client: str, scope: str) -> None:
+    if scope == "local" and client != "claude-code":
+        raise InstallError("local scope is only supported for Claude Code")
+
+
 def install(client: str, tools: str | None = None, scope: str = "user") -> str:
     """Register gptme's MCP server in ``client``; returns what was done.
 
     Running it again updates the entry, or does nothing if it is current.
     ``scope`` applies to Claude Code only.
     """
+    _validate_scope(client, scope)
     entry = _desired_entry(client, tools)
     if client == "claude-code":
         return _install_claude_code(entry, scope)
@@ -454,6 +470,7 @@ def install(client: str, tools: str | None = None, scope: str = "user") -> str:
 
 def uninstall(client: str, scope: str = "user") -> str:
     """Remove the entry :func:`install` added; returns what was done."""
+    _validate_scope(client, scope)
     if client == "claude-code":
         return _uninstall_claude_code(scope)
     if client == "codex":

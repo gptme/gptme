@@ -436,6 +436,42 @@ def test_claude_code_failed_update_restores_entry(
     assert _claude_servers(isolated_home) == before
 
 
+@pytest.mark.parametrize("installed", ["updated", "previous", "foreign"])
+def test_claude_code_failed_add_checks_actual_entry_before_restore(
+    isolated_home: Path,
+    fake_claude: Callable[[], list[list[str]]],
+    monkeypatch: pytest.MonkeyPatch,
+    installed: str,
+):
+    _install("claude-code")
+    before = _claude_servers(isolated_home)["gptme"]
+    run_claude = install._claude
+
+    def write_then_timeout(*args: str) -> None:
+        run_claude(*args)
+        if args[0] == "add-json":
+            if installed != "updated":
+                replacement = (
+                    before if installed == "previous" else {"command": "other"}
+                )
+                (isolated_home / ".claude.json").write_text(
+                    json.dumps({"mcpServers": {"gptme": replacement}})
+                )
+            raise install.InstallError("claude mcp add-json: timed out")
+
+    monkeypatch.setattr(install, "_claude", write_then_timeout)
+    result = _run("install", "--client", "claude-code", "--tools", "read")
+    assert "could not be restored" not in result.output
+    assert [c[1] for c in fake_claude()] == ["add-json", "remove", "add-json"]
+    if installed == "updated":
+        assert result.exit_code == 0, result.output
+        assert _claude_servers(isolated_home)["gptme"]["args"] == ["--tools", "read"]
+    else:
+        assert result.exit_code == 1
+        expected = before if installed == "previous" else {"command": "other"}
+        assert _claude_servers(isolated_home)["gptme"] == expected
+
+
 def test_claude_code_failed_restore_prints_entry(
     isolated_home: Path,
     fake_claude: Callable[[], list[list[str]]],
@@ -481,6 +517,27 @@ def test_missing_claude_does_not_stop_other_clients(isolated_home: Path):
     assert result.exit_code == 1
     assert "claude command was not found" in result.output
     assert _path(isolated_home, "cursor").exists()
+
+
+def test_desktop_restart_hint_survives_another_client_failure(isolated_home: Path):
+    result = _run("install", "--client", "claude-desktop", "--client", "claude-code")
+    assert result.exit_code == 1
+    assert _path(isolated_home, "claude-desktop").exists()
+    assert "Restart Claude Desktop" in result.output
+
+
+@pytest.mark.parametrize("client", ["cursor", "codex", "claude-desktop"])
+@pytest.mark.parametrize("verb", ["install", "uninstall"])
+def test_local_scope_refuses_user_wide_clients(
+    isolated_home: Path, client: str, verb: str
+):
+    _install(client)
+    path = _path(isolated_home, client)
+    before = path.read_bytes()
+    result = _run(verb, "--client", client, "--scope", "local")
+    assert result.exit_code == 1
+    assert "local scope is only supported for Claude Code" in result.output
+    assert path.read_bytes() == before
 
 
 def test_client_is_required_and_tools_not_empty(isolated_home: Path):

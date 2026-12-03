@@ -445,6 +445,8 @@ def _for_each_client(clients: tuple[str, ...], action) -> None:
     for client in dict.fromkeys(clients):
         try:
             click.echo(f"✅ {client}: {action(client)}")
+            if client == "claude-desktop":
+                click.echo("Restart Claude Desktop to pick up the change.")
         except InstallError as e:
             failed = True
             click.echo(f"❌ {client}: {e}", err=True)
@@ -462,7 +464,7 @@ def _for_each_client(clients: tuple[str, ...], action) -> None:
     help="Comma-separated list of tools to expose. Default: ask_model,search_chats "
     "for Claude Code, Codex and Cursor; the server's default set for Claude Desktop.",
 )
-def mcp_install(clients: tuple[str, ...], scope: str, tools: str | None):
+def mcp_install(clients: tuple[str, ...], scope: str, tools: str | None) -> None:
     """Register gptme's MCP server in another MCP client.
 
     Adds a server named "gptme" to the client's user configuration. Running it
@@ -476,14 +478,12 @@ def mcp_install(clients: tuple[str, ...], scope: str, tools: str | None):
     from ..mcp.install import install
 
     _for_each_client(clients, lambda client: install(client, tools, scope))
-    if "claude-desktop" in clients:
-        click.echo("Restart Claude Desktop to pick up the change.")
 
 
 @mcp.command("uninstall")
 @_client_option
 @_scope_option
-def mcp_uninstall(clients: tuple[str, ...], scope: str):
+def mcp_uninstall(clients: tuple[str, ...], scope: str) -> None:
     """Remove gptme's MCP server from another MCP client.
 
     Only removes the server named "gptme", and only if it runs gptme.
