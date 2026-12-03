@@ -1069,6 +1069,16 @@ command substitutions and shell-fed heredocs are inspected. Shell options
 are inspected only before the script/command argument, not script arguments.
 Refusal reasons and shadow logs contain a fixed description, never matched
 source text or variable values.</p>
+<p>GNU Parallel invocations require an explicit <code class="docutils literal notranslate"><span class="pre">--plain</span></code> option, for example
+<code class="docutils literal notranslate"><span class="pre">parallel</span> <span class="pre">--plain</span> <span class="pre">-j4</span> <span class="pre">gzip</span> <span class="pre">:::</span> <span class="pre">a</span> <span class="pre">b</span></code>. Without it, environment options and
+profile/config files can change how the command is read. Batching options
+(<code class="docutils literal notranslate"><span class="pre">-n</span></code>, <code class="docutils literal notranslate"><span class="pre">-N</span></code>, <code class="docutils literal notranslate"><span class="pre">-m</span></code>, <code class="docutils literal notranslate"><span class="pre">-X</span></code>, <code class="docutils literal notranslate"><span class="pre">-L</span></code>, <code class="docutils literal notranslate"><span class="pre">-l</span></code> and their long forms), column
+splitting (<code class="docutils literal notranslate"><span class="pre">-C</span></code>, <code class="docutils literal notranslate"><span class="pre">--colsep</span></code>) and multiple input sources are refused when the template runs its inputs as code
+or selects its executable from them. Ordinary data consumers such as <code class="docutils literal notranslate"><span class="pre">gzip</span></code>
+and <code class="docutils literal notranslate"><span class="pre">echo</span></code> remain supported with <code class="docutils literal notranslate"><span class="pre">--plain</span></code>. With column or transform
+replacements (<code class="docutils literal notranslate"><span class="pre">{2}</span></code>, <code class="docutils literal notranslate"><span class="pre">{.}</span></code>) or <code class="docutils literal notranslate"><span class="pre">--colsep</span></code>, a template naming a shell or
+other runner anywhere is refused, even as data. This policy does not inspect
+script files or turn GNU Parallel into a sandbox.</p>
 <p>Benign forms include <code class="docutils literal notranslate"><span class="pre">env</span> <span class="pre">NAME=value</span> <span class="pre">command</span></code>, <code class="docutils literal notranslate"><span class="pre">env</span> <span class="pre">-i</span> <span class="pre">...</span> <span class="pre">command</span></code>,
 <code class="docutils literal notranslate"><span class="pre">set</span> <span class="pre">+x</span></code>, name-only <code class="docutils literal notranslate"><span class="pre">compgen</span> <span class="pre">-e</span></code>, literal quoted documentation and heredoc
 data not used as shell code. <code class="docutils literal notranslate"><span class="pre">printenv</span> <span class="pre">NAME</span> <span class="pre">...</span></code> is allowed when every

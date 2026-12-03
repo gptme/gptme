@@ -15207,6 +15207,17 @@ are inspected only before the script/command argument, not script arguments.
 Refusal reasons and shadow logs contain a fixed description, never matched
 source text or variable values.
 
+GNU Parallel invocations require an explicit ``--plain`` option, for example
+``parallel --plain -j4 gzip ::: a b``. Without it, environment options and
+profile/config files can change how the command is read. Batching options
+(``-n``, ``-N``, ``-m``, ``-X``, ``-L``, ``-l`` and their long forms), column
+splitting (``-C``, ``--colsep``) and multiple input sources are refused when the template runs its inputs as code
+or selects its executable from them. Ordinary data consumers such as ``gzip``
+and ``echo`` remain supported with ``--plain``. With column or transform
+replacements (``{2}``, ``{.}``) or ``--colsep``, a template naming a shell or
+other runner anywhere is refused, even as data. This policy does not inspect
+script files or turn GNU Parallel into a sandbox.
+
 Benign forms include ``env NAME=value command``, ``env -i ... command``,
 ``set +x``, name-only ``compgen -e``, literal quoted documentation and heredoc
 data not used as shell code. ``printenv NAME ...`` is allowed when every
@@ -21465,7 +21476,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 312,910 source lines · 438,538 test lines · generated 2026-12-03T03:07:24+00:00
+Profile: **monorepo** · 313,253 source lines · 439,399 test lines · generated 2026-12-03T03:30:11+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21518,7 +21529,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 112,704 | 10,933 | 9% | 2026-12-03 |
+| Core | 113,047 | 10,933 | 9% | 2026-12-03 |
 | Tools | 60,899 | 0 | 0% | 2026-12-03 |
 | Web UI | 51,179 | 45,450 | 47% | 2026-12-02 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
@@ -21529,7 +21540,7 @@ Counts exclude prose and configuration files.
 | Desktop | 3,232 | 267 | 8% | 2026-12-01 |
 | docs | 472 | 0 | 0% | 2026-12-03 |
 | .github | 88 | 0 | 0% | 2026-12-02 |
-| Tests | 0 | 381,605 | 100% | 2026-12-03 |
+| Tests | 0 | 382,466 | 100% | 2026-12-03 |
 
 # Trend (weekly git samples)
 
@@ -21542,7 +21553,7 @@ Counts exclude prose and configuration files.
 | 2026-W46 | b4420fea79 | 284,215 | 365,853 | `gptme/tui/app.py` (5,447) |
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
-| 2026-W49 | 8ef4203253 | 312,910 | 438,538 | `gptme/tui/app.py` (5,873) |
+| 2026-W49 | 6086174f3c | 313,253 | 439,399 | `gptme/tui/app.py` (5,873) |
 
 
    :parser: myst_parser.parsers.docutils_
