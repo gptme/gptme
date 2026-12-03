@@ -15681,7 +15681,10 @@ without any extra setup. It reads:
 - **Claude Code**: user-scope servers in ``~/.claude.json`` (or
   ``$CLAUDE_CONFIG_DIR/.claude.json``) and local-scope servers for the current
   workspace. Servers you disabled for the project in Claude Code's ``/mcp`` are
-  skipped.
+  skipped. Project ``.mcp.json`` servers are discovered only if you enabled them
+  in the matching project record in your user-owned ``.claude.json``
+  (``enabledMcpjsonServers`` or ``enableAllProjectMcpServers``). This only allows
+  discovery; it does not approve starting them in gptme.
   Servers bundled with plugins you installed and enabled at user scope
   (``enabledPlugins`` in ``~/.claude/settings.json``) are listed as
   ``plugin_<plugin>_<server>``. Plugins enabled only by a project's
@@ -15737,6 +15740,28 @@ interactive terminal: piped input, even ``y``, cannot approve an imported
 connection. To use such a server in unattended runs, define it in gptme's own
 config.
 
+Repository ``.mcp.json`` servers require a separate human review of the raw
+repository definition before their first load. The review also shows the
+expanded launch command. Approval is pinned to the exact definition and its
+project directory; changing any definition field requires another review.
+A typed ``/mcp load`` or a prior server-client approval cannot skip this review.
+An override cannot grant trust to a repository definition: review it without
+overrides first. Even after review, every load still needs a person, so stored
+trust never enables auto-confirm or unattended execution. ``gptme-util mcp test``
+also asks separately to trust the raw definition, after its terminal-only
+connection prompt.
+
+Only the ``.mcp.json`` in the directory named by the nearest matching Claude
+Code project record is read. A nested repository file cannot inherit a parent
+record's approval. Unapproved, disabled or unsupported project entries do not
+hide your same-named user servers. Names must be 1–64 plain ASCII letters,
+digits, dots, underscores or hyphens, starting with a letter or digit. Environment
+references in repository commands, URLs or headers are rejected rather than
+expanded; args and env references are shown at review time. Relative paths run
+from the directory supplying the reviewed ``.mcp.json``, including reconnects.
+Imported provenance
+and secret hiding remain in effect after unloading a server.
+
 Some things do not carry over:
 
 - **Logins.** An HTTP server that another client signed in to with OAuth
@@ -15745,8 +15770,7 @@ Some things do not carry over:
   gptme does not read other clients' stored tokens.
 - **claude.ai connectors** (Gmail, Google Drive, ...) belong to your claude.ai
   account rather than a local config file, so they cannot be imported.
-- **Project files** a repository can ship, such as Claude Code's
-  ``.mcp.json`` or Cursor's ``.cursor/mcp.json``, are not imported. Use a
+- **Cursor project files** (``.cursor/mcp.json``) are not imported. Use a
   ``gptme.toml`` ``[mcp]`` section, which goes through project trust.
 - Plugin servers packaged as MCP bundles (``.mcpb``), or that need a plugin
   option (``${user_config.KEY}``), are skipped.
@@ -21518,7 +21542,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 315,632 source lines · 445,490 test lines · generated 2026-12-03T17:23:05+00:00
+Profile: **monorepo** · 315,987 source lines · 446,375 test lines · generated 2026-12-03T18:01:07+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21526,7 +21550,7 @@ Counts exclude prose and configuration files.
 
 | Lines | File | Group | Changes |
 |---:|---|---|---:|
-| 5,888 | `gptme/tui/app.py` | Core | 69 |
+| 5,905 | `gptme/tui/app.py` | Core | 70 |
 | 4,938 | `gptme/server/api_v2.py` | Server | 30 |
 | 4,233 | `gptme/tools/shell.py` | Tools | 39 |
 | 3,496 | `gptme/llm/llm_openai.py` | LLM | 44 |
@@ -21544,14 +21568,14 @@ Counts exclude prose and configuration files.
 
 # Over threshold
 
-- **≥ 1,500 lines** (37): `gptme/tui/app.py` (5,888), `gptme/server/api_v2.py` (4,938), `gptme/tools/shell.py` (4,233), `gptme/llm/llm_openai.py` (3,496), `webui/src/utils/api.ts` (3,140), `gptme/server/session_step.py` (3,085), `gptme/tools/computer.py` (2,968), `gptme/tools/subagent/api.py` (2,962), `gptme/tools/shell_background.py` (2,576), `gptme/acp/agent.py` (2,435), `gptme/cli/doctor.py` (2,409), `gptme/logmanager/manager.py` (2,264), `gptme/cli/util.py` (2,224), `gptme/tools/subagent/execution.py` (2,218), `gptme/llm/llm_anthropic.py` (2,213), `gptme/cli/cmd_computer.py` (2,143), `webui/src/components/ChatInput.tsx` (1,983), `webui/src/hooks/useConversation.ts` (1,936), `gptme/chat.py` (1,918), `gptme/util/gh.py` (1,905), `gptme/cli/main.py` (1,873), `gptme/tools/autocompact/resume.py` (1,824), `gptme/tools/base.py` (1,747), `webui/src/utils/smd.js` (1,728), `gptme/server/api_v2_sessions.py` (1,727), `gptme/codeblock.py` (1,704), `gptme/config/user.py` (1,679), `tauri/src-tauri/src/lib.rs` (1,669), `gptme/hooks/_credential_output.py` (1,648), `gptme/hooks/workspace_agents.py` (1,641), `gptme/tools/mcp_adapter.py` (1,638), `gptme/server/openapi_docs.py` (1,605), `gptme/tools/browser.py` (1,550), `gptme/tools/python.py` (1,547), `gptme/util/review.py` (1,514), `gptme/llm/__init__.py` (1,507), `gptme/tools/gh.py` (1,504)
-- **≥ 3,000 lines** (6): `gptme/tui/app.py` (5,888), `gptme/server/api_v2.py` (4,938), `gptme/tools/shell.py` (4,233), `gptme/llm/llm_openai.py` (3,496), `webui/src/utils/api.ts` (3,140), `gptme/server/session_step.py` (3,085)
+- **≥ 1,500 lines** (37): `gptme/tui/app.py` (5,905), `gptme/server/api_v2.py` (4,938), `gptme/tools/shell.py` (4,233), `gptme/llm/llm_openai.py` (3,496), `webui/src/utils/api.ts` (3,140), `gptme/server/session_step.py` (3,085), `gptme/tools/computer.py` (2,968), `gptme/tools/subagent/api.py` (2,962), `gptme/tools/shell_background.py` (2,576), `gptme/acp/agent.py` (2,435), `gptme/cli/doctor.py` (2,409), `gptme/logmanager/manager.py` (2,264), `gptme/cli/util.py` (2,224), `gptme/tools/subagent/execution.py` (2,218), `gptme/llm/llm_anthropic.py` (2,213), `gptme/cli/cmd_computer.py` (2,143), `webui/src/components/ChatInput.tsx` (1,983), `webui/src/hooks/useConversation.ts` (1,936), `gptme/chat.py` (1,918), `gptme/util/gh.py` (1,905), `gptme/cli/main.py` (1,873), `gptme/tools/autocompact/resume.py` (1,824), `gptme/tools/base.py` (1,749), `webui/src/utils/smd.js` (1,728), `gptme/server/api_v2_sessions.py` (1,727), `gptme/tools/mcp_adapter.py` (1,716), `gptme/codeblock.py` (1,704), `gptme/config/user.py` (1,679), `tauri/src-tauri/src/lib.rs` (1,669), `gptme/hooks/_credential_output.py` (1,648), `gptme/hooks/workspace_agents.py` (1,641), `gptme/server/openapi_docs.py` (1,605), `gptme/tools/browser.py` (1,550), `gptme/tools/python.py` (1,547), `gptme/util/review.py` (1,514), `gptme/llm/__init__.py` (1,507), `gptme/tools/gh.py` (1,504)
+- **≥ 3,000 lines** (6): `gptme/tui/app.py` (5,905), `gptme/server/api_v2.py` (4,938), `gptme/tools/shell.py` (4,233), `gptme/llm/llm_openai.py` (3,496), `webui/src/utils/api.ts` (3,140), `gptme/server/session_step.py` (3,085)
 
 # Hotspots (size × churn)
 
 | Score | Lines | Changes | File |
 |---:|---:|---:|---|
-| 49263 | 5,888 | 69 | `gptme/tui/app.py` |
+| 49756 | 5,905 | 70 | `gptme/tui/app.py` |
 | 27494 | 4,938 | 30 | `gptme/server/api_v2.py` |
 | 26772 | 4,233 | 39 | `gptme/tools/shell.py` |
 | 23452 | 3,496 | 44 | `gptme/llm/llm_openai.py` |
@@ -21571,8 +21595,8 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 114,617 | 10,988 | 9% | 2026-12-03 |
-| Tools | 61,245 | 0 | 0% | 2026-12-03 |
+| Core | 114,841 | 10,988 | 9% | 2026-12-03 |
+| Tools | 61,376 | 0 | 0% | 2026-12-03 |
 | Web UI | 51,239 | 45,610 | 47% | 2026-12-03 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
 | Server | 22,841 | 0 | 0% | 2026-12-03 |
@@ -21582,7 +21606,7 @@ Counts exclude prose and configuration files.
 | Desktop | 3,232 | 267 | 8% | 2026-12-01 |
 | docs | 472 | 0 | 0% | 2026-12-03 |
 | .github | 88 | 0 | 0% | 2026-12-02 |
-| Tests | 0 | 388,342 | 100% | 2026-12-03 |
+| Tests | 0 | 389,227 | 100% | 2026-12-03 |
 
 # Trend (weekly git samples)
 
@@ -21595,7 +21619,7 @@ Counts exclude prose and configuration files.
 | 2026-W46 | b4420fea79 | 284,215 | 365,853 | `gptme/tui/app.py` (5,447) |
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
-| 2026-W49 | e91f464356 | 315,632 | 445,490 | `gptme/tui/app.py` (5,888) |
+| 2026-W49 | 42e7c9dd39 | 315,987 | 446,375 | `gptme/tui/app.py` (5,905) |
 
 
    :parser: myst_parser.parsers.docutils_

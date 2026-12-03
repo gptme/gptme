@@ -746,7 +746,10 @@ without any extra setup. It reads:</p>
 <li><p><strong>Claude Code</strong>: user-scope servers in <code class="docutils literal notranslate"><span class="pre">~/.claude.json</span></code> (or
 <code class="docutils literal notranslate"><span class="pre">$CLAUDE_CONFIG_DIR/.claude.json</span></code>) and local-scope servers for the current
 workspace. Servers you disabled for the project in Claude Code’s <code class="docutils literal notranslate"><span class="pre">/mcp</span></code> are
-skipped.
+skipped. Project <code class="docutils literal notranslate"><span class="pre">.mcp.json</span></code> servers are discovered only if you enabled them
+in the matching project record in your user-owned <code class="docutils literal notranslate"><span class="pre">.claude.json</span></code>
+(<code class="docutils literal notranslate"><span class="pre">enabledMcpjsonServers</span></code> or <code class="docutils literal notranslate"><span class="pre">enableAllProjectMcpServers</span></code>). This only allows
+discovery; it does not approve starting them in gptme.
 Servers bundled with plugins you installed and enabled at user scope
 (<code class="docutils literal notranslate"><span class="pre">enabledPlugins</span></code> in <code class="docutils literal notranslate"><span class="pre">~/.claude/settings.json</span></code>) are listed as
 <code class="docutils literal notranslate"><span class="pre">plugin_&lt;plugin&gt;_&lt;server&gt;</span></code>. Plugins enabled only by a project’s
@@ -799,6 +802,26 @@ pressing Enter or supplying no input does not start it. This requires an
 interactive terminal: piped input, even <code class="docutils literal notranslate"><span class="pre">y</span></code>, cannot approve an imported
 connection. To use such a server in unattended runs, define it in gptme’s own
 config.</p>
+<p>Repository <code class="docutils literal notranslate"><span class="pre">.mcp.json</span></code> servers require a separate human review of the raw
+repository definition before their first load. The review also shows the
+expanded launch command. Approval is pinned to the exact definition and its
+project directory; changing any definition field requires another review.
+A typed <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">load</span></code> or a prior server-client approval cannot skip this review.
+An override cannot grant trust to a repository definition: review it without
+overrides first. Even after review, every load still needs a person, so stored
+trust never enables auto-confirm or unattended execution. <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">test</span></code>
+also asks separately to trust the raw definition, after its terminal-only
+connection prompt.</p>
+<p>Only the <code class="docutils literal notranslate"><span class="pre">.mcp.json</span></code> in the directory named by the nearest matching Claude
+Code project record is read. A nested repository file cannot inherit a parent
+record’s approval. Unapproved, disabled or unsupported project entries do not
+hide your same-named user servers. Names must be 1–64 plain ASCII letters,
+digits, dots, underscores or hyphens, starting with a letter or digit. Environment
+references in repository commands, URLs or headers are rejected rather than
+expanded; args and env references are shown at review time. Relative paths run
+from the directory supplying the reviewed <code class="docutils literal notranslate"><span class="pre">.mcp.json</span></code>, including reconnects.
+Imported provenance
+and secret hiding remain in effect after unloading a server.</p>
 <p>Some things do not carry over:</p>
 <ul class="simple">
 <li><p><strong>Logins.</strong> An HTTP server that another client signed in to with OAuth
@@ -807,8 +830,7 @@ through gptme’s own OAuth flow (see <em>OAuth for HTTP servers</em> below) the
 gptme does not read other clients’ stored tokens.</p></li>
 <li><p><strong>claude.ai connectors</strong> (Gmail, Google Drive, …) belong to your claude.ai
 account rather than a local config file, so they cannot be imported.</p></li>
-<li><p><strong>Project files</strong> a repository can ship, such as Claude Code’s
-<code class="docutils literal notranslate"><span class="pre">.mcp.json</span></code> or Cursor’s <code class="docutils literal notranslate"><span class="pre">.cursor/mcp.json</span></code>, are not imported. Use a
+<li><p><strong>Cursor project files</strong> (<code class="docutils literal notranslate"><span class="pre">.cursor/mcp.json</span></code>) are not imported. Use a
 <code class="docutils literal notranslate"><span class="pre">gptme.toml</span></code> <code class="docutils literal notranslate"><span class="pre">[mcp]</span></code> section, which goes through project trust.</p></li>
 <li><p>Plugin servers packaged as MCP bundles (<code class="docutils literal notranslate"><span class="pre">.mcpb</span></code>), or that need a plugin
 option (<code class="docutils literal notranslate"><span class="pre">${user_config.KEY}</span></code>), are skipped.</p></li>
