@@ -74,6 +74,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# An ACP subagent's prompt is written by a model but arrives like a user's, so a
+# "/mcp load" in it would pass for a person starting an imported MCP server.
+_ACP_SUBAGENT_ENV = {"GPTME_MCP_IMPORT": "0"}
+
 
 _CALLER = object()
 
@@ -1170,6 +1174,7 @@ def subagent(
                         workspace=workspace,
                         command=acp_command,
                         auto_confirm=True,
+                        env=_ACP_SUBAGENT_ENV,
                         on_update=on_update,
                     )
                     try:
@@ -2262,6 +2267,7 @@ def subagent_continue(
                             workspace=workspace,
                             command=sa.acp_command or "gptme-acp",
                             auto_confirm=True,
+                            env=_ACP_SUBAGENT_ENV,
                             on_update=on_update,
                         ) as client:
                             await client.load_session(acp_session_id, cwd=workspace)

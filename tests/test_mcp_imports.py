@@ -380,7 +380,7 @@ def test_load_imported_server(isolated_home: Path):
         patch("gptme.tools.mcp_adapter.set_config"),
         patch("gptme.mcp.client.MCPClient", return_value=client),
     ):
-        result = load_mcp_server("theirs")
+        result = load_mcp_server("theirs", human_approved=True)
 
     assert "Successfully loaded" in result, result
     client.connect.assert_called_once_with("theirs")
@@ -528,7 +528,7 @@ def test_failed_load_does_not_mark_imported(isolated_home: Path):
         patch("gptme.tools.mcp_adapter.set_config"),
         patch("gptme.mcp.client.MCPClient", return_value=client),
     ):
-        result = load_mcp_server("flaky")
+        result = load_mcp_server("flaky", human_approved=True)
     assert "Successfully loaded" not in result
     assert not was_imported("flaky")
 
@@ -619,7 +619,7 @@ def test_failed_imported_load_scrubs_error(isolated_home: Path):
         patch("gptme.tools.mcp_adapter.set_config"),
         patch("gptme.mcp.client.MCPClient", return_value=client),
     ):
-        result = load_mcp_server("h")
+        result = load_mcp_server("h", human_approved=True)
     assert "Failed to load server 'h'" in result
     assert "supersekrit" not in result
     assert "host.example" in result
@@ -843,7 +843,7 @@ def test_errors_after_load_are_scrubbed(
     ):
         getattr(client, method).side_effect = error
     with _session(config), patch("gptme.mcp.client.MCPClient", return_value=client):
-        assert "Successfully loaded" in load_mcp_server("h")
+        assert "Successfully loaded" in load_mcp_server("h", human_approved=True)
         result = call(config)
 
     assert "401 Unauthorized" in result
@@ -856,11 +856,11 @@ def test_reload_after_unload_still_scrubs(isolated_home: Path):
     client = MagicMock()
     client.connect.return_value = (MagicMock(tools=[]), MagicMock())
     with _session(config), patch("gptme.mcp.client.MCPClient", return_value=client):
-        load_mcp_server("h")
+        load_mcp_server("h", human_approved=True)
         unload_mcp_server("h")
         # the definition now comes from config.mcp, not from discovery
         client.connect.side_effect = RuntimeError("token supersekrit expired")
-        result = load_mcp_server("h")
+        result = load_mcp_server("h", human_approved=True)
 
     assert "Failed to load server 'h'" in result
     assert "supersekrit" not in result
@@ -938,7 +938,7 @@ def test_real_http_load_failure_does_not_leak(
     with _fake_mcp_server(init_status=status) as url:
         config = _imported_http(isolated_home, url)
         with _session(config):
-            result = load_mcp_server("h")
+            result = load_mcp_server("h", human_approved=True)
 
     assert "Failed to load server 'h'" in result
     assert "sekrit" not in result
@@ -953,7 +953,7 @@ def test_real_tool_error_does_not_leak(
     with _fake_mcp_server(as_result=as_result) as url:
         config = _imported_http(isolated_home, url)
         with _session(config):
-            assert "Successfully loaded" in load_mcp_server("h")
+            assert "Successfully loaded" in load_mcp_server("h", human_approved=True)
             result = _call_tool(config)
             unload_mcp_server("h")
 
@@ -1265,13 +1265,12 @@ def test_advertised_commands_run_through_execute_mcp(isolated_home: Path):
     with (
         patch("gptme.config.get_config", return_value=config),
         patch("gptme.tools.mcp_adapter.get_config", return_value=config),
-        patch("gptme.tools.mcp.confirm", return_value=True),
         patch("gptme.tools.mcp.load_mcp_server", return_value="loaded") as loader,
     ):
         loaded = list(execute_mcp(load.replace("<name>", "srv00"), [], None))
         listed = list(execute_mcp(list_, [], None))
 
-    loader.assert_called_once_with("srv00", None)
+    loader.assert_called_once_with("srv00", None, human_approved=False)
     assert loaded[0].content == "loaded"
     assert "srv24" in listed[0].content
     assert "Unknown MCP command" not in listed[0].content

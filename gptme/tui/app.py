@@ -2209,14 +2209,14 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
                 )
 
     def action_confirm(self) -> None:
-        self.dismiss(ConfirmationResult.confirm())
+        self.dismiss(ConfirmationResult.confirm(human=True))
 
     def action_skip(self) -> None:
         self.dismiss(ConfirmationResult.skip("Declined by user"))
 
     def action_auto(self) -> None:
         cast("GptmeApp", self.app).auto_confirm = True
-        self.dismiss(ConfirmationResult.confirm())
+        self.dismiss(ConfirmationResult.confirm(human=True))
 
 
 class UrlConfirmScreen(DialogScreen[list[str]]):
@@ -4731,7 +4731,7 @@ class GptmeApp(App):
                     with skill_invocation_owner(
                         self.manager.logdir, self._skill_session_id
                     ):
-                        return execute_cmd(msg, self.manager)
+                        return execute_cmd(msg, self.manager, from_user=True)
 
                 handled = self._chat_ctx.run(execute_owned_command)
         except SystemExit:  # /exit

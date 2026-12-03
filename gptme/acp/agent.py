@@ -1391,7 +1391,7 @@ class GptmeAgent:
         response_msgs: list[Message] = []
         try:
             with contextlib.redirect_stdout(captured):
-                for resp in handle_cmd(msg.content, log):
+                for resp in handle_cmd(msg.content, log, from_user=True):
                     log.append(resp)
                     response_msgs.append(resp)
         except Exception as e:
