@@ -934,3 +934,32 @@ def test_live_unregistered_generation_reports_generation_in_progress(client, app
     )
     assert response.status_code == 409
     assert response.json["error"] == "Generation already in progress"
+
+
+@pytest.mark.parametrize("state", ["pending", "executing", "cleanup"])
+def test_transcript_waits_for_native_tool_turn(client, approval, state):
+    """Voice turns must not displace a call before interrupt can answer it."""
+    from gptme.logmanager import LogManager
+
+    conversation_id, owner, viewer, tool_id = approval
+    if state != "pending":
+        owner.pending_tools.clear()
+    if state == "executing":
+        owner._executing_tools.add(tool_id)
+        owner._executing_tool_epochs[tool_id] = owner.step_seq
+    elif state == "cleanup":
+        owner._failed_cleanup_branches.add("main")
+    before = len(LogManager.load(conversation_id, lock=False).log.messages)
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}/transcript",
+        json={
+            "turns": [
+                {"role": "user", "text": "voice question"},
+                {"role": "assistant", "text": "voice answer"},
+            ],
+            "call_metadata": {"call_sid": "test-voice-call"},
+        },
+    )
+    assert response.status_code == 409
+    assert response.json["retry"] is True
+    assert len(LogManager.load(conversation_id, lock=False).log.messages) == before

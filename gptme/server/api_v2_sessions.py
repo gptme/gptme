@@ -1522,11 +1522,13 @@ def api_conversation_transcript(conversation_id: str):
         )
 
     with SessionManager.conversation_lock(conversation_id):
-        # A running step or command holds its own copy of the log and would
-        # overwrite turns appended underneath it; the caller retries after it.
-        if SessionManager.conversation_generating(
-            conversation_id
-        ) or SessionManager.command_is_active(conversation_id):
+        # A running step or command holds its own copy of the log. Pending,
+        # executing or unclosed native calls must also keep their results next
+        # to their assistant turn; the voice caller retries once it is closed.
+        if SessionManager._conversation_busy(
+            conversation_id,
+            SessionManager.get_sessions_for_conversation(conversation_id),
+        ):
             return (
                 flask.jsonify(
                     {"error": "generation in progress, retry later", "retry": True}
