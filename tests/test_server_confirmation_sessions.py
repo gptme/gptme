@@ -404,3 +404,86 @@ def test_revoked_native_call_is_answered_before_the_next_turn(client, fails):
     ]
     assert [kind for _, kind in blocks] == ["tool_use", "tool_result"]
     assert blocks[1][0] == blocks[0][0] + 1
+
+
+@pytest.mark.parametrize("branch", ["main", "alternate"])
+@pytest.mark.parametrize("interrupt_at", ["generation_post", "auto_name"])
+def test_interrupt_answers_native_call_before_registration(
+    client, interrupt_at, branch
+):
+    """Saved calls must be answered even while post-generation work blocks."""
+    from gptme.config import ChatConfig
+    from gptme.hooks import HookType
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.server.session_step import step
+    from gptme.tools.base import unanswered_call_ids
+
+    conversation_id = f"unregistered-{uuid.uuid4().hex[:8]}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "Test"}
+    )
+    assert response.status_code == 200
+    session = SessionManager.get_session(response.json["session_id"])
+    assert session is not None
+    manager = LogManager.load(conversation_id, lock=False)
+    manager.branch(branch)
+    manager.append(Message("user", "run it"))
+    manager.write()
+    config = ChatConfig.load_or_create(manager.logdir, ChatConfig())
+    config.tool_format = "tool"
+    config.save()
+    session.generating = True
+
+    def interrupt(*args, **kwargs):
+        assert not session.pending_tools
+        assert not session._executing_tools
+        saved = LogManager.load(conversation_id, branch=branch, lock=False)
+        assert unanswered_call_ids(saved.log.messages) == ["call_gap"]
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/interrupt",
+            json={"session_id": session.id},
+        )
+        assert response.status_code == 200
+        saved = LogManager.load(conversation_id, branch=branch, lock=False)
+        assert unanswered_call_ids(saved.log.messages) == []
+        saved.append(Message("user", "never mind"))
+        saved.append(Message("assistant", "ok"))
+
+    def hooks(hook_type, *args, **kwargs):
+        if interrupt_at == "generation_post" and hook_type == HookType.GENERATION_POST:
+            interrupt()
+        return []
+
+    with (
+        patch("gptme.server.session_step.prepare_execution_environment"),
+        patch("gptme.server.session_step.trigger_hook", side_effect=hooks),
+        patch(
+            "gptme.server.session_step._chat_complete",
+            return_value=('@shell(call_gap): {"command": "echo gap"}', None),
+        ),
+        patch(
+            "gptme.server.session_step._try_auto_name_and_notify",
+            side_effect=interrupt if interrupt_at == "auto_name" else None,
+        ),
+        patch("gptme.server.session_step.start_tool_execution") as execute,
+    ):
+        step(
+            conversation_id,
+            session,
+            "anthropic/claude-sonnet-4-5",
+            manager.workspace,
+            branch=branch,
+            stream=False,
+            auto_confirm=True,
+        )
+    execute.assert_not_called()
+    assert session.last_error is None
+    assert session.interrupted
+    assert not session.pending_tools
+    assert session._unregistered_tool_branch is None
+    messages = LogManager.load(conversation_id, branch=branch, lock=False).log.messages
+    assert unanswered_call_ids(messages) == []
+    assert sum(m.call_id == "call_gap" for m in messages) == 1
+    assert messages[-3].call_id == "call_gap"
+    assert [m.content for m in messages[-2:]] == ["never mind", "ok"]

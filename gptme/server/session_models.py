@@ -175,6 +175,9 @@ class ConversationSession(BaseSession):
     events: list[EventType] = field(default_factory=list)
     _events_offset: int = 0  # number of events trimmed from front of list
     pending_tools: dict[str, ToolExecution] = field(default_factory=dict)
+    # Saved reply whose calls are not registered yet (post-generation hooks and
+    # auto-naming may block). Guard with step_lock, like reply commit/registration.
+    _unregistered_tool_branch: str | None = None
     # Tools that have been popped from pending_tools but not yet written their
     # results. Used to prevent the continuation step from starting before all
     # concurrent tool threads have finished writing.

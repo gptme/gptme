@@ -1690,6 +1690,7 @@ def api_conversation_interrupt(conversation_id: str):
                     sess.generating
                     or sess.pending_tools
                     or sess._executing_tools
+                    or sess._unregistered_tool_branch is not None
                     or has_elicitation
                 )
                 if active:
@@ -1710,6 +1711,9 @@ def api_conversation_interrupt(conversation_id: str):
                     # when a later explicit /step clears the boolean marker.
                     sess.step_seq += 1
                     sess.finish_skill_turn("abandoned")
+                    if sess._unregistered_tool_branch is not None:
+                        revoked_branches.add(sess._unregistered_tool_branch)
+                        sess._unregistered_tool_branch = None
                     revoked_branches.update(
                         t.branch for t in sess.pending_tools.values()
                     )

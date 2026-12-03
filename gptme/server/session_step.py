@@ -1935,6 +1935,10 @@ def step(
         with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq != my_step_seq or session.interrupted:
                 raise InterruptedError("Epoch replaced before reply commit")
+            # Interrupt must find saved calls even before post-generation hooks
+            # and auto-naming finish and pending_tools is populated below.
+            if tooluses:
+                session._unregistered_tool_branch = branch
             _append_and_notify(manager, session, msg)
 
         # Trigger GENERATION_POST hooks (as the CLI loop does after `reply()`).
@@ -2046,6 +2050,8 @@ def step(
                         session.auto_confirm_count -= 1
                     if first_auto_id is None:
                         first_auto_id = tool_id
+
+            session._unregistered_tool_branch = None
 
         # A tool-free response ends the invocation only after prior tools have
         # drained. TURN_POST and generation_complete happen before this boundary.
