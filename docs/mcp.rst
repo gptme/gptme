@@ -73,6 +73,70 @@ parameter values — are redacted). Declining or
 supplying no input skips the connection; ``mcp test`` exits unsuccessfully. Connecting to a stdio server runs its configured command,
 so approve only project servers you trust.
 
+Servers from other MCP clients
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If you already configured MCP servers in another client, gptme finds them
+without any extra setup. It reads:
+
+- **Claude Code**: user-scope servers in ``~/.claude.json`` (or
+  ``$CLAUDE_CONFIG_DIR/.claude.json``) and local-scope servers for the current
+  workspace. Servers you disabled for the project in Claude Code's ``/mcp`` are
+  skipped.
+  Servers bundled with plugins you installed and enabled at user scope
+  (``enabledPlugins`` in ``~/.claude/settings.json``) are listed as
+  ``plugin_<plugin>_<server>``. Plugins enabled only by a project's
+  ``.claude/settings.json`` are not imported, so a repository cannot add one.
+- **Codex**: ``[mcp_servers]`` in ``~/.codex/config.toml`` (or ``$CODEX_HOME``),
+  including ``bearer_token_env_var`` and ``env_http_headers``.
+- **Cursor**: ``~/.cursor/mcp.json``.
+- **Claude Desktop**: ``claude_desktop_config.json`` in the platform config
+  directory.
+
+These servers are **discovered, not started**. They never connect when gptme
+starts; they are listed by ``/mcp list`` and ``gptme-util mcp list`` with the
+file they came from, and connect only when you load one with
+``/mcp load <name>`` (which also works when ``[mcp] enabled = false``) or check
+it with ``gptme-util mcp test <name>``. ``gptme-util mcp list --json`` is the
+machine-readable form: names, types and sources only, no commands, env,
+headers or URLs, and it does not connect. A server defined in gptme's own config
+always wins over one with the same name from another client, and gptme's own
+MCP server is never imported into itself. Imported entries are kept in memory
+only: gptme does not copy them, or any secrets in their ``env`` or
+``headers``, into its config or conversation files.
+
+At session start the agent is told the *names* (and source client) of up to 20
+imported servers, so it knows it can ``/mcp load`` one on demand. These are
+serialized as untrusted JSON metadata in a separate user-role message, not as
+system instructions. Entries longer than 512 serialized characters are omitted
+rather than renamed; ``/mcp list`` shows the remaining servers. Commands, URLs
+and env are never included.
+
+Some things do not carry over:
+
+- **Logins.** An HTTP server that another client signed in to with OAuth
+  (for example one added with ``claude mcp add --transport http``) goes
+  through gptme's own OAuth flow (see *OAuth for HTTP servers* below) the first time it is loaded.
+  gptme does not read other clients' stored tokens.
+- **claude.ai connectors** (Gmail, Google Drive, ...) belong to your claude.ai
+  account rather than a local config file, so they cannot be imported.
+- **Project files** a repository can ship, such as Claude Code's
+  ``.mcp.json`` or Cursor's ``.cursor/mcp.json``, are not imported. Use a
+  ``gptme.toml`` ``[mcp]`` section, which goes through project trust.
+- Plugin servers packaged as MCP bundles (``.mcpb``), or that need a plugin
+  option (``${user_config.KEY}``), are skipped.
+- WebSocket servers and ``headersHelper`` are not supported yet.
+
+Set ``GPTME_MCP_IMPORT`` (environment, or ``MCP_IMPORT`` under ``[env]`` in
+``config.toml``) to control this: ``0`` turns importing off, ``1`` (or unset)
+imports from every client, and a
+comma-separated list such as ``claude-code,codex`` limits it to those clients
+(``claude-code``, ``codex``, ``cursor``, ``claude-desktop``).
+
+Note that the per-server ``enabled = false`` setting works the same way for
+gptme's own servers: a disabled server does not connect at startup, and
+``/mcp load <name>`` starts it on demand.
+
 Management Tool
 ---------------
 
@@ -250,6 +314,9 @@ gptme provides CLI commands to manage and test your MCP servers:
     # List all configured MCP servers and check their health
     gptme-util mcp list
 
+    # JSON listing of configured and imported servers (no connection tests)
+    gptme-util mcp list --json
+
     # Test connection to a specific server
     gptme-util mcp test server-name
 
@@ -263,7 +330,7 @@ gptme as an MCP Server
 
 gptme can expose its own tools (shell, Python REPL, file read/save, browser, etc.) as an MCP server so that Claude Desktop, Cursor, and other MCP clients can use them directly.
 
-Quick start for Claude Desktop — add to ``~/.claude/claude_desktop_config.json``:
+Quick start for Claude Desktop — add to ``claude_desktop_config.json`` (``~/Library/Application Support/Claude/`` on macOS, ``%APPDATA%\Claude`` on Windows):
 
 .. code-block:: json
 

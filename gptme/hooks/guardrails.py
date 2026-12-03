@@ -328,9 +328,34 @@ def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool]]:
                 yield spelling, is_operand
 
 
+# `$(< file)` and `` `< file` `` read a file without a command word. Inside a
+# double-quoted string the whole substitution is one shell word, so the token
+# scan below never sees the path as its own operand.
+_SUBSTITUTION_READ = re.compile(
+    r"(?:\$\(|`)\s*<\s*((?:\"[^\"]*\"|'[^']*'|[^\s)`\"'])+)"
+)
+
+
+def _substitution_read_secret(cmd: str, workspace: Path | None) -> str | None:
+    import shlex
+
+    for match in _SUBSTITUTION_READ.finditer(cmd):
+        operand = match.group(1)
+        try:
+            token = shlex.split(operand)[0]
+        except (ValueError, IndexError):
+            token = operand.strip("'\"")
+        if _is_secret_path(token, workspace) or _links_to_secret(token, workspace):
+            return operand
+    return None
+
+
 def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | None:
     """Return the first token in ``cmd`` that looks like a secret path, or None."""
     import shlex
+
+    if read := _substitution_read_secret(cmd, workspace):
+        return read
 
     try:
         # punctuation_chars splits shell operators glued to a word, so
@@ -813,6 +838,33 @@ def guardrail_hook(
     if mode == "off":
         return None
 
+    try:
+        block_reason = _tool_block_reason(tool_use, preview, workspace)
+    except Exception:
+        # The hook registry logs and skips a raising hook, which would let the
+        # call through. A policy that cannot evaluate a call must not allow it.
+        logger.exception("Guardrail check failed")
+        block_reason = "guardrail check failed internally (fail closed)"
+
+    if block_reason is None:
+        return None  # Allow — fall through to next hook
+
+    if mode == "shadow":
+        logger.warning("Guardrail (shadow): would block — %s", block_reason)
+        return None  # Shadow mode: log but don't actually block
+
+    # Enforce mode — policy_block_message logs the block once at WARNING
+    message = f"Blocked by guardrail: {block_reason}"
+    if tool_use.tool == "shell":
+        from ..tools.shell_validation import format_denial  # fmt: skip
+
+        message = format_denial(message)
+    return ConfirmationResult.skip(policy_block_message("guardrail", message).content)
+
+
+def _tool_block_reason(
+    tool_use: "ToolUse", preview: str | None, workspace: Path | None
+) -> str | None:
     block_reason: str | None = None
 
     if tool_use.tool == "shell":
@@ -839,20 +891,7 @@ def guardrail_hook(
     elif tool_use.tool in _RAG_INDEX_TOOLS:
         block_reason = _rag_index_secret_path_reason(tool_use, preview)
 
-    if block_reason is None:
-        return None  # Allow — fall through to next hook
-
-    if mode == "shadow":
-        logger.warning("Guardrail (shadow): would block — %s", block_reason)
-        return None  # Shadow mode: log but don't actually block
-
-    # Enforce mode — policy_block_message logs the block once at WARNING
-    message = f"Blocked by guardrail: {block_reason}"
-    if tool_use.tool == "shell":
-        from ..tools.shell_validation import format_denial  # fmt: skip
-
-        message = format_denial(message)
-    return ConfirmationResult.skip(policy_block_message("guardrail", message).content)
+    return block_reason
 
 
 def guardrail_pre_hook(
@@ -891,16 +930,21 @@ def guardrail_pre_hook(
     ):
         return
 
-    if tool_use.tool == "read":
-        block_reason = _read_secret_path_reason(tool_use)
-    elif tool_use.tool in _FILE_PATH_TOOLS:
-        block_reason = _file_tool_secret_path_reason(tool_use)
-    elif tool_use.tool == "patch_many":
-        block_reason = _patch_many_secret_path_reason(tool_use)
-    elif tool_use.tool in _RAG_INDEX_TOOLS:
-        block_reason = _rag_index_secret_path_reason(tool_use)
-    else:
-        block_reason = _tmux_block_reason(tool_use)
+    try:
+        if tool_use.tool == "read":
+            block_reason = _read_secret_path_reason(tool_use)
+        elif tool_use.tool in _FILE_PATH_TOOLS:
+            block_reason = _file_tool_secret_path_reason(tool_use)
+        elif tool_use.tool == "patch_many":
+            block_reason = _patch_many_secret_path_reason(tool_use)
+        elif tool_use.tool in _RAG_INDEX_TOOLS:
+            block_reason = _rag_index_secret_path_reason(tool_use)
+        else:
+            block_reason = _tmux_block_reason(tool_use)
+    except Exception:
+        # The registry logs and skips a raising hook, which would allow the call.
+        logger.exception("Guardrail check failed")
+        block_reason = "guardrail check failed internally (fail closed)"
     if block_reason is None:
         return
 

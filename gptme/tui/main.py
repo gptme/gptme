@@ -1,10 +1,16 @@
 """Entry point for the gptme TUI (``gptme-tui``)."""
 
+import atexit
 import logging
 import os
+import signal
 import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import click
 
@@ -83,6 +89,177 @@ def _print_history(manager: LogManager, limit: int = 50) -> None:
             msg, show_thinking=show_thinking, highlight=highlight
         ):
             console.print(renderable)
+
+
+# Ctrl+C presses this soon after the TUI quits are treated as reflexive and
+# ignored; a later press means shutdown is stuck and ends the process.
+SHUTDOWN_SIGINT_GRACE_S = 2.0
+
+_exit_handler_registered = False
+# When session-end cleanup last finished, and whether Python's atexit phase
+# has begun. The shutdown hook acts only if the interpreter starts exiting
+# within _EXIT_HOOK_WINDOW_S of cleanup (the standalone command); a host
+# that called main() in-process and kept running owns its own exit.
+_session_cleanup_ended: float | None = None
+_atexit_started = False
+_EXIT_HOOK_WINDOW_S = 5.0
+
+
+def _mark_atexit_started() -> None:
+    global _atexit_started
+    _atexit_started = True
+
+
+def _note_interrupted() -> None:
+    """Tell the user, best effort: stderr may be a broken pipe or closed, and
+    the exit that follows must happen regardless."""
+    try:
+        print("\nInterrupted during shutdown.", file=sys.stderr, flush=True)
+    except Exception:
+        pass
+
+
+def _shutdown_sigint_handler(*, hard: bool) -> Callable[[int, object], None]:
+    """A SIGINT handler that ignores presses within the grace period.
+
+    A later press during session-end cleanup raises ``SystemExit(130)``, so
+    ``finally`` blocks and atexit cleanup still run. During interpreter
+    shutdown (``hard``: installed before Python joins leftover threads, when
+    atexit callbacks have *not* run yet) an exception would only print
+    "Exception ignored in ...". There a late press runs the atexit callbacks
+    itself, flushes stdio and exits; a further press while that cleanup is
+    stuck exits at once, without touching stdio.
+    """
+    start = time.monotonic()
+    exiting = False
+
+    def handler(signum: int, frame: object) -> None:
+        nonlocal exiting
+        if time.monotonic() - start < SHUTDOWN_SIGINT_GRACE_S:
+            return
+        if not hard:
+            _note_interrupted()
+            raise SystemExit(130)
+        if not exiting:
+            exiting = True
+            _note_interrupted()
+            # Run atexit cleanup (locks, child processes, log flushes) only if
+            # Python has not started it: re-entering would rerun callbacks
+            # that already finished and the one that is stuck.
+            if not _atexit_started:
+                try:
+                    atexit._run_exitfuncs()
+                except BaseException:
+                    pass
+            # Flushing can block (a worker holding stdout's lock on a stuck
+            # pipe); only this first press does it. Any further press skips
+            # straight to the exit below, so there is always a way out.
+            for stream in (sys.stdout, sys.stderr):
+                try:
+                    stream.flush()
+                except Exception:
+                    pass
+        os._exit(130)
+
+    return handler
+
+
+def _quiet_sigint_at_exit() -> None:
+    ended = _session_cleanup_ended
+    if ended is None or time.monotonic() - ended > _EXIT_HOOK_WINDOW_S:
+        return  # a host kept running after main(); leave its handler alone
+    if not _atexit_started:
+        # atexit runs callbacks last-in first-out, so this marker runs first
+        # once the atexit phase begins.
+        atexit.register(_mark_atexit_started)
+    try:
+        signal.signal(signal.SIGINT, _shutdown_sigint_handler(hard=True))
+    except ValueError:  # atexit from a non-main thread; leave as is
+        pass
+
+
+def _register_shutdown_hook(fn: Callable[[], None]) -> None:
+    """Run ``fn`` when the interpreter starts shutting down.
+
+    Python joins non-daemon threads (a generation thread outliving the app,
+    subagent workers) *before* running atexit callbacks, so an atexit hook
+    would leave that wait unprotected. threading's private hook runs before
+    the join; concurrent.futures relies on it the same way.
+    """
+    register = getattr(threading, "_register_atexit", None)
+    if register is not None:
+        try:
+            register(fn)
+            return
+        except RuntimeError:  # interpreter already shutting down
+            pass
+    atexit.register(fn)
+    # Registered after fn, so it runs before fn (last-in first-out): by the
+    # time fn installs its handler, the atexit phase is known to be running.
+    atexit.register(_mark_atexit_started)
+
+
+def _handing_back_sigint(previous: Any, start: float) -> Callable[[int, Any], None]:
+    """A handler that finishes the grace period, then hands Ctrl+C back.
+
+    Installed when session-end cleanup is over. Restoring ``previous``
+    outright would leave the rest of a normal exit (``sys.exit`` unwinding up
+    to the interpreter's shutdown hook) unprotected; this keeps ignoring
+    reflexive presses until the grace period ends, then reinstalls
+    ``previous`` and lets it handle the press, so in-process callers of
+    ``main()`` get their own Ctrl+C behavior back.
+    """
+
+    if previous is None:
+        # Installed outside Python (a C extension, an embedding host): it
+        # can't be reinstalled from here, so fall back to the default action.
+        previous = signal.SIG_DFL
+
+    def handler(signum: int, frame: Any) -> None:
+        if time.monotonic() - start < SHUTDOWN_SIGINT_GRACE_S:
+            return
+        signal.signal(signal.SIGINT, previous)
+        if callable(previous):
+            previous(signum, frame)
+        elif previous != signal.SIG_IGN:  # SIG_DFL or unknown: default action
+            os.kill(os.getpid(), signal.SIGINT)
+
+    return handler
+
+
+@contextmanager
+def _quiet_sigint_during_shutdown() -> Iterator[None]:
+    """Keep extra Ctrl+C presses from breaking gptme-tui's shutdown.
+
+    While the app runs, Textual reads Ctrl+C as a key. Once ``app.run()``
+    returns the terminal is back in cooked mode, so the extra presses people
+    make while quitting raise KeyboardInterrupt in teardown: session-end hooks
+    get cut short, and during interpreter shutdown Python prints an
+    "Exception ignored in WeakSet._remove" traceback.
+
+    Inside the block (session-end cleanup) presses in the grace period are
+    ignored and a later one unwinds with ``SystemExit(130)``. After the block,
+    presses are still ignored until the grace period ends and then go to the
+    previous handler, so in-process callers of ``main()`` get their own Ctrl+C
+    handling back. A shutdown hook installs a quiet handler for interpreter
+    shutdown (thread joins and finalization). All are Python-level handlers
+    (unlike SIG_IGN), so they reset on exec and /restart starts normally.
+    """
+    global _exit_handler_registered, _session_cleanup_ended
+    start = time.monotonic()
+    try:
+        previous = signal.signal(signal.SIGINT, _shutdown_sigint_handler(hard=False))
+    except ValueError:  # not the main thread (e.g. embedded); leave as is
+        yield
+        return
+    if not _exit_handler_registered:
+        _register_shutdown_hook(_quiet_sigint_at_exit)
+        _exit_handler_registered = True
+    try:
+        yield
+    finally:
+        _session_cleanup_ended = time.monotonic()
+        signal.signal(signal.SIGINT, _handing_back_sigint(previous, start))
 
 
 def _finish_session(app: "GptmeApp", conversation_name: str) -> None:
@@ -298,10 +475,11 @@ def main(
         app.run(inline=True, inline_no_clear=True, mouse=False)
     else:
         app.run()
-    # SESSION_END before re-exec: _do_restart never returns
-    _finish_session(app, logdir.name)
-    print(f"Conversation saved: {logdir.name}")
-    print(f"Resume with: gptme-tui -n {logdir.name}  (or gptme -r in the CLI)")
+    with _quiet_sigint_during_shutdown():
+        # SESSION_END before re-exec: _do_restart never returns
+        _finish_session(app, logdir.name)
+        print(f"Conversation saved: {logdir.name}")
+        print(f"Resume with: gptme-tui -n {logdir.name}  (or gptme -r in the CLI)")
     sys.exit(0)
 
 

@@ -1,6 +1,8 @@
 import fnmatch
 import logging
+import os
 import re
+import stat
 import subprocess
 from collections.abc import Generator
 from pathlib import Path
@@ -281,9 +283,259 @@ def resolve_prompt_files(entries: list[str], config_dir: Path) -> list[Path]:
     return result
 
 
+def _file_owner_uid(path: Path, *, follow_symlinks: bool = True) -> int | None:
+    """Owner uid of ``path`` (its target unless ``follow_symlinks`` is False),
+    or None where ownership is unavailable."""
+    try:
+        return path.stat(follow_symlinks=follow_symlinks).st_uid
+    except (OSError, AttributeError):
+        return None
+
+
+def _agent_file_entries(path: Path) -> list[Path]:
+    """Resolve one component at a time, retaining every selecting symlink."""
+    path = path.absolute()
+    pending = list(path.parts[1:])
+    current = Path(path.anchor)
+    entries = [path]
+    links = 0
+    while pending:
+        part = pending.pop(0)
+        if part == "..":
+            current = current.parent
+            continue
+        current = current / part
+        if current.is_symlink():
+            entries.append(current)
+            links += 1
+            if links > 40:
+                raise OSError("Too many instruction-file symlinks")
+            target = current.readlink()
+            if target.is_absolute():
+                current = Path(target.anchor)
+                pending = list(target.parts[1:]) + pending
+            else:
+                current = current.parent
+                pending = list(target.parts) + pending
+    entries.append(current)
+    return entries
+
+
+def _is_loadable_agent_file(
+    agent_file: Path,
+    vouching_workspace: Path | None = None,
+    *,
+    selected_entries: list[Path] | None = None,
+) -> bool:
+    """Whether a discovered agent file is safe to embed in the prompt.
+
+    - A symlink is followed only to a regular file that looks like an
+      instruction file (an agent-file name or ``*.md``). Shared identity files
+      symlinked from elsewhere keep working, but a cloned repo committing
+      ``AGENTS.md -> ~/.ssh/id_ed25519`` cannot pull a key or ``.env`` into the
+      prompt.
+    - Only regular files load, so a FIFO or device under an agent-file name
+      cannot block startup on ``read_text()``.
+    - On POSIX, files owned by another (non-root) user are skipped unless that
+      user also owns the session's own checkout and the file is inside it
+      (see ``_vouching_dirs``; never in a shared ancestor). For a symlink
+      that holds for the link and its target separately, so an external
+      target must be ours or root's. Outside home
+      the walk reaches shared directories such as ``/tmp``, where any local
+      user can plant an ``AGENTS.md``. Both the symlink itself and its target
+      must be ours or root's: another user's link to one of our files is their
+      choice of instructions, and in a sticky directory they cannot replace an
+      entry they do not own.
+    """
+    if not agent_file.is_file():
+        return False
+    if agent_file.is_symlink():
+        target = agent_file.resolve()
+        if not target.is_file():
+            return False
+        if target.name not in AGENT_FILES and target.suffix.lower() != ".md":
+            logger.warning(
+                "Skipping agent file %s: symlink target %s is not an instruction file",
+                agent_file,
+                target,
+            )
+            return False
+    getuid = getattr(os, "getuid", None)
+    if getuid is not None:
+        try:
+            entries = (
+                selected_entries
+                if selected_entries is not None
+                else _agent_file_entries(agent_file)
+            )
+        except OSError:
+            return False
+        for entry in entries:
+            owner = _file_owner_uid(entry, follow_symlinks=False)
+            # The session checkout's owner vouches for files in it: a
+            # bind-mounted checkout owned by uid 1000 still loads when gptme
+            # runs as root, and so does a teammate's checkout. The directory
+            # holding the file must be inside that checkout: another user can
+            # create /tmp/.github and own both it and the file inside.
+            trusted = {getuid(), 0}
+            checkout = _trusted_checkout(vouching_workspace)
+            if checkout is not None and checkout[1] not in trusted:
+                holder = entry.parent.resolve()
+                if holder in _vouching_dirs(holder, vouching_workspace):
+                    trusted.add(checkout[1])
+            if owner is not None and owner not in trusted:
+                logger.warning(
+                    "Skipping agent file %s: owned by another user (uid %s)",
+                    agent_file,
+                    owner,
+                )
+                return False
+    return True
+
+
+def read_agent_file(agent_file: Path, workspace: Path | None = None) -> str:
+    """Validate and read discovered instructions without reopening a mutable path.
+
+    Resolve the selecting links once, then open the canonical path component by
+    component with no-follow descriptors. Compare the selected entries before
+    and after validation/opening; changed links or files fail closed. Callers
+    embed the returned text, never a pathname for a later attachment read.
+    """
+    entries = _agent_file_entries(agent_file)
+    selected = [entry.lstat() for entry in entries]
+    if not _is_loadable_agent_file(agent_file, workspace, selected_entries=entries):
+        raise OSError(f"Not an eligible instruction file: {agent_file}")
+    target = entries[-1]
+    if target.name not in AGENT_FILES and target.suffix.lower() != ".md":
+        raise OSError(f"Not an instruction target: {target}")
+
+    def unchanged() -> bool:
+        return all(
+            (before.st_dev, before.st_ino, before.st_uid, before.st_mode)
+            == (after.st_dev, after.st_ino, after.st_uid, after.st_mode)
+            for before, after in zip(selected, (p.lstat() for p in entries))
+        )
+
+    if os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW"):
+        # Search permission suffices for ancestors; do not require listing them.
+        directory_flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY
+        directory = os.open(target.anchor, directory_flags)
+        try:
+            for part in target.parts[1:-1]:
+                child = os.open(
+                    part,
+                    directory_flags | os.O_NOFOLLOW,
+                    dir_fd=directory,
+                )
+                os.close(directory)
+                directory = child
+            fd = os.open(
+                target.name,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=directory,
+            )
+        finally:
+            os.close(directory)
+    else:
+        # Platforms without openat/no-follow still bind validation to the opened
+        # regular file by identity; POSIX uses the stronger descriptor walk.
+        fd = os.open(target, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    # Escape undecodable bytes (legacy encodings) instead of dropping the file. Each
+    # byte keeps its own escape, so different files still hash differently.
+    with os.fdopen(fd, "r", errors="backslashreplace") as stream:
+        opened = os.fstat(stream.fileno())
+        expected = selected[-1]
+        if (
+            not stat.S_ISREG(opened.st_mode)
+            or (opened.st_dev, opened.st_ino, opened.st_uid)
+            != (expected.st_dev, expected.st_ino, expected.st_uid)
+            or not unchanged()
+        ):
+            raise OSError(f"Instruction file changed during validation: {agent_file}")
+        return stream.read()
+
+
+# Checkout root and owner recorded per session workspace. Later scans reuse it, so
+# a ``.git`` removed mid-session cannot widen the trusted area to a parent.
+_trusted_checkouts: dict[Path, tuple[Path, int]] = {}
+
+
+def _trusted_checkout(
+    workspace: Path | None, *, refresh: bool = False
+) -> tuple[Path, int] | None:
+    """Root and owner of the checkout a session started in (see ``_vouching_dirs``).
+
+    Session start passes ``refresh``, which may narrow the recorded root but not
+    widen it: another session in the same workspace may still rely on it. A
+    restarted server has nothing recorded and looks it up on the next scan.
+    """
+    if workspace is None:
+        return None
+    # Key by the caller's stable spelling, not a symlink's mutable destination.
+    key = workspace.absolute()
+    if not refresh and key in _trusted_checkouts:
+        return _trusted_checkouts[key]
+    start = workspace.resolve()
+    owner = _file_owner_uid(start)
+    if owner is None:
+        _trusted_checkouts.pop(key, None)
+        return None
+
+    home_dir = Path.home().resolve()
+    root = start
+    for dir_path in (start, *start.parents):
+        # Never the filesystem root, as in the walk itself.
+        if dir_path == dir_path.parent or _file_owner_uid(dir_path) != owner:
+            break
+        if (dir_path / ".git").exists():
+            root = dir_path
+            break
+        if dir_path == home_dir:
+            break
+    recorded = _trusted_checkouts.get(key)
+    if recorded is not None and recorded[1] == owner:
+        if not root.is_relative_to(recorded[0]):
+            root = recorded[0]
+    _trusted_checkouts[key] = (root, owner)
+    return root, owner
+
+
+def _vouching_dirs(target: Path, workspace: Path | None) -> set[Path]:
+    """Directories on the way to ``target`` whose owner may vouch for agent files.
+
+    Starting a session in a directory is the user's decision to trust that
+    directory's owner, inside that checkout and nowhere else. So the trusted
+    owner is the owner of ``workspace`` (where the session started), and the
+    trusted area is its git checkout, or just ``workspace`` without one:
+
+    - Going up, the checkout only extends through directories the same owner
+      owns. A ``.git`` in a shared parent owned by someone else must not make
+      their ``AGENTS.md`` trusted for a project opened below it.
+    - Going down, vouching stops at the first directory the owner does not own.
+    - A target outside the checkout, such as a ``/tmp/build-xyz`` another local
+      user created, gets no exception, whoever owns it. Paths are resolved, so
+      a symlink out of the checkout does not carry the trust along.
+    """
+    checkout = _trusted_checkout(workspace)
+    if checkout is None:
+        return set()
+    root, owner = checkout
+    if not target.is_relative_to(root):
+        return set()
+    vouching = set()
+    below_root = [p for p in (target, *target.parents) if p.is_relative_to(root)]
+    for dir_path in reversed(below_root):
+        if _file_owner_uid(dir_path) != owner:
+            break
+        vouching.add(dir_path)
+    return vouching
+
+
 def find_agent_files_in_tree(
     directory: Path,
     exclude: set[str] | None = None,
+    *,
+    vouching_workspace: Path | None = None,
 ) -> list[Path]:
     """Find agent instruction files from home down to the given directory.
 
@@ -297,6 +549,11 @@ def find_agent_files_in_tree(
 
     Used by both :func:`~gptme.prompts.prompt_workspace` at session start and the
     ``agents_md_inject`` hook mid-session when the CWD changes.
+
+    ``vouching_workspace`` is the directory the session started in. Its owner
+    vouches for agent files they own inside its checkout (see
+    ``_vouching_dirs``). Session start and both mid-session hooks pass it, so
+    the same files load whichever way a directory is reached.
     """
     result: list[Path] = []
     home_dir = Path.home().resolve()
@@ -321,7 +578,9 @@ def find_agent_files_in_tree(
     for dir_path in dirs_to_check:
         for filename in AGENT_FILES:
             agent_file = dir_path / filename
-            if agent_file.exists():
+            if agent_file.exists() and _is_loadable_agent_file(
+                agent_file, vouching_workspace
+            ):
                 resolved = str(agent_file.resolve())
                 if resolved not in _exclude:
                     if filename in _cross_tool_files:
@@ -371,6 +630,7 @@ def prompt_workspace(
     #   2. Walk from home dir down to workspace, loading any AGENTS.md found
     #      e.g., ~/Programming/AGENTS.md -> ~/Programming/gptme/AGENTS.md -> workspace
     agent_files: list[Path] = []  # Agent instruction files (AGENTS.md, etc.)
+    captured_instructions: dict[Path, str] = {}
     context_files: list[Path] = []  # Regular context files (README, etc.)
     seen_paths: set[str] = set()
     configured_paths: dict[Path, list[Path]] = {}
@@ -408,19 +668,23 @@ def prompt_workspace(
     #    Skipped when include_user_context=False: eval workspaces often live under
     #    ~/.local/share/gptme/, so without this guard ~/AGENTS.md would still leak.
     if include_user_context:
+        _trusted_checkout(workspace, refresh=True)
         for agent_file in find_agent_files_in_tree(
-            workspace_resolved, exclude=seen_paths
+            workspace_resolved,
+            exclude=seen_paths,
+            vouching_workspace=workspace,
         ):
+            try:
+                content = read_agent_file(agent_file, workspace)
+            except (OSError, UnicodeError) as exc:
+                logger.warning("Could not read agent file %s: %s", agent_file, exc)
+                continue
             resolved = str(agent_file.resolve())
             agent_files.append(agent_file)
+            captured_instructions[agent_file] = content
             seen_paths.add(resolved)
             loaded_agent_files.add(resolved)
-            try:
-                loaded_agent_files.add(
-                    f"{_HASH_PREFIX}{_content_hash(agent_file.read_text())}"
-                )
-            except (OSError, UnicodeDecodeError):
-                pass
+            loaded_agent_files.add(f"{_HASH_PREFIX}{_content_hash(content)}")
             logger.debug(f"Loaded agent file from tree: {agent_file}")
 
     # Determine which additional file patterns to use (from config or defaults)
@@ -594,8 +858,12 @@ def prompt_workspace(
             "## Agent Instructions\n\n"
             "The following files contain user-defined rules, preferences, and workflows. "
             "**You MUST follow these instructions** - they take precedence over default behaviors.\n\n"
-            f"{agent_file_list}",
-            files=valid_agent_files,
+            f"{agent_file_list}"
+            + "".join(
+                "\n\n" + md_codeblock(path, content)
+                for path, content in captured_instructions.items()
+            ),
+            files=[f for f in valid_agent_files if f not in captured_instructions],
             metadata=_startup_metadata(valid_agent_files),
         )
 

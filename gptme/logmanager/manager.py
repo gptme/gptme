@@ -118,7 +118,7 @@ def _unchanged_since_persisted(log: "Log", path: Path) -> bool:
         and path.exists()
         and log.persisted_path == path.resolve()
         and log.persisted_size is not None
-        and path.stat().st_size >= log.persisted_size
+        and not log._truncated_in_place(path)
         and len(baseline) == len(log)
         and all(old is new for old, new in zip(baseline, log))
     )
@@ -136,6 +136,11 @@ class Log:
     persisted: tuple[Message, ...] = field(default=(), compare=False, repr=False)
     persisted_path: Path | None = field(default=None, compare=False, repr=False)
     persisted_size: int | None = field(default=None, compare=False, repr=False)
+    # Atomic undo/edit replaces the inode; only repair shrinkage of the same
+    # file, not a newer writer's intentionally shorter history.
+    persisted_file_id: tuple[int, int] | None = field(
+        default=None, compare=False, repr=False
+    )
     # In-memory baseline after load-time attachment snapshotting. Unlike
     # persisted, these objects may contain hashes not yet present on disk.
     loaded: tuple[Message, ...] | None = field(default=None, compare=False, repr=False)
@@ -176,11 +181,27 @@ class Log:
         if limit:
             gen = islice(gen, limit)
         messages = list(gen)
+        info = output.stat()
         return Log(
             messages,
             persisted=tuple(messages),
             persisted_path=output,
-            persisted_size=output.stat().st_size,
+            persisted_size=info.st_size,
+            persisted_file_id=(info.st_dev, info.st_ino),
+        )
+
+    def _replaced(self, info: os.stat_result) -> bool:
+        return (
+            self.persisted_file_id is not None
+            and (info.st_dev, info.st_ino) != self.persisted_file_id
+        )
+
+    def _truncated_in_place(self, output: Path) -> bool:
+        info = output.stat()
+        return (
+            self.persisted_size is not None
+            and info.st_size < self.persisted_size
+            and not self._replaced(info)
         )
 
     def _can_append(self, output: Path) -> bool:
@@ -261,11 +282,11 @@ class Log:
     def write_jsonl(self, path: PathLike, *, append: bool = False) -> "Log":
         output = Path(path)
         if append and self.persisted_path == output.resolve() and output.exists():
-            # Preserve concurrent growth, but repair a truncated file rather
-            # than report success with acknowledged messages missing on disk.
+            # Preserve concurrent replacements as well as growth. A shorter
+            # replacement may be an intentional undo/edit, not file damage.
             if (
                 self.persisted_size is not None
-                and output.stat().st_size >= self.persisted_size
+                and not self._truncated_in_place(output)
                 and len(self.persisted) == len(self)
                 and all(old is new for old, new in zip(self.persisted, self))
             ):
@@ -275,7 +296,10 @@ class Log:
             # transcript. Real local changes and truncation still rewrite below.
             if (
                 self.persisted_size is not None
-                and output.stat().st_size > self.persisted_size
+                and (
+                    output.stat().st_size != self.persisted_size
+                    or self._replaced(output.stat())
+                )
                 and _unchanged_since_persisted(self, output)
             ):
                 return self
@@ -328,12 +352,14 @@ class Log:
             finally:
                 if temp_path is not None:
                     temp_path.unlink(missing_ok=True)
+        info = output.stat()
         return self.replace(
             loaded=None,
             messages=messages,
             persisted=tuple(messages),
             persisted_path=output.resolve(),
-            persisted_size=output.stat().st_size,
+            persisted_size=info.st_size,
+            persisted_file_id=(info.st_dev, info.st_ino),
         )
 
     def print(self, show_hidden: bool = False) -> int:
@@ -957,7 +983,7 @@ class LogManager:
                 archive.persisted_path is not None
                 and archive_path.exists()
                 and archive.persisted_size is not None
-                and archive_path.stat().st_size >= archive.persisted_size
+                and not archive._truncated_in_place(archive_path)
                 and len(baseline) == len(archive)
                 and all(old is new for old, new in zip(baseline, archive))
             ):
@@ -1492,6 +1518,7 @@ class LogManager:
                 persisted=log.persisted,
                 persisted_path=log.persisted_path,
                 persisted_size=log.persisted_size,
+                persisted_file_id=log.persisted_file_id,
             )
         return manager
 
