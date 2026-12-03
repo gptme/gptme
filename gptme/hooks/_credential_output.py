@@ -1114,7 +1114,9 @@ def _runs_captured_stdin(words: list[str]) -> bool:
     Variable indirection (`read c; eval "$c"`) is dynamic code, which this
     bounded policy does not follow.
     """
-    if words[0] in {"eval", "source", "."}:
+    if words[0] == "eval":  # joins and re-parses, so captured text anywhere runs
+        return bool(_STDIN_CAPTURE.search(" ".join(words[1:])))
+    if words[0] in {"source", "."}:
         words = words[1:]
     return bool(_STDIN_CAPTURE.match(" ".join(words)))
 

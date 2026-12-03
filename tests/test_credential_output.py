@@ -1025,7 +1025,11 @@ def test_long_options_and_redirects_that_stay_allowed(command):
             f"bash -c 'eval \"{capture}\"'",
         ]
     ]
-    + ["echo env | source <(cat)", "bash -c '. <(cat)' <<EOF\nenv\nEOF"],
+    + [
+        'echo env | eval "true; $(cat)"',
+        "echo env | source <(cat)",
+        "bash -c '. <(cat)' <<EOF\nenv\nEOF",
+    ],
 )
 def test_blocks_stdin_shell_variants(command):
     assert credential_output_reason(command)
