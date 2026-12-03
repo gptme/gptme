@@ -16,7 +16,66 @@ from test_mcp_imports import (
     isolated_home,  # noqa: F401 -- shared autouse fixture
 )
 
+from gptme.commands import handle_cmd
+from gptme.hooks.confirm import ConfirmationResult
+from gptme.logmanager import LogManager
+from gptme.mcp import imports
+from gptme.tools import init_tools
 from gptme.tools.mcp import execute_mcp
+
+
+def test_other_imports_do_not_mask_launch_arguments(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OTHER_PACKAGE", "ordinary-package")
+    monkeypatch.setenv("OWN_TOKEN", "own-sekrit-value")
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": {
+                "other": {"command": "npx", "args": ["${OTHER_PACKAGE}"]},
+                "s": {
+                    "command": "npx",
+                    "args": ["ordinary-package", "--token", "${OWN_TOKEN}"],
+                },
+            }
+        },
+    )
+    config = _config_with([])
+    expected = "Command: npx ordinary-package --token '***'"
+    assert expected in _load_prompt(config, "load s")
+
+    server = next(
+        s for s in imports.get_imported_servers(config) if s.config.name == "s"
+    )
+    loaded = imports.enabled_copy(server.config)
+    imports.mark_loaded("s", server.source)
+    loaded_config = _config_with([loaded])
+    preview = imports.describe_launch(loaded_config, "s")
+    assert preview is not None
+    assert expected in preview
+
+
+def test_typed_load_reaches_import_preview(isolated_home: Path) -> None:
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "node", "args": ["./server.js"]}}},
+    )
+    config = _config_with([])
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch(
+            "gptme.tools.mcp.get_confirmation",
+            return_value=ConfirmationResult.skip(),
+        ) as confirm,
+        patch("gptme.tools.mcp.load_mcp_server") as load,
+    ):
+        init_tools(["mcp"], include_mcp=False)
+        manager = LogManager([], logdir=isolated_home / "conversation", lock=False)
+        list(handle_cmd("/mcp load s", manager))
+
+    load.assert_not_called()
+    assert "Command: node ./server.js" in confirm.call_args.kwargs["preview"]
 
 
 @pytest.mark.parametrize(
@@ -156,6 +215,16 @@ def test_load_prompt_shows_every_substituted_argument(
     [
         ("node", ["--api-key", "${OPAQUE}"], ["--api-key", "***"]),
         ("node", ["--token=${OPAQUE}"], ["--token=***"]),
+        (
+            "node",
+            ["--header=Authorization: Bearer ${OPAQUE}"],
+            ["--header=Authorization: Bearer ***"],
+        ),
+        (
+            "node",
+            ["--header=X-Api-Key: ${OPAQUE}"],
+            ["--header=X-Api-Key: ***"],
+        ),
         ("uv", ["run", "srv", "API_KEY=${OPAQUE}"], ["run", "srv", "API_KEY=***"]),
         ("docker", ["-e", "API_KEY=${OPAQUE}"], ["-e", "API_KEY=***"]),
         ("docker", ["--env=API_KEY=${OPAQUE}"], ["--env=API_KEY=***"]),

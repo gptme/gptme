@@ -768,6 +768,8 @@ Other commands:
             0,
         ),
     },
+    # These multi-word names supply help/completion metadata. handle_cmd looks
+    # up only the first word, so typed /mcp commands use execute_mcp instead.
     commands={
         "mcp search": _cmd_mcp_search,
         "mcp info": _cmd_mcp_info,

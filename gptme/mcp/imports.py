@@ -1126,7 +1126,7 @@ def _mask_argument(arg: str) -> str:
     if not m:
         return arg
     label, value = m[1], m[2]
-    if label == "--env=":
+    if label in {"--env=", "--header="}:
         return label + _mask_argument(value)
     if not _CREDENTIAL_NAME_RE.search(label):
         return arg
