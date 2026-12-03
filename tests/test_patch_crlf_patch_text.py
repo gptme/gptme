@@ -98,3 +98,38 @@ def test_a_patch_whose_lines_end_in_a_lone_carriage_return_is_rejected():
 
     with pytest.raises(ValueError, match="no `<<<<<<< ORIGINAL`"):
         apply(patch, FILE)
+
+
+def test_a_patch_with_lf_markers_and_crlf_content_applies():
+    # A model that writes the markers itself but pastes content copied from a
+    # Windows file leaves one CR before each marker. read_text_lf() removes
+    # CRLF from the file, so the chunk can only match once that CR is gone —
+    # otherwise this is the same "the text looks identical" dead end.
+    mixed = (
+        "<<<<<<< ORIGINAL\n"
+        '    print("Hello world")\r\n'
+        "=======\n"
+        '    print("hi")\r\n'
+        ">>>>>>> UPDATED\n"
+    )
+
+    assert apply(mixed, FILE) == 'def hello():\n    print("hi")\n'
+
+
+def test_a_chunk_that_really_ends_in_a_carriage_return_still_matches_it():
+    # The CR before the divider is content when the file actually has it
+    # there, so the literal reading has to win before the CR is dropped.
+    content = "alpha\r\nbeta\n"
+    patch = "<<<<<<< ORIGINAL\nalpha\r\n=======\ngamma\n>>>>>>> UPDATED\n"
+
+    assert apply(patch, content) == "gamma\nbeta\n"
+
+
+def test_a_chunk_that_is_only_a_carriage_return_does_not_splice_at_the_start():
+    # Dropping the divider's CR from a chunk that is nothing but that CR would
+    # leave an empty string, which matches everywhere and would insert the
+    # update at offset 0 instead of reporting that nothing matched.
+    patch = "<<<<<<< ORIGINAL\n\r\n=======\ngamma\n>>>>>>> UPDATED\n"
+
+    with pytest.raises(ValueError, match="original chunk not found"):
+        apply(patch, "alpha\nbeta\n")

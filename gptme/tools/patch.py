@@ -112,15 +112,28 @@ class Patch:
         if "\r\n" not in self.original and not self.original.endswith("\r"):
             updated = normalize_patch_text(updated.removesuffix("\r"))
         # Fast path: try exact match first (backward compatible)
-        first_match = content.find(self.original)
+        chunk = self.original
+        first_match = content.find(chunk)
+        if first_match == -1 and len(chunk) > 1 and chunk.endswith("\r"):
+            # Markers written with LF but content lines copied with CRLF leave
+            # the divider's own CR on the end of both chunks, and the trailing
+            # CR above then suppresses the normalization that would drop it.
+            # read_text_lf() removes CRLF from the file, so only the chunk
+            # without it can match. This runs only after the literal reading
+            # failed, so a chunk that really ends in a content CR is unaffected.
+            # A chunk of nothing but that CR is left alone: the empty string
+            # matches everywhere and would splice the update in at offset 0.
+            chunk = chunk[:-1]
+            updated = updated.removesuffix("\r")
+            first_match = content.find(chunk)
         if first_match != -1:
             # Start one character later, not after the chunk: matches can overlap.
-            if content.find(self.original, first_match + 1) != -1:
+            if content.find(chunk, first_match + 1) != -1:
                 raise ValueError(
                     "original chunk is not unique (at least 2 matches found). "
                     "Provide more surrounding context to make the match unique."
                 )
-            new_content = content.replace(self.original, updated, 1)
+            new_content = content.replace(chunk, updated, 1)
             if new_content == content:
                 raise ValueError(
                     "patch did not change the file "
