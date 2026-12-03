@@ -1063,7 +1063,7 @@ _AUTH_SCHEME_RE = re.compile(r"^(?:bearer|basic|token)\s+", re.IGNORECASE)
 # "--clientsecret"), which leaves "--monkey-patch" or "--token-file" alone.
 _CREDENTIAL_FLAG_RE = re.compile(
     r"-{1,2}(?!-|(?:no|skip|disable|enable|require|use)(?:[-_]|(?-i:[A-Z])))"
-    r"[\w-]*(?:password|passwd|passphrase|pwd|secret|token|key|auth|"
+    r"[\w-]*(?:(?<=[-_])pass|password|passwd|passphrase|pwd|secret|token|key|auth|"
     r"authorization|cookie|credential)s?"
     r"(?:[-_]?(?:token|key|secret|value|password|id))?",
     re.IGNORECASE,

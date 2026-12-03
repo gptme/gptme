@@ -59,6 +59,7 @@ def test_load_prompt_keeps_execution_environment_visible(
         "--skip-auth",
         "--disable-token-check",
         "--monkey-patch",
+        "--bypass",
     ],
 )
 @pytest.mark.parametrize("operand", ["./server.js", "--allow-write"])
@@ -247,6 +248,8 @@ def test_load_prompt_shows_code_loading_env_unmasked(
         "--apikey",
         "--authtoken",
         "--access-key-id",
+        "--pass",
+        "--db-pass",
     ],
 )
 def test_load_prompt_masks_credential_flag_spellings(isolated_home: Path, flag: str):
