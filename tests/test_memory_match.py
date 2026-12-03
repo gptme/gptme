@@ -329,7 +329,8 @@ def test_match_dedup_cap_does_not_mark_undelivered(tmp_path, monkeypatch):
     assert _match_names(hook, "--dedup-session", "-k", "1") == []
 
 
-def test_match_dedup_without_session_or_with_bad_state(tmp_path, monkeypatch):
+@pytest.mark.parametrize("source", [["--prompt", "-"], ["-"]])
+def test_match_dedup_without_session_or_with_bad_state(tmp_path, monkeypatch, source):
     monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "mem"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     write_entry(tmp_path / "mem", "release-policy", keywords=["stable release"])
@@ -337,7 +338,7 @@ def test_match_dedup_without_session_or_with_bad_state(tmp_path, monkeypatch):
     for _ in range(2):
         res = CliRunner().invoke(
             util_main,
-            ["memory", "match", "--prompt", "-", "--format", "json", "--dedup-session"],
+            ["memory", "match", *source, "--format", "json", "--dedup-session"],
             input=no_session,
         )
         assert res.exit_code == 0, res.output

@@ -435,12 +435,13 @@ def memory_match(
 
     if query is not None and prompt is not None:
         raise click.UsageError("use either QUERY or --prompt, not both")
-    text, event, payload_session = _read_match_prompt(
-        prompt if prompt is not None else query, pre_tool
-    )
+    source = prompt if prompt is not None else query
+    text, event, payload_session = _read_match_prompt(source, pre_tool)
     session_key = session_id or payload_session
     if dedup_session and not session_key:
-        if prompt != "-":
+        # A positional "-" reads the hook payload from stdin too, and exit 2
+        # would block a Claude Code PreToolUse hook.
+        if source != "-":
             raise click.UsageError(
                 "--dedup-session requires --session-id "
                 "(or a hook payload with session_id via --prompt -)"
