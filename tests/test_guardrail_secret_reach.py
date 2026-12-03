@@ -1556,6 +1556,33 @@ def test_ordinary_links_stay_allowed(linked_workspace: Path, command: str) -> No
     assert _find_secret_path_in_cmd(command, linked_workspace) is None
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat {notes.txt,missing}",
+        "cat {notes*,missing}",
+        "cat {keys,missing}/*",
+        "wc -c <{notes.txt,missing}",
+        "tool --input={notes.txt,missing}",
+        "rg TOKEN {keys,missing}",
+    ],
+)
+def test_brace_expanded_reader_paths(
+    linked_workspace: Path, command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _find_secret_path_in_cmd(command, linked_workspace) is not None
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    with workspace_scope(linked_workspace):
+        assert (
+            guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
+        )
+
+
+@pytest.mark.parametrize("command", ["cat {readme,missing}", "cat {readme*,missing}"])
+def test_brace_expanded_safe_reader_paths(linked_workspace: Path, command: str) -> None:
+    assert _find_secret_path_in_cmd(command, linked_workspace) is None
+
+
 def test_link_into_own_home_is_judged_by_credential_rules(
     linked_workspace: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

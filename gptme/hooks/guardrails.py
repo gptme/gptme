@@ -378,27 +378,41 @@ def _brace_expand(word: str) -> list[str]:
 
     Runs on the dequoted word, so a quoted brace is also expanded; for a
     secret-path check that only fails closed. ``${...}`` is a parameter, not a
-    brace. Stops at ``_BRACE_LIMIT`` results.
+    brace. Raises ValueError rather than return unchecked partial results when
+    the word or work budget is exceeded. Iterative to bound stack usage too.
     """
-    start = 0
-    while (open_at := word.find("{", start)) >= 0:
-        close_at = _brace_close(word, open_at)
-        if close_at < 0:
-            return [word]
-        options = None
-        if open_at == 0 or word[open_at - 1] != "$":
+    pending = [word]
+    out: list[str] = []
+    work = 0
+    while pending:
+        word = pending.pop()
+        start = 0
+        while (open_at := word.find("{", start)) >= 0:
+            close_at = _brace_close(word, open_at)
+            if close_at < 0:
+                break
+            if open_at > 0 and word[open_at - 1] == "$":
+                start = close_at + 1
+                continue
             options = _brace_options(word[open_at + 1 : close_at])
-        if options is None:
-            start = open_at + 1
+            if options is None:
+                start = open_at + 1
+                continue
+            work += 1
+            if (
+                work > _BRACE_LIMIT
+                or len(out) + len(pending) + len(options) > _BRACE_LIMIT
+            ):
+                raise ValueError("brace expansion exceeds inspection budget")
+            prefix, suffix = word[:open_at], word[close_at + 1 :]
+            pending.extend(prefix + option + suffix for option in reversed(options))
+            break
+        else:
+            out.append(word)
             continue
-        prefix, suffix = word[:open_at], word[close_at + 1 :]
-        out: list[str] = []
-        for option in options:
-            out.extend(_brace_expand(prefix + option + suffix))
-            if len(out) >= _BRACE_LIMIT:
-                return out[:_BRACE_LIMIT]
-        return out
-    return [word]
+        if open_at < 0 or close_at < 0:
+            out.append(word)
+    return out
 
 
 def _brace_close(word: str, open_at: int) -> int:
@@ -426,21 +440,33 @@ def _brace_options(body: str) -> list[str] | None:
             depth -= 1
         elif char == "," and depth == 0:
             parts.append(body[last:i])
+            if len(parts) >= _BRACE_LIMIT:
+                raise ValueError("brace list exceeds inspection budget")
             last = i + 1
     if parts:
         return [*parts, body[last:]]
-    m = re.fullmatch(r"(-?\d+|[a-zA-Z])\.\.(-?\d+|[a-zA-Z])", body)
+    m = re.fullmatch(
+        r"(-?[0-9]+|[a-zA-Z])\.\.(-?[0-9]+|[a-zA-Z])(?:\.\.(-?[0-9]+))?", body
+    )
     if m is None:
         return None
-    a, b = m.groups()
-    if a.lstrip("-").isdigit() and b.lstrip("-").isdigit():
-        lo, hi = int(a), int(b)
-        step = 1 if hi >= lo else -1
-        return [str(n) for n in range(lo, hi + step, step)][:_BRACE_LIMIT]
-    if a.isalpha() and b.isalpha():
-        step = 1 if ord(b) >= ord(a) else -1
-        return [chr(c) for c in range(ord(a), ord(b) + step, step)]
-    return None
+    a, b, increment = m.groups()
+    numeric = a.lstrip("-").isdigit() and b.lstrip("-").isdigit()
+    if not numeric and not (a.isalpha() and b.isalpha()):
+        return None
+    lo, hi = (int(a), int(b)) if numeric else (ord(a), ord(b))
+    step = (abs(int(increment)) or 1) if increment else 1
+    if abs(hi - lo) // step + 1 > _BRACE_LIMIT:
+        raise ValueError("brace range exceeds inspection budget")
+    direction = 1 if hi >= lo else -1
+    values = range(lo, hi + direction, step * direction)
+    if not numeric:
+        return [chr(n) for n in values]
+    padded = any(
+        len(s.lstrip("-")) > 1 and s.lstrip("-").startswith("0") for s in (a, b)
+    )
+    width = max(len(a), len(b)) if padded else 0
+    return [str(n).zfill(width) for n in values]
 
 
 def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | None:
@@ -479,12 +505,23 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
         # Brace expansion is as static as the globs checked below:
         # `cat ~/.{aws,x}/config` reads ~/.aws/config.
         if "{" in token:
-            for variant in _brace_expand(token):
+            try:
+                variants = _brace_expand(token)
+            except ValueError:
+                return token  # unchecked alternatives must never fail open
+            for variant in variants:
                 # An option carries its path after '=' (`--key=~/.{aws,x}/c`).
                 value = (
                     variant.split("=", 1)[-1] if variant.startswith("-") else variant
                 )
-                if variant != token and value and _is_secret_path(value, workspace):
+                if (
+                    variant != token
+                    and value
+                    and (
+                        _is_secret_path(value, workspace)
+                        or _links_to_secret(value, workspace)
+                    )
+                ):
                     return token
         # Option flags: check a value carried after '='
         # (`python script.py --aws_key=~/.aws/credentials`).
@@ -545,6 +582,7 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
         _normalize_path_token,
         links_to_secret=lambda path: _spelling_links_to_secret(path, base),
         workspace=base,
+        brace_expand=_brace_expand,
     )
 
 
