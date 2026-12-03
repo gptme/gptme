@@ -1747,3 +1747,22 @@ def load_from_file(path: Path) -> list[ToolSpec]:
         logger.warning("No ToolSpec instances found in %s", path)
 
     return tools
+
+
+def unanswered_call_ids(messages: Sequence[Message]) -> list[str]:
+    """Native tool calls of the latest assistant turn that have no result yet."""
+    last = next(
+        (i for i in range(len(messages) - 1, -1, -1) if messages[i].role != "system"),
+        None,
+    )
+    if last is None or messages[last].role != "assistant":
+        return []
+    done = {m.call_id for m in messages[last + 1 :] if m.call_id}
+    return [
+        tooluse.call_id
+        for tooluse in ToolUse.iter_from_content(
+            messages[last].content,
+            (messages[last].metadata or {}).get("tool_format"),
+        )
+        if tooluse.call_id and tooluse.call_id not in done
+    ]

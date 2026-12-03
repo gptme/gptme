@@ -175,6 +175,12 @@ class ConversationSession(BaseSession):
     events: list[EventType] = field(default_factory=list)
     _events_offset: int = 0  # number of events trimmed from front of list
     pending_tools: dict[str, ToolExecution] = field(default_factory=dict)
+    # Saved reply whose calls are not registered yet (post-generation hooks and
+    # auto-naming may block). Guard with step_lock, like reply commit/registration.
+    _unregistered_tool_branch: str | None = None
+    # Failed interrupt cleanup outlives pending/finished workers. Retry via
+    # interrupt before allowing another generation into the conversation.
+    _failed_cleanup_branches: set[str] = field(default_factory=set)
     # Tools that have been popped from pending_tools but not yet written their
     # results. Used to prevent the continuation step from starting before all
     # concurrent tool threads have finished writing.
@@ -182,6 +188,10 @@ class ConversationSession(BaseSession):
     # Epoch each executing tool was queued under (see ToolExecution.step_seq).
     # Guard with conversation_lock, alongside _executing_tools.
     _executing_tool_epochs: dict[str, int] = field(default_factory=dict)
+    # Log branch of each claimed tool, so an interrupt can answer its call.
+    _executing_tool_branches: dict[str, str] = field(default_factory=dict)
+    # Claimed tools revoked by an interrupt, which already answered their call.
+    _revoked_tools: set[str] = field(default_factory=set)
     # Bounded, conversation-local approval receipts. Guard with conversation_lock;
     # duplicates must not schedule another worker or masquerade as missing tools.
     handled_tools: dict[str, None] = field(default_factory=dict)
@@ -600,6 +610,14 @@ class SessionManager:
             session.event_flag.set()
 
     @classmethod
+    def conversation_pending_call_cleanup(cls, conversation_id: str) -> bool:
+        """Whether saved native calls still need interruption results."""
+        return any(
+            item._unregistered_tool_branch is not None or item._failed_cleanup_branches
+            for item in cls.get_sessions_for_conversation(conversation_id)
+        )
+
+    @classmethod
     def _conversation_busy(
         cls, conversation_id: str, sessions: list[ConversationSession]
     ) -> bool:
@@ -611,6 +629,7 @@ class SessionManager:
         return (
             cls.conversation_generating(conversation_id)
             or cls.command_is_active(conversation_id)
+            or cls.conversation_pending_call_cleanup(conversation_id)
             or any(item.pending_tools or item._executing_tools for item in sessions)
         )
 
@@ -1020,6 +1039,14 @@ class SessionManager:
                 # timeouts. Keep its session (and interpreter) until it exits;
                 # resetting generating here could also admit an overlapping step.
                 if session._executing_tools:
+                    continue
+                # Failed interruption cleanup must remain retryable after the
+                # last client and worker leave. Explicit deletion still owns
+                # its separate teardown policy.
+                if (
+                    session._failed_cleanup_branches
+                    or session._unregistered_tool_branch is not None
+                ):
                     continue
                 if (
                     session.last_activity < cutoff

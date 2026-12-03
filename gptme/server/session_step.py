@@ -38,6 +38,7 @@ from ..telemetry import trace_function
 from ..tools import ToolUse, get_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
 from ..tools.autocompact.recovery import recover_reply
+from ..tools.base import unanswered_call_ids
 from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
@@ -484,6 +485,133 @@ def _append_and_notify(manager: LogManager, session: ConversationSession, msg: M
             "type": "message_added",
             "message": msg2dict(msg, manager.workspace, manager.logdir),
         },
+    )
+
+
+def _close_revoked_calls(
+    conversation_id: str, session: ConversationSession, branch: str
+) -> None:
+    """Answer the native tool calls an interrupt revoked on ``branch``.
+
+    Nothing may separate a call from its result, so it has to be answered
+    before the next user turn. Caller holds ``conversation_lock``.
+    """
+    manager = LogManager.load(conversation_id, branch=branch, lock=False)
+    # TURN_POST hooks can append user-role context before tools are registered.
+    # The revoked reply still needs its results; unlike CLI resume, a trailing
+    # user message here is not evidence that the tool turn has already ended.
+    messages = list(manager.log.messages)
+    assistant_index = next(
+        (
+            i
+            for i in range(len(messages) - 1, -1, -1)
+            if messages[i].role == "assistant"
+            and any(
+                t.call_id
+                for t in ToolUse.iter_from_content(
+                    messages[i].content,
+                    (messages[i].metadata or {}).get("tool_format"),
+                )
+            )
+        ),
+        None,
+    )
+    if assistant_index is None:
+        return
+    assistant = messages[assistant_index]
+    ordered_ids = [
+        t.call_id
+        for t in ToolUse.iter_from_content(
+            assistant.content, (assistant.metadata or {}).get("tool_format")
+        )
+        if t.call_id
+    ]
+    tool_turn = [assistant] + [
+        m for m in messages[assistant_index + 1 :] if m.role == "system"
+    ]
+    call_ids = unanswered_call_ids(tool_turn)
+    user_index = next(
+        (
+            i
+            for i in range(assistant_index + 1, len(messages))
+            if messages[i].call_id not in ordered_ids
+        ),
+        None,
+    )
+    interrupted_results = [
+        Message(
+            "system",
+            "Tool call interrupted before it returned a result.",
+            call_id=call_id,
+        )
+        for call_id in call_ids
+    ]
+    if user_index is None:
+        for result in interrupted_results:
+            _append_and_notify(manager, session, result)
+    else:
+        # A failed cleanup may have let every worker finish after hook context.
+        # Repair that ordering even when there are no missing results to add.
+        def order_results(stored: list[Message]) -> list[Message]:
+            # Message equality compares only role/content, not turn identity.
+            index = next(
+                (
+                    i
+                    for i in range(len(stored) - 1, -1, -1)
+                    if stored[i].role == "assistant"
+                    and stored[i].timestamp == assistant.timestamp
+                    and stored[i].content == assistant.content
+                ),
+                None,
+            )
+            if index is None:
+                return stored
+            suffix = stored[index + 1 :]
+            results = [
+                m for m in suffix if m.call_id in ordered_ids
+            ] + interrupted_results
+            results.sort(key=lambda m: ordered_ids.index(m.call_id or ""))
+            return (
+                stored[: index + 1]
+                + results
+                + [m for m in suffix if m.call_id not in ordered_ids]
+            )
+
+        # Insert all missing results and move completed siblings in one rewrite,
+        # before hook context, without equality-based intermediate anchors.
+        manager.map_logs(order_results)
+        # Recovery replays the branch, not its selected compacted view.
+        from ..logmanager import eventlog
+
+        manager._write_event_log(
+            eventlog.EVENT_MESSAGE_EDIT,
+            messages=manager._branches[branch].messages,
+        )
+        log_dict = manager.to_dict(branches=True)
+        SessionManager.add_event(
+            conversation_id,
+            {
+                "type": "conversation_edited",
+                "index": user_index,
+                "truncated": False,
+                "log": log_dict.get("log", []),
+                "branches": log_dict.get("branches", {}),
+            },
+        )
+
+
+def _mark_if_revoked(session: ConversationSession, tool_id: str, msg: Message):
+    """Turn a result into a plain note if an interrupt already answered its call.
+
+    The conversation may have moved on since, and strict providers reject a
+    tool result that does not follow its call. Caller holds ``conversation_lock``.
+    """
+    if msg.call_id is None or tool_id not in session._revoked_tools:
+        return msg
+    return replace(
+        msg,
+        call_id=None,
+        content=f"Late output from interrupted tool call {msg.call_id}:\n\n{msg.content}",
     )
 
 
@@ -1377,6 +1505,7 @@ def _start_acp_step_thread(
                 SessionManager.conversation_generating(conversation_id)
                 or SessionManager.command_is_active(conversation_id)
                 or SessionManager.conversation_executing_current_tools(conversation_id)
+                or SessionManager.conversation_pending_call_cleanup(conversation_id)
             ):
                 return False
             session.generating = True
@@ -1898,6 +2027,10 @@ def step(
         with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq != my_step_seq or session.interrupted:
                 raise InterruptedError("Epoch replaced before reply commit")
+            # Interrupt must find saved calls even before post-generation hooks
+            # and auto-naming finish and pending_tools is populated below.
+            if tooluses:
+                session._unregistered_tool_branch = branch
             _append_and_notify(manager, session, msg)
 
         # Trigger GENERATION_POST hooks (as the CLI loop does after `reply()`).
@@ -2009,6 +2142,8 @@ def step(
                         session.auto_confirm_count -= 1
                     if first_auto_id is None:
                         first_auto_id = tool_id
+
+            session._unregistered_tool_branch = None
 
         # A tool-free response ends the invocation only after prior tools have
         # drained. TURN_POST and generation_complete happen before this boundary.
@@ -2124,8 +2259,20 @@ def step(
         # off, so the compare-and-clear below is atomic with respect to that
         # handoff.
         released = False
-        with session.step_lock:
+        with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq == my_step_seq:
+                # A hook stop or post-generation failure can bypass tool
+                # registration. Answer its saved calls before releasing the
+                # reservation, and never clear a replacement step's marker.
+                if session._unregistered_tool_branch is not None:
+                    try:
+                        _close_revoked_calls(
+                            conversation_id, session, session._unregistered_tool_branch
+                        )
+                    except Exception:
+                        logger.exception("Failed to close unregistered tool calls")
+                    else:
+                        session._unregistered_tool_branch = None
                 if skill_outcome == "failed" or session.interrupted:
                     # A failed/revoked checkpoint chain must not resume after
                     # an unrelated user turn. Only its epoch owner can clear
@@ -2167,6 +2314,7 @@ def _drain_pending_tool_continuations(conversation_id: str) -> bool:
             SessionManager.conversation_generating(conversation_id)
             or SessionManager.command_is_active(conversation_id)
             or SessionManager.conversation_executing_current_tools(conversation_id)
+            or SessionManager.conversation_pending_call_cleanup(conversation_id)
         ):
             return False
         while True:
@@ -2336,6 +2484,7 @@ def start_tool_execution(
                         session._executing_tool_epochs[current_tool_id] = (
                             tool_exec.step_seq
                         )
+                        session._executing_tool_branches[current_tool_id] = branch
                         if preclaimed_tool_id == current_tool_id:
                             preclaimed_tool_id = None
                     elif preclaimed_tool_id == current_tool_id:
@@ -2416,6 +2565,8 @@ def start_tool_execution(
                     with SessionManager.conversation_lock(conversation_id):
                         session._executing_tools.discard(current_tool_id)
                         session._executing_tool_epochs.pop(current_tool_id, None)
+                        session._executing_tool_branches.pop(current_tool_id, None)
+                        session._revoked_tools.discard(current_tool_id)
                     raise
 
                 claimed_tool_id = current_tool_id
@@ -2499,7 +2650,13 @@ def start_tool_execution(
                                 conversation_id, branch=branch, lock=False
                             )
                             for tool_output in tool_outputs:
-                                _append_and_notify(manager, session, tool_output)
+                                _append_and_notify(
+                                    manager,
+                                    session,
+                                    _mark_if_revoked(
+                                        session, current_tool_id, tool_output
+                                    ),
+                                )
                     except Exception as e:
                         logger.exception(f"Error executing tool {tooluse.tool}: {e}")
                         tool_exec.status = ToolStatus.FAILED
@@ -2533,7 +2690,11 @@ def start_tool_execution(
                                 ),
                                 duration_ms,
                             )
-                            _append_and_notify(manager, session, msg)
+                            _append_and_notify(
+                                manager,
+                                session,
+                                _mark_if_revoked(session, current_tool_id, msg),
+                            )
 
                     # The event and persisted result report the same execution duration.
                     if tool_exec.started_at is not None:
@@ -2583,6 +2744,8 @@ def start_tool_execution(
                     with SessionManager.conversation_lock(conversation_id):
                         session._executing_tools.discard(claimed_tool_id)
                         session._executing_tool_epochs.pop(claimed_tool_id, None)
+                        session._executing_tool_branches.pop(claimed_tool_id, None)
+                        session._revoked_tools.discard(claimed_tool_id)
 
             # Compact after tool results, before the continuation provider call.
             # Serialize with the same conversation lock as tool-result appends
@@ -2859,6 +3022,7 @@ def _start_step_thread(
                 SessionManager.conversation_generating(conversation_id)
                 or SessionManager.command_is_active(conversation_id)
                 or SessionManager.conversation_executing_current_tools(conversation_id)
+                or SessionManager.conversation_pending_call_cleanup(conversation_id)
             ):
                 return False
             superseded = False
