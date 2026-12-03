@@ -9,9 +9,11 @@ the plain digit forms like ``\\x1b[2K`` were already handled. The general CSI
 pattern already lived in `gptme/util/terminal.py`, and `python.py`/`browser.py`
 already used it.
 
-The shell keeps its carriage returns, unlike `strip_terminal_controls()`: a
-progress line is written with them, and the callers count lines after this
-runs.
+The shell keeps its carriage returns, unlike `strip_terminal_controls()`. That
+is the pre-existing scope of this helper, not a line-counting requirement:
+`splitlines()` breaks on a lone `\\r` as readily as on `\\n`, so flattening them
+would not change how a progress line is counted. Leaving them alone keeps the
+change to the leak that was reported.
 """
 
 from gptme.tools.shell import strip_ansi_codes
@@ -39,8 +41,9 @@ def test_colour_codes_are_still_removed():
 
 
 def test_a_carriage_return_is_kept():
-    # Deliberate: the caller counts lines with splitlines() after this, and a
-    # progress line is one line rewritten in place, not several.
+    # Deliberate: this helper removes escape sequences and does nothing else,
+    # which is what it did before. `splitlines()` breaks on a lone `\r` either
+    # way, so the point is not widening the change — not a line count.
     assert strip_ansi_codes("10%\r50%\r100%") == "10%\r50%\r100%"
 
 
