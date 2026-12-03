@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
     from ..hooks.elicitation import ElicitationRequest, ElicitationResponse
     from ..mcp.client import MCPClient
+    from ..mcp.imports import ImportedServer
     from ..mcp.registry import MCPRegistry
 
 from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_config
@@ -196,8 +197,17 @@ def _restart_mcp_client(server_name: str, config: Config) -> MCPClient:
 
     logger.info(f"Restarting MCP client for server: {server_name}")
 
-    # Get existing client if any
-    old_client = _mcp_clients.get(server_name)
+    # Keep a dynamic client's replacement in its original registry as well:
+    # startup discovery borrows from that registry directly.
+    clients = (
+        _dynamic_servers
+        if server_name not in _mcp_clients and server_name in _dynamic_servers
+        else _mcp_clients
+    )
+    old_client = clients.get(server_name)
+    # Execution context belongs to this connection, never a process-wide
+    # same-name import left behind by a different conversation.
+    cwd = getattr(old_client, "_cwd", None)
 
     # Close old client if it exists
     if old_client is not None:
@@ -210,17 +220,29 @@ def _restart_mcp_client(server_name: str, config: Config) -> MCPClient:
                 f"Error closing old MCP client for {server_name}: "
                 f"{_scrub_error(e, server_name)}"
             )
-        # The old client is closed either way; drop it from the registry now so a
-        # failed reconnect below does not leave a dead client registered (which
-        # would make load_mcp_server() refuse with "already loaded" forever).
-        _mcp_clients.pop(server_name, None)
+        # Dynamic failures must also unload their tools and disable their config.
+        # Keep the entry until that cleanup can use the normal unload path.
+        if clients is not _dynamic_servers:
+            clients.pop(server_name, None)
 
     # Create new client and reconnect
-    new_client = MCPClient(config=config)
-    tools, session = new_client.connect(server_name)
+    new_client = (
+        MCPClient(config=config, cwd=cwd)
+        if cwd is not None
+        else MCPClient(config=config)
+    )
+    try:
+        tools, session = new_client.connect(server_name)
+    except Exception:
+        try:
+            new_client.close()
+        finally:
+            if clients is _dynamic_servers:
+                unload_mcp_server(server_name)
+        raise
 
     # Store the new client
-    _mcp_clients[server_name] = new_client
+    clients[server_name] = new_client
 
     logger.info(f"Successfully restarted MCP client for {server_name}")
     return new_client
@@ -266,7 +288,12 @@ def _call_mcp_tool_with_retry(
                         client.close()
                     from ..mcp.client import MCPClient as MCPClientRuntime
 
-                    replacement = MCPClientRuntime(config=config)
+                    cwd = getattr(client, "_cwd", None)
+                    replacement = (
+                        MCPClientRuntime(config=config, cwd=cwd)
+                        if cwd is not None
+                        else MCPClientRuntime(config=config)
+                    )
                     replacement.connect(server_name)
                     clients[server_name] = replacement
                 continue
@@ -696,7 +723,11 @@ def _mcp_layer_for_server(
 
 
 def load_mcp_server(
-    name: str, config_override: dict | None = None, *, human_approved: bool = False
+    name: str,
+    config_override: dict | None = None,
+    *,
+    human_approved: bool = False,
+    expected_import: ImportedServer | None = None,
 ) -> str:
     """
     Dynamically load an MCP server during the session.
@@ -729,12 +760,36 @@ def load_mcp_server(
     # Then servers discovered in other MCP clients (Claude Code, Codex, ...).
     # Loading one adds a session-local, enabled copy to user.mcp below; it is
     # never written to a config file.
+    from ..mcp.imports import (
+        enabled_copy,
+        find_imported_server,
+        loaded_project_import,
+        project_server_trusted,
+    )
+
     from_import: str | None = None  # source description when imported
     substituted: frozenset[str] = frozenset()  # possible tokens in its definition
-    if not server_config:
-        from ..mcp.imports import enabled_copy, find_imported_server
-
+    imported = None
+    retained = loaded_project_import(config, name)
+    if expected_import is not None and server_config is not None and retained is None:
+        return (
+            f"Server '{name}' was not loaded: configuration changed; review it again."
+        )
+    if not server_config or retained is not None:
         imported = find_imported_server(config, name)
+        # Never silently fall back to a different definition after approval, or
+        # use a retained copy when its repository definition disappeared.
+        if (expected_import is not None and imported != expected_import) or (
+            retained is not None
+            and (imported is None or imported.project_entry is None)
+        ):
+            return f"Server '{name}' was not loaded: imported definition changed; review it again."
+        if imported is not None and not project_server_trusted(imported):
+            return (
+                f"Server '{name}' was not loaded: its repository definition "
+                "needs a separate human review in an interactive `/mcp load` "
+                "or `gptme-util mcp test`."
+            )
         if imported is not None:
             logger.info(f"Loading MCP server '{name}' from {imported.source}")
             server_config = enabled_copy(imported.config)
@@ -812,6 +867,19 @@ def load_mcp_server(
             f"so a person must approve starting it. Ask the user to run "
             f"`/mcp load {name}`, or to add it to gptme's own MCP config."
         )
+
+    if retained is not None and imported is not None:
+        # Refresh the retained in-memory layer, not just the merged lookup:
+        # connect() reads that layer. Preserve rollback on connection failure.
+        config_override = {
+            "command": imported.config.command,
+            "args": list(imported.config.args),
+            "url": imported.config.url,
+            "env": dict(imported.config.env),
+            "headers": dict(imported.config.headers),
+            "transport": imported.config.transport,
+            **(config_override or {}),
+        }
 
     # Apply config overrides. Save originals first so a failed connection can
     # restore the merged-copy entry to its pre-load state.
@@ -899,7 +967,11 @@ def load_mcp_server(
         from ..mcp.client import MCPClient
 
         # Create client and connect
-        client = MCPClient(config=config)
+        client = (
+            MCPClient(config=config, cwd=imported.project_dir)
+            if imported is not None and imported.project_dir is not None
+            else MCPClient(config=config)
+        )
         tools, session = client.connect(name)
 
         # Build ToolSpecs BEFORE publishing the client: a spec-building error
@@ -918,7 +990,13 @@ def load_mcp_server(
             # back, and the name must not stay marked for a later definition.
             from ..mcp.imports import mark_loaded
 
-            mark_loaded(name, from_import, substituted)
+            mark_loaded(
+                name,
+                from_import,
+                substituted,
+                project_import=imported,
+                server_config=owned if owned is not None else server_config,
+            )
         if new_specs:
             from gptme.tools import (  # lazy import avoids circular
                 extend_tools_cache,
