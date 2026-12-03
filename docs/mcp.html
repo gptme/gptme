@@ -757,7 +757,9 @@ directory.</p></li>
 starts; they are listed by <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">list</span></code> and <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">list</span></code> with the
 file they came from, and connect only when you load one with
 <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">load</span> <span class="pre">&lt;name&gt;</span></code> (which also works when <code class="docutils literal notranslate"><span class="pre">[mcp]</span> <span class="pre">enabled</span> <span class="pre">=</span> <span class="pre">false</span></code>) or check
-it with <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">test</span> <span class="pre">&lt;name&gt;</span></code>. A server defined in gptme’s own config
+it with <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">test</span> <span class="pre">&lt;name&gt;</span></code>. <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">list</span> <span class="pre">--json</span></code> is the
+machine-readable form: names, types and sources only, no commands, env,
+headers or URLs, and it does not connect. A server defined in gptme’s own config
 always wins over one with the same name from another client, and gptme’s own
 MCP server is never imported into itself. Imported entries are kept in memory
 only: gptme does not copy them, or any secrets in their <code class="docutils literal notranslate"><span class="pre">env</span></code> or
@@ -945,6 +947,9 @@ omission notice and file path are added on top of it.</p>
 <p>gptme provides CLI commands to manage and test your MCP servers:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># List all configured MCP servers and check their health</span>
 gptme-util<span class="w"> </span>mcp<span class="w"> </span>list
+
+<span class="c1"># JSON listing of configured and imported servers (no connection tests)</span>
+gptme-util<span class="w"> </span>mcp<span class="w"> </span>list<span class="w"> </span>--json
 
 <span class="c1"># Test connection to a specific server</span>
 gptme-util<span class="w"> </span>mcp<span class="w"> </span><span class="nb">test</span><span class="w"> </span>server-name

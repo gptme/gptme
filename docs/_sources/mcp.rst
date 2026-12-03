@@ -93,7 +93,9 @@ These servers are **discovered, not started**. They never connect when gptme
 starts; they are listed by ``/mcp list`` and ``gptme-util mcp list`` with the
 file they came from, and connect only when you load one with
 ``/mcp load <name>`` (which also works when ``[mcp] enabled = false``) or check
-it with ``gptme-util mcp test <name>``. A server defined in gptme's own config
+it with ``gptme-util mcp test <name>``. ``gptme-util mcp list --json`` is the
+machine-readable form: names, types and sources only, no commands, env,
+headers or URLs, and it does not connect. A server defined in gptme's own config
 always wins over one with the same name from another client, and gptme's own
 MCP server is never imported into itself. Imported entries are kept in memory
 only: gptme does not copy them, or any secrets in their ``env`` or
@@ -299,6 +301,9 @@ gptme provides CLI commands to manage and test your MCP servers:
 
     # List all configured MCP servers and check their health
     gptme-util mcp list
+
+    # JSON listing of configured and imported servers (no connection tests)
+    gptme-util mcp list --json
 
     # Test connection to a specific server
     gptme-util mcp test server-name
