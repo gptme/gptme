@@ -58,7 +58,7 @@ import tomllib
 
 from ..config.models import MCPServerConfig
 from ..config.trust import sanitize_for_prompt
-from .launch_code import is_code_env
+from .launch_code import is_code_env, is_package_source_env
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -1060,11 +1060,12 @@ _AUTH_SCHEME_RE = re.compile(r"^(?:bearer|basic|token)\s+", re.IGNORECASE)
 # A flag takes a credential value if a word of its name is a credential word,
 # unless its last word says the value is something else (a file, a command, an
 # id). Whole words only: "--monkey", "--noauth" and "--authors" stay visible.
-# Words break at "-", "_" and camelCase humps, also after an acronym ("APIToken").
-_FLAG_RE = re.compile(r"--?([A-Za-z0-9_-]+)")
+# Words break at "-", "_", "." and camelCase humps, also after an acronym
+# ("APIToken").
+_FLAG_RE = re.compile(r"--?([A-Za-z0-9_.-]+)")
 # two capitals before an acronym break, so "OAuth" stays one word
 _FLAG_WORD_BREAK_RE = re.compile(
-    r"[-_]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z]{2})(?=[A-Z][a-z])"
+    r"[-_.]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z]{2})(?=[A-Z][a-z])"
 )
 _CREDENTIAL_WORDS = frozenset(
     "token tokens key apikey secret secrets password passwd pass passphrase pwd "
@@ -1086,14 +1087,23 @@ _CODE_FLAG_RE = re.compile(r"-[A-Za-z]{0,3}c|-e|-r|--eval|eval")
 # ... except that "-e" sets an environment variable for these
 _CONTAINER_RUNNERS = {"docker", "podman", "nerdctl"}
 # a value with any of these may be code, so the load prompt shows it as is
-_CODE_CHARS_RE = re.compile(r"[(){};|&$`]")
+_CODE_CHARS_RE = re.compile(r"[(){};|&$`<>\s]")
 _URL_USERINFO_RE = re.compile(r"(?<=://)[^/?#]+(?=@)")
 _URL_PARAM_RE = re.compile(r"([?&#])([^=&#]*)=([^&#]+)")
 
 
+def _may_be_code(value: str) -> bool:
+    """True if ``value`` looks like an option or a command line, not a credential.
+
+    The space after an auth scheme ("Bearer x") does not count.
+    """
+    rest = _AUTH_SCHEME_RE.sub("", value)
+    return rest.startswith("-") or bool(_CODE_CHARS_RE.search(rest))
+
+
 def _mask(value: str) -> str:
     """``***``, unless ``value`` may be code, which has to stay visible."""
-    return value if _CODE_CHARS_RE.search(value) else "***"
+    return value if _may_be_code(value) else "***"
 
 
 def _mask_url(url: str) -> str:
@@ -1117,7 +1127,7 @@ def _mask_value(value: str) -> str:
     if (
         len(secret) < _MIN_NAMED_SECRET_LEN
         or secret.lower() in _LITERALS
-        or _CODE_CHARS_RE.search(secret)
+        or _may_be_code(secret)
         or _is_existing_path(secret)
     ):
         return value
@@ -1129,7 +1139,9 @@ def _is_credential_flag(flag: str) -> bool:
     m = _FLAG_RE.fullmatch(flag)
     if not m:
         return False
-    words = [w.lower() for w in _FLAG_WORD_BREAK_RE.split(m[1]) if w]
+    # a Java system property is fused to its "-D": "-Dpassword=x"
+    name = m[1][1:] if flag.startswith("-D") else m[1]
+    words = [w.lower() for w in _FLAG_WORD_BREAK_RE.split(name) if w]
     return (
         bool(words)
         and words[0] not in _SWITCH_PREFIXES
@@ -1191,7 +1203,13 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
             continue
         if _CODE_FLAG_RE.fullmatch(previous) and not (container and previous == "-e"):
             value = arg
-        elif _is_credential_flag(previous) and not arg.startswith("--"):
+        elif (
+            _is_credential_flag(previous)
+            # a "-D" property never takes the next argument, which may be the
+            # class to run
+            and not previous.startswith("-D")
+            and not arg.startswith("--")
+        ):
             value = _mask_value(arg)
         else:
             value = _mask_argument(arg)
@@ -1249,7 +1267,8 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
         lines.append(f"Command: {shlex.join(argv)}")
     if server.env:
         # values can change what runs (PYTHONPATH, NODE_OPTIONS): show those
-        # that do, are a path in the workspace or that this load sets
+        # that do, may be code, are a path in the workspace or that this load
+        # sets
         workspace = _session_workspace(config).absolute()
         root = str(workspace) if workspace.parent != workspace else None
         entries = []
@@ -1257,6 +1276,9 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
             if is_code_env(key):
                 # never masked, whatever the name or origin suggests
                 text = value
+            elif is_package_source_env(key):
+                # where the code is downloaded from: only URL credentials are
+                text = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
             else:
                 # a workspace path may be code even under a credential-like name
                 workspace_value = root is not None and (
@@ -1267,9 +1289,10 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
                     "CLAUDE_PLUGIN_DATA",
                     "CLAUDE_PROJECT_DIR",
                 }
-                visible = "env" in changed or workspace_value or plugin_path
+                code = _may_be_code(value)
+                visible = code or "env" in changed or workspace_value or plugin_path
                 if _CREDENTIAL_NAME_RE.search(key) and not workspace_value:
-                    visible = bool(_CODE_CHARS_RE.search(value))
+                    visible = code
                 if not visible:
                     entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
                     continue

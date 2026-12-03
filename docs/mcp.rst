@@ -122,13 +122,19 @@ It also does not end in a word such as ``file``, ``path``, ``command``,
 (``--auth-hook`` is shown). Words are matched whole, so fused names count only
 if gptme lists them (``--apitoken``, ``--secretkey``, ``--dbpassword``).
 Nothing else inside a longer argument is masked, and neither is the command
-itself, the operand of a code flag such as ``-c`` or ``-e``, or a value
-containing one of ``( ) ; { } | & $`` or a backtick. The preview can
-therefore show a secret rather than hide code. Environment settings that make a
+itself, the operand of a code flag such as ``-c`` or ``-e``, or a value that
+starts with ``-`` or contains whitespace (other than after ``Bearer``,
+``Basic`` or ``Token``), a backtick or one of ``( ) ; { } | & $ < >``. A
+``-D`` system property is masked only in its ``-Dname=value`` form. The preview
+can therefore show a secret rather than hide code. Environment settings that make a
 process load or execute code, such as ``NODE_OPTIONS``, ``JAVA_TOOL_OPTIONS``,
 ``PYTHONPATH``, ``BASH_ENV``, ``LD_*``, ``DYLD_*`` and askpass programs, are
 never masked, including any credentials inside them, whether they are set in
-``env`` or as a ``NAME=value`` argument. Other ``env`` values are hidden unless
+``env`` or as a ``NAME=value`` argument. Package sources
+(``NPM_CONFIG_REGISTRY``, ``UV_INDEX``, ``UV_DEFAULT_INDEX``, ``UV_INDEX_URL``,
+``UV_EXTRA_INDEX_URL``, ``PIP_INDEX_URL``, ``PIP_EXTRA_INDEX_URL``) are shown
+with only URL userinfo and credential-named query parameters masked. Other
+``env`` values are hidden unless they may be code by the same rule as above,
 they are the workspace path or a path below it (then shown even under
 credential-like names) or the load overrides ``env``. Generated Claude plugin paths stay readable before
 the directories exist.

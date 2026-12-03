@@ -54,6 +54,26 @@ _CODE_ENV_NAMES = frozenset(
 _CODE_ENV_PREFIXES = ("LD_", "DYLD_", "GIT_CONFIG", "BASH_FUNC_")
 
 
+# Environment settings that decide where a package runner downloads the code it
+# runs from. Compared upper-cased.
+_PACKAGE_SOURCE_ENV_NAMES = frozenset(
+    {
+        "NPM_CONFIG_REGISTRY",
+        "UV_INDEX",
+        "UV_DEFAULT_INDEX",
+        "UV_INDEX_URL",
+        "UV_EXTRA_INDEX_URL",
+        "PIP_INDEX_URL",
+        "PIP_EXTRA_INDEX_URL",
+    }
+)
+
+
+def is_package_source_env(name: str) -> bool:
+    """True if this environment variable selects where code is installed from."""
+    return name.upper() in _PACKAGE_SOURCE_ENV_NAMES
+
+
 def is_code_env(name: str) -> bool:
     """True if this environment variable can select code to execute."""
     name = name.upper()

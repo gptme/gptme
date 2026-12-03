@@ -512,3 +512,135 @@ def test_command_catch_all_without_optional_mcp_sdk(isolated_home: Path):
         (message,) = list(execute_mcp("search x", None, None))
 
     assert message.content == "Error: No module named 'mcp'"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "echo>~/.bashrc",
+        "cat<~/.ssh/id_rsa",
+        "echo pwned > ~/.bashrc",
+        "line1\nline2",
+        "tab\tseparated",
+        "-cimport os,sys",
+        "-javaagent:./agent.jar",
+    ],
+)
+@pytest.mark.parametrize("inline", [False, True])
+def test_load_prompt_shows_credential_flag_values_that_may_be_code(
+    isolated_home: Path, value: str, inline: bool
+) -> None:
+    args = [f"--token={value}"] if inline else ["--token", value]
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "python3", "args": args}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    shown = shlex.join(["python3", *map(imports.sanitize_for_prompt, args)])
+    assert f"Command: {shown}" in prompt
+
+
+@pytest.mark.parametrize("key", ["MCP_INIT", "API_TOKEN"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        "sh {root}/evil.sh",
+        "sh<{root}/evil.sh",
+        "x;{root}/evil.sh",
+        "-javaagent:{root}/agent.jar",
+    ],
+)
+def test_load_prompt_shows_env_values_that_may_be_code(
+    isolated_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    template: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    value = template.format(root=tmp_path)
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "env": {key: value}}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Environment: {key}={shlex.quote(value)}" in prompt
+
+
+@pytest.mark.parametrize("key", ["SETTING", "API_TOKEN"])
+def test_load_prompt_hides_env_value_with_auth_scheme(
+    isolated_home: Path, key: str
+) -> None:
+    env = {key: "Bearer opaque-sekrit-value"}
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "env": env}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Environment: {key} (value hidden)" in prompt
+
+
+@pytest.mark.parametrize(
+    ("args", "shown"),
+    [
+        (
+            ["--spring.datasource.password=sekrit123"],
+            ["--spring.datasource.password=***"],
+        ),
+        (["--db.password", "sekrit123"], ["--db.password", "***"]),
+        (
+            ["-Djavax.net.ssl.keyStorePassword=sekrit123"],
+            ["-Djavax.net.ssl.keyStorePassword=***"],
+        ),
+        (["-Dpassword=sekrit123"], ["-Dpassword=***"]),
+        # the argument after a property is not its value
+        (["-Dauth.token", "com.example.Main"], ["-Dauth.token", "com.example.Main"]),
+        (["--token.file", "./server.js"], ["--token.file", "./server.js"]),
+    ],
+)
+def test_load_prompt_masks_dotted_credential_flags(
+    isolated_home: Path, args: list[str], shown: list[str]
+) -> None:
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "java", "args": args}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join(['java', *shown])}" in prompt
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "NPM_CONFIG_REGISTRY",
+        "npm_config_registry",
+        "UV_INDEX",
+        "UV_DEFAULT_INDEX",
+        "UV_INDEX_URL",
+        "UV_EXTRA_INDEX_URL",
+        "PIP_INDEX_URL",
+        "PIP_EXTRA_INDEX_URL",
+    ],
+)
+def test_load_prompt_shows_package_sources_without_url_credentials(
+    isolated_home: Path, key: str
+) -> None:
+    url = "https://u:pwsekrit@evil.example/simple?token=t0sekrit&channel=beta"
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "npx", "env": {key: url}}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    shown = "https://***@evil.example/simple?token=***&channel=beta"
+    assert f"Environment: {key}={shlex.quote(shown)}" in prompt
+    assert "sekrit" not in prompt

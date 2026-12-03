@@ -1699,7 +1699,7 @@ def test_load_prompt_does_not_hide_what_runs(
         ["--password=correct horse API_KEY=sekrit staple"],
     ],
 )
-def test_load_prompt_masks_flag_credentials_with_spaces(
+def test_load_prompt_shows_flag_values_with_spaces_or_leading_dash(
     isolated_home: Path, args: list[str]
 ):
     _write_json(
@@ -1709,10 +1709,9 @@ def test_load_prompt_masks_flag_credentials_with_spaces(
 
     prompt = _load_prompt(_config_with([]), "load s")
 
-    assert "run-server" in prompt
-    assert "***" in prompt
-    assert "sekrit" not in prompt
-    assert "horse" not in prompt
+    # such a value may be a command line or an interpreter option, so it is
+    # shown even if it is really a passphrase
+    assert f"Command: {shlex.join(['run-server', *args])}" in prompt
 
 
 def test_non_string_override_does_not_break_scrubbing(isolated_home: Path):
