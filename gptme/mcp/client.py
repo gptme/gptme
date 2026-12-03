@@ -1027,6 +1027,10 @@ class MCPClient:
         """
         if not self.session:
             raise RuntimeError("Not connected to MCP server")
+        # A known-dead transport needs replacement, not another request. Let
+        # the adapter reconnect even if the uncertain call opened the breaker.
+        if self._tool_transport_failed:
+            raise ConnectionError("MCP transport closed after the previous call")
 
         async def _call_tool():
             session = self.session
