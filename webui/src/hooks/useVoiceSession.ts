@@ -1,7 +1,21 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { PCMPlayer } from '@/audio/pcm-player';
 
-export type VoiceState = 'idle' | 'connecting' | 'recording' | 'ended';
+export type VoiceState = 'idle' | 'connecting' | 'recording' | 'reconnecting' | 'ended';
+
+/** A call being set up, running, or waiting to rejoin: one that can be ended. */
+export function isVoiceCallActive(state: VoiceState): boolean {
+  return state === 'connecting' || state === 'recording' || state === 'reconnecting';
+}
+
+// Wait before each rejoin attempt, and give up on one that gets no answer.
+const REJOIN_DELAY_MS = 500;
+const REJOIN_ATTEMPT_MS = 5_000;
+// The gateway treats 1000 as hanging up, so an abandoned attempt, which may
+// already carry the call, has to be closed with something else.
+const CLOSE_HANGUP = 1000;
+const CLOSE_REFUSED = 1008;
+const CLOSE_ABANDONED = 4000;
 
 export interface UseVoiceSessionReturn {
   state: VoiceState;
@@ -23,6 +37,10 @@ interface Session {
   audioCtx: AudioContext;
   stream: MediaStream;
   rafId: number;
+  /** How to rejoin the call after a lost connection, if the server offers it. */
+  resume: { token: string; graceMs: number } | null;
+  /** Pending rejoin delay or attempt timeout. */
+  rejoinTimer: ReturnType<typeof setTimeout> | undefined;
 }
 
 /**
@@ -30,6 +48,22 @@ interface Session {
  * (e.g. to fetch a single-use ticket from the gptme server). Empty/null disables.
  */
 export type VoiceTarget = string | (() => Promise<string>) | null;
+
+function detach(ws: WebSocket): void {
+  ws.onopen = null;
+  ws.onmessage = null;
+  ws.onerror = null;
+  ws.onclose = null;
+}
+
+/** The call's own URL, with the single-use ticket replaced by *token*. */
+function resumeUrl(callUrl: string, token: string): string {
+  const url = new URL(callUrl);
+  url.searchParams.delete('ticket');
+  url.searchParams.delete('resumable');
+  url.searchParams.set('resume', token);
+  return url.toString();
+}
 
 function closeAudioContext(ctx: AudioContext | null | undefined): void {
   if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => undefined);
@@ -62,11 +96,11 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
 
     cancelAnimationFrame(s.rafId);
     s.stream.getTracks().forEach((t) => t.stop());
-    s.ws.onopen = null;
-    s.ws.onmessage = null;
-    s.ws.onerror = null;
-    s.ws.onclose = null;
-    if (s.ws.readyState <= WebSocket.OPEN) s.ws.close();
+    clearTimeout(s.rejoinTimer);
+    detach(s.ws);
+    // With an explicit code: the gateway cannot tell a bare close() from a lost
+    // connection, and would hold the call for a browser that hung up.
+    if (s.ws.readyState <= WebSocket.OPEN) s.ws.close(CLOSE_HANGUP);
     s.player.close();
     void s.audioCtx.close();
     setLevel(0);
@@ -141,44 +175,103 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
           }
 
           player = new PCMPlayer(24000);
-          const ws = new WebSocket(url);
-          ws.binaryType = 'arraybuffer';
 
           // Stash session before async events can fire
           const session: Session = {
-            ws,
+            ws: new WebSocket(url),
             player: player!,
             audioCtx: ctx!,
             stream: stream!,
             rafId: 0,
+            resume: null,
+            rejoinTimer: undefined,
           };
           sessionRef.current = session;
           ownSession = session;
           if (pendingRef.current?.stream === stream) pendingRef.current = null;
 
-          ws.onmessage = (evt) => {
-            if (typeof evt.data === 'string') {
+          // Mic audio goes to whichever socket carries the call; while none
+          // does it is dropped, not queued.
+          const onReady = () => {
+            void session.player.resume();
+            setState('recording');
+            if (session.rafId) return; // rejoined: mic and level meter already run
+
+            // Wire worklet output → WebSocket
+            workletNode.port.onmessage = (e: MessageEvent<ArrayBuffer>) => {
+              if (session.ws.readyState === WebSocket.OPEN) session.ws.send(e.data);
+            };
+
+            // Start level meter loop
+            const levelBuf = new Uint8Array(analyser.frequencyBinCount);
+            const tick = () => {
+              analyser.getByteFrequencyData(levelBuf);
+              const avg = levelBuf.reduce((sum, v) => sum + v, 0) / levelBuf.length;
+              setLevel(Math.min(1, avg / 64));
+              const id = requestAnimationFrame(tick);
+              if (sessionRef.current === session) session.rafId = id;
+            };
+            session.rafId = requestAnimationFrame(tick);
+          };
+
+          const fail = (message: string) => {
+            setError(message);
+            setState('ended');
+            cleanup();
+          };
+
+          // Replace a lost connection, trying until the server stops holding
+          // the call. *deadline* counts from when the connection was lost.
+          const rejoin = (token: string, deadline: number) => {
+            clearTimeout(session.rejoinTimer);
+            detach(session.ws);
+            if (Date.now() + REJOIN_DELAY_MS >= deadline) {
+              fail('Voice connection lost');
+              return;
+            }
+            setState('reconnecting');
+            session.rejoinTimer = setTimeout(() => {
+              const ws = new WebSocket(resumeUrl(url, token));
+              session.ws = ws;
+              connect(ws, (code) => {
+                if (code === CLOSE_HANGUP || code === CLOSE_REFUSED) fail('Voice connection lost');
+                else rejoin(token, deadline);
+              });
+              session.rejoinTimer = setTimeout(
+                () => {
+                  ws.close(CLOSE_ABANDONED);
+                  rejoin(token, deadline);
+                },
+                Math.min(REJOIN_ATTEMPT_MS, deadline - Date.now())
+              );
+            }, REJOIN_DELAY_MS);
+          };
+
+          // *onLost* handles a close before the socket carries the call.
+          const connect = (ws: WebSocket, onLost: (code: number) => void) => {
+            let carriesCall = false;
+            ws.binaryType = 'arraybuffer';
+
+            ws.onmessage = (evt) => {
+              if (typeof evt.data !== 'string') {
+                // Binary: raw PCM from the model
+                session.player.feed(evt.data as ArrayBuffer);
+                return;
+              }
               try {
-                const msg = JSON.parse(evt.data) as { type: string };
+                const msg = JSON.parse(evt.data) as {
+                  type: string;
+                  resume_token?: string;
+                  resume_grace_seconds?: number;
+                };
                 if (msg.type === 'ready') {
-                  void session.player.resume();
-                  setState('recording');
-
-                  // Wire worklet output → WebSocket
-                  workletNode.port.onmessage = (e: MessageEvent<ArrayBuffer>) => {
-                    if (ws.readyState === WebSocket.OPEN) ws.send(e.data);
-                  };
-
-                  // Start level meter loop
-                  const levelBuf = new Uint8Array(analyser.frequencyBinCount);
-                  const tick = () => {
-                    analyser.getByteFrequencyData(levelBuf);
-                    const avg = levelBuf.reduce((sum, v) => sum + v, 0) / levelBuf.length;
-                    setLevel(Math.min(1, avg / 64));
-                    const id = requestAnimationFrame(tick);
-                    if (sessionRef.current === session) session.rafId = id;
-                  };
-                  session.rafId = requestAnimationFrame(tick);
+                  carriesCall = true;
+                  clearTimeout(session.rejoinTimer);
+                  session.resume =
+                    msg.resume_token && msg.resume_grace_seconds
+                      ? { token: msg.resume_token, graceMs: msg.resume_grace_seconds * 1000 }
+                      : null;
+                  onReady();
                 } else if (msg.type === 'clear') {
                   // The user started talking over the reply: drop queued audio.
                   // ('audio_end' only means the provider finished streaming the
@@ -188,26 +281,37 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
               } catch {
                 // non-JSON control frame — ignore
               }
-            } else {
-              // Binary: raw PCM from the model
-              session.player.feed(evt.data as ArrayBuffer);
-            }
+            };
+
+            ws.onerror = () => {
+              // A close always follows; only it says whether the call can go on.
+              if (session.resume) return;
+              fail('Voice connection error');
+            };
+
+            ws.onclose = (evt) => {
+              // Guard against double-setState: onerror fires before onclose on errors,
+              // and cleanup() already cleared sessionRef. Only act if session is still active.
+              if (sessionRef.current !== session) return;
+              if (!carriesCall) {
+                onLost(evt.code);
+              } else if (
+                session.resume &&
+                evt.code !== CLOSE_HANGUP &&
+                evt.code !== CLOSE_REFUSED
+              ) {
+                rejoin(session.resume.token, Date.now() + session.resume.graceMs);
+              } else {
+                setState('ended');
+                cleanup();
+              }
+            };
           };
 
-          ws.onerror = () => {
-            setError('Voice connection error');
+          connect(session.ws, () => {
             setState('ended');
             cleanup();
-          };
-
-          ws.onclose = () => {
-            // Guard against double-setState: onerror fires before onclose on errors,
-            // and cleanup() already cleared sessionRef. Only act if session is still active.
-            if (sessionRef.current === session) {
-              setState('ended');
-              cleanup();
-            }
-          };
+          });
         } catch (err) {
           if (ownSession && sessionRef.current === ownSession) {
             cleanup();

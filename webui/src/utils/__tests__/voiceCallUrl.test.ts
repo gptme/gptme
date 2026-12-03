@@ -35,7 +35,7 @@ describe('voice call URL', () => {
     const fetchMock = mockIssuer({ url: 'wss://voice.example/v1/call', ticket: 'a b' });
 
     await expect(client().voiceWebSocketUrl(gateway, 'conv-1')).resolves.toBe(
-      'wss://voice.example/v1/call?ticket=a+b'
+      'wss://voice.example/v1/call?ticket=a+b&resumable=1'
     );
     expect(fetchMock).toHaveBeenCalledWith('https://fleet.example/voice-ticket', {
       method: 'POST',
