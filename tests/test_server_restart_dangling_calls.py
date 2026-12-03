@@ -196,6 +196,77 @@ def test_session_deletion_then_new_session_repairs_pending_approval(client):
     _assert_provider_payloads(sent[0])
 
 
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("branch", ["main", "alt"])
+@pytest.mark.parametrize("repair_first", [False, True])
+def test_deleted_worker_cannot_append_a_second_native_result(
+    client, fails, branch, repair_first
+):
+    """Repair may precede a deleted worker's success or failure, never its result."""
+    import threading
+
+    from gptme.server.session_step import start_tool_execution
+
+    conversation_id, owner, manager, request = _conversation(client, branch)
+    owner.pending_tools["b"] = ToolExecution(
+        tool_id="b",
+        tooluse=list(ToolUse.iter_from_content(CALLS, "tool"))[1],
+        branch=branch,
+        auto_confirm=True,
+        assistant_msg_timestamp=request.timestamp,
+    )
+    started = threading.Event()
+    finish = threading.Event()
+
+    def execute(*args, **kwargs):
+        started.set()
+        assert finish.wait(10)
+        if fails:
+            raise RuntimeError("deleted worker failed")
+        return [Message("system", "deleted worker finished", call_id="call_b")]
+
+    with (
+        patch("gptme.server.session_step.prepare_execution_environment"),
+        patch("gptme.tools.ToolUse.execute", side_effect=execute),
+        patch("gptme.server.session_step._start_step_thread") as continuation,
+    ):
+        thread = start_tool_execution(
+            conversation_id,
+            owner,
+            "b",
+            None,
+            "local/test",
+            ChatConfig(),
+            branch=branch,
+        )
+        try:
+            assert started.wait(5)
+            response = client.delete(f"/api/v2/sessions/{owner.id}")
+            assert response.status_code == 200
+            assert SessionManager.get_session(owner.id) is None
+            if not repair_first:
+                finish.set()
+                thread.join(5)
+                assert not thread.is_alive()
+            session = SessionManager.create_session(conversation_id)
+            sent = _step(conversation_id, session, manager.workspace, branch)
+            assert len(sent) == 1
+            _assert_adjacent(sent[0], request)
+        finally:
+            finish.set()
+            thread.join(5)
+    assert not thread.is_alive()
+    continuation.assert_not_called()
+    messages = LogManager.load(conversation_id, branch=branch, lock=False).log.messages
+    _assert_adjacent(messages, request)
+    _assert_provider_payloads(messages)
+    late_output = messages[-1] if repair_first else messages[-2]
+    assert late_output.call_id is None
+    assert (
+        "deleted worker failed" if fails else "deleted worker finished"
+    ) in late_output.content
+
+
 def test_transcript_after_restart_follows_closed_calls(client):
     conversation_id, _, _, request = _conversation(client)
     _restart(conversation_id)
@@ -259,6 +330,38 @@ def test_live_pending_call_is_not_repaired(client):
         owner._executing_tool_branches.clear()
     messages = LogManager.load(conversation_id, lock=False).log.messages
     assert not any(m.call_id == "call_b" for m in messages)
+
+
+@pytest.mark.parametrize("admission", ["step", "transcript"])
+def test_revoked_worker_does_not_block_repair_of_a_newer_call(client, admission):
+    """An interrupted older worker no longer owns the latest dangling call."""
+    conversation_id, owner, manager, request = _conversation(client)
+    owner._executing_tools.add("old")
+    owner._executing_tool_branches["old"] = "main"
+    owner._executing_tool_epochs["old"] = owner.step_seq - 1
+    owner._revoked_tools.add("old")
+    try:
+        if admission == "step":
+            sent = _step(conversation_id, owner, manager.workspace)
+            assert len(sent) == 1
+            _assert_adjacent(sent[0], request)
+            _assert_provider_payloads(sent[0])
+        else:
+            response = client.post(
+                f"/api/v2/conversations/{conversation_id}/transcript",
+                json={
+                    "turns": [{"role": "user", "text": "voice turn"}],
+                    "call_metadata": {"call_sid": "revoked-old-worker"},
+                },
+            )
+            assert response.status_code == 200, response.json
+        saved = LogManager.load(conversation_id, lock=False).log.messages
+        _assert_adjacent(saved, request)
+    finally:
+        owner._executing_tools.clear()
+        owner._executing_tool_branches.clear()
+        owner._executing_tool_epochs.clear()
+        owner._revoked_tools.clear()
 
 
 def test_answered_history_is_not_rewritten(client):

@@ -644,7 +644,8 @@ def _repair_dangling_calls(
     if any(
         tool_branch == branch
         for owner in sessions
-        for tool_branch in owner._executing_tool_branches.values()
+        for tool_id, tool_branch in owner._executing_tool_branches.items()
+        if tool_id not in owner._revoked_tools
     ) or any(
         tool.branch == branch and tool.tooluse.call_id
         for owner in sessions
@@ -676,12 +677,16 @@ def _repair_dangling_calls(
 
 
 def _mark_if_revoked(session: ConversationSession, tool_id: str, msg: Message):
-    """Turn a result into a plain note if an interrupt already answered its call.
+    """Turn a revoked or deleted worker's result into a plain note.
 
+    A deleted session is no longer an owner visible to dangling-call repair.
     The conversation may have moved on since, and strict providers reject a
     tool result that does not follow its call. Caller holds ``conversation_lock``.
     """
-    if msg.call_id is None or tool_id not in session._revoked_tools:
+    if msg.call_id is None or (
+        tool_id not in session._revoked_tools
+        and SessionManager.get_session(session.id) is session
+    ):
         return msg
     return replace(
         msg,
@@ -2875,7 +2880,10 @@ def start_tool_execution(
                 # before that interrupt would then elect a continuation on top
                 # of the newer turn, replaying an answer the client already saw
                 # (or resurrecting a task that was reported completed).
-                owns_epoch = session.step_seq == my_seq
+                owns_epoch = (
+                    session.step_seq == my_seq
+                    and SessionManager.get_session(session.id) is session
+                )
                 # Only outstanding tools from *this* epoch block the reply.
                 # A tool left over from an older epoch is already excluded by
                 # ``owns_epoch`` when it finishes, so waiting on it here would
