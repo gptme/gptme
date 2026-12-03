@@ -493,6 +493,41 @@ def test_late_kill_wake_does_not_block_memory_guard(
     assert not _queued(job)
 
 
+def test_original_completion_requeued_before_failed_notice_keeps_reason(
+    logs_dir, monkeypatch
+) -> None:
+    """Two failed wakes can restore the original before restoring its notice."""
+    from gptme.tools import shell_background as sb
+
+    cid = "matrix-shell-two-failed-wakes"
+    process = unittest.mock.Mock(returncode=0)
+    job = sb.BackgroundJob(0, "printf done", process, 0, conversation_id=cid)
+    job._completion_notified = True
+    sb._jobs_for(cid)[job.id] = job
+    # Hold the async doorbell so the test can reproduce both claim snapshots.
+    monkeypatch.setattr(sb.threading.Thread, "start", unittest.mock.Mock())
+    try:
+        # Wake A has claimed and rendered the original completion (notice=None).
+        sb._record_kill_reason(job, "Processes left over were killed.")
+        with sb._job_lock:
+            (claimed,) = sb._take_completed_jobs_locked(cid)
+            notice = claimed._late_kill_notice
+            sb._completion_message(claimed)  # wake B renders/consumes the notice
+        assert not _queued(job)
+        assert job._late_kill_notice is None
+
+        sb._requeue_completed_jobs([(job, None)])  # A fails first
+        sb._requeue_completed_jobs([(job, notice)])  # then B fails
+
+        step_manager = unittest.mock.Mock(chat_id=cid, current_branch="main")
+        (message,) = list(sb.background_job_completion_hook(step_manager))
+        assert "Background shell job #0 finished" in message.content
+        assert "Processes left over were killed." in message.content
+        assert not _queued(job)
+    finally:
+        sb.reset_background_jobs(cid, all_conversations=False)
+
+
 @pytest.mark.parametrize("failure", ["thread_start", "wake"])
 def test_late_kill_notice_survives_wake_failure(
     logs_dir, monkeypatch, kill_notice_finished, failure

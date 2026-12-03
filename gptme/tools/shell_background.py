@@ -1702,8 +1702,14 @@ def _requeue_completed_jobs(
                 if notice is None and job._late_kill_notice is not None:
                     job.kill_reason = job._late_kill_notice
                     job._late_kill_notice = None
-                # Otherwise the claimed item was itself a notice; the newer one
-                # supersedes it. Either way, do not queue the job twice.
+                elif notice is not None and job._late_kill_notice is None:
+                    # Another failed wake may have restored the original
+                    # completion while this wake held its rendered notice.
+                    # Keep both in that completion rather than dropping the
+                    # reason or replacing the output with a notice-only item.
+                    job.kill_reason = notice
+                # A still-present newer notice supersedes this snapshot.
+                # Either way, do not queue the job twice.
                 continue
             if job._late_kill_notice is None:
                 job._late_kill_notice = notice
