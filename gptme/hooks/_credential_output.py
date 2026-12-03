@@ -422,12 +422,41 @@ def _parallel_parts(
     return options, words[:start], words[start:]
 
 
+def _parallel_runs_inputs(text: str, placeholders: re.Pattern[str]) -> bool:
+    """Whether a template can execute inputs, inspecting command positions only."""
+    from ..tools.shell import _parse_bash
+
+    # Substitute a valid shell word so `{}` and custom replacements parse as
+    # command names. With no replacement, parallel appends inputs to the job;
+    # this also exposes an executable after an assignment-only template.
+    marker = "GPTME_PARALLEL_INPUT"
+    script, count = placeholders.subn(marker, text)
+    if not count:
+        script += f" {marker}"
+    root = _parse_bash(script.encode())
+    if root.has_error:
+        return True
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.type in {"command", "declaration_command"}:
+            words = _words(node)  # skips leading shell assignments
+            if words and (marker in words[0] or _names(words[0]) & _runs_arguments()):
+                return True
+        pending.extend(node.named_children)
+    return False
+
+
 def _unwrap_parallel(args: list[str]) -> list[str] | None:
     """Return what GNU parallel runs, or None if that cannot be determined."""
     parts = _parallel_parts(args)
     if parts is None:
         return None
     options, template, sources = parts
+    # Without --plain, $PARALLEL and profile/config files can change even the
+    # input separator. The command line alone then cannot describe the jobs.
+    if not any(option == "--plain" for option, _ in options):
+        return None
     replacement = "{}"
     for option, value in options:
         if option in {"-h", "-V", "--help", "--version"}:
@@ -435,6 +464,46 @@ def _unwrap_parallel(args: list[str]) -> list[str] | None:
         if option in {"-I", "-i"} and value:
             replacement = value
     separators = [word for word in sources if word in _PARALLEL_SOURCES]
+    # `-q` keeps the template's word boundaries; otherwise parallel joins them.
+    quote = any(option in {"-q", "--quote"} for option, _ in options)
+    text = " ".join(template)
+    placeholders = re.compile(f"{re.escape(replacement)}|{_PARALLEL_REPLACEMENT}")
+    runs_inputs = _parallel_runs_inputs(
+        shlex.join(template) if quote else text, placeholders
+    )
+    # We model one input word per job, not batches, columns or Cartesian/linked
+    # sources. Those modes are safe for ordinary data consumers, but not runners whose
+    # executable/script can be assembled from several input words.
+    source_count = sum(option in {"-a", "--arg-file"} for option, _ in options)
+    file_source = False
+    for word in sources:
+        if word in _PARALLEL_SOURCES:
+            file_source = word.startswith("::::")
+            if not file_source:
+                source_count += 1
+        elif file_source:
+            # Each file after one `::::` is a distinct source, not one batch.
+            source_count += 1
+    grouped = source_count > 1 or any(
+        option
+        in {
+            "-n",
+            "-N",
+            "-X",
+            "-m",
+            "-L",
+            "-l",
+            "--xargs",
+            "--max-args",
+            "--max-replace-args",
+            "--max-lines",
+            "-C",
+            "--colsep",
+        }
+        for option, _ in options
+    )
+    if grouped and runs_inputs:
+        return None
     inputs: list[str] = []  # literal inputs; `::::` operands name files
     literal = False
     for word in sources:
@@ -457,21 +526,22 @@ def _unwrap_parallel(args: list[str]) -> list[str] | None:
         text = " ".join(template) or replacement
         return ["sh", "-c", "\n".join(text.replace(replacement, w) for w in inputs)]
 
-    text = " ".join(template)
     if "{=" in text:
         return None  # a Perl expression computes the replacement
-    placeholders = re.compile(f"{re.escape(replacement)}|{_PARALLEL_REPLACEMENT}")
 
     # Columns and transforms (`{2}`, `{.}`) are not modelled. That is harmless
-    # for data, but not where the template can run the result as a command.
+    # for data, but not where the template can run the result as a command. A
+    # runner counts anywhere here: an unknown wrapper (`unshare env {.}`) can
+    # put it behind the command word.
     reshaped = any(option in {"-C", "--colsep"} for option, _ in options) or any(
         match not in {"{}", replacement} for match in placeholders.findall(text)
     )
-    if reshaped and placeholders.search(text) and _names(text) & _runs_arguments():
+    if (
+        reshaped
+        and placeholders.search(text)
+        and (runs_inputs or _names(text) & _runs_arguments())
+    ):
         return None
-
-    # `-q` keeps the template's word boundaries; otherwise parallel joins them.
-    quote = any(option in {"-q", "--quote"} for option, _ in options)
 
     def line(word: str) -> str:
         """The command for one input: substituted, or appended to the template."""
