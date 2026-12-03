@@ -788,6 +788,15 @@ def _find_output_positions(args: list[str]) -> list[int]:
         else:
             continue
         acts = True
+    if positions:
+        # Once something prints, where find stops or what it skips or removes
+        # changes the output too: the last name shown before `-quit` is a match.
+        first = min(positions)
+        positions += [
+            i
+            for i, w in bare.items()
+            if i > first and w in {"-quit", "-prune", "-delete"}
+        ]
     # With no action of its own, find prints every match.
     return positions if acts else [len(args)]
 
@@ -1264,7 +1273,9 @@ _QUOTED_TEXT = re.compile(
 def _may_split(node: "Node") -> bool:
     """True when bash can turn this one source word into several argv words."""
     bare = _QUOTED_TEXT.sub("q", (node.text or b"").decode())
-    if "$" in bare or "`" in bare:
+    # Globs expand to file names: `?` or `[+]` can become `;` or `+` and end an
+    # action early.
+    if any(char in bare for char in "$`*?["):
         return True
     bare = bare.replace("{}", "")
     return "{" in bare and ("," in bare or ".." in bare)

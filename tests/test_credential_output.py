@@ -263,6 +263,14 @@ from gptme.tools.base import ToolUse
         'find . -name {x,-o,-printf,"$API_KEY"}',
         'find . -exec test -n {x,\\;,-printf,"$API_KEY"} \\;',
         'find . -exec test -n x$SEP "$API_KEY" \\;',
+        # A glob can expand to the `;` or `+` that ends an action.
+        'find . -maxdepth 0 -exec true ? -printf "$API_KEY" -exec true \\;',
+        'find . -maxdepth 0 -exec true {} [+] -printf "$API_KEY" -exec true {} +',
+        'find . -maxdepth 0 -exec true * -printf "$API_KEY" -exec true \\;',
+        # Stopping, skipping or removing after output also reveals a name test.
+        'find . -exec echo {} \\; -name "$API_KEY" -quit',
+        'find . -exec echo {} \\; -name "$API_KEY" -prune',
+        'find . -print -name "$API_KEY" -delete',
         # Output that follows a secret name test reveals what it matched.
         'find . -name "$API_KEY" -exec echo {} \\;',
         'find . -path "*$API_KEY*" -exec echo {} \\;',
