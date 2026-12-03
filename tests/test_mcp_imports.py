@@ -1669,6 +1669,30 @@ def test_load_prompt_does_not_hide_what_runs(
     assert "run-everything.sh" in prompt
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--password", "correct horse sekrit staple"],
+        ["--password=correct horse sekrit staple"],
+        ["--auth-token", "Bearer correct horse sekrit"],
+    ],
+)
+def test_load_prompt_masks_flag_credentials_with_spaces(
+    isolated_home: Path, args: list[str]
+):
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "args": args}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "run-server" in prompt
+    assert "***" in prompt
+    assert "sekrit" not in prompt
+    assert "horse" not in prompt
+
+
 def test_load_prompt_shows_override_and_loaded_again(isolated_home: Path):
     _write_json(
         isolated_home / ".claude.json",
