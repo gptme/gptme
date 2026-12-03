@@ -128,7 +128,12 @@ def script_args(command: str, args: list[str]) -> int:
             )
             # "-m module", "-jar file", "-c code": what follows is for it
             names_code = previous in ("-m", "-jar", "-c", "-lc", "-e", "--eval")
-            if not takes_value or names_code:
+            if names_code:
                 return index + 1
+            if not takes_value:
+                # "uv run python -m module": the operand is itself a launcher
+                nested = not is_script_path(arg)
+                rest = script_args(arg, args[index + 1 :]) if nested else 0
+                return index + 1 + rest
         previous = arg
     return len(args)
