@@ -116,9 +116,16 @@ def test_load_prompt_keeps_plugin_data_path_before_first_run(
         ("run-server", ["${SCRIPT}"]),
         ("run-server", ["--require=${SCRIPT}"]),
         ("run-server", ["--load", "${SUFFIXED}"]),
+        ("run-server", ["serve", "${BARE}"]),
+        ("node", ["server.js", "${BARE}"]),
+        ("node", ["--inspect", "server.js", "${BARE}"]),
+        ("python3", ["-m", "srv", "${BARE}"]),
+        ("java", ["-jar", "app.jar", "${BARE}"]),
+        ("bunx", ["pkg", "--plugin=${BARE}"]),
+        ("docker", ["run", "image", "${BARE}"]),
     ],
 )
-def test_load_prompt_keeps_substituted_script_visible(
+def test_load_prompt_shows_every_substituted_argument(
     isolated_home: Path,
     monkeypatch: pytest.MonkeyPatch,
     command: str,
@@ -144,30 +151,45 @@ def test_load_prompt_keeps_substituted_script_visible(
 
 
 @pytest.mark.parametrize(
-    ("args", "shown"),
+    ("command", "args", "shown"),
     [
-        (["server.js", "${OPAQUE}"], ["server.js", "***"]),
-        (["--inspect", "server.js", "${OPAQUE}"], ["--inspect", "server.js", "***"]),
-        (["-m", "srv", "${OPAQUE}"], ["-m", "srv", "***"]),
-        (["--api-key", "${OPAQUE}", "server.js"], ["--api-key", "***", "server.js"]),
-        (["--token=${OPAQUE}", "server.js"], ["--token=***", "server.js"]),
+        ("node", ["--api-key", "${OPAQUE}"], ["--api-key", "***"]),
+        ("node", ["--token=${OPAQUE}"], ["--token=***"]),
+        ("uv", ["run", "srv", "API_KEY=${OPAQUE}"], ["run", "srv", "API_KEY=***"]),
+        ("docker", ["-e", "API_KEY=${OPAQUE}"], ["-e", "API_KEY=***"]),
+        ("docker", ["--env=API_KEY=${OPAQUE}"], ["--env=API_KEY=***"]),
+        ("docker", ["-e", "${PAIR}"], ["-e", "API_KEY=***"]),
+        ("npx", ["${HEADER}"], ["Authorization: Bearer ***"]),
+        (
+            "npx",
+            ["${URL}"],
+            ["https://***@db.example/x?api_key=***&mode=readonly"],
+        ),
     ],
 )
-def test_load_prompt_still_masks_values_that_are_not_the_script(
+def test_load_prompt_masks_substituted_credentials(
     isolated_home: Path,
     monkeypatch: pytest.MonkeyPatch,
+    command: str,
     args: list[str],
     shown: list[str],
 ):
-    monkeypatch.setenv("OPAQUE", "opaque-sekrit-value")
+    secret = "opaque-sekrit-value"
+    monkeypatch.setenv("OPAQUE", secret)
+    monkeypatch.setenv("PAIR", f"API_KEY={secret}")
+    monkeypatch.setenv("HEADER", f"Authorization: Bearer {secret}")
+    monkeypatch.setenv(
+        "URL", "https://u:pwsekrit@db.example/x?api_key=keysekrit&mode=readonly"
+    )
     _write_json(
         isolated_home / ".claude.json",
-        {"mcpServers": {"s": {"command": "node", "args": args}}},
+        {"mcpServers": {"s": {"command": command, "args": args}}},
     )
 
     prompt = _load_prompt(_config_with([]), "load s")
 
-    assert f"Command: {shlex.join(['node', *shown])}" in prompt
+    assert f"Command: {shlex.join([command, *shown])}" in prompt
+    assert "sekrit" not in prompt
 
 
 @pytest.mark.parametrize(

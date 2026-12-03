@@ -107,25 +107,23 @@ file they came from, and connect only when you load one with
 ``/mcp load <name>`` (which also works when ``[mcp] enabled = false``) or check
 it with ``gptme-util mcp test <name>``. The ``/mcp load`` confirmation shows the
 file the server came from and the expanded command and arguments (or the URL's
-origin). In the arguments it masks by position: the argument after a
-credential-value flag (not boolean switches such as ``--no-auth``), a whole
-argument such as ``--token=...``,
-``API_KEY=...`` or ``Authorization: ...``, and an argument that is a value
-substituted from the environment. URL userinfo and credential-named query
-parameters are masked too. Nothing else inside a longer argument is masked, and
-neither is the command itself, the operand of a code flag such as ``-c`` or
-``-e``, or a value containing one of ``( ) ; { } | & $`` or a backtick. The
-preview can therefore show a secret rather than hide code. For the same reason a
-substituted value stays visible when it reads as a relative path or code file
-name, or when it is what an interpreter or package runner (``node``,
-``python``, ``npx``, ``uv run`` and the like) is asked to run. Environment
-settings that make a process load or execute code, such as ``NODE_OPTIONS``,
-``JAVA_TOOL_OPTIONS``, ``PYTHONPATH``, ``BASH_ENV``, ``LD_*``, ``DYLD_*`` and
-askpass programs, are never masked, including any credentials inside them,
-whether they are set in ``env`` or as a ``NAME=value`` argument. Other
-environment values containing the workspace path stay visible too, even for
-credential-like names. Generated Claude plugin paths stay readable before the
-directories exist.
+origin). The preview is for the person approving the load, so values substituted
+from the environment are shown: any argument may be what an interpreter or
+package runner is asked to run. In the arguments it masks only credentials: the
+argument after a credential-value flag (not boolean switches such as
+``--no-auth``), the value in a whole argument such as ``--token=...``,
+``API_KEY=...`` or ``Authorization: ...``, and URL userinfo and credential-named
+query parameters. Nothing else inside a longer argument is masked, and neither is
+the command itself, the operand of a code flag such as ``-c`` or ``-e``, or a
+value containing one of ``( ) ; { } | & $`` or a backtick. The preview can
+therefore show a secret rather than hide code. Environment settings that make a
+process load or execute code, such as ``NODE_OPTIONS``, ``JAVA_TOOL_OPTIONS``,
+``PYTHONPATH``, ``BASH_ENV``, ``LD_*``, ``DYLD_*`` and askpass programs, are
+never masked, including any credentials inside them, whether they are set in
+``env`` or as a ``NAME=value`` argument. Other ``env`` values are hidden unless
+they contain the workspace path (then shown even under credential-like names) or
+the load overrides ``env``. Generated Claude plugin paths stay readable before
+the directories exist.
 ``gptme-util mcp list --json`` is
 the machine-readable form: names, types and sources only, no commands, env,
 headers or URLs, and it does not connect. A server defined in gptme's own config

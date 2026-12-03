@@ -1650,7 +1650,9 @@ def test_load_prompt_shows_expanded_workspace_command(
     assert "Source: Cursor (~/.cursor/mcp.json)" in prompt
     assert "--repository" in prompt
     assert "db.example" in prompt
-    assert "sekrit" not in prompt
+    # a substituted positional may be what runs, so it is shown
+    assert " envsekrit12345 " in prompt
+    assert "sekrit" not in prompt.replace("envsekrit12345", "")
 
 
 @pytest.mark.parametrize(
@@ -1728,22 +1730,6 @@ def test_non_string_override_does_not_break_scrubbing(isolated_home: Path):
     assert imports.scrub_any_error("boom 12345678") == "boom ***"
 
 
-def test_load_prompt_masks_substituted_passphrase(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("API_TOKEN", "correct horse token battery staple")
-    _write_json(
-        isolated_home / ".claude.json",
-        {"mcpServers": {"s": {"command": "run-server", "args": ["${API_TOKEN}"]}}},
-    )
-
-    prompt = _load_prompt(_config_with([]), "load s")
-
-    assert "run-server" in prompt
-    assert "***" in prompt
-    assert "correct horse token battery staple" not in prompt
-
-
 @pytest.mark.parametrize(
     ("command", "args"),
     [
@@ -1818,8 +1804,8 @@ def test_load_prompt_masks_standalone_credentials(
         (["--password", "token"], ["--password", "***"]),
         (["--password=token"], ["--password=***"]),
         (["API_KEY=token"], ["API_KEY=***"]),
-        (["${SHORT_TOKEN}"], ["***"]),
-        (["--value=${SHORT_TOKEN}"], ["--value=***"]),
+        (["--token", "${SHORT_TOKEN}"], ["--token", "***"]),
+        (["--token=${SHORT_TOKEN}"], ["--token=***"]),
     ],
 )
 def test_load_prompt_masks_by_position_only(
@@ -1861,7 +1847,10 @@ def test_load_prompt_never_masks_the_executable(
 
     prompt = _load_prompt(_config_with([]), "load s")
 
-    assert f"Command: {shlex.quote(str(executable))} -m srv '***'" in prompt
+    assert (
+        f"Command: {shlex.join([str(executable), '-m', 'srv', str(executable)])}"
+        in (prompt)
+    )
 
 
 def test_load_prompt_masks_only_credential_url_parts(isolated_home: Path):
@@ -1951,39 +1940,21 @@ def test_text_preview_wraps_instead_of_cropping():
     assert "ENDMARK" in captured.get()
 
 
-def test_load_prompt_scopes_substituted_values_to_their_entry(
+def test_load_prompt_masks_credential_flag_after_load(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("MCP_PACKAGE", "chrome-devtools-mcp")
+    monkeypatch.setenv("OPAQUE", "opaque-sekrit-value")
+    monkeypatch.setenv("OPAQUE_ENTRY", "opaque-entry-name")
     _write_json(
         isolated_home / ".claude.json",
         {
             "mcpServers": {
-                "uses-var": {"command": "run-server", "args": ["${MCP_PACKAGE}"]},
-                "literal": {
+                "s": {
                     "command": "run-server",
-                    "args": ["chrome-devtools-mcp", "--pkg=chrome-devtools-mcp"],
-                },
+                    "args": ["--token", "${OPAQUE}", "${OPAQUE_ENTRY}"],
+                }
             }
         },
-    )
-    config = _config_with([])
-
-    literal = _load_prompt(config, "load literal")
-    substituted = _load_prompt(config, "load uses-var")
-    assert (
-        "Command: run-server chrome-devtools-mcp --pkg=chrome-devtools-mcp" in literal
-    )
-    assert "Command: run-server '***'" in substituted
-
-
-def test_load_prompt_masks_substituted_value_after_load(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("OPAQUE", "opaque-sekrit-value")
-    _write_json(
-        isolated_home / ".claude.json",
-        {"mcpServers": {"s": {"command": "run-server", "args": ["${OPAQUE}"]}}},
     )
     config = _config_with([])
     tools, client = MagicMock(tools=[]), MagicMock()
@@ -1998,4 +1969,4 @@ def test_load_prompt_masks_substituted_value_after_load(
     # the loaded copy is now in config, no longer discovered as an import
     prompt = _load_prompt(config, "load s")
 
-    assert "Command: run-server '***'" in prompt
+    assert "Command: run-server --token '***' opaque-entry-name" in prompt

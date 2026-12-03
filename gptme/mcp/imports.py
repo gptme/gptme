@@ -58,7 +58,7 @@ import tomllib
 
 from ..config.models import MCPServerConfig
 from ..config.trust import sanitize_for_prompt
-from .launch_code import is_code_env, is_script_path, script_args
+from .launch_code import is_code_env
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -81,10 +81,6 @@ class ImportedServer:
     """Client id, e.g. ``claude-code``."""
     source: str
     """Human-readable origin, e.g. ``Claude Code (user, ~/.claude.json)``."""
-    substituted: frozenset[str] = field(default=frozenset(), repr=False)
-    """Environment values substituted into this entry that could be tokens (long,
-    or credential-named). :func:`describe_launch` masks an argument or env value
-    that is one of them as a whole."""
     project_entry: str | None = field(default=None, repr=False)
     """Canonical raw repository definition, before environment expansion."""
     project_dir: Path | None = field(default=None, repr=False)
@@ -142,18 +138,14 @@ class _UnresolvedVariable(ValueError):
 
 
 def _expand(
-    value: str,
-    env: dict[str, str],
-    variables: dict[str, str] | None = None,
-    substituted: set[str] | None = None,
+    value: str, env: dict[str, str], variables: dict[str, str] | None = None
 ) -> str:
     """Expand ``${VAR}``, ``${VAR:-default}``, ``${env:VAR}`` and ``${userHome}``.
 
     These cover Claude Code's and Cursor's interpolation syntax; ``variables``
     holds a client's other predefined names (see :func:`_cursor_variables`). A
     variable with no value and no default raises, so a server is never started
-    with a literal ``${TOKEN}`` in its command or headers. Environment values
-    that could be tokens are added to ``substituted``.
+    with a literal ``${TOKEN}`` in its command or headers.
     """
 
     def sub(m: re.Match[str]) -> str:
@@ -165,12 +157,7 @@ def _expand(
         expr = expr.removeprefix("env:")
         name, sep, default = expr.partition(":-")
         if name in env:
-            value = env[name]
-            if substituted is not None and (
-                len(value) >= _MIN_SECRET_LEN or _CREDENTIAL_NAME_RE.search(name)
-            ):
-                substituted.add(value)
-            return value
+            return env[name]
         if sep:
             return default
         raise _UnresolvedVariable(name)
@@ -197,11 +184,8 @@ def _server_from_entry(
     variables: dict[str, str] | None = None,
     *,
     from_repo: bool = False,
-) -> tuple[MCPServerConfig, frozenset[str]] | None:
-    """Translate a Claude Code / Cursor / Claude Desktop style entry.
-
-    Also returns the possible tokens substituted into it (see :func:`_expand`).
-    """
+) -> MCPServerConfig | None:
+    """Translate a Claude Code / Cursor / Claude Desktop style entry."""
     if not isinstance(entry, dict):
         return None
     kind = str(entry.get("type") or "").lower()
@@ -209,10 +193,8 @@ def _server_from_entry(
         logger.debug(f"Skipping imported MCP server {name!r}: {kind} not supported")
         return None
 
-    substituted: set[str] = set()
-
     def expand(value: str) -> str:
-        return _expand(value, env, variables, substituted)
+        return _expand(value, env, variables)
 
     try:
         # no workspace variables in ``command``. Args and env do get them, so
@@ -231,7 +213,6 @@ def _server_from_entry(
             raw_command,
             env,
             {k: v for k, v in (variables or {}).items() if k in _SEPARATOR_VARS},
-            substituted,
         )
         args = [expand(a) for a in _str_list(entry.get("args"))]
 
@@ -264,7 +245,7 @@ def _server_from_entry(
         headers=headers,
         transport="sse" if kind == "sse" else "",
     )
-    return server, frozenset(substituted)
+    return server
 
 
 # A reader returns every server name it defines. ``None`` marks a name that is
@@ -279,7 +260,7 @@ def _servers_from_table(
     env: dict[str, str],
     skip: Iterable[str] = (),
     variables: dict[str, str] | None = None,
-) -> list[tuple[str, tuple[MCPServerConfig, frozenset[str]] | None]]:
+) -> list[tuple[str, MCPServerConfig | None]]:
     if not isinstance(table, dict):
         return []
     skipped = set(skip)
@@ -295,13 +276,13 @@ def _servers_from_table(
 
 
 def _wrap(
-    servers: list[tuple[str, tuple[MCPServerConfig, frozenset[str]] | None]],
+    servers: list[tuple[str, MCPServerConfig | None]],
     client: str,
     source: str,
 ) -> _Found:
     return [
-        (name, ImportedServer(entry[0], client, source, entry[1]) if entry else None)
-        for name, entry in servers
+        (name, ImportedServer(server, client, source) if server else None)
+        for name, server in servers
     ]
 
 
@@ -451,8 +432,8 @@ def _read_claude_code_plugins(
             parsed = _server_from_entry(
                 name, entry, {**env, **plugin_env}, variables=plugin_env
             )
-        if parsed is not None and parsed[0].command:
-            parsed[0].env = {**plugin_env, **parsed[0].env}
+        if parsed is not None and parsed.command:
+            parsed.env = {**plugin_env, **parsed.env}
         found.extend(
             _wrap([(name, parsed)], "claude-code", f"Claude Code (plugin {plugin_id})")
         )
@@ -501,10 +482,9 @@ def _read_project_mcp(
                 (
                     name,
                     ImportedServer(
-                        parsed[0],
+                        parsed,
                         "claude-code",
                         f"Claude Code (project, {_tilde(path)})",
-                        parsed[1],
                         project_entry=json.dumps(entry, sort_keys=True),
                         project_dir=directory,
                     ),
@@ -850,18 +830,17 @@ def loaded_project_import(config: Config, name: str) -> ImportedServer | None:
 # Names loaded from another client's config this process. Their args/env hold
 # values expanded from the environment (possibly credentials), so anything that
 # shows server details must hide them even after the server joins config.mcp.
-_loaded_from_import: dict[str, tuple[str, frozenset[str]]] = {}
+_loaded_from_import: dict[str, str] = {}
 
 
 def mark_loaded(
     name: str,
     source: str,
-    substituted: frozenset[str] = frozenset(),
     *,
     project_import: ImportedServer | None = None,
     server_config: MCPServerConfig | None = None,
 ) -> None:
-    _loaded_from_import[name] = (source, substituted)
+    _loaded_from_import[name] = source
     if (
         project_import is not None
         and project_import.project_entry is not None
@@ -878,8 +857,7 @@ def was_imported(name: str) -> bool:
 
 def imported_source(name: str) -> str | None:
     """Where a server loaded this process was imported from, if it was."""
-    loaded = _loaded_from_import.get(name)
-    return loaded[0] if loaded else None
+    return _loaded_from_import.get(name)
 
 
 # the bounded scheme keeps matching linear on long server-supplied messages
@@ -1142,20 +1120,14 @@ def _is_code_setting(arg: str) -> bool:
     return bool(sep) and name == name.upper() and is_code_env(name)
 
 
-def _mask_argument(arg: str, substituted: frozenset[str]) -> str:
-    """Mask ``arg`` if it is, as a whole, a labelled or substituted value."""
-    if arg in substituted:
-        return arg if is_script_path(arg) else _mask_value(arg)
+def _mask_argument(arg: str) -> str:
+    """Mask the value in ``arg`` if the whole of it is a credential-named pair."""
     m = _INLINE_PAIR_RE.fullmatch(arg)
     if not m:
         return arg
     label, value = m[1], m[2]
-    if value in substituted:
-        if is_script_path(value) and not _CREDENTIAL_NAME_RE.search(label):
-            return arg
-        return label + _mask_value(value)
     if label == "--env=":
-        return label + _mask_argument(value, substituted)
+        return label + _mask_argument(value)
     if not _CREDENTIAL_NAME_RE.search(label):
         return arg
     # without a flag, something with spaces may be a command line, which has to
@@ -1167,24 +1139,20 @@ def _mask_argument(arg: str, substituted: frozenset[str]) -> str:
     return label + _mask_value(value)
 
 
-def _shown_args(
-    command: str, args: list[str], substituted: frozenset[str]
-) -> list[str]:
+def _shown_args(command: str, args: list[str]) -> list[str]:
     """``args`` as the load confirmation shows them.
 
     Much narrower than :func:`_secret_values`: the user is approving this
-    command, so visibility wins ties. Masking goes by position: the argument
-    after a credential-named flag, or one that is itself a labelled or
-    substituted value. A value found there is never replaced anywhere else,
-    nothing is masked inside a longer argument except URL credentials, and the
-    operand of a code flag is not treated as a value. Neither is what an
-    interpreter is asked to run, even if it was substituted.
+    command, so visibility wins ties. Only the value of a credential-named flag
+    or pair and URL credentials are masked. A value found there is never
+    replaced anywhere else, and the operand of a code flag is not treated as a
+    value. Whether a value was substituted from the environment makes no
+    difference: any argument may be what a launcher is asked to run.
     """
     container = Path(command).stem in _CONTAINER_RUNNERS
-    runs = script_args(command, args)
     shown = []
     previous = ""
-    for index, arg in enumerate(args):
+    for arg in args:
         if _is_code_setting(arg):
             # never masked, like the same setting in ``env``
             shown.append(sanitize_for_prompt(arg))
@@ -1195,7 +1163,7 @@ def _shown_args(
         elif _CREDENTIAL_FLAG_RE.fullmatch(previous) and not arg.startswith("--"):
             value = _mask_value(arg)
         else:
-            value = _mask_argument(arg, frozenset() if index < runs else substituted)
+            value = _mask_argument(arg)
         value = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
         # a newline or escape sequence must not redraw the prompt
         shown.append(sanitize_for_prompt(value))
@@ -1217,9 +1185,8 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
         if imported is None:
             return None
         server, source = imported.config, imported.source
-        substituted = imported.substituted
     elif loaded := _loaded_from_import.get(name):
-        source, substituted = loaded
+        source = loaded
     else:
         return None
 
@@ -1247,7 +1214,7 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
     else:
         # the executable is never masked: it is what the user approves
         argv = [sanitize_for_prompt(server.command)]
-        argv += _shown_args(server.command, server.args, substituted)
+        argv += _shown_args(server.command, server.args)
         lines.append(f"Command: {shlex.join(argv)}")
     if server.env:
         # values can change what runs (PYTHONPATH, NODE_OPTIONS): show those
@@ -1273,12 +1240,7 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
                 if not visible:
                     entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
                     continue
-                text = (
-                    _mask_value(value)
-                    if value in substituted and not (workspace_value or plugin_path)
-                    else value
-                )
-                text = _URL_RE.sub(lambda m: _mask_url(m[0]), text)
+                text = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
             entries.append(
                 f"{sanitize_for_prompt(key)}={shlex.quote(sanitize_for_prompt(text))}"
             )
