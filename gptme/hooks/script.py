@@ -236,6 +236,8 @@ def _register_script_hook(
     hook: ScriptHookConfig,
     workspace: Path,
     order: int,
+    *,
+    project: bool,
 ) -> None:
     hook_type = _SCRIPT_HOOK_EVENTS[hook.event]
     hook_name = f"script.{order:06d}.{hook.event}"
@@ -301,9 +303,15 @@ def _register_script_hook(
         return
 
     def _on_session_end(manager: LogManager) -> Generator:
+        # One server process ends sessions from many workspaces. A project hook
+        # stays in the workspace it was approved for: its command may be relative,
+        # and must not run another checkout's file.
+        hook_workspace = workspace
+        if not project and manager.workspace.is_dir():
+            hook_workspace = manager.workspace
         _run_script_hook(
             hook,
-            workspace,
+            hook_workspace,
             logdir=manager.logdir,
             model=_current_model(manager.logdir),
         )
@@ -317,8 +325,14 @@ def _register_script_hook(
     )
 
 
-def register_script_hooks(hooks: list[ScriptHookConfig], workspace: Path) -> None:
+def register_script_hooks(
+    user_hooks: list[ScriptHookConfig],
+    workspace: Path,
+    project_hooks: list[ScriptHookConfig] | None = None,
+) -> None:
     """Register configured script hooks against the core hook registry."""
-    for index, hook in enumerate(hooks):
+    hooks = [(hook, False) for hook in user_hooks]
+    hooks += [(hook, True) for hook in project_hooks or []]
+    for index, (hook, project) in enumerate(hooks):
         # Hook names sort descending, so reverse the index to preserve config order.
-        _register_script_hook(hook, workspace, len(hooks) - index)
+        _register_script_hook(hook, workspace, len(hooks) - index, project=project)

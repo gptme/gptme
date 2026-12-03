@@ -426,7 +426,9 @@ This file currently supports a few options:
      timeout = 30
      priority = 10
 
-  Commands run in the workspace with ``GPTME_HOOK_EVENT``, ``GPTME_LOGDIR``,
+  Commands run in the workspace (a ``session.end`` command from global config runs
+  in the conversation's workspace, one from project config in the project's) with
+  ``GPTME_HOOK_EVENT``, ``GPTME_LOGDIR``,
   ``GPTME_WORKSPACE``, and the current ``GPTME_MODEL`` in their environment.
   A failure or timeout is logged and does not alter the session result.
 
