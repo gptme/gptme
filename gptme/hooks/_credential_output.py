@@ -1255,6 +1255,21 @@ def _prints_secret_expansion(arguments: list["Node"]) -> bool:
     return False
 
 
+# Quoted and escaped text, which bash neither brace-expands nor word-splits.
+_QUOTED_TEXT = re.compile(
+    r'''\\.|\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*"''', re.DOTALL
+)
+
+
+def _may_split(node: "Node") -> bool:
+    """True when bash can turn this one source word into several argv words."""
+    bare = _QUOTED_TEXT.sub("q", (node.text or b"").decode())
+    if "$" in bare or "`" in bare:
+        return True
+    bare = bare.replace("{}", "")
+    return "{" in bare and ("," in bare or ".." in bare)
+
+
 def _find_print_arguments(args: list[str], arguments: list["Node"]) -> list["Node"]:
     spans = _find_action_ranges(args)
     # Wrappers can remove a prefix; the find operands still form a suffix of
@@ -1267,6 +1282,10 @@ def _find_print_arguments(args: list[str], arguments: list["Node"]) -> list["Nod
         ):
             return arguments
     except ValueError:
+        return arguments
+    # An expanding word (`-name {x,-o,-printf,"$KEY"}`) can add actions or move
+    # operands between them, so none of the spans below can be trusted.
+    if any(_may_split(node) for node in operands):
         return arguments
     # Starting paths can appear in both output and diagnostics. Unclassified
     # words may also be repeated in syntax errors. Only exclude known spans,

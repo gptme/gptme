@@ -257,6 +257,12 @@ from gptme.tools.base import ToolUse
         'find . -fprint0 "$API_KEY"',
         'find . -fls "$API_KEY"',
         'find . -fprintf "$API_KEY" "%p"',
+        # One source word can expand into extra actions.
+        'find . -exec echo ready \\; -name {x,-o,-printf,"$API_KEY\\n"}',
+        "find . -exec echo ready \\; -name x${IFS}-o${IFS}-printf${IFS}$API_KEY",
+        'find . -name {x,-o,-printf,"$API_KEY"}',
+        'find . -exec test -n {x,\\;,-printf,"$API_KEY"} \\;',
+        'find . -exec test -n x$SEP "$API_KEY" \\;',
         # Output that follows a secret name test reveals what it matched.
         'find . -name "$API_KEY" -exec echo {} \\;',
         'find . -path "*$API_KEY*" -exec echo {} \\;',
@@ -435,6 +441,10 @@ def test_credential_output_is_blocked(command, monkeypatch):
         'find . -print -name "$API_KEY"',
         'find . -name "$API_KEY" -exec find {} -delete \\;',
         'find . -name "${#API_KEY}" -print',
+        'find . -name "{a,b}" -exec test -n "$API_KEY" \\;',
+        'find . -name \\{a,b} -exec test -n "$API_KEY" \\;',
+        'find "$HOME" -exec test -n "$API_KEY" \\; -exec echo {} \\;',
+        "find . -name {a,b} -exec echo {} \\;",
         'find . -exec printf "%s" ready \\; -exec test -z "$API_KEY" \\;',
         'env A=1 find . -exec test -n "$API_KEY" \\; -execdir echo ready {} +',
         'find . -name -exec -exec test -n "$API_KEY" \\; -exec echo ready \\;',
