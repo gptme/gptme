@@ -1548,7 +1548,7 @@ def api_conversation_transcript(conversation_id: str):
         # No live state owns a call left unanswered by an earlier server run
         # (or a deleted session). Close it before the transcript follows it.
         try:
-            _repair_dangling_calls(conversation_id, None, "main")
+            _repair_dangling_calls(conversation_id, "main")
         except Exception:
             logger.exception(
                 "Failed to close unanswered tool calls before transcript append"
