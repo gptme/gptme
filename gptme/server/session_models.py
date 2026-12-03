@@ -1043,7 +1043,7 @@ class SessionManager:
                 # Failed interruption cleanup must remain retryable after the
                 # last client and worker leave. Explicit deletion still owns
                 # its separate teardown policy.
-                if not session.generating and (
+                if (
                     session._failed_cleanup_branches
                     or session._unregistered_tool_branch is not None
                 ):

@@ -989,8 +989,11 @@ def test_failed_registered_cleanup_blocks_turns_until_retry(
     assert not SessionManager._conversation_busy(conversation_id, [owner, viewer])
 
 
+@pytest.mark.parametrize("generating", [False, True])
 @pytest.mark.parametrize("marker", ["failed", "unregistered"])
-def test_idle_sweep_preserves_pending_call_cleanup(client, approval, marker):
+def test_idle_sweep_preserves_pending_call_cleanup(
+    client, approval, marker, generating
+):
     from datetime import datetime, timedelta, timezone
 
     conversation_id, owner, viewer, _ = approval
@@ -1000,6 +1003,8 @@ def test_idle_sweep_preserves_pending_call_cleanup(client, approval, marker):
     else:
         viewer._unregistered_tool_branch = "main"
     viewer.last_activity = datetime.now(tz=timezone.utc) - timedelta(hours=2)
+    viewer.generating = generating
+    viewer.generating_since = viewer.last_activity if generating else None
     SessionManager.clean_inactive_sessions()
     assert SessionManager.get_session(viewer.id) is viewer
     assert SessionManager.conversation_pending_call_cleanup(conversation_id)
