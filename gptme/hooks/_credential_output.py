@@ -714,7 +714,11 @@ _FIND_VALUE_PRIMARIES = set(
     "-printf -fprintf -fprint -fprint0 -fls -context".split()
 )
 _FIND_EXEC_ACTIONS = {"-exec", "-execdir", "-ok", "-okdir"}
-_FIND_OUTPUT_ACTIONS = {"-printf", "-fprintf", "-fprint", "-fprint0", "-fls"}
+# Actions that disclose their own operands. `-ok`/`-okdir` prompt before asking:
+# GNU names the command, BSD and bfs show its whole argv.
+_FIND_PRINTING_ACTIONS = set(
+    "-ok -okdir -printf -fprintf -fprint -fprint0 -fls".split()
+)
 
 
 def _find_action_ranges(args: list[str]) -> list[tuple[str, int, int]]:
@@ -1239,7 +1243,7 @@ def _find_print_arguments(args: list[str], arguments: list["Node"]) -> list["Nod
         return arguments
     printed: list[Node] = []
     for primary, start, end in spans:
-        if primary in _FIND_OUTPUT_ACTIONS:
+        if primary in _FIND_PRINTING_ACTIONS:
             printed.extend(operands[start:end])
         elif primary in _FIND_EXEC_ACTIONS:
             action = _unwrap(args[start:end], keep_find=True)
