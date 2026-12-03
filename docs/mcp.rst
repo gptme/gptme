@@ -112,7 +112,9 @@ from the environment are shown: any argument may be what an interpreter or
 package runner is asked to run. In the arguments it masks only credentials: the
 value of a credential flag, the value in a whole argument such as
 ``API_KEY=...`` or ``Authorization: ...``, and URL userinfo and credential-named
-query parameters. A credential flag has a word such as ``token``, ``key``,
+query parameters. Without a space after the colon, a ``name:value`` argument is
+masked only if the last word of the name is such a word or ``auth``, so the tag
+of an image like ``vault-token-mcp:2.1.0`` stays visible. A credential flag has a word such as ``token``, ``key``,
 ``secret``, ``password``, ``cookie`` or ``authorization`` in its name, or ends
 in ``auth`` (``--github-token x``, ``--openai-api-key=x``, ``--basic-auth x``).
 It also does not end in a word such as ``file``, ``path``, ``command``,
@@ -136,8 +138,12 @@ never masked, including any credentials inside them, whether they are set in
 with only URL userinfo and credential-named query parameters masked. Other
 ``env`` values are hidden unless they may be code by the same rule as above,
 they are the workspace path or a path below it (then shown even under
-credential-like names) or the load overrides ``env``. Generated Claude plugin paths stay readable before
-the directories exist.
+credential-like names) or the load overrides ``env``. A credential-like name
+whose last word says the value is something else, as for flags
+(``TOKEN_COMMAND``, ``KEY_FILE``, ``API_KEY_HELPER``), is shown too, except when
+that word is ``url``, ``uri`` or ``header``, whose value can be the secret
+itself. Generated Claude plugin paths stay readable before the directories
+exist.
 ``gptme-util mcp list --json`` is
 the machine-readable form: names, types and sources only, no commands, env,
 headers or URLs, and it does not connect. A server defined in gptme's own config

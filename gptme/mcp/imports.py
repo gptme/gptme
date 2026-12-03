@@ -1079,6 +1079,9 @@ _NON_VALUE_SUFFIXES = frozenset(
     "command cmd file path dir url uri env var name id type mode header helper "
     "stdin script process exec program".split()
 )
+# suffixes whose value can be the secret itself, so an env key ending in one
+# stays hidden (a webhook URL, a whole "Bearer x" header)
+_SECRET_BEARING_SUFFIXES = frozenset("url uri header".split())
 # a flag starting with one of these is a switch ("--no-token", "--with-token")
 # and takes no value
 _SWITCH_PREFIXES = frozenset(
@@ -1136,6 +1139,11 @@ def _mask_value(value: str) -> str:
     return f"{scheme}***"
 
 
+def _name_words(name: str) -> list[str]:
+    """The lower-cased words of a flag, label or env key name."""
+    return [w.lower() for w in _FLAG_WORD_BREAK_RE.split(name) if w]
+
+
 def _is_credential_flag(flag: str) -> bool:
     """True if ``flag`` is named as taking a credential value."""
     m = _FLAG_RE.fullmatch(flag)
@@ -1143,7 +1151,7 @@ def _is_credential_flag(flag: str) -> bool:
         return False
     # a Java system property is fused to its "-D": "-Dpassword=x"
     name = m[1][1:] if flag.startswith("-D") else m[1]
-    words = [w.lower() for w in _FLAG_WORD_BREAK_RE.split(name) if w]
+    words = _name_words(name)
     return (
         bool(words)
         and words[0] not in _SWITCH_PREFIXES
@@ -1151,6 +1159,21 @@ def _is_credential_flag(flag: str) -> bool:
         # "auth" counts only as the last word: "--auth-hook" can name code
         and (words[-1] == "auth" or not _CREDENTIAL_WORDS.isdisjoint(words))
     )
+
+
+def _ends_in_credential_word(name: str) -> bool:
+    """True if the last word of ``name`` says it is a credential."""
+    words = _name_words(name)
+    return bool(words) and (words[-1] == "auth" or words[-1] in _CREDENTIAL_WORDS)
+
+
+def _names_non_secret(key: str) -> bool:
+    """True if env ``key`` is named as something about a credential, not as one.
+
+    "TOKEN_COMMAND" or "KEY_FILE": the flag rule's non-value suffixes.
+    """
+    words = _name_words(key)
+    return bool(words) and words[-1] in _NON_VALUE_SUFFIXES - _SECRET_BEARING_SUFFIXES
 
 
 def _is_code_setting(arg: str) -> bool:
@@ -1176,10 +1199,16 @@ def _mask_argument(arg: str) -> str:
     elif label.endswith("="):
         if not _CREDENTIAL_NAME_RE.search(label):
             return arg
-    # "name:value" is also an image or host reference ("keycloak:24.0",
-    # "keydb:6379"): whole words only, as for flags
-    elif not _is_credential_flag("--" + label.partition(":")[0]):
-        return arg
+    else:
+        # "name:value" is also an image or host reference ("keycloak:24.0",
+        # "keydb:6379"): whole words only, as for flags. Without a space after
+        # the colon the last word has to be the credential one, as the tag of
+        # "vault-token-mcp:2.1.0" has to stay visible
+        name = label.partition(":")[0]
+        if not _is_credential_flag("--" + name) or (
+            label.endswith(":") and not _ends_in_credential_word(name)
+        ):
+            return arg
     # without a flag, something with spaces may be a command line, which has to
     # stay visible ("API_KEY=x ./run.sh" given to ssh)
     if not label.startswith("-") and any(
@@ -1299,7 +1328,8 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
                 code = _may_be_code(value)
                 visible = code or "env" in changed or workspace_value or plugin_path
                 if _CREDENTIAL_NAME_RE.search(key) and not workspace_value:
-                    visible = code
+                    # "TOKEN_COMMAND" names what the server runs or reads
+                    visible = code or _names_non_secret(key)
                 if not visible:
                     entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
                     continue

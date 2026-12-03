@@ -612,7 +612,8 @@ def test_load_prompt_shows_code_after_auth_scheme_and_newline(
 
 
 @pytest.mark.parametrize(
-    "image", ["keycloak:24.0", "passbolt-mcp:latest", "keydb:6379"]
+    "image",
+    ["keycloak:24.0", "passbolt-mcp:latest", "keydb:6379", "vault-token-mcp:2.1.0"],
 )
 def test_load_prompt_shows_image_references_with_credential_substrings(
     isolated_home: Path, image: str
@@ -625,6 +626,67 @@ def test_load_prompt_shows_image_references_with_credential_substrings(
     prompt = _load_prompt(_config_with([]), "load s")
 
     assert f"Command: docker run --rm {image}" in prompt
+
+
+@pytest.mark.parametrize(
+    ("arg", "shown"),
+    [
+        ("vault-token:sekrit123", "vault-token:***"),
+        ("x-mcp-auth:sekrit123", "x-mcp-auth:***"),
+        # a space after the colon is a header, not an image tag
+        ("X-Api-Key-V2: sekrit123", "X-Api-Key-V2: ***"),
+    ],
+)
+def test_load_prompt_masks_credential_name_value_pairs(
+    isolated_home: Path, arg: str, shown: str
+) -> None:
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "args": [arg]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join(['run-server', shown])}" in prompt
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "TOKEN_COMMAND",
+        "API_KEY_HELPER",
+        "SOPS_AGE_KEY_CMD",
+        "tokenScript",
+        "SECRET_FILE",
+        "PASSWORD_PROGRAM",
+    ],
+)
+def test_load_prompt_shows_env_values_of_non_secret_credential_names(
+    isolated_home: Path, key: str
+) -> None:
+    value = "./fetch-token.sh"
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "env": {key: value}}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Environment: {key}={value}" in prompt
+
+
+@pytest.mark.parametrize("key", ["API_TOKEN", "AUTH_HEADER", "SECRET_URL", "TOKEN_URI"])
+def test_load_prompt_hides_env_values_that_can_be_the_secret(
+    isolated_home: Path, key: str
+) -> None:
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "env": {key: "t0ken-sekrit"}}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Environment: {key} (value hidden)" in prompt
 
 
 @pytest.mark.parametrize(
