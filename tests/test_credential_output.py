@@ -1026,6 +1026,18 @@ def test_long_options_and_redirects_that_stay_allowed(command):
         ]
     ]
     + [
+        f"echo env | {command}"
+        for command in [
+            "bash < ../../../../dev/stdin",
+            "source ../../../../dev/stdin",
+            "bash ../../proc/self/fd/0",
+            "bash < /dev/fd/../../self/fd/0",
+            "bash 3<&0 </dev/null <&3",
+            "bash 3<&0 < /dev/null 0<&3",
+        ]
+    ]
+    + ["bash 3< <(echo env) <&3"]
+    + [
         'echo env | eval "true; $(cat)"',
         "echo env | source <(cat)",
         "bash -c '. <(cat)' <<EOF\nenv\nEOF",
@@ -1053,6 +1065,8 @@ def test_blocks_stdin_shell_variants(command):
         'echo hi | bash -c \'x="$(cat)"; echo "$x"\'',
         'eval "$(ssh-agent -s)"',
         "cat < /proc/self/status",
+        "echo hi | bash ../scripts/run.sh",
+        "bash 3<input <&3",
     ],
 )
 def test_allows_stdin_shell_lookalikes(command):

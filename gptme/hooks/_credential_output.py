@@ -156,8 +156,12 @@ def _glued_descriptors(node: "Node") -> list[tuple[int, int]]:
 
 def _is_stdin_path(path: str) -> bool:
     """True for any lexical spelling of stdin (`/dev//stdin`, `/dev/./fd/0`)."""
-    if not path.startswith("/"):
+    if not path.startswith(("/", "../")):
         return False
+    # `/dev/fd` links to `/proc/self/fd`, which matters for a `..` after it.
+    path = re.sub(r"^/+dev/+fd(?=/)", "/proc/self/fd", path)
+    # Enough `../` reaches the root from any working directory.
+    path = re.sub(r"^(?:\.\./+)+", "/", path)
     return bool(_STDIN_PATH.fullmatch(posixpath.normpath("/" + path.lstrip("/"))))
 
 
@@ -1048,6 +1052,10 @@ def _stdin_after(redirects: list["Node"], piped: bool) -> bool:
     A file, heredoc or here-string replaces the pipe (the latter two are
     inspected as code elsewhere). `< <(cmd)` is a pipe of its own.
     """
+    # A pipe saved on another descriptor can come back (`3<&0 </dev/null <&3`).
+    saved = piped or any(
+        c.type == "process_substitution" for r in redirects for c in r.named_children
+    )
     for redirect in redirects:
         descriptor = next(
             (c.text for c in redirect.children if c.type == "file_descriptor"), None
@@ -1056,6 +1064,11 @@ def _stdin_after(redirects: list["Node"], piped: bool) -> bool:
             continue
         if redirect.type in {"heredoc_redirect", "herestring_redirect"}:
             piped = False
+        elif redirect.type == "file_redirect" and any(
+            c.type == "<&" for c in redirect.children
+        ):
+            if any(c.type == "number" and c.text != b"0" for c in redirect.children):
+                piped = saved
         elif redirect.type == "file_redirect" and any(
             c.type in {"<", "<>"} for c in redirect.children
         ):
