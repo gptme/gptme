@@ -444,8 +444,11 @@ def _for_each_client(clients: tuple[str, ...], action) -> None:
     failed = False
     for client in dict.fromkeys(clients):
         try:
-            click.echo(f"✅ {client}: {action(client)}")
-            if client == "claude-desktop":
+            result = action(client)
+            click.echo(f"✅ {client}: {result}")
+            if client == "claude-desktop" and result.startswith(
+                ("Registered in ", "Updated in ", "Removed from ")
+            ):
                 click.echo("Restart Claude Desktop to pick up the change.")
         except InstallError as e:
             failed = True

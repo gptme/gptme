@@ -108,6 +108,7 @@ def _desired_entry(client: str, tools: str | None) -> dict[str, Any]:
 # Launchers, as the words that come before their own options.
 _LAUNCHERS = (["uvx"], ["uv", "tool", "run"], ["uv", "run"], ["pipx", "run"])
 _LAUNCHER_VALUE_OPTIONS = {"--from", "--spec", "--with", "--python", "-p"}
+_UV_FLAG_OPTIONS = {"--refresh", "--isolated", "--offline", "-q", "--quiet"}
 
 
 def _launched(argv: list[str]) -> list[str]:
@@ -121,6 +122,9 @@ def _launched(argv: list[str]) -> list[str]:
             continue
         rest = argv[len(launcher) :]
         while rest and rest[0].startswith("-"):
+            if launcher[0] in {"uv", "uvx"} and rest[0] in _UV_FLAG_OPTIONS:
+                rest = rest[1:]
+                continue
             option, sep, _ = rest[0].partition("=")
             if option not in _LAUNCHER_VALUE_OPTIONS:
                 return []
@@ -318,11 +322,15 @@ def _edit_codex(
     try:
         if "mcp_servers" not in doc:
             doc["mcp_servers"] = tomlkit.table(is_super_table=True)
-        entry = change(doc["mcp_servers"])
+        table = doc["mcp_servers"]
+        keep_empty = isinstance(table, tomlkit.items.InlineTable) or (
+            isinstance(table, tomlkit.items.Table) and not table.is_super_table()
+        )
+        entry = change(table)
         servers.pop(SERVER_NAME, None)
         if entry is not None:
             servers[SERVER_NAME] = entry
-        elif not servers:
+        elif not servers and not keep_empty:
             del doc["mcp_servers"]
         new_text = tomlkit.dumps(doc)
         after = tomllib.loads(new_text)
@@ -330,7 +338,7 @@ def _edit_codex(
         # tomlkit can't edit every valid layout; TOMLDecodeError is a ValueError
         raise InstallError(by_hand) from e
     expected = {k: v for k, v in before.items() if k != "mcp_servers"}
-    if servers:
+    if servers or keep_empty:
         expected["mcp_servers"] = servers
     if after != expected:
         raise InstallError(by_hand)

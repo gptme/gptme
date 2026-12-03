@@ -199,6 +199,46 @@ def test_install_preserves_custom_launcher(
 
 
 @pytest.mark.parametrize("client", list(install.CLIENT_PROFILES))
+@pytest.mark.parametrize("flag", ["--refresh", "--isolated", "--offline", "-q"])
+@pytest.mark.parametrize("prefix", [[], ["tool", "run"], ["run"]])
+def test_boolean_launcher_flags_allow_removal_not_replacement(
+    isolated_home: Path,
+    fake_claude: Callable[[], list[list[str]]],
+    client: str,
+    flag: str,
+    prefix: list[str],
+) -> None:
+    entry = {
+        "command": "uv" if prefix else "uvx",
+        "args": [*prefix, flag, "--from", "gptme", "gptme-mcp-server"],
+    }
+    path = (
+        isolated_home / ".claude.json"
+        if client == "claude-code"
+        else _path(isolated_home, client)
+    )
+    key = "mcp_servers" if client == "codex" else "mcpServers"
+    data = {key: {"gptme": entry}}
+    _write(path, install.tomlkit.dumps(data) if client == "codex" else json.dumps(data))
+    before = path.read_bytes()
+    result = _run("install", "--client", client)
+    assert result.exit_code == 1, result.output
+    assert "custom arguments" in result.output
+    assert path.read_bytes() == before
+    assert fake_claude() == []
+
+    result = _run("uninstall", "--client", client)
+    assert result.exit_code == 0, result.output
+    assert "Removed" in result.output
+    remaining = (
+        tomllib.loads(path.read_text())
+        if client == "codex"
+        else json.loads(path.read_text())
+    )
+    assert "gptme" not in remaining.get(key, {})
+
+
+@pytest.mark.parametrize("client", list(install.CLIENT_PROFILES))
 @pytest.mark.parametrize(
     "selection", [["--tools", "ask_model"], ["--profile=default"], []]
 )
@@ -422,6 +462,25 @@ def test_codex_layouts_round_trip(isolated_home: Path, text: str):
 
     assert _run("uninstall", "--client", "codex").exit_code == 0
     assert tomllib.loads(path.read_text()) == tomllib.loads(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[mcp_servers]\n# my servers\n",
+        "model = 'x'\n[mcp_servers] # keep header\n# my servers\n",
+        "mcp_servers = {} # my servers\n",
+    ],
+)
+def test_codex_preserves_empty_server_table(isolated_home: Path, text: str) -> None:
+    path = _write(_path(isolated_home, "codex"), text)
+    _install("codex")
+    result = _run("uninstall", "--client", "codex")
+    assert result.exit_code == 0, result.output
+    assert tomllib.loads(path.read_text()) == tomllib.loads(text)
+    assert "# my servers" in path.read_text()
+    if "# keep header" in text:
+        assert "# keep header" in path.read_text()
 
 
 def test_codex_removes_subtables(isolated_home: Path):
@@ -755,6 +814,22 @@ def test_missing_claude_does_not_stop_other_clients(isolated_home: Path):
     assert _path(isolated_home, "cursor").exists()
 
 
+@pytest.mark.parametrize("verb", ["install", "uninstall"])
+def test_desktop_noop_does_not_request_restart(isolated_home: Path, verb: str) -> None:
+    if verb == "install":
+        assert "Restart Claude Desktop" in _install("claude-desktop").output
+    result = _run(verb, "--client", "claude-desktop")
+    assert result.exit_code == 0, result.output
+    assert "Restart Claude Desktop" not in result.output
+
+
+def test_desktop_removal_requests_restart(isolated_home: Path) -> None:
+    _install("claude-desktop")
+    result = _run("uninstall", "--client", "claude-desktop")
+    assert result.exit_code == 0, result.output
+    assert "Restart Claude Desktop" in result.output
+
+
 def test_desktop_restart_hint_survives_another_client_failure(isolated_home: Path):
     result = _run("install", "--client", "claude-desktop", "--client", "claude-code")
     assert result.exit_code == 1
@@ -817,6 +892,10 @@ def test_installed_server_is_not_imported_back(
         ("uvx", ["other", "gptme-mcp-server"], False),
         ("uvx", ["--from", "gptme-mcp-server", "other"], False),
         ("uvx", ["--unknown", "gptme-mcp-server"], False),
+        ("uvx", ["--refresh=gptme-mcp-server", "other"], False),
+        ("uvx", ["--refresh", "other", "gptme-mcp-server"], False),
+        ("uvx", ["--refresh", "--from", "gptme-mcp-server", "other"], False),
+        ("uvx", ["--refresh", "--unknown", "gptme-mcp-server"], False),
         ("uvx", [], False),
         ("", ["gptme-mcp-server"], False),
     ],
