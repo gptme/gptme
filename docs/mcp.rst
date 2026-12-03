@@ -107,14 +107,63 @@ file they came from, and connect only when you load one with
 ``/mcp load <name>`` (which also works when ``[mcp] enabled = false``) or check
 it with ``gptme-util mcp test <name>``. The ``/mcp load`` confirmation shows the
 file the server came from and the expanded command and arguments (or the URL's
-origin). In the arguments it masks by position: the argument after a
-credential-named flag, a whole argument such as ``--token=...``,
-``API_KEY=...`` or ``Authorization: ...``, and an argument that is a value
-substituted from the environment. URL userinfo and credential-named query
-parameters are masked too. Nothing else inside a longer argument is masked, and
-neither is the command itself, the operand of a code flag such as ``-c`` or
-``-e``, or a value containing one of ``( ) ; { } | & $`` or a backtick. The
-preview can therefore show a secret rather than hide code.
+origin). The preview is for the person approving the load, so values substituted
+from the environment are shown: any argument may be what an interpreter or
+package runner is asked to run. In the arguments it masks only credentials: the
+value of a credential flag, the value in a whole argument such as
+``API_KEY=...`` or ``Authorization: ...``, and URL userinfo and credential-named
+query parameters. Without a space after the colon, a ``name:value`` argument is
+masked only if the last word of the name is such a word or ``auth``, so the tag
+of an image like ``vault-token-mcp:2.1.0`` stays visible. A credential flag has a word such as ``token``, ``key``,
+``secret``, ``password``, ``cookie`` or ``authorization`` in its name, or ends
+in ``auth`` (``--github-token x``, ``--openai-api-key=x``, ``--basic-auth x``).
+It also does not end in a word such as ``file``, ``path``, ``command``,
+``script``, ``process``, ``stdin`` or ``id``, and does not start with ``no``,
+``skip``, ``disable``, ``require``, ``use``, ``enable``, ``without``,
+``allow``, ``with`` or ``ask``. ``auth`` anywhere else does not count
+(``--auth-hook`` is shown). Words are matched whole, so fused names count only
+if gptme lists them (``--apitoken``, ``--secretkey``, ``--dbpassword``).
+Nothing else inside a longer argument is masked, and neither is the command
+itself, the operand of a code flag such as ``-c`` or ``-e``, or a value that
+starts with ``-`` or contains whitespace (other than after ``Bearer``,
+``Basic`` or ``Token``), a backtick or one of ``( ) ; { } | & $ < >``. A
+``-D`` system property is masked only in its ``-Dname=value`` form. A
+``NAME=value`` argument is masked if any word of the name is a credential word
+or ``auth`` (``AUTH_HEADER=...``), unless the last word says the value is
+something else (``TOKEN_COMMAND``; not ``url``, ``uri`` or ``header``). The
+preview can therefore show a secret rather than hide code. Environment settings
+that make a process load or execute code, such as ``NODE_OPTIONS``,
+``JAVA_TOOL_OPTIONS``, ``PYTHONPATH``, ``BASH_ENV``, ``LD_*``, ``DYLD_*`` and
+askpass programs, are never masked, including any credentials inside them,
+whether they are set in ``env`` or as a ``NAME=value`` argument. Package sources
+(``NPM_CONFIG_REGISTRY``, ``UV_INDEX``, ``UV_DEFAULT_INDEX``, ``UV_INDEX_URL``,
+``UV_EXTRA_INDEX_URL``, ``UV_FIND_LINKS``, ``PIP_INDEX_URL``,
+``PIP_EXTRA_INDEX_URL``, ``PIP_FIND_LINKS``, ``BUN_CONFIG_REGISTRY``,
+``YARN_NPM_REGISTRY_SERVER``) are shown
+with only URL userinfo and credential-named query parameters masked. Other
+``env`` values are hidden unless they may be code by the same rule as above,
+they are the workspace path or a path below it (then shown even under
+credential-like names) or the load overrides ``env``. A credential-like name
+whose last word says the value is something else, as for flags
+(``TOKEN_COMMAND``, ``KEY_FILE``, ``API_KEY_HELPER``), is shown too, except when
+that word is ``url``, ``uri`` or ``header``, whose value can be the secret
+itself. Two secret shapes are recognised before these rules, never in a
+code-loading or package-source key or under a name ending in such a "something
+else" word (``SERVER_COMMAND``, ``KEY_FILE``). Under a credential-like name, a
+value that consists only of well-formed PEM blocks (the ``-----BEGIN`` line,
+optional ``Proc-Type`` and ``DEK-Info`` lines, base64 lines and the matching
+``-----END`` line; newlines may be written as a literal ``\n``) is hidden.
+Under a credential-like name or a key with a word such as ``DSN``,
+``CONNECTION`` or ``DB``, a value that consists only of ``;``-separated
+``name=value`` segments (names of letters, digits, spaces, dots and
+underscores) and has no newline, backtick or one of ``| & $ ( ) < >`` has the
+value of a ``password``, ``pwd``, ``accountkey``, ``sharedaccesskey``,
+``secret`` or ``token`` field masked, unless it contains whitespace or has
+whitespace before it. No field is masked if any field value has a quote
+character, unless that value is one quoted string of only letters, digits and
+``. _ - + / = @ : ! % ^ * ~``.
+Generated Claude plugin paths stay readable before the directories
+exist.
 ``gptme-util mcp list --json`` is
 the machine-readable form: names, types and sources only, no commands, env,
 headers or URLs, and it does not connect. A server defined in gptme's own config

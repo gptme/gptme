@@ -768,7 +768,6 @@ def load_mcp_server(
     )
 
     from_import: str | None = None  # source description when imported
-    substituted: frozenset[str] = frozenset()  # possible tokens in its definition
     imported = None
     retained = loaded_project_import(config, name)
     if expected_import is not None and server_config is not None and retained is None:
@@ -794,7 +793,6 @@ def load_mcp_server(
             logger.info(f"Loading MCP server '{name}' from {imported.source}")
             server_config = enabled_copy(imported.config)
             from_import = imported.source
-            substituted = imported.substituted
 
     # A fully-specified override (command or url) is enough to invent a
     # session-local server. Do that before a registry lookup so the documented
@@ -993,7 +991,6 @@ def load_mcp_server(
             mark_loaded(
                 name,
                 from_import,
-                substituted,
                 project_import=imported,
                 server_config=owned if owned is not None else server_config,
             )

@@ -570,9 +570,13 @@ def execute_mcp(
 
     except Exception as e:
         # a failure in an imported server can quote its args or env values
-        from ..mcp.imports import scrub_any_error
-
-        error = scrub_any_error(e)
+        try:
+            from ..mcp.imports import scrub_any_error
+        except ImportError:
+            # MCP is optional; report the original error without importing it.
+            error = str(e)
+        else:
+            error = scrub_any_error(e)
         logger.error(f"Error executing MCP command: {error}")
         yield Message("system", f"Error: {error}")
 
@@ -778,6 +782,8 @@ Other commands:
             0,
         ),
     },
+    # These multi-word names supply help/completion metadata. handle_cmd looks
+    # up only the first word, so typed /mcp commands use execute_mcp instead.
     commands={
         "mcp search": _cmd_mcp_search,
         "mcp info": _cmd_mcp_info,
