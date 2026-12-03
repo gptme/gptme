@@ -335,9 +335,21 @@ def execute_mcp(
                     )
                     return
                 review = get_confirmation(
-                    tool_use=ToolUse("mcp", [], f"load {name}"),
+                    tool_use=ToolUse(
+                        "mcp",
+                        [],
+                        f"load {name}",
+                        confirmation_question=(
+                            "Trust this repository definition for future loads "
+                            "and start it now?"
+                        ),
+                        confirmation_default=False,
+                    ),
                     preview=(
-                        describe_project_server(imported)
+                        "Trust this exact repository definition for future loads "
+                        "and start it now? Saved trust still requires human approval "
+                        "for each load.\n\n"
+                        + describe_project_server(imported)
                         + "\n\n"
                         + _load_confirm_preview(name, None)
                     ),

@@ -206,10 +206,10 @@ def _restart_mcp_client(server_name: str, config: Config) -> MCPClient:
                 f"Error closing old MCP client for {server_name}: "
                 f"{_scrub_error(e, server_name)}"
             )
-        # The old client is closed either way; drop it from the registry now so a
-        # failed reconnect below does not leave a dead client registered (which
-        # would make load_mcp_server() refuse with "already loaded" forever).
-        clients.pop(server_name, None)
+        # Dynamic failures must also unload their tools and disable their config.
+        # Keep the entry until that cleanup can use the normal unload path.
+        if clients is not _dynamic_servers:
+            clients.pop(server_name, None)
 
     # Create new client and reconnect
     new_client = (
@@ -217,7 +217,15 @@ def _restart_mcp_client(server_name: str, config: Config) -> MCPClient:
         if cwd is not None
         else MCPClient(config=config)
     )
-    tools, session = new_client.connect(server_name)
+    try:
+        tools, session = new_client.connect(server_name)
+    except Exception:
+        try:
+            new_client.close()
+        finally:
+            if clients is _dynamic_servers:
+                unload_mcp_server(server_name)
+        raise
 
     # Store the new client
     clients[server_name] = new_client

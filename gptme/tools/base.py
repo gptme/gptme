@@ -971,6 +971,8 @@ class ToolUse:
     _source_content: str | None = field(default=None, compare=False, repr=False)
     # Confirmation-only metadata, separate from editable execution content.
     confirmation_header: str | None = field(default=None, compare=False)
+    confirmation_question: str | None = field(default=None, compare=False)
+    confirmation_default: bool = field(default=True, compare=False)
     # Set only where a person approved this exact call before it started (typed
     # it as a command, or confirmed it in a server client). Never parsed from
     # model output.

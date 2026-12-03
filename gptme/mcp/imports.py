@@ -768,8 +768,10 @@ def _session_workspace(config: Config) -> Path:
     return Path.cwd()
 
 
-def get_imported_servers(config: Config) -> list[ImportedServer]:
-    """Servers available from other clients that gptme's own config does not define."""
+def get_imported_servers(
+    config: Config, *, include_loaded: bool = False
+) -> list[ImportedServer]:
+    """Available foreign servers; validation may also inspect loaded project entries."""
     # The process env wins over config.toml [env], as in Config.get_env.
     setting = os.environ.get(IMPORT_ENV_VAR)
     if setting is None:
@@ -778,18 +780,26 @@ def get_imported_servers(config: Config) -> list[ImportedServer]:
     if not clients:
         return []
     workspace = _session_workspace(config)
-    configured = {s.name for s in config.mcp.servers}
+    configured = {s.name: s for s in config.mcp.servers}
     return [
         s
         for s in discover_servers(clients, workspace)
         if s.config.name not in configured
-        or loaded_project_import(config, s.config.name) is not None
+        or (
+            loaded_project_import(config, s.config.name) is not None
+            and (include_loaded or not configured[s.config.name].enabled)
+        )
     ]
 
 
 def find_imported_server(config: Config, name: str) -> ImportedServer | None:
     return next(
-        (s for s in get_imported_servers(config) if s.config.name == name), None
+        (
+            s
+            for s in get_imported_servers(config, include_loaded=True)
+            if s.config.name == name
+        ),
+        None,
     )
 
 

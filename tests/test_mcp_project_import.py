@@ -714,3 +714,88 @@ def test_repository_command_cannot_redraw_terminal(project):
         s.config.name != "project"
         for s in imports.discover_servers(["claude-code"], repo, env={})
     )
+
+
+@pytest.mark.parametrize("answer", ["", "n", "a"])
+def test_cli_repository_trust_requires_explicit_yes(inert, answer):
+    from unittest.mock import patch
+
+    from gptme.config import get_config
+    from gptme.hooks import cli_confirm
+
+    cli_confirm.register()
+    with patch.object(cli_confirm, "prompt_alert", return_value=answer) as prompt:
+        model_load()
+    assert "Trust this repository definition" in prompt.call_args.args[0]
+    assert "[y/N" in prompt.call_args.args[0]
+    assert not inert.exists()
+    imported = imports.find_imported_server(get_config(), "project")
+    assert imported is not None
+    assert not imports.project_server_trusted(imported)
+
+
+def test_failed_dynamic_reconnect_cleans_tools_and_disables_config(inert, monkeypatch):
+    from unittest.mock import Mock
+
+    from gptme.config import get_config
+    from gptme.tools import mcp_adapter
+
+    config = get_config()
+    imported = imports.find_imported_server(config, "project")
+    assert imported is not None
+    imports.approve_project_server(imported)
+    client = Mock()
+    client.connect.return_value = (Mock(tools=[]), Mock())
+    factory = Mock(return_value=client)
+    monkeypatch.setattr("gptme.mcp.client.MCPClient", factory)
+    assert "Successfully" in mcp_adapter.load_mcp_server("project", human_approved=True)
+    mcp_adapter._dynamic_server_tool_names["project"] = ["project.example"]
+    removed = Mock()
+    monkeypatch.setattr("gptme.tools.unload_dynamic_tool_specs", removed)
+    evicted = Mock()
+    monkeypatch.setattr("gptme.tools.remove_from_tools_cache", evicted)
+    replacement = Mock()
+    replacement.connect.side_effect = RuntimeError("connection closed")
+    factory.return_value = replacement
+    with pytest.raises(RuntimeError, match="connection closed"):
+        mcp_adapter._restart_mcp_client("project", config)
+    assert "project" not in mcp_adapter._dynamic_servers
+    assert "project" not in mcp_adapter._dynamic_server_tool_names
+    assert not config.mcp.servers[0].enabled
+    removed.assert_called_once_with(["project.example"])
+    evicted.assert_called_once_with(["project.example"])
+    replacement.close.assert_called_once()
+    assert imports.loaded_project_import(config, "project") == imported
+    attempts = factory.call_count
+    mcp_adapter.create_mcp_tools(config)
+    assert factory.call_count == attempts
+    assert "person must approve" in mcp_adapter.load_mcp_server("project")
+
+
+def test_loaded_project_is_not_advertised_until_unloaded(inert, monkeypatch):
+    from unittest.mock import Mock
+
+    from gptme.config import get_config
+    from gptme.tools import mcp_adapter
+    from gptme.tools.mcp import advertise_imported_servers
+
+    def get_imported_servers_prompt():
+        return "\n".join(m.content for m in advertise_imported_servers())
+
+    config = get_config()
+    imported = imports.find_imported_server(config, "project")
+    assert imported is not None
+    imports.approve_project_server(imported)
+    client = Mock()
+    client.connect.return_value = (Mock(tools=[]), Mock())
+    monkeypatch.setattr("gptme.mcp.client.MCPClient", Mock(return_value=client))
+    assert "Successfully" in mcp_adapter.load_mcp_server("project", human_approved=True)
+    assert all(s.config.name != "project" for s in imports.get_imported_servers(config))
+    # Validation must still rediscover the exact loaded definition.
+    assert imports.find_imported_server(config, "project") == imported
+    listing = mcp_adapter.list_loaded_servers()
+    assert listing.count("**project**") == 1
+    assert '"name": "project"' not in get_imported_servers_prompt()
+    assert "Successfully" in mcp_adapter.unload_mcp_server("project")
+    assert any(s.config.name == "project" for s in imports.get_imported_servers(config))
+    assert '"name": "project"' in get_imported_servers_prompt()
