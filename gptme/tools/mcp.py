@@ -209,7 +209,7 @@ def _load_confirm_preview(name: str, config_override: Any) -> str:
     """
     from ..config import get_config
     from ..config.trust import sanitize_for_prompt
-    from ..mcp.imports import find_imported_server, imported_source
+    from ..mcp.imports import describe_launch, find_imported_server, imported_source
 
     preview = f"Load MCP server '{name}'?"
     imported = find_imported_server(get_config(), name)
@@ -219,6 +219,8 @@ def _load_confirm_preview(name: str, config_override: Any) -> str:
         preview += " and may use credentials stored there."
         if config_override:
             preview += f"\nOverride: {json.dumps(config_override)}"
+    if launch := describe_launch(get_config(), name, config_override):
+        preview += f"\n{launch}"
     return sanitize_for_prompt(preview, allow_newlines=True)
 
 
@@ -502,8 +504,12 @@ def execute_mcp(
             )
 
     except Exception as e:
-        logger.error(f"Error executing MCP command: {e}")
-        yield Message("system", f"Error: {e}")
+        # a failure in an imported server can quote its args or env values
+        from ..mcp.imports import scrub_any_error
+
+        error = scrub_any_error(e)
+        logger.error(f"Error executing MCP command: {error}")
+        yield Message("system", f"Error: {error}")
 
 
 def examples(tool_format: str) -> str:
