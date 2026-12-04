@@ -17,6 +17,7 @@ from ._credential_shells import (
     CSH_SHELLS,
     csh_options,
     csh_set_prints,
+    fish_command_words,
     fish_read_traces,
     fish_set_prints,
 )
@@ -1903,6 +1904,9 @@ def credential_output_reason(
                 return _REASON
         if node.type in {"command", "declaration_command"}:
             raw_words = _command_words_only(_words(node))
+            if shell == "fish":
+                glued = source[node.end_byte : node.end_byte + 1] == b"("
+                raw_words = fish_command_words(raw_words, _ASSIGNMENT, glued)
             # env assignments are words rather than variable_assignment nodes.
             if raw_words and PurePosixPath(raw_words[0]).name == "env":
                 if any(arg.startswith("BASH_XTRACEFD=") for arg in raw_words[1:]):

@@ -6,6 +6,7 @@ environment; tcsh prints it with a bare `setenv`. `_credential_output` calls
 these for code it already knows runs under one of them.
 """
 
+import re
 from collections.abc import Callable
 
 CSH_SHELLS = frozenset({"csh", "tcsh"})
@@ -112,7 +113,14 @@ def fish_set_prints(args: list[str], plain_name: Callable[[str], bool]) -> bool:
         return not names or not all(map(plain_name, names))
     if not names:
         return "n" not in flags
-    return _may_name_trace_variable(names[0], "fish_trace")
+    return _may_name_fish_trace(names[0])
+
+
+def _may_name_fish_trace(word: str) -> bool:
+    # A computed name (`$n`, `(echo fish_trace)`) may resolve to fish_trace.
+    # An index may be computed: `PATH[(count $PATH)]` still names PATH.
+    name = word.partition("[")[0]
+    return "$" in name or "(" in name or _may_name_trace_variable(word, "fish_trace")
 
 
 def _may_name_trace_variable(word: str, variable: str) -> bool:
@@ -150,7 +158,31 @@ def fish_read_traces(args: list[str]) -> bool:
                     if j == len(arg):
                         i += 1
                     break
-    return any(_may_name_trace_variable(arg, "fish_trace") for arg in args[i:])
+    return any(map(_may_name_fish_trace, args[i:]))
+
+
+# fish keywords that run the command following them (`or not env`).
+_FISH_PREFIXES = frozenset("! and begin else if not or while".split())
+
+
+def fish_command_words(
+    words: list[str], assignment: re.Pattern[str], glued: bool
+) -> list[str]:
+    """Drop fish keywords, and then assignments, before the command they run.
+
+    The bash parser ends a command at a substitution glued to a word
+    (`set -g fish_(echo trace) 1`). ``glued`` marks that cut on the last word
+    of a `set` or `read`, so the name stays recognisably computed.
+    """
+    i = 0
+    while i < len(words) and words[i] in _FISH_PREFIXES:
+        i += 1
+    while i and i < len(words) and assignment.match(words[i]):
+        i += 1
+    words = words[i:]
+    if glued and {"set", "read"} & set(words[:-1]):
+        words[-1] += "("
+    return words
 
 
 def csh_set_prints(name: str, args: list[str]) -> bool:
