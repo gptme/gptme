@@ -1331,12 +1331,13 @@ def _current_conversation_id() -> str | None:
 
 
 def _current_branch(conversation_id: str | None) -> str:
-    """Branch of the log advancing this conversation, else ``main``.
-
-    Only trust the context-local manager when it belongs to the same
-    conversation; a server thread may still carry another conversation's log.
-    """
+    """Use the worker's branch, falling back to a matching local log."""
+    from ..hooks import current_server_branch
     from ..logmanager import LogManager
+
+    if _current_server_session_id(conversation_id) is not None:
+        if branch := current_server_branch.get():
+            return branch
 
     manager = LogManager.get_current_log()
     if manager is None or getattr(manager, "chat_id", None) != conversation_id:
@@ -1346,15 +1347,12 @@ def _current_branch(conversation_id: str | None) -> str:
 
 
 def _current_server_session_id(conversation_id: str | None) -> str | None:
-    """Return the originating server session, not an observer of its log."""
-    from ..hooks import current_session_id
-    from ..logmanager import LogManager
+    """Use the explicit server binding, independent of incidental log reads."""
+    from ..hooks import current_conversation_id, current_session_id
 
-    session_id = current_session_id.get()
-    if session_id is None or conversation_id is None:
+    if conversation_id is None or current_conversation_id.get() != conversation_id:
         return None
-    manager = LogManager.get_current_log()
-    return session_id if getattr(manager, "chat_id", None) == conversation_id else None
+    return current_session_id.get()
 
 
 def _current_log_dir() -> Path | None:

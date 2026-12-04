@@ -59,6 +59,7 @@ from .registry import (
     unregister_hook as unregister_hook,
 )
 from .server_confirm import current_conversation_id as current_conversation_id
+from .server_confirm import current_server_branch as current_server_branch
 from .server_confirm import current_session_id as current_session_id
 from .types import (
     UNFIRED_HOOK_TYPES as UNFIRED_HOOK_TYPES,

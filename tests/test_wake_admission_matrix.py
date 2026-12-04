@@ -258,6 +258,50 @@ def test_shell_background_completion_wakes_idle_conversation(logs_dir, armed) ->
         _cleanup_job(cid, job)
 
 
+@pytest.mark.parametrize("log_state", ["absent", "incidental", "same-conversation"])
+def test_server_worker_keeps_background_job_origin(
+    logs_dir: Path, monkeypatch: pytest.MonkeyPatch, log_state: str
+) -> None:
+    """Worker-owned job routing does not depend on the current log pointer."""
+    from gptme.tools import shell_background as sb
+
+    cid = f"matrix-shell-worker-{log_state}"
+    origin = SessionManager.create_session(cid)
+    seen: list[BackgroundJob] = []
+    registered = threading.Event()
+    log = (
+        None
+        if log_state == "absent"
+        else unittest.mock.Mock(
+            chat_id=cid if log_state == "same-conversation" else "incidental",
+            current_branch="main",
+            logdir=None,
+        )
+    )
+    monkeypatch.setattr(LogManager, "get_current_log", lambda: log)
+
+    def register_job(**_kwargs) -> None:
+        # The real step dispatcher binds the origin before any log use.
+        seen.append(sb.register_background_job("local job", unittest.mock.Mock()))
+        registered.set()
+
+    monkeypatch.setattr(session_step, "step", register_job)
+    try:
+        assert session_step._start_step_thread(
+            cid, origin, "local/test", logs_dir, branch="feature"
+        )
+        assert registered.wait(timeout=5)
+        (job,) = seen
+        assert (job.conversation_id, job.server_session_id, job.branch) == (
+            cid,
+            origin.id,
+            "feature",
+        )
+    finally:
+        SessionManager.remove_session(origin.id)
+        sb.reset_background_jobs(cid, all_conversations=False)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="uses printf")
 def test_shell_background_completion_while_busy_waits_for_step_end(
     logs_dir, armed
