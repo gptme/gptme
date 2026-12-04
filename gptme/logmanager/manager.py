@@ -1153,16 +1153,20 @@ class LogManager:
         retained_ids = {
             (m.metadata or {}).get("acp_prompt_id") for m in updated if m.role == "user"
         }
-        removed = {
-            (m.timestamp, m.content): pid
-            for m in previous
-            if m.role == "user"
-            and isinstance(pid := (m.metadata or {}).get("acp_prompt_id"), str)
-            and pid not in retained_ids
-        }
-        if not removed:
+        # Track every removed ID, separately from the key fallback: duplicate
+        # prompts share a key, so a dict keyed on it would drop all but one ID.
+        removed_ids: set[str] = set()
+        removed: dict[tuple, str | None] = {}
+        for m in previous:
+            pid = (m.metadata or {}).get("acp_prompt_id")
+            if m.role != "user" or not isinstance(pid, str) or pid in retained_ids:
+                continue
+            removed_ids.add(pid)
+            key = (m.timestamp, m.content)
+            # A key shared by several removed IDs cannot name one of them.
+            removed[key] = pid if removed.get(key, pid) == pid else None
+        if not removed_ids:
             return
-        removed_ids = set(removed.values())
 
         def mark_copy(messages: list[Message]) -> list[Message]:
             counts = Counter(

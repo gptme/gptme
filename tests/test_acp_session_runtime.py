@@ -4433,6 +4433,50 @@ def test_deleting_view_prompt_does_not_tag_ambiguous_archive_duplicates(
     assert len(set(ids)) == 2
 
 
+def test_deleting_both_tagged_duplicate_prompts_marks_both_archive_copies(
+    tmp_path, monkeypatch
+):
+    """Two tagged prompts with the same timestamp and content but distinct ACP
+    IDs are both deleted: each archived copy must be marked, so neither
+    revoked reply is inserted."""
+    from datetime import datetime, timezone
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager
+
+    monkeypatch.setattr(SessionManager, "add_event", lambda *a, **k: None)
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    ts = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    manager.append(Message("user", "early"))
+    manager.append(Message("user", "same", timestamp=ts))
+    manager.append(Message("user", "same", timestamp=ts))
+    sessions_mod._persist_acp_prompt_ids(manager)
+    tagged = [m for m in manager.log if m.content == "same"]
+    prompt_ids = _ids(tagged, "same")
+    assert len(set(prompt_ids)) == 2
+    manager.create_view("compacted-001", Log([Message("system", "summary"), *tagged]))
+    manager.switch_view("compacted-001")
+    manager.edit([m for m in manager.log if m.content != "same"])
+
+    archived = [m for m in manager.full_log if m.content == "same"]
+    assert _ids(archived, "same") == prompt_ids
+    assert all((m.metadata or {}).get("acp_prompt_deleted") for m in archived)
+    for prompt_id in prompt_ids:
+        reply = Message(
+            "assistant", "unwanted", metadata={"acp_answered_user_id": prompt_id}
+        )
+        sessions_mod._save_revoked_acp_reply(
+            manager,
+            cast(Any, SimpleNamespace(conversation_id="conv")),
+            prompt_id,
+            reply,
+        )
+    assert "unwanted" not in [m.content for m in manager.log]
+    assert "unwanted" not in [m.content for m in manager.full_log]
+
+
 @pytest.mark.parametrize("manual_compaction", [False, True])
 @pytest.mark.parametrize("use_undo", [False, True])
 @pytest.mark.parametrize("legacy_copy", [False, True])
