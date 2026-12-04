@@ -92,7 +92,13 @@ Delete a conversation by ID.
 
    /delete              # List recent conversations with IDs
    /delete abc123       # Delete conversation with ID abc123
-   /delete --force xyz  # Delete without confirmation
+   /delete --force xyz  # Delete without confirmation (-f also works)
+   /delete -- --force notes  # Confirm deletion of the literal ID "--force notes"
+
+Only a leading ``--force`` or ``-f`` skips confirmation. After the command
+and optional flag or ``--`` terminator, surrounding whitespace is trimmed
+while spaces inside the ID are preserved. For example,
+``/delete draft --force`` asks to delete the ID ``draft --force``.
 
 .. note::
    Cannot delete the currently active conversation. Start a new conversation first.
@@ -122,12 +128,16 @@ Useful for:
    /replay              # Interactive: choose last, all, or tool name
    /replay last         # Replay only the last assistant message with tool uses
    /replay all          # Replay all assistant messages
-   /replay todo    # Replay all operations for a specific tool
+   /replay todo         # Replay all operations for a specific tool
+
+Only the assistant's own tool calls are replayed; the tool examples in the
+system prompt are not.
 
 /export
 ^^^^^^^
 
-Export the conversation as an HTML file.
+Export the conversation as an HTML file from the terminal client. This command
+is not available in server mode; use the Web UI's conversation export instead.
 
 .. code-block:: text
 
@@ -172,6 +182,10 @@ Displays:
 - Session costs (current session usage)
 - Conversation costs (all messages)
 - Breakdown by input/output tokens
+
+These figures come from the usage the provider reports for each request. If
+none has been recorded yet (for example with a local model that reports no
+usage), use ``/context`` for an estimated token breakdown instead.
 
 .. code-block:: text
 

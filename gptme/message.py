@@ -222,6 +222,10 @@ class MessageMetadata(TypedDict, total=False):
     # message loaded, recorded when the prompt was built (see
     # prompt_workspace and the agents_md_inject foreign-workspace guard).
     startup_agent_roots: list[str]
+    # Resolved source path to captured content hash for startup instructions.
+    startup_agent_instructions: dict[str, str]
+    # Provider-visible context, not a conversational turn or retrieval query.
+    context_only: bool
     model: str
     # Parser active when the assistant message was generated. Replay must not
     # infer executable syntax from examples in another tool format.
@@ -278,6 +282,10 @@ class MessageMetadata(TypedDict, total=False):
     max_steps_stop: bool
     # Complete hook accepted a stop after verification (not the tool ack).
     session_stop_outcome: str
+    # Provider cut the response off (Responses `response.incomplete`, Chat
+    # Completions `length`/`content_filter`):
+    # an empty reply then is a cut-off, not the model ending its turn.
+    incomplete: bool
     # Idle child/watch notice. Transparent to crash-recovery so a progress or
     # notification-only completion does not start an unrequested model turn.
     idle_notification: bool
@@ -288,6 +296,24 @@ class MessageMetadata(TypedDict, total=False):
     # recovery treat the nudge as transparent, while a real user message that
     # merely quotes the nudge text remains a task boundary.
     harness_nudge: bool
+    # Durable identity of a user prompt ("<timestamp isoformat>#<content
+    # digest>#<ordinal among prompts sharing both>"). Assigned before the
+    # prompt is first answered and kept on the message, so editing its text
+    # does not change the identity a reply was tagged with.
+    acp_prompt_id: str
+    # ID of the prompt an ACP reply answers (see ``acp_prompt_id``), so a
+    # fresh or stale session knows which prompts are done from the log itself.
+    # Not a position: deleting an older message must not shift it.
+    acp_answered_user_id: str
+    # Set on a user prompt while ACP is running it, and removed when its reply is
+    # saved (also by a step interrupted meanwhile) or the prompt fails. It stays
+    # when the prompt fails after its step was interrupted, or the server stops
+    # before the reply is saved, so a command the agent may already have
+    # executed is not sent again.
+    acp_prompt_sent: bool
+    # Set on an ACP reply saved by a step that was interrupted while the agent
+    # was answering: the turn happened, but its step no longer owned the session.
+    acp_interrupted: bool
     # Effective reasoning effort level applied to the request (e.g. "high"),
     # set only when ``GPTME_THINKING_EFFORT`` (or a model ``:level`` suffix)
     # actually shaped the request. Absent means the provider default applied.
@@ -374,7 +400,9 @@ def _format_toml_value(value: object) -> str:
         # the lowercase literals.
         return "true" if value else "false"
     if isinstance(value, float):
-        return f"{value:.6f}"
+        # repr() is the shortest exact form and valid TOML (incl. inf/nan);
+        # fixed-point truncated small costs such as 3e-07 to 0.0.
+        return repr(value)
     return str(value)
 
 
@@ -385,7 +413,11 @@ def _format_toml_inline_table(d: dict) -> str:
     an absent key is what the ``total=False`` metadata types read back as
     ``None``.
     """
-    items = [f'"{k}" = {_format_toml_member(v)}' for k, v in d.items() if v is not None]
+    items = [
+        f'"{escape_string(str(k))}" = {_format_toml_member(v)}'
+        for k, v in d.items()
+        if v is not None
+    ]
     return f"{{ {', '.join(items)} }}"
 
 
@@ -580,12 +612,19 @@ class Message:
                        If set, will truncate at first newline or max_length, whichever comes first.
         """
         if max_length is not None:
-            first_newline = self.content.find("\n")
+            # Leading blank lines (incl. CRLF/whitespace-only ones) would make
+            # the first line empty; keep the first text line's indentation.
+            stripped = re.sub(r"^(?:[^\S\n]*\n)+", "", self.content)
+            if not stripped.strip():
+                # All-blank message: keep the original so the preview still
+                # shows the sender with a "..." placeholder.
+                stripped = self.content
+            first_newline = stripped.find("\n")
             max_length = (
                 min(max_length, first_newline) if first_newline != -1 else max_length
             )
-            content = self.content[:max_length]
-            if len(content) < len(self.content):
+            content = stripped[:max_length]
+            if len(content) < len(stripped):
                 content += "..."
             temp_msg = self.replace(content=content)
             return format_msgs([temp_msg], oneline=True, highlight=highlight)[0]
@@ -628,7 +667,9 @@ class Message:
         else:
             metadata_toml = ""
         # Serialize call_id only if present (avoid serializing "None" as string)
-        call_id_toml = f'call_id = "{self.call_id}"' if self.call_id else ""
+        call_id_toml = (
+            f'call_id = "{escape_string(self.call_id)}"' if self.call_id else ""
+        )
         extra = (
             flags_toml
             + "\n"
@@ -804,7 +845,10 @@ def format_msgs(
                         lang = block.split("\n", 1)[0]
                         content = block.split("\n", 1)[-1]
                         fmt = "underline blue"
-                        block = f"[{fmt}]{lang}\n[/{fmt}]" + rich_to_str(
+                        # Escape label and newline together: escaping the label
+                        # alone doubles a trailing backslash, which then renders.
+                        lang_line = escape_markup(lang + "\n")
+                        block = f"[{fmt}]{lang_line}[/{fmt}]" + rich_to_str(
                             Syntax(
                                 content.rstrip().replace("[", r"\["),
                                 lang,
@@ -913,7 +957,10 @@ def msgs_to_toml(msgs: Iterable[Message]) -> str:
     """Converts a list of messages to a TOML string, for easy editing by hand in editor to then be parsed back."""
     t = ""
     for msg in msgs:
-        t += msg.to_toml().replace("[message]", "[[messages]]") + "\n\n"
+        # Only the table header at the top is the header: a message may talk
+        # about "[message]" in its own text, and replacing those occurrences
+        # rewrites the content on the way back in.
+        t += msg.to_toml().replace("[message]", "[[messages]]", 1) + "\n\n"
 
     return t
 

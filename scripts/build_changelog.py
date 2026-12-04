@@ -234,6 +234,18 @@ def wrap_details(title, body, wraplines=5):
 
 
 contributor_emails = set()
+# Candidate (org, repo, sha) commits per author email, to resolve the email
+# through the commit author when GitHub user search cannot (non-public emails).
+# Several are kept because a local, unpublished commit (such as the release
+# version bump) has no GitHub record and 404s, while an older published commit
+# by the same author still resolves.
+contributor_commits: dict[str, list[tuple[str, str, str]]] = {}
+
+# Cap commit-API lookups per unresolved email. An email linked to no GitHub
+# account returns 200 with a null author for every commit, so without a cap a
+# prolific unlinked author would spend the whole unauthenticated request budget
+# (60/hour) and get later contributors dropped.
+MAX_COMMIT_LOOKUPS_PER_EMAIL = 3
 
 
 def summary_repo(
@@ -275,6 +287,10 @@ def summary_repo(
             # will add author email to contributor list
             # the `contributor_emails` is global and collected later
             contributor_emails.add(email)
+            candidates = contributor_commits.setdefault(email, [])
+            candidate = (org, repo, _id)
+            if candidate not in candidates:
+                candidates.append(candidate)
             commit = Commit(
                 id=_id,
                 msg=msg,
@@ -501,6 +517,31 @@ See the [getting started guide in the documentation](https://docs.activitywatch.
     print(f"Wrote {len(output.splitlines())} lines to {output_path}")
 
 
+def _resolve_commit_author(org: str, repo: str, sha: str) -> str | None:
+    """Return the GitHub login GitHub linked to a commit's author, if any.
+
+    Works for emails that are verified on an account but not public, which the
+    user search in ``_resolve_email`` cannot find.
+    """
+    headers = {"Accept": "application/vnd.github+json"}
+    if token := os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"):
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        resp = requests.get(
+            f"https://api.github.com/repos/{org}/{repo}/commits/{sha}",
+            headers=headers,
+            timeout=30,
+        )
+        resp.raise_for_status()
+    except requests.exceptions.RequestException as e:
+        logger.warning(f"Could not look up author of {org}/{repo}@{sha}: {e}")
+        return None
+    login = (resp.json().get("author") or {}).get("login")
+    if login:
+        logger.info(f"Contributor: @{login}  (by commit: {sha})")
+    return login
+
+
 def _resolve_email(email: str) -> str | None:
     if "users.noreply.github.com" in email:
         username = email.split("@")[0]
@@ -585,7 +626,21 @@ def get_all_contributors() -> set[str]:
     resolved_emails = {email for email_set in usernames.values() for email in email_set}
     unresolved_emails = contributor_emails - resolved_emails
     for email in unresolved_emails:
-        username_opt = _resolve_email(email)
+        username_opt = None
+        if "users.noreply.github.com" not in email:
+            # Try a few known commits (newest first): an unpublished one (e.g.
+            # the local release version bump) 404s on the commit API, but an
+            # older published commit by the same author still resolves the
+            # login. Capped so an unlinked email cannot exhaust the API budget.
+            candidates = contributor_commits.get(email, [])[
+                :MAX_COMMIT_LOOKUPS_PER_EMAIL
+            ]
+            for org, repo, sha in candidates:
+                username_opt = _resolve_commit_author(org, repo, sha)
+                if username_opt:
+                    break
+        if not username_opt:
+            username_opt = _resolve_email(email)
         if username_opt:
             usernames[username_opt].add(email)
 

@@ -62,12 +62,16 @@ test.describe('UI stability: model selector (gptme#3440)', () => {
 
     const badge = page.getByTestId('model-selector');
     try {
-      await expect(badge).toBeEnabled();
       await expect(badge).toHaveText('Server default');
+      await badge.click();
+      await expect(page.getByPlaceholder('Search models or enter model ID...')).toBeVisible();
+      await expect(page.getByTestId('set-default-model')).toHaveCount(0);
     } finally {
       releaseModels();
     }
     await expect(badge).toHaveText('echo');
+    await expect(page.getByTestId('set-default-model')).toBeDisabled();
+    await expect(page.getByTestId('set-default-model')).toHaveText('Default for new chats');
   });
 
   // The model selector (chat-input badge) must not flash the wrong model.

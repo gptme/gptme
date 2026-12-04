@@ -20,6 +20,7 @@ import html
 import importlib.util
 import logging
 import mimetypes
+import os
 import re
 import shutil
 import stat
@@ -38,6 +39,7 @@ from ..util.workspace import current_workspace
 from .base import Parameter, ToolSpec
 
 if TYPE_CHECKING:
+    import argparse
     from collections.abc import Iterator
 
 logger = logging.getLogger(__name__)
@@ -89,27 +91,54 @@ def _arg(path: Path) -> str:
 
 
 @contextmanager
-def _im_first_frame(path: Path) -> Iterator[str]:
-    """Yield an ImageMagick ``src[0]`` argument that reads ``path`` literally.
+def _im_first_frame(path: Path) -> Iterator[tuple[str, str | None]]:
+    """Yield a literal ImageMagick ``src[0]`` argument and its child cwd.
 
     ImageMagick interprets ``[`` and ``]`` in an input path as frame selectors,
     so a file named ``foo[0].pdf`` would silently match a different file.
     Backslash-escaping the brackets works on ImageMagick 6 but not 7, which then
-    looks for a file literally named ``foo\\[0\\].pdf``. Instead, expose a
-    bracketed source under a plain name in a temporary directory.
+    looks for a file literally named ``foo\\[0\\].pdf``. With a frame selector,
+    ImageMagick also expands ``%d``-style scene patterns, so ``scan%d.pdf[0]``
+    reads ``scan0.pdf``. Instead, expose such a source under a plain name in a
+    temporary directory. Use its basename and a child cwd so syntax in the
+    temporary parent cannot be interpreted either.
     """
-    if "[" not in str(path) and "]" not in str(path):
-        yield f"{_arg(path)}[0]"
+    if not any(char in str(path) for char in "[]%"):
+        yield f"{_arg(path)}[0]", None
         return
     with tempfile.TemporaryDirectory(prefix="gptme-convert-src-") as directory:
-        suffix = path.suffix.replace("[", "").replace("]", "")
+        suffix = "".join(char for char in path.suffix if char not in "[]%")
         staged = Path(directory) / f"source{suffix}"
         try:
             staged.symlink_to(path.absolute())
         except OSError:
             # Symlinks can need privileges (e.g. on Windows); copy instead.
             shutil.copyfile(path, staged)
-        yield f"{staged}[0]"
+        yield f"{staged.name}[0]", directory
+
+
+def _im_environment(directory: str | None) -> dict[str, str] | None:
+    """Keep executable/delegate lookup relative to the caller, not staging."""
+    if directory is None:
+        return None
+    env = os.environ.copy()
+    env["PATH"] = os.pathsep.join(
+        str(Path(entry).absolute()) for entry in os.get_exec_path(env)
+    )
+    return env
+
+
+def _is_multi_frame(path: Path) -> bool:
+    """Whether a source needs a frame-preserving backend (unknown counts do)."""
+    from PIL import Image
+
+    try:
+        with Image.open(path) as image:
+            return getattr(image, "n_frames", 1) > 1
+    except Exception:
+        # Failure to inspect is not evidence that a source is single-frame.
+        # In particular, the pixel-size guard must not cause silent frame loss.
+        return True
 
 
 def _para_to_md(para: object) -> str:
@@ -511,9 +540,20 @@ class PDFToImageConverter(Converter):
 
         if avail.imagemagick:
             density = str(dpi)
-            with _im_first_frame(src) as source:
-                cmd = ["convert", "-density", density, source, _arg(dest)]
-                result = subprocess.run(cmd, capture_output=True, check=False)
+            with _im_first_frame(src) as (source, directory):
+                env = _im_environment(directory)
+                executable = "convert"
+                if env and (found := shutil.which(executable, path=env["PATH"])):
+                    executable = str(Path(found).absolute())
+                output = str(dest.absolute()) if directory else _arg(dest)
+                cmd = [executable, "-density", density, source, output]
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    check=False,
+                    cwd=directory,
+                    env=env,
+                )
             if result.returncode == 0:
                 warnings.append("PDF-to-image conversion saves only the first page")
                 return ConversionResult(
@@ -588,17 +628,25 @@ class ImageConverter(Converter):
         dest_ext = dest.suffix.lstrip(".").lower()
         q = self._QUALITY.get(quality, 80)
         lossy = dest_ext in ("jpg", "jpeg", "webp")
-        single_frame = dest_ext in ("png", "jpg", "jpeg")
+        single_frame = dest_ext in ("png", "jpg", "jpeg", "bmp")
         multipage_tiff = False
         if dest_ext == "tiff":
             from PIL import Image
             from PIL.TiffImagePlugin import PREFIXES
 
             try:
-                # Identify TIFF content before Pillow's pixel-size guard runs.
-                # Non-TIFF inputs need no page inspection, regardless of suffix.
                 with src.open("rb") as stream:
                     is_tiff = stream.read(4).startswith(tuple(PREFIXES))
+            except OSError as error:
+                return ConversionResult(
+                    False,
+                    None,
+                    self.name,
+                    error=f"Could not read image header: {error}",
+                )
+            try:
+                # Identify TIFF content before Pillow's pixel-size guard runs.
+                # Non-TIFF inputs only need a best-effort frame count.
                 if is_tiff:
                     with Image.open(src) as image:
                         try:
@@ -607,6 +655,10 @@ class ImageConverter(Converter):
                             pass  # A proven single-page TIFF can use FFmpeg.
                         else:
                             multipage_tiff = True
+                else:
+                    # FFmpeg writes only the last frame of an animated source
+                    # (e.g. GIF) to TIFF; ImageMagick keeps every frame as a page.
+                    multipage_tiff = _is_multi_frame(src)
             except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
                 # An unknown page count is not evidence that FFmpeg is safe.
                 # Pillow cannot inspect every TIFF variant ImageMagick supports.
@@ -678,24 +730,37 @@ class ImageConverter(Converter):
 
         if avail.imagemagick:
             with ExitStack() as inputs:
-                source = (
+                source, directory = (
                     inputs.enter_context(_im_first_frame(src))
                     if single_frame
-                    else _arg(src)
+                    else (_arg(src), None)
                 )
+                env = _im_environment(directory)
+                executable = "convert"
+                if env and (found := shutil.which(executable, path=env["PATH"])):
+                    executable = str(Path(found).absolute())
                 # Normalize pixels and reset EXIF orientation before writing,
                 # including formats that cannot retain orientation (e.g. BMP).
                 cmd = [
-                    "convert",
+                    executable,
                     source,
                     "-auto-orient",
                     "-define",
                     "filename:literal=true",
                 ]
+                if multipage_tiff and not is_tiff:
+                    # GIF delta frames need composition before becoming pages.
+                    cmd += ["-coalesce"]
                 if lossy:
                     cmd += ["-quality", str(q)]
-                cmd += [_arg(dest)]
-                result = subprocess.run(cmd, capture_output=True, check=False)
+                cmd += [str(dest.absolute()) if directory else _arg(dest)]
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    check=False,
+                    cwd=directory,
+                    env=env,
+                )
             if result.returncode == 0:
                 return ConversionResult(
                     success=True,
@@ -1332,7 +1397,7 @@ tool = ToolSpec(
 # ---------------------------------------------------------------------------
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     import argparse
 
     parser = argparse.ArgumentParser(
@@ -1366,7 +1431,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # list-formats subcommand
     sub.add_parser("list-formats", help="List supported conversion formats")
+    return parser
 
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
     args = parser.parse_args(argv)
 
     if args.cmd == "check-tools":

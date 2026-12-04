@@ -247,3 +247,56 @@ def test_search_chats_date_stops_after_result_limit(tmp_path, monkeypatch, capsy
     assert requested_details == [False]
     assert "Search results for 'needle' (showing 1):" in captured.out
     assert "1. Newest match (1 matches):" in captured.out
+
+
+def _write_chats(logs_home, contents: list[str]) -> None:
+    """Write one conversation per entry, newest first."""
+    for index, content in enumerate(contents):
+        conv_dir = logs_home / f"2026-01-01-chat-{index}"
+        conv_dir.mkdir()
+        log_path = conv_dir / "conversation.jsonl"
+        log_path.write_text(
+            json.dumps(
+                {
+                    "role": "user",
+                    "content": content,
+                    "timestamp": "2026-01-01T00:00:00+00:00",
+                }
+            )
+            + "\n"
+        )
+        os.utime(log_path, (1_700_000_000 - index, 1_700_000_000 - index))
+
+
+def test_search_chats_timeout_returns_partial_results(tmp_path, monkeypatch, capsys):
+    """An expired timeout keeps the newest matches and says the scan is partial."""
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+    _write_chats(tmp_path, ["needle new", "needle old"])
+
+    search_chats("needle", timeout=0)
+    out = capsys.readouterr().out
+    assert "only the 1 most recent conversation(s) were searched" in out
+    assert "chat-0" in out
+    assert "chat-1" not in out
+
+
+def test_search_chats_timeout_without_match_does_not_claim_a_full_scan(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+    _write_chats(tmp_path, ["nothing", "needle"])
+
+    search_chats("needle", timeout=0)
+    out = capsys.readouterr().out
+    assert "older ones may also match" in out
+    assert "No results found" in out
+
+
+def test_search_chats_within_timeout_is_complete(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+    _write_chats(tmp_path, ["needle new", "needle old"])
+
+    search_chats("needle", timeout=60)
+    out = capsys.readouterr().out
+    assert "Search stopped" not in out
+    assert "(2 conversations, showing 2)" in out

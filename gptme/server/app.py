@@ -12,6 +12,8 @@ import flask
 from flask_compress import Compress
 from flask_cors import CORS
 
+from ..config.trust import disable_prompts
+
 logger = logging.getLogger(__name__)
 
 # Resolve static/media paths from the gptme package
@@ -23,6 +25,10 @@ _computer_view_path = _root_path / "server" / "computer_view"
 _bundled_webui_path = _root_path / "server" / "webui-dist"
 media_path = _root_path.parent / "media"
 atexit.register(_gptme_path_ctx.__exit__, None, None, None)
+
+# Largest request body the server reads. One upload request carries all its
+# files (50 MiB each), so this leaves room for several.
+MAX_REQUEST_BYTES = 256 * 1024 * 1024
 
 
 _WEBUI_MISSING_PAGE = """<!doctype html>
@@ -137,8 +143,12 @@ def create_app(
             Docker container) where every session should use a specific
             backend-selection policy without requiring the client to set it.
     """
+    # Before any request: trust prompts must never reach the server's console.
+    disable_prompts()
+
     static_folder = _resolve_static_folder(webui_dir)
     app = flask.Flask(__name__, static_folder=static_folder)
+    app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
     webui_available = static_folder is not None
 
     # Enable gzip compression on API responses (reduces bandwidth ~5-10x for JSON).
@@ -172,16 +182,18 @@ def create_app(
     if server_default_model:
         app.config["SERVER_DEFAULT_MODEL"] = server_default_model
         SessionManager.set_server_default_model(server_default_model.full)
-
-        @app.before_request
-        def propagate_default_model():
-            """Propagate the server's default model to each request's ContextVar."""
-            # Only set if not already set in this context
-            if get_default_model() is None:
-                set_default_model(server_default_model)
     else:
         app.config.pop("SERVER_DEFAULT_MODEL", None)
         SessionManager.set_server_default_model(None)
+
+    @app.before_request
+    def propagate_default_model() -> None:
+        """Propagate the current server default to fresh request contexts."""
+        # Read app state rather than the startup snapshot: preference saves can
+        # change the default (or establish one on a server started without one).
+        current_default = app.config.get("SERVER_DEFAULT_MODEL")
+        if get_default_model() is None and current_default is not None:
+            set_default_model(current_default)
 
     # Register v2 API, workspace API, tasks API, and auth API
     # noreorder
@@ -196,6 +208,7 @@ def create_app(
     from .tasks_api import tasks_api  # fmt: skip
     from .tools_api import tools_api  # fmt: skip
     from .tts_api import tts_api  # fmt: skip
+    from .voice_api import voice_api  # fmt: skip
     from .workspace_api import workspace_api  # fmt: skip
 
     app.register_blueprint(a2a_api)
@@ -210,6 +223,7 @@ def create_app(
     app.register_blueprint(tts_api)
     app.register_blueprint(computer_api)
     app.register_blueprint(preview_proxy_api)
+    app.register_blueprint(voice_api)
 
     # Register OpenAPI documentation
     from .openapi_docs import docs_api  # fmt: skip
@@ -217,44 +231,50 @@ def create_app(
     app.register_blueprint(docs_api)
     logger.info("OpenAPI documentation available at /api/docs/")
 
-    if cors_origin:
-        # Support comma-separated origins so the desktop sidecar can allow
-        # multiple known webview origins (tauri://localhost on macOS/Linux,
-        # http://tauri.localhost on Windows, etc.) in a single flag.
-        origins_list = [o.strip() for o in cors_origin.split(",") if o.strip()]
-        if origins_list:
-            origins: str | list[str] = (
-                origins_list[0] if len(origins_list) == 1 else origins_list
-            )
-            # Browsers reject credentials with a wildcard origin.
-            # Similarly, wildcard CORS must not opt in to Private Network
-            # Access — doing so lets *any* HTTPS page reach the local server,
-            # defeating Chrome's PNA protection. Both flags require named origins.
-            non_wildcard = "*" not in origins_list
-            allow_credentials = non_wildcard
-            CORS(
-                app,
-                resources={
-                    r"/api/*": {
-                        "origins": origins,
-                        "supports_credentials": allow_credentials,
-                        # Allow public-origin -> loopback requests. Chrome's
-                        # Private Network Access policy blocks a secure public
-                        # origin (e.g. https://chat.gptme.org) from fetching a
-                        # local server (http://127.0.0.1:5700) unless the
-                        # preflight response carries
-                        # Access-Control-Allow-Private-Network: true. Passing
-                        # a named --cors-origin is the user's opt-in for
-                        # exactly that hosted-webui -> local-server workflow.
-                        # Wildcard origins are excluded: any HTTPS page would
-                        # then be able to reach loopback, bypassing PNA.
-                        "allow_private_network": non_wildcard,
-                    }
-                },
-            )
+    # Support comma-separated origins so the desktop sidecar can allow
+    # multiple known webview origins (tauri://localhost on macOS/Linux,
+    # http://tauri.localhost on Windows, etc.) in a single flag.
+    origins_list = [o.strip() for o in (cors_origin or "").split(",") if o.strip()]
+    if origins_list:
+        origins: str | list[str] = (
+            origins_list[0] if len(origins_list) == 1 else origins_list
+        )
+        # Browsers reject credentials with a wildcard origin.
+        # Similarly, wildcard CORS must not opt in to Private Network
+        # Access — doing so lets *any* HTTPS page reach the local server,
+        # defeating Chrome's PNA protection. Both flags require named origins.
+        non_wildcard = "*" not in origins_list
+        allow_credentials = non_wildcard
+        CORS(
+            app,
+            resources={
+                r"/api/*": {
+                    "origins": origins,
+                    "supports_credentials": allow_credentials,
+                    # Allow public-origin -> loopback requests. Chrome's
+                    # Private Network Access policy blocks a secure public
+                    # origin (e.g. https://chat.gptme.org) from fetching a
+                    # local server (http://127.0.0.1:5700) unless the
+                    # preflight response carries
+                    # Access-Control-Allow-Private-Network: true. Passing
+                    # a named --cors-origin is the user's opt-in for
+                    # exactly that hosted-webui -> local-server workflow.
+                    # Wildcard origins are excluded: any HTTPS page would
+                    # then be able to reach loopback, bypassing PNA.
+                    "allow_private_network": non_wildcard,
+                }
+            },
+        )
 
     # Initialize auth (required by default for every bind address).
-    from .auth import init_auth, init_host_validation, validate_host  # fmt: skip
+    from .auth import (  # fmt: skip
+        get_trusted_origins,
+        init_auth,
+        init_host_validation,
+        init_origin_check,
+        validate_cookie_origin,
+        validate_host,
+    )
 
     init_auth(host=host, display=False)
 
@@ -263,6 +283,37 @@ def create_app(
     # Registered as a before_request hook so it runs ahead of any route/auth.
     init_host_validation(host=host, allowed_hosts=allowed_hosts)
     app.before_request(validate_host)
+
+    # CSRF: reject state-changing cookie-authenticated requests from foreign
+    # origins (same-site pages on other ports get the SameSite=Lax cookie, and
+    # multipart POSTs need no preflight). Named --cors-origin values are trusted.
+    init_origin_check(app, origins_list)
+    app.before_request(validate_cookie_origin)
+
+    # Clickjacking: the authenticated SPA must not be framable by other origins.
+    # Same-origin framing stays allowed (the computer view iframes /chat), and
+    # named --cors-origin values may frame it as they already hold API access.
+    # /api/ and preview-blueprint responses are left alone: preview content and
+    # plugin panels are meant to be framed by the webui. Unmatched /preview/
+    # paths can serve the SPA and must retain its framing protection.
+    frame_ancestors = " ".join(["'self'", *sorted(get_trusted_origins(app))])
+
+    @app.after_request
+    def set_frame_protection(response: flask.Response) -> flask.Response:
+        path = flask.request.path
+        if path.startswith("/api/") or flask.request.blueprint == "preview_proxy_api":
+            return response
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        csp = response.headers.get("Content-Security-Policy")
+        if not csp:
+            response.headers["Content-Security-Policy"] = (
+                f"frame-ancestors {frame_ancestors}"
+            )
+        elif "frame-ancestors" not in csp:
+            response.headers["Content-Security-Policy"] = (
+                f"{csp.rstrip('; ')}; frame-ancestors {frame_ancestors}"
+            )
+        return response
 
     # Register Prometheus metrics middleware and /api/v0/metrics endpoint
     from .metrics import init_metrics  # fmt: skip

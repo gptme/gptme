@@ -8,6 +8,11 @@ export interface PendingTool {
   tooluse: ToolUse;
 }
 
+/** A pending tool plus whether the server runs it without asking. */
+export interface AnnouncedTool extends PendingTool {
+  auto: boolean;
+}
+
 /** A structured-input request from the agent (``elicit_pending`` SSE event). */
 export interface PendingElicitation {
   id: string;
@@ -77,6 +82,10 @@ export interface ConversationState {
   pendingGenerationPrompt?: string;
   // Terminal SSE/local-stop events invalidate late step HTTP acknowledgments.
   generationRevision?: number;
+  // A new generation invalidates approval reconciliation from the previous one.
+  toolGenerationRevision?: number;
+  // Shared tool/generation transitions invalidate delayed confirmation snapshots.
+  toolStateRevision?: number;
   connectionStatus: ConversationConnectionStatus;
   reconnectAttempt: number | null;
   reconnectMaxAttempts: number | null;
@@ -87,6 +96,9 @@ export interface ConversationState {
   loadError: string | null;
   // Any pending tool
   pendingTool: PendingTool | null;
+  // Every announced tool the server may still hold, in announcement order.
+  // `pendingTool` shows one of these; a message can announce several.
+  announcedTools?: AnnouncedTool[];
   // Any pending elicitation (choice/form/text/... question from the agent)
   pendingElicitation: PendingElicitation | null;
   // Invalidates in-flight answers when the stream replaces or clears a question.
@@ -188,6 +200,12 @@ export function updateConversation(id: string, update: Partial<ConversationState
       isWindowHydrated: false,
     });
   }
+  if ('isGenerating' in update || 'pendingTool' in update || 'executingTool' in update) {
+    update = {
+      ...update,
+      toolStateRevision: (conversations$.get(id)?.toolStateRevision.peek() ?? 0) + 1,
+    };
+  }
   // mergeIntoObservable treats an undefined value as "delete this key". `data`
   // is required, so a stray `{ data: undefined }` (e.g. an API call resolving
   // to undefined) would wipe it and leave a dataless entry that crashes every
@@ -287,6 +305,37 @@ export function setPendingTool(id: string, toolId: string | null, tooluse: ToolU
   });
 }
 
+export function setAnnouncedTools(id: string, tools: AnnouncedTool[]) {
+  // updateConversation() merges in place, which would rewrite these entries and
+  // any tool-use object they share with the pendingTool card.
+  conversations$
+    .get(id)
+    ?.announcedTools?.set(tools.map((tool) => ({ ...tool, tooluse: { ...tool.tooluse } })));
+}
+
+/** Show the oldest approval the user has not answered, if no card is up. */
+export function showNextApproval(id: string) {
+  const conversation = conversations$.get(id);
+  if (conversation?.pendingTool.peek()) return;
+  const next = conversation?.announcedTools?.peek()?.find((tool) => !tool.auto);
+  if (!next) return;
+  updateConversation(id, {
+    isGenerating: false,
+    pendingTool: { id: next.id, tooluse: { ...next.tooluse } },
+  });
+}
+
+/** Forget a tool that started, was skipped, or was already handled. */
+export function dropAnnouncedTool(id: string, toolId: string) {
+  const tools = conversations$.get(id)?.announcedTools?.peek() ?? [];
+  if (tools.some((tool) => tool.id === toolId)) {
+    setAnnouncedTools(
+      id,
+      tools.filter((tool) => tool.id !== toolId)
+    );
+  }
+}
+
 export function setPendingElicitation(id: string, elicitation: PendingElicitation | null) {
   updateConversation(id, {
     pendingElicitation: elicitation,
@@ -358,6 +407,7 @@ export function initConversation(
   options?: { needsInitialStep?: boolean; initialStepStream?: boolean; pendingModel?: string }
 ) {
   const initial: ConversationState = {
+    toolStateRevision: (conversations$.get(id)?.toolStateRevision.peek() ?? 0) + 1,
     data: data || {
       id,
       name: '',
@@ -474,6 +524,26 @@ export function replaceLog(id: string, log: Message[]) {
     conv.logRevision.set((revision) => revision + 1);
     conv.logOffset.set(0);
     conv.hasMoreBefore.set(false);
+    conv.isWindowHydrated.set(true);
+  });
+}
+
+/** Replace the displayed log while keeping explicit window metadata.
+ *  Used by the reconnect resync, which may splice a fresh server window onto
+ *  older pages the user already loaded. */
+export function replaceLogWindow(
+  id: string,
+  log: Message[],
+  logOffset: number,
+  hasMoreBefore: boolean
+) {
+  const conv = conversations$.get(id);
+  if (!conv) return;
+  batch(() => {
+    conv.data.log.set(log);
+    conv.logRevision.set((revision) => revision + 1);
+    conv.logOffset.set(logOffset);
+    conv.hasMoreBefore.set(hasMoreBefore);
     conv.isWindowHydrated.set(true);
   });
 }

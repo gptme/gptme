@@ -1,8 +1,12 @@
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { observable } from '@legendapp/state';
+import { serverRegistry$ } from '@/stores/servers';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { ChatInput } from '../ChatInput';
 import { AttachmentUploadError } from '@/utils/api';
+import type { ModelInfo } from '@/hooks/useModels';
+import type { PendingElicitation } from '@/stores/conversations';
 
 const mockUploadFiles = jest.fn();
 
@@ -16,11 +20,27 @@ const mockConversation$ = observable<{
   executingTool: null;
   chatConfig: MockChatConfig;
   pendingModel?: string;
+  pendingElicitation?: PendingElicitation | null;
 }>({
   isGenerating: false,
   executingTool: null,
   chatConfig: { chat: {} },
 });
+
+// VoiceButton queries the server's voice status; covered by its own tests.
+jest.mock('@/components/VoiceButton', () => ({ VoiceButton: () => null }));
+
+// A live voice call can be bound to a conversation; null = no call provider.
+let mockVoiceCall: {
+  state: string;
+  conversationId: string | null;
+  serverId: string | null;
+  sendText: jest.Mock;
+} | null = null;
+jest.mock('@/contexts/VoiceCallContext', () => ({
+  ...jest.requireActual('@/contexts/VoiceCallContext'),
+  useOptionalVoiceCall: () => mockVoiceCall,
+}));
 
 jest.mock('@/contexts/SettingsContext', () => ({
   useSettings: () => ({
@@ -31,7 +51,6 @@ jest.mock('@/contexts/SettingsContext', () => ({
       showInitialSystem: false,
       hasCompletedSetup: true,
       welcomeBackground: '',
-      voiceServerUrl: '',
     },
     updateSettings: jest.fn(),
     resetSettings: jest.fn(),
@@ -75,15 +94,17 @@ jest.mock('@/stores/conversations', () => {
 const mockSaveDefaultModel = jest.fn();
 let mockDefaultModel = '';
 let mockModelsLoading = false;
+let mockModels: ModelInfo[] = [];
 
 beforeEach(() => {
   mockDefaultModel = '';
   mockModelsLoading = false;
+  mockModels = [];
 });
 
 jest.mock('@/hooks/useModels', () => ({
   useModels: () => ({
-    models: [],
+    models: mockModels,
     defaultModel: mockDefaultModel,
     availableModels: [],
     recommendedModels: [],
@@ -149,6 +170,7 @@ describe('ChatInput', () => {
     mockSaveDefaultModel.mockReset();
     mockSaveDefaultModel.mockResolvedValue({ ok: true, restartRequired: false });
     mockDefaultModel = '';
+    mockVoiceCall = null;
     window.localStorage.clear();
     mockConversation$.set({
       isGenerating: false,
@@ -227,6 +249,44 @@ describe('ChatInput', () => {
     }
   );
 
+  it('sends typed text to a live voice call in this conversation instead of the agent', () => {
+    const onSend = jest.fn();
+    const sendText = jest.fn(() => true);
+    // The call records its concrete owner: the active (primary) server here.
+    const activeServerId = serverRegistry$.activeServerId.get() ?? null;
+    mockVoiceCall = {
+      state: 'recording',
+      conversationId: 'conv-a',
+      serverId: activeServerId,
+      sendText,
+    };
+    render(<ChatInput conversationId="conv-a" onSend={onSend} autoFocus$={observable(false)} />);
+    const textbox = screen.getByRole('textbox');
+    expect(textbox).toHaveAttribute('placeholder', 'Type to the voice call (answered aloud)…');
+    fireEvent.change(textbox, { target: { value: '  no, I meant the other file  ' } });
+    fireEvent.submit(textbox.closest('form')!);
+    expect(sendText).toHaveBeenCalledWith('no, I meant the other file');
+    expect(onSend).not.toHaveBeenCalled();
+    expect(textbox).toHaveValue('');
+  });
+
+  it('keeps sending to the agent when the voice call belongs to another conversation', async () => {
+    const onSend = jest.fn().mockResolvedValue(undefined);
+    const sendText = jest.fn(() => true);
+    mockVoiceCall = {
+      state: 'recording',
+      conversationId: 'conv-b',
+      serverId: serverRegistry$.activeServerId.get() ?? null,
+      sendText,
+    };
+    render(<ChatInput conversationId="conv-a" onSend={onSend} autoFocus$={observable(false)} />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hello agent' } });
+    fireEvent.submit(screen.getByRole('textbox').closest('form')!);
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    expect(onSend.mock.calls[0][0]).toBe('hello agent');
+    expect(sendText).not.toHaveBeenCalled();
+  });
+
   it('persists queued text through remount and supports non-destructive edit/cancel', () => {
     const onSend = jest.fn();
     mockConversation$.isGenerating.set(true);
@@ -254,6 +314,23 @@ describe('ChatInput', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clear queued message' }));
     expect(screen.getByText('Queued: saved prompt')).toBeInTheDocument();
     confirm.mockRestore();
+  });
+
+  it('queues messages while awaiting an elicitation, including the answer submission gap', async () => {
+    const onSend = jest.fn().mockResolvedValue(undefined);
+    mockConversation$.pendingElicitation.set({ id: 'question', type: 'text', prompt: 'Name?' });
+    render(<ChatInput conversationId="conv-a" onSend={onSend} autoFocus$={observable(false)} />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'next turn' } });
+    fireEvent.submit(screen.getByRole('textbox').closest('form')!);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.getByText('Queued: next turn')).toBeInTheDocument();
+    act(() => {
+      mockConversation$.isGenerating.set(true);
+      mockConversation$.pendingElicitation.set(null);
+    });
+    expect(onSend).not.toHaveBeenCalled();
+    act(() => mockConversation$.isGenerating.set(false));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith('next turn', expect.any(Object)));
   });
 
   it('does not flush a queued message while its edit is open', async () => {
@@ -674,6 +751,31 @@ describe('Model selector (gptme#3440)', () => {
       'aria-label',
       'Loading model...'
     );
+  });
+
+  it('does not offer effort levels from the fallback when a new chat inherits an unknown model', () => {
+    const fallbackModel = 'anthropic/claude-sonnet-4-6';
+    mockModels = [
+      {
+        id: fallbackModel,
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        context: 200_000,
+        supports_streaming: true,
+        supports_vision: true,
+        supports_reasoning: true,
+        reasoning_effort_levels: ['low', 'high'],
+      },
+    ];
+    const props = { onSend: jest.fn(), autoFocus$: observable(false) };
+    const { rerender } = render(<ChatInput {...props} />, { wrapper: TooltipProvider });
+
+    expect(screen.getByTestId('model-selector')).toHaveTextContent('Server default');
+    expect(screen.getByRole('combobox', { name: /^Reasoning effort/ })).toBeDisabled();
+
+    mockDefaultModel = fallbackModel;
+    rerender(<ChatInput {...props} />);
+    expect(screen.getByRole('combobox', { name: /^Reasoning effort/ })).toBeEnabled();
   });
 
   it('shows a configured home model while the catalog is loading', () => {

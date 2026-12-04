@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib
 import json
 import logging
 import os
@@ -27,16 +28,24 @@ import sys
 import tempfile
 import threading
 import webbrowser
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
-from mcp.client.auth import OAuthClientProvider, TokenStorage
+from mcp.client.auth import OAuthClientProvider, OAuthFlowError, TokenStorage
+from mcp.client.auth.utils import extract_field_from_www_auth
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 from pydantic import AnyUrl, ValidationError
 
 from ..dirs import get_config_dir
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, Iterator
+
+    import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +55,9 @@ DEFAULT_FLOW_TIMEOUT_S = 300.0
 OAUTH_ENV_VAR = "GPTME_MCP_OAUTH"
 _DISABLED_VALUES = frozenset({"0", "false", "no", "off"})
 _CALLBACK_PATH = "/callback"
+_LOOPBACK_REDIRECT = re.compile(
+    rf"http://127\.0\.0\.1:(?P<port>[0-9]{{1,5}}){re.escape(_CALLBACK_PATH)}"
+)
 # A browser may open the socket before it sends the request (preconnect), and a
 # stale connection must not hold a worker forever.
 _REQUEST_TIMEOUT_S = 30
@@ -89,6 +101,40 @@ def token_storage_path(
     return base / TOKEN_DIRNAME / f"{_slug(server_name)}-{digest}.json"
 
 
+try:
+    _fcntl: Any = importlib.import_module("fcntl")
+except ImportError:  # pragma: no cover - Windows
+    _fcntl = None
+
+try:
+    _msvcrt: Any = importlib.import_module("msvcrt")
+except ImportError:  # pragma: no cover - POSIX
+    _msvcrt = None
+
+
+@contextmanager
+def _token_write_lock(path: Path) -> Iterator[None]:
+    # Lock a stable sidecar: os.replace changes the token file's inode.
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with path.with_name(f".{path.name}.lock").open("a+b") as lock:
+        if _fcntl is not None:
+            _fcntl.flock(lock, _fcntl.LOCK_EX)
+        elif _msvcrt is not None:  # pragma: no cover - Windows
+            if lock.seek(0, os.SEEK_END) == 0:
+                lock.write(b"\0")
+                lock.flush()
+            lock.seek(0)
+            _msvcrt.locking(lock.fileno(), _msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            if _fcntl is not None:
+                _fcntl.flock(lock, _fcntl.LOCK_UN)
+            elif _msvcrt is not None:  # pragma: no cover - Windows
+                lock.seek(0)
+                _msvcrt.locking(lock.fileno(), _msvcrt.LK_UNLCK, 1)
+
+
 class FileTokenStorage(TokenStorage):
     """Persist client registration and tokens as one private JSON file.
 
@@ -100,6 +146,8 @@ class FileTokenStorage(TokenStorage):
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        # The client this session's tokens belong to.
+        self._client_id: str | None = None
 
     def _read(self) -> dict:
         try:
@@ -121,13 +169,25 @@ class FileTokenStorage(TokenStorage):
             return {}
         return data if isinstance(data, dict) else {}
 
-    def _write(self, key: str, value: dict | None) -> None:
-        data = self._read()
-        if value is None:
-            data.pop(key, None)
-        else:
+    def _write(self, key: str, value: dict) -> None:
+        with _token_write_lock(self.path):
+            data = self._read()
+            stored = data.get("client_info")
+            stored_id = stored.get("client_id") if isinstance(stored, dict) else None
+            if key == "tokens" and self._client_id and stored_id != self._client_id:
+                # Validate and save under the same cross-process lock.
+                logger.debug(
+                    "MCP OAuth: registration changed, not caching these tokens"
+                )
+                return
+            if key == "client_info" and stored_id != value.get("client_id"):
+                # Registration can succeed before browser consent fails. Never
+                # leave the previous client's tokens paired with the new client.
+                data.pop("tokens", None)
             data[key] = value
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self._save(data)
+
+    def _save(self, data: dict) -> None:
         fd, tmp_name = tempfile.mkstemp(dir=self.path.parent, prefix=".tmp-")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -161,26 +221,49 @@ class FileTokenStorage(TokenStorage):
         if not isinstance(raw, dict):
             return None
         try:
-            return OAuthClientInformationFull.model_validate(raw)
+            info = OAuthClientInformationFull.model_validate(raw)
+            self._client_id = info.client_id
+            return info
         except ValidationError:
             logger.warning(f"MCP OAuth: ignoring malformed client info in {self.path}")
             return None
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
+        self._client_id = client_info.client_id
         self._write(
             "client_info", client_info.model_dump(mode="json", exclude_none=True)
         )
+
+    def registered_port(self) -> int | None:
+        """Port of the loopback redirect URI in the stored registration, if any."""
+        raw = self._read().get("client_info")
+        uris = raw.get("redirect_uris") if isinstance(raw, dict) else None
+        for uri in uris if isinstance(uris, list) else []:
+            match = _LOOPBACK_REDIRECT.fullmatch(uri) if isinstance(uri, str) else None
+            if match and 1024 <= int(match["port"]) <= 65535:
+                return int(match["port"])
+        return None
+
+
+class _CallbackServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # Two processes must never listen on one port, or a redirect could reach the
+    # wrong one. SO_REUSEPORT allows that, and so does SO_REUSEADDR on Windows.
+    # Elsewhere SO_REUSEADDR only skips TIME_WAIT.
+    allow_reuse_port = False
+    allow_reuse_address = sys.platform != "win32"
 
 
 class LoopbackReceiver:
     """One-shot HTTP listener for the authorization redirect (RFC 8252 §7.3).
 
-    The port is chosen by the OS before the client metadata is built, because
-    the redirect URI is part of the registration and must not change between
-    registration and callback.
+    The port is fixed before the client metadata is built, because the redirect
+    URI is part of the registration and must not change between registration and
+    callback. ``port`` asks for the one a stored registration names; if it is
+    taken, the OS chooses another.
     """
 
-    def __init__(self, host: str = "127.0.0.1") -> None:
+    def __init__(self, host: str = "127.0.0.1", port: int | None = None) -> None:
         self._result: tuple[str, str | None] | None = None
         self._error: str | None = None
         self._done = threading.Event()
@@ -226,8 +309,13 @@ class LoopbackReceiver:
 
         # One thread per connection: a browser that opens the socket early would
         # otherwise block the actual callback in a single-threaded server.
-        self._httpd = ThreadingHTTPServer((host, 0), _Handler)
-        self._httpd.daemon_threads = True
+        try:
+            self._httpd = _CallbackServer((host, port or 0), _Handler)
+        except OSError:
+            if not port:
+                raise
+            logger.debug(f"MCP OAuth: registered port {port} is taken, using another")
+            self._httpd = _CallbackServer((host, 0), _Handler)
         self._closed = False
         self._thread = threading.Thread(
             target=self._httpd.serve_forever, name="gptme-mcp-oauth", daemon=True
@@ -298,6 +386,60 @@ def _can_prompt_for_browser() -> bool:
         return False
 
 
+class _RecordingOAuthClientProvider(OAuthClientProvider):
+    """``OAuthClientProvider`` that records SDK OAuth failures before re-raising.
+
+    A registration or token-exchange failure raised inside the auth flow is
+    swallowed by the streamable-HTTP transport, which only reports a
+    cancellation. Without this record the caller would blame a cached token
+    that may not even exist (#5152).
+
+    With ``can_reauthorize``, it also drops a registration that does not cover
+    this session's redirect URI before a full authorization, so the SDK registers
+    again instead of sending a URI the server rejects. Without a person to
+    authorize, the stored registration stays: another process may be using it.
+    """
+
+    def __init__(
+        self, *args, errors: list[Exception], can_reauthorize: bool, **kwargs
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._errors = errors
+        self._can_reauthorize = can_reauthorize
+
+    def _drop_unusable_registration(self) -> None:
+        info = self.context.client_info
+        ours = self.context.client_metadata.redirect_uris
+        if not (self._can_reauthorize and info and info.redirect_uris and ours):
+            return
+        if str(ours[0]) not in {str(uri) for uri in info.redirect_uris}:
+            logger.debug("MCP OAuth: registered redirect URI is stale, re-registering")
+            self.context.client_info = None
+
+    async def async_auth_flow(
+        self, request: httpx.Request
+    ) -> AsyncGenerator[httpx.Request, httpx.Response]:
+        flow = super().async_auth_flow(request)
+        try:
+            next_request = await flow.__anext__()
+            while True:
+                response = yield next_request
+                if response.status_code == 401 or (
+                    response.status_code == 403
+                    and extract_field_from_www_auth(response, "error")
+                    == "insufficient_scope"
+                ):
+                    self._drop_unusable_registration()
+                next_request = await flow.asend(response)
+        except StopAsyncIteration:
+            return
+        except OAuthFlowError as e:
+            self._errors.append(e)
+            raise
+        finally:
+            await flow.aclose()
+
+
 @dataclass
 class OAuthHandler:
     """An ``httpx`` auth handler plus the loopback listener it owns.
@@ -339,7 +481,11 @@ def build_oauth_provider(
     if not oauth_enabled():
         return None
 
-    receiver = LoopbackReceiver()
+    storage = FileTokenStorage(
+        token_storage_path(server_name, url, config_dir=config_dir)
+    )
+    # Servers may match the redirect URI exactly, port included.
+    receiver = LoopbackReceiver(port=storage.registered_port())
     metadata = OAuthClientMetadata(
         redirect_uris=[AnyUrl(receiver.redirect_uri)],
         client_name="gptme",
@@ -380,15 +526,15 @@ def build_oauth_provider(
         # nonce opaque here avoids a second, subtly different check.
         return code, state
 
-    provider = OAuthClientProvider(
+    provider = _RecordingOAuthClientProvider(
         server_url=url,
         client_metadata=metadata,
-        storage=FileTokenStorage(
-            token_storage_path(server_name, url, config_dir=config_dir)
-        ),
+        storage=storage,
         redirect_handler=redirect_handler,
         callback_handler=callback_handler,
         timeout=timeout,
+        errors=errors,
+        can_reauthorize=interactive,
     )
     return OAuthHandler(provider=provider, receiver=receiver, errors=errors)
 

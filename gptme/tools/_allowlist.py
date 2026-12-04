@@ -1,13 +1,49 @@
+import os
 from fnmatch import fnmatchcase
 
 from .base import ToolSpec
 
 _HINT_PREFIX = "hint:"
+_TOOL_DEFERRAL_ENVVAR = "GPTME_SUBAGENT_TOOL_DEFERRAL"
+_deferral: bool | None = None
 READ_ONLY_TOOL_PRESET = ("read",)
 TOOL_PRESETS: dict[str, tuple[str, ...]] = {
     "read-only": READ_ONLY_TOOL_PRESET,
 }
 TOOL_PRESET_NAMES = tuple(TOOL_PRESETS)
+
+
+def tool_allowlist_deferral() -> bool:
+    """Whether named ``--tools`` entries may be deferred to toolchain init.
+
+    A parent launching a managed subprocess subagent cannot see the child's
+    plugins or credentials, so it sends every permitted name and the child
+    decides which it can run (#5379). The parent sets
+    ``GPTME_SUBAGENT_TOOL_DEFERRAL`` for that child.
+
+    The flag is consumed once and removed from the environment, so a gptme the
+    child launches itself (e.g. from its shell tool) does not inherit the
+    relaxed contract and still rejects a misspelled ``--tools`` name.
+    """
+    global _deferral
+    if _deferral is None:
+        _deferral = bool(os.environ.pop(_TOOL_DEFERRAL_ENVVAR, ""))
+    return _deferral
+
+
+def is_tool_file_path(value: str) -> bool:
+    """Whether an allowlist entry names a custom tool file rather than a tool.
+
+    A bare ``/`` is not enough: MCP tool names embed the server name, which may
+    itself contain ``/`` (e.g. ``docs/team.echo_text``).
+    """
+    return (
+        value.endswith(".py")
+        or value.startswith(("/", "./", "../", "~", ".\\", "..\\"))
+        or (
+            len(value) > 2 and value[1] == ":" and value[2] in "/\\"  # Windows C:\...
+        )
+    )
 
 
 def expand_tool_allowlist_presets(allowlist: list[str] | None) -> list[str] | None:
@@ -39,9 +75,9 @@ def is_hint_pattern(pattern: str) -> bool:
 def is_mcp_allowlist_entry(pattern: str) -> bool:
     """Return True for MCP-qualified allowlist entries (``server.tool`` / ``server.*``).
 
-    File paths (``*.py`` or containing a slash) are tool-file entries, not MCP names.
+    Custom tool-file paths are excluded using the same rule as tool setup.
     """
-    if pattern.endswith(".py") or "/" in pattern or "\\" in pattern:
+    if is_tool_file_path(pattern):
         return False
     return "." in pattern
 

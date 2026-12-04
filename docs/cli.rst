@@ -77,6 +77,60 @@ Reference pages:
    cli/sessions
    cli/evaluation
 
+Shell completions
+-----------------
+
+Install or refresh completions without starting a chat:
+
+.. code-block:: bash
+
+    gptme-util completions --shell bash   # or zsh / fish
+
+    # From a source checkout:
+    make install-completions COMPLETION_SHELL=fish
+
+The in-chat ``/setup`` command also installs completions for the detected shell.
+Re-run installation after upgrading to add newly shipped commands. Existing
+completions, including legacy Fish symlinks, are updated with confirmation.
+
+Options, subcommands, and choices come from the CLI definitions, so each command
+gets its own options rather than inheriting those of ``gptme``. Model completion
+in ``gptme``, ``gptme-tui``, and ``gptme-server serve`` uses bundled model metadata
+and custom-provider defaults without network requests or authentication. You can
+still enter model IDs that are not in the bundled list.
+
+Fish loads files from ``$XDG_CONFIG_HOME/fish/completions`` (default:
+``~/.config/fish/completions``). Bash needs ``bash-completion`` installed and
+enabled; files are installed under ``$XDG_DATA_HOME/bash-completion/completions``
+(default: ``~/.local/share/bash-completion/completions``). Without bash-completion,
+source those generated files from ``~/.bashrc``. For Zsh, add the installation
+directory printed by the installer before ``compinit`` in ``~/.zshrc``. With the
+default ``XDG_DATA_HOME``, this is:
+
+.. code-block:: zsh
+
+    fpath=(~/.local/share/zsh/completions $fpath)
+    autoload -Uz compinit
+    compinit
+
+Shortcuts complete like the command they dispatch to: ``gptme ch<Tab>`` suggests
+``chats``, and ``gptme chats l<Tab>`` completes from ``gptme-util chats``. Other
+prompt words complete as file paths.
+
+Restart the shell after installation. These completions cover every entry point,
+including optional commands when their extras are installed. ``gptme-wut``,
+``gptme-convert``, and ``gptme-eval-trends`` use argparse: their scripts are
+generated from the parser at install time and never run the command, so pressing
+Tab cannot capture a tmux pane, convert a file, or read eval results. Rerun the
+installer after upgrading gptme to pick up new options. ``gptme-acp`` is a stdio
+protocol transport, not an interactive CLI, and has no completion.
+
+On Bash 3.2, these argparse completions use Readline's native filename fallback
+when there are no generated matches. This preserves path quoting and directory
+completion, but can also suggest filenames for free-text values such as
+``gptme-eval-trends --model``. Bash 4 and newer limit filename handling to path
+arguments.
+
 Common invocations
 ------------------
 

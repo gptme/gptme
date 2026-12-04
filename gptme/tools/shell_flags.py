@@ -427,6 +427,9 @@ def _split_lines(cmd: str) -> list[str]:
     parts: list[str] = []
     buf: list[str] = []
     in_single = in_double = in_comment = False
+    # An escaped space or operator is part of the word, so a ``#`` after it
+    # is literal: ``cat x\\ # secret`` reads ``secret``.
+    prev_escaped = False
     i = 0
     while i < len(cmd):
         char = cmd[i]
@@ -446,6 +449,7 @@ def _split_lines(cmd: str) -> list[str]:
                 continue
             buf.append(char)
             buf.append(cmd[i + 1])
+            prev_escaped = True
             i += 2
             continue
         if char == "'" and not in_double:
@@ -456,6 +460,7 @@ def _split_lines(cmd: str) -> list[str]:
             char == "#"
             and not in_single
             and not in_double
+            and not prev_escaped
             and (not buf or buf[-1].isspace() or buf[-1] in ";&|")
         ):
             # Comments are inert data. Drop their contents so tokens that look
@@ -464,6 +469,7 @@ def _split_lines(cmd: str) -> list[str]:
             i += 1
             continue
 
+        prev_escaped = False
         if char == "\n" and not in_single and not in_double:
             parts.append("".join(buf))
             buf = []

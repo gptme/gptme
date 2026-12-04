@@ -4,7 +4,9 @@ Creates structured summaries of conversations using LLM, extracts
 context files, and manages conversation resumption.
 """
 
+import errno
 import logging
+import os
 import re
 from collections import Counter
 from collections.abc import Callable, Generator
@@ -13,13 +15,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ... import llm
+from ...credentials import get_credentials_dir
+from ...dirs import get_config_dir
 from ...llm.models import get_default_model
 from ...logmanager import Log, prepare_messages
+from ...logmanager.manager import _merge_consecutive_messages
 from ...message import Message, MessageMetadata, len_tokens
 from ...tools import ToolUse, has_tool
 from ...util.context import md_codeblock
 from ...util.context_budget import get_context_budget
+from ...util.context_measurement import measure_context_tokens
 from ...util.master_context import is_tool_result_message
+from ...util.reduce import limit_log
+from .decision import TRIM_TARGET_RATIO
 
 if TYPE_CHECKING:
     from ...logmanager import LogManager
@@ -37,8 +45,10 @@ _CHECKPOINT_INTRO_RE = re.compile(
     rf"^{re.escape(_CHECKPOINT_INTRO_PREFIX)} .+:$", re.DOTALL
 )
 _CONTEXT_FILE_PREFIX = "Context file `"
+# The fence length varies: md_codeblock grows it past any backtick run in the
+# content, so match the closing fence by backreference.
 _CONTEXT_FILE_RE = re.compile(
-    rf"^{re.escape(_CONTEXT_FILE_PREFIX)}[^`\n]+`:\n````[^\n]*\n.*\n````$",
+    rf"^{re.escape(_CONTEXT_FILE_PREFIX)}[^`\n]+`:\n(`{{3,}})[^\n]*\n.*\n\1$",
     re.DOTALL,
 )
 _COMPACTION_ARTIFACT_META = "compaction_artifact"
@@ -89,6 +99,16 @@ the structured checkpoint and no further tool calls.
     if compact_instructions:
         prompt += f"\n\nAdditional instructions:\n{compact_instructions}"
     return prompt
+
+
+def _checkpoint_fits(messages: list[Message], model: Any) -> bool:
+    """Request fit is independent of the operator's compaction trigger budget."""
+    from ...config import get_config
+
+    cfg = get_config()
+    requested = cfg.chat.max_tokens if cfg.chat is not None else None
+    output = llm._resolve_max_tokens(model.full, requested) or 8192
+    return len_tokens(messages, model.model) + output + 1000 <= model.context
 
 
 def _parse_context_files(content: str) -> list[str]:
@@ -150,12 +170,31 @@ def _parse_context_files(content: str) -> list[str]:
     return unique_paths
 
 
-_SECRET_DIR_PARTS = frozenset({".ssh", ".gnupg", ".aws"})
+_SECRET_DIR_PARTS = frozenset(
+    {".ssh", ".gnupg", ".pgp", ".aws", ".azure", ".kube", ".docker"}
+)
+# Credential directories under ``.config``.
+_SECRET_CONFIG_DIRS = frozenset({"secrets", "gh", "gcloud", "gptme"})
+_SECRET_FILE_NAMES = frozenset(
+    {
+        ".envrc",
+        ".netrc",
+        ".git-credentials",
+        ".pgpass",
+        ".npmrc",
+        ".pypirc",
+        "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+    }
+)
+_SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".pkcs12", ".keystore")
 _ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
 
 
 def _is_secret_bearing_path(path: Path) -> bool:
-    """True for files that hold credentials (dotenv files, key directories).
+    """True for files that hold credentials (dotenv, rc and key files, key dirs).
 
     Resume re-injects context files verbatim into the next prompt, so a model
     that merely inspected ``secrets/posthog.env`` would otherwise ship every
@@ -163,13 +202,123 @@ def _is_secret_bearing_path(path: Path) -> bool:
     """
     parts = tuple(part.lower() for part in path.parts)
     if _SECRET_DIR_PARTS.intersection(parts) or any(
-        a == ".config" and b == "secrets" for a, b in zip(parts, parts[1:])
+        a == ".config" and b in _SECRET_CONFIG_DIRS for a, b in zip(parts, parts[1:])
     ):
         return True
     name = path.name.lower()
+    # Git's plaintext credential store can live under any XDG_CONFIG_HOME.
+    # Keep ordinary git/config readable rather than excluding the whole dir.
+    if parts[-2:] == ("git", "credentials"):
+        return True
+    if name in _SECRET_FILE_NAMES or name.endswith(_SECRET_SUFFIXES):
+        return True
     if name.endswith(_ENV_TEMPLATE_SUFFIXES):
         return False
     return name == ".env" or ".env." in name or name.endswith(".env")
+
+
+# Secret holders inside gptme's config dir: provider keys, ``[env]`` keys,
+# subscription OAuth tokens and MCP OAuth tokens (``gptme.mcp.oauth.TOKEN_DIRNAME``,
+# not imported because that module needs the optional ``mcp`` extra).
+_CONFIG_SECRET_FILES = frozenset(
+    {"credentials.toml", "config.toml", "config.local.toml"}
+)
+_CONFIG_SECRET_DIRS = frozenset({"auth", "oauth", "mcp-oauth"})
+
+
+def _is_config_secret_name(filename: str) -> bool:
+    """Known secret files and their backups, including editor tilde/swap files."""
+    filename = filename.lower().removeprefix(".")
+    return any(
+        filename in (name, name + "~") or filename.startswith(name + ".")
+        for name in _CONFIG_SECRET_FILES
+    )
+
+
+def _gptme_config_dirs() -> list[Path]:
+    """gptme's resolved config/credential directories, wherever XDG puts them.
+
+    Uses the credential writer's own path helper, plus its legacy location:
+    older versions accepted empty/relative ``XDG_CONFIG_HOME`` values and
+    could leave secrets in a cwd-relative store without a ``.config`` part.
+    """
+    legacy_dir = (
+        Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "gptme"
+    )
+    dirs = []
+    for d in (get_config_dir(), get_credentials_dir(), legacy_dir):
+        try:
+            dirs.append(d.resolve())
+        except (OSError, RuntimeError):
+            continue
+    return dirs
+
+
+def _is_config_secret(path: Path, config_dirs: list[Path]) -> bool:
+    """Protect dedicated stores in full, and known secrets in cwd's source tree.
+
+    Older credential writers used ``./gptme`` for empty XDG_CONFIG_HOME. Do not
+    suppress that entire source tree, but include config backups and cloud auth
+    alongside provider/OAuth credentials. Compare components case-insensitively
+    (conservatively even on Linux), and protect secret symlinks' backing paths.
+    """
+
+    def parts(p: Path) -> tuple[str, ...]:
+        return tuple(part.lower() for part in p.parts)
+
+    def resolved_parts(p: Path) -> tuple[str, ...]:
+        try:
+            return parts(p.resolve())
+        except RuntimeError:
+            # Path.resolve raises RuntimeError for loops on Python < 3.13.
+            return ()
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                return ()
+            raise
+
+    path_parts = parts(path)
+    for d in config_dirs:
+        dir_parts = parts(d)
+        if path_parts[: len(dir_parts)] == dir_parts:
+            # Only consider the source-tree exception for a matching store.
+            # This is deliberately process-relative, like the legacy writer,
+            # not relative to the conversation's workspace.
+            try:
+                source_parts = parts((Path.cwd() / "gptme").resolve())
+            except (OSError, RuntimeError):
+                # No safe source-tree exception: protect the store in full.
+                return True
+            if dir_parts != source_parts:
+                return True
+            relative = path_parts[len(dir_parts) :]
+            if relative and relative[0] in _CONFIG_SECRET_DIRS:
+                return True
+            if len(relative) == 1 and _is_config_secret_name(relative[0]):
+                return True
+
+        # A credential writer follows symlinks. Reject a direct suggestion of
+        # the target too, even if it lives outside the config directory.
+        try:
+            secret_paths = [d / name for name in _CONFIG_SECRET_FILES]
+            secret_paths.extend(
+                p for p in d.glob("*") if _is_config_secret_name(p.name)
+            )
+            if any(path_parts == resolved_parts(p) for p in secret_paths):
+                return True
+            for name in _CONFIG_SECRET_DIRS:
+                token_dir = d / name
+                # rglob does not follow directory symlinks. Check each entry's
+                # target too: individual OAuth files (and subdirectories) may
+                # link outside the store even when token_dir itself does not.
+                for entry in (token_dir, *token_dir.rglob("*")):
+                    target_parts = resolved_parts(entry)
+                    if target_parts and path_parts[: len(target_parts)] == target_parts:
+                        return True
+        except (OSError, RuntimeError):
+            # An unreadable or looping store cannot be classified safely.
+            return True
+    return False
 
 
 def _load_context_files(
@@ -196,6 +345,7 @@ def _load_context_files(
     """
     loaded_files: list[tuple[str, str]] = []
     workspace_path = (workspace or Path.cwd()).resolve()
+    config_dirs = _gptme_config_dirs()
 
     for file_path in file_paths:
         # Resolve path. Absolute and ~/ suggestions are allowed only when the
@@ -222,7 +372,12 @@ def _load_context_files(
             )
             continue
 
-        if _is_secret_bearing_path(candidate) or _is_secret_bearing_path(full_path):
+        if (
+            _is_secret_bearing_path(candidate)
+            or _is_secret_bearing_path(full_path)
+            or _is_config_secret(candidate, config_dirs)
+            or _is_config_secret(full_path, config_dirs)
+        ):
             logger.warning("Skipping credential-bearing context file: %s", file_path)
             continue
 
@@ -825,7 +980,7 @@ def _clean_tail(tail: list[Message]) -> list[Message]:
     # call in the compacted view breaks strict providers.
     def _unmatched_call(i: int) -> bool:
         if tail[i].role != "assistant" or not any(
-            tooluse.is_runnable
+            tooluse.is_runnable or tooluse.call_id
             for tooluse in ToolUse.iter_from_content(tail[i].content)
         ):
             return False
@@ -966,6 +1121,25 @@ def _truncate_to_tokens(text: str, max_tokens: int, *, model: str | None = None)
     return head + _TRUNCATION_MARK + tail
 
 
+def _compaction_target_tokens(
+    msgs: list[Message], budget: int, model_full: str, model_str: str
+) -> int:
+    """Token target for a summarized view, in the view's estimate units.
+
+    Aim at ``TRIM_TARGET_RATIO`` of the budget, as the trim path does: a view
+    filled up to the budget itself re-triggers compaction on the next turn.
+    The trigger measures provider-reported usage, which also counts tool
+    schemas, chat-template overhead and tokenizer differences the stored-log
+    estimate lacks; scale the target by that gap so the headroom is real.
+    """
+    target = int(budget * TRIM_TARGET_RATIO)
+    estimated = len_tokens([m for m in msgs if not m.ui_only], model=model_str)
+    measured = measure_context_tokens(msgs, model_full)
+    if 0 < estimated < measured:
+        target = target * estimated // measured
+    return target
+
+
 def _apply_native_compaction(
     manager: "LogManager",
     prepared_msgs: list[Message],
@@ -1034,12 +1208,15 @@ def _apply_native_compaction(
         # The context budget already reserves normal model output. Reserve only
         # the compact request's summary allowance here; the final block is still
         # budget-checked. Size the tail before the request so omitted messages
-        # are summarized, never silently dropped after the response.
+        # are summarized, never silently dropped after the response. Target
+        # below the budget so the next turn does not re-trigger compaction.
         keep_recent_tokens = min(
             keep_recent_tokens,
             max(
                 0,
-                budget
+                _compaction_target_tokens(
+                    prepared_msgs, budget, model_meta.full, model_str
+                )
                 - len_tokens(preserved_head, model=model_str)
                 - COMPACT_MAX_TOKENS,
             ),
@@ -1182,8 +1359,11 @@ def _resume_via_llm(
             turn loop. When supplied, install it without making a second LLM call.
     """
 
-    # Prepare messages for summarization
-    prepared_msgs = prepare_messages(msgs)
+    # Prepare messages for summarization. Skip the last-resort window cut:
+    # _bound_summarize_input bounds the request itself and chunk-summarizes
+    # what does not fit, whereas limit_log would silently drop the oldest
+    # messages of a history larger than the window (#4309, #5247).
+    prepared_msgs = prepare_messages(msgs, limit=False)
 
     if len(prepared_msgs) < 3:
         yield Message(
@@ -1221,10 +1401,16 @@ def _resume_via_llm(
     # compaction capability, the old prefix is summarized server-side and the
     # signed block is replayed verbatim. Any failure here falls through to the
     # generic checkpoint below.
-    if checkpoint_response is None and m.full.startswith("anthropic/"):
+    if (
+        checkpoint_response is None
+        and m.full.startswith("anthropic/")
+        and _checkpoint_fits(prepared_msgs, m)
+    ):
         native_applied = yield from _apply_native_compaction(
             manager,
-            prepared_msgs,
+            # The provider sees the prefix in one request, so keep the
+            # window-bounded view there (an over-window prefix cannot be sent).
+            _merge_consecutive_messages(limit_log(prepared_msgs)),
             use_view_branch=use_view_branch,
             compact_instructions=compact_instructions,
             keep_recent_tokens=keep_recent_tokens,
@@ -1238,8 +1424,8 @@ def _resume_via_llm(
     _chunks_used: list[bool] = [False]
 
     if checkpoint_response is None:
-        # Legacy/manual path: ask the model directly without tools. Automatic
-        # compaction supplies a checkpoint from the normal turn loop instead.
+        # Manual or overflow path: ask directly without tools. In-window
+        # automatic compaction supplies a normal-turn checkpoint instead.
         legacy_prompt = build_checkpoint_prompt(compact_instructions)
         if previous_checkpoint is not None:
             legacy_prompt += (
@@ -1555,7 +1741,12 @@ def _resume_via_llm(
             fixed_parts = assemble_fixed_parts()
             fixed_tokens = len_tokens(fixed_parts, model=model_str)
 
-        available = budget - fixed_tokens
+        # Size the recent tail toward a target below the budget, as the trim
+        # path does. Filling the tail up to the budget itself leaves the view
+        # a few percent below the trigger, so every following turn
+        # re-summarizes (an extra checkpoint call and a cache bust per turn).
+        target = _compaction_target_tokens(msgs, budget, model_meta.full, model_str)
+        available = target - fixed_tokens
         if recent_tail and available < len_tokens(recent_tail, model=model_str):
             recent_tail = _get_recent_tail(
                 tail_source, max(0, available), model=model_str

@@ -110,16 +110,20 @@ class ConfirmationResult:
         action: The action to take (confirm, skip, edit)
         edited_content: If action is EDIT, the edited content
         message: Optional message to include (e.g., "skipped by user")
+        human: Whether a person answered this very request. Opt-in and False by
+            default: a hook sets it only on the branch that read a person's
+            answer, never on auto-confirm, read-only or no-hook paths.
     """
 
     action: ConfirmAction
     edited_content: str | None = None
     message: str | None = None
+    human: bool = False
 
     @classmethod
-    def confirm(cls) -> "ConfirmationResult":
+    def confirm(cls, *, human: bool = False) -> "ConfirmationResult":
         """Create a confirmation result that confirms execution."""
-        return cls(action=ConfirmAction.CONFIRM)
+        return cls(action=ConfirmAction.CONFIRM, human=human)
 
     @classmethod
     def skip(cls, message: str | None = None) -> "ConfirmationResult":
@@ -183,6 +187,20 @@ def confirm(msg: str, default: bool = True) -> bool:
     return result.action == ConfirmAction.CONFIRM
 
 
+def approved_by_human(result: ConfirmationResult) -> bool:
+    """Whether a person, not an auto-confirm path, approved the current call.
+
+    Either they answered this confirmation, or they approved the running ToolUse
+    before it started (typed it as a command, or confirmed it in a server client).
+    """
+    from ..tools.base import get_current_tool_use
+
+    if result.action != ConfirmAction.CONFIRM:
+        return False
+    tool_use = get_current_tool_use()
+    return result.human or (tool_use is not None and tool_use._human_approved)
+
+
 def get_confirmation(
     tool_use: "ToolUse | None" = None,
     preview: str | None = None,
@@ -226,7 +244,16 @@ def get_confirmation(
     # Preserve the original ToolUse identity for preconfirmed checks above and
     # keep hook signatures unchanged: carry display metadata on a local copy.
     if preview_header is not None:
-        tool_use = replace(tool_use, confirmation_header=preview_header)
+        from ..config.trust import sanitize_for_prompt
+
+        # Headers interpolate model-chosen names and paths; control characters
+        # could redraw the prompt and hide what is being confirmed.
+        tool_use = replace(
+            tool_use,
+            confirmation_header=sanitize_for_prompt(
+                preview_header, allow_newlines=True
+            ),
+        )
 
     # Get registered TOOL_CONFIRM hooks
     hooks = get_hooks(HookType.TOOL_CONFIRM)

@@ -102,18 +102,26 @@ def cli_confirm_hook(
         return ConfirmationResult.confirm()
 
     # Build the confirmation prompt
+    # Notify out-of-band sinks that the agent is about to block on the human.
+    from .types import emit_turn_blocked
+
+    emit_turn_blocked(
+        "confirmation",
+        f"Approve {tool_use.tool} execution",
+        tool=tool_use.tool,
+    )
     print_bell()  # Ring the bell before asking
     flush_stdin()
 
     # Build choice string with available options
-    choicestr = "[Y/n"
+    choicestr = "[Y/n" if tool_use.confirmation_default else "[y/N"
     if copiable:
         choicestr += "/c"
     if editable:
         choicestr += "/e"
-    choicestr += "/a/?]"
+    choicestr += "/a/?]" if tool_use.confirmation_default else "/?]"
 
-    question = f"Execute {tool_use.tool}?"
+    question = tool_use.confirmation_question or f"Execute {tool_use.tool}?"
 
     with (
         program_status("blocked", "permission"),
@@ -155,24 +163,26 @@ def _handle_response(
 
     re_auto = r"^a(?:uto)?(?:\s+(\d+))?$"
     match = re.match(re_auto, answer)
-    if match:
+    if match and tool_use.confirmation_default:
         if num := match.group(1):
             _set_auto_confirm(int(num))
         else:
             _set_auto_confirm(None)  # Infinite auto-confirm
-        return ConfirmationResult.confirm()
+        return ConfirmationResult.confirm(human=True)
 
     # Help option
     if answer in ["help", "h", "?"]:
-        print_confirmation_help(copiable, editable, default=True)
+        print_confirmation_help(
+            copiable, editable, default=tool_use.confirmation_default
+        )
         # Re-prompt (recursive call via hook system would be complex, so we skip for now)
         return ConfirmationResult.skip("Help shown, please re-run")
 
     # Yes/No options
-    if answer in ["y", "yes", ""]:
-        return ConfirmationResult.confirm()
+    if answer in ["y", "yes"] or (answer == "" and tool_use.confirmation_default):
+        return ConfirmationResult.confirm(human=True)
 
-    if answer in ["n", "no"]:
+    if answer in ["n", "no", ""]:
         return ConfirmationResult.skip("Declined by user")
 
     # Unknown - treat as no

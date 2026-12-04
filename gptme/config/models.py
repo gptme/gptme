@@ -26,6 +26,15 @@ logger = logging.getLogger(__name__)
 VALID_PROJECT_SYSTEM_PROMPTS = {"full", "short"}
 MAX_SCRIPT_HOOK_TIMEOUT = 300
 
+# env/header keys whose values are secrets in MCP server configs.
+# Keep in sync with conversation-config API redaction.
+MCP_SECRET_KEY_RE = re.compile(r"(?i)(api[_-]?key|secret|password|token|auth)")
+
+
+def is_mcp_secret_key(key: object) -> bool:
+    """Whether an MCP env/header key looks like a credential."""
+    return bool(MCP_SECRET_KEY_RE.search(str(key)))
+
 
 def _pop_object_section(config_data: dict, key: str) -> dict:
     """Pop a nested config section and require it to be an object."""
@@ -35,6 +44,42 @@ def _pop_object_section(config_data: dict, key: str) -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"{key} must be an object")
     return value
+
+
+def _drop_malformed_env_entries(env: dict, source: str | Path) -> dict:
+    """Drop non-scalar ``[env]`` values from a config file before normalising.
+
+    A hand-edited config file is not a runtime default: a stray compound value
+    must not prevent startup, resuming a conversation, or listing conversations.
+    Runtime defaults stay strict (``_stringify_env`` raises on them).
+    """
+    for key, value in list(env.items()):
+        if isinstance(value, (dict, list)):
+            logger.warning(
+                "env.%s in %s must be a scalar value (skipped)",
+                key,
+                source,
+            )
+            del env[key]
+    return env
+
+
+def _stringify_env(env: dict) -> dict[str, str]:
+    """Normalise ``[env]`` values to the strings a process env would hold.
+
+    TOML lets users write ``KEY = true``/``false``/``0``. Left as bool/int,
+    ``Config.get_env``'s ``or`` chain skips falsy values (so an explicit
+    ``false`` is ignored) and ``get_env_bool`` crashes calling ``.lower()``.
+    """
+    result: dict[str, str] = {}
+    for key, value in env.items():
+        # JSON chat configs can contain null: keep treating that as unset.
+        if value is None:
+            continue
+        if isinstance(value, (dict, list)):
+            raise ValueError(f"env.{key} must be a scalar value")
+        result[key] = str(value).lower() if isinstance(value, bool) else str(value)
+    return result
 
 
 def _require_str_list(key: str, value):
@@ -75,10 +120,10 @@ class ScriptHookConfig:
     priority: int = 0
 
     def __post_init__(self) -> None:
-        if self.event not in {"session.start", "session.end"}:
+        if self.event not in {"session.start", "session.end", "turn.blocked"}:
             raise ValueError(
                 f"unsupported hooks.scripts event {self.event!r}; "
-                "expected session.start or session.end"
+                "expected session.start, session.end or turn.blocked"
             )
         if not self.command.strip():
             raise ValueError("hooks.scripts command must not be empty")
@@ -207,6 +252,192 @@ class MCPConfig:
             enabled_declared=enabled_declared,
             auto_start_declared=auto_start_declared,
         )
+
+
+def mcp_servers_by_name(*layers: MCPConfig | None) -> dict[str, MCPServerConfig]:
+    """First-wins map of server name → config across MCP layers.
+
+    Callers pass layers strongest-first (project, user).
+    """
+    result: dict[str, MCPServerConfig] = {}
+    for layer in layers:
+        if layer is None:
+            continue
+        for server in layer.servers:
+            if server.name not in result:
+                result[server.name] = server
+    return result
+
+
+def _mcp_public_env(values: dict | None) -> tuple[tuple[str, str], ...]:
+    """Non-secret env/header values, which can redirect a server's traffic.
+
+    Mirrors ``_mcp_server_signature`` in ``gptme/server/api_v2.py``: a stdio
+    server's env can point it at another endpoint just as an HTTP url can, so
+    these values define the destination a credential would be sent to.
+    Secret values are omitted; they are what the overlay binds.
+    """
+    if not isinstance(values, dict):
+        return ()
+    return tuple(
+        sorted(
+            (str(key), str(value))
+            for key, value in values.items()
+            if not is_mcp_secret_key(str(key))
+        )
+    )
+
+
+def mcp_server_destination(server: MCPServerConfig | dict) -> tuple:
+    """Public endpoint identity used before inheriting global MCP secrets.
+
+    Command, args, url, transport, and non-secret env/header values decide
+    where credentials are sent. Enabled is omitted so toggling a leftover
+    snapshot does not detach it from the global server. Secret values are
+    omitted; they are what we bind.
+    """
+    if isinstance(server, dict):
+        command = server.get("command") or ""
+        args = server.get("args") or []
+        url = server.get("url") or ""
+        transport = server.get("transport") or ""
+        env = server.get("env")
+        headers = server.get("headers")
+    else:
+        command = server.command or ""
+        args = server.args or []
+        url = server.url or ""
+        transport = server.transport or ""
+        env = server.env
+        headers = server.headers
+    return (
+        command,
+        tuple(args) if isinstance(args, list) else (),
+        url,
+        transport,
+        _mcp_public_env(env),
+        _mcp_public_env(headers),
+    )
+
+
+def _replace_inherited_secret_values(values: dict, source_values: dict) -> dict:
+    """Keep non-secret keys; take secret keys exclusively from ``source_values``."""
+    return {
+        **{k: v for k, v in values.items() if not is_mcp_secret_key(k)},
+        **{k: v for k, v in source_values.items() if is_mcp_secret_key(k)},
+    }
+
+
+def overlay_mcp_secrets(
+    server: MCPServerConfig, source: MCPServerConfig | None
+) -> MCPServerConfig:
+    """Copy secret env/headers from ``source`` onto ``server``.
+
+    Only when name *and* destination match: otherwise a leftover snapshot
+    that later pointed at a different URL would inherit the global
+    ``Authorization`` header. Matching destinations also drop secret keys
+    the global server no longer has, so rotation/removal takes effect.
+    Conversation-only servers (no matching global name or destination)
+    keep the values they stored.
+    """
+    if source is None or mcp_server_destination(server) != mcp_server_destination(
+        source
+    ):
+        return server
+    env = _replace_inherited_secret_values(dict(server.env), source.env)
+    headers = _replace_inherited_secret_values(dict(server.headers), source.headers)
+    if env == dict(server.env) and headers == dict(server.headers):
+        return server
+    return replace(server, env=env, headers=headers)
+
+
+def mcp_dict_has_secret_values(mcp_dict: dict) -> bool:
+    """Whether a raw ``[mcp]`` dict stores any secret env/header value.
+
+    ``ChatConfig.save()`` strips inherited secrets by loading the user and
+    project config. Skip that work, and its failure modes, when there is
+    nothing that could be stripped.
+    """
+    servers = mcp_dict.get("servers")
+    if not isinstance(servers, list):
+        return False
+    for srv in servers:
+        if not isinstance(srv, dict):
+            continue
+        for field_name in ("env", "headers"):
+            values = srv.get(field_name)
+            if isinstance(values, dict) and any(
+                is_mcp_secret_key(str(key)) for key in values
+            ):
+                return True
+    return False
+
+
+def strip_inherited_mcp_secrets_dict(
+    mcp_dict: dict, global_by_name: dict[str, MCPServerConfig]
+) -> dict:
+    """Drop secret env/headers that a matching global MCP server owns.
+
+    Used when persisting a conversation ``config.toml`` so leftover snapshots
+    stop retaining rotated or removed API keys. Servers with a different
+    destination keep their own secrets.
+
+    A row that only repeats the global server (same destination and
+    ``enabled``) is removed instead of emptied. ``Config.mcp`` merges the
+    global server in its place, and later edits to it apply. An emptied row
+    would shadow the edited server by name while no longer matching its
+    destination, leaving the conversation without a credential. This applies
+    whether or not the row still holds a secret, so a snapshot stripped by an
+    earlier save is cleaned up too. A row sharing its name with another one is
+    kept: removing it would expose the next.
+
+    Because a stored secret cannot be
+    told apart from an inherited copy, a conversation that wants its own
+    credential for a global server uses a different server name; a PATCH that
+    tries to set one on the matching server is refused (see
+    ``_mcp_secret_override_error`` in ``gptme/server/api_v2.py``).
+    """
+    servers = mcp_dict.get("servers")
+    if not isinstance(servers, list):
+        return mcp_dict
+    new_servers: list = []
+    changed = False
+    names = [srv.get("name") for srv in servers if isinstance(srv, dict)]
+    for srv in servers:
+        if not isinstance(srv, dict):
+            new_servers.append(srv)
+            continue
+        name = srv.get("name")
+        source = global_by_name.get(name) if isinstance(name, str) else None
+        if source is None or mcp_server_destination(srv) != mcp_server_destination(
+            source
+        ):
+            new_servers.append(srv)
+            continue
+        stripped_srv = dict(srv)
+        for field_name in ("env", "headers"):
+            values = srv.get(field_name)
+            if isinstance(values, dict):
+                stripped_srv[field_name] = {
+                    k: v for k, v in values.items() if not is_mcp_secret_key(k)
+                }
+        # The destination already matches, so a unique row that agrees on
+        # ``enabled`` only repeats the global server. Drop it even when it
+        # holds no secret any more: a snapshot stripped by an earlier save
+        # would otherwise keep shadowing later edits to the global definition.
+        if names.count(name) == 1 and srv.get("enabled", True) == source.enabled:
+            changed = True
+            continue
+        if stripped_srv != srv:
+            changed = True
+            new_servers.append(stripped_srv)
+        else:
+            new_servers.append(srv)
+    if not changed:
+        return mcp_dict
+    result = dict(mcp_dict)
+    result["servers"] = new_servers
+    return result
 
 
 @dataclass
@@ -465,6 +696,11 @@ class ProjectConfig:
 
     env: dict[str, str] = field(default_factory=dict)
     mcp: MCPConfig | None = None
+    # Set by trust.withhold_untrusted() on the copy whose sensitive surfaces were
+    # removed; points at the full config so the trust prompt can show them.
+    _untrusted_original: "ProjectConfig | None" = field(
+        default=None, repr=False, compare=False
+    )
 
     @classmethod
     def from_dict(cls, config_data: dict, workspace: Path | None = None) -> Self:
@@ -554,7 +790,16 @@ class ProjectConfig:
                 "plugins.enabled", plugins_data.get("enabled", [])
             ),
         )
-        env = _pop_object_section(config_data, "env")
+        env_source = (
+            path_with_tilde(workspace / "gptme.toml")
+            if workspace is not None
+            else "project config"
+        )
+        env = _stringify_env(
+            _drop_malformed_env_entries(
+                _pop_object_section(config_data, "env"), env_source
+            )
+        )
         mcp: MCPConfig | None = None
         mcp_data = config_data.pop("mcp", None)
         if mcp_data is not None and not isinstance(mcp_data, dict):
@@ -614,7 +859,15 @@ class ProjectConfig:
 
     def merge(self, other: Self) -> Self:
         """Merge another ProjectConfig into this one."""
-        return replace(self, **dict(other.to_dict().items()))
+        merged = replace(self, **dict(other.to_dict().items()))
+        # ``to_dict`` skips private fields, so the withheld source pointer would
+        # be dropped and a withheld config would look like its own full config
+        # (the trust prompt would then disclose only the shell surfaces).
+        if other._untrusted_original is not None:
+            merged._untrusted_original = other._untrusted_original
+        elif self._untrusted_original is not None:
+            merged._untrusted_original = self._untrusted_original
+        return merged
 
     def to_dict(self) -> dict:
         """Convert ProjectConfig to a dictionary. Returns a dict with non-'mcp' and non-'env' keys nested under a 'project' key, and 'env' and 'mcp' as top-level keys."""

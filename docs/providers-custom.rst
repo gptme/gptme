@@ -158,34 +158,33 @@ Auto-discovery never writes config. Use ``gptme providers add`` (or a
     gptme providers list
     gptme providers list --json
 
-Remote cloud gateways
----------------------
+Remote endpoints
+----------------
 
-Any OpenAI-compatible cloud API gateway works as a named ``[[providers]]`` entry.
-This is useful when you want access to many open-weight models without running
-local hardware.
-
-**Example — DemonRoute** (1,100+ open-weight models, prepaid, no overdraft):
+Any OpenAI-compatible remote endpoint works as a named ``[[providers]]`` entry,
+for example a model gateway run by your organisation:
 
 .. code-block:: toml
 
     [[providers]]
-    name = "demonroute"
-    base_url = "https://api.demonroute.com/v1"
-    api_key_env = "DEMONROUTE_API_KEY"
-    default_model = "dphn/Dolphin-Mistral-24B-Venice-Edition"
+    name = "mygateway"
+    base_url = "https://llm.example.com/v1"
+    api_key_env = "MYGATEWAY_API_KEY"
+    default_model = "my-model"
 
 .. code-block:: sh
 
-    DEMONROUTE_API_KEY="your-key" gptme "hello" -m demonroute/dphn/Dolphin-Mistral-24B-Venice-Edition
+    MYGATEWAY_API_KEY="your-key" gptme "hello" -m mygateway/my-model
 
-DemonRoute supports ``POST /v1/chat/completions`` with streaming and ``GET /v1/models``
-for discovery. It is chat/text only (no embeddings). See `demonroute.com/integrations
-<https://demonroute.com/integrations>`_ for available models and pricing.
+.. warning::
 
-A community plugin ``gptme-provider-demonroute`` (with per-model ``ModelMeta``
-including accurate context and pricing) can be installed once published — see
-:doc:`providers-integration` for the plugin path.
+   A provider sees everything gptme sends it, including your code, command output
+   and any secrets in them, and its responses decide which commands gptme proposes
+   to run. Only use an operator you would trust with that access.
+
+This page does not list hosted gateways, because a listing would read as an
+endorsement. To share an integration for one, publish a provider plugin: see
+:doc:`providers-integration`.
 
 vLLM and OpenAI-compatible servers
 -----------------------------------

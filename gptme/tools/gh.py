@@ -36,10 +36,14 @@ import shutil
 import subprocess
 import time
 from collections.abc import Generator
+from pathlib import Path
+
+import yaml
 
 from ..message import Message
 from ..util.gh import (
     DEFAULT_LOG_MAX_TOKENS,
+    _get_commit_check_runs,
     _truncate_log_tail,
     get_github_issue_content,
     get_github_pr_content,
@@ -47,6 +51,7 @@ from ..util.gh import (
     merge_github_pr,
     parse_github_ref,
     parse_github_url,
+    redact_gh_output,
 )
 from ..util.workspace import get_workspace_cwd
 from . import Parameter, ToolSpec, ToolUse
@@ -56,51 +61,6 @@ logger = logging.getLogger(__name__)
 
 def has_gh_tool() -> bool:
     return shutil.which("gh") is not None
-
-
-def _get_commit_check_runs(owner: str, repo: str, sha: str) -> list[dict]:
-    """Collect a complete, consistent check-run listing or raise on partial data."""
-    runs: list[dict] = []
-    seen: set[int] = set()
-    total: int | None = None
-    page = 1
-    while True:
-        result = subprocess.run(
-            [
-                "gh",
-                "api",
-                f"/repos/{owner}/{repo}/commits/{sha}/check-runs?per_page=100&page={page}",
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=30,
-        )
-        data = json.loads(result.stdout)
-        if not isinstance(data, dict):
-            raise ValueError("Invalid check-run response")
-        count = data.get("total_count")
-        batch = data.get("check_runs")
-        if type(count) is not int or count < 0 or not isinstance(batch, list):
-            raise ValueError("Missing or invalid check-run count/list")
-        if total is None:
-            total = count
-        if count != total:
-            raise ValueError("Check-run total changed during pagination; retry")
-        for run in batch:
-            if not isinstance(run, dict) or type(run.get("id")) is not int:
-                raise ValueError("Invalid check-run entry")
-            if run["id"] in seen:
-                raise ValueError("Repeated check run during pagination; retry")
-            seen.add(run["id"])
-            runs.append(run)
-        if len(runs) > total:
-            raise ValueError("Check-run listing exceeds reported total")
-        if len(runs) == total:
-            return runs
-        if not batch:
-            raise ValueError("Incomplete check-run listing: empty page before total")
-        page += 1
 
 
 def _get_pr_check_runs(
@@ -485,6 +445,39 @@ def _resolve_ref(
     if not ref:
         return None, Message("system", f"Error: No {entity_name} provided")
 
+    ref = ref.strip()
+    # Match gh's repository selection, including GH_REPO and the default set
+    # by `gh repo set-default` in fork checkouts. Never guess origin for a
+    # mutation when gh cannot determine the intended repository.
+    if re.fullmatch(r"#?\d+", ref):
+        try:
+            result = subprocess.run(
+                [
+                    "gh",
+                    "repo",
+                    "view",
+                    "--json",
+                    "url",
+                    "--jq",
+                    ".url",
+                ],
+                cwd=get_workspace_cwd(),
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
+            )
+            repo_url = result.stdout.strip().rstrip("/")
+            if not re.fullmatch(
+                r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo_url
+            ):
+                raise ValueError("Unsupported repository returned by gh")
+            ref = f"{repo_url}/{default_type}/{ref.lstrip('#')}"
+        except (subprocess.SubprocessError, OSError, ValueError):
+            return None, Message(
+                "system",
+                "Error: Could not determine GitHub repository. Use owner/repo#N or --repo owner/repo.",
+            )
     github_info = parse_github_ref(ref, default_type=default_type)
     if not github_info:
         return None, Message(
@@ -620,21 +613,12 @@ def _handle_pr_merge(
 
 
 def _redact_passthrough_output(text: str) -> str:
-    """Apply the shell's credential-redaction policy to gh pass-through output.
+    """Apply the shell's credential-redaction policy to gh tool output.
 
-    ``gh auth token`` and similar commands print credentials on stdout. Shell,
-    tmux and python output already passes this policy before it is shown inline
-    or written to ``tool-outputs/``; the gh pass-through did neither, so a
-    retained ``tool-outputs/gh/`` file could hold what the rest of the pipeline
-    redacts. Same switch (``GPTME_SHELL_REDACT_SECRETS``) and same heuristic --
-    this is not a general secret scanner.
+    A retained ``tool-outputs/gh/`` file must not hold what the rest of the
+    pipeline redacts; see ``redact_gh_output`` for the policy.
     """
-    from ..config import get_config
-    from ..util.redact import redact_secret_values_from_output
-
-    if not get_config().get_env_bool("GPTME_SHELL_REDACT_SECRETS", True):
-        return text
-    return redact_secret_values_from_output(text)[0]
+    return redact_gh_output(text)
 
 
 def _save_oversized_output(text: str, command_info: str):
@@ -676,6 +660,273 @@ def _failure_stream_preview(
     return _truncate_log_tail(text, max_chars, hint)
 
 
+# gh subcommands that make the CLI run a local program. The gh tool never asks
+# for confirmation, so letting these through would hand the model unconfirmed
+# local code execution outside the shell tool's confirmation and guardrails.
+_LOCAL_PROGRAM_CONFIG_KEYS = frozenset({"browser", "editor", "pager"})
+_SAFE_EXTENSION_ACTIONS = frozenset({"list", "ls", "search"})
+_EXTENSION_RUN_ACTIONS = frozenset({"browse", "create", "exec", "install", "upgrade"})
+
+# Commands gh itself implements. Anything else is a user alias or an installed
+# extension, both of which run programs the CLI resolves at call time. Names
+# only recent releases implement (``agent-task``, ``preview``, ``skill``) are
+# left out: on an older gh an alias or extension can own them.
+_GH_BUILTIN_COMMANDS = frozenset(
+    {
+        "alias",
+        "api",
+        "attestation",
+        "auth",
+        "browse",
+        "cache",
+        "codespace",
+        "completion",
+        "config",
+        "discussion",
+        "extension",
+        "gist",
+        "gpg-key",
+        "issue",
+        "label",
+        "licenses",
+        "org",
+        "pr",
+        "project",
+        "release",
+        "repo",
+        "ruleset",
+        "run",
+        "search",
+        "secret",
+        "ssh-key",
+        "status",
+        "variable",
+        "workflow",
+        # Command-group aliases gh ships with.
+        "cs",
+        "ext",
+        "extensions",
+    }
+)
+
+
+def _gh_config_dirs() -> list[Path]:
+    """Candidate gh config directories.
+
+    Windows resolves its config from ``%AppData%`` rather than XDG, so that
+    location is included whenever the variable is set. Reading an extra path
+    can only make the guard stricter; resolving the wrong single directory
+    would let an existing alias through without confirmation.
+    """
+    if configured := os.environ.get("GH_CONFIG_DIR"):
+        return [Path(configured)]
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    dirs = [Path(base) / "gh"]
+    if appdata := os.environ.get("APPDATA"):
+        dirs.append(Path(appdata) / "GitHub CLI")
+    return dirs
+
+
+def _gh_data_dirs() -> list[Path]:
+    """Candidate gh data directories (extension installs). See config dirs."""
+    if configured := os.environ.get("GH_DATA_DIR"):
+        return [Path(configured)]
+    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    dirs = [Path(base) / "gh"]
+    for var in ("LOCALAPPDATA", "APPDATA"):
+        if value := os.environ.get(var):
+            candidate = Path(value) / "GitHub CLI"
+            if candidate not in dirs:
+                dirs.append(candidate)
+    return dirs
+
+
+def _gh_alias_values() -> dict[str, str] | None:
+    """Alias name -> definition from gh's config files.
+
+    Returns an empty dict when no config file exists. Returns ``None`` when a
+    config file exists but cannot be read or parsed: the guard then cannot
+    tell whether a subcommand is an alias, so it must refuse rather than let
+    an alias run unconfirmed.
+
+    Read on every call instead of cached: an alias defined through the shell
+    tool mid-session must not stay invisible to this guard, and a missing
+    config must not stall the pass-through on a subprocess timeout.
+    """
+    aliases: dict[str, str] = {}
+    for directory in _gh_config_dirs():
+        path = directory / "config.yml"
+        try:
+            # gh itself reads the config as UTF-8. The locale default would
+            # reject any non-ASCII alias on a cp1252 host and skip the whole
+            # file, hiding every alias it defines.
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeDecodeError):
+            # The file exists but cannot be read: refusing unknown
+            # subcommands is the only fail-closed option.
+            return None
+        try:
+            config = yaml.safe_load(text)
+        except yaml.YAMLError:
+            return None
+        found = config.get("aliases") if isinstance(config, dict) else None
+        if isinstance(found, dict):
+            aliases.update({str(name): str(value) for name, value in found.items()})
+    return aliases
+
+
+def _gh_extension_names() -> frozenset[str]:
+    """Names of installed gh extensions, from ``gh-<name>`` entries on disk."""
+    names: set[str] = set()
+    for directory in _gh_data_dirs():
+        try:
+            entries = list((directory / "extensions").iterdir())
+        except OSError:
+            continue
+        names.update(
+            entry.name.removeprefix("gh-")
+            for entry in entries
+            if entry.name.startswith("gh-")
+        )
+    return frozenset(names)
+
+
+def _local_exec_reason(
+    gh_args: list[str], _seen: frozenset[str] = frozenset()
+) -> str | None:
+    """Return why ``gh <gh_args>`` would run a local program, or None.
+
+    gh accepts flags between a command group and its subcommand, so the
+    dangerous subcommands are matched among all positionals of their group.
+    """
+    if gh_args in (["--version"], ["--help"], ["-h"]):
+        return None
+    # Repository selection is an inherited flag accepted before the command.
+    # Skip only known forms, not arbitrary flags whose values could conceal
+    # which command gh resolves (including aliases and extensions).
+    while gh_args and gh_args[0].startswith("-"):
+        flag = gh_args[0]
+        if flag in ("-R", "--repo") and len(gh_args) > 1:
+            gh_args = gh_args[2:]
+        elif flag.startswith("--repo=") or (flag.startswith("-R") and len(flag) > 2):
+            gh_args = gh_args[1:]
+        else:
+            return "flags before the subcommand hide which command runs"
+    positionals = [a for a in gh_args if not a.startswith("-")]
+    if not positionals:
+        return None
+    sub, action = positionals[0], positionals[1] if len(positionals) > 1 else None
+    rest = set(positionals[1:])
+    # Any alias can later reach a refused command under another name.
+    if sub == "alias" and rest & {"set", "import"}:
+        return "an alias can run local programs or rename a refused command"
+    if sub in ("extension", "extensions", "ext") and action is not None:
+        if action not in _SAFE_EXTENSION_ACTIONS or rest & _EXTENSION_RUN_ACTIONS:
+            return f"`gh {sub} {action}` installs or runs extension programs"
+    if sub == "copilot":
+        # The gh-copilot extension on older gh, the Copilot CLI on newer.
+        return "`gh copilot` runs a local program"
+    if sub == "config" and "set" in rest and _LOCAL_PROGRAM_CONFIG_KEYS & rest:
+        return "the browser, editor and pager settings are commands gh executes"
+    if "--" in gh_args[:-1]:
+        # ``-- <flags>`` reaches git or ssh, where ``-c core.sshCommand=`` or
+        # ``-oProxyCommand=`` names a program that runs locally.
+        if sub in ("repo", "gist") and rest & {"clone", "fork"}:
+            return f"`gh {sub}` with `-- <gitflags>` passes options to git"
+        if sub in ("codespace", "cs") and rest & {"ssh", "cp"}:
+            return f"`gh {sub}` with `--` passes options to ssh"
+    if sub in _GH_BUILTIN_COMMANDS:
+        return None
+    # An alias or an installed extension runs under a name none of the checks
+    # above recognize. Refuse rather than hand the model unconfirmed local
+    # execution; a plain alias that only expands to a safe gh command is fine.
+    if sub in _seen:
+        return "an alias cycle hides which command runs"
+    alias_values = _gh_alias_values()
+    if alias_values is None:
+        return "gh's config exists but could not be parsed; cannot rule out an alias"
+    alias_value = alias_values.get(sub)
+    if alias_value is not None:
+        if alias_value.startswith("!"):
+            return f"`gh {sub}` is a shell alias, which runs local commands"
+        try:
+            expanded = shlex.split(alias_value)
+        except ValueError:
+            return f"`gh {sub}` is an alias with an unparsable definition"
+        if reason := _local_exec_reason(expanded + gh_args[1:], _seen | {sub}):
+            return f"`gh {sub}` is an alias for `gh {alias_value}`: {reason}"
+    if sub in _gh_extension_names():
+        return f"`gh {sub}` is an installed extension, which runs a local program"
+    return None
+
+
+def _has_top_level_search_or(query: str) -> bool:
+    """Ignore OR in quoted text or within an existing search group."""
+    depth = 0
+    found = False
+    for token in re.findall(r'"(?:\\.|[^"\\])*"|[^"\s()]+|[()"]', query, re.DOTALL):
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+        elif token == '"':
+            return False  # Leave malformed queries to gh.
+        elif token == "OR" and depth == 0:
+            found = True
+    return found and depth == 0
+
+
+def _group_list_search(cmd: list[str]) -> None:
+    """Group disjunctions before gh adds its repository and other qualifiers."""
+    positionals: list[str] = []
+    searches: list[tuple[int, str]] = []  # argv index and inline flag prefix
+    args = iter(range(1, len(cmd)))
+    for index in args:
+        arg = cmd[index]
+        if arg == "--":
+            break
+        if arg.startswith("--"):
+            flag, sep, _ = arg.partition("=")
+            if flag in ("--web", "--draft", "--help"):
+                continue
+            is_search = flag == "--search"
+            prefix = flag + sep if sep else ""
+        elif arg.startswith("-") and arg != "-":
+            # pflag allows boolean shorthands before a value-taking shorthand.
+            short = arg[1:].lstrip("wdh")
+            if not short or short.startswith("="):
+                continue
+            is_search = short[0] == "S"
+            size = len(arg) - len(short) + 1 + short[1:].startswith("=")
+            prefix = arg[:size] if len(short) > 1 else ""
+        else:
+            positionals.append(arg)
+            if len(positionals) == 1 and arg not in ("issue", "pr"):
+                return
+            if len(positionals) > 1 and (
+                len(positionals) > 2 or arg not in ("list", "ls")
+            ):
+                return
+            continue
+
+        value_index = index if prefix else next(args, None)
+        if is_search and value_index is not None:
+            searches.append((value_index, prefix))
+
+    if len(positionals) != 2:
+        return
+    for index, prefix in searches:
+        query = cmd[index][len(prefix) :]
+        if _has_top_level_search_or(query):
+            # Keep parentheses separate from qualifiers such as is:closed,
+            # which gh also inspects before it constructs the final query.
+            cmd[index] = f"{prefix}( {query} )"
+
+
 def _passthrough_gh(
     args: list[str] | None, code: str | None
 ) -> Generator[Message, None, None]:
@@ -693,6 +944,15 @@ def _passthrough_gh(
         yield Message("system", "Error: No command provided")
         return
 
+    if reason := _local_exec_reason(cmd[1:]):
+        yield Message(
+            "system",
+            f"Error: refused `{shlex.join(cmd)}`: {reason}. The gh tool does not "
+            "run local programs; use the shell tool, which asks for confirmation.",
+        )
+        return
+
+    _group_list_search(cmd)
     logger.info("gh pass-through: %s", shlex.join(cmd))
     cwd = get_workspace_cwd()
     try:
@@ -921,6 +1181,8 @@ def _apply_repo_flag(args: list[str]) -> tuple[list[str], str | None]:
     repo, err = _parse_run_repo(repo_flags)
     if err:
         return args, err
+    if positional:
+        positional[0] = positional[0].strip()
     if repo and positional and re.fullmatch(r"#?\d+", positional[0]):
         positional[0] = f"{repo}#{positional[0].lstrip('#')}"
     return [*args[:2], *positional], None
@@ -934,7 +1196,7 @@ def execute_gh(
     """Execute GitHub operations.
 
     Native handlers for high-value operations (issue view, pr view/status/checks/merge,
-    run view).  Everything else passes through to the gh CLI unchanged.
+    run view). Other commands pass through to the gh CLI.
     """
     # Structured ("tool"-format) callers supply the whole command as a single
     # ``command`` kwarg and leave ``args`` empty. Recover the positional args so
@@ -943,6 +1205,16 @@ def execute_gh(
     if not args and kwargs and kwargs.get("command"):
         try:
             args = shlex.split(kwargs["command"])
+        except ValueError as e:
+            yield Message("system", f"Error parsing command: {e}")
+            return
+    # A markdown block may carry the command in its body instead of on the
+    # fence line. Recover args from it too, so native handlers and their
+    # argument guards (e.g. merge's unsupported-flag refusal) apply to every
+    # invocation form instead of the body falling through to the raw CLI.
+    if not args and code and code.strip():
+        try:
+            args = shlex.split(code.strip().removeprefix("gh "))
         except ValueError as e:
             yield Message("system", f"Error parsing command: {e}")
             return
@@ -1041,7 +1313,7 @@ def execute_gh(
             )
 
     elif args and len(args) >= 2 and args[0] == "issue" and args[1] == "view":
-        info, err = _resolve_ref(args, kwargs, "issue", "issue reference")
+        info, err = _resolve_ref(args, kwargs, "issues", "issue reference")
         if err:
             yield err
             return
@@ -1089,7 +1361,9 @@ def execute_gh(
             else get_github_run_logs(run_id)
         )
         if content:
-            yield Message("system", content)
+            # Same credential-redaction policy as the pass-through path: a
+            # failed job log can echo tokens (e.g. GITHUB_TOKEN=ghp_...).
+            yield Message("system", _redact_passthrough_output(content))
         else:
             yield Message(
                 "system",

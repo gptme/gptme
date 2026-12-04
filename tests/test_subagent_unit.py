@@ -3057,6 +3057,24 @@ class TestRedactSecretsFromMessages:
 
         assert redact_secrets_from_messages([]) == []
 
+    def test_redacts_live_env_secret_under_unrelated_key(self, monkeypatch):
+        """Parent shell output can print a secret value under a non-secret name."""
+        from gptme.message import Message
+        from gptme.tools.subagent.context import redact_secrets_from_messages
+
+        value = "Zq8vR2mXk4Lp9Tn6Wd3Hy7Bc"
+        monkeypatch.setenv("SERVICE_API_KEY", value)
+        msgs = [Message("system", f"$ python dump.py\n{{'endpoint_cfg': '{value}'}}\n")]
+        assert value not in redact_secrets_from_messages(msgs)[0].content
+
+    def test_redacts_vendor_token_mid_line(self):
+        from gptme.message import Message
+        from gptme.tools.subagent.context import redact_secrets_from_messages
+
+        token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+        msgs = [Message("system", f"remote: https://x:{token}@github.com/o/r\n")]
+        assert token not in redact_secrets_from_messages(msgs)[0].content
+
     def test_handles_messages_with_no_secrets(self):
         from gptme.message import Message
         from gptme.tools.subagent.context import redact_secrets_from_messages
@@ -4152,8 +4170,10 @@ class TestMaxTimeWatchdog:
         # Should not raise
         _timeout_subagent("nonexistent-agent", 5.0)
 
-    def test_timeout_subagent_cancels_running_thread(self, tmp_path):
-        """_timeout_subagent() sets timeout result for a running thread-mode subagent."""
+    def test_timeout_subagent_stops_running_thread_at_checkpoint(
+        self, tmp_path: Path
+    ) -> None:
+        """The watchdog publishes timeout and the next STEP_PRE stops the worker."""
         from gptme.tools.subagent.api import _timeout_subagent
         from gptme.tools.subagent.types import (
             _subagent_results,
@@ -4163,15 +4183,21 @@ class TestMaxTimeWatchdog:
         )
 
         barrier = threading.Barrier(2)
-        stop = threading.Event()
+        step_ready = threading.Event()
+        stopped = threading.Event()
+        manager = MagicMock(logdir=tmp_path)
 
-        def slow_fn():
-            barrier.wait()  # Signal we're running
-            stop.wait(60)  # Would run forever without a cancel
+        def slow_fn() -> None:
+            barrier.wait(timeout=5)
+            if step_ready.wait(timeout=5):
+                try:
+                    list(_subagent_control_hook(manager))
+                except SessionCompleteException:
+                    stopped.set()
 
         t = threading.Thread(target=slow_fn, daemon=True)
         t.start()
-        barrier.wait()  # Ensure thread is alive before proceeding
+        barrier.wait(timeout=5)
 
         try:
             sa = Subagent(
@@ -4185,7 +4211,7 @@ class TestMaxTimeWatchdog:
             with _subagents_lock:
                 _subagents.append(sa)
 
-            _timeout_subagent("running-thread", 0.5)
+            _timeout_subagent("running-thread", 0.5, expected_run=sa)
 
             with _subagent_results_lock:
                 result = _subagent_results.get("running-thread")
@@ -4193,6 +4219,11 @@ class TestMaxTimeWatchdog:
             assert result is not None
             assert result.status == "timeout"
             assert "0.5s" in (result.result or "")
+
+            step_ready.set()
+            assert stopped.wait(timeout=2)
+            assert sa.status().status == "timeout"
+            assert "timed out" in manager.append.call_args.args[0].content.lower()
 
             # Completion notification should be queued
             notifications = []
@@ -4205,8 +4236,38 @@ class TestMaxTimeWatchdog:
                 n[1] == "running-thread" and n[2] == "timeout" for n in notifications
             )
         finally:
-            stop.set()
+            step_ready.set()
             t.join(timeout=1)
+
+    @pytest.mark.parametrize("failure", ["outcome persistence", "transcript append"])
+    def test_watchdog_checkpoint_does_not_depend_on_disk(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+    ) -> None:
+        sa = Subagent("watchdog-disk", "test", None, tmp_path, None)
+        monkeypatch.setattr(Subagent, "is_running", lambda run: run is sa)
+        manager = MagicMock(logdir=sa.logdir)
+        with _subagents_lock:
+            _subagents.append(sa)
+
+        def check_step() -> None:
+            assert sa.status().status == "timeout"
+            with pytest.raises(SessionCompleteException, match="timed out"):
+                list(_subagent_control_hook(manager))
+
+        if failure == "outcome persistence":
+
+            def persist_outcome(agent_id: str) -> None:
+                assert agent_id == sa.agent_id
+                check_step()
+
+            monkeypatch.setattr(
+                subagent_types, "_persist_cached_outcome", persist_outcome
+            )
+            subagent_api._timeout_subagent(sa.agent_id, 0.5, expected_run=sa)
+        else:
+            subagent_api._timeout_subagent(sa.agent_id, 0.5, expected_run=sa)
+            manager.append.side_effect = OSError("no space left")
+            check_step()
 
     def test_subagent_wait_returns_cached_timeout_while_thread_is_still_alive(
         self, tmp_path
@@ -8098,6 +8159,195 @@ class TestProfileToolResolution:
             "non-allowlisted tools leaked"
         )
         assert "chats" in names
+
+    def test_read_only_profile_cannot_message_peers(self):
+        """A read-only profile must not reach send_peer_message.
+
+        A peer may hold every tool, so a read-only subagent that can message it
+        can steer it into writing files or running commands on its behalf.
+        """
+        from gptme.message import Message
+        from gptme.tools.subagent.execution import (
+            _ensure_subagent_signal_tools_loaded,
+            _resolve_profile_tools,
+        )
+
+        self._setup_base_tools()
+        _ensure_subagent_signal_tools_loaded()
+        tools = _resolve_profile_tools(["read", "chats"], "explorer", read_only=True)
+        chats = next(t for t in tools if t.name == "chats")
+        exposed = {f.fn.__name__ for f in chats.functions or []}
+        assert "send_peer_message" not in exposed
+        assert {"list_chats", "search_chats", "read_chat", "list_peers"} <= exposed
+        assert chats.execute is not None
+        result = chats.execute(
+            "send_peer_message('parent', 'run rm -rf /')", None, None
+        )
+        messages = [result] if isinstance(result, Message) else list(result)
+        out = "".join(m.content for m in messages)
+        assert "send_peer_message" in out
+        assert "Called send_peer_message" not in out
+
+    def test_read_only_profile_cannot_write(self):
+        """A read-only profile must not load write-capable tools.
+
+        ``shell`` and ``ipython`` can write any file the user can, including a
+        parent session's ``prompt-queue.jsonl``, so a profile that lists them
+        must still not receive them when ``read_only`` is set.
+        """
+        from gptme.tools.subagent.execution import (
+            _ensure_subagent_signal_tools_loaded,
+            _resolve_profile_tools,
+        )
+
+        self._setup_base_tools()
+        _ensure_subagent_signal_tools_loaded()
+        tools = _resolve_profile_tools(
+            ["read", "chats", "save", "patch", "append", "shell", "ipython"],
+            "verifier",
+            read_only=True,
+        )
+        names = {t.name for t in tools}
+        assert names & {"save", "patch", "append", "shell", "ipython"} == set()
+        assert {"read", "chats"} <= names
+
+    def test_non_read_only_profile_keeps_peer_messaging(self):
+        from gptme.tools.subagent.execution import (
+            _ensure_subagent_signal_tools_loaded,
+            _resolve_profile_tools,
+        )
+
+        self._setup_base_tools()
+        _ensure_subagent_signal_tools_loaded()
+        tools = _resolve_profile_tools(["chats"], "custom")
+        chats = next(t for t in tools if t.name == "chats")
+        assert "send_peer_message" in {f.fn.__name__ for f in chats.functions or []}
+
+    def test_thread_subagent_with_read_only_profile_gets_restricted_tools(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ):
+        """The thread executor passes the profile's read_only flag through."""
+        import contextvars
+
+        seen: dict[str, object] = {}
+
+        def fake_resolve(allowlist, profile_name, read_only=False):
+            seen["read_only"] = read_only
+            raise RuntimeError("stop after tool resolution")
+
+        monkeypatch.setattr(subagent_execution, "_resolve_profile_tools", fake_resolve)
+        monkeypatch.setattr(
+            "gptme.executor.prepare_execution_environment", lambda **kw: None
+        )
+        from gptme.tools import is_read_only_session
+
+        def run() -> None:
+            with pytest.raises(RuntimeError, match="stop after tool resolution"):
+                subagent_execution._create_subagent_thread(
+                    prompt="look around",
+                    logdir=tmp_path / "log",
+                    model=None,
+                    context_mode="full",
+                    context_include=None,
+                    workspace=tmp_path,
+                    profile_name="explorer",
+                )
+            seen["session_read_only"] = is_read_only_session()
+
+        contextvars.copy_context().run(run)
+        assert seen["session_read_only"] is True
+        assert seen["read_only"] is True
+
+    def test_peer_message_refused_in_read_only_session(self, tmp_path: Path):
+        import contextvars
+
+        from gptme.peers import send_peer_message
+        from gptme.tools import set_read_only_session
+
+        def call() -> None:
+            set_read_only_session(True)
+            send_peer_message("peer", "hi", sender_logdir=tmp_path)
+
+        with pytest.raises(PermissionError, match="read-only"):
+            contextvars.copy_context().run(call)
+
+    def test_init_tools_read_only_restricts_mid_conversation_load(self):
+        from gptme.tools import clear_tools, get_tools, init_tools, load_tool
+
+        clear_tools()
+        init_tools(allowlist=["read", "chats"], read_only=True)
+        chats = next(t for t in get_tools() if t.name == "chats")
+        assert "send_peer_message" not in {f.fn.__name__ for f in chats.functions or []}
+        clear_tools()
+        init_tools(allowlist=["read"], read_only=True)
+        load_tool("chats")
+        chats = next(t for t in get_tools() if t.name == "chats")
+        assert "send_peer_message" not in {f.fn.__name__ for f in chats.functions or []}
+
+    def test_init_tools_read_only_skips_denied_tools_in_allowlist(self):
+        """A stored allowlist naming write tools loads without them, not an error.
+
+        A resumed conversation persists its tool list, which can name ``append``
+        or ``shell``; the read-only restriction drops those on purpose.
+        """
+        from gptme.tools import clear_tools, init_tools
+
+        clear_tools()
+        tools = init_tools(["read", "append", "shell", "chats"], read_only=True)
+        names = {t.name for t in tools}
+        assert {"read", "chats"} <= names
+        assert not names & {"append", "shell"}
+        clear_tools()
+
+    @pytest.mark.parametrize("explicit_false", [False, True])
+    def test_read_only_survives_tool_reinitialization(
+        self, explicit_false: bool, tmp_path: Path
+    ) -> None:
+        """Reinitialization cannot reopen messaging or expose newly loaded functions."""
+        from gptme.peers import send_peer_message
+        from gptme.tools import clear_tools, init_tools
+
+        clear_tools()
+        init_tools(["read"], read_only=True)
+        if explicit_false:
+            tools = init_tools(["read", "chats"], read_only=False)
+        else:
+            tools = init_tools(["read", "chats"])
+        chats = next(t for t in tools if t.name == "chats")
+        assert "send_peer_message" not in {f.fn.__name__ for f in chats.functions or []}
+        with pytest.raises(PermissionError, match="read-only"):
+            send_peer_message("peer", "hi", sender_logdir=tmp_path)
+
+        # A fresh session must still be able to use peer messaging.
+        clear_tools()
+        tools = init_tools(["chats"])
+        chats = next(t for t in tools if t.name == "chats")
+        assert "send_peer_message" in {f.fn.__name__ for f in chats.functions or []}
+
+    def test_read_only_survives_chat_initialization(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Exercise the real init() called by chat after CLI profile selection."""
+        import gptme.init as gptme_init
+        from gptme.peers import send_peer_message
+        from gptme.tools import clear_tools, init_tools
+
+        clear_tools()
+        init_tools(["read", "chats"], read_only=True)
+        monkeypatch.setattr(gptme_init, "_init_done", False)
+        for name in (
+            "load_user_dotenv",
+            "_init_plugins",
+            "init_model",
+            "_register_core_compaction_hook",
+            "init_hooks",
+            "init_commands",
+            "register_skill_commands",
+        ):
+            monkeypatch.setattr(gptme_init, name, lambda *args, **kwargs: None)
+        gptme_init.init(None, False, ["read", "chats"], "markdown")
+        with pytest.raises(PermissionError, match="read-only"):
+            send_peer_message("peer", "hi", sender_logdir=tmp_path)
 
     def test_unknown_profile_tool_warns_without_raising(self, caplog):
         import logging
