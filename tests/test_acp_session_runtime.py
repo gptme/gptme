@@ -4338,6 +4338,10 @@ def test_revoked_reply_survives_its_prompt_being_compacted_out_of_the_view(
     manager.append(q1)
     manager.create_view("compacted-002", Log([Message("system", "summary2"), q1]))
     manager.switch_view("compacted-002")
+    edits = []
+    monkeypatch.setattr(
+        manager, "_write_event_log", lambda *a, **k: edits.append((a, k))
+    )
 
     reply = Message("assistant", "a0", metadata={"acp_answered_user_id": prompt_id})
     _save_revoked_acp_reply(
@@ -4345,8 +4349,19 @@ def test_revoked_reply_survives_its_prompt_being_compacted_out_of_the_view(
     )
 
     assert [m.content for m in manager.log] == ["summary2", "q1"]
+    from gptme.logmanager import eventlog
+
+    assert any(
+        args == (eventlog.EVENT_MESSAGE_EDIT,)
+        and [m.content for m in kwargs["messages"]] == ["early", "q0", "a0", "q1"]
+        for args, kwargs in edits
+    )
     manager.switch_to_master()
     assert [m.content for m in manager.log] == ["early", "q0", "a0", "q1"]
+    from gptme.server.session_step import _acp_answered_indices, _persist_acp_prompt_ids
+
+    _persist_acp_prompt_ids(manager)
+    assert 1 in _acp_answered_indices(manager.log.messages)
 
 
 @pytest.mark.parametrize("keep_prompt", [False, True])

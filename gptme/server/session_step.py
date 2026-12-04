@@ -1228,13 +1228,27 @@ def _save_revoked_acp_reply(
         ]
         if len(matches) != 1:
             return copy
-        index = matches[0] + 1
+        prompt_index = matches[0]
+        prompt = copy[prompt_index]
+        if not (prompt.metadata or {}).get("acp_prompt_id"):
+            # Keep the reply resolvable when IDs are next assigned on full
+            # history: otherwise its own tag reserves this prompt's old ID.
+            copy[prompt_index] = replace(
+                prompt, metadata={**(prompt.metadata or {}), "acp_prompt_id": prompt_id}
+            )
+        index = prompt_index + 1
         return copy[:index] + [msg] + copy[index:]
 
     if not manager.map_logs(inserted):
         logger.info("Dropping reply to missing or ambiguous ACP prompt %s", prompt_id)
         manager.write()
         return
+    from ..logmanager import eventlog
+
+    manager._write_event_log(
+        eventlog.EVENT_MESSAGE_EDIT,
+        messages=manager._branches[manager.current_branch].messages,
+    )
     _emit_conversation_edited(
         manager,
         session,
