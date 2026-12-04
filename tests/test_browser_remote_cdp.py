@@ -35,9 +35,14 @@ class _FakePage:
         self.url = "https://example.com/"
         self.closed = False
         self._stall_navigation = stall_navigation
+        self.handlers: dict[str, list[Any]] = {}
 
-    def on(self, *args: Any, **kwargs: Any) -> None:
-        pass
+    def on(self, event: str, handler: Any) -> None:
+        self.handlers.setdefault(event, []).append(handler)
+
+    def emit(self, event: str, arg: Any) -> None:
+        for handler in self.handlers.get(event, []):
+            handler(arg)
 
     def goto(self, url: str, *args: Any, **kwargs: Any) -> _FakeResponse:
         if self._stall_navigation:
@@ -322,6 +327,25 @@ def test_borrowed_context_tab_closed_before_live_connection_relaunch(
     finally:
         thread.stop()
     assert not provider_context.closed
+
+
+def test_borrowed_popup_tabs_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    thread, _, context = _start_cdp_thread(monkeypatch, borrowed=True)
+    try:
+        page = thread.execute(bp._create_page).page
+        popup = _FakePage()
+        nested = _FakePage()
+        page.emit("popup", popup)
+        popup.emit("popup", nested)
+        user_tab = _FakePage()  # the provider user's own tab: never tracked
+        thread.stop()
+        assert page.is_closed()
+        assert popup.is_closed()
+        assert nested.is_closed()
+        assert not user_tab.is_closed()
+        assert not context.closed
+    finally:
+        thread.stop()
 
 
 @pytest.mark.parametrize("cleanup", ["stop", "restart", "relaunch"])
