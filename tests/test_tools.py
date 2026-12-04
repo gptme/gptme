@@ -521,6 +521,42 @@ def test_cli_setup_get_toolchain_does_not_hide_later_plugin_tools(tmp_path, allo
         clear_tools()
 
 
+def test_mixed_plugin_companions_initialize_before_consumers():
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry, discover_all_plugins
+    from gptme.tools.base import ToolSpec
+
+    provider = ToolSpec(name="a_provider", desc="provider")
+
+    def init_consumer():
+        assert has_tool("a_provider")
+        return ToolSpec(
+            name="z_consumer", desc="consumer", requires_tools=["a_provider"]
+        )
+
+    consumer = ToolSpec(
+        name="z_consumer",
+        desc="consumer",
+        init=init_consumer,
+        requires_tools=["a_provider"],
+    )
+    plugin = GptmePlugin(name="mixed_plugin", tools=[provider])
+    clear_registry()
+    clear_tools()
+    try:
+        with patch(
+            "gptme.plugins.entrypoints.entry_points",
+            return_value=[_entry_point("mixed_plugin", lambda: plugin)],
+        ):
+            discover_all_plugins()
+            get_available_tools().append(consumer)
+            tools = init_tools(["a_provider", "z_consumer"])
+        assert {t.name for t in tools} == {"a_provider", "z_consumer"}
+    finally:
+        clear_registry()
+        clear_tools()
+
+
 def test_cli_plugin_discovery_loads_user_dotenv_first(tmp_path, monkeypatch):
     import os
 

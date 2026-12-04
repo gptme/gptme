@@ -442,9 +442,15 @@ def _in_pending_cycle(tool: ToolSpec, pending_by_name: dict[str, ToolSpec]) -> b
 
 
 def _init_file_plugin_tools(
-    file_tools: list[ToolSpec], loaded_tools: list[ToolSpec]
+    file_tools: list[ToolSpec],
+    loaded_tools: list[ToolSpec],
+    *,
+    strict_names: set[str] | None = None,
 ) -> None:
-    """Initialize file-path plugin tools, skipping failures and unsatisfied deps.
+    """Initialize tools in dependency order, isolating plugin failures.
+
+    ``strict_names`` identifies ordinary tools whose initializer failures must
+    still raise when this scheduler is used for a mixed named-tool selection.
 
     File plugins initialize in dependency order so a skipped companion cannot
     leave a dependent loaded. Mutually-required companions have no valid order:
@@ -466,7 +472,12 @@ def _init_file_plugin_tools(
     added_names: set[str] = set()
 
     def _try_init(tool: ToolSpec) -> bool:
-        initialized = _init_single_tool(tool, on_error="skip")
+        on_error: Literal["raise", "skip"] = (
+            "raise"
+            if strict_names is not None and tool.name in strict_names
+            else "skip"
+        )
+        initialized = _init_single_tool(tool, on_error=on_error)
         if initialized is None:
             return False
         loaded_tools.append(initialized)
@@ -644,41 +655,22 @@ def init_tools(
                 )
             )
         plugin_tool_names = _plugin_tool_names()
-        plugin_tools: list[ToolSpec] = []
-        for tool in selected_tools:
-            if is_read_only_session() and _denied_for_read_only(tool):
-                continue
-            if has_tool(tool.name):
-                continue
-            if tool.name in plugin_tool_names:
-                plugin_tools.append(tool)
-            else:
-                loaded_tools.append(_init_single_tool(tool))
-        # Entry-point specs need the same failure isolation, dependency ordering
-        # and hook/command cleanup as file-path plugin specs.
-        _init_file_plugin_tools(plugin_tools, loaded_tools)
-        skipped_plugins = {t.name for t in plugin_tools} - {
+        pending_tools = [
+            tool
+            for tool in selected_tools
+            if not (is_read_only_session() and _denied_for_read_only(tool))
+        ]
+        # One scheduler for both groups: a module-exported tool's init() can
+        # require a direct plugin spec (and vice versa). Ordinary init failures
+        # remain fatal; plugin failures and their dependents are skipped.
+        _init_file_plugin_tools(
+            pending_tools,
+            loaded_tools,
+            strict_names={t.name for t in pending_tools} - plugin_tool_names,
+        )
+        skipped_plugins = {t.name for t in pending_tools} - {
             t.name for t in loaded_tools
         }
-        # Module-exported tools may also depend on a failed direct plugin spec.
-        # Cascade across all loaded tools, including transitive dependents.
-        changed = True
-        while changed:
-            changed = False
-            for tool in list(loaded_tools):
-                missing = set(tool.requires_tools) & skipped_plugins
-                if not missing:
-                    continue
-                loaded_tools.remove(tool)
-                skipped_plugins.add(tool.name)
-                _unregister_tool_hooks(tool)
-                _unregister_tool_commands(tool)
-                logger.warning(
-                    "Skipping tool %r: required tool(s) %s failed to load",
-                    tool.name,
-                    ", ".join(sorted(missing)),
-                )
-                changed = True
 
         if is_read_only_session():
             loaded_tools[:] = restrict_tools_for_read_only(loaded_tools)
