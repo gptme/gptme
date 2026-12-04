@@ -16,7 +16,14 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from tree_sitter import Node
 
-_SHELLS = {"bash", "sh", "dash", "zsh", "ksh"}
+_SHELLS = {
+    *("bash", "sh", "dash", "zsh", "ksh", "ash", "rbash", "mksh", "yash", "posh"),
+    *("csh", "tcsh", "fish"),
+}
+# su/runuser -s is only unwrapped for shells whose language this policy can
+# inspect. csh/tcsh/fish have their own option and variable-dump spellings, so
+# keep the historical refusal instead of checking them as another shell.
+_SU_SHELLS = frozenset({"bash", "sh", "dash", "zsh", "ksh"})
 # Literal variable names. printenv of named operands prints only those values,
 # so it follows the same secret-name rule as echo "$NAME"; compgen -e (names
 # only) is not a value dump.
@@ -149,10 +156,20 @@ _WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
     "taskset": {"-c"},
     "flock": {"-w", "-E"},
     "doas": {"-u", "-C"},
+    # `busybox APPLET ...` runs the applet (`busybox sh`, `busybox env`).
+    "busybox": set(),
+    # util-linux `unshare [options] [program]`: only -R/-w/-S/-G/-l take a value
+    # (namespace flags such as `-m` take theirs attached).
+    "unshare": {"-R", "-w", "-S", "-G", "-l"},
+    # coreutils `chroot [options] NEWROOT [command]`: long options only.
+    "chroot": set(),
 }
+# Wrappers that start `$SHELL` when given no command: with a pipe on stdin that
+# shell runs whatever the pipe carries.
+_DEFAULT_SHELL_WRAPPERS = {"unshare", "chroot"}
 # Positional words a wrapper takes before the command (`chrt 10 cmd`,
 # `taskset 0x1 cmd`, `flock lockfile cmd`).
-_WRAPPER_POSITIONALS = {"chrt": 1, "taskset": 1, "flock": 1}
+_WRAPPER_POSITIONALS = {"chrt": 1, "taskset": 1, "flock": 1, "chroot": 1}
 # Wrappers whose `-c`/`--command` operand is a shell command string
 # (`script -qc env /dev/null`, `flock -c env lock`). They unwrap to
 # `sh -c STRING` so the nested-shell check covers the string.
@@ -212,6 +229,14 @@ _WRAPPER_LONG_OPTIONS = {
         "shared exclusive unlock nonblock nonblocking nb close command no-fork verbose",
         "timeout wait conflict-exit-code",
     ),
+    "busybox": _long_table("list list-full install"),
+    "unshare": _long_table(
+        "mount uts ipc net pid user cgroup time fork map-root-user map-current-user "
+        "map-auto kill-child mount-proc keep-caps",
+        "map-user map-group map-users map-groups propagation setgroups root wd "
+        "setuid setgid monotonic boottime load-interp",
+    ),
+    "chroot": _long_table("skip-chdir", "groups userspec"),
 }
 
 
@@ -410,7 +435,7 @@ def _read_su(args: list[str], *, runuser: bool, permute: bool) -> list[str] | No
             command = value
         elif option in {"-u", "--user"}:
             direct = True
-    if PurePosixPath(shell).name not in _SHELLS:
+    if PurePosixPath(shell).name not in _SU_SHELLS:
         # An unknown shell runs code this policy cannot read (`-s /usr/bin/env`).
         return None
     if command is not None:
@@ -997,6 +1022,12 @@ def _runs_stdin_as_code(words: list[str]) -> bool:
         # Operands after `--` name the transcript file, not a child command.
         options = args[: args.index("--")] if "--" in args else args
         return not {"-h", "-V", "--help", "--version"} & set(options)
+    if name in _DEFAULT_SHELL_WRAPPERS:
+        # No command left after the options: the wrapper starts `$SHELL`.
+        index = _wrapper_command_index(name, args)
+        return (
+            index not in {None, _UNKNOWN_OPTION} and _unwrap_wrapper(name, args) is None
+        )
     return False
 
 
@@ -1049,6 +1080,77 @@ def _takes_pipe(words: list[str]) -> bool:
         # Use the same command-input decision as the unwrapper, including
         # custom `-I`/`-i` replacement strings, not just `{}`.
         return bool(template) and _unwrap_parallel(args) != ["sh"]
+    return False
+
+
+def _xargs_replacement(options: list[str]) -> str | None:
+    """The replacement string set by `-I R`, `-i[R]` or `--replace[=R]`, if any."""
+    replacement = None
+    i = 0
+    while i < len(options):
+        arg = options[i]
+        i += 1
+        if arg.startswith("--"):
+            resolved = _long_option("xargs", arg)
+            if resolved and resolved[0] == "--replace":
+                replacement = arg.partition("=")[2] or "{}"
+            i += bool(resolved and resolved[1])
+            continue
+        for pos, letter in enumerate(arg[1:], start=1):
+            attached = arg[pos + 1 :]
+            if letter == "i":
+                replacement = attached or "{}"
+                break
+            if f"-{letter}" in _WRAPPER_VALUE_OPTIONS["xargs"]:
+                if not attached and i < len(options):
+                    attached = options[i]
+                    i += 1
+                if letter == "I":
+                    replacement = attached or None
+                break
+    return replacement
+
+
+def _stdin_names_command(words: list[str]) -> bool:
+    """True when xargs/parallel makes each piped input the command a shell runs.
+
+    `xargs -I{} sh -c {}` and `parallel --plain sh -c {}` run the pipe's lines
+    as code, like `| sh`. A replacement inside a longer script (`sh -c 'echo
+    {}'`) is data and stays allowed.
+    """
+    command = _unwrap(words, until=_takes_pipe)
+    if not command or not _takes_pipe(command):
+        return False
+    name, args = PurePosixPath(command[0]).name, command[1:]
+    if name == "xargs":
+        index = _wrapper_command_index("xargs", args)
+        if index is None or index == _UNKNOWN_OPTION:
+            return False
+        replacement = _xargs_replacement(args[:index])
+        if replacement is None:
+            return False
+        inner, pattern = args[index:], re.escape(replacement)
+    else:
+        parts = _parallel_parts(args)
+        if parts is None or parts[2]:
+            return False  # not parseable, or literal/file sources replace stdin
+        options, inner, _ = parts
+        if any(option in {"-a", "--arg-file"} for option, _ in options):
+            return False
+        replacement = "{}"
+        for option, value in options:
+            if option in {"-I", "-i"} and value:
+                replacement = value
+        pattern = f"{re.escape(replacement)}|{_PARALLEL_REPLACEMENT}"
+    starts = re.compile(f"(?:{pattern})").match
+    if inner and starts(inner[0]):
+        return True
+    inner = _unwrap(inner)
+    if inner and starts(inner[0]):
+        return True
+    if inner and PurePosixPath(inner[0]).name in _SHELLS:
+        script = _shell_options(inner[1:])[1]
+        return bool(script and starts(script.lstrip()))
     return False
 
 
@@ -1579,9 +1681,10 @@ def credential_output_reason(
             ordered_redirects = sorted(
                 [*node.named_children, *redirects], key=lambda child: child.start_byte
             )
-            feeds_code = _stdin_after(ordered_redirects, piped) and _keeps_stdin(
-                raw_words
-            )
+            stdin_piped = _stdin_after(ordered_redirects, piped)
+            if stdin_piped and _stdin_names_command(raw_words):
+                return _STDIN_SHELL_REASON
+            feeds_code = stdin_piped and _keeps_stdin(raw_words)
             if reason := _command_reason(words, depth, shell, feeds_code):
                 return reason
             # A find with several actions stays one `find` word; each action is
