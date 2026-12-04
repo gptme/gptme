@@ -1143,8 +1143,13 @@ def _takes_pipe(words: list[str]) -> bool:
     return False
 
 
+def _xargs_single_arg(value: str) -> bool:
+    """Whether a GNU xargs max-args value is the numeric value one."""
+    return re.fullmatch(r"[ \t\n\r\v\f]*\+?0*1", value) is not None
+
+
 def _xargs_replacement(options: list[str]) -> str | None:
-    """The replacement string set by `-I R`, `-i[R]` or `--replace[=R]`, if any."""
+    """The effective GNU xargs replacement string, if replacement mode wins."""
     replacement = None
     i = 0
     while i < len(options):
@@ -1152,23 +1157,40 @@ def _xargs_replacement(options: list[str]) -> str | None:
         i += 1
         if arg.startswith("--"):
             resolved = _long_option("xargs", arg)
-            if resolved and resolved[0] == "--replace":
-                replacement = arg.partition("=")[2] or "{}"
-            i += bool(resolved and resolved[1])
+            if resolved is None:
+                continue
+            name, takes_next = resolved
+            value = arg.partition("=")[2]
+            if takes_next and i < len(options):
+                value = options[i]
+                i += 1
+            if name == "--replace":
+                replacement = value or "{}"
+            elif name == "--max-lines" or (
+                name == "--max-args" and not _xargs_single_arg(value)
+            ):
+                replacement = None
             continue
         for pos, letter in enumerate(arg[1:], start=1):
             attached = arg[pos + 1 :]
             if letter == "i":
                 replacement = attached or "{}"
                 break
-            if letter in "el":
+            if letter == "l":
+                replacement = None
                 break  # optional value consumes the rest of the word, if any
+            if letter == "e":
+                break  # optional EOF string does not change the mode
             if f"-{letter}" in _WRAPPER_VALUE_OPTIONS["xargs"]:
                 if not attached and i < len(options):
                     attached = options[i]
                     i += 1
                 if letter == "I":
                     replacement = attached or None
+                elif letter == "L" or (
+                    letter == "n" and not _xargs_single_arg(attached)
+                ):
+                    replacement = None
                 break
     return replacement
 

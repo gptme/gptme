@@ -9,10 +9,39 @@ import pytest
 
 from gptme.hooks._credential_output import (
     _WRAPPER_LONG_OPTIONS,
+    _xargs_replacement,
     credential_output_reason,
 )
 from gptme.hooks.guardrails import guardrail_hook
 from gptme.tools.base import ToolUse
+
+
+@pytest.mark.parametrize(
+    ("options", "replacement"),
+    [
+        (["-I", "ITEM", "-L", "2"], None),
+        (["-iITEM", "-0l2"], None),
+        (["--replace=ITEM", "--max-lines=2"], None),
+        (["--replace=ITEM", "--max-lines"], None),
+        (["--replace=ITEM", "--max-a=2"], None),
+        (["-IITEM", "-0n2"], None),
+        (["-IITEM", "-n", "2"], None),
+        (["-IITEM", "-n1"], "ITEM"),
+        (["--replace=ITEM", "--max-args", "1"], "ITEM"),
+        (["--replace=ITEM", "--max-args=+01"], "ITEM"),
+        (["-IITEM", "-n2", "-n1"], None),
+        (["-L2", "--replace=ITEM"], "ITEM"),
+        (["--max-args=2", "-iITEM"], "ITEM"),
+        (["-l2", "-I", "ITEM"], "ITEM"),
+        (["-IITEM", "-l2", "--replace"], "{}"),
+        (["-IITEM", "-d", "-n2"], "ITEM"),
+        (["-IITEM", "-e-n2"], "ITEM"),
+    ],
+)
+def test_xargs_replacement_follows_gnu_mode_precedence(
+    options: list[str], replacement: str | None
+) -> None:
+    assert _xargs_replacement(options) == replacement
 
 
 @pytest.mark.parametrize(
