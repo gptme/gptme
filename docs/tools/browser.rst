@@ -164,6 +164,14 @@ existing authenticated browser session.
    CDP only works with Chromium-based browsers.  ``GPTME_BROWSER_ENGINE``
    is ignored in CDP mode.
 
+Hosted endpoints may provide only one default context. Connect only to a
+dedicated provider session you trust. When gptme borrows that context, only the
+first conversation may use it. Closing the gptme page closes its tab, but the
+provider can retain browser state, so the context is not reused after a reset.
+Start a fresh provider session and gptme process to browse again. Saving the
+provider's default context or restoring a state file on hosted CDP is unsupported.
+Local CDP and launched browsers retain their usual session behavior.
+
 Session persistence (``GPTME_BROWSER_STORAGE_STATE``)
 -----------------------------------------------------
 

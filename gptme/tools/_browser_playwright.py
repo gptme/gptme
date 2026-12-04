@@ -51,6 +51,11 @@ _current_context: BrowserContext | None = None
 # Conversation that owns the live interactive or CDP session. None is the CLI/test
 # slot. Reuse is allowed only when this matches the caller.
 _session_owner: str | None = None
+# The provider owns its default context and can return the same object/state
+# after a CDP reconnect. Retain this lease across BrowserThread restarts.
+# A tuple distinguishes a CLI owner (None) from an unclaimed context.
+_provider_context_lease: tuple[str | None] | None = None
+_provider_context_retired = False
 logger = logging.getLogger(__name__)
 _inline_data_image = re.compile(r"!\[[^\]]*\]\(data:image[^)]*\)")
 _OPEN_PAGE_HEADERS = {"Accept": "text/markdown, text/plain, text/html;q=0.9, */*;q=0.8"}
@@ -98,6 +103,29 @@ INTERACTIVE_NAVIGATION_TIMEOUT_MS = 16_000
 TIMED_OUT_SNAPSHOT_TIMEOUT_MS = 3_000
 
 
+def _owns_provider_context_lease() -> bool:
+    return (
+        _browser is not None
+        and _is_remote_cdp_endpoint(_browser.cdp_url)
+        and not _provider_context_retired
+        and _provider_context_lease == (_conversation_key(),)
+    )
+
+
+def _require_provider_context_owner() -> None:
+    if (
+        _browser is not None
+        and _is_remote_cdp_endpoint(_browser.cdp_url)
+        and _provider_context_lease is not None
+        and not _owns_provider_context_lease()
+    ):
+        raise RuntimeError(
+            "The hosted CDP default context cannot be reset or shared between "
+            "conversations. Start a fresh dedicated provider session and gptme "
+            "process, or use a browser with isolated contexts."
+        )
+
+
 def _create_page(browser: Browser, **context_kwargs) -> _ManagedPage:
     """Create a page, reusing the session context for CDP connections.
 
@@ -109,8 +137,9 @@ def _create_page(browser: Browser, **context_kwargs) -> _ManagedPage:
     individual tab.
     Launched  → creates an isolated context with the given options.
     """
-    global _session_owner
+    global _session_owner, _provider_context_lease
     if _is_cdp_connection() and _browser is not None:
+        _require_provider_context_owner()
         # One-shot reads share CDP authentication too. Check and stamp ownership
         # here so read_url() -> open_page() preserves only the caller's session.
         if not _session_belongs_to_caller():
@@ -123,6 +152,12 @@ def _create_page(browser: Browser, **context_kwargs) -> _ManagedPage:
             if _is_remote_cdp_endpoint(_browser.cdp_url):
                 contexts = browser.contexts
                 if contexts:
+                    if "storage_state" in get_context_options():
+                        raise RuntimeError(
+                            "Saved browser state is not supported in a hosted "
+                            "CDP default context."
+                        )
+                    _provider_context_lease = (_conversation_key(),)
                     ctx = contexts[0]
                     reused_remote_context = True
             if ctx is None:
@@ -658,7 +693,7 @@ def _close_current_page() -> None:
     ``load_browser_state()``. Ordinary ``open_page()`` navigation reuses the
     live session instead of calling this.
     """
-    global _current_page, _current_context, _session_owner
+    global _current_page, _current_context, _session_owner, _provider_context_retired
     if _current_page is not None:
         try:
             _current_page.close()
@@ -677,11 +712,15 @@ def _close_current_page() -> None:
         owned = getattr(_browser, "_session_context_owned", True)
         _browser._session_context = None
         _browser._session_context_owned = True
-        if ctx is not None and owned:
-            try:
-                ctx.close()
-            except Exception:
-                pass
+        if ctx is not None:
+            if owned:
+                try:
+                    ctx.close()
+                except Exception:
+                    pass
+            else:
+                # Provider storage outlives our tab. Never re-admit it after reset.
+                _provider_context_retired = True
     _session_owner = None
 
 
@@ -842,6 +881,7 @@ def _open_page(browser: Browser, url: str) -> str:
     """
     global _current_page, _current_context, _session_owner
 
+    _require_provider_context_owner()
     if not _session_belongs_to_caller():
         _close_current_page()
 
@@ -878,7 +918,13 @@ def _open_page(browser: Browser, url: str) -> str:
 
 def _do_close_page(browser: Browser) -> str:
     """Close the current page on the browser thread."""
-    _require_session_owner()
+    global _provider_context_retired
+    if _owns_provider_context_lease():
+        # An explicit close retires the lease even if reconnect already
+        # dropped our handle to the provider's default context.
+        _provider_context_retired = True
+    else:
+        _require_session_owner()
     _close_current_page()
     return "Page closed."
 
@@ -909,6 +955,7 @@ def close_page() -> str:
     if (
         _current_page is None
         and owned_context is None
+        and not _owns_provider_context_lease()
         and not (
             _is_cdp_connection()
             and _browser is not None
@@ -924,7 +971,11 @@ def _do_save_browser_state(browser: Browser, path: str) -> str:
     _require_session_owner()
     ctx: BrowserContext | None = _current_context
     if ctx is None and _browser is not None and _browser._session_context is not None:
-        # CDP mode — the active context is the shared session context.
+        # Do not export a provider-owned context's full external state.
+        if not getattr(_browser, "_session_context_owned", True):
+            raise RuntimeError(
+                "Saving state from a hosted CDP default context is not supported."
+            )
         ctx = _browser._session_context
     if ctx is None:
         raise RuntimeError(
@@ -985,6 +1036,11 @@ def save_browser_state(path: str) -> str:
 def _do_load_browser_state(browser: Browser | None, path: str) -> str:
     """Load a previously saved browser session state for use in the next open_page()."""
     global _session_owner
+
+    if _browser is not None and _is_remote_cdp_endpoint(_browser.cdp_url):
+        # Adding a context is not safe to assume on a hosted endpoint, and
+        # importing state into the default context would mutate shared storage.
+        raise RuntimeError("Restoring browser state on hosted CDP is not supported.")
 
     resolved = current_workspace() / Path(path).expanduser()
     if not resolved.exists():

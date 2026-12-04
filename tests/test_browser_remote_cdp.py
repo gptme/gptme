@@ -20,6 +20,12 @@ from gptme.tools import _browser_playwright as bp
 from gptme.tools import _browser_thread as bt
 
 
+@pytest.fixture(autouse=True)
+def reset_provider_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bp, "_provider_context_lease", None)
+    monkeypatch.setattr(bp, "_provider_context_retired", False)
+
+
 class _FakeResponse:
     headers = {"content-type": "text/markdown; charset=utf-8"}
 
@@ -216,3 +222,67 @@ def test_cdp_context_cleanup_after_disconnect(
             context.close.assert_called_once_with()
         else:
             context.close.assert_not_called()
+
+
+@pytest.fixture
+def dedicated_browser(monkeypatch: pytest.MonkeyPatch):
+    context = _FakeContext()
+    browser = _RemoteBrowser(context)
+    thread = SimpleNamespace(
+        cdp_url="wss://browser.example/devtools/browser/1",
+        _session_context=None,
+        _session_context_owned=True,
+    )
+    monkeypatch.setattr(bp, "_browser", thread)
+    monkeypatch.setattr(bp, "_current_page", None)
+    monkeypatch.setattr(bp, "_current_context", None)
+    monkeypatch.setattr(bp, "_session_owner", None)
+    return cast("Browser", browser), thread, context
+
+
+def test_hosted_context_lease_survives_detach_and_cannot_be_reassigned(
+    dedicated_browser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser, thread, context = dedicated_browser
+    monkeypatch.setattr(bp, "_conversation_key", lambda: "owner")
+    assert bp._create_page(browser).page is context.page
+    # The connection may lose its handle without resetting provider storage.
+    thread._session_context = None
+    thread._session_context_owned = True
+    assert bp._create_page(browser).page is context.page
+
+    monkeypatch.setattr(bp, "_conversation_key", lambda: "other")
+    with pytest.raises(RuntimeError, match="cannot be reset or shared"):
+        bp._create_page(browser)
+    assert thread._session_context is context
+    assert not context.closed
+
+
+def test_hosted_context_explicit_close_does_not_reopen_default(
+    dedicated_browser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser, thread, context = dedicated_browser
+    monkeypatch.setattr(bp, "_conversation_key", lambda: "owner")
+    assert bp._create_page(browser).page is context.page
+
+    # A close after a disconnect still retires the lease.
+    thread._session_context = None
+    thread._session_context_owned = True
+    assert bp._do_close_page(browser) == "Page closed."
+    with pytest.raises(RuntimeError, match="cannot be reset or shared"):
+        bp._create_page(browser)
+    assert not context.closed
+
+
+def test_hosted_state_restore_preserves_working_session(
+    dedicated_browser, tmp_path
+) -> None:
+    browser, thread, context = dedicated_browser
+    bp._create_page(browser)
+    path = tmp_path / "state.json"
+    path.write_text('{"cookies": [], "origins": []}', encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="Restoring browser state on hosted CDP"):
+        bp._do_load_browser_state(browser, str(path))
+    assert thread._session_context is context
+    assert not context.closed
