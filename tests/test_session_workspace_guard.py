@@ -143,7 +143,6 @@ def _scan_package() -> dict[tuple[str, str], list[str]]:
     return found
 
 
-@pytest.mark.slow
 def test_no_unreviewed_process_cwd_use():
     found = _scan_package()
     unreviewed = {k: v for k, v in found.items() if k not in REVIEWED}
@@ -156,7 +155,6 @@ def test_no_unreviewed_process_cwd_use():
     )
 
 
-@pytest.mark.slow
 def test_reviewed_entries_are_not_stale():
     found = _scan_package()
     stale = sorted(set(REVIEWED) - set(found))

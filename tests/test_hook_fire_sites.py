@@ -15,8 +15,6 @@ import ast
 import logging
 from pathlib import Path
 
-import pytest
-
 import gptme
 from gptme.hooks import (
     UNFIRED_HOOK_TYPES,
@@ -121,7 +119,6 @@ def _dispatched() -> set[str]:
     return found
 
 
-@pytest.mark.slow
 def test_every_hook_type_is_dispatched_or_declared_unfired():
     dispatched = _dispatched()
     unfired = {h.name for h in UNFIRED_HOOK_TYPES}

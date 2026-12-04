@@ -66,7 +66,6 @@ def _cwd_calls(source: str) -> Counter[tuple[str, str]]:
     return calls
 
 
-@pytest.mark.slow
 def test_tools_and_hooks_use_session_cwd() -> None:
     actual: Counter[tuple[str, str, str]] = Counter()
     for folder in ("tools", "hooks"):
