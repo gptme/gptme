@@ -408,6 +408,7 @@ def test_load_override_switches_saved_transport() -> None:
     )
     override = 'load saved-remote\n{"url": "https://new.example.net/mcp", "transport": "streamable-http"}'
     with (
+        patch("gptme.config.get_config", return_value=config),
         patch("gptme.tools.mcp_adapter.get_config", return_value=config),
         patch("gptme.tools.mcp.confirm", return_value=True),
         patch("gptme.mcp.client.build_oauth_provider", return_value=None),
@@ -438,6 +439,7 @@ def test_load_override_switches_saved_transport() -> None:
     saved.url = "https://old.example.net/sse"
     saved.transport = "sse"
     with (
+        patch("gptme.config.get_config", return_value=config),
         patch("gptme.tools.mcp_adapter.get_config", return_value=config),
         patch("gptme.tools.mcp.confirm", return_value=True),
         patch("gptme.mcp.client.build_oauth_provider", return_value=None),
@@ -1173,6 +1175,9 @@ def test_server_approval_never_loads_an_unshown_registry_entry(pending: str) -> 
         config.user.mcp.servers.clear()
         (message,) = replace(call, _human_approved=True).execute()
 
-    assert "approval showed no registry entry" in message.content
+    if pending == "load mine":
+        assert "definition changed; review it again" in message.content
+    else:
+        assert "the approval did not show it; review it again" in message.content
     get.assert_not_called()
     http.assert_not_called()

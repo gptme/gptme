@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 import flask
 from flask import request
 
-from ..config import ChatConfig, Config
+from ..config import ChatConfig, Config, set_config
 from ..dirs import get_logs_dir
 from ..hooks.server_elicit import cancel_pending as cancel_pending_elicitations
 from ..hooks.server_elicit import list_pending_events as list_pending_elicitations
@@ -1323,6 +1323,11 @@ def api_conversation_rerun(conversation_id: str):
         model = chat_config.model or (
             default_model.full if default_model else "anthropic"
         )
+        # Approval previews must describe the config the tool worker will use,
+        # including the workspace's gptme.toml.
+        config = Config.from_workspace(workspace=chat_config.workspace)
+        config.chat = chat_config
+        set_config(config)
 
         # A manual rerun authorizes a new turn too. Clear the stale interrupt
         # and revoke old workers before tagging any new approvals, even when

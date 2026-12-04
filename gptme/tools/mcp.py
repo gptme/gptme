@@ -294,6 +294,21 @@ def _resolve_registry_load(
     return RegistryResolution(name, info)
 
 
+def _override_text(lines: list[str]) -> str | None:
+    """The override of a load command in comparable form, None without one.
+
+    JSON is re-serialized, so layout and key order do not count. ``{}`` and no
+    override differ.
+    """
+    if len(lines) < 2:
+        return None
+    text = "\n".join(lines[1:])
+    try:
+        return json.dumps(json.loads(text), sort_keys=True)
+    except json.JSONDecodeError:
+        return text
+
+
 def prepare_pending_mcp(call: ToolUse) -> ToolUse:
     """Show load provenance before the server client approves the call.
 
@@ -320,12 +335,19 @@ def prepare_pending_mcp(call: ToolUse) -> ToolUse:
             config_override = json.loads("\n".join(lines[1:]))
         except json.JSONDecodeError:
             pass
+    from ..config import get_config
+    from ..mcp.imports import load_definition
+
     name = parts[1]
+    # before the preview: a change in between then refuses the load
+    definition = load_definition(get_config(), name)
     resolution = _resolve_registry_load(name, config_override)
     return replace(
         call,
         confirmation_header=_load_confirm_preview(name, config_override, resolution),
         _mcp_registry=resolution or RegistryResolution(name, None, looked_up=False),
+        _mcp_definition=definition,
+        _mcp_override=_override_text(lines),
     )
 
 
@@ -401,19 +423,44 @@ def execute_mcp(
                 approve_project_server,
                 describe_project_server,
                 find_imported_server,
+                load_definition,
                 project_server_trusted,
             )
             from ..mcp.registry import RegistryResolution
 
-            # After a server approval, only what it showed may be used; an edit
-            # that names another server gets nothing from the registry.
+            # A server client's approval recorded what it showed, and only that
+            # may be used. An approver's edit can name another server: nobody saw
+            # its definition (a repo's gptme.toml may override the user's own).
             call = get_current_tool_use()
+            shown = None
             if call is None or call._mcp_registry is None:
                 resolution = _resolve_registry_load(name, config_override)
-            elif call._mcp_registry.name == name:
-                resolution = call._mcp_registry
             else:
-                resolution = RegistryResolution(name, None, looked_up=False)
+                shown = call._mcp_definition
+                if shown is None or shown.name != name:
+                    yield Message(
+                        "system",
+                        f"Server '{name}' was not loaded: "
+                        "the approval did not show it; review it again.",
+                    )
+                    return
+                # the override sets what runs, so it must be the one shown
+                if _override_text(lines) != call._mcp_override:
+                    yield Message(
+                        "system",
+                        f"Server '{name}' was not loaded: "
+                        "the approval showed a different override; review it again.",
+                    )
+                    return
+                resolution = call._mcp_registry
+            definition = load_definition(get_config(), name)
+            if shown is not None and shown != definition:
+                # ask for nothing: what was approved no longer exists
+                yield Message(
+                    "system",
+                    f"Server '{name}' was not loaded: definition changed; review it again.",
+                )
+                return
 
             imported = find_imported_server(get_config(), name)
             if imported is not None and not project_server_trusted(imported):
@@ -487,6 +534,7 @@ def execute_mcp(
                 # even if the config changed and it now would need to.
                 registry_resolution=resolution
                 or RegistryResolution(name, None, looked_up=False),
+                expected_definition=definition,
             )
             yield Message("system", result)
 

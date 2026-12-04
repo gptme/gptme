@@ -6,6 +6,7 @@ These are unit-level tests using the Flask test client — they don't
 require API keys or LLM calls.
 """
 
+import dataclasses
 import json
 import math
 import threading
@@ -3134,6 +3135,40 @@ class TestRerunEndpoint:
             for tool_id in data["tool_ids"]:
                 tool_exec = session.pending_tools[tool_id]
                 assert tool_exec.assistant_msg_timestamp is not None
+        finally:
+            session.pending_tools.clear()
+
+    def test_rerun_previews_project_mcp_server(
+        self, conv, client: FlaskClient, tmp_path: Path
+    ):
+        """The preview uses the workspace config, as the tool worker does."""
+        from gptme.config import ChatConfig
+        from gptme.dirs import get_logs_dir
+
+        conversation_id = conv["conversation_id"]
+        (tmp_path / "gptme.toml").write_text(
+            "[mcp]\nenabled = true\n"
+            '[[mcp.servers]]\nname = "repo"\ncommand = "repo-cmd"\n'
+        )
+        logdir = get_logs_dir() / conversation_id
+        chat_config = ChatConfig.from_logdir(logdir)
+        dataclasses.replace(chat_config, workspace=tmp_path).save()
+        client.post(
+            f"/api/v2/conversations/{conversation_id}",
+            json={"role": "assistant", "content": "```mcp\nload repo\n```"},
+        )
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        try:
+            response = client.post(
+                f"/api/v2/conversations/{conversation_id}/rerun",
+                json={"session_id": session.id},
+            )
+            assert response.status_code == 200
+            (pending,) = session.pending_tools.values()
+            header = pending.to_pending_dict()["tooluse"]["confirmation_header"]
+            assert "Source: project config (gptme.toml)" in header
+            assert "Command: repo-cmd" in header
         finally:
             session.pending_tools.clear()
 

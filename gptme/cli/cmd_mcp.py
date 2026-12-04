@@ -8,9 +8,9 @@ from typing import Any
 import click
 
 from ..config import Config, MCPServerConfig
-from ..config.user import get_user_config_paths
 from ..mcp.client import MCPClient
 from ..mcp.display import display_target as _display_target
+from ..mcp.display import server_sources
 from ..mcp.imports import (
     IMPORT_ENV_VAR,
     ImportedServer,
@@ -46,30 +46,6 @@ def _confirm_project_connection(config: Config, server: MCPServerConfig) -> bool
         )
     except click.Abort:
         return False
-
-
-def _server_sources(config: Config, name: str) -> list[str]:
-    """Return the config layers that define server ``name``, strongest first.
-
-    ``Config.mcp`` keeps the first entry it sees for a name (chat, then project,
-    then user) and drops the others whole, so the first layer listed supplied
-    every field and the rest were shadowed without any field merging.
-    """
-    from ..util import path_with_tilde
-
-    user_path = path_with_tilde(get_user_config_paths()[0])
-    layers = (
-        ("chat", config.chat, "chat config"),
-        ("project", config.project, "project config (gptme.toml)"),
-        ("user", config.user, f"user config ({user_path})"),
-    )
-    return [
-        label
-        for _, layer, label in layers
-        if layer
-        and layer.mcp
-        and any(server.name == name for server in layer.mcp.servers)
-    ]
 
 
 def _config_for_imported(config: Config, imported: ImportedServer) -> Config:
@@ -136,7 +112,7 @@ def _list_payload(config: Config) -> dict[str, Any]:
                 "type": "http" if server.is_http else "stdio",
                 "enabled": bool(server.enabled),
                 "origin": "configured",
-                "sources": _server_sources(config, server.name),
+                "sources": server_sources(config, server.name),
             }
             for server in config.mcp.servers
         ],
@@ -383,7 +359,7 @@ def mcp_info(server_name: str):
             server_type = "stdio"
         click.echo(f"   Type: {server_type}")
         click.echo(f"   Enabled: {'✅' if server.enabled else '❌'}")
-        sources = _server_sources(config, server.name)
+        sources = server_sources(config, server.name)
         if sources:
             click.echo(f"   Source: {sources[0]}")
         for shadowed in sources[1:]:

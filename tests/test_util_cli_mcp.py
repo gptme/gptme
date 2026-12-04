@@ -1007,5 +1007,14 @@ def test_redact_url_is_shared_with_display_target() -> None:
 
     url = "https://user:pw@example.com/mcp?token=abc#frag=xyz"
     assert redact_url(url) == "https://example.com/mcp?token=***#frag=***"
+    # a part without "=" may be the credential itself
+    assert (
+        redact_url("https://example.com/mcp?sekrit#sekrit")
+        == "https://example.com/mcp?***#***"
+    )
+    assert (
+        redact_url("https://example.com/mcp?a=1&sekrit")
+        == "https://example.com/mcp?a=***&***"
+    )
     assert redact_url(None) == ""
     assert redact_url("https://[::1/mcp") == "<unparseable URL>"

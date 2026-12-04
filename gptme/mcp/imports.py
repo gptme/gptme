@@ -40,6 +40,7 @@ Set ``GPTME_MCP_IMPORT`` to control discovery:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -58,6 +59,7 @@ import tomllib
 
 from ..config.models import MCPServerConfig
 from ..config.trust import sanitize_for_prompt
+from .display import redact_url, server_sources, session_changes
 from .launch_code import is_code_env, is_package_source_env
 
 if TYPE_CHECKING:
@@ -786,6 +788,30 @@ def find_imported_server(config: Config, name: str) -> ImportedServer | None:
     )
 
 
+@dataclass(frozen=True)
+class LoadDefinition:
+    """What ``name`` was defined as when a load of it was shown for approval."""
+
+    name: str
+    configured: MCPServerConfig | None = None
+    imported: ImportedServer | None = None
+
+
+def load_definition(config: Config, name: str) -> LoadDefinition:
+    """Snapshot where a load of ``name`` gets its server from.
+
+    Both fields are None for a name that only a registry or a load override
+    defines. ``enabled`` is left out: it does not change what a load starts.
+    """
+    server = next((s for s in config.mcp.servers if s.name == name), None)
+    imported = find_imported_server(config, name)
+    return LoadDefinition(
+        name,
+        replace(copy.deepcopy(server), enabled=True) if server else None,
+        copy.deepcopy(imported),
+    )
+
+
 def project_server_trusted(imported: ImportedServer) -> bool:
     """Saved approval covers the exact raw definition, never unattended loads."""
     if imported.project_entry is None:
@@ -1341,14 +1367,16 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
 
 
 def describe_launch(config: Config, name: str, override: object = None) -> str | None:
-    """What ``/mcp load name`` would start, if ``name`` is an imported server.
+    """What ``/mcp load name`` would start, if a config file defines ``name``.
 
-    For the load confirmation: the user has to see the expanded command and
-    arguments (a Cursor entry can point them into the workspace) and which file
-    they came from. ``override`` is the load command's config override.
+    That is gptme's own config or another MCP client's. For the load
+    confirmation: the user has to see the expanded command and arguments (a
+    Cursor entry can point them into the workspace, and a project ``gptme.toml``
+    comes with the repository) and which file they came from. ``override`` is the load command's config override.
     """
     server = next((s for s in config.mcp.servers if s.name == name), None)
     imported = None
+    own = False
     if server is None or loaded_project_import(config, name) is not None:
         imported = find_imported_server(config, name)
         if imported is None:
@@ -1356,8 +1384,11 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
         server, source = imported.config, imported.source
     elif loaded := _loaded_from_import.get(name):
         source = loaded
+        if session_changes(server)[1]:
+            source += ", changed by an earlier load override"
     else:
-        return None
+        own = True
+        source = next(iter(server_sources(config, name)), "gptme config")
 
     # wrongly typed fields are rejected by the load itself
     types = {"command": str, "url": str, "args": list, "env": dict, "headers": dict}
@@ -1379,7 +1410,12 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
     if changed:
         lines.append(f"Overridden by this load: {', '.join(sorted(changed))}")
     if server.is_http:
-        lines.append(f"URL: {sanitize_for_prompt(url_origin(server.url))}")
+        if not own:
+            url = url_origin(server.url)
+        else:
+            # an override is shown as it is anyway
+            url = server.url if "url" in changed else redact_url(server.url)
+        lines.append(f"URL: {sanitize_for_prompt(url)}")
     else:
         # the executable is never masked: it is what the user approves
         argv = [sanitize_for_prompt(server.command)]

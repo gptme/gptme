@@ -56,6 +56,7 @@ from ..util.workspace import (
 if TYPE_CHECKING:
     from ..hooks import HookFunc
     from ..logmanager import Log
+    from ..mcp.imports import LoadDefinition
     from ..mcp.registry import RegistryResolution
 
 logger = logging.getLogger(__name__)
@@ -988,6 +989,14 @@ class ToolUse:
     _mcp_registry: RegistryResolution | None = field(
         default=None, compare=False, repr=False
     )
+    # Runtime-only: the config definition shown with that approval. The load is
+    # refused if it is no longer the same.
+    _mcp_definition: LoadDefinition | None = field(
+        default=None, compare=False, repr=False
+    )
+    # Runtime-only: the load override shown with that approval. The load is
+    # refused unless it runs with the same one.
+    _mcp_override: str | None = field(default=None, compare=False, repr=False)
 
     def execute(
         self,

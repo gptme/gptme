@@ -1904,12 +1904,6 @@ def test_load_prompt_shows_override_and_loaded_again(isolated_home: Path):
     assert "Source: Claude Code" in prompt
 
 
-def test_load_prompt_unchanged_for_own_servers():
-    config = _config_with([MCPServerConfig(name="mine", command="x")])
-
-    assert _load_prompt(config, "load mine") == "Load MCP server 'mine'?"
-
-
 @pytest.mark.parametrize(
     ("arg", "kept"),
     [
