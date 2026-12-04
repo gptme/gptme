@@ -1216,11 +1216,13 @@ def test_agent_file_symlink_to_non_instruction_file_is_not_loaded(
     assert find_agent_files_in_tree(repo) == []
 
 
-def test_agent_file_symlink_to_shared_markdown_still_loads(
-    tmp_path: Path, monkeypatch, requires_symlinks
-):
-    """Shared agent identity files symlinked from outside the tree keep working."""
-    from gptme.prompts.workspace import find_agent_files_in_tree
+def test_agent_file_symlink_to_configured_shared_markdown_still_loads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requires_symlinks: None
+) -> None:
+    """User-configured shared agent identities are loaded as instructions."""
+    from gptme.config import Config
+    from gptme.config.user import load_user_config
+    from gptme.prompts import workspace
 
     home = tmp_path / "home"
     shared = home / "agents" / "shared" / "identity.md"
@@ -1230,8 +1232,14 @@ def test_agent_file_symlink_to_shared_markdown_still_loads(
     repo.mkdir()
     (repo / "AGENTS.md").symlink_to(shared)
     monkeypatch.setattr("pathlib.Path.home", lambda: home)
+    config_path = tmp_path / "config.toml"
+    config_path.write_text('[prompt]\nfiles = ["home/agents/shared/identity.md"]\n')
+    config = Config(user=load_user_config(str(config_path)))
+    monkeypatch.setattr(workspace, "get_config", lambda: config)
+    monkeypatch.setattr(workspace, "config_path", str(config_path))
 
-    assert find_agent_files_in_tree(repo) == [repo / "AGENTS.md"]
+    assert workspace.find_agent_files_in_tree(repo) == [repo / "AGENTS.md"]
+    assert workspace.read_agent_file(repo / "AGENTS.md", repo) == "# Being Alice"
 
 
 def test_agent_file_owned_by_another_user_is_not_loaded(tmp_path: Path, monkeypatch):
@@ -1442,7 +1450,8 @@ def test_agent_file_symlink_owned_by_another_user_is_not_loaded(
     project.mkdir()
     link = tmp_path / "AGENTS.md"
     link.symlink_to(ours)
-    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "elsewhere-home")
+    # Not below the link's directory: a directory holding home is never a scope.
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path.parent / "elsewhere-home")
 
     real_uid = os.getuid()
     link_owner = real_uid
@@ -1655,21 +1664,28 @@ def test_no_session_workspace_means_no_vouching(foreign_checkout):
 
 
 def test_symlink_target_outside_the_checkout_gets_no_exception(
-    foreign_checkout, requires_symlinks
-):
+    foreign_checkout: tuple[Path, dict[Path, int]],
+    requires_symlinks: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The checkout owner's link to their own Markdown elsewhere must not load."""
-    from gptme.prompts.workspace import find_agent_files_in_tree
+    from gptme.prompts import workspace
 
     checkout, owners = foreign_checkout
     notes = checkout.parent / "notes.md"
     notes.write_text("unrelated notes")
+    monkeypatch.setattr(workspace, "_user_prompt_files", lambda: [str(notes)])
     owners[notes] = 1000
     link = checkout / "AGENTS.md"
     link.symlink_to(notes)
-    assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == []
-    # Root's own file is fine as an external target (shared identity files).
+    assert (
+        workspace.find_agent_files_in_tree(checkout, vouching_workspace=checkout) == []
+    )
+    # A configured external target also needs to be owned by the user or root.
     owners[notes] = 0
-    assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == [link]
+    assert workspace.find_agent_files_in_tree(
+        checkout, vouching_workspace=checkout
+    ) == [link]
 
 
 def test_symlink_inside_the_checkout_keeps_the_exception(
@@ -1729,14 +1745,19 @@ def test_linked_github_directory_in_a_shared_parent_is_skipped(
 
 
 def test_intermediate_symlink_owner_cannot_select_instructions(
-    foreign_checkout, requires_symlinks
-):
+    foreign_checkout: tuple[Path, dict[Path, int]],
+    requires_symlinks: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Checking only AGENTS.md and the final target loses the middle link."""
     from gptme.prompts.workspace import find_agent_files_in_tree
 
     checkout, owners = foreign_checkout
     identity = checkout.parent / "identity.md"
     identity.write_text("root's identity")
+    monkeypatch.setattr(
+        "gptme.prompts.workspace._user_prompt_files", lambda: [str(identity)]
+    )
     owners[identity] = 0
     redirect = checkout.parent / "redirect"
     redirect.symlink_to(identity)
@@ -1752,8 +1773,10 @@ def test_intermediate_symlink_owner_cannot_select_instructions(
 
 
 def test_intermediate_directory_symlink_owner_is_checked(
-    foreign_checkout, requires_symlinks
-):
+    foreign_checkout: tuple[Path, dict[Path, int]],
+    requires_symlinks: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from gptme.prompts.workspace import find_agent_files_in_tree
 
     checkout, owners = foreign_checkout
@@ -1761,6 +1784,9 @@ def test_intermediate_directory_symlink_owner_is_checked(
     identity_dir.mkdir()
     identity = identity_dir / "rules.md"
     identity.write_text("root's rules")
+    monkeypatch.setattr(
+        "gptme.prompts.workspace._user_prompt_files", lambda: [str(identity)]
+    )
     owners[identity_dir] = 0
     redirect = checkout.parent / "redirect"
     redirect.symlink_to(identity_dir, target_is_directory=True)
@@ -1796,9 +1822,14 @@ def test_workspace_alias_cannot_refresh_trust_mid_session(
 
 
 @pytest.mark.parametrize("startup", [False, True])
+@pytest.mark.parametrize("secret_name", ["private-key", "private-notes.md"])
 def test_discovered_instructions_are_not_reopened_after_discovery(
-    foreign_checkout, requires_symlinks, monkeypatch, startup
-):
+    foreign_checkout: tuple[Path, dict[Path, int]],
+    requires_symlinks: None,
+    monkeypatch: pytest.MonkeyPatch,
+    startup: bool,
+    secret_name: str,
+) -> None:
     from gptme.hooks.agents_md_inject import inject_agent_instruction_files
     from gptme.prompts import _loaded_agent_files_var
     from gptme.prompts import workspace as module
@@ -1807,7 +1838,7 @@ def test_discovered_instructions_are_not_reopened_after_discovery(
     checkout, _ = foreign_checkout
     rules = checkout / "AGENTS.md"
     rules.write_text("original safe instructions")
-    secret = checkout.parent / "private-key"
+    secret = checkout.parent / secret_name
     secret.write_text("SECRET MUST NOT ENTER PROMPT")
     original_discovery = module.find_agent_files_in_tree
 

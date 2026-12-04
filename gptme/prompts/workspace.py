@@ -324,6 +324,46 @@ def _agent_file_entries(path: Path) -> list[Path]:
     return entries
 
 
+def _user_prompt_files() -> list[str]:
+    try:
+        user = get_config().user
+        return user.prompt.files if user and user.prompt else []
+    except (ImportError, OSError, ValueError, AttributeError):
+        return []
+
+
+def _agent_file_scope(agent_file: Path) -> Path:
+    """Directory where discovery looked for this instruction file."""
+    # Keep the discovery location even if an ancestor has since become a link.
+    agent_file = agent_file.absolute()
+    for name in AGENT_FILES:
+        parts = Path(name).parts
+        if agent_file.parts[-len(parts) :] == parts:
+            return agent_file.parents[len(parts) - 1]
+    return agent_file.parent
+
+
+def _symlink_scope(agent_file: Path) -> Path | None:
+    """Directory an instruction symlink may point into without consent.
+
+    The nearest git checkout holding the discovery directory, or just that
+    directory without one. The session checkout never widens it: a session
+    started in home would cover every clone below. None for home or above.
+    """
+    directory = _agent_file_scope(agent_file)
+    home = Path.home().resolve()
+    owner = _file_owner_uid(directory)
+    scope = directory
+    for candidate in (directory, *directory.parents):
+        # Stop at another user's directory, such as a shared parent with a .git.
+        if candidate == home or _file_owner_uid(candidate) != owner:
+            break
+        if (candidate / ".git").exists():
+            scope = candidate
+            break
+    return None if home.is_relative_to(scope) else scope
+
+
 def _is_loadable_agent_file(
     agent_file: Path,
     vouching_workspace: Path | None = None,
@@ -332,11 +372,10 @@ def _is_loadable_agent_file(
 ) -> bool:
     """Whether a discovered agent file is safe to embed in the prompt.
 
-    - A symlink is followed only to a regular file that looks like an
-      instruction file (an agent-file name or ``*.md``). Shared identity files
-      symlinked from elsewhere keep working, but a cloned repo committing
-      ``AGENTS.md -> ~/.ssh/id_ed25519`` cannot pull a key or ``.env`` into the
-      prompt.
+    - A symlink can select an instruction file within the instruction path's
+      own git checkout, or its discovery directory without one (see
+      ``_symlink_scope``). External targets require explicit consent in the
+      user's prompt files.
     - Only regular files load, so a FIFO or device under an agent-file name
       cannot block startup on ``read_text()``.
     - On POSIX, files owned by another (non-root) user are skipped unless that
@@ -352,10 +391,18 @@ def _is_loadable_agent_file(
     """
     if not agent_file.is_file():
         return False
-    if agent_file.is_symlink():
-        target = agent_file.resolve()
-        if not target.is_file():
-            return False
+    try:
+        entries = (
+            selected_entries
+            if selected_entries is not None
+            else _agent_file_entries(agent_file)
+        )
+    except OSError:
+        return False
+    checkout = _trusted_checkout(vouching_workspace)
+    # Between the requested path and the final target are the selecting links.
+    if len(entries) > 2:
+        target = entries[-1]
         if target.name not in AGENT_FILES and target.suffix.lower() != ".md":
             logger.warning(
                 "Skipping agent file %s: symlink target %s is not an instruction file",
@@ -363,16 +410,21 @@ def _is_loadable_agent_file(
                 target,
             )
             return False
+        scope = _symlink_scope(agent_file)
+        if (
+            scope is None or not target.is_relative_to(scope)
+        ) and target not in resolve_prompt_files(
+            _user_prompt_files(), Path(config_path).expanduser().resolve().parent
+        ):
+            logger.warning(
+                "Skipping agent file %s: external instruction target %s "
+                "is not listed in user prompt files",
+                agent_file,
+                target,
+            )
+            return False
     getuid = getattr(os, "getuid", None)
     if getuid is not None:
-        try:
-            entries = (
-                selected_entries
-                if selected_entries is not None
-                else _agent_file_entries(agent_file)
-            )
-        except OSError:
-            return False
         trusted = {getuid(), 0}
         for entry in entries:
             owner = _file_owner_uid(entry, follow_symlinks=False)
@@ -383,7 +435,6 @@ def _is_loadable_agent_file(
             # runs as root, and so does a teammate's checkout. The directory
             # holding the file must be inside that checkout: another user can
             # create /tmp/.github and own both it and the file inside.
-            checkout = _trusted_checkout(vouching_workspace)
             if (
                 checkout is not None
                 and owner == checkout[1]
@@ -744,15 +795,9 @@ def prompt_workspace(
     # - ~ expansion supported
     # - Relative paths: resolved relative to the config directory (e.g. ~/.config/gptme)
     if include_user_context:
-        try:
-            user_files = (
-                get_config().user.prompt.files
-                if get_config().user and get_config().user.prompt
-                else []
-            )
-        except (ImportError, OSError, ValueError, AttributeError):
-            user_files = []
-        for configured, p in resolve_prompt_file_paths(user_files, config_dir):
+        for configured, p in resolve_prompt_file_paths(
+            _user_prompt_files(), config_dir
+        ):
             rp = str(p)
             # Keep the final file symlink's origin in the startup message
             # (see _configured_locations for how directory symlinks count).
