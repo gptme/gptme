@@ -1163,7 +1163,7 @@ def examples(tool_format):
 ### Search for a specific topic in past conversations
 User: Can you find any mentions of "python" in our past conversations?
 Assistant: Certainly! I'll search our past conversations for mentions of "python" using the search_chats function.
-{ToolUse("chats", [], "search_chats('python')").to_output(tool_format)}
+{ToolUse("ipython", [], "search_chats('python')").to_output(tool_format)}
 """
 
 
@@ -1183,7 +1183,7 @@ tool = ToolSpec(
     instructions_format={
         "markdown": "Call list_chats(), search_chats(query), read_chat(id, start_message=1, full=True) "
         "for history; list_peers(workspace=None), send_peer_message(conversation_id, message, "
-        "branch='main') for peers. Use ipython or this tool's Python block.",
+        "branch='main') for peers, through ipython.",
         # Compact description for OpenAI tool format (full docstrings exceed 1024 chars)
         "tool": "Use list_chats(), search_chats(query), read_chat(id) for history; "
         "list_peers() and send_peer_message(conversation_id, message) for peers.",

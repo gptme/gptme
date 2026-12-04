@@ -219,6 +219,23 @@ def test_prompt_tools_describes_function_only_tools_with_ipython(monkeypatch):
     assert "## subagent" in prompt
 
 
+def test_function_only_examples_call_through_ipython(monkeypatch):
+    """With ipython loaded, a function-only tool's own block does nothing (#5192 item 9).
+
+    Its examples must use the ipython block: a ```chats block would get
+    "No tool call detected".
+    """
+    monkeypatch.setattr("gptme.tools.python.registered_functions", {})
+    clear_tools()
+    tools = init_tools(allowlist=["ipython", "chats", "subagent"])
+    function_only = [tool for tool in tools if tool.is_function_only]
+    assert {tool.name for tool in function_only} >= {"chats", "subagent"}
+    for tool in function_only:
+        examples = tool.get_examples("markdown")
+        assert f"```{tool.name}\n" not in examples, tool.name
+    clear_tools()
+
+
 # --- Tests for XML-sectioned system prompt sections ---
 
 
