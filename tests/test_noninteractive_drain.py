@@ -10,7 +10,7 @@ import shlex
 import sys
 import threading
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -1044,3 +1044,57 @@ def test_cancel_during_drain_does_not_run_queued_steering(
         grandchild.release()
         with _subagent_results_lock:
             _subagent_results.pop(agent.agent_id, None)
+
+
+@pytest.mark.parametrize("execution_mode", ["thread", "subprocess"])
+def test_complete_auto_reply_defers_to_drain_window(
+    tmp_path, monkeypatch, execution_mode
+):
+    """With `complete` loaded, its auto-reply must not end the run before the
+    drain wait: a plain-text final turn reaches the window (#5192 item 11)."""
+    monkeypatch.setenv(DRAIN_TIMEOUT_ENV, "0.3")
+    clear_hooks()
+    clear_tools()
+    init_tools(["subagent", "complete"], include_mcp=False)
+    manager = manager_at(tmp_path)
+    child = Child("kid", manager)
+    if execution_mode == "subprocess":
+        # The process exited, but its launcher/monitor thread has not queued
+        # the result yet (e.g. it is joining progress or cleaning up isolation).
+        with _subagents_lock:
+            agent = next(sa for sa in _subagents if sa.agent_id == "kid")
+        object.__setattr__(agent, "execution_mode", "subprocess")
+        object.__setattr__(agent, "process", Mock(poll=lambda: 0))
+        assert not agent.is_running()
+        assert agent.thread is not None and agent.thread.is_alive()
+    timer = later(0.1, child.finish)
+    calls: list[int] = []
+
+    def step(*_a, **_kw):
+        calls.append(1)
+        yield Message("assistant", f"plain text {len(calls)}")
+
+    monkeypatch.setattr(chat, "step", step)
+    monkeypatch.setattr(chat, "get_default_model", lambda: None)
+    monkeypatch.setattr(chat, "_run_post_tool_compaction", lambda *_a: False)
+    from gptme.tools.complete import SessionCompleteException
+
+    # Once the child is delivered and nothing is pending, the auto-reply's
+    # normal exit after two nudges ends the run.
+    try:
+        with (
+            patch("gptme.tools.subagent.api.subagent_cancel"),
+            pytest.raises(SessionCompleteException),
+        ):
+            chat._run_chat_loop(
+                manager,
+                [Message("user", "go")],
+                False,
+                interactive=False,
+                logdir=manager.logdir,
+            )
+    finally:
+        timer.join(5)
+        child.release()
+    # The child's result reached the parent instead of being cancelled.
+    assert completions_in(manager, "kid") == 1
