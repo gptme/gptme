@@ -1119,9 +1119,11 @@ def _stdin_names_command(words: list[str]) -> bool:
         return False
     name, args = PurePosixPath(command[0]).name, command[1:]
     if name == "xargs":
-        replacement = _xargs_replacement(args)
         index = _wrapper_command_index("xargs", args)
-        if replacement is None or index is None or index == _UNKNOWN_OPTION:
+        if index is None or index == _UNKNOWN_OPTION:
+            return False
+        replacement = _xargs_replacement(args[:index])
+        if replacement is None:
             return False
         inner, pattern = args[index:], re.escape(replacement)
     else:
