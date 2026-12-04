@@ -267,12 +267,17 @@ class TestSelectRelevantFiles:
             f.write_text(f"x = {i}\n")
             files.append(f)
         msgs = [Message("user", "Review the modules", files=[*files])]
-        keep = str(files[0])
+        picked: list[Path] = []
 
-        with patch(
-            "gptme.llm.reply",
-            return_value=Message("assistant", f"<selected>\n{keep}\n</selected>"),
-        ) as reply:
+        def fake_reply(messages, **kwargs):
+            # The model picks one file it was actually shown.
+            prompt = "\n".join(m.content for m in messages)
+            shown = [f for f in files if str(f) in prompt]
+            assert len(shown) == 3  # bounded by max_candidates
+            picked.append(shown[-1])
+            return Message("assistant", f"<selected>\n{shown[-1]}\n</selected>")
+
+        with patch("gptme.llm.reply", side_effect=fake_reply) as reply:
             selected = select_relevant_files(
                 msgs,
                 workspace=None,
@@ -281,10 +286,9 @@ class TestSelectRelevantFiles:
                 config=FileSelectorConfig(strategy="llm", max_candidates=3),
             )
 
+        # Hybrid would skip the model here, since 4 candidates fit in max_files=5.
         reply.assert_called_once()
-        prompt = "\n".join(m.content for m in reply.call_args.kwargs["messages"])
-        assert sum(str(f) in prompt for f in files) == 3
-        assert selected == [files[0]]
+        assert selected == picked
 
 
 if __name__ == "__main__":
