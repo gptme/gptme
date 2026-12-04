@@ -33,6 +33,7 @@ from mcp.server.lowlevel import Server
 
 from ..__version__ import __version__
 from ..tools import init_tools
+from .agent_tools import AGENT_TOOLS
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -44,6 +45,15 @@ logger = logging.getLogger(__name__)
 
 # Default tool set: broadly useful, excluding circular (mcp) and risky (subagent).
 DEFAULT_TOOLS = ["shell", "ipython", "save", "append", "read"]
+
+# Preset for coding-agent clients (Claude Code, Codex, Cursor): their own shell and
+# file tools already cover the default set, so expose what they cannot do.
+AGENT_PROFILE_TOOLS = ["ask_model", "search_chats"]
+
+PROFILES: dict[str, list[str]] = {
+    "default": DEFAULT_TOOLS,
+    "agent": AGENT_PROFILE_TOOLS,
+}
 
 # Tools that should never be exposed via MCP regardless of user request.
 _EXCLUDED_TOOLS = {"subagent", "mcp"}
@@ -201,7 +211,10 @@ class GptmeMCPServer:
                 from ..tools.shell import _shell_var as _shell_ctxvar
 
                 set_registry(hook_registry)
-                _shell_ctxvar.set(self._get_or_create_shell_session())
+                # Skip the shell for tools that never touch it: the agent-profile
+                # tools must not spawn a shell process.
+                if name not in AGENT_TOOLS:
+                    _shell_ctxvar.set(self._get_or_create_shell_session())
 
                 tool_use = ToolUse(tool=name, args=None, content=None, kwargs=kwargs)
                 with using_current_tool_use(tool_use):
@@ -270,7 +283,11 @@ class GptmeMCPServer:
         from ..hooks.registry import get_registry
 
         self._hook_registry = get_registry()
-        self._loaded_tools = init_tools(self._tool_names)
+        builtin = [t for t in self._tool_names if t not in AGENT_TOOLS]
+        self._loaded_tools = init_tools(builtin) if builtin else []
+        self._loaded_tools += [
+            AGENT_TOOLS[t] for t in self._tool_names if t in AGENT_TOOLS
+        ]
         logger.info(
             "Loaded tools: %s", [t.name for t in self._loaded_tools if t.execute]
         )

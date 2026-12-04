@@ -12,26 +12,88 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 
 if TYPE_CHECKING:
-    from ..config import MCPServerConfig
+    from ..config import Config, MCPServerConfig
 
 _REDACTED_VALUE = "***"
 
 
+# Server entries a ``/mcp load`` added or edited in memory, by identity: the
+# value is (entry, where an added one came from, whether an override edited it).
+# Holding the entry keeps its id from being reused.
+_session_entries: dict[int, tuple[MCPServerConfig, str | None, bool]] = {}
+
+
+def mark_session_entry(
+    server: MCPServerConfig, *, added_from: str | None = None, overridden: bool = False
+) -> None:
+    """Record that a load added ``server`` to a config layer or overrode fields."""
+    _, was_added_from, was_overridden = _session_entries.get(
+        id(server), (server, None, False)
+    )
+    _session_entries[id(server)] = (
+        server,
+        added_from or was_added_from,
+        overridden or was_overridden,
+    )
+
+
+def session_changes(server: MCPServerConfig) -> tuple[str | None, bool]:
+    """``(added_from, overridden)`` as recorded by :func:`mark_session_entry`."""
+    entry = _session_entries.get(id(server))
+    if entry is None or entry[0] is not server:
+        return None, False
+    return entry[1], entry[2]
+
+
+def server_sources(config: Config, name: str) -> list[str]:
+    """Return the config layers that define server ``name``, strongest first.
+
+    ``Config.mcp`` keeps the first entry it sees for a name (chat, then project,
+    then user) and drops the others whole, so the first layer listed supplied
+    every field and the rest were shadowed without any field merging.
+    """
+    from ..config.user import get_user_config_paths
+    from ..util import path_with_tilde
+
+    user_path = path_with_tilde(get_user_config_paths()[0])
+    layers = (
+        (config.chat, "chat config"),
+        (config.project, "project config (gptme.toml)"),
+        (config.user, f"user config ({user_path})"),
+    )
+    sources = []
+    for layer, label in layers:
+        if not (layer and layer.mcp):
+            continue
+        entry = next((s for s in layer.mcp.servers if s.name == name), None)
+        if entry is None:
+            continue
+        # never name a file for something it does not hold
+        added_from, overridden = session_changes(entry)
+        if added_from:
+            label = f"this session only, added from {added_from}"
+        if overridden:
+            label += ", changed by an earlier load override"
+        sources.append(label)
+    return sources
+
+
 def _redact_param_values(params: str) -> str:
-    """Mask every ``name=value`` value in a query or fragment string.
+    """Mask every value in a query or fragment string.
 
     Values are masked regardless of the parameter name: a credential can ride
     under any name (``?sig=``, ``?X-Amz-Signature=``), so redacting only a
     hardcoded set of "known" credential names would leave the rest exposed.
-    Names are kept so the target stays identifiable, and a malformed pair is
-    passed through verbatim.
+    Names are kept so the target stays identifiable. A part without ``=`` may be
+    the credential itself (``?token``), so it is masked whole.
     """
-    if not params:
-        return params
     redacted: list[str] = []
     for pair in params.split("&"):
         name, sep, _ = pair.partition("=")
-        redacted.append(f"{name}={_REDACTED_VALUE}" if sep else pair)
+        if sep:
+            redacted.append(f"{name}={_REDACTED_VALUE}")
+        else:
+            redacted.append(_REDACTED_VALUE if pair else pair)
     return "&".join(redacted)
 
 

@@ -352,6 +352,38 @@ class TestServerConfirmHook:
             current_conversation_id.reset(token1)
             current_session_id.reset(token2)
 
+    def test_failed_sse_publication_does_not_leak_pending(self, mock_tool_use):
+        """If add_event raises, the pending entry is removed (gptme/gptme#5163 item 10)."""
+        mock_session_mgr = MagicMock()
+        mock_session_mgr.add_event.side_effect = RuntimeError("sse down")
+
+        token1 = current_conversation_id.set("conv-123")
+        token2 = current_session_id.set("session-456")
+        try:
+            with (
+                patch(
+                    "gptme.hooks.server_confirm.check_auto_confirm",
+                    return_value=(False, None),
+                ),
+                patch.dict(
+                    "sys.modules",
+                    {
+                        "gptme.server.api_v2_sessions": MagicMock(
+                            SessionManager=mock_session_mgr
+                        ),
+                        "gptme.server.api_v2_common": MagicMock(),
+                    },
+                ),
+            ):
+                result = server_confirm_hook(mock_tool_use, preview="echo hello")
+
+            assert result.action == "skip"
+            with _lock:
+                assert _pending_confirmations == {}
+        finally:
+            current_conversation_id.reset(token1)
+            current_session_id.reset(token2)
+
     def test_handles_import_error_gracefully(self, mock_tool_use):
         """If server modules can't be imported, auto-confirm (not skip)."""
         token1 = current_conversation_id.set("conv-123")
@@ -394,3 +426,28 @@ class TestRegisterUnregister:
 
         register()
         unregister()
+
+
+class TestResolveHookConfirmation:
+    """The /tool/confirm endpoint calls resolve_hook_confirmation for every
+    Execute click, but the normal server flow confirms tools before the worker
+    runs, so no hook-based confirmation is pending. That must not be logged as
+    a warning (it misled debugging of gptme/gptme#5110)."""
+
+    def test_no_pending_hook_confirmation_is_silent(self, caplog):
+        pytest.importorskip("flask")  # gptme.server needs the server extra
+        from gptme.server.session_step import resolve_hook_confirmation
+
+        with caplog.at_level("WARNING"):
+            resolve_hook_confirmation("tool-not-hook-gated", "confirm")
+        assert "Pending confirmation not found" not in caplog.text
+
+    def test_pending_hook_confirmation_is_resolved(self, mock_tool_use):
+        pytest.importorskip("flask")  # gptme.server needs the server extra
+        from gptme.server.session_step import resolve_hook_confirmation
+
+        pending = register_pending("tool-hook-gated", mock_tool_use, None)
+        resolve_hook_confirmation("tool-hook-gated", "skip")
+        assert pending.event.is_set()
+        assert pending.result is not None
+        assert pending.result.action.value == "skip"

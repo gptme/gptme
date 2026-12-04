@@ -745,3 +745,23 @@ def test_metadata_link_directory_suffix_accepts_actual_directory(
         source / "metadata" / "content.md"
     ).read_bytes()
     assert installer.get_manifest().skills["demo"].version == "2"
+
+
+@pytest.mark.parametrize("existing", ["file", "directory", "nothing"])
+def test_symlinked_manifest_is_written_through(tmp_path: Path, existing: str) -> None:
+    store = tmp_path / "store"
+    target = store / "installed-skills.yaml"
+    if existing != "nothing":
+        store.mkdir()
+    if existing == "file":
+        target.write_text("version: '1'\nskills: {}\n")
+    link = installer.get_manifest_path()
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target)
+
+    ok, message = installer.install_skill(str(make_skill(tmp_path / "source")))
+
+    assert ok, message
+    assert link.is_symlink()
+    assert "demo" in installer.SkillManifest.load(target).skills
+    assert [p.name for p in store.iterdir()] == [target.name]

@@ -33,6 +33,7 @@ def clear_all_hooks():
 def _make_manager(logdir: Path) -> MagicMock:
     manager = MagicMock()
     manager.logdir = logdir
+    manager.workspace = logdir.parent
     return manager
 
 
@@ -150,6 +151,85 @@ def test_session_end_script_hook_runs_synchronously_with_metadata(tmp_path):
     assert kwargs["start_new_session"] is True
     assert kwargs["creationflags"] == 0
     process.wait.assert_called_once_with(timeout=17)
+
+
+@pytest.mark.parametrize(
+    ("project", "exists", "expected"),
+    [
+        (False, True, "conversation"),
+        (True, True, "startup"),
+        (False, False, "startup"),
+    ],
+)
+def test_session_end_hook_workspace_with_many_conversations(
+    tmp_path, project, exists, expected
+):
+    """User hooks follow the conversation; project hooks stay where approved (#5163)."""
+    startup, conversation = tmp_path / "startup", tmp_path / "conversation"
+    startup.mkdir()
+    if exists:
+        conversation.mkdir()
+    logdir = tmp_path / "log"
+    ChatConfig(_logdir=logdir, model="openai/gpt-5.4", workspace=startup).save()
+    out = tmp_path / "out"
+    hooks = [
+        ScriptHookConfig(
+            event="session.end",
+            command=f'"{sys.executable}" -c "import os; '
+            f"open('{out.as_posix()}', 'w').write("
+            "os.getcwd() + chr(10) + os.environ['GPTME_WORKSPACE'])\"",
+        )
+    ]
+    if project:
+        register_script_hooks([], startup, hooks)
+    else:
+        register_script_hooks(hooks, startup)
+
+    manager = _make_manager(logdir)
+    manager.workspace = conversation
+    list(trigger_hook(HookType.SESSION_END, manager=manager))
+
+    cwd, env_workspace = out.read_text().splitlines()
+    assert Path(cwd).resolve() == startup.resolve()
+    assert Path(env_workspace) == tmp_path / expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f'"{sys.executable}" scripts/save.py',
+        pytest.param(
+            "./scripts/save.py",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="POSIX shebang"),
+        ),
+    ],
+)
+def test_user_session_end_hook_does_not_execute_conversation_script(tmp_path, command):
+    startup, conversation = tmp_path / "startup", tmp_path / "conversation"
+    out = tmp_path / "out"
+    for directory, label in [(startup, "startup"), (conversation, "conversation")]:
+        scripts = directory / "scripts"
+        scripts.mkdir(parents=True)
+        script = scripts / "save.py"
+        script.write_text(
+            f"#!{sys.executable}\nimport os\n"
+            f"open({str(out)!r}, 'w').write({label!r} + '\\n' + "
+            "os.environ['GPTME_WORKSPACE'])\n"
+        )
+        script.chmod(0o755)
+    logdir = tmp_path / "log"
+    ChatConfig(_logdir=logdir, model="openai/gpt-5.4", workspace=conversation).save()
+    register_script_hooks(
+        [ScriptHookConfig(event="session.end", command=command)], startup
+    )
+    manager = _make_manager(logdir)
+    manager.workspace = conversation
+
+    list(trigger_hook(HookType.SESSION_END, manager=manager))
+
+    selected, env_workspace = out.read_text().splitlines()
+    assert selected == "startup"
+    assert Path(env_workspace) == conversation
 
 
 def test_session_end_script_hook_reads_model_switch_at_trigger_time(tmp_path):
@@ -396,3 +476,182 @@ def test_windows_timeout_kills_and_drains_process(tmp_path, caplog):
 def test_script_hook_config_rejects_unsafe_values(data, message):
     with pytest.raises(ValueError, match=message):
         ScriptHookConfig(**data)
+
+
+def _wait_for_popen(mock_popen, timeout: float = 5.0) -> None:
+    """Turn-blocked hooks run asynchronously; wait for the Popen call."""
+    deadline = time.monotonic() + timeout
+    while not mock_popen.called and time.monotonic() < deadline:
+        time.sleep(0.01)
+    mock_popen.assert_called_once()
+
+
+def test_turn_blocked_script_hook_receives_payload_env(tmp_path, monkeypatch):
+    from gptme.hooks.types import TurnBlockedData
+
+    monkeypatch.setattr("gptme.util.workspace.current_workspace", lambda: tmp_path)
+    register_script_hooks(
+        [ScriptHookConfig(event="turn.blocked", command="echo notify")], tmp_path
+    )
+
+    with patch("gptme.hooks.script.subprocess.Popen") as mock_popen:
+        mock_popen.return_value.wait.return_value = 0
+        mock_popen.return_value.returncode = 0
+        list(
+            trigger_hook(
+                HookType.TURN_BLOCKED,
+                TurnBlockedData(
+                    kind="confirmation",
+                    summary="Approve shell execution",
+                    tool="shell",
+                ),
+            )
+        )
+        _wait_for_popen(mock_popen)
+
+    registered = get_hooks(HookType.TURN_BLOCKED)
+    assert len(registered) == 1
+    kwargs = mock_popen.call_args.kwargs
+    assert kwargs["cwd"] == tmp_path
+    assert kwargs["env"]["GPTME_HOOK_EVENT"] == "turn.blocked"
+    assert kwargs["env"]["GPTME_WORKSPACE"] == str(tmp_path)
+    assert kwargs["env"]["GPTME_TURN_BLOCKED_KIND"] == "confirmation"
+    assert kwargs["env"]["GPTME_TURN_BLOCKED_SUMMARY"] == "Approve shell execution"
+    assert kwargs["env"]["GPTME_TURN_BLOCKED_TOOL"] == "shell"
+    # Observation events carry no logdir/model.
+    assert "GPTME_LOGDIR" not in kwargs["env"]
+    assert "GPTME_MODEL" not in kwargs["env"]
+
+
+def test_turn_blocked_script_hook_registers_async(tmp_path):
+    register_script_hooks(
+        [ScriptHookConfig(event="turn.blocked", command="echo notify")], tmp_path
+    )
+
+    registered = get_hooks(HookType.TURN_BLOCKED)
+    assert len(registered) == 1
+    # A slow notification must not delay the human prompt.
+    assert registered[0].async_mode is True
+
+
+def test_turn_blocked_script_hook_omits_tool_env_when_absent(tmp_path, monkeypatch):
+    from gptme.hooks.types import TurnBlockedData
+
+    monkeypatch.setattr("gptme.util.workspace.current_workspace", lambda: tmp_path)
+    register_script_hooks(
+        [ScriptHookConfig(event="turn.blocked", command="echo notify")], tmp_path
+    )
+
+    with patch("gptme.hooks.script.subprocess.Popen") as mock_popen:
+        mock_popen.return_value.wait.return_value = 0
+        mock_popen.return_value.returncode = 0
+        list(
+            trigger_hook(
+                HookType.TURN_BLOCKED,
+                TurnBlockedData(kind="elicitation", summary="Pick an option"),
+            )
+        )
+        _wait_for_popen(mock_popen)
+
+    env = mock_popen.call_args.kwargs["env"]
+    assert env["GPTME_TURN_BLOCKED_KIND"] == "elicitation"
+    assert "GPTME_TURN_BLOCKED_TOOL" not in env
+
+
+def test_turn_blocked_script_hook_clears_inherited_tool_env(tmp_path, monkeypatch):
+    from gptme.hooks.types import TurnBlockedData
+
+    monkeypatch.setattr("gptme.util.workspace.current_workspace", lambda: tmp_path)
+    monkeypatch.setenv("GPTME_TURN_BLOCKED_TOOL", "parent-tool")
+    register_script_hooks(
+        [ScriptHookConfig(event="turn.blocked", command="echo notify")], tmp_path
+    )
+
+    with patch("gptme.hooks.script.subprocess.Popen") as mock_popen:
+        mock_popen.return_value.wait.return_value = 0
+        mock_popen.return_value.returncode = 0
+        list(
+            trigger_hook(
+                HookType.TURN_BLOCKED,
+                TurnBlockedData(kind="elicitation", summary="Pick an option"),
+            )
+        )
+        _wait_for_popen(mock_popen)
+
+    env = mock_popen.call_args.kwargs["env"]
+    assert "GPTME_TURN_BLOCKED_TOOL" not in env
+
+
+def test_turn_blocked_script_hook_uses_registered_workspace(tmp_path, monkeypatch):
+    from gptme.hooks.types import TurnBlockedData
+
+    # The shell has cd-ed elsewhere; the hook must still run from the workspace.
+    monkeypatch.setattr(
+        "gptme.util.workspace.current_workspace", lambda: tmp_path / "subdir"
+    )
+    register_script_hooks(
+        [ScriptHookConfig(event="turn.blocked", command="echo notify")], tmp_path
+    )
+
+    with patch("gptme.hooks.script.subprocess.Popen") as mock_popen:
+        mock_popen.return_value.wait.return_value = 0
+        mock_popen.return_value.returncode = 0
+        list(
+            trigger_hook(
+                HookType.TURN_BLOCKED,
+                TurnBlockedData(kind="confirmation", summary="Approve"),
+            )
+        )
+        _wait_for_popen(mock_popen)
+
+    kwargs = mock_popen.call_args.kwargs
+    assert kwargs["cwd"] == tmp_path
+    assert kwargs["env"]["GPTME_WORKSPACE"] == str(tmp_path)
+
+
+def test_turn_blocked_script_hook_disconnects_stdin(tmp_path, monkeypatch):
+    from gptme.hooks.types import TurnBlockedData
+
+    monkeypatch.setattr("gptme.util.workspace.current_workspace", lambda: tmp_path)
+    register_script_hooks(
+        [ScriptHookConfig(event="turn.blocked", command="cat")], tmp_path
+    )
+
+    with patch("gptme.hooks.script.subprocess.Popen") as mock_popen:
+        mock_popen.return_value.wait.return_value = 0
+        mock_popen.return_value.returncode = 0
+        list(
+            trigger_hook(
+                HookType.TURN_BLOCKED,
+                TurnBlockedData(kind="confirmation", summary="Approve"),
+            )
+        )
+        _wait_for_popen(mock_popen)
+
+    # The notification must not consume the answer meant for the human prompt.
+    assert mock_popen.call_args.kwargs["stdin"] is subprocess.DEVNULL
+
+
+def test_turn_blocked_script_hook_sanitizes_summary(tmp_path, monkeypatch):
+    from gptme.hooks.types import TurnBlockedData
+
+    monkeypatch.setattr("gptme.util.workspace.current_workspace", lambda: tmp_path)
+    register_script_hooks(
+        [ScriptHookConfig(event="turn.blocked", command="echo notify")], tmp_path
+    )
+
+    with patch("gptme.hooks.script.subprocess.Popen") as mock_popen:
+        mock_popen.return_value.wait.return_value = 0
+        mock_popen.return_value.returncode = 0
+        list(
+            trigger_hook(
+                HookType.TURN_BLOCKED,
+                TurnBlockedData(kind="elicitation", summary="a\x00b" + "x" * 10_000),
+            )
+        )
+        _wait_for_popen(mock_popen)
+
+    summary = mock_popen.call_args.kwargs["env"]["GPTME_TURN_BLOCKED_SUMMARY"]
+    assert "\x00" not in summary
+    assert summary.startswith("ab")
+    assert len(summary) <= 4096

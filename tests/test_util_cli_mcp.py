@@ -1,5 +1,6 @@
 """Tests for the MCP-related gptme-util CLI commands."""
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -188,6 +189,149 @@ class TestMCPList:
         assert result.exit_code == 0
         assert "5 tools available" in result.output
         assert "+2 more" in result.output  # Shows first 3, then "+2 more"
+
+    def test_list_json_empty(self, mock_config, mock_mcp_client):
+        """JSON listing with no servers is empty arrays, not a status string."""
+        runner = CliRunner()
+        result = runner.invoke(main, ["mcp", "list", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data == {"enabled": True, "servers": [], "imported": []}
+        mock_mcp_client.connect.assert_not_called()
+
+    def test_list_json_configured_and_imported(
+        self, mock_config, mock_mcp_client, mocker
+    ):
+        """JSON listing includes both origins and does not connect."""
+        from gptme.config import MCPServerConfig
+        from gptme.mcp.imports import ImportedServer
+
+        server = Mock()
+        server.name = "local-fs"
+        server.enabled = True
+        server.is_http = False
+        mock_config.mcp.servers = [server]
+
+        imported = ImportedServer(
+            config=MCPServerConfig(
+                name="roam",
+                enabled=False,
+                command="npx",
+                args=["-y", "mcp-roam"],
+                env={"ROAM_TOKEN": "supersecret-token-value"},
+                url="https://user:hunter2@example.com/mcp",
+            ),
+            client="claude-code",
+            source="Claude Code (user, ~/.claude.json)",
+        )
+        mocker.patch("gptme.cli.cmd_mcp.get_imported_servers", return_value=[imported])
+
+        runner = CliRunner()
+        result = runner.invoke(main, ["mcp", "list", "--json"])
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["enabled"] is True
+        assert data["servers"] == [
+            {
+                "name": "local-fs",
+                "type": "stdio",
+                "enabled": True,
+                "origin": "configured",
+                "sources": [],
+            }
+        ]
+        assert data["imported"] == [
+            {
+                "name": "roam",
+                "type": "http",
+                "origin": "imported",
+                "client": "claude-code",
+                "source": "Claude Code (user, ~/.claude.json)",
+            }
+        ]
+        blob = result.output
+        assert "supersecret-token-value" not in blob
+        assert "hunter2" not in blob
+        assert "npx" not in blob
+        assert "mcp-roam" not in blob
+        assert "example.com" not in blob
+        mock_mcp_client.connect.assert_not_called()
+
+    def test_list_json_when_mcp_disabled(self, mock_config, mock_mcp_client, mocker):
+        """Disabled MCP still lists imported servers in JSON."""
+        from gptme.config import MCPServerConfig
+        from gptme.mcp.imports import ImportedServer
+
+        mock_config.mcp.enabled = False
+        mocker.patch(
+            "gptme.cli.cmd_mcp.get_imported_servers",
+            return_value=[
+                ImportedServer(
+                    config=MCPServerConfig(name="roam", command="roam-mcp"),
+                    client="codex",
+                    source="Codex (~/.codex/config.toml)",
+                )
+            ],
+        )
+        runner = CliRunner()
+        result = runner.invoke(main, ["mcp", "list", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["enabled"] is False
+        assert data["imported"][0]["name"] == "roam"
+        assert data["imported"][0]["client"] == "codex"
+        mock_mcp_client.connect.assert_not_called()
+
+    def test_list_text_when_mcp_disabled_with_imports(
+        self, mock_config, mock_mcp_client, mocker
+    ):
+        """The non-JSON listing still shows imported servers when MCP is off."""
+        from gptme.config import MCPServerConfig
+        from gptme.mcp.imports import ImportedServer
+
+        mock_config.mcp.enabled = False
+        mocker.patch(
+            "gptme.cli.cmd_mcp.get_imported_servers",
+            return_value=[
+                ImportedServer(
+                    config=MCPServerConfig(name="roam", command="roam-mcp"),
+                    client="codex",
+                    source="Codex (~/.codex/config.toml)",
+                )
+            ],
+        )
+        runner = CliRunner()
+        result = runner.invoke(main, ["mcp", "list"])
+        assert result.exit_code == 0
+        assert "MCP is disabled" in result.output
+        assert "1 server(s) available from other MCP clients" in result.output
+        assert "roam" in result.output
+        mock_mcp_client.connect.assert_not_called()
+
+    def test_list_text_no_configured_with_imports(
+        self, mock_config, mock_mcp_client, mocker
+    ):
+        """The non-JSON listing shows imported servers with none configured."""
+        from gptme.config import MCPServerConfig
+        from gptme.mcp.imports import ImportedServer
+
+        mock_config.mcp.servers = []
+        mocker.patch(
+            "gptme.cli.cmd_mcp.get_imported_servers",
+            return_value=[
+                ImportedServer(
+                    config=MCPServerConfig(name="roam", command="roam-mcp"),
+                    client="codex",
+                    source="Codex (~/.codex/config.toml)",
+                )
+            ],
+        )
+        runner = CliRunner()
+        result = runner.invoke(main, ["mcp", "list"])
+        assert result.exit_code == 0
+        assert "No MCP servers configured" in result.output
+        assert "1 server(s) available from other MCP clients" in result.output
+        mock_mcp_client.connect.assert_not_called()
 
 
 class TestMCPTest:
@@ -614,6 +758,20 @@ class TestMCPServe:
             tool_names=["shell", "ipython"], workspace=None
         )
 
+    def test_serve_with_agent_profile(self, mocker):
+        """Test that --profile agent exposes the coding-agent tool set."""
+        mock_server = Mock()
+        mock_create = mocker.patch(
+            "gptme.mcp.server.GptmeMCPServer", return_value=mock_server
+        )
+
+        runner = CliRunner()
+        result = runner.invoke(main, ["mcp", "serve", "--profile", "agent"])
+        assert result.exit_code == 0
+        mock_create.assert_called_once_with(
+            tool_names=["ask_model", "search_chats"], workspace=None
+        )
+
     def test_serve_with_workspace(self, mocker, tmp_path):
         """Test that --workspace is passed to the server."""
         mock_server = Mock()
@@ -849,5 +1007,14 @@ def test_redact_url_is_shared_with_display_target() -> None:
 
     url = "https://user:pw@example.com/mcp?token=abc#frag=xyz"
     assert redact_url(url) == "https://example.com/mcp?token=***#frag=***"
+    # a part without "=" may be the credential itself
+    assert (
+        redact_url("https://example.com/mcp?sekrit#sekrit")
+        == "https://example.com/mcp?***#***"
+    )
+    assert (
+        redact_url("https://example.com/mcp?a=1&sekrit")
+        == "https://example.com/mcp?a=***&***"
+    )
     assert redact_url(None) == ""
     assert redact_url("https://[::1/mcp") == "<unparseable URL>"

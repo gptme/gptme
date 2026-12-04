@@ -201,31 +201,39 @@ Current mechanisms — they share primitives but **not one transport**:
 | Peer mail | other process → `prompt_queue.py` (`prompt-queue.jsonl`, flock) | yes | **yes, by polling**: `_run_peer_wake_check` every `_PEER_WAKE_INTERVAL = 2.0` s → `request_peer_wake` |
 | Watch event | in-process queue | no (re-queued on failed wake) | yes, `request_watch_wake`; retried at step end by `retry_deferred_watch_wakes` |
 | Subagent completion | in-process queue + `notification_ready.signal` | no | yes, via `request_watch_wake` (`subagent/hooks.py:348`) |
-| Shell background job completion | `shell_background._completion_queue` + condition | no | yes, via `request_shell_wake` for the originating server session and branch |
+| Shell background job completion | `shell_background._completion_queue` + condition | no | yes, via `request_shell_wake` for the originating session and branch; retried at step end |
 | Progress | in-process queue, drained into the next wake | no | rides along; never wakes by itself |
 
-Shell job exit queues a completion and requests admission for the originating server
-session and branch. The existing server reservation and dispatcher start one idle step,
-which receives the result in `STEP_PRE`. Busy, interrupted, ACP-owned, and opted-out
-sessions leave the completion queued for a later step on its branch. The CLI waits
-on the job condition in `LOOP_CONTINUE`.
+**Historical audit finding — shell-background completion had no idle wake.** Before
+this fix, `_notify_completion` only queued the completion and notified a condition;
+`retry_deferred_watch_wakes` drained watch events and subagent completions, not shell
+jobs. An idle server conversation therefore waited for an unrelated step to receive
+a finished job's result. The original characterization test reproduced that gap with
+a real `printf` job; it has been replaced by
+`tests/test_wake_admission_matrix.py::test_shell_background_completion_wakes_idle_conversation`,
+which verifies the corrected behaviour below.
 
-`tests/test_wake_admission_matrix.py::test_shell_background_completion_wake`
-runs a real shell job with the server step dispatcher stubbed and exercises
-branch-scoped delivery, admission policy, and duplicate completion signals.
+**Fixed** (third pass, with origin scoping): `_notify_completion` queues a result
+once and requests admission for the server session and branch that launched the job.
+`wake_server_for_completed_jobs` claims and persists admitted results through
+`request_shell_wake`. Busy, interrupted, ACP-owned, and opted-out sessions keep the
+result queued for a later step on its branch. `retry_deferred_watch_wakes` retries shell
+wakes at step end, after watch and subagent work. A new session does not inherit an
+older session's wake. CLI and thread-mode subagent jobs keep their condition and
+LOOP_CONTINUE path. The matrix covers origin selection, busy retry, no duplicate
+delivery, and the no-session case. A step ending between a failed wake's claim and
+its requeue can still leave a completion queued until the next step or wake.
 
-Watch, peer, and shell wakes share `_conversation_busy` and `_dispatch_reserved_step`.
-All three defer to ACP when it owns the conversation's runtime and input cursor.
-`session.interrupted` suppresses peer and shell wakes. **`request_watch_wake` clears it**
-(`session.interrupted = False` at reservation), so a subagent completion or watch event
-restarts a conversation the user stopped. Pinned by
+Watch, peer, and shell wakes share `_conversation_busy` and `_dispatch_reserved_step`,
+and all three defer when ACP owns a conversation's input cursor. `session.interrupted`
+suppresses peer and shell wakes. **`request_watch_wake` does not check it and clears it**
+at reservation, so a subagent completion or watch event can restart a user-stopped
+conversation. That difference is pinned by
 `test_interrupted_watch_wake_restarts_conversation_today` next to
-`test_interrupted_peer_wake_leaves_conversation_stopped`. Whether that is intended (a
-finished child is something the user asked for) is a maintainer decision; either way the
-unified admission step of §5.1 must make it one explicit rule per `kind` rather than two
-code paths that drifted.
+`test_interrupted_peer_wake_leaves_conversation_stopped`. The unified admission step
+of §5.1 must make this policy explicit per event kind.
 
-The idle/busy/ACP/interrupted matrix for peer and watch wakes is exercised against the
+The idle/busy/ACP/interrupted matrix for peer, watch, and shell wakes is exercised against the
 real `SessionManager` (dispatcher and config mocked) in
 `tests/test_wake_admission_matrix.py`; run it with
 `pytest tests/test_wake_admission_matrix.py`.
@@ -262,8 +270,8 @@ Split **enqueue** from **doorbell** from **admission**:
 
 The existing code already does steps 1, 3 (partially) and 4 (persist-then-drain with a
 documented "True even if dispatch failed" rule to avoid duplicate replay). What is
-missing is the `event_id` ack/dedup, the unified `kind`, and job-completion
-participation.
+missing is the `event_id` ack/dedup and the unified `kind`; job completion now
+participates in the in-process doorbell (§5).
 
 ### 5.2 Cross-harness adapters (design only; not implemented, not verified live)
 
@@ -308,7 +316,8 @@ payoff; the in-tree deletion is modest.
 
 **Stage it:**
 
-1. **Now:** land #5059 (decoupling + hostile-host-cwd regression coverage).
+1. **Now:** land #5059 (decoupling + hostile-host-cwd regression coverage). The
+   shell-background idle-wake gap (§5) is fixed independently; it needed no worker.
 2. **Prototype in-tree behind an opt-in flag** (e.g. `GPTME_SERVER_WORKERS=1`): lazy
    `spawn` worker per conversation, JSON-lines contract of §4, `LogManager` lock as the
    lease, process-group supervision, host-side admission unchanged. Start with the
@@ -328,9 +337,11 @@ host today and would have to be re-homed or proxied — see gaps).
 * Prototype exec's code strings; it does **not** run real gptme tools, an LLM turn, or a
   third-party plugin end to end. The `open`/`Path.exists`/`subprocess`/native-`getcwd`
   isolation result is real, but "plugin unmodified" was demonstrated with a stand-in.
-* The wake admission tests (§5, `tests/test_wake_admission_matrix.py`) stub the step
-  dispatcher for peer, watch, and shell completion wakes. A live server run and
-  delivery across the proposed worker process boundary remain untested (§5.1).
+* Peer/watch wake during busy/idle/ACP/interrupted states and shell-job idle/busy
+  delivery are now demonstrated against the real admission code (§5,
+  `tests/test_wake_admission_matrix.py`), with the step dispatcher mocked. Still not
+  demonstrated: those events crossing a *process* boundary into a worker, and a live
+  server run. §5.1 remains a design.
 * Host-resident state that does not obviously survive a process boundary and needs an
   owner decision: browser tool thread, MCP client connections, `watch` registrations,
   subagent execution (not audited in this pass whether children run as threads of the parent; that decides whether they stay inside the parent's worker).

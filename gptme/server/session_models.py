@@ -5,6 +5,7 @@ execution logic and Flask route handlers.
 """
 
 import logging
+import sys
 import threading
 import uuid
 from collections import defaultdict
@@ -24,7 +25,6 @@ from .api_v2_common import EventType
 if TYPE_CHECKING:
     from ..config import ChatConfig
     from ..logmanager import LogManager
-    from ..tools.shell_background import BackgroundJob
     from .acp_session_runtime import AcpSessionRuntime
 
 logger = logging.getLogger(__name__)
@@ -90,6 +90,11 @@ class ToolExecution:
     temperature: float | None = None
     top_p: float | None = None
     workspace: Path | None = None
+    # Generation epoch this tool belongs to. The continuation election only
+    # waits for outstanding tools from its own epoch: a tool queued before a
+    # newer turn must not block that turn's reply, and a stale tool must not
+    # start one.
+    step_seq: int | None = None
 
     def __post_init__(self) -> None:
         if self.tooluse.tool == "memory":
@@ -98,6 +103,10 @@ class ToolExecution:
             self.tooluse = prepare_pending_memory(
                 self.tooluse, workspace=self.workspace
             )
+        elif self.tooluse.tool == "mcp":
+            from ..tools.mcp import prepare_pending_mcp
+
+            self.tooluse = prepare_pending_mcp(self.tooluse)
 
     def to_pending_dict(self) -> dict:
         """One approval payload for initial detection, rerun and reconnect."""
@@ -114,6 +123,20 @@ class ToolExecution:
             "tooluse": tooluse,
             "auto_confirm": self.auto_confirm,
         }
+
+
+@dataclass
+class PendingToolContinuation:
+    """Deferred per-branch tool continuation waiting for the conversation to go idle."""
+
+    session: "ConversationSession"
+    model: str
+    workspace: Path
+    branch: str
+    step_seq: int
+    max_tokens: int | None = None
+    temperature: float | None = None
+    top_p: float | None = None
 
 
 @dataclass
@@ -152,10 +175,28 @@ class ConversationSession(BaseSession):
     events: list[EventType] = field(default_factory=list)
     _events_offset: int = 0  # number of events trimmed from front of list
     pending_tools: dict[str, ToolExecution] = field(default_factory=dict)
+    # Saved reply whose calls are not registered yet (post-generation hooks and
+    # auto-naming may block). Guard with step_lock, like reply commit/registration.
+    _unregistered_tool_branch: str | None = None
+    # Identity of the generated native-call reply on each branch. Hooks can add
+    # their own assistant messages before registration, so log position is not
+    # reply identity. Retain across failed cleanup retries; retire once the
+    # current batch drains or cleanup succeeds.
+    _tool_reply_timestamps: dict[str, datetime] = field(default_factory=dict)
+    # Failed interrupt cleanup outlives pending/finished workers. Retry via
+    # interrupt before allowing another generation into the conversation.
+    _failed_cleanup_branches: set[str] = field(default_factory=set)
     # Tools that have been popped from pending_tools but not yet written their
     # results. Used to prevent the continuation step from starting before all
     # concurrent tool threads have finished writing.
     _executing_tools: set[str] = field(default_factory=set)
+    # Epoch each executing tool was queued under (see ToolExecution.step_seq).
+    # Guard with conversation_lock, alongside _executing_tools.
+    _executing_tool_epochs: dict[str, int] = field(default_factory=dict)
+    # Log branch of each claimed tool, so an interrupt can answer its call.
+    _executing_tool_branches: dict[str, str] = field(default_factory=dict)
+    # Claimed tools revoked by an interrupt, which already answered their call.
+    _revoked_tools: set[str] = field(default_factory=set)
     # Bounded, conversation-local approval receipts. Guard with conversation_lock;
     # duplicates must not schedule another worker or masquerade as missing tools.
     handled_tools: dict[str, None] = field(default_factory=dict)
@@ -221,6 +262,7 @@ class ConversationSession(BaseSession):
     # ACP-backed subprocess session (opt-in via use_acp=True in step request)
     use_acp: bool = False
     acp_runtime: "AcpSessionRuntime | None" = field(default=None, repr=False)
+    acp_send_history: bool = False
     # Index of the last user message processed through ACP mode.
     # Prevents duplicate /step calls from re-sending the same user message.
     acp_last_user_msg_index: int = -1
@@ -272,7 +314,8 @@ class ConversationSession(BaseSession):
     @property
     def events_count(self) -> int:
         """Absolute event count (including trimmed events)."""
-        return self._events_offset + len(self.events)
+        with self._events_lock:
+            return self._events_offset + len(self.events)
 
     def get_events_since(self, abs_index: int) -> list[EventType]:
         """Get events from an absolute index (accounting for trimmed events)."""
@@ -335,6 +378,13 @@ class SessionManager:
     # Slash commands may perform slow LLM/tool work outside the conversation lock.
     # This reservation keeps generation and mutations from racing that work.
     _active_commands: set[str] = set()
+    # Deferred per-branch tool continuations waiting for another active session,
+    # tool, or command on the same conversation to finish. Keyed by
+    # conversation_id -> branch so same-branch completions coalesce while
+    # distinct branches keep their follow-up replies.
+    _pending_continuations: dict[str, dict[str, PendingToolContinuation]] = defaultdict(
+        dict
+    )
     _lock = threading.Lock()
     # Captured at server startup / default-model persist so background
     # watch-wake threads can resolve a model without Flask request context
@@ -382,7 +432,10 @@ class SessionManager:
         # stays asleep until the next manual step. Never let a retry failure
         # surface through the command finally-block.
         try:
-            cls.retry_deferred_watch_wakes(conversation_id)
+            from .session_step import _drain_pending_tool_continuations
+
+            if not _drain_pending_tool_continuations(conversation_id):
+                cls.retry_deferred_watch_wakes(conversation_id)
         except Exception:
             logger.warning(
                 "Could not retry deferred watch wakes after command release for %s",
@@ -475,6 +528,84 @@ class SessionManager:
         )
 
     @classmethod
+    def conversation_executing_tools(cls, conversation_id: str) -> bool:
+        """Return whether any session for the conversation is executing a tool."""
+        return any(
+            session._executing_tools
+            for session in cls.get_sessions_for_conversation(conversation_id)
+        )
+
+    @classmethod
+    def conversation_executing_current_tools(cls, conversation_id: str) -> bool:
+        """Return whether a tool that can still start a reply is executing.
+
+        Reply reservations and new messages wait only on these. A tool from an
+        older epoch was revoked by an interrupt: it never elects a reply and may
+        be hung. Edits, deletes, forks and config updates use
+        ``conversation_executing_tools``, which also waits for revoked tools. A tool without an epoch is not yet claimed by
+        its worker and counts as current. Caller holds ``conversation_lock``.
+        """
+        return any(
+            session._executing_tool_epochs.get(tool_id, session.step_seq)
+            == session.step_seq
+            for session in cls.get_sessions_for_conversation(conversation_id)
+            for tool_id in list(session._executing_tools)
+        )
+
+    @classmethod
+    def queue_tool_continuation(
+        cls, conversation_id: str, continuation: PendingToolContinuation
+    ) -> None:
+        """Queue a deferred tool continuation for ``continuation.branch``."""
+        with cls._lock:
+            cls._pending_continuations[conversation_id][continuation.branch] = (
+                continuation
+            )
+
+    @classmethod
+    def clear_pending_continuations(
+        cls, conversation_id: str, branch: str | None = None
+    ) -> None:
+        """Drop queued tool continuations for a conversation (or a single branch)."""
+        with cls._lock:
+            if branch is None:
+                cls._pending_continuations.pop(conversation_id, None)
+                return
+            per_branch = cls._pending_continuations.get(conversation_id)
+            if per_branch is not None:
+                per_branch.pop(branch, None)
+                if not per_branch:
+                    cls._pending_continuations.pop(conversation_id, None)
+
+    @classmethod
+    def pop_pending_continuation(
+        cls, conversation_id: str
+    ) -> PendingToolContinuation | None:
+        """Pop the oldest queued per-branch continuation for ``conversation_id``."""
+        with cls._lock:
+            per_branch = cls._pending_continuations.get(conversation_id)
+            if not per_branch:
+                return None
+            branch, continuation = next(iter(per_branch.items()))
+            del per_branch[branch]
+            if not per_branch:
+                cls._pending_continuations.pop(conversation_id, None)
+            return continuation
+
+    @classmethod
+    def _drop_session_pending_continuations_locked(
+        cls, conversation_id: str, session: ConversationSession
+    ) -> None:
+        """Drop queued continuations owned by ``session``; caller holds ``_lock``."""
+        per_branch = cls._pending_continuations.get(conversation_id)
+        if per_branch is None:
+            return
+        for br in [b for b, cont in per_branch.items() if cont.session is session]:
+            del per_branch[br]
+        if not per_branch:
+            cls._pending_continuations.pop(conversation_id, None)
+
+    @classmethod
     def add_event(cls, conversation_id: str, event: EventType) -> None:
         """Add an event to all sessions for a conversation."""
         sessions = cls.get_sessions_for_conversation(conversation_id)
@@ -482,6 +613,14 @@ class SessionManager:
             session.append_event(event)
             session.touch()
             session.event_flag.set()
+
+    @classmethod
+    def conversation_pending_call_cleanup(cls, conversation_id: str) -> bool:
+        """Whether saved native calls still need interruption results."""
+        return any(
+            item._unregistered_tool_branch is not None or item._failed_cleanup_branches
+            for item in cls.get_sessions_for_conversation(conversation_id)
+        )
 
     @classmethod
     def _conversation_busy(
@@ -495,6 +634,7 @@ class SessionManager:
         return (
             cls.conversation_generating(conversation_id)
             or cls.command_is_active(conversation_id)
+            or cls.conversation_pending_call_cleanup(conversation_id)
             or any(item.pending_tools or item._executing_tools for item in sessions)
         )
 
@@ -513,10 +653,12 @@ class SessionManager:
     ) -> bool:
         """Dispatch a step already reserved by a wake path.
 
-        Returns True once a wake has been admitted, even if dispatch fails.
-        Watch and peer inputs have already been persisted at that point, so
-        returning False would allow them to be requeued and duplicated. Shell
-        completions stay queued until STEP_PRE.
+        Shared by the watch and peer wakes so the dispatch block cannot
+        drift. Returns True whenever the message was persisted, even if the
+        dispatch failed: a False would let the caller drain-and-requeue the
+        same event and duplicate it. On dispatch failure the reservation is
+        released and clients receive an explicit error requiring a manual step;
+        persisted inputs are not automatically replayed by the queue poller.
         A peer reservation pin bridges removal until the worker pins ownership.
         """
         from .session_step import _start_step_thread
@@ -535,7 +677,7 @@ class SessionManager:
             )
             if not started:
                 logger.warning(
-                    "%s wake for %s was reserved but dispatch did not start",
+                    "%s wake persisted for %s but dispatch did not start",
                     source,
                     conversation_id,
                 )
@@ -548,7 +690,7 @@ class SessionManager:
             return True
         except Exception:
             logger.warning(
-                "%s wake for %s was reserved but dispatch failed",
+                "%s wake persisted for %s but dispatch failed",
                 source,
                 conversation_id,
                 exc_info=True,
@@ -589,74 +731,96 @@ class SessionManager:
         return cls._request_event_wake(conversation_id, message, branch=branch)
 
     @classmethod
-    def request_shell_wake(cls, job: "BackgroundJob") -> bool:
-        """Reserve an idle step to deliver the queued shell job in STEP_PRE."""
-        if job.conversation_id is None or job.server_branch is None:
-            return False
+    def request_shell_wake(
+        cls,
+        conversation_id: str,
+        message: Message,
+        *,
+        branch: str,
+        session_id: str,
+    ) -> bool:
+        """Persist a shell completion and wake only its originating session."""
         return cls._request_event_wake(
-            job.conversation_id, job, branch=job.server_branch
+            conversation_id, message, branch=branch, shell_session_id=session_id
         )
 
     @classmethod
     def _request_event_wake(
         cls,
         conversation_id: str,
-        event: "Message | BackgroundJob",
+        message: Message,
         *,
         branch: str,
+        shell_session_id: str | None = None,
     ) -> bool:
         from ..config import ChatConfig
         from ..dirs import get_logs_dir
 
-        shell_job = None if isinstance(event, Message) else event
         with cls.conversation_lock(conversation_id):
             sessions = cls.get_sessions_for_conversation(conversation_id)
             if not sessions:
                 return False
-            session: ConversationSession | None
-            if shell_job is None:
+            if shell_session_id is None:
                 session = max(sessions, key=lambda item: item.last_activity)
             else:
-                session = next(
-                    (
-                        item
-                        for item in sessions
-                        if item.id == shell_job.server_session_id
-                    ),
-                    None,
+                origin = next(
+                    (item for item in sessions if item.id == shell_session_id), None
                 )
-            if session is None:
-                return False
+                if origin is None:
+                    return False
+                session = origin
             with session.step_lock:
                 if cls._conversation_busy(conversation_id, sessions):
                     return False
-                # ACP owns the conversation's input and runtime, even when
-                # there are also plain observer sessions.
+                # Same ACP ownership rule as peer wake: the wake dispatches an
+                # in-process step, which must not answer a conversation whose
+                # input cursor and runtime an ACP session owns. Ownership is
+                # per conversation, so a newer plain observer does not release
+                # it. Returning False leaves the event queued, not lost.
                 if any(item.use_acp for item in sessions):
                     return False
-                # Shell completions wait for a later step after an explicit
-                # stop. Watch and subagent completions retain their policy.
-                if shell_job is not None and session.interrupted:
+                # An explicit stop suppresses shell wakes, without changing
+                # the separate watch and subagent completion policy.
+                if shell_session_id is not None and session.interrupted:
                     return False
-                logdir = get_logs_dir() / conversation_id
-                config = ChatConfig.load_or_create(logdir, ChatConfig())
+                config = ChatConfig.load_or_create(
+                    get_logs_dir() / conversation_id, ChatConfig()
+                )
                 if config.watch_autowake is False:
                     return False
                 model = _resolve_watch_wake_model(config.model)
                 if model is None:
                     return False
-                if isinstance(event, Message):
-                    if not cls._persist_watch_event(
-                        conversation_id, logdir, branch, event
-                    ):
-                        return False
-                else:
-                    from ..tools.shell_background import shell_completion_pending
+                progress_items: list[tuple[str, str]] = []
+                logdir = (get_logs_dir() / conversation_id).resolve()
+                try:
+                    from ..logmanager import LogManager
+                    from ..tools.subagent.hooks import (
+                        progress_message,
+                        take_queued_progress,
+                    )
+                    from ..tools.subagent.types import _progress_queue
 
-                    # An already-running step might have drained the queue
-                    # while the reader was waiting to acquire admission.
-                    if not shell_completion_pending(event):
-                        return False
+                    manager = LogManager.load(
+                        conversation_id, branch=branch, lock=False
+                    )
+                    progress_items = take_queued_progress(logdir)
+                    for agent_id, progress in progress_items:
+                        manager.append(progress_message(agent_id, progress))
+                    manager.append(message)
+                    manager.write(sync=True)
+                except (OSError, ValueError):
+                    from ..tools.subagent.types import _progress_queue
+
+                    for agent_id, progress in progress_items:
+                        _progress_queue.put((logdir, agent_id, progress))
+                    logger.warning(
+                        "Could not persist %s event for conversation %s",
+                        "shell completion" if shell_session_id is not None else "watch",
+                        conversation_id,
+                        exc_info=True,
+                    )
+                    return False
                 session.step_seq += 1
                 step_seq = session.step_seq
                 session.generating = True
@@ -669,36 +833,8 @@ class SessionManager:
             config,
             branch=branch,
             step_seq=step_seq,
-            source="Shell" if shell_job is not None else "Watch",
+            source="Shell" if shell_session_id is not None else "Watch",
         )
-
-    @staticmethod
-    def _persist_watch_event(
-        conversation_id: str, logdir: Path, branch: str, message: Message
-    ) -> bool:
-        from ..logmanager import LogManager
-        from ..tools.subagent.hooks import progress_message, take_queued_progress
-        from ..tools.subagent.types import _progress_queue
-
-        logdir = logdir.resolve()
-        progress_items: list[tuple[str, str]] = []
-        try:
-            manager = LogManager.load(conversation_id, branch=branch, lock=False)
-            progress_items = take_queued_progress(logdir)
-            for agent_id, progress in progress_items:
-                manager.append(progress_message(agent_id, progress))
-            manager.append(message)
-            manager.write(sync=True)
-        except (OSError, ValueError):
-            for agent_id, progress in progress_items:
-                _progress_queue.put((logdir, agent_id, progress))
-            logger.warning(
-                "Could not persist watch event for conversation %s",
-                conversation_id,
-                exc_info=True,
-            )
-            return False
-        return True
 
     @classmethod
     def retry_deferred_watch_wakes(cls, conversation_id: str) -> None:
@@ -746,6 +882,22 @@ class SessionManager:
                 )
         queued = take_queued_completions(logdir)
         if not queued:
+            # Background shell jobs that finished while busy stay queued for
+            # STEP_PRE; retry their idle wake now. Subagent completions keep
+            # priority: both share admission, which reserves a single step,
+            # so waking for a shell completion first would
+            # defer a subagent completion this retry used to deliver.
+            if "gptme.tools.shell_background" in sys.modules:
+                from ..tools.shell_background import wake_server_for_completed_jobs
+
+                try:
+                    wake_server_for_completed_jobs(conversation_id)
+                except Exception:
+                    logger.warning(
+                        "Could not retry background job wakes for %s",
+                        conversation_id,
+                        exc_info=True,
+                    )
             return
         first, *rest = queued
         for agent_id, status, summary, parent_branch in rest:
@@ -931,6 +1083,14 @@ class SessionManager:
                 # resetting generating here could also admit an overlapping step.
                 if session._executing_tools:
                     continue
+                # Failed interruption cleanup must remain retryable after the
+                # last client and worker leave. Explicit deletion still owns
+                # its separate teardown policy.
+                if (
+                    session._failed_cleanup_branches
+                    or session._unregistered_tool_branch is not None
+                ):
+                    continue
                 if (
                     session.last_activity < cutoff
                     and not session.generating
@@ -975,6 +1135,7 @@ class SessionManager:
                         del cls._conversation_sessions[conversation_id]
 
                 acp_rt = session.acp_runtime
+                cls._drop_session_pending_continuations_locked(conversation_id, session)
                 del cls._sessions[session_id]
                 deferred.append((conversation_id, is_last, acp_rt, session))
 
@@ -1041,6 +1202,7 @@ class SessionManager:
                     del cls._conversation_sessions[conversation_id]
 
             acp_rt = session.acp_runtime
+            cls._drop_session_pending_continuations_locked(conversation_id, session)
             del cls._sessions[session_id]
 
         # Phase 2: outside lock — long-running side-effects
@@ -1104,6 +1266,7 @@ class SessionManager:
                 return
             if conversation_id in cls._active_commands:
                 return
+            cls._pending_continuations.pop(conversation_id, None)
             if logdir is None:
                 logdir = get_logs_dir() / conversation_id
             CostTracker.end_session(session_id_for_logdir(logdir))

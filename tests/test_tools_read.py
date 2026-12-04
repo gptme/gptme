@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from gptme.tools.pruner import PrunePlan
-from gptme.tools.read import _read_line_range, examples, execute_read
+from gptme.tools.read import _read_line_range, _read_one, examples, execute_read
 
 
 def test_examples_show_plain_output_without_hashline_tags():
@@ -148,6 +148,36 @@ def test_read_file_start_line_only(tmp_path: Path):
     assert "line 2" in content
     assert "line 3" in content
     assert "line 1" not in content
+
+
+def test_read_start_line_past_the_end_says_so(tmp_path: Path):
+    """A range that starts after the last line must not render an empty block."""
+    path = tmp_path / "short.txt"
+    path.write_text("one\ntwo\nthree\n")
+
+    messages = list(execute_read(None, None, {"path": str(path), "start_line": "99"}))
+
+    assert len(messages) == 1
+    content = messages[0].content
+    assert "past the end" in content
+    assert "99" in content
+    assert "3 lines" in content
+    assert "lines 99-" not in content
+
+
+def test_read_end_line_before_start_line_says_so(tmp_path: Path):
+    """An inverted or empty range is reported instead of an empty code block."""
+    path = tmp_path / "short.txt"
+    path.write_text("one\ntwo\nthree\n")
+
+    # execute_read() rejects an inverted range before this point, but the
+    # function is also called directly.
+    messages = list(_read_one(path, start_line=3, end_line=1))
+
+    assert len(messages) == 1
+    content = messages[0].content
+    assert "end_line=1 is before start_line=3" in content
+    assert "3 lines" in content
 
 
 def test_read_nonexistent_file(tmp_path: Path):

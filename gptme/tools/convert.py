@@ -39,6 +39,7 @@ from ..util.workspace import current_workspace
 from .base import Parameter, ToolSpec
 
 if TYPE_CHECKING:
+    import argparse
     from collections.abc import Iterator
 
 logger = logging.getLogger(__name__)
@@ -125,6 +126,19 @@ def _im_environment(directory: str | None) -> dict[str, str] | None:
         str(Path(entry).absolute()) for entry in os.get_exec_path(env)
     )
     return env
+
+
+def _is_multi_frame(path: Path) -> bool:
+    """Whether a source needs a frame-preserving backend (unknown counts do)."""
+    from PIL import Image
+
+    try:
+        with Image.open(path) as image:
+            return getattr(image, "n_frames", 1) > 1
+    except Exception:
+        # Failure to inspect is not evidence that a source is single-frame.
+        # In particular, the pixel-size guard must not cause silent frame loss.
+        return True
 
 
 def _para_to_md(para: object) -> str:
@@ -614,17 +628,25 @@ class ImageConverter(Converter):
         dest_ext = dest.suffix.lstrip(".").lower()
         q = self._QUALITY.get(quality, 80)
         lossy = dest_ext in ("jpg", "jpeg", "webp")
-        single_frame = dest_ext in ("png", "jpg", "jpeg")
+        single_frame = dest_ext in ("png", "jpg", "jpeg", "bmp")
         multipage_tiff = False
         if dest_ext == "tiff":
             from PIL import Image
             from PIL.TiffImagePlugin import PREFIXES
 
             try:
-                # Identify TIFF content before Pillow's pixel-size guard runs.
-                # Non-TIFF inputs need no page inspection, regardless of suffix.
                 with src.open("rb") as stream:
                     is_tiff = stream.read(4).startswith(tuple(PREFIXES))
+            except OSError as error:
+                return ConversionResult(
+                    False,
+                    None,
+                    self.name,
+                    error=f"Could not read image header: {error}",
+                )
+            try:
+                # Identify TIFF content before Pillow's pixel-size guard runs.
+                # Non-TIFF inputs only need a best-effort frame count.
                 if is_tiff:
                     with Image.open(src) as image:
                         try:
@@ -633,6 +655,10 @@ class ImageConverter(Converter):
                             pass  # A proven single-page TIFF can use FFmpeg.
                         else:
                             multipage_tiff = True
+                else:
+                    # FFmpeg writes only the last frame of an animated source
+                    # (e.g. GIF) to TIFF; ImageMagick keeps every frame as a page.
+                    multipage_tiff = _is_multi_frame(src)
             except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
                 # An unknown page count is not evidence that FFmpeg is safe.
                 # Pillow cannot inspect every TIFF variant ImageMagick supports.
@@ -722,6 +748,9 @@ class ImageConverter(Converter):
                     "-define",
                     "filename:literal=true",
                 ]
+                if multipage_tiff and not is_tiff:
+                    # GIF delta frames need composition before becoming pages.
+                    cmd += ["-coalesce"]
                 if lossy:
                     cmd += ["-quality", str(q)]
                 cmd += [str(dest.absolute()) if directory else _arg(dest)]
@@ -1368,7 +1397,7 @@ tool = ToolSpec(
 # ---------------------------------------------------------------------------
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     import argparse
 
     parser = argparse.ArgumentParser(
@@ -1402,7 +1431,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # list-formats subcommand
     sub.add_parser("list-formats", help="List supported conversion formats")
+    return parser
 
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
     args = parser.parse_args(argv)
 
     if args.cmd == "check-tools":

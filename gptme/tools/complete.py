@@ -22,12 +22,15 @@ from ..message import Message, MessageMetadata
 from ..sandbox import SandboxConfig, build_env, wrap_shell_cmd
 from ..util.completion_verification import (
     ApprovedBind,
+    UnsafeManifestError,
     VerificationCommand,
     approved_execution_argv,
     discover_verification_command,
     episode_has_authoring_mutation,
     fingerprints_match,
+    ran_nothing,
     restore_approved_snapshots,
+    unsnapshotted_sources_match,
     uses_approved_snapshot,
 )
 from .base import ToolSpec, ToolUse
@@ -62,21 +65,6 @@ _AUTO_REPLY_MARKER = "No tool call detected"
 # Marker text of the stuck-loop nudge; see ``stuck_detect_hook``.
 STUCK_MARKER = "appear stuck"
 
-# Exact prefixes of harness-injected user-role messages. Each harness message
-# (the auto-reply and budget-aware nudges, the stuck-loop nudge, and the
-# verification-failure message) is wrapped in the reserved ``<system>`` tag.
-# Matching these prefixes — rather than the bare ``<system>`` wrapper — keeps a
-# real user message that merely *starts with* the tag (e.g. pasted XML) from
-# being mistaken for harness output, which would suppress the episode reset and
-# carry the block budget across a genuine user turn. Wrapping the
-# verification-failure message too means a real user message that happens to
-# start with the literal marker phrase can never collide with the harness form.
-_HARNESS_USER_PREFIXES = (
-    f"<system>{_AUTO_REPLY_MARKER}",
-    f"<system>You {STUCK_MARKER}",
-    f"<system>{_VERIFY_FAILED_MARKER}",
-)
-
 
 # Trusted provenance for harness-generated auto-reply nudges. Content prefixes
 # can be reproduced by a real user; this metadata is written only by the hooks
@@ -94,16 +82,17 @@ def _is_harness_user_message(m: "Message") -> bool:
 
     Harness-injected user messages are the auto-reply/budget nudges, the
     stuck-loop nudge, the verification-failure message (each wrapped in the
-    reserved ``<system>`` tag), and autocompaction checkpoint requests (tagged
-    by ``compaction_checkpoint_view`` metadata). Only those exact prefixes and
-    the checkpoint metadata count: a real user message can *quote* the marker
+    reserved ``<system>`` tag), autocompaction checkpoint requests (tagged by
+    ``compaction_checkpoint_view`` metadata), and ``context_only`` hook data
+    such as the imported MCP server list. Only trusted provenance and this
+    metadata count: a real user message can *quote* the marker
     or even paste text that starts with ``<system>`` without being harness
     output, and either must still end the episode.
     """
-    if "compaction_checkpoint_view" in (m.metadata or {}):
+    metadata = m.metadata or {}
+    if "compaction_checkpoint_view" in metadata or metadata.get("context_only"):
         return True
-    content = m.content or ""
-    return content.startswith(_HARNESS_USER_PREFIXES)
+    return metadata.get("harness_nudge") is True
 
 
 def _is_auto_reply_message(m: "Message") -> bool:
@@ -193,9 +182,8 @@ def _verification_failure_message(
     """Build a failed-verification result without granting output system authority."""
     return Message(
         "user",
-        # Wrapped in the reserved ``<system>`` tag so the harness-prefix check
-        # in _is_harness_user_message recognizes it while a real user message
-        # that starts with the bare marker phrase still ends the episode.
+        # Keep the harness wrapper for display; provenance below, not the
+        # content (which a user can paste), identifies this as a nudge.
         f"<system>{_VERIFY_FAILED_MARKER}: exit code {returncode}.\n"
         f"Command: `{xml_escape(verify_cmd)}`\n"
         f"{_VERIFIER_OUTPUT_PREAMBLE}\n"
@@ -204,6 +192,7 @@ def _verification_failure_message(
         "</verifier-output>\n\n"
         "Please fix the issue and call complete again.</system>",
         quiet=False,
+        metadata=_nudge_metadata(),
     )
 
 
@@ -261,6 +250,12 @@ def _bound_verifier_output(output: str) -> str:
     return f"{output[:head]}\n... [{omitted} characters omitted] ...\n{output[-tail:]}"
 
 
+# Set by a make recipe that launched gptme. Inherited by a discovered runner,
+# MAKEFLAGS (-n, -i) makes a failing test target exit 0, and MAKELEVEL makes
+# the runner's own make look recursive to ``ran_nothing``.
+_PARENT_MAKE_ENV = ("MAKEFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "MFLAGS")
+
+
 class StaleManifestError(RuntimeError):
     """Raised when a live-manifest runner changed after approval and cannot be snapshotted."""
 
@@ -310,6 +305,10 @@ def _run_verify_cmd(
     if argv is not None:
         try:
             if discovered is not None and uses_approved_snapshot(discovered):
+                # Files the runner reads live (make includes) are not in the
+                # snapshot, so they must still match what was approved.
+                if not unsnapshotted_sources_match(discovered):
+                    raise StaleManifestError(discovered.display)
                 snapshot_dir = tempfile.mkdtemp(
                     prefix=".gptme-verify-manifest-",
                     dir=str(workspace) if workspace is not None else None,
@@ -329,6 +328,10 @@ def _run_verify_cmd(
                     )
             command = wrap_shell_cmd(sandbox, list(argv))
             process_env = build_env(sandbox)
+            if process_env is None:
+                process_env = dict(os.environ)
+            for name in _PARENT_MAKE_ENV:
+                process_env.pop(name, None)
             shell = False
         except BaseException:
             _cleanup_verify_snapshot(snapshot_dir, None, bind)
@@ -710,6 +713,17 @@ def _complete_hook(
                         raise SessionCompleteException(
                             "Session completed via complete tool"
                         ) from None
+                    except UnsafeManifestError as exc:
+                        # Fail closed: nothing ran, so this is not a pass.
+                        logger.warning("Completion verification refused: %s", exc)
+                        yield Message(
+                            "system",
+                            f"{_VERIFY_FAILED_MARKER}: verification refused: {exc}\n"
+                            f"Command: `{verify_cmd}`\n\n"
+                            f"Please fix the issue and call complete again.",
+                            quiet=False,
+                        )
+                        return
                     except subprocess.TimeoutExpired:
                         timeout = _env_int(
                             "GPTME_VERIFY_COMPLETION_TIMEOUT", _DEFAULT_VERIFY_TIMEOUT
@@ -727,6 +741,26 @@ def _complete_hook(
                             quiet=False,
                         )
                         return
+                    nothing_reason = (
+                        ran_nothing(
+                            discovered,
+                            result.returncode,
+                            result.stdout + result.stderr,
+                        )
+                        if discovered is not None
+                        else None
+                    )
+                    if nothing_reason is not None:
+                        # Not a pass, and not something the agent can fix.
+                        logger.warning(
+                            "Completion verification ran nothing (%s); "
+                            "closing unverified: %s",
+                            nothing_reason,
+                            verify_cmd,
+                        )
+                        raise SessionCompleteException(
+                            "Session completed via complete tool"
+                        )
                     if result.returncode != 0:
                         output = _bound_verifier_output(
                             (result.stdout + result.stderr).strip()
@@ -896,7 +930,9 @@ def auto_reply_hook(
         )
         return
 
-    fence_hint = _unparsed_fence_hint(last_assistant_msg.content)
+    fence_hint = _unparsed_fence_hint(last_assistant_msg.content) or _cut_off_call_hint(
+        last_assistant_msg.content
+    )
 
     # First time - inject auto-reply
     # Check for incomplete todos - if present, remind about them instead of asking about completion
@@ -941,6 +977,56 @@ def _unparsed_fence_hint(content: str) -> str:
         " Your message contains fenced code (```) but none of it parsed, so nothing ran: "
         "likely a closing fence directly followed by text. Put a blank line after every "
         "closing ``` and resend the tool calls; do not assume they executed."
+    )
+
+
+def _ends_in_open_fence(content: str) -> bool:
+    """Whether the text ends inside a fenced code block.
+
+    A fence (indented up to three spaces) closes at a line of at least as many
+    backticks and nothing else, so a closed block earlier in the reply doesn't
+    hide a cut-off one at its end.
+    """
+    open_ticks = 0
+    for ticks, rest in re.findall(r"(?m)^ {0,3}(`{3,})(.*)$", content):
+        if not open_ticks:
+            open_ticks = len(ticks)
+        elif len(ticks) >= open_ticks and not rest.strip():
+            open_ticks = 0
+    return open_ticks > 0
+
+
+def _cut_off_call_hint(content: str) -> str:
+    """Explain a zero-tool-call reply that ends inside an unfinished tool call.
+
+    A reply cut off at the output token limit ends in a code block with no
+    closing fence, in a native ``@tool(id): {...`` call whose arguments never
+    close, or in an XML tool call with no closing tag. None of these parse, so
+    nothing ran, and the generic nudge gives the model no reason to split up the
+    oversized call.
+    """
+    from .base import find_json_end, get_tool_format, toolcall_re
+
+    tool_format = get_tool_format()
+    if _ends_in_open_fence(content):
+        what = "a code block that has no closing fence"
+    elif tool_format == "tool" and any(
+        find_json_end(content, match.start(3)) is None
+        for match in toolcall_re.finditer(content)
+    ):
+        what = "a tool call whose arguments never close"
+    elif tool_format == "xml" and any(
+        content.rfind(f"<{tag}>") > content.rfind(f"</{tag}>")
+        for tag in ("tool-use", "function_calls")
+    ):
+        what = "a tool call whose closing tag is missing"
+    else:
+        return ""
+    return (
+        f" Your message ends inside {what}, so it did not run. The reply was "
+        "probably cut off at the output token limit: resend it in smaller parts "
+        "(for example, save the start of a large file and append the rest), and "
+        "do not assume it ran."
     )
 
 
@@ -1344,6 +1430,7 @@ def stuck_detect_hook(
             f"genuinely blocked.</system>"
         ),
         quiet=False,
+        metadata=_nudge_metadata(),
     )
 
 

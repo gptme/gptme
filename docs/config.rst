@@ -18,7 +18,7 @@ The CLI also supports a variety of options that can be used to override both con
 Global config
 -------------
 
-The file is located at ``~/.config/gptme/config.toml``.
+The file is located at ``~/.config/gptme/config.toml`` (or ``$XDG_CONFIG_HOME/gptme/config.toml`` if ``XDG_CONFIG_HOME`` is set).
 
 Here is an example:
 
@@ -73,7 +73,7 @@ Here is an example:
     # Optional: set a default model (formal alternative to the MODEL env var)
     #default = "anthropic/claude-sonnet-4-6"
     # Optional: curate favorites shown prominently in model pickers (e.g. web UI)
-    #favorites = ["anthropic/claude-sonnet-4-6", "openai/gpt-4o", "openrouter/google/gemini-2.0-flash"]
+    #favorites = ["anthropic/claude-sonnet-4-6", "openai/gpt-4o", "openrouter/google/gemini-3.8-flash"]
 
 The ``user`` section configures user identity:
 
@@ -261,7 +261,7 @@ See :class:`gptme.config.UserConfig` for the API reference.
 Local overrides (``config.local.toml``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-You can create a ``config.local.toml`` in the same directory (``~/.config/gptme/``) to override or extend values from ``config.toml``. This is useful for keeping secrets (API keys, MCP server credentials) separate from preferences you might commit to your dotfiles.
+You can create a ``config.local.toml`` in the same directory (``~/.config/gptme/``, or ``$XDG_CONFIG_HOME/gptme/`` if ``XDG_CONFIG_HOME`` is set) to override or extend values from ``config.toml``. This is useful for keeping secrets (API keys, MCP server credentials) separate from preferences you might commit to your dotfiles.
 
 Example ``config.local.toml``:
 
@@ -407,7 +407,7 @@ This file currently supports a few options:
       exclude = ["CHANGELOG.md", "docs/releases/*"]
       system = "short"
 - ``base_prompt``, a string that will be used as the base prompt for the project. This will override the global base prompt ("You are gptme v{__version__}, a general-purpose AI assistant powered by LLMs. [...]"). It can be useful to change the identity of the assistant and override some default behaviors.
-- ``context_cmd``, a command used to generate context to include when constructing the system prompt. The command will be run in the workspace root and should output a string that will be included in the system prompt. Examples can be ``git status -v`` or ``scripts/context.sh``. For new conversations where the first user message is known at context-construction time, it is available in the ``GPTME_PROMPT_INITIAL`` environment variable, enabling query-dependent retrieval without interpolating untrusted prompt text into the shell command. The variable is unset when no initial prompt exists or when it exceeds the safe process-environment size. For example, ``context_cmd = 'my-retriever --query-env GPTME_PROMPT_INITIAL'`` lets a retriever read the query directly from its process environment.
+- ``context_cmd``, a command used to generate context to include when constructing the system prompt. The command will be run in the workspace root and should output a string that will be included in the system prompt. Its output is read as UTF-8, and bytes that aren't valid UTF-8 become U+FFFD, so a command that writes another encoding (such as CP1252 on Windows) needs to emit UTF-8 instead. Examples can be ``git status -v`` or ``scripts/context.sh``. For new conversations where the first user message is known at context-construction time, it is available in the ``GPTME_PROMPT_INITIAL`` environment variable, enabling query-dependent retrieval without interpolating untrusted prompt text into the shell command. The variable is unset when no initial prompt exists or when it exceeds the safe process-environment size. For example, ``context_cmd = 'my-retriever --query-env GPTME_PROMPT_INITIAL'`` lets a retriever read the query directly from its process environment.
 - ``hooks.scripts``, a list of bounded shell commands attached to lifecycle events.
   The same entries are supported in global and project configuration; both lists
   are additive. Hooks run in descending ``priority`` order (default ``0``). At
@@ -426,16 +426,24 @@ This file currently supports a few options:
      timeout = 30
      priority = 10
 
-  Commands run in the workspace with ``GPTME_HOOK_EVENT``, ``GPTME_LOGDIR``,
-  ``GPTME_WORKSPACE``, and the current ``GPTME_MODEL`` in their environment.
-  A failure or timeout is logged and does not alter the session result.
+  Commands receive ``GPTME_HOOK_EVENT``, ``GPTME_LOGDIR``, ``GPTME_WORKSPACE``,
+  and the current ``GPTME_MODEL`` in their environment. For ``session.end``,
+  commands keep the startup workspace as their working directory so relative
+  script paths do not select files from another conversation's checkout.
+  Global end hooks receive the ended conversation's workspace in
+  ``GPTME_WORKSPACE`` (falling back to the startup workspace if it is gone);
+  project end hooks receive the startup workspace. Use ``GPTME_WORKSPACE``
+  explicitly for workspace-specific data, or change directory inside a trusted
+  script after it has started. A failure or timeout is logged and does not alter
+  the session result.
 
 
   .. warning::
 
      ``context_cmd`` and project ``hooks.scripts`` commands are executed with shell
      interpretation. Review ``gptme.toml`` before running gptme in untrusted
-     repositories. See :doc:`security` for details.
+     repositories. Trust-on-first-use approval hashes those command strings, not
+     the files they point at. See :doc:`security` for the trust model.
 
 - ``rag``, a dictionary to configure the RAG tool. See :ref:`rag` for more information.
 - ``plugins``, a dictionary to configure plugins for this project. See :doc:`plugins` for more information. Example:
@@ -532,8 +540,10 @@ Agent instruction files (``AGENTS.md``)
 
 At startup, gptme loads agent instruction files (``AGENTS.md``, ``CLAUDE.md``,
 ``COPILOT.md``, ``GEMINI.md``, ``.github/copilot-instructions.md``,
-``.cursorrules``, ``.windsurfrules``) from ``~/.config/gptme/`` and from every
-directory between your home directory and the workspace, most general first.
+``.cursorrules``, ``.windsurfrules``) from the gptme config directory
+(``~/.config/gptme/``, or ``$XDG_CONFIG_HOME/gptme/`` if ``XDG_CONFIG_HOME`` is
+set) and from every directory between your home directory and the workspace,
+most general first.
 
 During a session, instructions follow you: when the working directory changes
 (for example after a ``cd`` in the shell tool), or a file tool reads or writes a
@@ -579,10 +589,11 @@ It is used to store the model, toolset, tool format, and streaming/interactive m
 ``watch_autowake`` (default on) controls whether a child-agent result or fired
 watch may resume an idle CLI, TUI, or server conversation without another
 prompt. It also controls whether a finished background shell job may resume
-its idle server conversation. Set it to ``false`` for notification-only delivery
-at idle. Progress updates never start generation. Non-interactive shutdown
-uses ``[subagent] drain_timeout``. With ``watch_autowake = false``, results arriving
-in that window are recorded without a continuation.
+its idle server session. Set it to ``false`` to disable these automatic resumes;
+shell completions then stay queued for a later step. Progress updates never
+start generation. Non-interactive shutdown uses ``[subagent] drain_timeout``.
+With ``watch_autowake = false``, results arriving in that window are recorded
+without a continuation.
 
 The chat configuration file is stored as ``config.toml`` in the chat log directory (i.e. ``~/.local/share/gptme/logs/2025-04-23-dancing-happy-walrus/config.toml``). It is automatically generated when a new chat is started and loaded when the chat is resumed, applying any overloaded options passed through the CLI.
 

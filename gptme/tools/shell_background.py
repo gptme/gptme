@@ -30,7 +30,7 @@ from typing import Any, Literal, cast
 from ..hooks._policy_block import policy_block_message
 from ..hooks.types import StopPropagation
 from ..message import Message
-from ..sandbox import apply_memory_limit
+from ..sandbox import apply_memory_limit, sandbox_shell_cmd
 from ..util.context import md_codeblock
 from ..util.output_storage import (
     TOOL_OUTPUTS_DIRNAME,
@@ -221,8 +221,9 @@ class BackgroundJob:
     _stdout_read_offset: int = field(default=0, repr=False)
     _stderr_read_offset: int = field(default=0, repr=False)
     conversation_id: str | None = None
+    # Branch a server wake appends the completion to (best effort; see start).
+    branch: str = "main"
     server_session_id: str | None = field(default=None, repr=False, kw_only=True)
-    server_branch: str | None = field(default=None, repr=False, kw_only=True)
     process_group_id: int | None = field(default=None, repr=False)
     _reader_thread: threading.Thread | None = field(default=None, repr=False)
     _stop_event: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -1329,23 +1330,39 @@ def _current_conversation_id() -> str | None:
     return current_conversation_id.get() or (manager.chat_id if manager else None)
 
 
+def _current_branch(conversation_id: str | None) -> str:
+    """Branch of the log advancing this conversation, else ``main``.
+
+    Only trust the context-local manager when it belongs to the same
+    conversation; a server thread may still carry another conversation's log.
+    """
+    from ..logmanager import LogManager
+
+    manager = LogManager.get_current_log()
+    if manager is None or getattr(manager, "chat_id", None) != conversation_id:
+        return "main"
+    branch = getattr(manager, "current_branch", None)
+    return branch if isinstance(branch, str) and branch else "main"
+
+
+def _current_server_session_id(conversation_id: str | None) -> str | None:
+    """Return the originating server session, not an observer of its log."""
+    from ..hooks import current_session_id
+    from ..logmanager import LogManager
+
+    session_id = current_session_id.get()
+    if session_id is None or conversation_id is None:
+        return None
+    manager = LogManager.get_current_log()
+    return session_id if getattr(manager, "chat_id", None) == conversation_id else None
+
+
 def _current_log_dir() -> Path | None:
     from ..logmanager import LogManager
 
     manager = LogManager.get_current_log()
     logdir = getattr(manager, "logdir", None) if manager else None
     return Path(logdir) if logdir else None
-
-
-def _server_job_origin(conversation_id: str | None) -> tuple[str | None, str | None]:
-    from ..hooks import current_session_id
-    from ..logmanager import LogManager
-
-    session_id = current_session_id.get()
-    manager = LogManager.get_current_log()
-    if session_id and manager and manager.chat_id == conversation_id:
-        return session_id, manager.current_branch
-    return None, None
 
 
 def control_commands_help(job_id: int) -> str:
@@ -1610,24 +1627,123 @@ def _notify_completion(job: BackgroundJob) -> None:
         _completion_queue.put(job)
         if condition := _job_conditions.get(job.conversation_id):
             condition.notify_all()
+    # The CLI is woken by the condition above (LOOP_CONTINUE wait). An idle
+    # server conversation has no such waiter: ring its doorbell, never while
+    # this thread still holds the job lock.
+    if job.server_session_id is None:
+        return
+    try:
+        wake_server_for_completed_jobs(job.conversation_id)
+    except Exception:
+        logger.debug(
+            "Could not wake server for background job #%s", job.id, exc_info=True
+        )
 
-    # Admission takes server locks. Release the job lock first so STEP_PRE and
-    # teardown can inspect or drain the queue without inverting the lock order.
-    if job.server_session_id is not None:
+
+def wake_server_for_completed_jobs(conversation_id: str | None) -> bool:
+    """Deliver queued job completions to an idle server conversation.
+
+    Claim completions for live originating sessions, persist them through
+    ``SessionManager.request_shell_wake``, and put back whatever could not be
+    delivered for STEP_PRE or a step-end retry. Shell wakes share the busy,
+    ACP and ``watch_autowake`` checks with watch wakes, but respect interrupts.
+    Returns True if any completion was delivered by a wake.
+
+    A no-op outside a server process (the server module is never imported
+    just for this) and for conversations without a server session.
+    """
+    if _job_lock._is_owned():  # type: ignore[attr-defined]
+        # A caller holds the job lock; waking from here could invert lock
+        # order with server locks. The step-end retry delivers it instead.
+        return False
+    if conversation_id is None or "gptme.server.session_models" not in sys.modules:
+        return False
+    from ..server.session_models import SessionManager
+
+    session_ids = {
+        session.id
+        for session in SessionManager.get_sessions_for_conversation(conversation_id)
+    }
+    if not session_ids:
+        return False
+    with _job_lock:
+        jobs = _take_completed_jobs_locked(conversation_id, session_ids=session_ids)
+        if not jobs:
+            return False
+        # Rendering consumes a late kill notice; keep it for a requeue.
+        notices = [job._late_kill_notice for job in jobs]
         try:
-            from ..server.session_models import SessionManager
-
-            SessionManager.request_shell_wake(job)
+            messages = [_completion_message(job) for job in jobs]
         except Exception:
+            # The jobs are already claimed: a rendering failure must put them
+            # back or their completions are lost with no later retry.
             logger.warning(
-                "Could not wake server for background job %s", job.id, exc_info=True
+                "Could not render background job completions for %s",
+                conversation_id,
+                exc_info=True,
             )
+            _requeue_completed_jobs(list(zip(jobs, notices)))
+            return False
+    by_origin: dict[tuple[str, str], list[int]] = {}
+    for index, job in enumerate(jobs):
+        assert job.server_session_id is not None  # filtered when claiming the batch
+        by_origin.setdefault((job.server_session_id, job.branch), []).append(index)
+    undelivered: list[int] = []
+    for (session_id, branch), indexes in by_origin.items():
+        body = "\n\n".join(messages[i].content for i in indexes)
+        try:
+            delivered = SessionManager.request_shell_wake(
+                conversation_id,
+                Message("system", body),
+                branch=branch,
+                session_id=session_id,
+            )
+        except Exception:
+            logger.debug(
+                "Background job wake failed for %s", conversation_id, exc_info=True
+            )
+            delivered = False
+        if not delivered:
+            undelivered.extend(indexes)
+    if undelivered:
+        _requeue_completed_jobs([(jobs[i], notices[i]) for i in sorted(undelivered)])
+    return len(undelivered) < len(jobs)
 
 
-def shell_completion_pending(job: BackgroundJob) -> bool:
-    """Whether this completion is still available for STEP_PRE to deliver."""
-    with _completion_queue.mutex:
-        return any(queued is job for queued in _completion_queue.queue)
+def _requeue_completed_jobs(
+    items: list[tuple[BackgroundJob, str | None]],
+) -> None:
+    """Return claimed completions to the front of the queue, in order."""
+    with _job_lock, _completion_queue.mutex:
+        live = []
+        queued = {id(job) for job in _completion_queue.queue}
+        for job, notice in items:
+            # Teardown may have run meanwhile: never resurrect its event.
+            if _background_jobs.get(job.conversation_id, {}).get(job.id) is not job:
+                continue
+            if id(job) in queued:
+                # A kill recorded while this completion was claimed saw it
+                # notified but not queued, took it as delivered and re-queued
+                # the job with a late notice. The completion never went out:
+                # fold the reason into it, or its render becomes the notice
+                # alone and the job's output is lost.
+                if notice is None and job._late_kill_notice is not None:
+                    job.kill_reason = job._late_kill_notice
+                    job._late_kill_notice = None
+                elif notice is not None and job._late_kill_notice is None:
+                    # Another failed wake may have restored the original
+                    # completion while this wake held its rendered notice.
+                    # Keep both in that completion rather than dropping the
+                    # reason or replacing the output with a notice-only item.
+                    job.kill_reason = notice
+                # A still-present newer notice supersedes this snapshot.
+                # Either way, do not queue the job twice.
+                continue
+            if job._late_kill_notice is None:
+                job._late_kill_notice = notice
+            live.append(job)
+        _completion_queue.queue.extendleft(reversed(live))
+        _completion_queue.not_empty.notify(len(live))
 
 
 def _record_kill_reason(job: BackgroundJob, reason: str) -> None:
@@ -1643,6 +1759,36 @@ def _record_kill_reason(job: BackgroundJob, reason: str) -> None:
             return
         job._late_kill_notice = reason
         _completion_queue.put(job)
+    # The original completion may already have woken and finished a step.
+    # The memory guard records the reason BEFORE killing the process group.
+    # Never make it wait for server admission (which takes conversation_lock).
+    # Queue synchronously above so even a failed thread start leaves STEP_PRE
+    # and the step-end retry able to deliver the notice.
+    try:
+        threading.Thread(
+            target=_wake_server_for_kill_notice,
+            args=(job,),
+            name=f"shell-job-{job.id}-kill-notice",
+            daemon=True,
+        ).start()
+    except Exception:
+        logger.debug(
+            "Could not schedule background job #%s kill notice wake",
+            job.id,
+            exc_info=True,
+        )
+
+
+def _wake_server_for_kill_notice(job: BackgroundJob) -> None:
+    """Ring the late-notice doorbell without blocking the memory guard."""
+    try:
+        wake_server_for_completed_jobs(job.conversation_id)
+    except Exception:
+        logger.debug(
+            "Could not wake server for background job #%s kill notice",
+            job.id,
+            exc_info=True,
+        )
 
 
 def _jobs_for(conversation_id: str | None) -> dict[int, BackgroundJob]:
@@ -1668,6 +1814,7 @@ def register_background_job(
 ) -> BackgroundJob:
     """Register an already-running command without starting an output reader."""
     conversation_id = _current_conversation_id()
+    branch = _current_branch(conversation_id)
     with _job_lock:
         job = BackgroundJob(
             id=_get_next_job_id_locked(conversation_id),
@@ -1679,6 +1826,7 @@ def register_background_job(
             _close_callback=close_callback,
             _output_callback=output_callback,
             log_dir=_current_log_dir(),
+            branch=branch,
         )
         if capture is not None:
             # Transfer the already-running capture, not its bytes or feeder.
@@ -1690,8 +1838,12 @@ def register_background_job(
                 capture._output_callback = (
                     None if capture._spool_from_reader else output_callback
                 )
+                # The capture replaces the constructed job, so it must carry
+                # the branch resolved above; a promoted foreground job would
+                # otherwise keep BackgroundJob's default "main".
+                capture.branch = branch
                 job = capture
-        job.server_session_id, job.server_branch = _server_job_origin(conversation_id)
+        job.server_session_id = _current_server_session_id(conversation_id)
         _jobs_for(conversation_id)[job.id] = job
     return job
 
@@ -1820,12 +1972,18 @@ def start_background_job(
     # A server conversation's job starts in its live session cwd (following the
     # foreground shell's ``cd``), not the host process cwd. CLI sessions have no
     # session workspace and keep inheriting the process cwd.
+    cwd = get_workspace_cwd()
+    # Same sandbox and scrubbed env as the foreground shell. The bind root is
+    # the pinned session workspace, never ``cwd``: binding the live cwd lets
+    # ``cd /home`` widen the sandbox to the host's real /home.
+    shell_cmd, env = sandbox_shell_cmd(shell_cmd)
     process = subprocess.Popen(
         shell_cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         stdin=subprocess.DEVNULL,
-        cwd=get_workspace_cwd(),
+        cwd=cwd,
+        env=env,
         **popen_kwargs,
     )
     # A subprocess subagent's parent records the group so it can force the
@@ -1848,8 +2006,9 @@ def start_background_job(
             # after the leader may have exited and its PID may have been reused.
             process_group_id=None if _is_windows else process.pid,
             log_dir=_current_log_dir(),
+            branch=_current_branch(conversation_id),
+            server_session_id=_current_server_session_id(conversation_id),
         )
-        job.server_session_id, job.server_branch = _server_job_origin(conversation_id)
         _jobs_for(conversation_id)[job_id] = job
     if not _is_windows:
         from .shell_memory import Target, group_alive, kill_group, watch
@@ -1984,17 +2143,46 @@ def background_job_completion_hook(
     # paths also bind an explicit context for tools; use that only when the
     # manager cannot provide an ID. Never use process-local LogManager state here.
     conversation_id = getattr(manager, "chat_id", None) or current_conversation_id.get()
-    branch = getattr(manager, "current_branch", "main")
+    # Server jobs stay on their branch. CLI jobs have no branch wake and
+    # are delivered by the next step in their conversation.
+    branch = getattr(manager, "current_branch", None) or "main"
     # Reset takes these locks in the same order. Holding both while claiming and
     # validating completions makes delivery atomic with conversation teardown.
-    with _job_lock, _completion_queue.mutex:
+    with _job_lock:
+        own_jobs = _take_completed_jobs_locked(conversation_id, branch=branch)
+        messages = [_completion_message(job) for job in own_jobs]
+    yield from messages
+
+
+def _take_completed_jobs_locked(
+    conversation_id: str | None,
+    *,
+    branch: str | None = None,
+    session_ids: set[str] | None = None,
+) -> list[BackgroundJob]:
+    """Claim this conversation's completions while holding ``_job_lock``.
+
+    STEP_PRE filters server jobs by branch; auto-wake filters by live origins.
+    """
+    with _completion_queue.mutex:
         own_jobs = cast(
             list[BackgroundJob],
             [
                 job
                 for job in _completion_queue.queue
                 if job.conversation_id == conversation_id
-                and (job.server_branch is None or job.server_branch == branch)
+                and (
+                    branch is None
+                    or job.server_session_id is None
+                    or job.branch == branch
+                )
+                and (
+                    session_ids is None
+                    or (
+                        job.server_session_id is not None
+                        and job.server_session_id in session_ids
+                    )
+                )
                 and _background_jobs.get(conversation_id, {}).get(job.id) is job
             ],
         )
@@ -2002,8 +2190,7 @@ def background_job_completion_hook(
         _completion_queue.queue = type(_completion_queue.queue)(
             job for job in _completion_queue.queue if id(job) not in own_job_ids
         )
-        messages = [_completion_message(job) for job in own_jobs]
-    yield from messages
+    return own_jobs
 
 
 def _background_wait_input(
@@ -2230,7 +2417,9 @@ def execute_bg_command(
 
     try:
         job = start_background_job(command, memory_limit=memory_limit)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
+        # RuntimeError: the configured sandbox backend is unavailable. Report it
+        # like any other spawn failure instead of letting it escape the tool.
         yield Message("system", f"Error: Failed to start background job: {exc}")
         return
     yield Message(
@@ -2310,6 +2499,9 @@ def execute_output_command(job_id_str: str) -> Generator[Message, None, None]:
 
     msg = f"**Job #{job_id}** - {status} ({elapsed:.1f}s)\n"
     msg += f"Command: `{job.command}`\n\n"
+    if not job.is_running() and job.kill_reason:
+        # A guard-killed job's exit code alone (e.g. -15) doesn't say why.
+        msg += f"{job.kill_reason}\n\n"
     if not job.is_running() and not job.is_output_complete():
         msg += (
             "The command exited, but a descendant still holds an output pipe. "
@@ -2401,9 +2593,10 @@ def execute_kill_command(job_id_str: str) -> Generator[Message, None, None]:
         return
 
     if not job.is_running():
+        reason = f" {job.kill_reason}" if job.kill_reason else ""
         yield Message(
             "system",
-            f"Job #{job_id} is already finished (exit code: {job.process.returncode}).",
+            f"Job #{job_id} is already finished (exit code: {job.process.returncode}).{reason}",
         )
         return
 

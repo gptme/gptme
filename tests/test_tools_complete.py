@@ -19,6 +19,7 @@ Tests cover:
 - tool spec: registration, hooks, block_types, disabled_by_default
 """
 
+import shutil
 import subprocess
 from typing import TYPE_CHECKING, Literal
 from unittest.mock import MagicMock, patch
@@ -40,7 +41,12 @@ from gptme.tools.complete import (
     stuck_detect_hook,
     tool,
 )
-from gptme.util.completion_verification import VerificationCommand
+from gptme.util.completion_verification import (
+    UnsafeManifestError,
+    VerificationCommand,
+    discover_verification_command,
+    ran_nothing,
+)
 
 if TYPE_CHECKING:
     from gptme.hooks import StopPropagation
@@ -392,6 +398,81 @@ class TestCompleteHookVerification:
         assert discovered is not None
         assert discovered.argv == ("pytest", "-x", "-q")
 
+    def test_auto_discovery_skips_noop_tox(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("GPTME_VERIFY_COMPLETION", raising=False)
+        monkeypatch.setenv("GPTME_VERIFY_COMPLETION_AUTO", "1")
+        (tmp_path / "tox.ini").write_text("[tox]\nenvlist = py\n")
+        messages = [
+            _user("implement it"),
+            _assistant("```save src/example.py\nvalue = 1\n```"),
+            _system("saved"),
+            *self._COMPLETE_MSG[1:],
+        ]
+
+        with (
+            patch(
+                "gptme.tools.complete.get_confirmation",
+                return_value=ConfirmationResult.confirm(),
+            ) as confirm,
+            patch(
+                "gptme.tools.complete._run_verify_cmd",
+                return_value=subprocess.CompletedProcess(
+                    ["tox"], 0, stdout="", stderr=""
+                ),
+            ) as run,
+            pytest.raises(SessionCompleteException),
+        ):
+            list(complete_hook(messages, workspace=tmp_path))
+
+        confirm.assert_not_called()
+        run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("config", "argv", "returncode", "output"),
+        [
+            ("pytest.ini", ("pytest", "-x", "-q"), 5, "no tests ran in 0.01s"),
+            ("Makefile", ("make", "test"), 0, "make: Nothing to be done for 'test'."),
+        ],
+    )
+    def test_auto_discovery_closes_unverified_when_runner_ran_nothing(
+        self, monkeypatch, tmp_path, config, argv, returncode, output
+    ):
+        """A runner that verified nothing is neither a pass nor a fix-me failure."""
+        monkeypatch.delenv("GPTME_VERIFY_COMPLETION", raising=False)
+        monkeypatch.setenv("GPTME_VERIFY_COMPLETION_AUTO", "1")
+        (tmp_path / config).write_text(
+            "[pytest]\n" if config == "pytest.ini" else "test:\n"
+        )
+        messages = [
+            _user("implement it"),
+            _assistant("```save src/example.py\nvalue = 1\n```"),
+            _system("saved"),
+            *self._COMPLETE_MSG[1:],
+        ]
+        emitted: list = []
+
+        with (
+            patch("gptme.util.completion_verification.shutil.which", return_value=None),
+            patch(
+                "gptme.tools.complete.get_confirmation",
+                return_value=ConfirmationResult.confirm(),
+            ),
+            patch(
+                "gptme.tools.complete._run_verify_cmd",
+                return_value=subprocess.CompletedProcess(
+                    list(argv), returncode, stdout=output, stderr=""
+                ),
+            ) as run,
+            pytest.raises(SessionCompleteException) as exc,
+        ):
+            # extend() keeps the items yielded before the hook raises.
+            emitted.extend(complete_hook(messages, workspace=tmp_path))
+
+        run.assert_called_once()
+        assert run.call_args.kwargs["discovered"].argv == argv
+        assert exc.value.outcome is None
+        assert not [m for m in emitted if _VERIFY_FAILED_MARKER in str(m)]
+
     def test_explicit_command_beats_workspace_script_and_discovery(
         self, monkeypatch, tmp_path
     ):
@@ -413,6 +494,17 @@ class TestCompleteHookVerification:
 
         run.assert_called_once()
         assert run.call_args.args[0] == "echo explicit"
+
+    def test_unsafe_manifest_refuses_instead_of_accepting(self, monkeypatch, tmp_path):
+        """A manifest that cannot take the approved bytes is not a pass."""
+        monkeypatch.setenv("GPTME_VERIFY_COMPLETION", "cargo test")
+        with patch("gptme.tools.complete._run_verify_cmd") as run:
+            run.side_effect = UnsafeManifestError("not a regular file: Cargo.toml")
+            messages = list(complete_hook(self._COMPLETE_MSG, workspace=tmp_path))
+
+        (message,) = messages
+        assert isinstance(message, Message)
+        assert "verification refused: not a regular file" in message.content
 
     def test_workspace_script_beats_discovery(self, monkeypatch, tmp_path):
         """An executable repository verifier remains above inferred runners."""
@@ -474,6 +566,37 @@ class TestCompleteHookVerification:
         assert spawned[0] == "bwrap"
         assert spawned[-3:] == ["pytest", "-x", "-q"]
         assert "SECRET_THAT_MUST_NOT_LEAK" not in popen.call_args.kwargs["env"]
+
+    @pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+    @pytest.mark.parametrize("flags", ["n", "i"])
+    def test_discovered_make_ignores_parent_makeflags(
+        self, monkeypatch, tmp_path, flags
+    ):
+        """A parent make's -n/-i must not turn a failing test target into a pass."""
+        monkeypatch.delenv("GPTME_SANDBOX", raising=False)
+        monkeypatch.setenv("MAKEFLAGS", flags)
+        (tmp_path / "Makefile").write_text("test:\n\t@exit 3\n")
+
+        result = _run_verify_cmd("make test", tmp_path, argv=("make", "test"))
+
+        assert result.returncode != 0
+
+    @pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+    def test_discovered_make_reports_top_level_under_parent_make(
+        self, monkeypatch, tmp_path
+    ):
+        """Launched from a recipe, the runner's make is still the top level."""
+        monkeypatch.delenv("GPTME_SANDBOX", raising=False)
+        monkeypatch.setenv("MAKELEVEL", "1")
+        monkeypatch.setenv("LC_ALL", "C")
+        (tmp_path / "Makefile").write_text("test:\n")
+        discovered = discover_verification_command(tmp_path)
+        assert discovered is not None
+
+        result = _run_verify_cmd("make test", tmp_path, discovered=discovered)
+
+        output = result.stdout + result.stderr
+        assert ran_nothing(discovered, result.returncode, output) is not None
 
     def test_discovered_failure_output_is_bounded(self, monkeypatch, tmp_path):
         """Large inferred-runner output preserves useful head and failure tail."""
@@ -1266,6 +1389,54 @@ class TestAutoReplyHook:
         (msg,) = list(auto_reply_hook(manager, interactive=False, prompt_queue=None))
         assert isinstance(msg, Message)
         assert "none of it parsed" not in msg.content
+        assert "cut off" not in msg.content
+
+    @pytest.mark.parametrize(
+        ("tool_format", "reply"),
+        [
+            (
+                "markdown",
+                "Rewriting the file.\n\n```save out.txt\nline 1\nline 2\nline 3 of a",
+            ),
+            (
+                "markdown",
+                (
+                    "Plan:\n```text\nstep 1\n```\n\nNow writing.\n\n"
+                    "```save out.txt\nline 1\nline 2\nline 3 of a"
+                ),
+            ),
+            ("markdown", "Writing:\n   ```save out.txt\nline 1\nline 2"),
+            (
+                "tool",
+                (
+                    "Rewriting the file.\n"
+                    '@save(call_1): {"path": "out.txt", "content": "line 1\\nline 2\\nline 3 of a'
+                ),
+            ),
+            (
+                "xml",
+                'Rewriting the file.\n<tool-use>\n<save args="out.txt">\nline 1\nline 2',
+            ),
+        ],
+    )
+    @patch("gptme.tools.complete.has_incomplete_todos", return_value=False)
+    def test_auto_reply_flags_a_tool_call_cut_off_mid_reply(
+        self, mock_todos, tool_format, reply
+    ):
+        """A reply cut off inside its tool call ran nothing; the nudge must say so."""
+        from gptme.tools.base import _tool_format_var
+
+        manager = _mock_manager([_user("rewrite it"), _assistant(reply)])
+        token = _tool_format_var.set(tool_format)
+        try:
+            (msg,) = list(
+                auto_reply_hook(manager, interactive=False, prompt_queue=None)
+            )
+        finally:
+            _tool_format_var.reset(token)
+        assert isinstance(msg, Message)
+        assert "did not run" in msg.content
+        assert "cut off" in msg.content
 
     @patch(
         "gptme.tools.complete.get_incomplete_todos_summary",

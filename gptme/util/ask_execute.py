@@ -25,6 +25,11 @@ def print_confirmation_help(copiable: bool, editable: bool, default: bool = True
     """Print help text for confirmation options.
 
     This is shared with cli_confirm_hook.
+
+    ``default`` mirrors ``ToolUse.confirmation_default``. A default-No
+    confirmation (e.g. repository-definition trust) needs an explicit decision:
+    the hook ignores Enter-as-yes and refuses ``auto``/``auto N`` for it, so the
+    auto-confirm choices are not advertised.
     """
     lines = [
         "Options:",
@@ -35,13 +40,22 @@ def print_confirmation_help(copiable: bool, editable: bool, default: bool = True
         lines.append(" c - copy the code to the clipboard")
     if editable:
         lines.append(" e - edit the code before executing")
-    lines.extend(
-        [
-            " auto - stop asking for the rest of the session",
-            " auto N - auto-confirm next N operations",
-            f"Default is '{'y' if default else 'n'}' if answer is empty.",
-        ]
-    )
+    if default:
+        lines.extend(
+            [
+                " auto - stop asking for the rest of the session",
+                " auto N - auto-confirm next N operations",
+                "Default is 'y' if answer is empty.",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "This needs an explicit decision: 'y' approves, 'n' declines.",
+                "Auto-confirm is not available here.",
+                "Default is 'n' if answer is empty.",
+            ]
+        )
     print("\n".join(lines))
 
 
@@ -63,7 +77,8 @@ def print_preview(
         set_copytext(code)
 
     # NOTE: we can set background_color="default" to remove background
-    print(Syntax(code.strip("\n"), lang))
+    # always wrapped: cropping would hide the end of what is being approved
+    print(Syntax(code.strip("\n"), lang, word_wrap=True))
     print()
 
 

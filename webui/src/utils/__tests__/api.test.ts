@@ -958,6 +958,46 @@ describe('ApiClient event stream reconnection', () => {
     jest.restoreAllMocks();
   });
 
+  it('sends the reconnect cursor for the last delivered event across EventSource instances', async () => {
+    const client = new ApiClient('http://127.0.0.1:5700');
+    const callbacks = { ...createSseCallbacks(), onReconnectState: jest.fn() };
+    await client.subscribeToEvents('conv-1', callbacks);
+    const first = MockEventSource.instances[0];
+    first.emitMessage({
+      type: 'connected',
+      session_id: 'session-1',
+      event_cursor: 'session-1:0',
+      resumed: false,
+    });
+    first.emitMessage({ type: 'generation_progress', token: 'Hel', event_cursor: 'session-1:1' });
+    first.emitMessage({ type: 'ping' });
+    first.emitError();
+    await jest.advanceTimersByTimeAsync(1000);
+
+    const second = MockEventSource.instances[1];
+    expect(new URL(second.url).searchParams.get('cursor')).toBe('session-1:1');
+    second.emitMessage({
+      type: 'generation_progress',
+      token: 'lo',
+      event_cursor: 'session-1:2',
+    });
+    second.emitMessage({
+      type: 'connected',
+      session_id: 'session-1',
+      event_cursor: 'session-1:2',
+      resumed: true,
+      generating: true,
+    });
+    expect(callbacks.onToken.mock.calls.flat().join('')).toBe('Hello');
+    expect(callbacks.onReconnectState).toHaveBeenLastCalledWith(
+      expect.objectContaining({ resumed: true, generating: true })
+    );
+    client.closeEventStream('conv-1');
+    await client.subscribeToEvents('conv-1', callbacks);
+    expect(new URL(MockEventSource.instances[2].url).searchParams.get('cursor')).toBe('');
+    client.closeEventStream('conv-1');
+  });
+
   it('delivers an empty idle reconnect snapshot to clear stale approvals', async () => {
     const client = new ApiClient('http://127.0.0.1:5700');
     const callbacks = { ...createSseCallbacks(), onReconnectState: jest.fn() };
@@ -971,6 +1011,7 @@ describe('ApiClient event stream reconnection', () => {
     expect(callbacks.onReconnectState).toHaveBeenCalledWith({
       generating: false,
       pendingTools: [],
+      reconnectAttempt: 0,
     });
   });
 
@@ -1035,7 +1076,11 @@ describe('ApiClient event stream reconnection', () => {
     const onReconnectState = jest.fn();
     await client.subscribeToEvents('conv-1', { ...createSseCallbacks(), onReconnectState });
     MockEventSource.instances[0].emitMessage({ type: 'connected', session_id: 'session-1' });
-    expect(onReconnectState).toHaveBeenCalledWith({ generating: false, pendingTools: [] });
+    expect(onReconnectState).toHaveBeenCalledWith({
+      generating: false,
+      pendingTools: [],
+      reconnectAttempt: 0,
+    });
     client.closeEventStream('conv-1');
   });
 
@@ -1053,6 +1098,7 @@ describe('ApiClient event stream reconnection', () => {
       generating: true,
       latestUserTimestamp: '2026-11-19T23:00:00+00:00',
       pendingTools: [],
+      reconnectAttempt: 0,
     });
     client.closeEventStream('conv-1');
   });
@@ -1087,6 +1133,48 @@ describe('ApiClient event stream reconnection', () => {
 
     MockEventSource.instances.at(-1)!.emitMessage({ type: 'connected', session_id: 'fresh' });
     expect(client.sessions$.get('conv-1').get()).toBe('fresh');
+  });
+
+  it('restarts the fast retry budget when a dead stream is revived', async () => {
+    const client = new ApiClient('http://127.0.0.1:5700');
+    const callbacks = createSseCallbacks();
+    await client.subscribeToEvents('conv-1', callbacks);
+    await exhaustReconnectBudget(() => MockEventSource.instances.at(-1)!);
+    (callbacks.onConnectionState as jest.Mock).mockClear();
+
+    window.dispatchEvent(new Event('focus'));
+    await Promise.resolve();
+
+    // The slow counter that gave up says how long the outage lasted, not how
+    // many fast attempts the new connection gets: the first failure waits 1s
+    // instead of inheriting the multi-minute slow back-off.
+    MockEventSource.instances.at(-1)!.emitError();
+    jest.advanceTimersByTime(1000);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(callbacks.onConnectionState).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'reconnecting', retryInMs: 1000 })
+    );
+    client.dispose();
+  });
+
+  it('reports the outage length on the first handshake of a revived stream', async () => {
+    const client = new ApiClient('http://127.0.0.1:5700');
+    const onReconnectState = jest.fn();
+    const callbacks = { ...createSseCallbacks(), onReconnectState };
+    await client.subscribeToEvents('conv-1', callbacks);
+    await exhaustReconnectBudget(() => MockEventSource.instances.at(-1)!);
+    onReconnectState.mockClear();
+
+    window.dispatchEvent(new Event('focus'));
+    await Promise.resolve();
+    MockEventSource.instances.at(-1)!.emitMessage({ type: 'connected', session_id: 'fresh' });
+
+    expect(onReconnectState).toHaveBeenCalledTimes(1);
+    // Zero would skip history recovery on this first revived handshake.
+    expect(onReconnectState.mock.calls[0][0].reconnectAttempt).toBeGreaterThan(0);
+    client.dispose();
   });
 
   // The pool swaps in a fresh client whenever the auth header changes (gptme.ai
@@ -1320,6 +1408,44 @@ describe('ApiClient event stream reconnection', () => {
     // Older servers omit the field: no snapshot rather than "nothing pending".
     MockEventSource.instances[0].emitMessage({ type: 'connected', session_id: 's1' });
     expect(onReconnectState.mock.calls.at(-1)![0].pendingElicitations).toBeUndefined();
+  });
+
+  it('refreshes approvals without losing live messages or replacing the stream', async () => {
+    const client = new ApiClient('http://127.0.0.1:5700');
+    client.setConnected(true);
+    const onToolState = jest.fn();
+    const callbacks = createSseCallbacks();
+    await client.subscribeToEvents('conv-1', { ...callbacks, onToolState });
+    const stream = MockEventSource.instances[0];
+    stream.emitMessage({ type: 'connected', session_id: 's1' });
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ status: 'queued' }),
+    });
+    const refresh = client.refreshEventState('conv-1');
+    stream.emitMessage({ type: 'message_added', message: { role: 'system', content: 'result' } });
+    await refresh;
+    expect(global.fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:5700/api/v2/conversations/conv-1/events/refresh',
+      expect.objectContaining({ method: 'POST' })
+    );
+    expect(stream.close).not.toHaveBeenCalled();
+    expect(MockEventSource.instances).toHaveLength(1);
+    expect(callbacks.onMessageAdded).toHaveBeenCalledWith({ role: 'system', content: 'result' });
+    stream.emitMessage({
+      type: 'tool_state',
+      generating: false,
+      pending_tools: [
+        { tool_id: 'third', tooluse: { tool: 'shell', content: 'pwd' }, auto_confirm: false },
+      ],
+    });
+    expect(onToolState).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        generating: false,
+        pendingTools: [expect.objectContaining({ tool_id: 'third' })],
+      })
+    );
+    client.closeEventStream('conv-1');
   });
 
   it('cancels pending reconnect timers when the stream is closed manually', async () => {

@@ -112,9 +112,10 @@ def _generate_llm_name(
         if isinstance(model, ModelMeta):
             model = model.full
 
-        # Create context from recent messages
+        # Create context from recent messages (context-only data is not topic)
         context = ""
-        for msg in messages[-4:]:
+        turns = [m for m in messages if not (m.metadata or {}).get("context_only")]
+        for msg in turns[-4:]:
             if msg.role in ["user", "assistant"]:
                 content = (
                     msg.content[:200] + "..." if len(msg.content) > 200 else msg.content

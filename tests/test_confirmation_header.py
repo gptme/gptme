@@ -158,6 +158,31 @@ def test_print_preview_renders_header_literally(
     assert header in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("lang", ["bash", "python", "diff", "text"])
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param("echo " + "aaaa " * 40 + "END", id="spaced"),
+        pytest.param("echo " + "a" * 200 + "END", id="unbroken"),
+        pytest.param("+" + "a " * 100 + "END\n+next", id="diff-line"),
+    ],
+)
+def test_print_preview_shows_every_character_on_a_narrow_terminal(
+    lang: str, code: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rich.console import Console
+
+    from gptme.util import ask_execute
+
+    console = Console(width=40, no_color=True)
+    monkeypatch.setattr(ask_execute, "print", console.print)
+    with console.capture() as captured:
+        ask_execute.print_preview(code, lang)
+
+    shown = "".join(captured.get().removeprefix("\nPreview\n").split())
+    assert shown == "".join(code.split())
+
+
 def test_server_memory_pending_pins_destination_before_execution(tmp_path, monkeypatch):
     pytest.importorskip("flask")
     from gptme.server.session_models import ToolExecution
@@ -219,7 +244,7 @@ def test_pending_memory_malformed_native_call_does_not_abort(kwargs):
     assert any("error" in message.content.lower() for message in messages)
 
 
-def test_pending_memory_reads_workspace_dotenv_without_mutating_environment(
+def test_pending_memory_ignores_workspace_dotenv_without_mutating_environment(
     tmp_path, monkeypatch
 ):
     import os
@@ -233,16 +258,11 @@ def test_pending_memory_reads_workspace_dotenv_without_mutating_environment(
     monkeypatch.chdir(tmp_path)
     call = ToolUse("memory", None, None, kwargs={"name": "fact", "content": CONTENT})
     pending = prepare_pending_memory(call, workspace=workspace)
-    target = workspace / "configured-memory/fact.md"
-    assert pending._memory_root == ("explicit", target.parent)
-    assert str(target) in (pending.confirmation_header or "")
+    configured = workspace / "configured-memory"
+    assert pending._memory_root is None or pending._memory_root[1] != configured
+    assert "configured-memory" not in (pending.confirmation_header or "")
     assert "GPTME_MEMORY_DIRS" not in os.environ
-    assert not target.parent.exists()
-    register_hook(
-        "approve", HookType.TOOL_CONFIRM, lambda *_: ConfirmationResult.confirm()
-    )
-    messages = list(pending.execute(workspace=workspace))
-    assert target.exists(), [m.content for m in messages]
+    assert not configured.exists()
 
 
 @pytest.mark.parametrize("server_has_agent", [False, True])
