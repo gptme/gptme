@@ -576,7 +576,7 @@ def truncate_parameter_description(
     return description[:limit]
 
 
-def truncate_parameter_enum(
+def bounded_parameter_enum(
     values: list[Any] | None,
     parameter_name: str = "",
     *,
@@ -584,33 +584,33 @@ def truncate_parameter_enum(
     max_length: int = MAX_PARAMETER_ENUM_LENGTH,
     max_value_length: int = MAX_PARAMETER_ENUM_VALUE_LENGTH,
 ) -> list[Any] | None:
-    """Bound an enum by value count and serialized size, preserving value types."""
+    """Return the complete enum if it fits; otherwise omit the constraint.
+
+    A partial enum can rule out valid server choices, and shortening a value
+    can advertise a choice the server never declared.
+    """
     if not values:
-        return values
+        return None
 
-    bounded: list[Any] = []
-    used = 2  # JSON brackets
-    for value in values[:max_values]:
-        if isinstance(value, str) and len(value) > max_value_length:
-            value = value[:max_value_length]
-        try:
-            size = len(json.dumps(value))
-        except (TypeError, ValueError):
-            size = len(str(value))
-        extra = size + (1 if bounded else 0)  # comma
-        if used + extra > max_length:
-            break
-        bounded.append(value)
-        used += extra
+    if len(values) <= max_values:
+        used = 2  # JSON brackets
+        for i, value in enumerate(values):
+            if isinstance(value, str) and len(value) > max_value_length:
+                break
+            try:
+                used += len(json.dumps(value, allow_nan=False)) + (2 if i else 0)
+            except (TypeError, ValueError, RecursionError):
+                break
+            if used > max_length:
+                break
+        else:
+            return values
 
-    if len(bounded) != len(values):
-        logger.warning(
-            "Enum for parameter `%s` is too large (%d values); truncating to %d.",
-            parameter_name,
-            len(values),
-            len(bounded),
-        )
-    return bounded
+    logger.warning(
+        "Enum for parameter `%s` exceeds metadata limits; omitting it.",
+        parameter_name,
+    )
+    return None
 
 
 # init=False is intentional: ToolSpec needs a wide constructor input type while

@@ -28,8 +28,8 @@ from .base import (
     ToolFormat,
     ToolSpec,
     ToolUse,
+    bounded_parameter_enum,
     truncate_parameter_description,
-    truncate_parameter_enum,
 )
 
 # ConfirmFunc type removed - confirmation now uses hook system
@@ -315,7 +315,7 @@ def _build_tool_specs_for_server(
                         param_schema.get("description", ""), param_name
                     )
                     raw_enum = param_schema.get("enum") or None
-                    enum_values = truncate_parameter_enum(raw_enum, param_name)
+                    enum_values = bounded_parameter_enum(raw_enum, param_name)
                     ptype = param_schema.get("type", None if raw_enum else "string")
                 else:
                     description = ""

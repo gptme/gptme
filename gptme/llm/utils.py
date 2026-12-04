@@ -11,10 +11,10 @@ from ..tools import ToolUse
 from ..tools.base import (
     Parameter,
     ToolFormat,
+    bounded_parameter_enum,
     find_json_end,
     toolcall_re,
     truncate_parameter_description,
-    truncate_parameter_enum,
 )
 from ..util.uri import is_uri
 
@@ -160,8 +160,8 @@ def parameters2dict(parameters: list[Parameter]) -> dict[str, object]:
         prop["description"] = truncate_parameter_description(
             param.description, param.name
         )
-        if param.enum:
-            prop["enum"] = truncate_parameter_enum(param.enum, param.name)
+        if (enum := bounded_parameter_enum(param.enum, param.name)) is not None:
+            prop["enum"] = enum
         properties[param.name] = prop
 
     return {

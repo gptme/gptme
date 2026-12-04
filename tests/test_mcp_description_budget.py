@@ -9,20 +9,24 @@ request. Parameter descriptions and enum values were copied from the server's
 import json
 from typing import Any
 
+import pytest
 from mcp.types import ListToolsResult, Tool
 
 from gptme.config import Config, MCPConfig, MCPServerConfig
 from gptme.llm.utils import parameters2dict
-from gptme.tools.base import MAX_TOOL_DESCRIPTION_LENGTH, Parameter, ToolSpec
+from gptme.tools.base import (
+    MAX_TOOL_DESCRIPTION_LENGTH,
+    Parameter,
+    ToolSpec,
+    bounded_parameter_enum,
+)
 from gptme.tools.mcp_adapter import _build_tool_specs_for_server
 
 # The limits the regression expects. They are intentionally not imported from
 # the new helpers so the test observes the produced values, not the constants.
 SERVER_DESCRIPTION_BUDGET = MAX_TOOL_DESCRIPTION_LENGTH * 16
 PARAMETER_DESCRIPTION_LIMIT = MAX_TOOL_DESCRIPTION_LENGTH
-ENUM_VALUE_LIMIT = 100
 ENUM_JSON_LIMIT = 4096
-ENUM_STRING_LIMIT = 256
 
 
 def _config() -> Config:
@@ -81,14 +85,14 @@ def test_mcp_parameter_description_and_enum_are_bounded() -> None:
 
     assert param.description is not None
     assert len(param.description) <= PARAMETER_DESCRIPTION_LIMIT
-    assert param.enum is not None
-    assert len(param.enum) <= ENUM_VALUE_LIMIT
+    assert param.enum is None
+    assert param.type == "string"
 
     schema: dict[str, Any] = parameters2dict(specs[0].parameters)
     prop = schema["properties"]["value"]
     assert len(prop["description"]) <= PARAMETER_DESCRIPTION_LIMIT
-    assert len(prop["enum"]) <= ENUM_VALUE_LIMIT
-    assert len(json.dumps(prop["enum"])) <= ENUM_JSON_LIMIT
+    assert "enum" not in prop
+    assert prop["type"] == "string"
 
 
 def test_parameters2dict_bounds_untrusted_metadata_directly() -> None:
@@ -106,9 +110,8 @@ def test_parameters2dict_bounds_untrusted_metadata_directly() -> None:
     prop = schema["properties"]["value"]
 
     assert len(prop["description"]) <= PARAMETER_DESCRIPTION_LIMIT
-    assert len(prop["enum"]) <= ENUM_VALUE_LIMIT
-    assert len(json.dumps(prop["enum"])) <= ENUM_JSON_LIMIT
-    assert all(len(value) <= ENUM_STRING_LIMIT for value in prop["enum"])
+    assert "enum" not in prop
+    assert prop["type"] == "string"
 
 
 def test_normal_parameter_metadata_is_unchanged() -> None:
@@ -128,3 +131,45 @@ def test_normal_parameter_metadata_is_unchanged() -> None:
         "description": "Pick a mode",
         "enum": ["fast", "slow"],
     }
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["x" * 257],
+        [f"v{i}" for i in range(101)],
+        ["a" * 256] * 15 + ["b" * 193],
+        [],
+    ],
+    ids=["oversized-value", "too-many-choices", "one-over-json-budget", "empty"],
+)
+def test_oversized_enum_is_not_replaced_by_a_partial_enum(
+    values: list[str],
+) -> None:
+    tool = Tool(
+        name="lookup",
+        inputSchema={
+            "type": "object",
+            "properties": {"mode": {"type": "string", "enum": values}},
+        },
+    )
+    assert bounded_parameter_enum(values) is None
+    for param in (
+        _build([tool])[0].parameters[0],
+        Parameter(name="mode", type="string", enum=values),
+    ):
+        schema: dict[str, Any] = parameters2dict([param])
+        prop = schema["properties"]["mode"]
+        assert prop["type"] == "string"
+        assert "enum" not in prop
+
+
+def test_enum_at_exact_json_budget_keeps_every_choice() -> None:
+    values = [f"{i:03d}" + "a" * 253 for i in range(15)] + ["b" * 192]
+    assert len(json.dumps(values)) == ENUM_JSON_LIMIT
+    assert bounded_parameter_enum(values) == values
+
+    schema: dict[str, Any] = parameters2dict(
+        [Parameter(name="mode", type="string", enum=values)]
+    )
+    assert schema["properties"]["mode"]["enum"] == values
