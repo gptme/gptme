@@ -24,6 +24,7 @@ if os.name == "nt":
         import msvcrt as _msvcrt
     except ImportError:
         pass
+from collections import Counter
 from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -1163,19 +1164,33 @@ class LogManager:
             return
         removed_ids = set(removed.values())
 
-        def mark(m: Message) -> Message:
-            if m.role != "user":
-                return m
-            metadata = m.metadata or {}
-            stored = metadata.get("acp_prompt_id")
-            pid = stored or removed.get((m.timestamp, m.content))
-            if pid not in removed_ids:
-                return m
-            return m.replace(
-                metadata={**metadata, "acp_prompt_id": pid, "acp_prompt_deleted": True}
+        def mark_copy(messages: list[Message]) -> list[Message]:
+            counts = Counter(
+                (m.timestamp, m.content) for m in messages if m.role == "user"
             )
 
-        self.update_messages(mark, write=False)
+            def mark(m: Message) -> Message:
+                if m.role != "user":
+                    return m
+                metadata = m.metadata or {}
+                stored = metadata.get("acp_prompt_id")
+                key = (m.timestamp, m.content)
+                # A view-local ordinal cannot identify one of several identical
+                # untagged archive prompts. Never give them all the deleted ID.
+                pid = stored or (removed.get(key) if counts[key] == 1 else None)
+                if pid not in removed_ids:
+                    return m
+                return m.replace(
+                    metadata={
+                        **metadata,
+                        "acp_prompt_id": pid,
+                        "acp_prompt_deleted": True,
+                    }
+                )
+
+            return [mark(m) for m in messages]
+
+        self.map_logs(mark_copy, write=False)
 
     def insert_after(
         self,

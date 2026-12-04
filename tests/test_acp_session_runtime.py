@@ -4404,6 +4404,35 @@ def test_revoked_reply_does_not_guess_between_duplicate_archive_prompts(
     )
 
 
+def test_deleting_view_prompt_does_not_tag_ambiguous_archive_duplicates(
+    tmp_path, monkeypatch
+):
+    from datetime import datetime, timezone
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    ts = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    manager.append(Message("user", "same", timestamp=ts))
+    later = Message("user", "same", timestamp=ts)
+    manager.append(later)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), later]))
+    manager.switch_view("compacted-001")
+    sessions_mod._persist_acp_prompt_ids(manager)
+    manager.edit([m for m in manager.log if m.role != "user"])
+
+    manager.switch_to_master()
+    prompts = [m for m in manager.log if m.role == "user"]
+    assert len(prompts) == 2
+    assert all(not (m.metadata or {}).get("acp_prompt_id") for m in prompts)
+    assert all(not (m.metadata or {}).get("acp_prompt_deleted") for m in prompts)
+    sessions_mod._persist_acp_prompt_ids(manager)
+    ids = _ids(manager.log.messages, "same")
+    assert len(set(ids)) == 2
+
+
 @pytest.mark.parametrize("manual_compaction", [False, True])
 @pytest.mark.parametrize("use_undo", [False, True])
 @pytest.mark.parametrize("legacy_copy", [False, True])
