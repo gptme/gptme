@@ -179,7 +179,7 @@ def test_overflow_budget_exhaustion_returns_to_interactive_prompt(
     monkeypatch.setattr(chat, "_process_message_conversation", process)
     monkeypatch.setattr(chat, "trigger_hook", lambda *args, **kwargs: [])
     monkeypatch.setattr(chat, "include_paths", lambda message, *args: message)
-    monkeypatch.setattr(chat, "execute_cmd", lambda *args: False)
+    monkeypatch.setattr(chat, "execute_cmd", lambda *args, **kwargs: False)
     prompt = Mock(return_value=None)
     monkeypatch.setattr(chat, "_get_user_input", prompt)
 
@@ -282,7 +282,7 @@ def test_interactive_exhaustion_parks_pending_intent(offline, monkeypatch, tmp_p
     process = Mock(side_effect=error)
     monkeypatch.setattr(chat, "_process_message_conversation", process)
     monkeypatch.setattr(chat, "include_paths", lambda msg, *args: msg)
-    monkeypatch.setattr(chat, "execute_cmd", lambda *args: False)
+    monkeypatch.setattr(chat, "execute_cmd", lambda *args, **kwargs: False)
     monkeypatch.setattr(chat, "trigger_hook", lambda *args, **kwargs: [])
     monkeypatch.setattr(chat, "_get_user_input", Mock(return_value=None))
 
@@ -339,7 +339,7 @@ def test_interactive_resume_runs_parked_prompt_once(offline, monkeypatch, tmp_pa
 
     monkeypatch.setattr(chat, "_process_message_conversation", process)
     monkeypatch.setattr(chat, "include_paths", lambda msg, *args: msg)
-    monkeypatch.setattr(chat, "execute_cmd", lambda *args: False)
+    monkeypatch.setattr(chat, "execute_cmd", lambda *args, **kwargs: False)
     monkeypatch.setattr(chat, "trigger_hook", lambda *args, **kwargs: [])
     monkeypatch.setattr(chat, "_get_user_input", get_input)
 
@@ -427,7 +427,7 @@ def test_cancelled_resume_keeps_parked_intent_held(
             return inputs.pop(0)
         raise EOFError
 
-    def execute(msg: Message, manager: Mock) -> bool:
+    def execute(msg: Message, manager: Mock, **kwargs) -> bool:
         if msg.content == "/help":
             manager.append(Message("system", "help text"))
             return True
@@ -508,7 +508,7 @@ def test_interactive_resume_preserves_queue_order_before_loop_hooks(
     inputs = iter([Message("user", "explicit resume"), None])
     monkeypatch.setattr(chat, "_process_message_conversation", process)
     monkeypatch.setattr(chat, "include_paths", lambda msg, *args: msg)
-    monkeypatch.setattr(chat, "execute_cmd", lambda *args: False)
+    monkeypatch.setattr(chat, "execute_cmd", lambda *args, **kwargs: False)
     monkeypatch.setattr(chat, "trigger_hook", hook)
     monkeypatch.setattr(chat, "_get_user_input", lambda *a, **kw: next(inputs))
 
@@ -568,7 +568,7 @@ def test_interactive_resume_complete_drains_pending_intent(
     inputs = Mock(return_value=Message("user", "explicit resume"))
     monkeypatch.setattr(chat, "_process_message_conversation", process)
     monkeypatch.setattr(chat, "include_paths", lambda msg, *args: msg)
-    monkeypatch.setattr(chat, "execute_cmd", lambda *args: False)
+    monkeypatch.setattr(chat, "execute_cmd", lambda *args, **kwargs: False)
     monkeypatch.setattr(chat, "trigger_hook", lambda *args, **kwargs: [])
     monkeypatch.setattr(chat, "_get_user_input", inputs)
 
@@ -606,7 +606,7 @@ def test_headless_exhaustion_parks_then_exits(offline, monkeypatch, tmp_path):
     process = Mock(side_effect=error)
     monkeypatch.setattr(chat, "_process_message_conversation", process)
     monkeypatch.setattr(chat, "include_paths", lambda msg, *args: msg)
-    monkeypatch.setattr(chat, "execute_cmd", lambda *args: False)
+    monkeypatch.setattr(chat, "execute_cmd", lambda *args, **kwargs: False)
     monkeypatch.setattr(chat, "trigger_hook", lambda *args, **kwargs: [])
     prompt = Mock(return_value=None)
     monkeypatch.setattr(chat, "_get_user_input", prompt)
@@ -659,7 +659,7 @@ def test_interactive_command_does_not_drain_parked_prompts(
             return inputs.pop(0)
         raise EOFError
 
-    def execute(msg, manager):
+    def execute(msg, manager, **kwargs):
         if msg.content.startswith("/"):
             manager.append(Message("system", "help text"))
             return True
@@ -712,7 +712,7 @@ def test_interactive_park_oserror_keeps_in_memory_queue(offline, monkeypatch, tm
     monkeypatch.setattr(chat, "requeue_prompts", boom)
     monkeypatch.setattr(chat, "_process_message_conversation", process)
     monkeypatch.setattr(chat, "include_paths", lambda msg, *args: msg)
-    monkeypatch.setattr(chat, "execute_cmd", lambda *args: False)
+    monkeypatch.setattr(chat, "execute_cmd", lambda *args, **kwargs: False)
     monkeypatch.setattr(chat, "trigger_hook", lambda *args, **kwargs: [])
     monkeypatch.setattr(chat, "_get_user_input", Mock(return_value=None))
 

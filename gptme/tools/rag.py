@@ -344,8 +344,13 @@ def rag_index_conversations(
         for conv_file in conv_files:
             conv_id = conv_file.parent.name
             msgs = list(_gen_read_jsonl(conv_file))
-            # Only include user and assistant messages — system prompts add noise
-            content_msgs = [m for m in msgs if m.role in ("user", "assistant")]
+            # Index dialogue, not system prompts or injected configuration data.
+            content_msgs = [
+                m
+                for m in msgs
+                if m.role in ("user", "assistant")
+                and not (m.metadata or {}).get("context_only")
+            ]
             if not content_msgs:
                 continue
 
@@ -478,7 +483,10 @@ def _rag_context_hook(
     if not rag_config.enabled:
         return
 
-    last_msg = messages[-1] if messages else None
+    last_msg = next(
+        (m for m in reversed(messages) if not (m.metadata or {}).get("context_only")),
+        None,
+    )
     if last_msg and last_msg.role == "user":
         try:
             # Get context using gptme-rag CLI
@@ -502,7 +510,9 @@ tool = ToolSpec(
     hooks={
         "rag_context": ("generation.pre", _rag_context_hook, 0),
     },
-    read_only=True,
+    # Not read_only: rag_index reads and stores any path, including secret
+    # directories, and rag_index_conversations writes to a caller-chosen
+    # output_dir. read_only is per tool and auto-approves every call.
 )
 
 __doc__ = tool.get_doc(__doc__)

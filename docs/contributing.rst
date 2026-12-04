@@ -361,12 +361,25 @@ release from the same SHA. Failed, pending or unavailable CI still blocks it.
 Dev tags have detached version-bump commits: use their parent master SHA rather
 than the dev tag itself.
 
-If master has advanced beyond the selected source, the stable version/changelog
-commit is published by tag only; master is neither rewound nor rebased into the
-release. With an unchanged master, the usual fast-forward version bump remains.
+The version/changelog commit is published by tag only: master requires the merge
+queue, so the release never pushes to it, whether or not it has advanced beyond
+the selected source.
 The selected source supplies build/bump/changelog tooling, so it must contain
 any required release fixes. This input does not automatically search for a green
 commit or bypass CI, and a successful dispatch is not proof of publication.
+
+After a stable release, open a docs PR with the tagged
+``docs/releases/vX.Y.Z.md`` file and add it to the toctree in
+``docs/changelog.rst`` in newest-first order. The website builds from master
+and needs both the page and its index entry. In the same PR, prepend a dated
+entry to the ``README.md`` News section with a release link and a short,
+user-facing summary. Bob owns this release-docs follow-up, including News.
+
+``tests/test_readme_news.py`` checks that the first News entry links to a
+stable release at least as recent as the newest stable release notes in
+``docs/releases/``. It runs in the existing no-API test suite, without network
+access; adding release notes without refreshing News fails CI. Release notes
+remain the detailed source of truth, so no separate NEWS file is needed.
 
 Android release signing
 ~~~~~~~~~~~~~~~~~~~~~~~

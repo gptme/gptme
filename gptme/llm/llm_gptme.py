@@ -24,10 +24,11 @@ Base URL priority (chat completions):
     3. Default: Supabase messages edge function
 
 Models URL priority:
-    1. Token's ``server_url`` field for custom-server tokens (no base_url)
-    2. ``GPTME_CLOUD_MODELS_URL`` environment variable
-    3. ``GPTME_CLOUD_BASE_URL`` for non-Supabase custom servers (env-var-only)
-    4. Default: Supabase functions/v1 base
+    1. Supabase functions/v1 base for tokens with an explicit ``base_url``
+    2. Token's ``server_url`` field for custom-server tokens (no base_url)
+    3. ``GPTME_CLOUD_MODELS_URL`` environment variable
+    4. ``GPTME_CLOUD_BASE_URL`` for non-Supabase custom servers (env-var-only)
+    5. Default: Supabase functions/v1 base
 
 URL architecture:
     - LLM API calls go to Supabase edge functions, NOT fleet.gptme.ai.
@@ -151,7 +152,9 @@ def _load_token(service_url: str | None = None) -> dict | None:
 
     try:
         data = json.loads(token_path.read_bytes())
-    except (ValueError, OSError) as e:
+    except (ValueError, OSError, RecursionError) as e:
+        # RecursionError: a deeply nested JSON document. Treat it like any other
+        # unreadable token so callers can fall back to GPTME_CLOUD_API_KEY.
         logger.warning(f"Failed to read gptme token: {e}")
         return None
 
@@ -256,31 +259,34 @@ def get_base_url(config: Config) -> str:
 def get_models_url(config: Config) -> str:
     """Get the base URL for gptme cloud model listing.
 
-    The OpenAI SDK appends /models to the returned URL.
+    The model-listing client appends /models to the returned URL.
     Checks (in order):
-    1. Token file's ``server_url`` field (custom-server token without base_url)
+    1. Supabase functions/v1 base if the token has an explicit ``base_url``.
+       Managed Device Flow tokens must not be redirected by configuration: chat
+       already ignores URL overrides for them (see get_base_url), and the same
+       bearer is sent here.
+    2. Token file's ``server_url`` field (custom-server token without base_url)
        → uses server_url + /v1 as the models base
-    2. ``GPTME_CLOUD_MODELS_URL`` environment variable
-    3. ``GPTME_CLOUD_BASE_URL`` env var when pointing at a non-Supabase server
+    3. ``GPTME_CLOUD_MODELS_URL`` environment variable
+    4. ``GPTME_CLOUD_BASE_URL`` env var when pointing at a non-Supabase server
        → env-var-only users with custom OpenAI-compatible APIs
-    4. Default: Supabase functions/v1 base
+    5. Default: Supabase functions/v1 base
     """
     token_data = _load_token()
     if token_data:
-        # Custom-server token (server_url without explicit base_url)
         base_url_field = token_data.get("base_url")
+        if isinstance(base_url_field, str) and base_url_field:
+            # Managed tokens use the sibling models function. Do not let
+            # configuration redirect requests carrying the Device Flow bearer.
+            return DEFAULT_MODELS_BASE_URL
+
+        # Custom-server token (server_url without explicit base_url)
         server_url_field = token_data.get("server_url")
-        if (
-            not (isinstance(base_url_field, str) and base_url_field)
-            and isinstance(server_url_field, str)
-            and server_url_field
-        ):
+        if isinstance(server_url_field, str) and server_url_field:
             server_url = server_url_field.rstrip("/")
             if not server_url.endswith("/v1"):
                 server_url += "/v1"
             return server_url
-        # Default (Supabase) token with base_url — use the default models URL
-        # which is the functions/v1 base the SDK needs for /models.
 
     env_url = config.get_env("GPTME_CLOUD_MODELS_URL")
     if env_url:

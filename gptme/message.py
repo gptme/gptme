@@ -222,6 +222,10 @@ class MessageMetadata(TypedDict, total=False):
     # message loaded, recorded when the prompt was built (see
     # prompt_workspace and the agents_md_inject foreign-workspace guard).
     startup_agent_roots: list[str]
+    # Resolved source path to captured content hash for startup instructions.
+    startup_agent_instructions: dict[str, str]
+    # Provider-visible context, not a conversational turn or retrieval query.
+    context_only: bool
     model: str
     # Parser active when the assistant message was generated. Replay must not
     # infer executable syntax from examples in another tool format.
@@ -278,6 +282,10 @@ class MessageMetadata(TypedDict, total=False):
     max_steps_stop: bool
     # Complete hook accepted a stop after verification (not the tool ack).
     session_stop_outcome: str
+    # Provider cut the response off (Responses `response.incomplete`, Chat
+    # Completions `length`/`content_filter`):
+    # an empty reply then is a cut-off, not the model ending its turn.
+    incomplete: bool
     # Idle child/watch notice. Transparent to crash-recovery so a progress or
     # notification-only completion does not start an unrequested model turn.
     idle_notification: bool
@@ -288,6 +296,24 @@ class MessageMetadata(TypedDict, total=False):
     # recovery treat the nudge as transparent, while a real user message that
     # merely quotes the nudge text remains a task boundary.
     harness_nudge: bool
+    # Durable identity of a user prompt ("<timestamp isoformat>#<content
+    # digest>#<ordinal among prompts sharing both>"). Assigned before the
+    # prompt is first answered and kept on the message, so editing its text
+    # does not change the identity a reply was tagged with.
+    acp_prompt_id: str
+    # ID of the prompt an ACP reply answers (see ``acp_prompt_id``), so a
+    # fresh or stale session knows which prompts are done from the log itself.
+    # Not a position: deleting an older message must not shift it.
+    acp_answered_user_id: str
+    # Set on a user prompt while ACP is running it, and removed when its reply is
+    # saved (also by a step interrupted meanwhile) or the prompt fails. It stays
+    # when the prompt fails after its step was interrupted, or the server stops
+    # before the reply is saved, so a command the agent may already have
+    # executed is not sent again.
+    acp_prompt_sent: bool
+    # Set on an ACP reply saved by a step that was interrupted while the agent
+    # was answering: the turn happened, but its step no longer owned the session.
+    acp_interrupted: bool
     # Effective reasoning effort level applied to the request (e.g. "high"),
     # set only when ``GPTME_THINKING_EFFORT`` (or a model ``:level`` suffix)
     # actually shaped the request. Absent means the provider default applied.

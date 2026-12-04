@@ -1,14 +1,25 @@
 """CLI commands for MCP (Model Context Protocol) server management."""
 
+import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import click
 
 from ..config import Config, MCPServerConfig
-from ..config.user import get_user_config_paths
 from ..mcp.client import MCPClient
 from ..mcp.display import display_target as _display_target
+from ..mcp.display import server_sources
+from ..mcp.imports import (
+    IMPORT_ENV_VAR,
+    ImportedServer,
+    enabled_copy,
+    find_imported_server,
+    get_imported_servers,
+    scrub_error,
+    url_origin,
+)
 
 
 @click.group()
@@ -37,42 +48,124 @@ def _confirm_project_connection(config: Config, server: MCPServerConfig) -> bool
         return False
 
 
-def _server_sources(config: Config, name: str) -> list[str]:
-    """Return the config layers that define server ``name``, strongest first.
+def _config_for_imported(config: Config, imported: ImportedServer) -> Config:
+    """Return a config copy in which ``imported`` is an enabled user server.
 
-    ``Config.mcp`` keeps the first entry it sees for a name (chat, then project,
-    then user) and drops the others whole, so the first layer listed supplied
-    every field and the rest were shadowed without any field merging.
+    The copy is only used to connect; nothing is written to disk.
     """
-    from ..util import path_with_tilde
+    from dataclasses import replace
 
-    user_path = path_with_tilde(get_user_config_paths()[0])
-    layers = (
-        ("chat", config.chat, "chat config"),
-        ("project", config.project, "project config (gptme.toml)"),
-        ("user", config.user, f"user config ({user_path})"),
+    from ..config import MCPConfig
+
+    user_mcp = config.user.mcp or MCPConfig()
+    client_config = replace(config)
+    client_config.user = replace(config.user)
+    client_config.user.mcp = replace(
+        user_mcp,
+        enabled=True,
+        servers=[*user_mcp.servers, enabled_copy(imported.config)],
     )
-    return [
-        label
-        for _, layer, label in layers
-        if layer
-        and layer.mcp
-        and any(server.name == name for server in layer.mcp.servers)
-    ]
+    # A project or chat layer that declares `enabled = false` would still win
+    # in Config.mcp; testing a named server is an explicit request to start it.
+    if config.project is not None and config.project.mcp is not None:
+        client_config.project = replace(
+            config.project, mcp=replace(config.project.mcp, enabled=True)
+        )
+    if config.chat is not None and config.chat.mcp is not None:
+        client_config.chat = replace(
+            config.chat, mcp=replace(config.chat.mcp, enabled=True)
+        )
+    return client_config
+
+
+def _echo_imported(imported: list[ImportedServer]) -> None:
+    if not imported:
+        return
+    click.echo(f"📥 {len(imported)} server(s) available from other MCP clients:")
+    click.echo(
+        "   (not started; `/mcp load <name>` in a chat starts one, "
+        "`gptme-util mcp test <name>` checks it)"
+    )
+    click.echo()
+    for entry in imported:
+        server_type = "HTTP" if entry.config.is_http else "stdio"
+        click.echo(f"⚪ {entry.config.name} ({server_type})")
+        click.echo(f"   Source: {entry.source}")
+    click.echo()
+    click.echo(f"   Set {IMPORT_ENV_VAR}=0 to stop importing them.")
+
+
+def _list_payload(config: Config) -> dict[str, Any]:
+    """Structured listing of configured and imported MCP servers.
+
+    Names, types and sources only. Commands, args, env, headers and URLs are
+    omitted so another client's secrets never leave the process. Connection
+    health is left to ``mcp test``: this payload is for scripting and the
+    webui, which must not spawn servers as a side effect of listing them.
+    """
+    imported = get_imported_servers(config)
+    return {
+        "enabled": bool(config.mcp.enabled),
+        "servers": [
+            {
+                "name": server.name,
+                "type": "http" if server.is_http else "stdio",
+                "enabled": bool(server.enabled),
+                "origin": "configured",
+                "sources": server_sources(config, server.name),
+            }
+            for server in config.mcp.servers
+        ],
+        "imported": [
+            {
+                "name": entry.config.name,
+                "type": "http" if entry.config.is_http else "stdio",
+                "origin": "imported",
+                "client": entry.client,
+                "source": entry.source,
+            }
+            for entry in imported
+        ],
+    }
 
 
 @mcp.command("list")
-def mcp_list():
-    """List MCP servers and check their connection health."""
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print configured and imported servers as JSON. "
+    "Names and sources only; does not connect.",
+)
+def mcp_list(as_json: bool) -> None:
+    """List MCP servers and check their connection health.
+
+    Servers configured in other MCP clients (Claude Code, Codex, Cursor,
+    Claude Desktop) are listed too, without connecting to them.
+
+    ``--json`` is a read-only listing (no connection tests, no prompts) for
+    scripting and the webui.
+    """
 
     config = Config.from_workspace(Path.cwd())
+    if as_json:
+        click.echo(json.dumps(_list_payload(config), indent=2))
+        return
+
+    imported = get_imported_servers(config)
 
     if not config.mcp.enabled:
         click.echo("❌ MCP is disabled in config")
+        if imported:
+            click.echo()
+        _echo_imported(imported)
         return
 
     if not config.mcp.servers:
         click.echo("📭 No MCP servers configured")
+        if imported:
+            click.echo()
+        _echo_imported(imported)
         return
 
     click.echo(f"🔌 Found {len(config.mcp.servers)} MCP server(s):")
@@ -116,6 +209,8 @@ def mcp_list():
 
         click.echo()
 
+    _echo_imported(imported)
+
 
 @mcp.command("test")
 @click.argument("server_name")
@@ -124,11 +219,60 @@ def mcp_test(server_name: str):
 
     config = Config.from_workspace(Path.cwd())
 
-    if not config.mcp.enabled:
+    server = next((s for s in config.mcp.servers if s.name == server_name), None)
+    imported = None if server else find_imported_server(config, server_name)
+    if imported is not None:
+        from ..config.trust import sanitize_for_prompt
+
+        # Other clients' user entries can execute workspace files or carry
+        # credentials. Naming one for a test is not consent to its command.
+        # Refuse before displaying args, which may contain expanded credentials.
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise click.ClickException(
+                "Imported server connection requires an interactive terminal"
+            )
+        target = (
+            url_origin(imported.config.url)
+            if imported.config.is_http
+            else _display_target(imported.config)
+        )
+        preview = (
+            f"📥 From {sanitize_for_prompt(imported.source)}; "
+            "may use credentials stored there.\n"
+            f"Target: {sanitize_for_prompt(target)}"
+        )
+        click.echo(preview)
+        try:
+            approved = click.confirm(
+                f"Connect to imported MCP server {server_name!r}?", default=False
+            )
+        except click.Abort:
+            approved = False
+        if not approved:
+            raise click.ClickException("Imported server connection was not approved")
+        from ..mcp.imports import (
+            approve_project_server,
+            describe_project_server,
+            project_server_trusted,
+        )
+
+        if not project_server_trusted(imported):
+            click.echo(describe_project_server(imported))
+            try:
+                trusted = click.confirm(
+                    "Trust this repository definition?", default=False
+                )
+            except click.Abort:
+                trusted = False
+            if not trusted:
+                raise click.ClickException("Repository definition was not approved")
+            approve_project_server(imported)
+        config = _config_for_imported(config, imported)
+        server = next(s for s in config.mcp.servers if s.name == server_name)
+    elif not config.mcp.enabled:
         click.echo("❌ MCP is disabled in config")
         sys.exit(1)
 
-    server = next((s for s in config.mcp.servers if s.name == server_name), None)
     if not server:
         click.echo(f"❌ Server '{server_name}' not found in config")
         sys.exit(1)
@@ -144,7 +288,11 @@ def mcp_test(server_name: str):
 
     client: MCPClient | None = None
     try:
-        client = MCPClient(config)
+        client = (
+            MCPClient(config, cwd=imported.project_dir)
+            if imported is not None and imported.project_dir is not None
+            else MCPClient(config)
+        )
         tools, session = client.connect(server_name)
         click.echo("✅ Connected successfully!")
         click.echo(f"📋 Available tools ({len(tools.tools)}):")
@@ -153,7 +301,7 @@ def mcp_test(server_name: str):
             click.echo(f"   • {tool.name}: {tool.description or 'No description'}")
 
     except Exception as e:
-        click.echo(f"❌ Connection failed: {e}")
+        click.echo(f"❌ Connection failed: {scrub_error(e, server_name)}")
         sys.exit(1)
     finally:
         if client is not None:
@@ -173,8 +321,32 @@ def mcp_info(server_name: str):
 
     # First check if server is configured locally
     server = next((s for s in config.mcp.servers if s.name == server_name), None)
+    imported = None if server else find_imported_server(config, server_name)
 
-    if server:
+    if imported is not None:
+        server = imported.config
+        click.echo(f"📋 MCP Server: {server.name}")
+        click.echo(f"   Type: {'HTTP' if server.is_http else 'stdio'}")
+        click.echo(f"   Source: {imported.source}")
+        click.echo("   Status: available, not started")
+        click.echo()
+        if server.is_http:
+            click.echo(f"   URL: {url_origin(server.url)}")
+            if server.headers:
+                click.echo(f"   Headers: {len(server.headers)} configured")
+        else:
+            click.echo(f"   Command: {server.command}")
+            if server.args:
+                # expanded from the environment; may hold credentials
+                click.echo(f"   Args: {len(server.args)} (hidden)")
+            if server.env:
+                click.echo(f"   Environment: {len(server.env)} variables")
+        click.echo()
+        click.echo(
+            f"Start it in a chat with `/mcp load {server.name}`, "
+            f"or check it with `gptme-util mcp test {server.name}`."
+        )
+    elif server:
         # Show local configuration
         click.echo(f"📋 MCP Server: {server.name}")
         if server.is_http:
@@ -187,7 +359,7 @@ def mcp_info(server_name: str):
             server_type = "stdio"
         click.echo(f"   Type: {server_type}")
         click.echo(f"   Enabled: {'✅' if server.enabled else '❌'}")
-        sources = _server_sources(config, server.name)
+        sources = server_sources(config, server.name)
         if sources:
             click.echo(f"   Source: {sources[0]}")
         for shadowed in sources[1:]:
@@ -244,11 +416,19 @@ def mcp_info(server_name: str):
 
 @mcp.command("serve")
 @click.option(
+    "--profile",
+    type=click.Choice(["default", "agent"]),
+    default="default",
+    help="Tool preset. 'default' (shell,ipython,save,append,read) suits clients "
+    "without a shell, like Claude Desktop. 'agent' (ask_model,search_chats) suits "
+    "coding agents like Claude Code, Codex and Cursor, which already have their own "
+    "shell and file tools.",
+)
+@click.option(
     "--tools",
     default=None,
     metavar="TOOLS",
-    help="Comma-separated list of tools to expose. "
-    "Default: shell,ipython,save,append,read",
+    help="Comma-separated list of tools to expose; overrides --profile.",
 )
 @click.option(
     "--workspace",
@@ -262,13 +442,16 @@ def mcp_info(server_name: str):
     type=click.Choice(["DEBUG", "INFO", "WARNING", "ERROR"], case_sensitive=False),
     help="Log level for the MCP server process (logs go to stderr).",
 )
-def mcp_serve(tools: str | None, workspace: str | None, log_level: str) -> None:
+def mcp_serve(
+    profile: str, tools: str | None, workspace: str | None, log_level: str
+) -> None:
     """Expose gptme tools as an MCP server over stdio.
 
     Connect this server to Claude Desktop, Cursor, or any MCP-compatible client.
 
     \b
-    Claude Desktop config (~/.claude/claude_desktop_config.json):
+    Claude Desktop config (claude_desktop_config.json; on macOS in
+    ~/Library/Application Support/Claude/):
         {
           "mcpServers": {
             "gptme": {
@@ -283,11 +466,16 @@ def mcp_serve(tools: str | None, workspace: str | None, log_level: str) -> None:
     """
     import logging
 
-    from ..mcp.server import DEFAULT_TOOLS, GptmeMCPServer
+    from ..mcp.server import DEFAULT_TOOLS, PROFILES, GptmeMCPServer
 
     logging.basicConfig(level=getattr(logging, log_level.upper()), format="%(message)s")
 
-    tool_names: list[str] | None = None
+    # The default profile keeps the historical contract: leave tool_names as
+    # None so the server resolves DEFAULT_TOOLS itself. Only a non-default
+    # profile pins an explicit list.
+    tool_names: list[str] | None = (
+        None if profile == "default" else list(PROFILES[profile])
+    )
     if tools:
         tool_names = [t.strip() for t in tools.split(",") if t.strip()]
 

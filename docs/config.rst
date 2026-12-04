@@ -18,7 +18,7 @@ The CLI also supports a variety of options that can be used to override both con
 Global config
 -------------
 
-The file is located at ``~/.config/gptme/config.toml``.
+The file is located at ``~/.config/gptme/config.toml`` (or ``$XDG_CONFIG_HOME/gptme/config.toml`` if ``XDG_CONFIG_HOME`` is set).
 
 Here is an example:
 
@@ -73,15 +73,17 @@ Here is an example:
     # Optional: set a default model (formal alternative to the MODEL env var)
     #default = "anthropic/claude-sonnet-4-6"
     # Optional: curate favorites shown prominently in model pickers (e.g. web UI)
-    #favorites = ["anthropic/claude-sonnet-4-6", "openai/gpt-4o", "openrouter/google/gemini-2.0-flash"]
+    #favorites = ["anthropic/claude-sonnet-4-6", "openai/gpt-4o", "openrouter/google/gemini-3.8-flash"]
 
 The ``user`` section configures user identity:
 
 - ``name``: Your display name, shown at the CLI input prompt and as a tooltip on avatar in the web UI (default: ``"User"``).
-- ``about``: A description of yourself, included in the system prompt so the assistant knows who it's talking to (default: ``"I am a curious human programmer."``).
-- ``response_preference``: Preferences for how the assistant should respond (e.g. level of detail, default: ``"Basic concepts don't need to be explained."``).
+- ``about``: A description of yourself that the CLI can add to the default system prompt only in interactive sessions (default: ``"I am a curious human programmer."``).
+- ``response_preference``: Preferences for how the assistant should respond, added alongside ``about`` (e.g. level of detail, default: ``"Basic concepts don't need to be explained."``).
 - ``avatar``: Path to your avatar image (supports ``~`` expansion) or URL. Displayed in the web UI next to your messages.
 - ``color``: Color for your name in the CLI and TUI: hex (``"#e5a50a"``), ``"rgb(229,165,10)"``, or a color name (Rich names like ``"hot_pink"``; CSS names like ``"pink"`` with the TUI installed). An invalid value is ignored with a warning (default: green).
+
+The CLI does not add ``about`` and ``response_preference`` when building a new prompt in ``-n``/``--non-interactive`` mode, when using custom prompt text with ``--system`` (even interactively), or when combining ``--tools none`` with ``--no-workspace``. Resuming a conversation keeps its saved system prompt, including any values added when it was created.
 
 .. note::
 
@@ -190,6 +192,10 @@ If no model is configured, gptme will scan your API keys and pick the first avai
      - ``ANTHROPIC_API_KEY``
    * - ``openrouter``
      - ``OPENROUTER_API_KEY``
+   * - ``requesty``
+     - ``REQUESTY_API_KEY``
+   * - ``opencode-go``
+     - ``OPENCODE_API_KEY``
    * - ``gemini``
      - ``GEMINI_API_KEY``
    * - ``groq``
@@ -207,6 +213,9 @@ If no model is configured, gptme will scan your API keys and pick the first avai
 
 So if you have both ``ANTHROPIC_API_KEY`` and ``GROQ_API_KEY`` set, gptme will
 use Anthropic (earlier in the list) unless you override with ``MODEL`` or ``--model``.
+``requesty``, ``moonshot``, ``nvidia`` and ``azure`` have no recommended model:
+if one of them is picked, startup stops with "Provider 'X' requires specifying a
+model", so set ``MODEL`` or ``--model`` to a full ``provider/model`` ID as well.
 See :doc:`providers` for the full list and :doc:`models` for model recommendations.
 
 **Using multiple providers:**
@@ -252,7 +261,7 @@ See :class:`gptme.config.UserConfig` for the API reference.
 Local overrides (``config.local.toml``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-You can create a ``config.local.toml`` in the same directory (``~/.config/gptme/``) to override or extend values from ``config.toml``. This is useful for keeping secrets (API keys, MCP server credentials) separate from preferences you might commit to your dotfiles.
+You can create a ``config.local.toml`` in the same directory (``~/.config/gptme/``, or ``$XDG_CONFIG_HOME/gptme/`` if ``XDG_CONFIG_HOME`` is set) to override or extend values from ``config.toml``. This is useful for keeping secrets (API keys, MCP server credentials) separate from preferences you might commit to your dotfiles.
 
 Example ``config.local.toml``:
 
@@ -398,7 +407,7 @@ This file currently supports a few options:
       exclude = ["CHANGELOG.md", "docs/releases/*"]
       system = "short"
 - ``base_prompt``, a string that will be used as the base prompt for the project. This will override the global base prompt ("You are gptme v{__version__}, a general-purpose AI assistant powered by LLMs. [...]"). It can be useful to change the identity of the assistant and override some default behaviors.
-- ``context_cmd``, a command used to generate context to include when constructing the system prompt. The command will be run in the workspace root and should output a string that will be included in the system prompt. Examples can be ``git status -v`` or ``scripts/context.sh``. For new conversations where the first user message is known at context-construction time, it is available in the ``GPTME_PROMPT_INITIAL`` environment variable, enabling query-dependent retrieval without interpolating untrusted prompt text into the shell command. The variable is unset when no initial prompt exists or when it exceeds the safe process-environment size. For example, ``context_cmd = 'my-retriever --query-env GPTME_PROMPT_INITIAL'`` lets a retriever read the query directly from its process environment.
+- ``context_cmd``, a command used to generate context to include when constructing the system prompt. The command will be run in the workspace root and should output a string that will be included in the system prompt. Its output is read as UTF-8, and bytes that aren't valid UTF-8 become U+FFFD, so a command that writes another encoding (such as CP1252 on Windows) needs to emit UTF-8 instead. Examples can be ``git status -v`` or ``scripts/context.sh``. For new conversations where the first user message is known at context-construction time, it is available in the ``GPTME_PROMPT_INITIAL`` environment variable, enabling query-dependent retrieval without interpolating untrusted prompt text into the shell command. The variable is unset when no initial prompt exists or when it exceeds the safe process-environment size. For example, ``context_cmd = 'my-retriever --query-env GPTME_PROMPT_INITIAL'`` lets a retriever read the query directly from its process environment.
 - ``hooks.scripts``, a list of bounded shell commands attached to lifecycle events.
   The same entries are supported in global and project configuration; both lists
   are additive. Hooks run in descending ``priority`` order (default ``0``). At
@@ -417,16 +426,24 @@ This file currently supports a few options:
      timeout = 30
      priority = 10
 
-  Commands run in the workspace with ``GPTME_HOOK_EVENT``, ``GPTME_LOGDIR``,
-  ``GPTME_WORKSPACE``, and the current ``GPTME_MODEL`` in their environment.
-  A failure or timeout is logged and does not alter the session result.
+  Commands receive ``GPTME_HOOK_EVENT``, ``GPTME_LOGDIR``, ``GPTME_WORKSPACE``,
+  and the current ``GPTME_MODEL`` in their environment. For ``session.end``,
+  commands keep the startup workspace as their working directory so relative
+  script paths do not select files from another conversation's checkout.
+  Global end hooks receive the ended conversation's workspace in
+  ``GPTME_WORKSPACE`` (falling back to the startup workspace if it is gone);
+  project end hooks receive the startup workspace. Use ``GPTME_WORKSPACE``
+  explicitly for workspace-specific data, or change directory inside a trusted
+  script after it has started. A failure or timeout is logged and does not alter
+  the session result.
 
 
   .. warning::
 
      ``context_cmd`` and project ``hooks.scripts`` commands are executed with shell
      interpretation. Review ``gptme.toml`` before running gptme in untrusted
-     repositories. See :doc:`security` for details.
+     repositories. Trust-on-first-use approval hashes those command strings, not
+     the files they point at. See :doc:`security` for the trust model.
 
 - ``rag``, a dictionary to configure the RAG tool. See :ref:`rag` for more information.
 - ``plugins``, a dictionary to configure plugins for this project. See :doc:`plugins` for more information. Example:
@@ -454,7 +471,7 @@ This file currently supports a few options:
 
 - ``env``, a dictionary of environment variables to set for this project. These take precedence over global config but are overridden by shell environment variables.
 - ``mcp``, MCP server configuration for this project. See :ref:`mcp` for more information.
-- ``lessons``, extra lesson directories for this project. Relative paths are resolved against the directory gptme is started from (normally the workspace root). ``~`` is not expanded here, and missing directories are skipped silently. See :doc:`lessons` for the lesson format. Example:
+- ``lessons``, extra lesson directories for this project. Relative paths are resolved against the active workspace. The CLI takes the workspace from ``--workspace`` or ``GPTME_WORKSPACE``, defaulting to the directory gptme is started from. The special value ``@log`` uses the chat log's ``workspace`` entry, which may be a symlink to an existing project workspace rather than a separate directory. A new chat uses the resulting path. A resumed chat keeps its saved workspace if the resulting path is the launch directory, including when you pass ``--workspace .``; otherwise it uses the resulting path. ``~`` is not expanded here, and missing directories are skipped silently. See :doc:`lessons` for the lesson format. Example:
 
   .. code-block:: toml
 
@@ -480,7 +497,7 @@ This file currently supports a few options:
   CLI/TUI sessions ignore this setting. Resolution order: the
   ``GPTME_SUBAGENT_DRAIN_TIMEOUT`` environment variable, then this setting.
 
-- ``context``, context management settings. ``budget`` sets when compaction triggers, as a fraction of the model context window (``0 < x <= 1``) or an absolute token count; see :doc:`context-compression` for how it layers with the CLI flag, environment variable, and per-model config. ``enabled`` turns on fresh context mode (default ``false``; it replaces ``GPTME_FRESH``, and takes precedence over it whenever a project config is present), ``[context.selector]`` tunes how relevant files are selected, and ``scout_model`` names a cheap model that picks relevant files before each user turn (unset disables the pre-pass). Example:
+- ``context``, context management settings. ``budget`` sets when compaction triggers, as a fraction of the model context window (``0 < x <= 1``) or an absolute token count; see :doc:`context-compression` for how it layers with the CLI flag, environment variable, and per-model config. ``enabled`` turns on fresh context mode (default ``false``; it replaces ``GPTME_FRESH``, and takes precedence over it whenever a project config is present), ``[context.selector]`` tunes how relevant files are selected, and ``scout_model`` names a cheap model that picks relevant files before each user turn of at least 20 words (unset disables the pre-pass). In the default append-only context mode that count includes inline ``@path`` attachments, whose text is expanded into the message before the pre-turn hook runs, so ``Review @notes.txt`` can trigger a scout call when the file adds enough words. With fresh context mode enabled (``enabled = true``) the attachment stays a file reference and its text is added only when the request is sent, so only what is written in the message counts. Example:
 
   .. code-block:: toml
 
@@ -523,8 +540,10 @@ Agent instruction files (``AGENTS.md``)
 
 At startup, gptme loads agent instruction files (``AGENTS.md``, ``CLAUDE.md``,
 ``COPILOT.md``, ``GEMINI.md``, ``.github/copilot-instructions.md``,
-``.cursorrules``, ``.windsurfrules``) from ``~/.config/gptme/`` and from every
-directory between your home directory and the workspace, most general first.
+``.cursorrules``, ``.windsurfrules``) from the gptme config directory
+(``~/.config/gptme/``, or ``$XDG_CONFIG_HOME/gptme/`` if ``XDG_CONFIG_HOME`` is
+set) and from every directory between your home directory and the workspace,
+most general first.
 
 During a session, instructions follow you: when the working directory changes
 (for example after a ``cd`` in the shell tool), or a file tool reads or writes a
@@ -663,10 +682,15 @@ When ``GPTME_CHAT_HISTORY=true`` is set, gptme will automatically include summar
 
 **What it includes:**
 
-- Summaries of the 3 most recent substantial conversations (4+ messages)
-- Initial user requests and follow-ups from each conversation
+- Summaries of the 5 most recent substantial conversations (4+ messages)
+- The initial user request from each conversation
 - Last meaningful assistant response from each conversation
 - Filters out test conversations and very short interactions
+
+**Limits:** only the newest 20 non-test conversations are examined, and at most
+five summaries are taken from them; gptme does not look further back. A run of
+short conversations can therefore leave a new conversation with no summaries at
+all, because the four-message minimum is applied only to those 20 candidates.
 
 **Benefits:**
 

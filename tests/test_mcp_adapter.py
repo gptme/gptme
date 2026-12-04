@@ -9,7 +9,7 @@ from mcp.types import ListToolsResult, Tool
 
 from gptme.config import Config, MCPConfig, MCPServerConfig
 from gptme.llm.utils import parameters2dict
-from gptme.mcp.registry import MCPServerInfo
+from gptme.mcp.registry import MCPRegistry, MCPServerInfo
 from gptme.message import Message
 from gptme.tools.mcp_adapter import (
     _build_tool_specs_for_server,
@@ -646,6 +646,64 @@ def test_failed_override_load_restores_layer_enabled_flag(mock_mcp_client):
     assert empty.user.mcp.enabled is False
 
 
+@pytest.mark.parametrize(
+    "query", ["tiny", "io.github.example/tiny"], ids=["short-name", "canonical-id"]
+)
+def test_load_mcp_server_from_registry(query: str) -> None:
+    from gptme.mcp.client import MCPClient
+    from gptme.tools import get_tool
+    from gptme.tools.mcp import execute_mcp
+
+    canonical = "io.github.example/tiny"
+    cfg = Config()
+    cfg.user.mcp = MCPConfig(enabled=False, servers=[])
+    entry = MCPServerInfo(
+        name=canonical, description="Registry server", command="fixture", args=["tiny"]
+    )
+    tools = ListToolsResult(tools=[Tool(name="ping", inputSchema={"type": "object"})])
+    tool_name = f"{canonical}.ping"
+
+    with (
+        patch("gptme.tools.mcp_adapter.get_config", return_value=cfg),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch.object(
+            MCPRegistry, "search_official_registry", return_value=[entry]
+        ) as search,
+        patch.object(
+            MCPClient, "_setup_stdio_connection", return_value=(tools, MagicMock())
+        ) as setup_stdio,
+    ):
+        try:
+            (message,) = execute_mcp(f"load {query}", None, None)
+            assert (
+                message.content
+                == f"Successfully loaded server '{canonical}' with 1 tools: ping"
+            )
+            # one lookup serves both the confirmation and the load
+            search.assert_called_once_with(query, limit=50)
+            setup_stdio.assert_awaited_once()
+            params = setup_stdio.await_args_list[0].args[0]
+            assert (params.command, params.args) == ("fixture", ["tiny"])
+            assert [server.name for server in cfg.mcp.servers] == [canonical]
+            assert list(_dynamic_servers) == [canonical]
+            assert _dynamic_server_tool_names == {canonical: [tool_name]}
+            assert get_tool(tool_name) is not None
+            assert load_mcp_server(query) == f"Server '{canonical}' is already loaded."
+            setup_stdio.assert_awaited_once()
+
+            assert (
+                unload_mcp_server(canonical)
+                == f"Successfully unloaded server '{canonical}'."
+            )
+            assert not cfg.mcp.servers[0].enabled
+            assert _dynamic_servers == {}
+            assert _dynamic_server_tool_names == {}
+            assert get_tool(tool_name) is None
+        finally:
+            for server_name in list(_dynamic_servers):
+                unload_mcp_server(server_name)
+
+
 @pytest.mark.parametrize("enabled", [False, True])
 def test_failed_registry_alias_load_removes_canonical_entry(
     mock_mcp_client: MagicMock, enabled: bool
@@ -1174,14 +1232,6 @@ def test_restart_mcp_client_failed_reconnect_clears_stale_registry_entry(
     from gptme.mcp.client import MCPClient
 
     old_client = MagicMock(spec=MCPClient)
-    # stack/loop are set in MCPClient.__init__, so spec alone omits them; set
-    # them explicitly so the close path actually runs instead of hitting the
-    # AttributeError guard.
-    old_client.stack = MagicMock()
-    old_client.loop = MagicMock()
-    # Consume the __aexit__ awaitable like a real loop would (avoids the
-    # "coroutine was never awaited" warning from MagicMock's async magic).
-    old_client.loop.run_until_complete.side_effect = lambda coro: coro.close()
     _mcp_clients["test-server"] = old_client
 
     replacement = MagicMock(spec=MCPClient)
@@ -1194,8 +1244,7 @@ def test_restart_mcp_client_failed_reconnect_clears_stale_registry_entry(
         _restart_mcp_client("test-server", mock_config)
 
     # Old client was closed and must not linger as an "already loaded" entry
-    old_client.loop.run_until_complete.assert_called_once()
-    old_client.loop.close.assert_called_once_with()
+    old_client.close.assert_called_once_with()
     assert "test-server" not in _mcp_clients
 
 
@@ -1204,14 +1253,10 @@ def test_restart_mcp_client_survives_cleanup_failure_and_reconnects(mock_config)
 
     close_calls: list[str] = []
 
-    class BrokenLoop:
+    class OldClient:
         def close(self) -> None:
             close_calls.append("close")
             raise RuntimeError("cleanup boom")
-
-    class OldClient:
-        stack = None
-        loop = BrokenLoop()
 
     new_client = MagicMock()
     new_client.connect.return_value = (MagicMock(), MagicMock())
