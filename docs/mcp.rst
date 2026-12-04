@@ -401,6 +401,32 @@ For example, to run headless with an isolated browser profile:
     command = "npx"
     args = ["-y", "chrome-devtools-mcp@latest", "--headless", "--isolated"]
 
+Kling AI Server (remote, OAuth)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`Kling AI <https://kling.ai/>`_ runs an official remote MCP server for its video and
+image generation (Official MCP Registry ID: ``io.github.klingai-dev/kling-ai``). It is a
+streamable-HTTP server protected by OAuth 2.1, so it needs no local install and no static
+API key:
+
+.. code-block:: toml
+
+    [[mcp.servers]]
+    name = "kling"
+    enabled = true
+    url = "https://kling.ai/mcp/plugin"
+
+An unauthenticated request to this endpoint returns ``401`` with a ``resource_metadata``
+challenge, which starts the flow described in `OAuth for HTTP servers`_ above: on first
+use gptme prints the authorization URL (and opens it in a browser when it can), you sign in
+to your Kling account, and the token is cached for later sessions. Run the first
+connection from an interactive session, then check it with ``gptme-util mcp test kling``.
+
+Do not set an ``Authorization`` header for this server, since a header overrides the OAuth
+flow. Generation uses your Kling account's credits. Kling also publishes a
+`Claude plugin with a SKILL.md pack <https://github.com/klingai-tech/claude-plugin>`_ and a
+`setup guide <https://kling.ai/app/mcp/guide>`_; see :doc:`skills` for how gptme loads skills.
+
 Running MCP Servers
 -------------------
 
