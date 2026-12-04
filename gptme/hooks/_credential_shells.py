@@ -308,8 +308,9 @@ def csh_statement_args(text: str) -> list[str] | None:
     up to the first statement separator outside parentheses instead, keeping
     `(`, `)` and the operators between them as words: inside parentheses csh
     keeps `<`, `&&` and even `;` (`@ a = ( $i < 3 && $j )`), as tcsh 6.24 and
-    bsd-csh both do. Quotes are removed; backquotes are kept; a word-initial
-    `#` starts a comment. None for an unclosed quote.
+    bsd-csh both do. Quotes are removed, but quoted/escaped parentheses keep
+    an escape so scalar values cannot become list delimiters. Backquotes are
+    kept; a word-initial `#` starts a comment. None for an unclosed quote.
     """
     words: list[str] = []
     word: str | None = None
@@ -321,7 +322,7 @@ def csh_statement_args(text: str) -> list[str] | None:
         i += 1
         if quote:
             if char != quote or char == "`":
-                word = (word or "") + char
+                word = (word or "") + ("\\" if char in "()" else "") + char
             if char == quote:
                 quote = ""
         elif char == "\\":
@@ -331,7 +332,8 @@ def csh_statement_args(text: str) -> list[str] | None:
                     words.append(word)
                     word = None
             else:
-                word = (word or "") + text[i : i + 1]
+                escaped = text[i : i + 1]
+                word = (word or "") + ("\\" if escaped in ("(", ")") else "") + escaped
             i += 1
         elif char == "#" and word is None:
             # A comment (`set x = 1 # echo`) ends the statement in tcsh -c too.

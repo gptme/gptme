@@ -1360,6 +1360,9 @@ def test_fish_assignments_and_queries_are_allowed(command: str) -> None:
         "csh -c 'set x=(a b) echo; true'",
         "tcsh -c 'set x = (a ; b) echo'",
         "tcsh -c 'set y = \"a;b\" echo'",
+        "tcsh -c 'set x = \"(\" echo; true $API_KEY'",
+        'tcsh -c \'set x = "(" echo y = ")"\'',
+        "tcsh -c 'set x = \\( echo'",
         # csh treats an escaped newline as a word separator, not a literal.
         "tcsh -c 'set x = (a b) \\\necho'",
         "csh -c '@ x = ( 1 ) \\\necho = 1'",
@@ -1412,6 +1415,7 @@ def test_csh_dumps_tracing_and_stdin_code_are_refused(command: str) -> None:
         "tcsh -c '@ a = ( $i < 3 && $j > 1 )'",
         "tcsh -c 'set x = 1 # echo'",
         "tcsh -c 'set x = (a b) \\\ny'",
+        'tcsh -c \'set x = "(" y = ")"\'',
         "tcsh -c '@ x = { true } y = 1'",
         "tcsh -c '@ x = 1 + { true } y = 1'",
         "tcsh -c '@ x = { true echo } y = 1'",
