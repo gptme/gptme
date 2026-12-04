@@ -1290,6 +1290,7 @@ def test_fish_assignments_and_queries_are_allowed(command: str) -> None:
         "tcsh -c 'set -r'",
         "tcsh -c 'set echo'",
         "tcsh -c 'set echo = 1'",
+        "tcsh -c 'set foo= echo'",
         "csh -c 'set foo=1 echo'",
         "tcsh -c 'set {echo,x}'",
         "tcsh -c '@ echo = 1'",
@@ -1320,7 +1321,7 @@ def test_csh_dumps_tracing_and_stdin_code_are_refused(command: str) -> None:
     [
         "tcsh -c 'setenv SESSION_LABEL ready'",
         "tcsh -c 'set foo = echo'",
-        "tcsh -c 'set foo= echo'",
+        "tcsh -c 'set foo=ready'",
         "tcsh -c 'set echo_style=bsd'",
         "tcsh -c '@ counter = 1'",
         "tcsh -c '@ counter++'",

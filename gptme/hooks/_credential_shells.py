@@ -146,14 +146,13 @@ def csh_set_prints(name: str, args: list[str]) -> bool:
         return True
     i = 0
     while i < len(words):
-        variable, equals, value = words[i].partition("=")
+        variable = words[i].partition("=")[0]
         if _may_name_trace_variable(variable, "echo"):
             return True
-        # Skip the value: `name = value`, `name= value` or `name=value`.
+        # `name = value` consumes a separate value, but `name= value`
+        # assigns an empty string and then starts another assignment.
         if i + 1 < len(words) and words[i + 1] == "=":
             i += 3
-        elif equals and not value:
-            i += 2
         else:
             i += 1
     return False
