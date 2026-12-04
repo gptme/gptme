@@ -398,6 +398,42 @@ def test_json_config_symlink_and_bom(isolated_home: Path):
     assert json.loads(target.read_text())["mcpServers"]["gptme"] == AGENT_ENTRY
 
 
+@pytest.mark.skipif(os.name == "nt", reason="hard links need NTFS privileges")
+def test_install_refuses_hard_linked_config(isolated_home: Path):
+    path = _write(_path(isolated_home, "cursor"), '{"mcpServers": {}}')
+    alias = path.with_name("alias.json")
+    os.link(path, alias)
+    result = _run("install", "--client", "cursor")
+    assert result.exit_code != 0
+    assert "hard-linked" in result.output
+    assert path.read_text() == '{"mcpServers": {}}'
+    assert os.path.samefile(path, alias)
+
+
+def test_which_ignores_binaries_in_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Windows `shutil.which` searches the cwd first; a planted file must lose."""
+    cwd = tmp_path / "repo"
+    trusted = tmp_path / "trusted"
+    for directory in (cwd, trusted):
+        _executable(directory / "claude")
+    monkeypatch.chdir(cwd)
+    monkeypatch.setattr(install, "_WINDOWS", True)
+
+    def windows_which(cmd: str, path: str | None = None) -> str | None:
+        entries = [str(cwd), *(path or str(trusted)).split(os.pathsep)]
+        for entry in entries:
+            candidate = Path(entry) / cmd
+            if candidate.exists():
+                return str(candidate)
+        return None
+
+    monkeypatch.setattr(install.shutil, "which", windows_which)
+    assert install._which("claude", path=str(trusted)) == str(trusted / "claude")
+    assert install._which("claude", path=str(cwd)) is None
+
+
 CODEX_CONFIG = """\
 # my settings
 model = "x"  # keep

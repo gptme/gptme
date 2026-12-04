@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 
 SERVER_NAME = "gptme"
 _EXECUTABLE = "gptme-mcp-server"
+_WINDOWS = os.name == "nt"
 
 # Coding agents have their own shell and file tools, so they get the profile
 # that adds what they lack. Claude Desktop has none and gets the default set.
@@ -68,13 +69,40 @@ class InstallError(Exception):
 # --- what to register ---------------------------------------------------------
 
 
+def _which(cmd: str, path: str | None = None) -> str | None:
+    """``shutil.which`` that never resolves a binary from the working directory.
+
+    On Windows ``shutil.which`` searches the current directory first, so a
+    ``gptme-mcp-server.exe`` or ``claude.exe`` planted in a repository would be
+    recorded in a client's config and later run by it.
+    """
+    found = shutil.which(cmd, path=path)
+    if not (found and _WINDOWS):
+        return found
+    cwd = os.path.normcase(os.path.abspath(os.getcwd()))
+    if os.path.normcase(os.path.dirname(os.path.abspath(found))) != cwd:
+        return found
+    # The working directory shadowed the real search path. `shutil.which` cannot
+    # be told to skip it, so look through the remaining entries ourselves.
+    extensions = ["", *os.environ.get("PATHEXT", ".EXE;.CMD;.BAT").split(";")]
+    search = path if path is not None else os.environ.get("PATH", "")
+    for entry in search.split(os.pathsep):
+        if not entry or os.path.normcase(os.path.abspath(entry)) == cwd:
+            continue
+        for extension in extensions:
+            candidate = os.path.join(entry, cmd + extension)
+            if os.path.isfile(candidate):
+                return candidate
+    return None
+
+
 def server_command() -> list[str]:
     """Command that starts gptme's MCP server, by absolute path.
 
     GUI clients don't inherit the shell's PATH, so a bare name would not start.
     """
-    installed = shutil.which(_EXECUTABLE, path=str(Path(sys.executable).parent))
-    on_path = shutil.which(_EXECUTABLE)
+    installed = _which(_EXECUTABLE, path=str(Path(sys.executable).parent))
+    on_path = _which(_EXECUTABLE)
     ephemeral = not _EPHEMERAL_DIRS.isdisjoint(Path(sys.prefix).parts)
     if installed and not ephemeral:
         # Same file through PATH (a pipx, uv or Homebrew link): that path stays
@@ -84,7 +112,7 @@ def server_command() -> list[str]:
         return [os.path.abspath(installed)]
     if on_path and _EPHEMERAL_DIRS.isdisjoint(Path(os.path.realpath(on_path)).parts):
         return [os.path.abspath(on_path)]
-    uvx = shutil.which("uvx")
+    uvx = _which("uvx")
     if uvx:
         return [os.path.abspath(uvx), "--from", "gptme", _EXECUTABLE]
     raise InstallError(f"Found neither {_EXECUTABLE} nor uvx. Is gptme installed?")
@@ -231,6 +259,13 @@ def _write_text(path: Path, text: str, original: str) -> None:
         raise InstallError(f"{_tilde(path)} was changed meanwhile. Try again.")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        # write_private_text replaces the file, which would silently leave other
+        # names for the same inode (a hard link) holding the old config.
+        if path.exists() and path.resolve().stat().st_nlink > 1:
+            raise InstallError(
+                f"{_tilde(path)} is hard-linked; replacing it would split the "
+                "link. Make it a regular file or a symlink, then try again."
+            )
         write_private_text(path, text)
     except OSError as e:
         raise InstallError(f"Could not write {_tilde(path)}: {e}") from e
@@ -387,7 +422,7 @@ def _uninstall_codex(path: Path) -> str:
 
 
 def _claude(*args: str) -> None:
-    claude = shutil.which("claude")
+    claude = _which("claude")
     if not claude:
         raise InstallError("The claude command was not found on PATH")
     try:
