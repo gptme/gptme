@@ -519,6 +519,11 @@ def _note_long_description(tool_name: str, length: int) -> None:
     )
 
 
+# A single MCP server can expose many tools, so cap the combined text from its
+# descriptions as well as each description individually.
+MAX_MCP_SERVER_DESCRIPTION_LENGTH = MAX_TOOL_DESCRIPTION_LENGTH * 16
+
+
 def truncate_tool_description(
     description: str,
     tool_name: str = "",
@@ -570,6 +575,70 @@ def truncate_tool_description_xml(
     if amp > truncated.rfind(";"):
         truncated = truncated[:amp]
     return truncated
+
+
+# Parameter metadata has the same untrusted origin as tool descriptions: MCP
+# servers supply it in ``inputSchema``. Bound each description and enum so a
+# single parameter cannot flood every native tool definition.
+MAX_PARAMETER_DESCRIPTION_LENGTH = 1024
+MAX_PARAMETER_ENUM_VALUES = 100
+MAX_PARAMETER_ENUM_LENGTH = 4096
+MAX_PARAMETER_ENUM_VALUE_LENGTH = 256
+
+
+def truncate_parameter_description(
+    description: str | None,
+    parameter_name: str = "",
+    *,
+    limit: int = MAX_PARAMETER_DESCRIPTION_LENGTH,
+) -> str | None:
+    """Cap a parameter description at ``limit`` characters."""
+    if description is None or len(description) <= limit:
+        return description
+    logger.warning(
+        "Description for parameter `%s` is too long (%d > %d chars). Truncating...",
+        parameter_name,
+        len(description),
+        limit,
+    )
+    return description[:limit]
+
+
+def bounded_parameter_enum(
+    values: list[Any] | None,
+    parameter_name: str = "",
+    *,
+    max_values: int = MAX_PARAMETER_ENUM_VALUES,
+    max_length: int = MAX_PARAMETER_ENUM_LENGTH,
+    max_value_length: int = MAX_PARAMETER_ENUM_VALUE_LENGTH,
+) -> list[Any] | None:
+    """Return the complete enum if it fits; otherwise omit the constraint.
+
+    A partial enum can rule out valid server choices, and shortening a value
+    can advertise a choice the server never declared.
+    """
+    if not values:
+        return None
+
+    if len(values) <= max_values:
+        used = 2  # JSON brackets
+        for i, value in enumerate(values):
+            if isinstance(value, str) and len(value) > max_value_length:
+                break
+            try:
+                used += len(json.dumps(value, allow_nan=False)) + (2 if i else 0)
+            except (TypeError, ValueError, RecursionError):
+                break
+            if used > max_length:
+                break
+        else:
+            return values
+
+    logger.warning(
+        "Enum for parameter `%s` exceeds metadata limits; omitting it.",
+        parameter_name,
+    )
+    return None
 
 
 # init=False is intentional: ToolSpec needs a wide constructor input type while
@@ -793,7 +862,8 @@ class ToolSpec:
             # A format-specific override replaces the auto-generated function listing
             # for that format. This is intentional: if a tool defines
             # instructions_format["tool"], it takes responsibility for providing a
-            # concise summary (needed to stay within OpenAI's 1024-char limit, #1697).
+            # concise summary (needed to stay within the provider-independent
+            # tool description cap, #1697).
             # The same applies to any other format that has an override.
             instructions.append(
                 render_tool_conditionals(self.instructions_format[tool_format], loaded)
