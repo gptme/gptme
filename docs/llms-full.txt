@@ -16095,9 +16095,27 @@ Options:
 
 - ``--log-level``: Log level sent to stderr (``DEBUG``, ``INFO``, ``WARNING``, ``ERROR``).
 
+**Registering it in a client.** ``gptme-util mcp install`` adds the server to Claude Code, Codex,
+Cursor or Claude Desktop, with an absolute path so that GUI clients find it:
+
+.. code-block:: bash
+
+    gptme-util mcp install --client claude-code
+    gptme-util mcp install --client codex --client cursor
+
+Coding agents get the ``agent`` profile described below and Claude Desktop the default tools; pass
+``--tools`` to choose others. For Claude Code the server is registered for all projects and can be
+turned off per project in ``/mcp``; use ``--scope local`` for the current project only. Running the
+command again updates the executable but keeps the existing tool/profile selection unless you
+pass ``--tools`` explicitly. ``gptme-util mcp uninstall --client ...`` removes it. Only a server
+named ``gptme`` that runs gptme is changed. If you added server arguments such as ``--workspace``
+or ``--log-level``, or launcher options such as ``--with``, ``--python`` or a pinned package
+version, install refuses to overwrite them; update that entry in the client's configuration instead.
+Other entry fields are preserved. Restart Claude Desktop to pick up a change.
+
 **For coding agents.** Claude Code, Codex and Cursor already have a shell and file tools, so
 the default set would only add a second shell that bypasses the host's permission rules. Use the
-``agent`` profile instead, which exposes things they cannot do:
+``agent`` profile instead, which exposes things they cannot do (``mcp install`` does this for you):
 
 .. code-block:: bash
 
@@ -21623,7 +21641,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 317,834 source lines · 451,642 test lines · generated 2026-12-04T09:59:35+00:00
+Profile: **monorepo** · 318,485 source lines · 452,657 test lines · generated 2026-12-04T10:30:35+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21649,7 +21667,7 @@ Counts exclude prose and configuration files.
 
 # Over threshold
 
-- **≥ 1,500 lines** (38): `gptme/tui/app.py` (5,905), `gptme/server/api_v2.py` (4,938), `gptme/tools/shell.py` (4,233), `gptme/server/session_step.py` (3,525), `gptme/llm/llm_openai.py` (3,496), `webui/src/utils/api.ts` (3,142), `gptme/tools/computer.py` (2,968), `gptme/tools/subagent/api.py` (2,962), `gptme/tools/shell_background.py` (2,576), `gptme/acp/agent.py` (2,435), `gptme/cli/doctor.py` (2,409), `gptme/logmanager/manager.py` (2,328), `gptme/cli/util.py` (2,224), `gptme/tools/subagent/execution.py` (2,218), `gptme/llm/llm_anthropic.py` (2,213), `gptme/cli/cmd_computer.py` (2,143), `webui/src/components/ChatInput.tsx` (1,983), `webui/src/hooks/useConversation.ts` (1,936), `gptme/chat.py` (1,906), `gptme/util/gh.py` (1,905), `gptme/cli/main.py` (1,873), `gptme/tools/autocompact/resume.py` (1,824), `gptme/server/api_v2_sessions.py` (1,813), `gptme/tools/base.py` (1,783), `gptme/tools/mcp_adapter.py` (1,779), `webui/src/utils/smd.js` (1,728), `gptme/codeblock.py` (1,704), `gptme/config/user.py` (1,679), `tauri/src-tauri/src/lib.rs` (1,669), `gptme/hooks/_credential_output.py` (1,648), `gptme/hooks/workspace_agents.py` (1,641), `gptme/server/openapi_docs.py` (1,605), `gptme/mcp/client.py` (1,572), `gptme/tools/browser.py` (1,550), `gptme/tools/python.py` (1,547), `gptme/util/review.py` (1,514), `gptme/llm/__init__.py` (1,507), `gptme/tools/gh.py` (1,504)
+- **≥ 1,500 lines** (39): `gptme/tui/app.py` (5,905), `gptme/server/api_v2.py` (4,938), `gptme/tools/shell.py` (4,233), `gptme/server/session_step.py` (3,525), `gptme/llm/llm_openai.py` (3,496), `webui/src/utils/api.ts` (3,142), `gptme/tools/computer.py` (2,968), `gptme/tools/subagent/api.py` (2,962), `gptme/tools/shell_background.py` (2,576), `gptme/acp/agent.py` (2,435), `gptme/cli/doctor.py` (2,409), `gptme/logmanager/manager.py` (2,328), `gptme/cli/util.py` (2,224), `gptme/tools/subagent/execution.py` (2,218), `gptme/llm/llm_anthropic.py` (2,213), `gptme/cli/cmd_computer.py` (2,143), `webui/src/components/ChatInput.tsx` (1,983), `webui/src/hooks/useConversation.ts` (1,936), `gptme/chat.py` (1,906), `gptme/util/gh.py` (1,905), `gptme/cli/main.py` (1,873), `gptme/tools/autocompact/resume.py` (1,824), `gptme/server/api_v2_sessions.py` (1,813), `gptme/tools/base.py` (1,783), `gptme/tools/mcp_adapter.py` (1,779), `webui/src/utils/smd.js` (1,728), `gptme/codeblock.py` (1,704), `gptme/config/user.py` (1,679), `tauri/src-tauri/src/lib.rs` (1,669), `gptme/hooks/_credential_output.py` (1,648), `gptme/hooks/workspace_agents.py` (1,641), `gptme/server/openapi_docs.py` (1,605), `gptme/mcp/client.py` (1,572), `gptme/tools/browser.py` (1,550), `gptme/tools/python.py` (1,547), `gptme/util/review.py` (1,514), `gptme/llm/__init__.py` (1,507), `gptme/mcp/imports.py` (1,507), `gptme/tools/gh.py` (1,504)
 - **≥ 3,000 lines** (6): `gptme/tui/app.py` (5,905), `gptme/server/api_v2.py` (4,938), `gptme/tools/shell.py` (4,233), `gptme/server/session_step.py` (3,525), `gptme/llm/llm_openai.py` (3,496), `webui/src/utils/api.ts` (3,142)
 
 # Hotspots (size × churn)
@@ -21676,7 +21694,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 115,647 | 11,190 | 9% | 2026-12-04 |
+| Core | 116,298 | 11,190 | 9% | 2026-12-04 |
 | Tools | 61,670 | 0 | 0% | 2026-12-04 |
 | Web UI | 51,398 | 45,854 | 47% | 2026-12-04 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
@@ -21687,7 +21705,7 @@ Counts exclude prose and configuration files.
 | Desktop | 3,232 | 267 | 8% | 2026-12-01 |
 | docs | 475 | 0 | 0% | 2026-12-04 |
 | .github | 88 | 0 | 0% | 2026-12-02 |
-| Tests | 0 | 394,048 | 100% | 2026-12-04 |
+| Tests | 0 | 395,063 | 100% | 2026-12-04 |
 
 # Trend (weekly git samples)
 
@@ -21700,7 +21718,7 @@ Counts exclude prose and configuration files.
 | 2026-W46 | b4420fea79 | 284,215 | 365,853 | `gptme/tui/app.py` (5,447) |
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
-| 2026-W49 | e434dc78a9 | 317,834 | 451,642 | `gptme/tui/app.py` (5,905) |
+| 2026-W49 | 21620c9ce5 | 318,485 | 452,657 | `gptme/tui/app.py` (5,905) |
 
 
    :parser: myst_parser.parsers.docutils_

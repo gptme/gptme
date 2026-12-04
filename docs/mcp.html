@@ -1110,9 +1110,24 @@ gptme-util<span class="w"> </span>mcp<span class="w"> </span>serve<span class="w
 <li><p><code class="docutils literal notranslate"><span class="pre">--workspace</span> <span class="pre">DIR</span></code>: Working directory for all tool operations (default: current directory).</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">--log-level</span></code>: Log level sent to stderr (<code class="docutils literal notranslate"><span class="pre">DEBUG</span></code>, <code class="docutils literal notranslate"><span class="pre">INFO</span></code>, <code class="docutils literal notranslate"><span class="pre">WARNING</span></code>, <code class="docutils literal notranslate"><span class="pre">ERROR</span></code>).</p></li>
 </ul>
+<p><strong>Registering it in a client.</strong> <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">install</span></code> adds the server to Claude Code, Codex,
+Cursor or Claude Desktop, with an absolute path so that GUI clients find it:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme-util<span class="w"> </span>mcp<span class="w"> </span>install<span class="w"> </span>--client<span class="w"> </span>claude-code
+gptme-util<span class="w"> </span>mcp<span class="w"> </span>install<span class="w"> </span>--client<span class="w"> </span>codex<span class="w"> </span>--client<span class="w"> </span>cursor
+</pre></div>
+</div>
+<p>Coding agents get the <code class="docutils literal notranslate"><span class="pre">agent</span></code> profile described below and Claude Desktop the default tools; pass
+<code class="docutils literal notranslate"><span class="pre">--tools</span></code> to choose others. For Claude Code the server is registered for all projects and can be
+turned off per project in <code class="docutils literal notranslate"><span class="pre">/mcp</span></code>; use <code class="docutils literal notranslate"><span class="pre">--scope</span> <span class="pre">local</span></code> for the current project only. Running the
+command again updates the executable but keeps the existing tool/profile selection unless you
+pass <code class="docutils literal notranslate"><span class="pre">--tools</span></code> explicitly. <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">uninstall</span> <span class="pre">--client</span> <span class="pre">...</span></code> removes it. Only a server
+named <code class="docutils literal notranslate"><span class="pre">gptme</span></code> that runs gptme is changed. If you added server arguments such as <code class="docutils literal notranslate"><span class="pre">--workspace</span></code>
+or <code class="docutils literal notranslate"><span class="pre">--log-level</span></code>, or launcher options such as <code class="docutils literal notranslate"><span class="pre">--with</span></code>, <code class="docutils literal notranslate"><span class="pre">--python</span></code> or a pinned package
+version, install refuses to overwrite them; update that entry in the client’s configuration instead.
+Other entry fields are preserved. Restart Claude Desktop to pick up a change.</p>
 <p><strong>For coding agents.</strong> Claude Code, Codex and Cursor already have a shell and file tools, so
 the default set would only add a second shell that bypasses the host’s permission rules. Use the
-<code class="docutils literal notranslate"><span class="pre">agent</span></code> profile instead, which exposes things they cannot do:</p>
+<code class="docutils literal notranslate"><span class="pre">agent</span></code> profile instead, which exposes things they cannot do (<code class="docutils literal notranslate"><span class="pre">mcp</span> <span class="pre">install</span></code> does this for you):</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>claude<span class="w"> </span>mcp<span class="w"> </span>add<span class="w"> </span>gptme<span class="w"> </span>--<span class="w"> </span>gptme-mcp-server<span class="w"> </span>--profile<span class="w"> </span>agent
 </pre></div>
 </div>
