@@ -1172,7 +1172,7 @@ def _stdin_names_command(words: list[str]) -> bool:
     inner = unwrapped
     if inner and PurePosixPath(inner[0]).name in _SHELLS:
         script = _shell_options(inner[1:])[1]
-        return bool(script and starts(script.lstrip()))
+        return bool(script and _parallel_runs_inputs(script, re.compile(pattern)))
     return False
 
 

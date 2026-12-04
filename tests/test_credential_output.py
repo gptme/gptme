@@ -1034,6 +1034,8 @@ def test_pipes_that_do_not_feed_shell_code_are_allowed(command):
         "echo env | xargs --replace sh -c {}",
         "echo env | xargs -I{} env sh -c '{} -x'",
         "echo env | xargs -I{} sh -c '{}' file",
+        "echo env | xargs -I{} sh -c 'true; {}'",
+        "echo env | parallel --plain sh -c 'true; {}'",
         "echo env | xargs sh -c",
         "echo env | xargs env sh -c",
         "echo env | parallel --plain sh -c {} :::: -",
