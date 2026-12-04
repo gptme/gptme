@@ -258,6 +258,34 @@ class TestSelectRelevantFiles:
         reply.assert_called_once()
         assert selected == (expected if falls_back else [])
 
+    def test_llm_strategy_uses_llm_selector(self, tmp_path: Path) -> None:
+        """strategy="llm" asks the model even when the candidates already fit,
+        bounded by max_candidates (#5192 item 12)."""
+        files = []
+        for i in range(4):
+            f = tmp_path / f"mod{i}.py"
+            f.write_text(f"x = {i}\n")
+            files.append(f)
+        msgs = [Message("user", "Review the modules", files=[*files])]
+        keep = str(files[0])
+
+        with patch(
+            "gptme.llm.reply",
+            return_value=Message("assistant", f"<selected>\n{keep}\n</selected>"),
+        ) as reply:
+            selected = select_relevant_files(
+                msgs,
+                workspace=None,
+                max_files=5,
+                use_selector=True,
+                config=FileSelectorConfig(strategy="llm", max_candidates=3),
+            )
+
+        reply.assert_called_once()
+        prompt = "\n".join(m.content for m in reply.call_args.kwargs["messages"])
+        assert sum(str(f) in prompt for f in files) == 3
+        assert selected == [files[0]]
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
