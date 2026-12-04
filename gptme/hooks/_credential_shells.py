@@ -179,7 +179,10 @@ def fish_setenv_prints(args: list[str]) -> bool:
     return not args or _may_name_fish_trace(args[0])
 
 
-_FISH_FOR = re.compile(r"\bfor\s+(\S+)\s+in\b")
+# Do not require `in` immediately after this token: a computed variable name
+# can contain spaces (`for fish_(echo trace) in ...`). Its opening `(` is
+# enough to refuse it conservatively without parsing the substitution.
+_FISH_FOR = re.compile(r"\bfor\s+(\S+)")
 _FISH_FUNCTION = re.compile(r"\bfunction\b([^;\n]*)")
 # `export (echo fish_trace)=1`: the bash parser reads `export` as a
 # declaration and drops a substitution that starts a name. `NAME=(...)` is a
@@ -197,8 +200,18 @@ def fish_binds_trace(source: str) -> bool:
     """
     # fish joins a backslash-newline continuation into one line.
     source = re.sub(r"\\\n", " ", source)
-    if any(_may_name_fish_trace(m.group(1)) for m in _FISH_FOR.finditer(source)):
-        return True
+    for match in _FISH_FOR.finditer(source):
+        raw_name = match.group(1)
+        # Unlike command words, these regex captures still contain quotes.
+        # fish also decodes escapes (e.g. fish_\x74race); shlex does not.
+        if "\\" in raw_name:
+            return True
+        try:
+            names = shlex.split(raw_name)
+        except ValueError:
+            return True
+        if any(map(_may_name_fish_trace, names)):
+            return True
     if _FISH_EXPORT_COMPUTED.search(source):
         return True
     for match in _FISH_FUNCTION.finditer(source):
@@ -217,8 +230,9 @@ def fish_binds_trace(source: str) -> bool:
             or (not word.startswith("--") and word.startswith("-") and "a" in word)
             for word in words
         )
-        if names_arguments and any(
-            _may_name_fish_trace(w) for w in words if not w.startswith("-")
+        if names_arguments and (
+            "\\" in match.group(1)
+            or any(_may_name_fish_trace(w) for w in words if not w.startswith("-"))
         ):
             return True
     return False
