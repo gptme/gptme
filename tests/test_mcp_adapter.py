@@ -13,6 +13,7 @@ from gptme.mcp.registry import MCPRegistry, MCPServerInfo
 from gptme.message import Message
 from gptme.tools.mcp_adapter import (
     _build_tool_specs_for_server,
+    _config_server_tool_names,
     _dynamic_server_tool_names,
     _dynamic_servers,
     _mcp_clients,
@@ -151,11 +152,13 @@ def clear_mcp_state():
     _dynamic_servers.clear()
     _dynamic_server_tool_names.clear()
     _mcp_clients.clear()
+    _config_server_tool_names.clear()
     clear_tools()
     yield
     _dynamic_servers.clear()
     _dynamic_server_tool_names.clear()
     _mcp_clients.clear()
+    _config_server_tool_names.clear()
     clear_tools()
 
 
@@ -298,6 +301,35 @@ def test_create_mcp_tools_strict_closes_earlier_clients():
     ok_client.close.assert_called_once_with()
     bad_client.close.assert_called_once_with()
     assert registry == {}
+
+
+def test_create_mcp_tools_strict_clears_config_tool_names(mock_mcp_client):
+    """A later strict failure must drop names recorded for earlier config servers."""
+    config = Config()
+    servers = [
+        MCPServerConfig(name="ok", enabled=True, command="ok-cmd"),
+        MCPServerConfig(name="bad", enabled=True, command="bad-cmd"),
+    ]
+    config.user.mcp = MCPConfig(enabled=True, servers=servers)
+
+    bad_client = MagicMock()
+    bad_client.connect.side_effect = Exception("boom")
+
+    with (
+        patch(
+            "gptme.mcp.client.MCPClient",
+            side_effect=[mock_mcp_client, bad_client],
+        ),
+        pytest.raises(RuntimeError, match="Failed to connect to MCP server 'bad'"),
+    ):
+        create_mcp_tools(config, strict=True)
+
+    mock_mcp_client.close.assert_called_once_with()
+    bad_client.close.assert_called_once_with()
+    assert "ok" not in _mcp_clients
+    assert "bad" not in _mcp_clients
+    assert "ok" not in _config_server_tool_names
+    assert "bad" not in _config_server_tool_names
 
 
 @pytest.mark.parametrize("strict", [False, True])
@@ -1375,24 +1407,38 @@ def test_mcp_tool_reconnect_preserves_client_state(
 def test_restart_mcp_client_failed_reconnect_clears_stale_registry_entry(
     mock_config,
 ):
-    """A failed reconnect must not leave the closed old client registered."""
+    """A failed reconnect must unload the config server, not strand its tools."""
     from gptme.mcp.client import MCPClient
+    from gptme.message import Message
+    from gptme.tools import has_tool, load_dynamic_tool_specs
+    from gptme.tools.base import ToolSpec
 
     old_client = MagicMock(spec=MCPClient)
     _mcp_clients["test-server"] = old_client
+    spec = ToolSpec(
+        name="test-server.tool",
+        desc="",
+        execute=lambda *_: Message("system", "ok"),
+    )
+    load_dynamic_tool_specs([spec])
+    _config_server_tool_names["test-server"] = [spec.name]
 
     replacement = MagicMock(spec=MCPClient)
     replacement.connect.side_effect = RuntimeError("server unreachable")
 
     with (
         patch("gptme.mcp.client.MCPClient", return_value=replacement),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=mock_config),
         pytest.raises(RuntimeError, match="server unreachable"),
     ):
         _restart_mcp_client("test-server", mock_config)
 
-    # Old client was closed and must not linger as an "already loaded" entry
-    old_client.close.assert_called_once_with()
+    old_client.close.assert_called()
     assert "test-server" not in _mcp_clients
+    assert "test-server" not in _config_server_tool_names
+    assert not has_tool(spec.name)
+    assert "is not loaded" in unload_mcp_server("test-server")
+    assert not mock_config.mcp.servers[0].enabled
 
 
 def test_restart_mcp_client_survives_cleanup_failure_and_reconnects(mock_config):
@@ -1640,7 +1686,6 @@ def test_load_startup_server_does_not_replace_connection(mock_config, mock_mcp_c
             result = load_mcp_server("test-server", {"command": "other-server"})
             assert "already loaded" in result
             client_factory.assert_not_called()
-            assert "not loaded" in unload_mcp_server("test-server")
         assert mock_config.mcp.servers[0].command == original_command
         assert tools_mod.get_tool(specs[0].name) is not None
         assert tools_mod._get_available_tools_cache() == specs

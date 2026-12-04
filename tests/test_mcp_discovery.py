@@ -1181,3 +1181,132 @@ def test_server_approval_never_loads_an_unshown_registry_entry(pending: str) -> 
         assert "the approval did not show it; review it again" in message.content
     get.assert_not_called()
     http.assert_not_called()
+
+
+@pytest.mark.parametrize("inherited_secrets", [False, True])
+def test_unload_and_reload_config_started_server(inherited_secrets: bool) -> None:
+    """A server started from config can be unloaded and then loaded again."""
+    from mcp.types import ListToolsResult, Tool
+
+    from gptme.config import Config, MCPConfig, MCPServerConfig
+    from gptme.config.chat import ChatConfig
+    from gptme.mcp.client import MCPClient
+    from gptme.tools import (
+        get_available_tools,
+        has_tool,
+        load_dynamic_tool_specs,
+        mcp_adapter,
+    )
+
+    name = "cfg"
+    tool = Tool(name="ping", inputSchema={"type": "object", "properties": {}})
+    connection = (ListToolsResult(tools=[tool]), MagicMock())
+    config = Config()
+    owner = MCPServerConfig(name=name, enabled=True, command="/bin/false")
+    config.user.mcp = MCPConfig(enabled=True, servers=[owner])
+    if inherited_secrets:
+        owner.env = {"API_KEY": "rotated-test-key"}
+        owner = replace(owner, env={"API_KEY": "old-test-key"})
+        config.chat = ChatConfig()
+        config.chat.mcp = MCPConfig(enabled=True, servers=[owner])
+        assert config.mcp.servers[0] is not owner
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp.confirm", return_value=True),
+        patch.object(MCPClient, "_setup_stdio_connection", return_value=connection),
+    ):
+        # Session start: config servers land in _mcp_clients, not _dynamic_servers.
+        specs = mcp_adapter.create_mcp_tools(config)
+        load_dynamic_tool_specs(specs)
+        assert name in mcp_adapter._mcp_clients
+        assert has_tool("cfg.ping")
+        try:
+            (message,) = execute_mcp(f"unload {name}", None, None)
+            assert f"Successfully unloaded server '{name}'" in message.content
+            assert name not in mcp_adapter.get_mcp_clients()
+            assert not has_tool("cfg.ping")
+            assert all(t.name != "cfg.ping" for t in get_available_tools())
+            assert not owner.enabled
+            assert not config.mcp.servers[0].enabled
+            assert "**cfg** ✗ disabled" in mcp_adapter.list_loaded_servers()
+            assert mcp_adapter.create_mcp_tools(config) == []
+            assert name not in mcp_adapter.get_mcp_clients()
+
+            (message,) = execute_mcp(f"load {name}", None, None)
+            assert f"Successfully loaded server '{name}'" in message.content
+            assert owner.enabled
+            assert has_tool("cfg.ping")
+        finally:
+            mcp_adapter.unload_mcp_server(name)
+            mcp_adapter._mcp_clients.pop(name, None)
+
+
+def test_config_tool_retry_unloads_when_reconnect_fails() -> None:
+    """Config tools pass _mcp_clients into retry; a failed reconnect must unload."""
+    from gptme.config import Config, MCPConfig, MCPServerConfig
+    from gptme.mcp.client import MCPClient
+    from gptme.message import Message
+    from gptme.tools import has_tool, load_dynamic_tool_specs, mcp_adapter
+    from gptme.tools.base import ToolSpec
+
+    name = "cfg"
+    config = Config()
+    config.user.mcp = MCPConfig(
+        enabled=True, servers=[MCPServerConfig(name=name, enabled=True, command="x")]
+    )
+    old_client = MagicMock(spec=MCPClient)
+    old_client.call_tool.side_effect = RuntimeError("connection closed")
+    spec = ToolSpec(
+        name="cfg.tool",
+        desc="",
+        execute=lambda *_: Message("system", "ok"),
+    )
+    replacement = MagicMock(spec=MCPClient)
+    replacement.connect.side_effect = RuntimeError("server unreachable")
+    mcp_adapter._mcp_clients[name] = old_client
+    load_dynamic_tool_specs([spec])
+    mcp_adapter._config_server_tool_names[name] = [spec.name]
+    try:
+        with (
+            patch("gptme.mcp.client.MCPClient", return_value=replacement),
+            patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+            pytest.raises(RuntimeError, match="server unreachable"),
+        ):
+            mcp_adapter._call_mcp_tool_with_retry(
+                name, "tool", {}, config, clients=mcp_adapter._mcp_clients
+            )
+        assert name not in mcp_adapter._mcp_clients
+        assert name not in mcp_adapter._config_server_tool_names
+        assert not has_tool(spec.name)
+        assert "is not loaded" in mcp_adapter.unload_mcp_server(name)
+        assert not config.mcp.servers[0].enabled
+        replacement.close.assert_called()
+    finally:
+        mcp_adapter._mcp_clients.pop(name, None)
+        mcp_adapter._config_server_tool_names.pop(name, None)
+
+
+def test_session_retry_closes_replacement_when_reconnect_fails() -> None:
+    """A session-scoped reconnect failure must close the replacement client."""
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+    from gptme.tools import mcp_adapter
+
+    old_client = MagicMock(spec=MCPClient)
+    old_client.call_tool.side_effect = RuntimeError("connection closed")
+    replacement = MagicMock(spec=MCPClient)
+    replacement.connect.side_effect = RuntimeError("server unreachable")
+    clients: dict[str, MCPClient] = {"session": old_client}
+
+    with (
+        patch("gptme.mcp.client.MCPClient", return_value=replacement),
+        pytest.raises(RuntimeError, match="server unreachable"),
+    ):
+        mcp_adapter._call_mcp_tool_with_retry(
+            "session", "tool", {}, Config(), clients=clients
+        )
+
+    replacement.close.assert_called()
+    assert "session" not in clients
+    assert "session" not in mcp_adapter._mcp_clients

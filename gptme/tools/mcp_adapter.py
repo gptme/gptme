@@ -97,6 +97,9 @@ _dynamic_servers: dict[str, MCPClient] = {}
 # unload removes exactly that server's tools (server names may share prefixes).
 _dynamic_server_tool_names: dict[str, list[str]] = {}
 
+# The same for servers started from config into _mcp_clients.
+_config_server_tool_names: dict[str, list[str]] = {}
+
 
 def _get_registry() -> MCPRegistry:
     """Lazy getter for MCPRegistry — defers the import until first MCP registry call."""
@@ -125,6 +128,7 @@ def clear_mcp_clients() -> None:
     servers explicitly loaded into the current session.
     """
     _close_client_registry(_mcp_clients)
+    _config_server_tool_names.clear()
 
 
 def close_mcp_clients() -> None:
@@ -262,10 +266,10 @@ def _restart_mcp_client(server_name: str, config: Config) -> MCPClient:
                 f"Error closing old MCP client for {server_name}: "
                 f"{_scrub_error(e, server_name)}"
             )
-        # Dynamic failures must also unload their tools and disable their config.
-        # Keep the entry until that cleanup can use the normal unload path.
-        if clients is not _dynamic_servers:
-            clients.pop(server_name, None)
+        # Keep the closed client registered until reconnect succeeds or
+        # unload_mcp_server can find it. Popping a config server here used to
+        # be fine (no unload path); now it leaves cfg.* tools registered while
+        # `/mcp unload` answers "not loaded".
 
     # Create new client and reconnect
     new_client = (
@@ -281,8 +285,7 @@ def _restart_mcp_client(server_name: str, config: Config) -> MCPClient:
         try:
             new_client.close()
         finally:
-            if clients is _dynamic_servers:
-                unload_mcp_server(server_name)
+            unload_mcp_server(server_name)
         raise
 
     # Store the new client
@@ -324,7 +327,15 @@ def _call_mcp_tool_with_retry(
 
             if _is_connection_error(e) and attempt < max_retries:
                 logger.info(f"MCP connection failed for {server_name}, restarting...")
-                if clients is None:
+                # Config and dynamic tools pass the global registry into the
+                # execute closure, so they must use _restart_mcp_client (which
+                # unloads on a failed reconnect). A custom session registry
+                # stays isolated.
+                if (
+                    clients is None
+                    or clients is _mcp_clients
+                    or clients is _dynamic_servers
+                ):
                     _restart_mcp_client(server_name, config)
                 else:
                     client = clients.pop(server_name, None)
@@ -338,9 +349,19 @@ def _call_mcp_tool_with_retry(
                         if cwd is not None
                         else MCPClientRuntime(config=config)
                     )
-                    if client is not None:
-                        replacement.copy_session_settings_from(client)
-                    replacement.connect(server_name)
+                    try:
+                        if client is not None:
+                            replacement.copy_session_settings_from(client)
+                        replacement.connect(server_name)
+                    except Exception:
+                        try:
+                            replacement.close()
+                        except Exception:
+                            logger.debug(
+                                "Failed to close replacement MCP client after reconnect failure",
+                                exc_info=not _needs_scrub(server_name),
+                            )
+                        raise
                     clients[server_name] = replacement
                 continue
             break
@@ -518,11 +539,14 @@ def create_mcp_tools(
             client_registry[server_config.name] = client
             owned_this_call.append(server_config.name)
 
-            tool_specs.extend(
-                _build_tool_specs_for_server(
-                    server_config, tools, client_config, client_registry
-                )
+            server_specs = _build_tool_specs_for_server(
+                server_config, tools, client_config, client_registry
             )
+            if client_registry is _mcp_clients:
+                _config_server_tool_names[server_config.name] = [
+                    spec.name for spec in server_specs
+                ]
+            tool_specs.extend(server_specs)
 
         except (Exception, asyncio.CancelledError) as e:
             if client is not None:
@@ -549,6 +573,8 @@ def create_mcp_tools(
                                 "Failed to close leftover MCP client after strict setup failure",
                                 exc_info=not _needs_scrub(name),
                             )
+                    if client_registry is _mcp_clients:
+                        _config_server_tool_names.pop(name, None)
                 # an imported server's cause chain would carry the unscrubbed text
                 raise RuntimeError(
                     f"Failed to connect to MCP server {server_config.name!r}: "
@@ -1190,7 +1216,7 @@ def load_mcp_server(
 
 def unload_mcp_server(name: str) -> str:
     """
-    Unload a dynamically loaded MCP server.
+    Unload a loaded MCP server, whether started from config or by ``load``.
 
     Args:
         name: Server name
@@ -1207,13 +1233,20 @@ def unload_mcp_server(name: str) -> str:
         in separate copied contexts (including server tool-execution threads)
         cannot rely on load/unload changes propagating between those contexts.
     """
-    if name not in _dynamic_servers:
+    if name in _dynamic_servers:
+        registry = _dynamic_servers
+        # Exact names tracked at load time: unloading 'foo' must not touch a
+        # distinct 'foo.bar' server's tools.
+        spec_names = _dynamic_server_tool_names.pop(name, [])
+    elif name in _mcp_clients:
+        # Started from config at session start (create_mcp_tools).
+        registry = _mcp_clients
+        spec_names = _config_server_tool_names.pop(name, [])
+    else:
         return f"Server '{name}' is not loaded."
 
     # Remove this server's ToolSpecs from the loaded set and the available-tools
-    # cache. Exact names (tracked at load time) — unloading 'foo' must not
-    # touch a distinct 'foo.bar' server's tools.
-    spec_names = _dynamic_server_tool_names.pop(name, [])
+    # cache.
     if spec_names:
         from gptme.tools import (  # lazy import avoids circular
             unload_dynamic_tool_specs,
@@ -1221,9 +1254,9 @@ def unload_mcp_server(name: str) -> str:
 
         unload_dynamic_tool_specs(spec_names)
 
-    # Remove from dynamic servers and close the connection: the client holds
+    # Remove from its registry and close the connection: the client holds
     # a subprocess/stdio transport that must not outlive the unload.
-    client = _dynamic_servers.pop(name)
+    client = registry.pop(name)
     try:
         client.close()
     except Exception:
@@ -1236,9 +1269,9 @@ def unload_mcp_server(name: str) -> str:
 
     # Optionally disable in config (but don't remove)
     config = get_config()
-    server_config = next((s for s in config.mcp.servers if s.name == name), None)
-    if server_config:
-        server_config.enabled = False
+    _, owned = _mcp_layer_for_server(config, name)
+    if owned is not None:
+        owned.enabled = False
         set_config(config)
 
     return f"Successfully unloaded server '{name}'."
