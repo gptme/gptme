@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import AsyncExitStack
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, BinaryIO, TextIO, TypeVar
+from typing import Any, BinaryIO, TextIO, TypeVar, cast
 from urllib.parse import urlparse
 
 import anyio
@@ -662,9 +662,17 @@ class MCPClient:
         self._read_stream: Any = None
         self._streamable_http_client: _StreamableHTTPClient | None = None
         # What ending a streamable-HTTP session needs: (url, headers, auth,
-        # session id getter), and the protocol version the server agreed to.
+        # session id getter, the transport's cookie jar), and the protocol
+        # version the server agreed to.
         self._http_session: (
-            tuple[str, dict, httpx.Auth | None, Callable[[], str | None]] | None
+            tuple[
+                str,
+                dict,
+                httpx.Auth | None,
+                Callable[[], str | None],
+                httpx.Cookies,
+            ]
+            | None
         ) = None
         self._http_protocol_version: str | None = None
         # An uncertain call is never replayed; the next independent call can
@@ -791,7 +799,7 @@ class MCPClient:
         session, self._http_session = self._http_session, None
         if session is None:
             return
-        url, headers, auth, get_session_id = session
+        url, headers, auth, get_session_id, cookies = session
         session_id = get_session_id()
         if not session_id:
             return
@@ -809,9 +817,12 @@ class MCPClient:
             async with asyncio.timeout(MCP_SESSION_DELETE_TIMEOUT_S):
                 # Same redirect policy as the connection: the DELETE carries
                 # credentials, so it may only follow a same-origin redirect.
+                # The session's cookies too (a routing or session cookie):
+                # the jar keeps each cookie scoped to the domain that set it.
                 async with httpx.AsyncClient(
                     headers=headers,
                     auth=auth,
+                    cookies=httpx.Cookies(cookies),
                     timeout=MCP_SESSION_DELETE_TIMEOUT_S,
                     follow_redirects=True,
                     event_hooks={"response": [_check_streamable_http_redirect]},
@@ -1010,7 +1021,22 @@ class MCPClient:
                     )
                 )
                 read, write, get_session_id = transport
-                self._http_session = (url, dict(headers), auth, get_session_id)
+                # The live jar: cookies set later in the session count too.
+                # cast: the factory above set the attribute; mypy still holds
+                # the narrowing from the reset to None earlier in this method.
+                http_client = cast(
+                    "_StreamableHTTPClient | None", self._streamable_http_client
+                )
+                cookies = (
+                    http_client.cookies if http_client is not None else httpx.Cookies()
+                )
+                self._http_session = (
+                    url,
+                    dict(headers),
+                    auth,
+                    get_session_id,
+                    cookies,
+                )
 
             csession = ClientSession(
                 read,
