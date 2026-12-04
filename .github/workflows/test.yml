@@ -195,7 +195,8 @@ jobs:
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true')
     name: Test without API keys or extras
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Nightly/dispatch also run the slow-marked tests; PRs keep the fast budget.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 30 }}
     env:
       RELEASE: false
       OPENAI_API_KEY: ''
@@ -228,11 +229,13 @@ jobs:
     # Python 3.11 spins under coverage after SetAsyncExc(..., NULL), even
     # when clearing an empty slot. Keep every behavior test; collect coverage
     # in the Python 3.12 full-install job instead.
-    - name: Run tests (no extras, fast only)
+    # Slow-marked tests are skipped on PRs and in the merge queue, so the nightly
+    # and dispatch runs are where 3.11/no-extras exercises them (SLOW=true).
+    - name: Run tests (no extras; slow tests on schedule and dispatch)
       env:
         TERM: xterm
         MODEL: local/test
-      run: make test NO_COVERAGE=1
+      run: make test NO_COVERAGE=1 ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'SLOW=true' || '' }}
 
     - name: Upload test results to Codecov
       if: ${{ !cancelled() }}
@@ -253,7 +256,8 @@ jobs:
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.deps == 'true')
     name: Test on Python 3.15 without API keys or extras
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Nightly/dispatch also run the slow-marked tests; PRs keep the fast budget.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 30 }}
     env:
       RELEASE: false
       OPENAI_API_KEY: ''
@@ -282,11 +286,13 @@ jobs:
     - name: Install dependencies (no extras)
       run: uv sync --frozen
 
-    - name: Run tests (no extras, fast only)
+    # Slow-marked tests are skipped on PRs, so the nightly and dispatch runs are
+    # where 3.15/no-extras exercises them (SLOW=true).
+    - name: Run tests (no extras; slow tests on schedule and dispatch)
       env:
         TERM: xterm
         MODEL: local/test
-      run: make test
+      run: make test ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'SLOW=true' || '' }}
 
   # Windows smoke tests: a narrow, no-API slice covering the areas that actually
   # bit users (filesystem paths, config loading, CLI entrypoints). Deliberately
