@@ -2597,3 +2597,36 @@ def test_hoist_resume_msgs_noop_without_context():
 
     msgs = [Message("system", "startup prompt"), Message("user", "hello")]
     assert _hoist_resume_msgs(msgs) == msgs
+
+
+def test_step_uses_tool_format_switched_mid_session(tmp_path, monkeypatch):
+    """A `/model` switch calls set_tool_format(); later steps must see it,
+    not the format the loop started with (#5192 item 10)."""
+    import importlib
+
+    from gptme.chat import _process_message_conversation
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.tools.base import get_tool_format, set_tool_format
+
+    chat_module = importlib.import_module("gptme.chat")
+    manager = LogManager([Message("user", "hi")], logdir=tmp_path / "chat")
+    seen: list[str] = []
+
+    def fake_step(*_a, **kwargs):
+        seen.append(kwargs["tool_format"])
+        return iter([Message("assistant", "done")])
+
+    monkeypatch.setattr(chat_module, "step", fake_step)
+    monkeypatch.setattr(chat_module, "trigger_hook", lambda *_a, **_k: [])
+    monkeypatch.setattr(chat_module, "_run_post_tool_compaction", lambda *_a: False)
+    monkeypatch.setattr(chat_module, "get_default_model", lambda: None)
+    previous = get_tool_format()
+    try:
+        set_tool_format("tool")
+        # The loop was started with "markdown"; the live format is "tool".
+        _process_message_conversation(manager, False, "markdown", None)
+    finally:
+        set_tool_format(previous)
+
+    assert seen == ["tool"]
