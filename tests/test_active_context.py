@@ -187,3 +187,26 @@ def test_binary_files_handled(workspace):
     content = results[0].content
     assert "main.py" in content
     assert "<binary file>" in content
+
+
+def test_selector_failure_fallback_honours_max_selected(workspace):
+    """When the selector raises, the mention-count fallback still caps at max_selected."""
+    names = ["a.py", "b.py", "c.py", "d.py"]
+    for n in names:
+        (workspace / n).write_text(f"# {n}\n")
+    (workspace / "gptme.toml").write_text("[context.selector]\nmax_selected = 2\n")
+    mentioned = {workspace / n: 1 for n in names}
+
+    with (
+        patch(
+            "gptme.hooks.active_context.select_relevant_files",
+            side_effect=RuntimeError("selector down"),
+        ),
+        patch("gptme.hooks.active_context.get_mentioned_files", return_value=mentioned),
+    ):
+        results = _run_hook([Message("user", "test")], workspace)
+
+    assert len(results) == 1
+    content = results[0].content
+    assert "a.py" in content and "b.py" in content
+    assert "c.py" not in content and "d.py" not in content
