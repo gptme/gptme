@@ -32,13 +32,13 @@ from ..util.file_write import write_private_text
 from .imports import (
     _GPTME_SERVER_RE,
     _claude_code_config_path,
+    _claude_code_project_root,
     _claude_desktop_config_path,
     _codex_config_path,
     _cursor_config_path,
     _executable_name,
     _str_list,
     _tilde,
-    _up_to_git_root,
 )
 
 if TYPE_CHECKING:
@@ -409,23 +409,8 @@ def _claude(*args: str) -> None:
 
 
 def _claude_code_project() -> Path:
-    """Directory Claude Code stores the current project's local scope under.
-
-    The repository root, and for a linked worktree that of the main checkout.
-    """
-    cwd = Path.cwd()
-    root = _up_to_git_root(cwd)[-1]
-    if not (root / ".git").exists():
-        return cwd
-    try:
-        # only a linked worktree's git directory has a commondir file
-        pointer = (root / ".git").read_text(encoding="utf-8").strip()
-        git_dir = root / pointer.removeprefix("gitdir:").strip()
-        common = git_dir / (git_dir / "commondir").read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
-        return root
-    common = common.resolve()
-    return common.parent if common.name == ".git" else root
+    """Directory Claude Code stores the current project's local scope under."""
+    return _claude_code_project_root(Path.cwd())
 
 
 def _claude_code_entry(scope: str) -> Any | None:

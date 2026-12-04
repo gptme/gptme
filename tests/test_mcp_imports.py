@@ -520,6 +520,38 @@ def test_claude_code_project_found_from_subdirectory(
     ]
 
 
+def test_claude_code_local_scope_found_from_linked_worktree(
+    isolated_home: Path, tmp_path: Path
+):
+    """Claude Code keys a linked worktree's local scope under the main checkout."""
+    main = tmp_path / "main"
+    linked = tmp_path / "linked"
+    git_dir = main / ".git" / "worktrees" / "linked"
+    git_dir.mkdir(parents=True)
+    (git_dir / "commondir").write_text("../..\n")
+    linked.mkdir()
+    (linked / ".git").write_text(f"gitdir: {git_dir}\n")
+    (linked / "sub").mkdir()
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "projects": {
+                str(main): {
+                    "mcpServers": {"local": {"command": "z"}},
+                    "disabledMcpServers": ["off"],
+                },
+                str(linked): {"hasTrustDialogAccepted": True},
+            },
+            "mcpServers": {"off": {"command": "x"}, "on": {"command": "y"}},
+        },
+    )
+    for workspace in (linked, linked / "sub"):
+        assert sorted(_names(discover_servers(["claude-code"], workspace, env={}))) == [
+            "local",
+            "on",
+        ]
+
+
 def test_failed_load_does_not_mark_imported(isolated_home: Path):
     from gptme.mcp.imports import was_imported
 

@@ -304,6 +304,25 @@ def _up_to_git_root(directory: Path) -> list[Path]:
     return [directory]
 
 
+def _claude_code_project_root(directory: Path) -> Path:
+    """Directory Claude Code stores ``directory``'s local scope under.
+
+    The repository root, and for a linked worktree that of the main checkout.
+    """
+    root = _up_to_git_root(directory)[-1]
+    if not (root / ".git").exists():
+        return directory
+    try:
+        # only a linked worktree's git directory has a commondir file
+        pointer = (root / ".git").read_text(encoding="utf-8").strip()
+        git_dir = root / pointer.removeprefix("gitdir:").strip()
+        common = git_dir / (git_dir / "commondir").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return root
+    common = common.resolve()
+    return common.parent if common.name == ".git" else root
+
+
 def _claude_code_config_path(env: dict[str, str]) -> Path:
     config_dir = env.get("CLAUDE_CONFIG_DIR")
     if config_dir:
@@ -522,6 +541,8 @@ def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
             for d in pair
             if d is not None
         ]
+        # a linked worktree's record is stored under the main checkout
+        candidates.insert(0, _claude_code_project_root(workspace))
         for directory in dict.fromkeys(candidates):
             if isinstance(projects.get(str(directory)), dict):
                 project = projects[str(directory)]
