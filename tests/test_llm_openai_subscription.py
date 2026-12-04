@@ -567,6 +567,40 @@ def test_stream_returns_usage_from_response_done():
     assert metadata.get("usage", {}).get("output_tokens") == 50
 
 
+def test_stream_reports_usage_to_telemetry():
+    """Subscription requests feed the same token/request telemetry as the API clients."""
+    with patch("gptme.llm.llm_openai_subscription.record_llm_request") as record:
+        _drain_stream(
+            [
+                {
+                    "type": "response.done",
+                    "response": {
+                        "usage": {
+                            "input_tokens": 100,
+                            "output_tokens": 50,
+                            "total_tokens": 150,
+                            "input_tokens_details": {"cached_tokens": 40},
+                        }
+                    },
+                }
+            ]
+        )
+
+    record.assert_called_once()
+    kwargs = record.call_args.kwargs
+    assert kwargs["provider"] == "openai-subscription"
+    assert kwargs["model"] == "gpt-5.4"
+    assert kwargs["output_tokens"] == 50
+    assert kwargs["total_tokens"] == 150
+    assert kwargs["input_tokens"] + kwargs["cache_read_tokens"] == 100
+
+
+def test_stream_without_usage_does_not_report_telemetry():
+    with patch("gptme.llm.llm_openai_subscription.record_llm_request") as record:
+        _drain_stream([{"type": "response.done"}])
+    record.assert_not_called()
+
+
 def test_stream_records_effort_when_response_done_has_no_usage():
     """response.done without usage still records the explicit Codex effort."""
     _, metadata = _drain_stream([{"type": "response.done"}])
