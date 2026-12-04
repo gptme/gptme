@@ -1236,6 +1236,117 @@ def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None
     assert credential_output_reason(command) is None
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Without a name, fish `set` lists the selected variables with values.
+        "fish -c 'set --export'",
+        "fish -c 'set -x'",
+        "fish -c 'set -gx'",
+        "fish -c 'set -U'",
+        "fish -c 'set --exp'",
+        "fish -c 'set -L'",
+        # `--show` prints the values it names, or every variable.
+        "fish -c 'set -S API_KEY'",
+        "fish -c 'set --show'",
+        "fish -c 'set --show PATH API_TOKEN'",
+        # fish_trace echoes each command with its arguments expanded.
+        "fish -c 'set fish_trace 1'",
+        "fish -c 'set -g fish_trace on'",
+        "fish -c 'set --bogus FOO'",
+    ],
+)
+def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:
+    assert credential_output_reason(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # `-x` in fish exports; it is not shell tracing.
+        "fish -c 'set -gx SESSION_LABEL ready'",
+        "fish -c 'set --export --global SESSION_LABEL ready'",
+        "fish -c 'set -x PATH $PATH /opt/bin'",
+        "fish -c 'set -a PATH /opt/bin'",
+        "fish -c 'set -q API_KEY'",
+        "fish -c 'set -e API_KEY'",
+        "fish -c 'set -n'",
+        "fish -c 'set -S PATH'",
+    ],
+)
+def test_fish_assignments_and_queries_are_allowed(command: str) -> None:
+    assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "tcsh -c setenv",
+        "csh -c setenv",
+        "tcsh -c set",
+        "tcsh -c 'set -r'",
+        "tcsh -c 'set echo'",
+        "tcsh -c 'set echo = 1'",
+        "csh -c 'set foo=1 echo'",
+        # -x/-X echo each command after substitution.
+        "tcsh -x -c 'echo hi'",
+        "csh -X -c 'echo hi'",
+        "tcsh -c 'echo hi' -x",
+        # -i/-t/-s keep stdin as the command source; the operand is argv.
+        "echo env | tcsh -i x",
+        "echo env | csh -t x",
+        "echo env | tcsh -s x",
+        "echo env | tcsh -ix",
+        "tcsh -i x <<EOF\nenv\nEOF",
+        "tcsh -z -c 'echo hi'",
+    ],
+)
+def test_csh_dumps_tracing_and_stdin_code_are_refused(command: str) -> None:
+    assert credential_output_reason(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "tcsh -c 'setenv SESSION_LABEL ready'",
+        "tcsh -c 'set foo = echo'",
+        "tcsh -c 'set foo= echo'",
+        "tcsh -c 'set echo_style=bsd'",
+        "tcsh -fc 'echo hi'",
+        "tcsh -cf 'echo hi'",
+        "tcsh --help",
+        "echo env | tcsh x",
+        "echo env | csh -b x",
+        "echo env | tcsh -c 'cat'",
+    ],
+)
+def test_csh_assignments_and_script_files_are_allowed(command: str) -> None:
+    assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # util-linux takes a namespace file only as `--mount=FILE`: `-m/run/l`
+        # is an invalid option, not `-m` followed by a value-taking `-l`.
+        "unshare -m/run/l env",
+        "unshare -u/x/w env",
+        "unshare -i/run/S env",
+        "unshare -mz env",
+    ],
+)
+def test_unshare_unknown_short_options_are_refused(command: str) -> None:
+    assert credential_output_reason(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["unshare -rm true", "unshare -R/srv/root true", "unshare --mount=/run/l true"],
+)
+def test_unshare_known_short_options_are_allowed(command: str) -> None:
+    assert credential_output_reason(command) is None
+
+
 @pytest.mark.parametrize("descriptor", ["", "0", "00"])
 @pytest.mark.parametrize("assignments", ["", "X=1 ", "X='a b' Y=2 "])
 @pytest.mark.parametrize(

@@ -1,0 +1,143 @@
+"""csh/tcsh and fish rules for the credential-output guard.
+
+These shells spell tracing and variable dumps differently from bash: fish's
+`set -gx NAME value` only exports, while its bare `set --export` dumps the
+environment; tcsh prints it with a bare `setenv`. `_credential_output` calls
+these for code it already knows runs under one of them.
+"""
+
+from collections.abc import Callable
+
+CSH_SHELLS = frozenset({"csh", "tcsh"})
+
+
+def csh_options(
+    args: list[str], is_stdin_operand: Callable[[str], bool]
+) -> tuple[bool, list[str], bool | None]:
+    """Return tracing, `-c` scripts, and whether stdin supplies code.
+
+    Follows tcsh's own argument loop (sh.c): options are read from every
+    leading word that starts with `-`, including words after the `-c` string
+    (`tcsh -c CMD -x`). `-c`, `-i`, `-s` and `-t` stop the first remaining
+    operand from naming a script: without `-c` the commands then come from
+    stdin (`echo env | tcsh -i x`). `-x`/`-X` echo each command after
+    substitution, which prints variable values. An unknown letter makes the
+    shell exit, and is reported as an unparseable (None) stdin decision.
+    """
+    if args[:1] in [["--help"], ["--version"]]:
+        return False, [], False
+    scripts: list[str] = []
+    xtrace = nofile = False
+    i = 0
+    while i < len(args) and args[i].startswith("-") and args[i] != "-":
+        letters = args[i][1:]
+        i += 1
+        for letter in letters:
+            if letter == "c":
+                if i == len(args):
+                    return xtrace, scripts, False  # tcsh exits at once
+                scripts.append(args[i])
+                i += 1
+                nofile = True
+            elif letter in "ist":
+                nofile = True
+            elif letter in "xX":
+                xtrace = True
+            elif letter not in "bdefFlmnqvV":
+                return False, [], None
+        if "b" in letters:
+            break  # -b ends option processing
+    if xtrace:
+        return True, [], False
+    reads_stdin = not scripts and (
+        nofile or i >= len(args) or is_stdin_operand(args[i])
+    )
+    return False, scripts, reads_stdin
+
+
+# fish `set` options (`+:LSUaefghlnpqux`) and their long spellings.
+_FISH_SET_LONG = {
+    "--append": "a",
+    "--prepend": "p",
+    "--erase": "e",
+    "--query": "q",
+    "--show": "S",
+    "--long": "L",
+    "--local": "l",
+    "--function": "f",
+    "--global": "g",
+    "--universal": "U",
+    "--export": "x",
+    "--unexport": "u",
+    "--names": "n",
+    "--path": "",
+    "--unpath": "",
+    "--help": "h",
+}
+
+
+def fish_set_prints(args: list[str], plain_name: Callable[[str], bool]) -> bool:
+    """True when fish `set` may print values or turn on tracing.
+
+    Scope and export flags select variables; they do not trace. Without a
+    name `set` lists the selected variables with their values (`set --export`
+    is `env`), and `-S`/`--show` prints the values it names unless each is a
+    ``plain_name``. Naming `fish_trace` traces expanded commands.
+    """
+    flags: set[str] = set()
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            i += 1
+            break
+        if not arg.startswith("-") or arg == "-":
+            break
+        i += 1
+        if arg.startswith("--"):
+            matches = [o for o in _FISH_SET_LONG if o.startswith(arg)]
+            if arg in _FISH_SET_LONG:
+                matches = [arg]
+            if len(matches) != 1:
+                return True  # unknown or ambiguous: cannot tell what prints
+            flags.add(_FISH_SET_LONG[matches[0]])
+        elif set(arg[1:]) <= set("LSUaefghlnpqux"):
+            flags.update(arg[1:])
+        else:
+            return True
+    names = args[i:]
+    if flags & {"e", "q", "h"}:
+        return False
+    if "S" in flags:
+        return not names or not all(map(plain_name, names))
+    if not names:
+        return "n" not in flags
+    return names[0].partition("[")[0] == "fish_trace"
+
+
+def csh_set_prints(name: str, args: list[str]) -> bool:
+    """True for csh/tcsh `set`/`setenv` that list values or set `echo`.
+
+    Bare `set` (or `set -r`) and bare `setenv` list variables with values;
+    `set echo` echoes each command after substitution.
+    """
+    if name == "setenv":
+        return not args
+    words = args[:]
+    while words and words[0] in {"-r", "-f", "-l"}:
+        words.pop(0)
+    if not words:
+        return True
+    i = 0
+    while i < len(words):
+        variable, equals, value = words[i].partition("=")
+        if variable.partition("[")[0] == "echo":
+            return True
+        # Skip the value: `name = value`, `name= value` or `name=value`.
+        if i + 1 < len(words) and words[i + 1] == "=":
+            i += 3
+        elif equals and not value:
+            i += 2
+        else:
+            i += 1
+    return False
