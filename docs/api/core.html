@@ -1316,13 +1316,17 @@ current context (e.g. tests or sessions that pre-date Phase 0).</p>
 
 <dl class="py function">
 <dt class="sig sig-object py" id="gptme.logmanager.check_for_modifications">
-<span class="sig-prename descclassname"><span class="pre">gptme.logmanager.</span></span><span class="sig-name descname"><span class="pre">check_for_modifications</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">log</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference internal" href="#gptme.logmanager.Log" title="gptme.logmanager.manager.Log"><span class="pre">Log</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span></span><a class="headerlink" href="#gptme.logmanager.check_for_modifications" title="Link to this definition">#</a></dt>
-<dd><p>Check if the most recent assistant message (since last user) has file modifications.</p>
-<p>Only checks the last assistant message to prevent re-triggering pre-commit/autocommit
-when the agent responds to hook output (e.g. pre-commit failure) without making new
-file changes. Checking all assistant messages since the last user would cause infinite
-loops: the original save is still visible after the agent writes a text response to
-the failure.</p>
+<span class="sig-prename descclassname"><span class="pre">gptme.logmanager.</span></span><span class="sig-name descname"><span class="pre">check_for_modifications</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">log</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference internal" href="#gptme.logmanager.Log" title="gptme.logmanager.manager.Log"><span class="pre">Log</span></a></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">ignore_precommit_success</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span></span><a class="headerlink" href="#gptme.logmanager.check_for_modifications" title="Link to this definition">#</a></dt>
+<dd><p>Check if the turn has file modifications that were not checked yet.</p>
+<p>Scans every assistant message since the last user message: the CLI runs
+TURN_POST once, after the step loop has ended on a final message that by
+definition has no tool call, so the edit is in an earlier step.</p>
+<p>The scan also stops at the last pre-commit/autocommit output (metadata
+<code class="docutils literal notranslate"><span class="pre">modification_check</span></code>). Edits before it were already checked; counting
+them again would re-run pre-commit after the agent answers a failure with
+text alone, and loop. Successful pre-commit output only consumes edits for
+pre-commit; autocommit sets <code class="docutils literal notranslate"><span class="pre">ignore_precommit_success</span></code> to see those edits
+until its own output consumes them. Failed checks remain a shared boundary.</p>
 </dd></dl>
 
 <dl class="py function">
