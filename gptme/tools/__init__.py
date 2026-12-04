@@ -359,11 +359,19 @@ def _restore_command_registry(snapshot: tuple[dict, dict, dict]) -> None:
     _command_owners.update(owners)
 
 
-def _plugin_tool_names() -> set[str]:
-    """Names of ToolSpecs registered on discovered plugins (not file-path plugins)."""
+def _plugin_tool_ids() -> set[int]:
+    """Identify plugin specs, including module exports, without name collisions."""
+    from ..config import get_config
     from ..plugins.registry import get_all_plugins
 
-    return {spec.name for plugin in get_all_plugins() for spec in plugin.tools}
+    plugins = get_all_plugins()
+    modules = [module for plugin in plugins for module in plugin.tool_modules]
+    paths, enabled = get_config().get_plugin_config()
+    if paths:
+        modules.extend(get_plugin_tool_modules(paths, enabled_plugins=enabled))
+    specs = [spec for plugin in plugins for spec in plugin.tools]
+    specs.extend(_discover_tools(modules))
+    return {id(spec) for spec in specs}
 
 
 @overload
@@ -445,11 +453,11 @@ def _init_file_plugin_tools(
     file_tools: list[ToolSpec],
     loaded_tools: list[ToolSpec],
     *,
-    strict_names: set[str] | None = None,
+    strict_ids: set[int] | None = None,
 ) -> None:
     """Initialize tools in dependency order, isolating plugin failures.
 
-    ``strict_names`` identifies ordinary tools whose initializer failures must
+    ``strict_ids`` identifies ordinary specs whose initializer failures must
     still raise when this scheduler is used for a mixed named-tool selection.
 
     File plugins initialize in dependency order so a skipped companion cannot
@@ -473,9 +481,7 @@ def _init_file_plugin_tools(
 
     def _try_init(tool: ToolSpec) -> bool:
         on_error: Literal["raise", "skip"] = (
-            "raise"
-            if strict_names is not None and tool.name in strict_names
-            else "skip"
+            "raise" if strict_ids is not None and id(tool) in strict_ids else "skip"
         )
         initialized = _init_single_tool(tool, on_error=on_error)
         if initialized is None:
@@ -654,7 +660,7 @@ def init_tools(
                     ["complete"], include_mcp=include_mcp, warn_skipped_mcp=False
                 )
             )
-        plugin_tool_names = _plugin_tool_names()
+        plugin_tool_ids = _plugin_tool_ids()
         pending_tools = [
             tool
             for tool in selected_tools
@@ -666,7 +672,7 @@ def init_tools(
         _init_file_plugin_tools(
             pending_tools,
             loaded_tools,
-            strict_names={t.name for t in pending_tools} - plugin_tool_names,
+            strict_ids={id(t) for t in pending_tools} - plugin_tool_ids,
         )
         skipped_plugins = {t.name for t in pending_tools} - {
             t.name for t in loaded_tools

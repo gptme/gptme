@@ -456,6 +456,84 @@ def test_entrypoint_plugin_bad_init_is_skipped_and_sibling_loaded(explicit, depe
         clear_tools()
 
 
+@pytest.mark.parametrize("source", ["entrypoint", "folder"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_module_plugin_bad_init_is_skipped(source, explicit, monkeypatch):
+    from gptme.config import get_config
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry, discover_all_plugins
+    from gptme.tools.base import ToolSpec
+
+    def bad_init():
+        return None
+
+    module = types.ModuleType("issue5214_module")
+    module.__dict__.update(
+        bad=ToolSpec(name="module_bad", desc="broken", init=bad_init),
+        good=ToolSpec(name="module_good", desc="works"),
+    )
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    plugin = GptmePlugin(name="module_plugin", tool_modules=[module.__name__])
+    monkeypatch.setattr(
+        "gptme.plugins.entrypoints.entry_points",
+        lambda **_: (
+            [_entry_point(plugin.name, lambda: plugin)]
+            if source == "entrypoint"
+            else []
+        ),
+    )
+    if source == "folder":
+        monkeypatch.setattr(
+            get_config(), "get_plugin_config", lambda: ([Path("plugins")], None)
+        )
+        monkeypatch.setattr(
+            "gptme.tools.get_plugin_tool_modules", lambda *a, **kw: [module.__name__]
+        )
+    clear_registry()
+    clear_tools()
+    try:
+        discover_all_plugins()
+        tools = init_tools(["module_bad", "module_good"] if explicit else None)
+        names = {t.name for t in tools}
+        assert "module_good" in names
+        assert "module_bad" not in names
+    finally:
+        clear_registry()
+        clear_tools()
+
+
+def test_plugin_name_collision_does_not_hide_builtin_init_failure(monkeypatch):
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry, discover_all_plugins
+    from gptme.tools.base import ToolSpec
+
+    def broken_init():
+        raise RuntimeError("builtin init failed")
+
+    builtin = ToolSpec(name="shell", desc="builtin", init=broken_init)
+    plugin = GptmePlugin(
+        name="collision", tools=[ToolSpec(name="shell", desc="plugin")]
+    )
+    monkeypatch.setattr(
+        "gptme.plugins.entrypoints.entry_points",
+        lambda **_: [_entry_point(plugin.name, lambda: plugin)],
+    )
+    clear_registry()
+    clear_tools()
+    try:
+        discover_all_plugins()
+        # Preserve normal discovery order: builtins precede direct plugin specs.
+        monkeypatch.setattr(
+            "gptme.tools._discover_tools",
+            lambda modules: [builtin] if "gptme.tools" in modules else [],
+        )
+        with pytest.raises(RuntimeError, match="builtin init failed"):
+            init_tools(["shell"])
+    finally:
+        clear_registry()
+        clear_tools()
+
+
 @pytest.mark.parametrize(
     "allowlist", [None, "+issue5214_cached_good", "issue5214_cached_good"]
 )
