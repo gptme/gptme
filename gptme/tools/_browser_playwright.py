@@ -170,6 +170,11 @@ def _create_page(browser: Browser, **context_kwargs) -> _ManagedPage:
             _browser._session_context_owned = not reused_remote_context
         _session_owner = _conversation_key()
         page = ctx.new_page()
+        if not _browser._session_context_owned:
+            _browser._borrowed_pages = [
+                p for p in _browser._borrowed_pages if not p.is_closed()
+            ]
+            _browser._borrowed_pages.append(page)
         page.set_default_navigation_timeout(NAVIGATION_TIMEOUT_MS)
         headers = context_kwargs.get("extra_http_headers")
         if headers:

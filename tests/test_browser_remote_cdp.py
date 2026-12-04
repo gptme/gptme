@@ -233,6 +233,92 @@ def test_cdp_context_cleanup_after_disconnect(
             context.close.assert_not_called()
 
 
+def _start_cdp_thread(
+    monkeypatch: pytest.MonkeyPatch, *, borrowed: bool
+) -> tuple[bt.BrowserThread, _RemoteBrowser, _FakeContext]:
+    provider_context = _FakeContext()
+    browser = _RemoteBrowser(provider_context)
+    playwright = _FakePlaywright(browser)
+    monkeypatch.setattr(bt, "sync_playwright", lambda: playwright)
+    monkeypatch.setattr(bt, "TIMEOUT", 2)
+    monkeypatch.setattr(bp, "_current_page", None)
+    monkeypatch.setattr(bp, "_current_context", None)
+    monkeypatch.setattr(bp, "_session_owner", None)
+    if borrowed:
+        monkeypatch.setenv("GPTME_BROWSER_CDP_USE_DEFAULT_CONTEXT", "1")
+    else:
+        monkeypatch.delenv("GPTME_BROWSER_CDP_USE_DEFAULT_CONTEXT", raising=False)
+    thread = bt.BrowserThread(cdp_url="wss://browser.example/devtools/browser/1")
+    monkeypatch.setattr(bp, "_browser", thread)
+    return thread, browser, provider_context
+
+
+@pytest.mark.parametrize("via_restart", [False, True], ids=["stop", "restart"])
+def test_borrowed_context_tab_closed_before_disconnect(
+    monkeypatch: pytest.MonkeyPatch, via_restart: bool
+) -> None:
+    """Disconnecting leaves a borrowed context's tabs open, so close gptme's.
+
+    gptme#5632: a restart or process exit used to orphan the tab in the
+    provider's session.
+    """
+    thread, browser, provider_context = _start_cdp_thread(monkeypatch, borrowed=True)
+    managed = thread.execute(bp._create_page)
+    page = managed.page
+    assert page is provider_context.page
+    assert not page.is_closed()
+    try:
+        if via_restart:
+            bp._restart_browser()
+        else:
+            thread.stop()
+    finally:
+        thread.stop()
+
+    assert page.is_closed()
+    assert browser.closed
+    assert not provider_context.closed
+    assert thread._borrowed_pages == []
+
+
+def test_owned_context_cleanup_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    thread, browser, provider_context = _start_cdp_thread(monkeypatch, borrowed=False)
+    thread.execute(bp._create_page)
+    owned_context = browser.created_contexts[0]
+    try:
+        thread.stop()
+    finally:
+        thread.stop()
+
+    assert thread._borrowed_pages == []
+    assert owned_context.closed
+    assert not provider_context.closed
+    assert not provider_context.page.closed
+
+
+def test_borrowed_context_tab_closed_before_reconnect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    thread, _, provider_context = _start_cdp_thread(monkeypatch, borrowed=True)
+    page = thread.execute(bp._create_page).page
+    calls = 0
+
+    def read(_browser: "Browser") -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("Target closed")
+        return "reconnected"
+
+    try:
+        assert thread.execute(read) == "reconnected"
+        assert page.is_closed()
+        assert thread._borrowed_pages == []
+    finally:
+        thread.stop()
+    assert not provider_context.closed
+
+
 @pytest.fixture
 def dedicated_browser(monkeypatch: pytest.MonkeyPatch):
     context = _FakeContext()
@@ -242,6 +328,7 @@ def dedicated_browser(monkeypatch: pytest.MonkeyPatch):
         cdp_use_default_context=True,
         _session_context=None,
         _session_context_owned=True,
+        _borrowed_pages=[],
     )
     monkeypatch.setattr(bp, "_browser", thread)
     monkeypatch.setattr(bp, "_current_page", None)
@@ -264,8 +351,8 @@ def test_hosted_context_lease_survives_detach_and_cannot_be_reassigned(
     monkeypatch.setattr(bp, "_conversation_key", lambda: "other")
     with pytest.raises(RuntimeError, match="cannot be reset or shared"):
         bp._create_page(browser)
-    assert thread._session_context is context
     assert not context.closed
+    assert thread._session_context is context
 
 
 def test_hosted_context_explicit_close_does_not_reopen_default(
