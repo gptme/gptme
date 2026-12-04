@@ -1212,6 +1212,10 @@ def test_streamable_http_session_is_deleted_once_after_any_close(
     cancels first, so the server kept the session until it timed out. The
     DELETE follows a same-origin redirect like the connection does, and never
     takes the credentials to another origin.
+
+    The other origin is a second IPv4 loopback server on another port, so the
+    cross-origin case does not depend on how ``localhost`` resolves: a request
+    that reached it would be recorded, not lost to a failed connection.
     """
     import http.server
     import json
@@ -1221,11 +1225,35 @@ def test_streamable_http_session_is_deleted_once_after_any_close(
     from gptme.mcp.client import MCPClient
 
     deletes: list[dict[str, str | None]] = []
+    redirected_deletes: list[dict[str, str | None]] = []
+    target_requests: list[tuple[str, str]] = []
     in_tool_call = threading.Event()
     release = threading.Event()
 
+    class TargetHandler(http.server.BaseHTTPRequestHandler):
+        """The other origin: records anything that reaches it."""
+
+        def _record(self) -> None:
+            target_requests.append((self.command, self.path))
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST = do_DELETE = _record
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def _delete_record(self) -> dict[str, str | None]:
+            return {
+                "path": self.path,
+                "session": self.headers.get("Mcp-Session-Id"),
+                "version": self.headers.get("Mcp-Protocol-Version"),
+                "auth": self.headers.get("Authorization"),
+            }
 
         def _reply(self, status: int, body: bytes = b"", **headers: str) -> None:
             self.send_response(status)
@@ -1280,25 +1308,24 @@ def test_streamable_http_session_is_deleted_once_after_any_close(
 
         def do_DELETE(self) -> None:
             if redirect == "cross-origin" and self.path == "/mcp/":
-                # Same server under another host name: a different origin.
-                away = f"http://localhost:{httpd.server_port}/away"
+                # Another port on the same address: a different origin.
+                redirected_deletes.append(self._delete_record())
+                away = f"http://127.0.0.1:{target.server_port}/away"
                 return self._reply(307, Location=away)
             if self._redirected():
                 return
-            deletes.append(
-                {
-                    "path": self.path,
-                    "session": self.headers.get("Mcp-Session-Id"),
-                    "version": self.headers.get("Mcp-Protocol-Version"),
-                    "auth": self.headers.get("Authorization"),
-                }
-            )
+            deletes.append(self._delete_record())
             self._reply(204)
 
         def log_message(self, format: str, *args: object) -> None:
             return
 
-    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd:
+    with (
+        http.server.ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler) as target,
+        http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd,
+    ):
+        target_thread = threading.Thread(target=target.serve_forever, daemon=True)
+        target_thread.start()
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
         server = MCPServerConfig(
@@ -1326,10 +1353,23 @@ def test_streamable_http_session_is_deleted_once_after_any_close(
             release.set()
             httpd.shutdown()
             thread.join(timeout=2)
+            target.shutdown()
+            target_thread.join(timeout=2)
 
+    assert target_requests == []
     if redirect == "cross-origin":
+        # The DELETE was sent, with the session, and stopped at the redirect.
         assert deletes == []
+        assert redirected_deletes == [
+            {
+                "path": "/mcp/",
+                "session": "session-1",
+                "version": "2025-03-26",
+                "auth": "Bearer test-token",
+            }
+        ]
         return
+    assert redirected_deletes == []
     assert deletes == [
         {
             "path": "/mcp/" if redirect == "same-origin" else "/mcp",
