@@ -130,6 +130,22 @@ def _require_provider_context_owner() -> None:
         )
 
 
+def _track_borrowed_page(page: Page) -> None:
+    """Register a gptme tab in a borrowed context, and any popups it opens.
+
+    Popups (``target="_blank"`` links, ``window.open``) are followed through
+    ``page.on("popup")`` rather than ``context.on("page")``, so tabs the
+    provider's user opens in the same context are never closed by gptme.
+    """
+    if _browser is None:
+        return
+    _browser._borrowed_pages = [
+        p for p in _browser._borrowed_pages if not p.is_closed()
+    ]
+    _browser._borrowed_pages.append(page)
+    page.on("popup", _track_borrowed_page)
+
+
 def _new_page_in_context(context: BrowserContext) -> Page:
     """Open a tab and track it when gptme borrows the session context."""
     page = context.new_page()
@@ -138,10 +154,7 @@ def _new_page_in_context(context: BrowserContext) -> Page:
         and context is _browser._session_context
         and not _browser._session_context_owned
     ):
-        _browser._borrowed_pages = [
-            p for p in _browser._borrowed_pages if not p.is_closed()
-        ]
-        _browser._borrowed_pages.append(page)
+        _track_borrowed_page(page)
     return page
 
 
