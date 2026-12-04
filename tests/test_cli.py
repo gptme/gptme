@@ -1992,6 +1992,28 @@ def test_tools_unknown_hint_fails_cli_validation(runner: CliRunner):
     assert "invalid choice: hint:red-only" in result.output
 
 
+@pytest.mark.parametrize("pattern", ["p*", "?ead", "[ps]ave"])
+def test_tools_glob_matching_a_tool_is_valid_cli_choice(
+    runner: CliRunner, pattern: str
+):
+    """Documented fnmatch globs in --tools pass like TOOL_ALLOWLIST (#5192)."""
+    result = runner.invoke(cli.main, ["-t", pattern, "--version"])
+
+    assert result.exit_code == 0, result.output
+    assert __version__ in result.output
+
+
+@pytest.mark.parametrize("pattern", ["zz*", "n*", "read-*"])
+def test_tools_glob_matching_no_tool_fails_cli_validation(
+    runner: CliRunner, pattern: str
+):
+    """A glob that matches no tool, or only `none`/a preset, is still a typo."""
+    result = runner.invoke(cli.main, ["-t", pattern, "--version"])
+
+    assert result.exit_code != 0
+    assert f"invalid choice: {pattern}" in result.output
+
+
 @pytest.mark.parametrize(
     ("tool_args", "tool_env", "expected"),
     [
@@ -2018,6 +2040,12 @@ def test_tools_unknown_hint_fails_cli_validation(runner: CliRunner):
             "hashline_*,read,hashline_edit",
             ["hashline_edit", "read"],
             id="environment-glob",
+        ),
+        pytest.param(
+            ["--tools", "hashline_*,read"],
+            None,
+            ["hashline_edit", "read"],
+            id="cli-glob",
         ),
         pytest.param(["--tools", "hashline_edit"], None, None, id="missing-companion"),
         pytest.param(["--tools", "read"], None, ["read"], id="read-alone"),

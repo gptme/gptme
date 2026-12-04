@@ -414,6 +414,17 @@ class CommaSeparatedChoice(click.ParamType):
                     and tool_allowlist_deferral()
                 ):
                     continue
+                # Bare glob entries (`p*`, `?atch`, `[ps]ave`) are documented
+                # allowlist syntax, matched with fnmatchcase like
+                # TOOL_ALLOWLIST. Accept one that matches a known tool and
+                # reject one that matches nothing, so a typo still fails here.
+                if (
+                    matched_prefix is None
+                    and self.tool_allowlist_semantics
+                    and any(c in check for c in "*?[")
+                    and _glob_matches_tool(check, self._choice_set)
+                ):
+                    continue
                 self.fail(
                     f"invalid choice: {part}. (choose from {', '.join(self.choices)})",
                     param,
@@ -568,6 +579,20 @@ def _find_missing_explicit_local_path(prompts: list[str]) -> str | None:
         if missing := _extract_missing_explicit_local_path(prompt):
             return missing
     return None
+
+
+def _glob_matches_tool(pattern: str, choices: set[str]) -> bool:
+    """Return True if a ``--tools`` glob matches a known tool name.
+
+    Presets and ``none`` are option values, not tools, so a glob that only
+    matches them selects nothing.
+    """
+    from fnmatch import fnmatchcase
+
+    from ..tools._allowlist import TOOL_PRESET_NAMES
+
+    non_tools = {"none", *TOOL_PRESET_NAMES}
+    return any(fnmatchcase(name, pattern) for name in choices - non_tools)
 
 
 def _known_tool_names() -> list[str]:
