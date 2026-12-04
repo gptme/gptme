@@ -635,6 +635,51 @@ def test_mixed_plugin_companions_initialize_before_consumers():
         clear_tools()
 
 
+def test_cli_plugin_discovery_sees_resumed_chat_env(tmp_path, monkeypatch):
+    from gptme.config import ChatConfig, get_config, setup_config_from_cli
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry
+    from gptme.tools.base import ToolSpec
+
+    key = "ISSUE5214_CHAT_CREDENTIAL"
+    monkeypatch.delenv(key, raising=False)
+    monkeypatch.delenv(f"GPTME_{key}", raising=False)
+    logdir = tmp_path / "logs"
+    logdir.mkdir()
+    ChatConfig(_logdir=logdir, env={key: "saved"}).save()
+
+    def load_plugin():
+        return GptmePlugin(
+            name="chat_env_plugin",
+            tools=[
+                ToolSpec(
+                    name="chat_env_tool",
+                    desc="needs saved credential",
+                    available=bool(get_config().get_env(key)),
+                )
+            ],
+        )
+
+    monkeypatch.setattr(
+        "gptme.plugins.entrypoints.entry_points",
+        lambda **_: [_entry_point("chat_env_plugin", load_plugin)],
+    )
+    clear_registry()
+    clear_tools()
+    try:
+        config = setup_config_from_cli(
+            workspace=tmp_path,
+            logdir=logdir,
+            tool_allowlist="+chat_env_tool",
+            discover_plugins=True,
+        )
+        assert config.chat is not None
+        assert "chat_env_tool" in {t.name for t in init_tools(config.chat.tools)}
+    finally:
+        clear_registry()
+        clear_tools()
+
+
 def test_cli_plugin_discovery_loads_user_dotenv_first(tmp_path, monkeypatch):
     import os
 
