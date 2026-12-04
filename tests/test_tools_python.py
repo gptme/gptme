@@ -395,6 +395,7 @@ from gptme.message import Message
     assert "not-a-message" in msgs[0].content
 
 
+@pytest.mark.slow
 def test_cap_output_large_stdout():
     """Test that huge stdout is truncated with head+tail shown."""
     from gptme.tools.python import _cap_output
@@ -410,6 +411,7 @@ def test_cap_output_large_stdout():
     assert capped.endswith("xxx")  # tail preserved
 
 
+@pytest.mark.slow
 def test_cap_output_spills_full_output_to_tool_outputs(tmp_path):
     """Dropped bytes must stay recoverable: full text saved, marker names the file."""
     from types import SimpleNamespace
@@ -430,6 +432,7 @@ def test_cap_output_spills_full_output_to_tool_outputs(tmp_path):
     assert len(capped.encode("utf-8")) <= _DEFAULT_MAX_OUTPUT_BYTES
 
 
+@pytest.mark.slow
 def test_cap_output_survives_surrogate_in_saved_path(tmp_path):
     """A logdir with an undecodable filename byte (surrogateescape) must not
     break the marker sizing: the preview and pointer still come back."""
@@ -445,6 +448,7 @@ def test_cap_output_survives_surrogate_in_saved_path(tmp_path):
     assert "full output saved to" in capped
 
 
+@pytest.mark.slow
 def test_cap_output_without_logdir_keeps_plain_marker():
     from unittest.mock import patch
 
@@ -457,6 +461,7 @@ def test_cap_output_without_logdir_keeps_plain_marker():
     assert "saved" not in capped
 
 
+@pytest.mark.slow
 def test_cap_output_survives_spill_failure(tmp_path):
     """A failing save must not break the truncation it accompanies."""
     from types import SimpleNamespace
@@ -486,6 +491,7 @@ def test_cap_output_small_output():
     assert _cap_output(small) == small
 
 
+@pytest.mark.slow
 def test_cap_output_multibyte_chars():
     """Byte cap must count bytes, not characters — 5M four-byte chars = ~20 MiB."""
     from gptme.tools.python import _DEFAULT_MAX_OUTPUT_BYTES, _cap_output
@@ -498,6 +504,7 @@ def test_cap_output_multibyte_chars():
     assert "omitted" in capped
 
 
+@pytest.mark.slow
 def test_teeio_truncation_marker():
     """TeeIO must add an omission marker when it silently drops output past the cap."""
     import io
@@ -522,6 +529,7 @@ def test_teeio_truncation_marker():
     )
 
 
+@pytest.mark.slow
 def test_teeio_spills_overflow_to_tool_outputs(tmp_path):
     """Bytes past the capture cap stream to disk; the marker names the file."""
     import io
@@ -642,6 +650,7 @@ def test_teeio_without_logdir_has_no_spill_pointer():
     assert "saved" not in captured
 
 
+@pytest.mark.slow
 def test_teeio_single_oversized_write_keeps_head():
     """One write crossing the cap must keep the part that fits, not drop it all."""
     import io
@@ -671,6 +680,7 @@ def test_cap_output_and_teeio_accept_lone_surrogates():
     assert tee.get_captured() == s
 
 
+@pytest.mark.slow
 def test_cap_output_result_within_cap():
     """Truncated output (marker included) must not exceed the byte cap."""
     from gptme.tools.python import _DEFAULT_MAX_OUTPUT_BYTES, _cap_output
@@ -694,6 +704,7 @@ def test_teeio_write_reports_full_length_when_truncating():
 
 # Run timeout delivery outside coverage's thread+greenlet C tracer: it can
 # swallow SetAsyncExc during sliced sleep, including on Python 3.12.
+@pytest.mark.slow
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process handling")
 @pytest.mark.parametrize(
     "code",
@@ -812,6 +823,7 @@ def test_cap_output_redacts_secrets_in_small_output():
     assert "hello" in capped
 
 
+@pytest.mark.slow
 def test_cap_output_redacts_secrets_before_spilling_to_tool_outputs(tmp_path):
     """The retained file must be the same redacted representation as the preview.
 

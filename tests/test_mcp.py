@@ -1200,6 +1200,7 @@ def test_streamable_http_tool_status_error_is_not_retried(
             thread.join(timeout=2)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("redirect", ["direct", "same-origin", "cross-origin"])
 @pytest.mark.parametrize("failure", ["none", "http-500", "stalled-call"])
 @pytest.mark.timeout(30)

@@ -840,6 +840,7 @@ def test_subprocess_control_hook_delivers_queued_steer(
     assert drain_steer_prompts(logdir) == []
 
 
+@pytest.mark.slow
 def test_subagent_wait_uses_monitor_outcome_after_process_exit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2757,6 +2758,7 @@ def test_role_implement_does_not_set_use_subprocess(mock_create_thread: MagicMoc
     assert sa.isolated is False
 
 
+@pytest.mark.slow
 @patch("gptme.tools.subagent.execution._run_subagent_subprocess")
 def test_role_verify_subprocess_has_verifier_profile(
     mock_run_subprocess: MagicMock,
@@ -2847,6 +2849,7 @@ def test_role_verify_explicit_false_subprocess_opts_out(
     )
 
 
+@pytest.mark.slow
 @patch("gptme.tools.subagent.execution._run_subagent_subprocess")
 @patch("gptme.tools.subagent.execution._create_subagent_thread")
 def test_planner_subtask_role_passthrough(
@@ -3918,6 +3921,7 @@ def test_subagent_wait_any_returns_first_completed():
     assert result["status"] == "success"
 
 
+@pytest.mark.slow
 def test_subagent_wait_any_timeout_raises():
     """subagent_wait_any should raise TimeoutError when all agents keep running."""
     from unittest.mock import patch

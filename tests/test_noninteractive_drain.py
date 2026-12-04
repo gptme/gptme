@@ -275,6 +275,7 @@ def test_progress_neither_generates_nor_extends_window(tmp_path, monkeypatch):
     assert 0.5 <= elapsed < 3.0
 
 
+@pytest.mark.slow
 def test_new_delegation_does_not_reset_deadline(tmp_path, monkeypatch):
     monkeypatch.setenv(DRAIN_TIMEOUT_ENV, "2.0")
     manager = manager_at(tmp_path)
@@ -792,6 +793,7 @@ def test_stopped_child_notification_grace_at_exit(tmp_path, monkeypatch):
         child.release()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("closing", [False, True])
 def test_shell_wait_delivers_only_timely_children(tmp_path, monkeypatch, closing):
     from gptme.hooks import current_conversation_id
@@ -871,6 +873,7 @@ def test_closing_continuation_preserves_unrelated_loop_hooks(tmp_path, monkeypat
     assert any(m.content == "next independent task" for m in manager.log)
 
 
+@pytest.mark.slow
 def test_steering_interrupts_drain_without_child_completion(tmp_path, monkeypatch):
     from gptme.prompt_queue import queue_prompt
 
@@ -894,6 +897,7 @@ def test_steering_interrupts_drain_without_child_completion(tmp_path, monkeypatc
         child.release()
 
 
+@pytest.mark.slow
 def test_regular_prompt_resumes_with_pending_steering(tmp_path, monkeypatch):
     from gptme.prompt_queue import queue_prompt
 

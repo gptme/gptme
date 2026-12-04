@@ -458,6 +458,7 @@ def test_match_dedup_malformed_state_counts_as_empty(tmp_path, monkeypatch, stat
     assert _match_names(hook, "--dedup-session") == []
 
 
+@pytest.mark.slow
 def test_match_dedup_filters_full_match_set_before_cap(tmp_path, monkeypatch):
     """Seen entries must not crowd out unseen ones, however many match."""
     monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "mem"))

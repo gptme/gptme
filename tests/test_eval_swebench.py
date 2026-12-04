@@ -253,6 +253,7 @@ def test_info_flag_missing_instance_warns(monkeypatch):
     assert "not found" in result.output
 
 
+@pytest.mark.slow
 def test_multi_stage_swebench_agent_act_fails_fast(tmp_path):
     """Recovered staged runner should fail loudly instead of silently no-oping."""
     from gptme.eval.agents.swebench import SWEBenchAgent

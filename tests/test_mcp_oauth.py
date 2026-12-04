@@ -617,6 +617,7 @@ def test_replacing_registration_discards_old_tokens(tmp_path: Path):
     asyncio.run(run())
 
 
+@pytest.mark.slow
 def test_token_identity_check_and_write_are_atomic(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -678,6 +679,7 @@ def test_token_identity_check_and_write_are_atomic(
             writer.wait(timeout=5)
 
 
+@pytest.mark.slow
 def test_two_sessions_never_share_the_registered_port():
     first = LoopbackReceiver()
     try:
@@ -691,6 +693,7 @@ def test_two_sessions_never_share_the_registered_port():
         first.close()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("can_prompt", [True, False])
 @pytest.mark.parametrize("challenge", [401, 403])
 def test_taken_registered_port_registers_again(

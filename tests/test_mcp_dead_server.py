@@ -336,6 +336,7 @@ def test_completed_response_before_eof_is_returned() -> None:
     )
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(60)
 def test_server_exit_after_side_effect_is_not_retried(tmp_path: Path) -> None:
     """Exercise the SDK EOF error and adapter retry with a real stdio server."""

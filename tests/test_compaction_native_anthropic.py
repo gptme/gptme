@@ -2,6 +2,7 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 from anthropic.types.beta import BetaCompactionBlock
 
 from gptme.llm.llm_anthropic import _compaction_betas_kwargs, _prepare_messages_for_api
@@ -200,6 +201,7 @@ def test_no_block_leaves_messages_unchanged():
     )
 
 
+@pytest.mark.slow
 def test_replay_kwargs_accepted_by_nonbeta_endpoints():
     """Once a conversation carries a compaction block, every later request goes
     through the non-beta ``messages.create``/``.stream``. Those endpoints reject

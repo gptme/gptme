@@ -202,6 +202,7 @@ async def test_work_indicator_update_stops_if_shutdown_starts_during_read(
             app._running = True
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_rolling_tail_keeps_overlapping_expanded_widgets(
     child_app: ChildApp,
@@ -298,6 +299,7 @@ async def test_refresh_stops_if_shutdown_starts_during_widget_operation(
                 app._running = True
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_stopping_refresh_timer_does_not_cancel_widget_teardown(
     child_app: ChildApp, monkeypatch: pytest.MonkeyPatch

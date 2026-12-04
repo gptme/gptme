@@ -1797,6 +1797,7 @@ def test_transform_msgs_for_deepseek_chat_no_think_unchanged():
 class TestOpenAIRetryLogic:
     """Tests for OpenAI API retry logic."""
 
+    @pytest.mark.slow
     def test_handle_openai_transient_error_rate_limit(self):
         """Test that rate limit errors trigger retry."""
         from unittest.mock import MagicMock, patch
@@ -1841,6 +1842,7 @@ class TestOpenAIRetryLogic:
             )
         mock_wait.assert_called_once_with(12, None)
 
+    @pytest.mark.slow
     def test_handle_openai_transient_error_server_error(self):
         """Test that 5xx server errors trigger retry."""
         from unittest.mock import MagicMock, patch
@@ -2133,6 +2135,7 @@ class TestOpenAIRetryLogic:
             f"reservation cause, got: {warning_messages}"
         )
 
+    @pytest.mark.slow
     def test_retry_decorator_retries_on_transient_error(self, monkeypatch):
         """Test that the retry decorator properly retries on transient errors."""
         from unittest.mock import MagicMock, patch
@@ -2164,6 +2167,7 @@ class TestOpenAIRetryLogic:
         assert result == "success"
         assert call_count == 3
 
+    @pytest.mark.slow
     def test_retry_generator_decorator_retries_on_transient_error(self, monkeypatch):
         """Test that the generator retry decorator properly retries on transient errors."""
         from unittest.mock import MagicMock, patch
@@ -2197,6 +2201,7 @@ class TestOpenAIRetryLogic:
         assert results == ["chunk1", "chunk2"]
         assert call_count == 2
 
+    @pytest.mark.slow
     def test_retry_generator_only_retries_before_yield(self, monkeypatch):
         """Test that retry_generator_on_openai_error only retries if no content has been yielded.
 

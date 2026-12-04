@@ -606,6 +606,7 @@ class TestMCPServerHandlers:
         result = runner.invoke(main, ["--log-level", "INVALID"])
         assert result.exit_code != 0
 
+    @pytest.mark.slow
     @pytest.mark.timeout(60)
     def test_stdio_transport_keeps_tool_stdout_out_of_protocol(self, tmp_path) -> None:
         """Tool prints must not leak as bare lines on the JSON-RPC stdout stream."""

@@ -925,6 +925,7 @@ class TestSessionManagerThreadSafety:
 class TestSessionHealthMonitorStartup:
     """The session health monitor must start with the app, not only on ACP use."""
 
+    @pytest.mark.slow
     def test_idle_cleanup_persists_session_end_metadata(self, monkeypatch, tmp_path):
         """The actual monitor thread inherits the configured session-end hooks."""
         import contextvars

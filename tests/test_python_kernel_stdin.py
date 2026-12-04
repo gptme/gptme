@@ -84,6 +84,7 @@ def execute(code: str) -> str:
     )
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(40)
 @pytest.mark.parametrize("timeout", ["3", "0"])
 @pytest.mark.parametrize(
@@ -118,6 +119,7 @@ def test_input_rejected_through_tool_and_kernel_reused(
     assert "AFTER_ERROR" in execute('print("AFTER_ERROR")')
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(40)
 def test_timeout_interrupt_still_works_after_rejected_input(
     kernel_tool: KernelBackend, monkeypatch: pytest.MonkeyPatch

@@ -162,6 +162,7 @@ def auth_server() -> Generator[str, None, None]:
     thread.join(timeout=2)
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_direct_open_page_keeps_live_auth_state(auth_server: str):
     """A second direct open_page() must keep cookies and localStorage."""
@@ -180,6 +181,7 @@ def test_direct_open_page_keeps_live_auth_state(auth_server: str):
     )
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_close_page_resets_live_auth_state(auth_server: str):
     """Explicit close_page() must still drop the interactive session."""
@@ -198,6 +200,7 @@ def test_close_page_resets_live_auth_state(auth_server: str):
     )
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 @pytest.mark.parametrize("new_owner", ["conv-b", None])
 @pytest.mark.parametrize("close_first", [False, True])
@@ -242,6 +245,7 @@ def test_cdp_context_switch_drops_other_conversation_auth(
         current_conversation_id.reset(token)
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 @pytest.mark.parametrize("interactive_next", [False, True])
 @pytest.mark.parametrize("new_owner", ["conv-a", "conv-b", None])
@@ -276,6 +280,7 @@ def test_cdp_read_url_auth_is_owned_by_calling_conversation(
         current_conversation_id.reset(token)
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 @pytest.mark.parametrize("interactive_first", [False, True])
 def test_cdp_close_resets_auth_and_keeps_read_url_session(
@@ -304,6 +309,7 @@ def test_cdp_close_resets_auth_and_keeps_read_url_session(
     assert "localstorage-ok" in account
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 @pytest.mark.parametrize("cdp", [False, True])
 @pytest.mark.parametrize("new_owner", ["conv-a", "conv-b", None])
@@ -341,6 +347,7 @@ def test_explicitly_loaded_auth_stays_with_loader(
         current_conversation_id.reset(token)
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 @pytest.mark.parametrize("caller", ["conv-a", "conv-b", None])
 def test_restored_cdp_state_export_before_navigation(auth_server, tmp_path, caller):
@@ -372,6 +379,7 @@ def test_restored_cdp_state_export_before_navigation(auth_server, tmp_path, call
         current_conversation_id.reset(token)
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 @pytest.mark.parametrize("interactive_first", [False, True])
 def test_foreign_close_preserves_owner_cdp_auth(auth_server, interactive_first):
@@ -398,6 +406,7 @@ def test_foreign_close_preserves_owner_cdp_auth(auth_server, interactive_first):
         current_conversation_id.reset(token)
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 @pytest.mark.parametrize("cdp", [False, True])
 def test_interleaved_loads_restore_each_callers_state(auth_server, tmp_path, cdp):

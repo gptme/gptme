@@ -146,13 +146,16 @@ jobs:
       run: uv run playwright install chromium
 
     # Slow tests (browser, MCP, integration) run in the merge queue, nightly and
-    # on dispatch, not on PRs. Measured 2026-11-29 they add ~0.2 min to this job.
+    # on dispatch, not on PRs. Tests are marked slow when their median here is
+    # >=1s; gptme/gptme#5622 marked 448 that cost ~12 min of PR wall time.
     - name: Run tests (without API keys; slow tests outside PRs)
       env:
         TERM: xterm
         MODEL: local/test
         # Neither runner's integration cases may silently skip in this job.
         GPTME_TEST_REQUIRE_PRECOMMIT_RUNNERS: '1'
+        # Warn-only: list unmarked tests over 2s so new ones get marked slow.
+        GPTME_UNMARKED_SLOW_SECONDS: '2'
       run: make test ${{ github.event_name != 'pull_request' && 'SLOW=true' || '' }}
 
     - name: Run performance tests serially

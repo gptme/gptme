@@ -152,6 +152,7 @@ def _assert_setup_api_serves(
     return (tmp_path / "server.log").read_text()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "model",
     ["openrouter/deepseek/deepseek-v4.1-flash", "openai/gpt-4.1-nano"],
@@ -163,6 +164,7 @@ def test_configured_model_without_key_still_serves_setup(
     _assert_setup_api_serves(tmp_path, unused_tcp_port, ["--model", model])
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     ("cli_args", "extra_env"),
     [
@@ -274,6 +276,7 @@ def test_dotenv_model_never_falls_back_to_another_provider(
     assert run_kwargs["load_dotenv"] is False
 
 
+@pytest.mark.slow
 def test_nvidia_key_without_model_still_serves_setup(
     tmp_path: Path, unused_tcp_port: int
 ) -> None:

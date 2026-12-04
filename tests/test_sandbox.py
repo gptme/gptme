@@ -571,6 +571,7 @@ class TestDockerExecPythonIntegration:
             **kwargs,
         )
 
+    @pytest.mark.slow
     def test_basic_print(self):
         stdout, stderr, rc = sandbox_exec_python(self._cfg(), "print('hello sandbox')")
         assert rc == 0

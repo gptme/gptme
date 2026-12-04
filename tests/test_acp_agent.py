@@ -882,6 +882,7 @@ class TestCleanupSession:
         assert sid not in agent._session_mcp_clients
         assert sid not in agent._session_models
 
+    @pytest.mark.slow
     def test_cancel_does_not_hang_on_stalled_mcp_close(self, monkeypatch):
         """cancel() must drop session state even if MCP close never returns."""
         monkeypatch.setattr("gptme.acp.agent._MCP_CLIENT_CLOSE_TIMEOUT_S", 0.2)

@@ -22,6 +22,7 @@ def test_shell_guidance_explains_explicit_background_isolation() -> None:
     assert "cd/export" in background.description
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("workspace", [True, False], ids=["workspace", "cli"])
 def test_foreground_and_background_state_contract(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workspace: bool

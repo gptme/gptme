@@ -52,12 +52,14 @@ def _reset_auto_kernel_state():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_kernel_execute_stdout(backend):
     result = backend.execute('print("hello kernel")')
     assert "hello kernel" in result.stdout
     assert result.error is None
 
 
+@pytest.mark.slow
 def test_kernel_execute_result(backend):
     result = backend.execute("1 + 1")
     assert result.result_text is not None
@@ -65,6 +67,7 @@ def test_kernel_execute_result(backend):
     assert result.error is None
 
 
+@pytest.mark.slow
 def test_kernel_execute_multiline(backend):
     code = "x = 10\ny = 20\nx + y"
     result = backend.execute(code)
@@ -72,11 +75,13 @@ def test_kernel_execute_multiline(backend):
     assert "30" in result.result_text
 
 
+@pytest.mark.slow
 def test_kernel_execute_stderr(backend):
     result = backend.execute("import sys; sys.stderr.write('err line\\n')")
     assert "err line" in result.stderr
 
 
+@pytest.mark.slow
 def test_kernel_execute_error(backend):
     result = backend.execute("1 / 0")
     assert result.had_error
@@ -84,6 +89,7 @@ def test_kernel_execute_error(backend):
     assert "ZeroDivisionError" in result.error["ename"]
 
 
+@pytest.mark.slow
 def test_kernel_execute_syntax_error(backend):
     result = backend.execute("def :")
     assert result.had_error
@@ -94,6 +100,7 @@ def test_kernel_execute_syntax_error(backend):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_kernel_state_persists_between_cells(backend):
     backend.execute("x = 42")
     result = backend.execute("x")
@@ -101,6 +108,7 @@ def test_kernel_state_persists_between_cells(backend):
     assert "42" in result.result_text
 
 
+@pytest.mark.slow
 def test_kernel_function_definition_persists(backend):
     backend.execute("def double(n): return n * 2")
     result = backend.execute("double(7)")
@@ -113,6 +121,7 @@ def test_kernel_function_definition_persists(backend):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_bridge_function_callable_from_kernel(backend):
     """Pure-Python functions registered on the bridge are callable from the kernel."""
     calls: list[tuple] = []
@@ -130,6 +139,7 @@ def test_bridge_function_callable_from_kernel(backend):
     assert calls == [(3, 4)]
 
 
+@pytest.mark.slow
 def test_bridge_function_error_propagates(backend):
     """A bridge function that raises should produce a RuntimeError in the kernel."""
 
@@ -149,6 +159,7 @@ def test_bridge_function_error_propagates(backend):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_kernel_interrupt_idle_kernel_is_noop(backend):
     """Calling interrupt() on an idle kernel doesn't break it."""
     backend.interrupt()  # should be a no-op
@@ -157,6 +168,7 @@ def test_kernel_interrupt_idle_kernel_is_noop(backend):
     assert "42" in result.result_text
 
 
+@pytest.mark.slow
 def test_kernel_interrupt_via_timeout(backend):
     """A cell that exceeds the timeout gets interrupted and execute() returns."""
     import time
@@ -181,6 +193,7 @@ def test_kernel_interrupt_via_timeout(backend):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_kernel_shutdown_and_restart(backend):
     """After shutdown, a new execute should restart automatically."""
     backend.execute("x = 1")
@@ -196,6 +209,7 @@ def test_kernel_shutdown_and_restart(backend):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_execute_python_kernel_mode():
     """execute_python routes to the kernel backend when env var is set."""
     import gptme.tools.python as py_mod
@@ -419,6 +433,7 @@ def _bridge_call(server: BridgeServer, payload: bytes) -> bytes:
     return data
 
 
+@pytest.mark.slow
 def test_bridge_server_register_and_call():
     """BridgeServer round-trips a call over the socket."""
     import pickle
@@ -440,6 +455,7 @@ def test_bridge_server_register_and_call():
     assert result["result"] == 11
 
 
+@pytest.mark.slow
 def test_bridge_server_unknown_function():
     import pickle
 
@@ -454,6 +470,7 @@ def test_bridge_server_unknown_function():
     assert "error" in result
 
 
+@pytest.mark.slow
 def test_bridge_server_rejects_wrong_token():
     """Bridge closes connection silently on wrong auth token."""
     import pickle
@@ -481,6 +498,7 @@ def test_bridge_server_rejects_wrong_token():
         server.stop()
 
 
+@pytest.mark.slow
 def test_kernel_capture_caps_single_large_chunk(backend, monkeypatch):
     import gptme.tools.python_kernel as kernel
 
@@ -490,6 +508,7 @@ def test_kernel_capture_caps_single_large_chunk(backend, monkeypatch):
     assert "bytes omitted" in result.stdout
 
 
+@pytest.mark.slow
 def test_kernel_caps_error_text(backend, monkeypatch):
     import gptme.tools.python_kernel as kernel
 
@@ -500,6 +519,7 @@ def test_kernel_caps_error_text(backend, monkeypatch):
     assert len("\n".join(result.error["traceback"])) < 256
 
 
+@pytest.mark.slow
 def test_kernel_bridge_preserves_message_files(backend, tmp_path, monkeypatch):
     import gptme.tools.python as py_mod
     from gptme.message import Message
@@ -517,6 +537,7 @@ def test_kernel_bridge_preserves_message_files(backend, tmp_path, monkeypatch):
     assert any(msg.files == [image] for msg in messages)
 
 
+@pytest.mark.slow
 def test_kernel_syncs_cwd_after_python_chdir(backend, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     other = tmp_path / "other"
@@ -526,6 +547,7 @@ def test_kernel_syncs_cwd_after_python_chdir(backend, tmp_path, monkeypatch):
     assert result.result_text == repr(str(tmp_path))
 
 
+@pytest.mark.slow
 def test_bridge_helper_uses_kernel_cwd(backend, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     other = tmp_path / "other"
@@ -541,6 +563,7 @@ def test_bridge_helper_uses_kernel_cwd(backend, tmp_path, monkeypatch):
     assert os.getcwd() == str(tmp_path)
 
 
+@pytest.mark.slow
 def test_bridge_stop_closes_idle_connections():
     import socket
     import time
@@ -572,6 +595,7 @@ def test_kernel_bridge_preserves_single_message(backend):
     assert not backend._bridge.messages
 
 
+@pytest.mark.slow
 def test_kernel_helpers_survive_restart(backend):
     def helper():
         return 73
@@ -582,6 +606,7 @@ def test_kernel_helpers_survive_restart(backend):
     assert backend.execute("helper()").result_text == "73"
 
 
+@pytest.mark.slow
 def test_kernel_message_return_remains_usable(backend):
     from gptme.message import Message
 
@@ -595,6 +620,7 @@ def test_kernel_message_return_remains_usable(backend):
     assert backend._bridge.messages[0].content == "usable result"
 
 
+@pytest.mark.slow
 def test_bridge_different_cwd_does_not_change_host(backend, tmp_path, monkeypatch):
     import threading
 
@@ -630,6 +656,7 @@ def test_bridge_different_cwd_does_not_change_host(backend, tmp_path, monkeypatc
     assert "working directory" in result.error["evalue"]
 
 
+@pytest.mark.slow
 def test_cancelled_helper_message_does_not_reach_next_cell(backend):
     import threading
 
@@ -665,6 +692,7 @@ def test_cancelled_helper_message_does_not_reach_next_cell(backend):
         release.set()
 
 
+@pytest.mark.slow
 def test_bridge_preserves_each_cell_session_context(backend):
     from contextvars import copy_context
 
@@ -721,6 +749,7 @@ def test_silent_setup_timeout_stops_kernel(backend):
     backend._kc.get_iopub_msg.assert_called_once()
 
 
+@pytest.mark.slow
 def test_silent_setup_error_is_not_ignored(backend):
     from unittest.mock import Mock
 
@@ -734,6 +763,7 @@ def test_silent_setup_error_is_not_ignored(backend):
         backend._exec_silent("pass")
 
 
+@pytest.mark.slow
 def test_kernel_execute_display_output(backend):
     result = backend.execute(
         "from IPython.display import display; display('hello display')"
@@ -748,6 +778,7 @@ def test_kernel_execute_display_output(backend):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_kernel_registers_its_process_group_with_memory_guard(backend):
     with patch("gptme.tools.python_kernel.watch_memory") as watch:
         backend.execute("1")
@@ -763,6 +794,7 @@ def test_kernel_registers_its_process_group_with_memory_guard(backend):
     assert target.alive() is False
 
 
+@pytest.mark.slow
 def test_watch_memory_is_noop_on_non_posix(backend, monkeypatch):
     """The guard must not be registered on Windows (os.getpgid is Unix-only)."""
     backend.execute("1")  # start the kernel for real
@@ -772,6 +804,7 @@ def test_watch_memory_is_noop_on_non_posix(backend, monkeypatch):
     assert watch.call_count == 0
 
 
+@pytest.mark.slow
 def test_kernel_death_mid_cell_is_reported_promptly(backend):
     """A kernel that dies while a cell runs must not block until the timeout."""
     import time
@@ -788,6 +821,7 @@ def test_kernel_death_mid_cell_is_reported_promptly(backend):
     assert backend.execute("1 + 1").result_text == "2"
 
 
+@pytest.mark.slow
 def test_repeated_crashes_restore_execution_helpers_and_cwd(
     backend, tmp_path, monkeypatch
 ):
@@ -843,6 +877,7 @@ def test_repeated_crashes_restore_execution_helpers_and_cwd(
     backend.shutdown()  # idempotent after a crash/restart sequence
 
 
+@pytest.mark.slow
 def test_old_kernel_workers_do_not_report_current_state_lost(backend):
     """A retained guard callback must describe its own kernel generation."""
     with patch("gptme.tools.python_kernel.watch_memory") as watch:
@@ -874,6 +909,7 @@ def test_old_kernel_workers_do_not_report_current_state_lost(backend):
     assert "earlier cells are lost" in result.stderr
 
 
+@pytest.mark.slow
 def test_memory_guard_kill_reason_reaches_the_model(backend):
     """When the guard kills the kernel, its explanation surfaces in the output."""
     with patch("gptme.tools.python_kernel.watch_memory") as watch:
@@ -1054,6 +1090,7 @@ def _run_ensure_started_and_capture_cmd(
     return captured[0]
 
 
+@pytest.mark.slow
 def test_ensure_started_uses_uv_when_project_python_lacks_ipykernel(
     monkeypatch, tmp_path
 ):
@@ -1075,6 +1112,7 @@ def test_ensure_started_uses_uv_when_project_python_lacks_ipykernel(
     assert "--active" in cmd
 
 
+@pytest.mark.slow
 def test_ensure_started_uv_when_uv_project_without_venv(monkeypatch, tmp_path):
     """A uv project with no activated venv launches via uv run --with ipykernel."""
     (tmp_path / "uv.lock").write_text("")
@@ -1090,6 +1128,7 @@ def test_ensure_started_uv_when_uv_project_without_venv(monkeypatch, tmp_path):
     assert "--with" in cmd and "ipykernel" in cmd
 
 
+@pytest.mark.slow
 def test_uv_kernel_interrupts_via_control_channel(monkeypatch, tmp_path):
     """A uv-launched kernel must not be interrupted by a process-group SIGINT.
 
@@ -1111,6 +1150,7 @@ def test_uv_kernel_interrupts_via_control_channel(monkeypatch, tmp_path):
     assert modes == ["message"]
 
 
+@pytest.mark.slow
 def test_direct_kernel_keeps_signal_interrupts(monkeypatch, tmp_path):
     """A kernel launched directly from a Python keeps signal-mode interrupts."""
     monkeypatch.chdir(tmp_path)
@@ -1127,6 +1167,7 @@ def test_direct_kernel_keeps_signal_interrupts(monkeypatch, tmp_path):
     assert modes == ["signal"]
 
 
+@pytest.mark.slow
 def test_ensure_started_falls_back_to_default_when_uv_launch_fails(
     monkeypatch, tmp_path
 ):
@@ -1186,6 +1227,7 @@ def test_ensure_started_falls_back_to_default_when_uv_launch_fails(
     assert "ipykernel_launcher" in captured[1]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("failure_stage", ["start", "ready"])
 @pytest.mark.parametrize("failure_attempt", [1, 2])
 def test_ensure_started_cleans_up_os_errors(
@@ -1255,6 +1297,7 @@ def test_ensure_started_cleans_up_os_errors(
     )
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("replacement_fails", [False, True])
 def test_dead_kernel_stops_channels_before_replacement(
     backend, monkeypatch, replacement_fails
@@ -1319,6 +1362,7 @@ def test_dead_kernel_stops_channels_before_replacement(
     assert events.index("stop_channels") < events.index("construct")
 
 
+@pytest.mark.slow
 def test_ensure_started_uses_project_python_when_ipykernel_present(
     monkeypatch, tmp_path
 ):
