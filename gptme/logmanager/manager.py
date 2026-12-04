@@ -2236,33 +2236,41 @@ def prepare_messages(
     return msgs_limited
 
 
-def check_for_modifications(log: Log) -> bool:
-    """Check if the most recent assistant message (since last user) has file modifications.
+def check_for_modifications(
+    log: Log, *, ignore_precommit_success: bool = False
+) -> bool:
+    """Check if the turn has file modifications that were not checked yet.
 
-    Only checks the last assistant message to prevent re-triggering pre-commit/autocommit
-    when the agent responds to hook output (e.g. pre-commit failure) without making new
-    file changes. Checking all assistant messages since the last user would cause infinite
-    loops: the original save is still visible after the agent writes a text response to
-    the failure.
+    Scans every assistant message since the last user message: the CLI runs
+    TURN_POST once, after the step loop has ended on a final message that by
+    definition has no tool call, so the edit is in an earlier step.
+
+    The scan also stops at the last pre-commit/autocommit output (metadata
+    ``modification_check``). Edits before it were already checked; counting
+    them again would re-run pre-commit after the agent answers a failure with
+    text alone, and loop. Successful pre-commit output only consumes edits for
+    pre-commit; autocommit sets ``ignore_precommit_success`` to see those edits
+    until its own output consumes them. Failed checks remain a shared boundary.
     """
-    last_assistant: Message | None = None
-    found_user = False
-
+    assistants: list[Message] = []
     for m in reversed(log):
         if m.role == "user":
-            found_user = True
             break
         if m.role == "system":
-            continue  # Skip system messages (tool results, hook outputs)
-        if last_assistant is None:
-            last_assistant = m  # Record only the most recent assistant message
-
-    if not found_user or last_assistant is None:
-        return False
+            metadata = m.metadata or {}
+            if metadata.get("modification_check") or (
+                not ignore_precommit_success and metadata.get("precommit_success")
+            ):
+                break
+            continue  # Skip other system messages (tool results, hook outputs)
+        assistants.append(m)
+    else:
+        return False  # No user message: nothing to attribute the edits to
 
     return any(
         tu.tool in ["save", "patch", "append", "morph"]
-        for tu in ToolUse.iter_from_content(last_assistant.content)
+        for m in assistants
+        for tu in ToolUse.iter_from_content(m.content)
     )
 
 

@@ -300,6 +300,12 @@ class MessageMetadata(TypedDict, total=False):
     idle_notification: bool
     # Executor-generated return-to-input signal, distinct from tool output text.
     interrupt_marker: bool
+    # Failed pre-commit or autocommit output consumes edits for both hooks,
+    # preventing re-triggering when the agent replies with text alone.
+    modification_check: bool
+    # Successful pre-commit consumes edits only for pre-commit; autocommit
+    # must still see them when it runs next in the same TURN_POST.
+    precommit_success: bool
     # Set by the harness on its own auto-reply/completion nudges (user-role).
     # Provenance, never inferred from text: consumers such as subagent result
     # recovery treat the nudge as transparent, while a real user message that
