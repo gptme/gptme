@@ -24,6 +24,7 @@ if os.name == "nt":
         import msvcrt as _msvcrt
     except ImportError:
         pass
+from collections import Counter
 from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -1138,26 +1139,83 @@ class LogManager:
         if isinstance(new_log, list):
             new_log = Log(new_log)
         self._save_backup_branch(type="edit")
-        self._reconcile_branch_history(self.log, new_log)
+        previous = self.log
+        self._reconcile_branch_history(previous, new_log)
+        self._mark_deleted_acp_prompts(previous, new_log)
         self.log = new_log
         self.write()
         self._write_event_log(eventlog.EVENT_MESSAGE_EDIT)
 
-    def insert_after(self, match: Callable[[Message], bool], msg: Message) -> None:
+    def _mark_deleted_acp_prompts(self, previous: Log, updated: Log) -> None:
+        # Main's lossless archive intentionally retains deleted messages. Mark
+        # removed ACP prompts there so an in-flight reply cannot mistake edit
+        # deletion for compaction. Backup branches retain the pre-edit state.
+        retained_ids = {
+            (m.metadata or {}).get("acp_prompt_id") for m in updated if m.role == "user"
+        }
+        removed = {
+            (m.timestamp, m.content): pid
+            for m in previous
+            if m.role == "user"
+            and isinstance(pid := (m.metadata or {}).get("acp_prompt_id"), str)
+            and pid not in retained_ids
+        }
+        if not removed:
+            return
+        removed_ids = set(removed.values())
+
+        def mark_copy(messages: list[Message]) -> list[Message]:
+            counts = Counter(
+                (m.timestamp, m.content) for m in messages if m.role == "user"
+            )
+
+            def mark(m: Message) -> Message:
+                if m.role != "user":
+                    return m
+                metadata = m.metadata or {}
+                stored = metadata.get("acp_prompt_id")
+                key = (m.timestamp, m.content)
+                # A view-local ordinal cannot identify one of several identical
+                # untagged archive prompts. Never give them all the deleted ID.
+                pid = stored or (removed.get(key) if counts[key] == 1 else None)
+                if pid not in removed_ids:
+                    return m
+                return m.replace(
+                    metadata={
+                        **metadata,
+                        "acp_prompt_id": pid,
+                        "acp_prompt_deleted": True,
+                    }
+                )
+
+            return [mark(m) for m in messages]
+
+        self.map_logs(mark_copy, write=False)
+
+    def insert_after(
+        self,
+        match: Callable[[Message], bool],
+        msg: Message,
+        *,
+        append_if_missing: bool = True,
+    ) -> None:
         """Insert ``msg`` right after the first message ``match`` selects.
 
         Like ``append``, this writes every stored copy of the current branch
         (the branch, its active compacted view and its lossless archive), so
         the message survives switching views. A copy with no matching message
-        gets ``msg`` appended at its end.
+        gets ``msg`` appended at its end, or is left unchanged when
+        ``append_if_missing`` is false.
         """
         msg = self._store_message_files(msg)
 
         def inserted(log: Log) -> Log:
             messages = list(log.messages)
-            index = next(
-                (i + 1 for i, m in enumerate(messages) if match(m)), len(messages)
-            )
+            index = next((i + 1 for i, m in enumerate(messages) if match(m)), None)
+            if index is None:
+                if not append_if_missing:
+                    return log
+                index = len(messages)
             messages.insert(index, msg)
             return log.replace(messages=messages)
 
@@ -1441,6 +1499,7 @@ class LogManager:
                 )
             peek = updated[-1] if updated else None
         self._reconcile_branch_history(previous, updated)
+        self._mark_deleted_acp_prompts(previous, updated)
         self.log = updated
         self.write()
         self._write_event_log(eventlog.EVENT_UNDO, n=n)
