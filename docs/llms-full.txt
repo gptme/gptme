@@ -3357,6 +3357,17 @@ The ``prompt`` section contains options included in both interactive and non-int
   :ref:`global-config-runtime`. These sections do not replace user preferences,
   workspace files, profiles, or a conversation's custom system prompt.
 
+Workspace instruction symlinks may point within the git checkout that holds
+the directory where gptme found the instruction file, or within that directory
+alone when there is no checkout. The session's working directory does not widen
+this, and your home directory never counts as such a scope, even when it is a
+git repository. For a shared identity file outside that scope, add
+its target to ``[prompt].files`` in your global ``config.toml``, for example
+``files = ["~/agents/shared/identity.md"]``. This also adds the file to your
+regular prompt context. Project ``gptme.toml`` files cannot grant this consent.
+The same rule applies at startup, when changing directories, and when a tool
+accesses a file.
+
 The ``env`` section contains environment variables that gptme will fall back to if they are not set in the shell environment. This is useful for setting the default model and API keys for :doc:`providers`. It can also be used to set default tool configuration options, see :doc:`custom_tool` for more information.
 
 .. note::
@@ -21612,7 +21623,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 317,789 source lines · 451,463 test lines · generated 2026-12-04T08:39:33+00:00
+Profile: **monorepo** · 317,834 source lines · 451,642 test lines · generated 2026-12-04T09:59:35+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21665,7 +21676,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 115,602 | 11,042 | 9% | 2026-12-04 |
+| Core | 115,647 | 11,190 | 9% | 2026-12-04 |
 | Tools | 61,670 | 0 | 0% | 2026-12-04 |
 | Web UI | 51,398 | 45,854 | 47% | 2026-12-04 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
@@ -21676,7 +21687,7 @@ Counts exclude prose and configuration files.
 | Desktop | 3,232 | 267 | 8% | 2026-12-01 |
 | docs | 475 | 0 | 0% | 2026-12-04 |
 | .github | 88 | 0 | 0% | 2026-12-02 |
-| Tests | 0 | 394,017 | 100% | 2026-12-04 |
+| Tests | 0 | 394,048 | 100% | 2026-12-04 |
 
 # Trend (weekly git samples)
 
@@ -21689,7 +21700,7 @@ Counts exclude prose and configuration files.
 | 2026-W46 | b4420fea79 | 284,215 | 365,853 | `gptme/tui/app.py` (5,447) |
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
-| 2026-W49 | 7e5d0cb12e | 317,789 | 451,463 | `gptme/tui/app.py` (5,905) |
+| 2026-W49 | e434dc78a9 | 317,834 | 451,642 | `gptme/tui/app.py` (5,905) |
 
 
    :parser: myst_parser.parsers.docutils_

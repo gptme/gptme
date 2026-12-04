@@ -762,6 +762,16 @@
 <a class="reference internal" href="#global-config-runtime"><span class="std std-ref">Runtime defaults and prompt fragments</span></a>. These sections do not replace user preferences,
 workspace files, profiles, or a conversation’s custom system prompt.</p></li>
 </ul>
+<p>Workspace instruction symlinks may point within the git checkout that holds
+the directory where gptme found the instruction file, or within that directory
+alone when there is no checkout. The session’s working directory does not widen
+this, and your home directory never counts as such a scope, even when it is a
+git repository. For a shared identity file outside that scope, add
+its target to <code class="docutils literal notranslate"><span class="pre">[prompt].files</span></code> in your global <code class="docutils literal notranslate"><span class="pre">config.toml</span></code>, for example
+<code class="docutils literal notranslate"><span class="pre">files</span> <span class="pre">=</span> <span class="pre">[&quot;~/agents/shared/identity.md&quot;]</span></code>. This also adds the file to your
+regular prompt context. Project <code class="docutils literal notranslate"><span class="pre">gptme.toml</span></code> files cannot grant this consent.
+The same rule applies at startup, when changing directories, and when a tool
+accesses a file.</p>
 <p>The <code class="docutils literal notranslate"><span class="pre">env</span></code> section contains environment variables that gptme will fall back to if they are not set in the shell environment. This is useful for setting the default model and API keys for <a class="reference internal" href="providers.html"><span class="doc">Providers</span></a>. It can also be used to set default tool configuration options, see <a class="reference internal" href="custom_tool.html"><span class="doc">Custom Tools</span></a> for more information.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
