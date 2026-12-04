@@ -544,12 +544,20 @@ def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
         # Only a linked worktree needs main-checkout priority. Ordinary checkouts
         # must retain the nearest-first order, including subdirectory records.
         main_checkout = _claude_code_project_root(workspace)
-        if main_checkout.resolve() != _up_to_git_root(workspace)[-1].resolve():
+        worktree_root = _up_to_git_root(workspace)[-1]
+        linked_worktree = main_checkout.resolve() != worktree_root.resolve()
+        if linked_worktree:
             candidates.insert(0, main_checkout)
         for directory in dict.fromkeys(candidates):
             if isinstance(projects.get(str(directory)), dict):
                 project = projects[str(directory)]
-                project_dir = directory
+                # Local settings share the main-checkout record, but project
+                # definitions and their working directory belong to this tree.
+                project_dir = (
+                    worktree_root
+                    if linked_worktree and directory == main_checkout
+                    else directory
+                )
                 break
     # Servers the user turned off for this project in Claude Code's /mcp.
     disabled = _str_list(project.get("disabledMcpServers"))
