@@ -1075,11 +1075,11 @@ def test_unknown_shells_and_wrappers_reading_a_pipe_are_refused(command):
 @pytest.mark.parametrize(
     "command",
     [
-        # The replacement sits inside a longer script: it is data, not code.
-        "echo hi | xargs -I{} sh -c 'echo {}'",
+        # The shell gets fixed code; replacements are separate arguments.
+        """printf sample | xargs -I@ dash -c 'printf "%s" "$1"' _ @""",
         "echo hi | xargs -I{} cp {} /tmp/x",
         "echo hi | xargs sh -c 'echo $0'",
-        "echo hi | parallel --plain sh -c 'echo {}'",
+        """printf sample | parallel --plain -q dash -c 'printf "%s" "$1"' _ {}""",
         "echo hi | parallel --plain echo {}",
         "echo hi | busybox cat",
         "busybox --list",
@@ -1094,6 +1094,62 @@ def test_unknown_shells_and_wrappers_reading_a_pipe_are_refused(command):
     ],
 )
 def test_other_uses_of_those_shells_and_wrappers_are_allowed(command):
+    assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf sample | xargs -I@ dash -c 'printf <%s> @'",
+        "printf sample | xargs -I@ dash -c 'true; printf %s @'",
+        "printf sample | xargs -iarg dash -c 'printf %s arg'",
+        "printf sample | xargs -n1 dash -c",
+        "printf sample | parallel --plain -q dash -c 'true; printf %s {}'",
+        "printf sample | parallel --plain 'true; dash -c {}'",
+        "printf sample | xargs -I@ fish --init-command='printf %s @' -c cat",
+        "printf sample | xargs -I@ env ./sample-@",
+    ],
+)
+def test_runner_input_in_shell_source_is_refused(command: str) -> None:
+    assert credential_output_reason(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "fish --command 'printf sample | dash'",
+        "fish '--command=printf sample | dash'",
+        "fish '-cprintf sample | dash'",
+        "fish --init-command 'printf sample | dash' -c true",
+        "fish '--init-command=printf sample | dash' hello.fish",
+        "fish '-NCprintf sample | dash' -c true",
+        "fish -C true -c true -C 'printf sample | dash'",
+        "fish --init-c 'printf sample | dash' -c true",
+        "fish -c true --command 'printf sample | dash'",
+        "printf sample | fish --init-command 'printf ready'",
+        "printf sample | fish --debug-output=diagnostics.log",
+        "printf sample | fish -odiagnostics.log",
+        "printf sample | fish --unknown-option hello.fish",
+    ],
+)
+def test_fish_checks_all_commands_and_stdin(command: str) -> None:
+    assert credential_output_reason(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf sample | fish --command cat",
+        "printf sample | fish --command=cat",
+        "printf sample | fish -c cat",
+        "printf sample | fish -Nccat",
+        "printf sample | fish --init-command='printf ready' --command cat",
+        "printf sample | fish --debug-output diagnostics.log hello.fish",
+        "printf sample | fish -c cat -- --init-command 'printf ignored'",
+        "printf sample | fish --help",
+    ],
+)
+def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None:
     assert credential_output_reason(command) is None
 
 
