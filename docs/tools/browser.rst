@@ -147,8 +147,7 @@ CDP mode (``GPTME_BROWSER_CDP_URL``)
 ------------------------------------
 
 Connect to an already-running Chromium-based browser over the Chrome DevTools
-Protocol instead of launching a new one.  Useful when you want to reuse an
-existing authenticated browser session.
+Protocol instead of launching a new one.  Useful when you want gptme to reuse an existing browser process.
 
 .. code-block:: bash
 
@@ -164,13 +163,16 @@ existing authenticated browser session.
    CDP only works with Chromium-based browsers.  ``GPTME_BROWSER_ENGINE``
    is ignored in CDP mode.
 
-Hosted endpoints may provide only one default context. Connect only to a
-dedicated provider session you trust. When gptme borrows that context, only the
-first conversation may use it. Closing the gptme page closes its tab, but the
-provider can retain browser state, so the context is not reused after a reset.
-Start a fresh provider session and gptme process to browse again. Saving the
-provider's default context or restoring a state file on hosted CDP is unsupported.
-Local CDP and launched browsers retain their usual session behavior.
+CDP connections use an isolated context by default, including over LAN or
+container networks. For a trusted, dedicated hosted session that only
+supports its default context, explicitly set
+``GPTME_BROWSER_CDP_USE_DEFAULT_CONTEXT=1`` alongside the endpoint in the
+process environment. Only the first conversation
+may borrow that context. Navigation errors discard the affected tab; the same
+conversation can open another. Explicitly closing the session retires the
+lease because the provider can retain browser state. Start a fresh dedicated
+provider session and gptme process to browse again after an explicit close.
+Saving or restoring browser state is unsupported in this mode.
 
 Session persistence (``GPTME_BROWSER_STORAGE_STATE``)
 -----------------------------------------------------

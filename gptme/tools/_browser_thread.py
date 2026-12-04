@@ -1,7 +1,7 @@
 import contextvars
 import importlib
-import ipaddress
 import logging
+import os
 import shutil
 import time
 from collections.abc import Callable
@@ -10,7 +10,6 @@ from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Lock, Thread
 from typing import Any, Literal, TypeVar, cast
-from urllib.parse import urlparse
 
 from playwright.sync_api import Browser, BrowserContext, Playwright, sync_playwright
 
@@ -140,32 +139,6 @@ def _is_connection_error(error: Exception) -> bool:
     )
 
 
-def _is_remote_cdp_endpoint(cdp_url: str | None) -> bool:
-    """Return True when the CDP endpoint points away from this machine.
-
-    Hosted Chrome providers expose a browser-level WSS endpoint whose default
-    context is managed by the provider. Such providers may only support that
-    one context, so the session must reuse it instead of calling
-    ``browser.new_context()`` (gptme#5589).
-    """
-    if not cdp_url:
-        return False
-    endpoint = cdp_url.strip()
-    if not endpoint:
-        return False
-    # A bare channel name (``chrome``/``msedge``) starts a local browser.
-    if "://" not in endpoint and ":" not in endpoint:
-        return False
-    parsed = urlparse(endpoint if "://" in endpoint else f"//{endpoint}")
-    host = parsed.hostname
-    if not host:
-        return False
-    try:
-        return not ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return host != "localhost" and not host.endswith(".localhost")
-
-
 @dataclass
 class Command:
     func: Callable
@@ -265,6 +238,17 @@ class BrowserThread:
         executable_path: str | None = None,
     ) -> None:
         self.cdp_url = cdp_url or get_config().get_env("BROWSER_CDP_URL")
+        # Borrowing a default context is a process-owner decision. Project
+        # or conversation configuration cannot opt in or select that endpoint.
+        process_endpoint = os.environ.get("GPTME_BROWSER_CDP_URL") or os.environ.get(
+            "BROWSER_CDP_URL"
+        )
+        self.cdp_use_default_context = bool(
+            self.cdp_url
+            and self.cdp_url == (cdp_url or process_endpoint)
+            and os.environ.get("GPTME_BROWSER_CDP_USE_DEFAULT_CONTEXT", "").lower()
+            in {"1", "true", "yes", "on"}
+        )
 
         # Resolve engine: explicit arg > env var > default "chromium".
         legacy_executable = None

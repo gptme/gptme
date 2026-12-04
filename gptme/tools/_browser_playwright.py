@@ -29,7 +29,6 @@ from ._browser_format import format_snapshot as _format_snapshot
 from ._browser_thread import (
     BrowserThread,
     _is_connection_error,
-    _is_remote_cdp_endpoint,
     get_context_options,
     set_storage_state_override,
 )
@@ -103,10 +102,16 @@ INTERACTIVE_NAVIGATION_TIMEOUT_MS = 16_000
 TIMED_OUT_SNAPSHOT_TIMEOUT_MS = 3_000
 
 
-def _owns_provider_context_lease() -> bool:
+def _uses_provider_default_context() -> bool:
     return (
         _browser is not None
-        and _is_remote_cdp_endpoint(_browser.cdp_url)
+        and getattr(_browser, "cdp_use_default_context", False) is True
+    )
+
+
+def _owns_provider_context_lease() -> bool:
+    return (
+        _uses_provider_default_context()
         and not _provider_context_retired
         and _provider_context_lease == (_conversation_key(),)
     )
@@ -114,8 +119,7 @@ def _owns_provider_context_lease() -> bool:
 
 def _require_provider_context_owner() -> None:
     if (
-        _browser is not None
-        and _is_remote_cdp_endpoint(_browser.cdp_url)
+        _uses_provider_default_context()
         and _provider_context_lease is not None
         and not _owns_provider_context_lease()
     ):
@@ -149,7 +153,7 @@ def _create_page(browser: Browser, **context_kwargs) -> _ManagedPage:
             # Explicit resets discard authentication; rebuild lazily for all
             # entry points, including read_url() without an interactive page.
             reused_remote_context = False
-            if _is_remote_cdp_endpoint(_browser.cdp_url):
+            if _uses_provider_default_context():
                 contexts = browser.contexts
                 if contexts:
                     if "storage_state" in get_context_options():
@@ -689,11 +693,10 @@ def aria_snapshot(url: str) -> str:
 def _close_current_page() -> None:
     """Close the current persistent page and owned context if open.
 
-    Explicit reset used by ``close_page()``, failed allowlist checks, and
-    ``load_browser_state()``. Ordinary ``open_page()`` navigation reuses the
-    live session instead of calling this.
+    Explicit close retires a borrowed context separately. This helper drops
+    handles and closes only contexts owned by gptme.
     """
-    global _current_page, _current_context, _session_owner, _provider_context_retired
+    global _current_page, _current_context, _session_owner
     if _current_page is not None:
         try:
             _current_page.close()
@@ -718,10 +721,19 @@ def _close_current_page() -> None:
                     ctx.close()
                 except Exception:
                     pass
-            else:
-                # Provider storage outlives our tab. Never re-admit it after reset.
-                _provider_context_retired = True
     _session_owner = None
+
+
+def _cleanup_failed_page() -> None:
+    """Drop a failed tab without retiring its caller's hosted session."""
+    if (
+        _owns_provider_context_lease()
+        and _browser is not None
+        and not _browser._session_context_owned
+    ):
+        _drop_current_page_handle()
+    else:
+        _close_current_page()
 
 
 def _conversation_key() -> str | None:
@@ -823,7 +835,7 @@ def _goto_and_snapshot(url: str) -> str:
                 f"snapshot failed: {snapshot_error}"
             ) from snapshot_error
     except Exception as e:
-        _close_current_page()
+        _cleanup_failed_page()
         if isinstance(e, ValueError):
             raise
         raise RuntimeError(f"Failed to navigate to {url}: {e}") from e
@@ -893,12 +905,11 @@ def _open_page(browser: Browser, url: str) -> str:
         # Page is gone; keep the session and open a new tab in it.
         _drop_current_page_handle()
         try:
-            page = ctx.new_page()
-            page.set_extra_http_headers(_OPEN_PAGE_HEADERS)
+            _current_page = ctx.new_page()
+            _current_page.set_extra_http_headers(_OPEN_PAGE_HEADERS)
         except Exception as e:
-            _close_current_page()
+            _cleanup_failed_page()
             raise RuntimeError(f"Failed to navigate to {url}: {e}") from e
-        _current_page = page
         _session_owner = _conversation_key()
         return _goto_and_snapshot(url)
 
@@ -941,7 +952,7 @@ def _enforce_current_page_allowlist() -> None:
     try:
         _validate_page_url(_current_page.url)
     except ValueError:
-        _close_current_page()
+        _cleanup_failed_page()
         raise
 
 
@@ -1037,7 +1048,7 @@ def _do_load_browser_state(browser: Browser | None, path: str) -> str:
     """Load a previously saved browser session state for use in the next open_page()."""
     global _session_owner
 
-    if _browser is not None and _is_remote_cdp_endpoint(_browser.cdp_url):
+    if _uses_provider_default_context():
         # Adding a context is not safe to assume on a hosted endpoint, and
         # importing state into the default context would mutate shared storage.
         raise RuntimeError("Restoring browser state on hosted CDP is not supported.")

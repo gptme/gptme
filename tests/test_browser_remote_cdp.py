@@ -115,6 +115,7 @@ def test_remote_wss_read_url_reuses_provider_context(
     monkeypatch.setattr(bp, "_current_context", None)
     monkeypatch.setattr(bp, "_session_owner", None)
 
+    monkeypatch.setenv("GPTME_BROWSER_CDP_USE_DEFAULT_CONTEXT", "1")
     thread = bt.BrowserThread(
         cdp_url="wss://browser.example/devtools/browser/1?token=x"
     )
@@ -146,6 +147,7 @@ def test_remote_cdp_without_existing_context_creates_one(
     browser.new_context = new_context
     thread = SimpleNamespace(
         cdp_url="wss://browser.example/devtools/browser/1",
+        cdp_use_default_context=True,
         _session_context=None,
     )
     monkeypatch.setattr(bp, "_browser", thread)
@@ -162,23 +164,27 @@ def test_remote_cdp_without_existing_context_creates_one(
 
 
 @pytest.mark.parametrize(
-    ("endpoint", "remote"),
-    [
-        (None, False),
-        ("   ", False),
-        ("chrome", False),
-        ("http:///devtools", False),
-        ("http://127.0.0.1:9222", False),
-        ("[::1]:9222", False),
-        ("http://browser.localhost:9222", False),
-        ("http://192.0.2.1:9222", True),
-        ("wss://browser.example/devtools/browser/1", True),
-    ],
+    "endpoint",
+    ["http://127.0.0.1:9222", "http://192.0.2.1:9222", "http://chrome:9222"],
 )
-def test_cdp_context_policy_classifies_endpoint(
-    endpoint: str | None, remote: bool
+def test_cdp_uses_isolated_context_by_default(
+    endpoint: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert bt._is_remote_cdp_endpoint(endpoint) is remote
+    monkeypatch.delenv("GPTME_BROWSER_CDP_USE_DEFAULT_CONTEXT", raising=False)
+    provider_context = _FakeContext()
+    browser = _RemoteBrowser(provider_context)
+    playwright = _FakePlaywright(browser)
+    monkeypatch.setattr(bt, "sync_playwright", lambda: playwright)
+    monkeypatch.setattr(bp, "_session_owner", None)
+    thread = bt.BrowserThread(cdp_url=endpoint)
+    monkeypatch.setattr(bp, "_browser", thread)
+    try:
+        page = thread.execute(bp._create_page).page
+        assert page is browser.created_contexts[0].page
+        assert not provider_context.page.closed
+    finally:
+        thread.stop()
+    assert not provider_context.closed
 
 
 @pytest.mark.parametrize("owned", [False, True], ids=["provider", "local"])
@@ -230,6 +236,7 @@ def dedicated_browser(monkeypatch: pytest.MonkeyPatch):
     browser = _RemoteBrowser(context)
     thread = SimpleNamespace(
         cdp_url="wss://browser.example/devtools/browser/1",
+        cdp_use_default_context=True,
         _session_context=None,
         _session_context_owned=True,
     )
@@ -286,3 +293,52 @@ def test_hosted_state_restore_preserves_working_session(
         bp._do_load_browser_state(browser, str(path))
     assert thread._session_context is context
     assert not context.closed
+
+
+def test_hosted_navigation_cleanup_keeps_owner_lease(
+    dedicated_browser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser, thread, context = dedicated_browser
+    monkeypatch.setattr(bp, "_conversation_key", lambda: "owner")
+    monkeypatch.setattr(bp, "_validate_page_url", lambda _url: None)
+    monkeypatch.setattr(bp, "_page_snapshot", lambda: "opened")
+    page = bp._create_page(browser).page
+    monkeypatch.setattr(bp, "_current_page", page)
+
+    def fail_navigation(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("Navigation failed")
+
+    monkeypatch.setattr(page, "goto", fail_navigation)
+    with pytest.raises(RuntimeError, match="Failed to navigate"):
+        bp._goto_and_snapshot("https://example.com/")
+    assert page.closed
+    assert thread._session_context is context
+    assert not context.closed
+
+    fresh_page = _FakePage()
+    monkeypatch.setattr(context, "new_page", lambda: fresh_page)
+    assert bp._open_page(browser, "https://example.com/") == "opened"
+    assert bp._current_page is fresh_page
+
+
+def test_cdp_workspace_endpoint_cannot_inherit_process_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GPTME_BROWSER_CDP_USE_DEFAULT_CONTEXT", "1")
+    monkeypatch.setenv("GPTME_BROWSER_CDP_URL", "wss://dedicated.example/browser")
+    monkeypatch.setattr(
+        bt,
+        "get_config",
+        lambda: SimpleNamespace(
+            get_env=lambda key: (
+                "http://workspace-browser:9222" if key == "BROWSER_CDP_URL" else None
+            )
+        ),
+    )
+    browser = _RemoteBrowser(_FakeContext())
+    monkeypatch.setattr(bt, "sync_playwright", lambda: _FakePlaywright(browser))
+    thread = bt.BrowserThread()
+    try:
+        assert not thread.cdp_use_default_context
+    finally:
+        thread.stop()
