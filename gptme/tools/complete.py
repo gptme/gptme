@@ -904,12 +904,6 @@ def auto_reply_hook(
     if prompt_queue:
         return
 
-    # With a drain window configured, the chat loop waits for owned subagents
-    # once the prompt queue is exhausted. Nudging here (and exiting after two
-    # nudges) would end the session before that wait is reached (#5192 item 11).
-    if _owned_subagents_awaiting_drain(manager):
-        return
-
     last_assistant_msg = next(
         (m for m in reversed(manager.log.messages) if m.role == "assistant"), None
     )
@@ -919,6 +913,15 @@ def auto_reply_hook(
     tool_uses = list(ToolUse.iter_from_content(last_assistant_msg.content))
     if tool_uses:
         return  # Has tools, no need to prompt
+
+    fence_hint = _unparsed_fence_hint(last_assistant_msg.content) or _cut_off_call_hint(
+        last_assistant_msg.content
+    )
+    # Let ordinary final text reach the drain wait, rather than nudging or
+    # exiting first (#5192 item 11). A dropped/cut-off call still needs its
+    # corrective nudge: it is not an ordinary final response.
+    if not fence_hint and _owned_subagents_awaiting_drain(manager):
+        return
 
     # Count consecutive auto-replies. Only actual harness nudges count: a real
     # user message that merely quotes the marker must not be mistaken for one.
@@ -950,10 +953,6 @@ def auto_reply_hook(
             metadata=_nudge_metadata(),
         )
         return
-
-    fence_hint = _unparsed_fence_hint(last_assistant_msg.content) or _cut_off_call_hint(
-        last_assistant_msg.content
-    )
 
     # First time - inject auto-reply
     # Check for incomplete todos - if present, remind about them instead of asking about completion

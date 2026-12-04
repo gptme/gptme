@@ -1385,6 +1385,18 @@ class TestAutoReplyHook:
         assert "complete" in msg.content.lower()
         assert "tool" in msg.content.lower()
 
+    @patch("gptme.tools.complete._owned_subagents_awaiting_drain", return_value=True)
+    @patch("gptme.tools.complete.has_incomplete_todos", return_value=False)
+    def test_auto_reply_keeps_cut_off_hint_while_children_pending(
+        self, mock_todos, mock_pending
+    ):
+        manager = _mock_manager(
+            [_user("save it"), _assistant("```save /tmp/x.txt\nunfinished")]
+        )
+        (msg,) = list(auto_reply_hook(manager, interactive=False, prompt_queue=None))
+        assert isinstance(msg, Message)
+        assert "did not run" in msg.content
+
     @patch("gptme.tools.complete.has_incomplete_todos", return_value=False)
     def test_auto_reply_flags_fences_that_all_failed_to_parse(self, mock_todos):
         """A reply whose fences all dropped must not read as a plain 'done' (#4817)."""
