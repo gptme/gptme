@@ -1716,6 +1716,10 @@ def test_substitution_read_resolves_concatenated_quoted_link(
         "rg -iL synthetic .",
         "rg --no-follow --follow synthetic .",
         "rg -L synthetic notes.txt",
+        # No path operand: ripgrep searches the working directory.
+        "rg -L synthetic",
+        "rg --follow synthetic",
+        "rg -i --follow synthetic",
     ],
 )
 def test_ripgrep_follow_reads_linked_secret(linked_workspace: Path, command: str):
@@ -1727,6 +1731,8 @@ def test_ripgrep_follow_reads_linked_secret(linked_workspace: Path, command: str
     "command",
     [
         "rg synthetic .",
+        "rg synthetic",
+        "rg --follow --no-follow synthetic",
         "rg --follow --no-follow synthetic .",
         "rg -L --no-follow synthetic .",
         "rg -L --files .",
