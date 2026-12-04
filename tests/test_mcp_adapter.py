@@ -79,6 +79,51 @@ def test_imported_enums_reach_native_schema(
     assert f"<{param_type or 'value'}>" in examples("markdown")
 
 
+def test_imported_description_reaches_anthropic_native_schema(
+    mock_config: Config,
+) -> None:
+    """An MCP tool's description survives the adapter and the Anthropic conversion.
+
+    Adapter specs carry the text in ``desc`` and have no instructions, so the
+    native tool used to get an empty description (#5317). It must still be
+    capped like any other description.
+    """
+    from gptme.llm.llm_anthropic import _spec2tool
+    from gptme.tools.base import MAX_TOOL_DESCRIPTION_LENGTH
+
+    long_text = "x" * (MAX_TOOL_DESCRIPTION_LENGTH + 100)
+    listing = ListToolsResult(
+        tools=[
+            Tool(
+                name="search",
+                description="Search the company wiki",
+                inputSchema={"type": "object", "properties": {}},
+            ),
+            Tool(
+                name="dump",
+                description=long_text,
+                inputSchema={"type": "object", "properties": {}},
+            ),
+        ]
+    )
+    search, dump = _build_tool_specs_for_server(
+        MCPServerConfig(name="wiki"), listing, mock_config, {}
+    )
+
+    assert "Search the company wiki" in _spec2tool(search)["description"]
+    described = _spec2tool(dump)["description"]
+    assert described.startswith(f"[wiki] {'x' * 100}")
+    assert len(described) <= MAX_TOOL_DESCRIPTION_LENGTH
+
+
+def test_anthropic_native_schema_prefers_instructions_over_desc() -> None:
+    from gptme.llm.llm_anthropic import _spec2tool
+    from gptme.tools.base import ToolSpec
+
+    spec = ToolSpec(name="demo", desc="short summary", instructions="full guidance")
+    assert _spec2tool(spec)["description"] == "full guidance"
+
+
 @pytest.mark.parametrize(
     "property_schema", [{"type": "string"}, {"type": "string", "enum": []}, True, False]
 )
