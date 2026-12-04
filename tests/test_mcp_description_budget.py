@@ -7,6 +7,7 @@ request. Parameter descriptions and enum values were copied from the server's
 """
 
 import json
+import re
 from typing import Any
 
 import pytest
@@ -62,6 +63,56 @@ def test_mcp_server_total_tool_description_budget() -> None:
     assert specs[0].desc == first_description
     assert sum(len(spec.desc) for spec in specs) == SERVER_DESCRIPTION_BUDGET
     assert all(len(spec.desc) <= TOOL_DESCRIPTION_LIMIT for spec in specs)
+
+
+def _rendered_description(spec: ToolSpec) -> str:
+    prompt = spec.get_tool_prompt(examples=False, tool_format="xml")
+    match = re.search(r"<description>(.*?)</description>", prompt, re.DOTALL)
+    # Tools past the exhausted budget have no description and render no tag.
+    return match.group(1) if match else ""
+
+
+def test_mcp_server_budget_counts_xml_escaped_size() -> None:
+    # Regression for gptme#5631: '&' renders as '&amp;' in the XML tool format,
+    # so a budget on the raw length let the rendered text reach about 5x it.
+    tools = [
+        Tool(
+            name=f"tool{i}",
+            description="&" * 16000,
+            inputSchema={"type": "object", "properties": {}},
+        )
+        for i in range(20)
+    ]
+
+    specs = _build(tools)
+    rendered = [_rendered_description(spec) for spec in specs]
+
+    assert len(specs) == len(tools)
+    assert all(len(text) <= TOOL_DESCRIPTION_LIMIT for text in rendered)
+    assert sum(len(text) for text in rendered) <= SERVER_DESCRIPTION_BUDGET
+    # The budget is used, not just respected: only the partial-entity slack
+    # of the last clipped description is left over.
+    assert sum(len(text) for text in rendered) > SERVER_DESCRIPTION_BUDGET - 5
+    # Every rendered description is well-formed: no entity cut in half.
+    assert all(text.endswith("&amp;") for text in rendered if "&" in text)
+    # The input really is escape-heavy: rendering expands it several times, so
+    # a bound on the raw length alone would not hold for the rendered text.
+    assert len(rendered[0]) > len(specs[0].desc) * 4
+
+
+def test_mcp_server_budget_keeps_plain_descriptions_whole() -> None:
+    tools = [
+        Tool(
+            name="lookup",
+            description="Find <things> & stuff",
+            inputSchema={"type": "object", "properties": {}},
+        )
+    ]
+
+    (spec,) = _build(tools)
+
+    assert spec.desc == "[big] Find <things> & stuff"
+    assert _rendered_description(spec) == "[big] Find &lt;things&gt; &amp; stuff"
 
 
 def test_mcp_parameter_description_and_enum_are_bounded() -> None:
