@@ -2236,7 +2236,9 @@ def prepare_messages(
     return msgs_limited
 
 
-def check_for_modifications(log: Log) -> bool:
+def check_for_modifications(
+    log: Log, *, ignore_precommit_success: bool = False
+) -> bool:
     """Check if the turn has file modifications that were not checked yet.
 
     Scans every assistant message since the last user message: the CLI runs
@@ -2246,14 +2248,19 @@ def check_for_modifications(log: Log) -> bool:
     The scan also stops at the last pre-commit/autocommit output (metadata
     ``modification_check``). Edits before it were already checked; counting
     them again would re-run pre-commit after the agent answers a failure with
-    text alone, and loop.
+    text alone, and loop. Successful pre-commit output only consumes edits for
+    pre-commit; autocommit sets ``ignore_precommit_success`` to see those edits
+    until its own output consumes them. Failed checks remain a shared boundary.
     """
     assistants: list[Message] = []
     for m in reversed(log):
         if m.role == "user":
             break
         if m.role == "system":
-            if (m.metadata or {}).get("modification_check"):
+            metadata = m.metadata or {}
+            if metadata.get("modification_check") or (
+                not ignore_precommit_success and metadata.get("precommit_success")
+            ):
                 break
             continue  # Skip other system messages (tool results, hook outputs)
         assistants.append(m)

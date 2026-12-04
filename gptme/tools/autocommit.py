@@ -152,7 +152,7 @@ def autocommit_on_message_complete(
 
     # Check if there are modifications
 
-    if not check_for_modifications(manager.log):
+    if not check_for_modifications(manager.log, ignore_precommit_success=True):
         logger.debug("No modifications detected, skipping autocommit")
         return
 
