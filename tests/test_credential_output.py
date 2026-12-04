@@ -1315,6 +1315,10 @@ def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None
         "fish -c 'function f -da x fish_trace; end'",
         "fish -c 'function f -a $n; end'",
         "fish -c 'function f -a fish_(echo trace); end'",
+        # Continuation lines join, and an unbalanced quote is not a way out.
+        "fish -c 'function f -a \\\nfish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'for \\\nfish_trace in 1; end'",
+        "fish -c 'function f -a fish_trace \"; end'",
     ],
 )
 def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:

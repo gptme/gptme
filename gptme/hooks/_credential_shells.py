@@ -195,6 +195,8 @@ def fish_binds_trace(source: str) -> bool:
     1`), and `export` followed by a computed name is lost by the parser. Scan
     the text: a mention inside an argument only adds a refusal.
     """
+    # fish joins a backslash-newline continuation into one line.
+    source = re.sub(r"\\\n", " ", source)
     if any(_may_name_fish_trace(m.group(1)) for m in _FISH_FOR.finditer(source)):
         return True
     if _FISH_EXPORT_COMPUTED.search(source):
