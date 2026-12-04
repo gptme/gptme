@@ -35,9 +35,14 @@ class _FakePage:
         self.url = "https://example.com/"
         self.closed = False
         self._stall_navigation = stall_navigation
+        self.handlers: dict[str, list[Any]] = {}
 
-    def on(self, *args: Any, **kwargs: Any) -> None:
-        pass
+    def on(self, event: str, handler: Any) -> None:
+        self.handlers.setdefault(event, []).append(handler)
+
+    def emit(self, event: str, arg: Any) -> None:
+        for handler in self.handlers.get(event, []):
+            handler(arg)
 
     def goto(self, url: str, *args: Any, **kwargs: Any) -> _FakeResponse:
         if self._stall_navigation:
@@ -67,7 +72,18 @@ class _FakePage:
 class _FakeContext:
     def __init__(self, *, stall_navigation: bool = False) -> None:
         self.page = _FakePage(stall_navigation=stall_navigation)
+        self.pages = [self.page]
+        self.handlers: dict[str, list[Any]] = {}
         self.closed = False
+
+    def on(self, event: str, handler: Any) -> None:
+        self.handlers.setdefault(event, []).append(handler)
+
+    def add_page(self, page: _FakePage) -> _FakePage:
+        self.pages.append(page)
+        for handler in self.handlers.get("page", []):
+            handler(page)
+        return page
 
     def new_page(self) -> _FakePage:
         return self.page
@@ -322,6 +338,40 @@ def test_borrowed_context_tab_closed_before_live_connection_relaunch(
     finally:
         thread.stop()
     assert not provider_context.closed
+
+
+def test_borrowed_popup_tabs_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    thread, _, context = _start_cdp_thread(monkeypatch, borrowed=True)
+    try:
+        page = cast(_FakePage, thread.execute(bp._create_page).page)
+        popup = _FakePage()
+        nested = _FakePage()
+        page.emit("popup", popup)
+        popup.emit("popup", nested)
+        # A provider tab emits the same context event as a gptme popup, but
+        # has no gptme opener. Context-wide tracking would close it wrongly.
+        user_tab = context.add_page(_FakePage())
+        assert user_tab in context.pages
+        thread.stop()
+        assert page.is_closed()
+        assert popup.is_closed()
+        assert nested.is_closed()
+        assert not user_tab.is_closed()
+        assert not context.closed
+    finally:
+        thread.stop()
+
+
+def test_popup_after_browser_detach_is_not_tracked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = _FakePage()
+    monkeypatch.setattr(bp, "_browser", None)
+
+    bp._track_borrowed_page(cast(Any, page))
+
+    assert page.handlers == {}
+    assert not page.is_closed()
 
 
 @pytest.mark.parametrize("cleanup", ["stop", "restart", "relaunch"])
