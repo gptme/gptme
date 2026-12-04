@@ -223,6 +223,7 @@ class BackgroundJob:
     conversation_id: str | None = None
     # Branch a server wake appends the completion to (best effort; see start).
     branch: str = "main"
+    server_session_id: str | None = field(default=None, repr=False, kw_only=True)
     process_group_id: int | None = field(default=None, repr=False)
     _reader_thread: threading.Thread | None = field(default=None, repr=False)
     _stop_event: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -1330,18 +1331,28 @@ def _current_conversation_id() -> str | None:
 
 
 def _current_branch(conversation_id: str | None) -> str:
-    """Branch of the log advancing this conversation, else ``main``.
-
-    Only trust the context-local manager when it belongs to the same
-    conversation; a server thread may still carry another conversation's log.
-    """
+    """Use the worker's branch, falling back to a matching local log."""
+    from ..hooks import current_server_branch
     from ..logmanager import LogManager
+
+    if _current_server_session_id(conversation_id) is not None:
+        if branch := current_server_branch.get():
+            return branch
 
     manager = LogManager.get_current_log()
     if manager is None or getattr(manager, "chat_id", None) != conversation_id:
         return "main"
     branch = getattr(manager, "current_branch", None)
     return branch if isinstance(branch, str) and branch else "main"
+
+
+def _current_server_session_id(conversation_id: str | None) -> str | None:
+    """Use the explicit server binding, independent of incidental log reads."""
+    from ..hooks import current_conversation_id, current_session_id
+
+    if conversation_id is None or current_conversation_id.get() != conversation_id:
+        return None
+    return current_session_id.get()
 
 
 def _current_log_dir() -> Path | None:
@@ -1605,15 +1616,20 @@ def _notify_completion(job: BackgroundJob) -> None:
     with _job_lock:
         # A reader can finish after session cleanup. Never resurrect its event,
         # or deliver it to a later session that reused the same job ID.
-        if _background_jobs.get(job.conversation_id, {}).get(job.id) is not job:
+        if (
+            job._completion_notified
+            or _background_jobs.get(job.conversation_id, {}).get(job.id) is not job
+        ):
             return
         job._completion_notified = True
         _completion_queue.put(job)
         if condition := _job_conditions.get(job.conversation_id):
             condition.notify_all()
     # The CLI is woken by the condition above (LOOP_CONTINUE wait). An idle
-    # server conversation has no such waiter: ring the same doorbell subagent
-    # completions use. Never while this thread still holds the job lock.
+    # server conversation has no such waiter: ring its doorbell, never while
+    # this thread still holds the job lock.
+    if job.server_session_id is None:
+        return
     try:
         wake_server_for_completed_jobs(job.conversation_id)
     except Exception:
@@ -1625,10 +1641,10 @@ def _notify_completion(job: BackgroundJob) -> None:
 def wake_server_for_completed_jobs(conversation_id: str | None) -> bool:
     """Deliver queued job completions to an idle server conversation.
 
-    Mirrors subagent completion: claim the completions, persist them through
-    ``SessionManager.request_watch_wake`` (same busy, ACP, ``watch_autowake``
-    and interrupt policy), and put back whatever could not be delivered so
-    STEP_PRE, or the next ``retry_deferred_watch_wakes``, still sees it.
+    Claim completions for live originating sessions, persist them through
+    ``SessionManager.request_shell_wake``, and put back whatever could not be
+    delivered for STEP_PRE or a step-end retry. Shell wakes share the busy,
+    ACP and ``watch_autowake`` checks with watch wakes, but respect interrupts.
     Returns True if any completion was delivered by a wake.
 
     A no-op outside a server process (the server module is never imported
@@ -1638,12 +1654,18 @@ def wake_server_for_completed_jobs(conversation_id: str | None) -> bool:
         # A caller holds the job lock; waking from here could invert lock
         # order with server locks. The step-end retry delivers it instead.
         return False
-    if conversation_id is None or not _has_server_session(conversation_id):
+    if conversation_id is None or "gptme.server.session_models" not in sys.modules:
         return False
     from ..server.session_models import SessionManager
 
+    session_ids = {
+        session.id
+        for session in SessionManager.get_sessions_for_conversation(conversation_id)
+    }
+    if not session_ids:
+        return False
     with _job_lock:
-        jobs = _take_completed_jobs_locked(conversation_id)
+        jobs = _take_completed_jobs_locked(conversation_id, session_ids=session_ids)
         if not jobs:
             return False
         # Rendering consumes a late kill notice; keep it for a requeue.
@@ -1660,15 +1682,19 @@ def wake_server_for_completed_jobs(conversation_id: str | None) -> bool:
             )
             _requeue_completed_jobs(list(zip(jobs, notices)))
             return False
-    by_branch: dict[str, list[int]] = {}
+    by_origin: dict[tuple[str, str], list[int]] = {}
     for index, job in enumerate(jobs):
-        by_branch.setdefault(job.branch, []).append(index)
+        assert job.server_session_id is not None  # filtered when claiming the batch
+        by_origin.setdefault((job.server_session_id, job.branch), []).append(index)
     undelivered: list[int] = []
-    for branch, indexes in by_branch.items():
+    for (session_id, branch), indexes in by_origin.items():
         body = "\n\n".join(messages[i].content for i in indexes)
         try:
-            delivered = SessionManager.request_watch_wake(
-                conversation_id, Message("system", body), branch=branch
+            delivered = SessionManager.request_shell_wake(
+                conversation_id,
+                Message("system", body),
+                branch=branch,
+                session_id=session_id,
             )
         except Exception:
             logger.debug(
@@ -1815,6 +1841,7 @@ def register_background_job(
                 # otherwise keep BackgroundJob's default "main".
                 capture.branch = branch
                 job = capture
+        job.server_session_id = _current_server_session_id(conversation_id)
         _jobs_for(conversation_id)[job.id] = job
     return job
 
@@ -1978,6 +2005,7 @@ def start_background_job(
             process_group_id=None if _is_windows else process.pid,
             log_dir=_current_log_dir(),
             branch=_current_branch(conversation_id),
+            server_session_id=_current_server_session_id(conversation_id),
         )
         _jobs_for(conversation_id)[job_id] = job
     if not _is_windows:
@@ -2113,16 +2141,9 @@ def background_job_completion_hook(
     # paths also bind an explicit context for tools; use that only when the
     # manager cannot provide an ID. Never use process-local LogManager state here.
     conversation_id = getattr(manager, "chat_id", None) or current_conversation_id.get()
-    # A server conversation can deliver another branch's completion later via
-    # its own wake (``retry_deferred_watch_wakes`` runs once this step ends), so
-    # claim only this step's branch there. The CLI has no such wake: an
-    # off-branch completion left queued would never arrive, so take them all.
-    # Resolve this before taking the job lock (server locks come first).
-    branch = (
-        getattr(manager, "current_branch", None) or "main"
-        if _has_server_session(conversation_id)
-        else None
-    )
+    # Server jobs stay on their branch. CLI jobs have no branch wake and
+    # are delivered by the next step in their conversation.
+    branch = getattr(manager, "current_branch", None) or "main"
     # Reset takes these locks in the same order. Holding both while claiming and
     # validating completions makes delivery atomic with conversation teardown.
     with _job_lock:
@@ -2131,21 +2152,15 @@ def background_job_completion_hook(
     yield from messages
 
 
-def _has_server_session(conversation_id: str | None) -> bool:
-    """Whether a server session is attached (never imports the server)."""
-    if conversation_id is None or "gptme.server.session_models" not in sys.modules:
-        return False
-    from ..server.session_models import SessionManager
-
-    return bool(SessionManager.get_sessions_for_conversation(conversation_id))
-
-
 def _take_completed_jobs_locked(
-    conversation_id: str | None, branch: str | None = None
+    conversation_id: str | None,
+    *,
+    branch: str | None = None,
+    session_ids: set[str] | None = None,
 ) -> list[BackgroundJob]:
-    """Claim this conversation's queued completions. Caller holds ``_job_lock``.
+    """Claim this conversation's completions while holding ``_job_lock``.
 
-    With ``branch``, claim only completions started on that branch.
+    STEP_PRE filters server jobs by branch; auto-wake filters by live origins.
     """
     with _completion_queue.mutex:
         own_jobs = cast(
@@ -2154,7 +2169,18 @@ def _take_completed_jobs_locked(
                 job
                 for job in _completion_queue.queue
                 if job.conversation_id == conversation_id
-                and (branch is None or job.branch == branch)
+                and (
+                    branch is None
+                    or job.server_session_id is None
+                    or job.branch == branch
+                )
+                and (
+                    session_ids is None
+                    or (
+                        job.server_session_id is not None
+                        and job.server_session_id in session_ids
+                    )
+                )
                 and _background_jobs.get(conversation_id, {}).get(job.id) is job
             ],
         )

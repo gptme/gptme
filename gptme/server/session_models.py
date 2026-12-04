@@ -728,6 +728,31 @@ class SessionManager:
         branch: str = "main",
     ) -> bool:
         """Persist a watch message and reserve one idle server step."""
+        return cls._request_event_wake(conversation_id, message, branch=branch)
+
+    @classmethod
+    def request_shell_wake(
+        cls,
+        conversation_id: str,
+        message: Message,
+        *,
+        branch: str,
+        session_id: str,
+    ) -> bool:
+        """Persist a shell completion and wake only its originating session."""
+        return cls._request_event_wake(
+            conversation_id, message, branch=branch, shell_session_id=session_id
+        )
+
+    @classmethod
+    def _request_event_wake(
+        cls,
+        conversation_id: str,
+        message: Message,
+        *,
+        branch: str,
+        shell_session_id: str | None = None,
+    ) -> bool:
         from ..config import ChatConfig
         from ..dirs import get_logs_dir
 
@@ -735,7 +760,15 @@ class SessionManager:
             sessions = cls.get_sessions_for_conversation(conversation_id)
             if not sessions:
                 return False
-            session = max(sessions, key=lambda item: item.last_activity)
+            if shell_session_id is None:
+                session = max(sessions, key=lambda item: item.last_activity)
+            else:
+                origin = next(
+                    (item for item in sessions if item.id == shell_session_id), None
+                )
+                if origin is None:
+                    return False
+                session = origin
             with session.step_lock:
                 if cls._conversation_busy(conversation_id, sessions):
                     return False
@@ -745,6 +778,10 @@ class SessionManager:
                 # per conversation, so a newer plain observer does not release
                 # it. Returning False leaves the event queued, not lost.
                 if any(item.use_acp for item in sessions):
+                    return False
+                # An explicit stop suppresses shell wakes, without changing
+                # the separate watch and subagent completion policy.
+                if shell_session_id is not None and session.interrupted:
                     return False
                 config = ChatConfig.load_or_create(
                     get_logs_dir() / conversation_id, ChatConfig()
@@ -778,7 +815,8 @@ class SessionManager:
                     for agent_id, progress in progress_items:
                         _progress_queue.put((logdir, agent_id, progress))
                     logger.warning(
-                        "Could not persist watch event for conversation %s",
+                        "Could not persist %s event for conversation %s",
+                        "shell completion" if shell_session_id is not None else "watch",
                         conversation_id,
                         exc_info=True,
                     )
@@ -795,7 +833,7 @@ class SessionManager:
             config,
             branch=branch,
             step_seq=step_seq,
-            source="Watch",
+            source="Shell" if shell_session_id is not None else "Watch",
         )
 
     @classmethod
@@ -846,8 +884,8 @@ class SessionManager:
         if not queued:
             # Background shell jobs that finished while busy stay queued for
             # STEP_PRE; retry their idle wake now. Subagent completions keep
-            # priority: both end in `request_watch_wake`, which admits a single
-            # wake per retry, so waking for a shell completion first would
+            # priority: both share admission, which reserves a single step,
+            # so waking for a shell completion first would
             # defer a subagent completion this retry used to deliver.
             if "gptme.tools.shell_background" in sys.modules:
                 from ..tools.shell_background import wake_server_for_completed_jobs

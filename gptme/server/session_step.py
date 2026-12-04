@@ -1371,10 +1371,15 @@ async def _acp_step(
             ``session.generating`` or emit ``step_complete`` for that epoch.
             If None, falls back to sampling ``session.step_seq`` at entry.
     """
-    from ..hooks import current_conversation_id, current_session_id
+    from ..hooks import (
+        current_conversation_id,
+        current_server_branch,
+        current_session_id,
+    )
 
     conversation_token = current_conversation_id.set(conversation_id)
     session_token = current_session_id.set(session.id)
+    branch_token = current_server_branch.set("main")
     my_step_seq = step_seq if step_seq is not None else session.step_seq
 
     try:
@@ -1722,6 +1727,7 @@ async def _acp_step(
     finally:
         current_conversation_id.reset(conversation_token)
         current_session_id.reset(session_token)
+        current_server_branch.reset(branch_token)
 
 
 def _start_acp_step_thread(
@@ -2680,10 +2686,15 @@ def start_tool_execution(
     @trace_function("api_v2.execute_tool", attributes={"component": "api_v2"})
     def execute_tool_thread() -> None:
         # Set context vars for hook-based confirmation
-        from ..hooks import current_conversation_id, current_session_id
+        from ..hooks import (
+            current_conversation_id,
+            current_server_branch,
+            current_session_id,
+        )
 
         current_conversation_id.set(conversation_id)
         current_session_id.set(session.id)
+        current_server_branch.set(branch)
 
         # Enforce the session's URL-host allowlist in this execution context.
         # Tools run on this thread, not the step thread, so the ContextVar
@@ -3342,10 +3353,15 @@ def _start_step_thread(
         # Set conversation/session context vars so hooks triggered during
         # LLM generation (TURN_PRE, STEP_PRE, TURN_POST, etc.) can identify
         # which conversation they're operating on.
-        from ..hooks import current_conversation_id, current_session_id
+        from ..hooks import (
+            current_conversation_id,
+            current_server_branch,
+            current_session_id,
+        )
 
         current_conversation_id.set(conversation_id)
         current_session_id.set(session.id)
+        current_server_branch.set(branch)
         try:
             step(
                 conversation_id=conversation_id,
