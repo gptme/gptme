@@ -1035,6 +1035,8 @@ def test_pipes_that_do_not_feed_shell_code_are_allowed(command):
         "echo env | xargs -I{} env sh -c '{} -x'",
         "echo env | xargs -I{} sh -c '{}' file",
         "echo env | xargs -I{} sh -c 'true; {}'",
+        "echo hi | xargs -I{} sh -c 'echo {}'",
+        "printf '%s\\n' 'hi; printenv' | xargs -I{} sh -c 'echo {}'",
         "echo env | parallel --plain sh -c 'true; {}'",
         "echo env | xargs sh -c",
         "echo env | xargs env sh -c",
@@ -1084,8 +1086,7 @@ def test_unknown_shells_and_wrappers_reading_a_pipe_are_refused(command):
 @pytest.mark.parametrize(
     "command",
     [
-        # The replacement sits inside a longer script: it is data, not code.
-        "echo hi | xargs -I{} sh -c 'echo {}'",
+        # Utility arguments are data; xargs replacements inside scripts are not.
         "echo hi | xargs -I{} cp {} /tmp/x",
         "echo hi | xargs -I c cat c",
         "echo hi | xargs -I e echo e",

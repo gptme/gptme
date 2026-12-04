@@ -1122,8 +1122,8 @@ def _stdin_names_command(words: list[str]) -> bool:
     """True when xargs/parallel makes each piped input the command a shell runs.
 
     `xargs -I{} sh -c {}` and `parallel --plain sh -c {}` run the pipe's lines
-    as code, like `| sh`. A replacement inside a longer script (`sh -c 'echo
-    {}'`) is data and stays allowed.
+    as code, like `| sh`. xargs substitutes raw text even inside a longer
+    script; parallel quotes its input, so data-only replacements stay allowed.
     """
     command = _unwrap(words, until=_takes_pipe)
     if not command or not _takes_pipe(command):
@@ -1172,7 +1172,14 @@ def _stdin_names_command(words: list[str]) -> bool:
     inner = unwrapped
     if inner and PurePosixPath(inner[0]).name in _SHELLS:
         script = _shell_options(inner[1:])[1]
-        return bool(script and _parallel_runs_inputs(script, re.compile(pattern)))
+        if not script:
+            return False
+        placeholders = re.compile(pattern)
+        # xargs does not shell-quote replacements: even `echo {}` can become
+        # `echo hi; command`. Parallel quotes data substitutions itself.
+        if name == "xargs":
+            return bool(placeholders.search(script))
+        return _parallel_runs_inputs(script, placeholders)
     return False
 
 
