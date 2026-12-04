@@ -1119,9 +1119,25 @@ def test_quoted_prose_after_heading_is_body(tmp_path: Path, quote: str):
     assert not lesson.ambiguous_frontmatter
 
 
-def test_invalid_metadata_after_blank_comment_still_raises(tmp_path: Path):
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        "match: [unclosed",
+        "{status: deprecated, <<: 1}",
+        "{<<: 1, status: deprecated}",
+        "{status: deprecated, <<: [1]}",
+        '"status": deprecated\n<<: 1',
+        "defaults: &d {status: deprecated}\n<<: [*d, 1]",
+        "{<<: {status: deprecated}, <<: 1}",
+        "defaults: &d {status: deprecated}\n<<: [1, *d]",
+        "defaults: &d {status: deprecated}\nother: &o {<<: [*d, 1]}\n<<: *o",
+    ],
+)
+def test_invalid_metadata_after_blank_comment_still_raises(
+    tmp_path: Path, metadata: str
+):
     path = tmp_path / "lesson.md"
-    path.write_text("---\n\n# Settings\nmatch: [unclosed\n---\n# Actual Lesson\n")
+    path.write_text(f"---\n\n# Settings\n{metadata}\n---\n# Actual Lesson\n")
     with pytest.raises(ValueError, match="Invalid YAML frontmatter"):
         parse_lesson(path)
 

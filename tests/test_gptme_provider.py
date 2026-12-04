@@ -1135,8 +1135,11 @@ def test_inline_login_token_is_found_by_provider(tmp_path: Path, base_url: str |
     "custom_url",
     ["https://my-server.example.com/v1", "https://auth.gptme.ai.evil.example/v1"],
 )
+@pytest.mark.parametrize(
+    ("interactive", "output_json"), [(True, False), (False, False), (True, True)]
+)
 def test_inline_login_skips_custom_endpoint(
-    tmp_path: Path, url_key: str, custom_url: str
+    tmp_path: Path, url_key: str, custom_url: str, interactive: bool, output_json: bool
 ):
     """Custom endpoints must not cause a managed token to be minted or sent."""
     from gptme import init as gptme_init
@@ -1149,7 +1152,7 @@ def test_inline_login_skips_custom_endpoint(
             "requests.post", side_effect=AssertionError("Must not start managed login")
         ) as post,
         patch("requests.get") as get,
-        patch.object(gptme_init, "is_output_json", return_value=False),
+        patch.object(gptme_init, "is_output_json", return_value=output_json),
         patch.object(gptme_init.console, "input", return_value="y") as prompt,
         patch.object(gptme_init, "get_config", return_value=config),
         patch.object(
@@ -1158,7 +1161,7 @@ def test_inline_login_skips_custom_endpoint(
         patch.object(llm_openai, "get_config", return_value=config),
     ):
         with pytest.raises(llm_gptme.GptmeAuthError) as error:
-            gptme_init.init_model("gptme/openai/gpt-4o", interactive=True)
+            gptme_init.init_model("gptme/openai/gpt-4o", interactive=interactive)
         assert url_key in str(error.value)
         assert "GPTME_CLOUD_API_KEY" in str(error.value)
         assert "gptme-auth login" not in str(error.value)
