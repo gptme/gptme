@@ -130,7 +130,6 @@ def fish_read_traces(args: list[str]) -> bool:
         "--prompt-str",
         "--right-prompt",
         "--command",
-        "--shell",
     }
     i = 0
     while i < len(args):
@@ -147,7 +146,7 @@ def fish_read_traces(args: list[str]) -> bool:
                 i += 1
         else:
             for j, letter in enumerate(arg[1:], 2):
-                if letter in "dnpPRcS":
+                if letter in "dnpPRc":
                     if j == len(arg):
                         i += 1
                     break

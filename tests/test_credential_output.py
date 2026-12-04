@@ -1256,6 +1256,8 @@ def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None
         "fish -c 'set {fish_trace,x} 1'",
         "fish -c 'echo 1 | read fish_trace'",
         "fish -c 'read -g fish_trace'",
+        "fish -c 'read -S fish_trace'",
+        "fish -c 'read --shell fish_trace'",
         "fish -c 'set --bogus FOO'",
     ],
 )
