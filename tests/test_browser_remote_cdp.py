@@ -57,6 +57,9 @@ class _FakePage:
     def text_content(self, *args: Any, **kwargs: Any) -> str:
         return "# Example Domain\n\nThis domain is for use in examples."
 
+    def is_closed(self) -> bool:
+        return self.closed
+
     def close(self) -> None:
         self.closed = True
 
@@ -311,7 +314,7 @@ def test_hosted_navigation_cleanup_keeps_owner_lease(
     monkeypatch.setattr(page, "goto", fail_navigation)
     with pytest.raises(RuntimeError, match="Failed to navigate"):
         bp._goto_and_snapshot("https://example.com/")
-    assert page.closed
+    assert page.is_closed()
     assert thread._session_context is context
     assert not context.closed
 
