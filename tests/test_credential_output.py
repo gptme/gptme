@@ -1023,6 +1023,99 @@ def test_pipes_that_do_not_feed_shell_code_are_allowed(command):
     assert credential_output_reason(command) is None
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Piped input that becomes the shell's whole script, or its command word.
+        "echo env | xargs -I{} sh -c {}",
+        "echo env | xargs -I {} bash -c '{}'",
+        "echo env | xargs -I@ sh -c @",
+        "echo env | xargs -i sh -c {}",
+        "echo env | xargs --replace sh -c {}",
+        "echo env | xargs -I{} env sh -c '{} -x'",
+        "echo env | xargs -I{} sh -c '{}' file",
+        "echo env | xargs -I{} sh -c 'true; {}'",
+        "echo hi | xargs -I{} sh -c 'echo {}'",
+        "printf '%s\\n' 'hi; printenv' | xargs -I{} sh -c 'echo {}'",
+        "echo env | parallel --plain sh -c 'true; {}'",
+        "echo env | xargs sh -c",
+        "echo env | xargs env sh -c",
+        "echo env | xargs -a /dev/stdin -I{} sh -c 'echo {}'",
+        "echo env | xargs --arg-file=/dev/fd/0 -I{} sh -c {}",
+        "echo env | xargs -a/proc/self/fd/0 -I{} sh -c {}",
+        "echo env | parallel --plain sh -c {} :::: -",
+        "echo env | parallel --plain -a - sh -c {}",
+        "echo env | parallel --plain --arg-file=- sh -c {}",
+        "su -s /bin/fish -c 'set -S'",
+        "su -s /usr/bin/fish root --command=env",
+        "runuser -s /bin/tcsh -c setenv",
+        "su -s /bin/csh -c setenv",
+        "unshare -l /x sh -c env",
+        "echo env | unshare -l /x",
+        "echo env | xargs -tI{} sh -c {}",
+        "echo env | xargs -P4 -I {} sh -c {}",
+        "echo env | xargs -I{} timeout 5 sh -c {}",
+        "echo env | parallel --plain sh -c {}",
+        "echo env | parallel --plain bash -c {.}",
+        "echo env | parallel --plain -I@ sh -c @",
+        # `busybox` runs the applet it is given.
+        "echo env | busybox sh",
+        "echo env | busybox ash",
+        "busybox env",
+        # Shells beyond bash/sh/dash/zsh/ksh read their code from a pipe too.
+        *(
+            f"echo env | {shell}"
+            for shell in "ash rbash mksh yash posh csh tcsh fish".split()
+        ),
+        "fish -c env",
+        "tcsh -c printenv",
+        # A namespace/root wrapper runs its command, or `$SHELL` without one.
+        "echo env | unshare sh",
+        "echo env | unshare -r bash",
+        "echo env | unshare --map-root-user -R /x sh",
+        "echo env | unshare -r",
+        "echo env | unshare",
+        "unshare -r env",
+        "echo env | chroot / sh",
+        "echo env | chroot --userspec=u:g / /bin/bash",
+        "echo env | chroot /",
+        "chroot / env",
+    ],
+)
+def test_unknown_shells_and_wrappers_reading_a_pipe_are_refused(command):
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Utility arguments are data; xargs replacements inside scripts are not.
+        "echo hi | xargs -I{} cp {} /tmp/x",
+        "echo hi | xargs -I c cat c",
+        "echo hi | xargs -I e echo e",
+        "echo hi | parallel --plain sh -c {} :::: commands.txt",
+        "echo hi | parallel --plain -a commands.txt sh -c {}",
+        "echo hi | parallel --plain sh -c {} ::: ls",
+        "unshare -l /x sh -c 'echo hi'",
+        "echo hi | xargs sh -c 'echo $0'",
+        "echo hi | parallel --plain sh -c 'echo {}'",
+        "echo hi | parallel --plain echo {}",
+        "echo hi | busybox cat",
+        "busybox --list",
+        "unshare -r id",
+        "unshare --help",
+        "chroot --help",
+        "chroot / ls",
+        "echo hi | chroot / cat",
+        "fish -c 'echo hi'",
+        "echo hi | fish -c cat",
+        "xargs -a files sh -c ls",
+    ],
+)
+def test_other_uses_of_those_shells_and_wrappers_are_allowed(command):
+    assert credential_output_reason(command) is None
+
+
 @pytest.mark.parametrize("descriptor", ["", "0", "00"])
 @pytest.mark.parametrize("assignments", ["", "X=1 ", "X='a b' Y=2 "])
 @pytest.mark.parametrize(
@@ -1091,7 +1184,12 @@ def _long_option_prefixes():
 @pytest.mark.parametrize(("name", "prefix", "option"), list(_long_option_prefixes()))
 def test_abbreviated_long_options_hide_nothing(name, prefix, option):
     value = " 1" if option in _WRAPPER_LONG_OPTIONS[name][1] else ""
-    positional = {"timeout": " 1", "chrt": " 10", "flock": " /tmp/lock"}.get(name, "")
+    positional = {
+        "timeout": " 1",
+        "chrt": " 10",
+        "flock": " /tmp/lock",
+        "chroot": " /",
+    }.get(name, "")
     if name == "taskset" and option != "--cpu-list":
         positional = " 1"
     full = f"{name} {option}{value}{positional} env"
