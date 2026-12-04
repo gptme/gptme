@@ -21612,7 +21612,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 317,656 source lines · 451,194 test lines · generated 2026-12-04T05:25:51+00:00
+Profile: **monorepo** · 317,656 source lines · 451,194 test lines · generated 2026-12-04T05:53:42+00:00
 
 Counts exclude prose and configuration files.
 
