@@ -48,6 +48,7 @@ import os
 import platform
 import re
 import shlex
+import weakref
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from itertools import zip_longest
@@ -915,7 +916,24 @@ def loaded_project_import(config: Config, name: str) -> ImportedServer | None:
 # Names loaded from another client's config this process. Their args/env hold
 # values expanded from the environment (possibly credentials), so anything that
 # shows server details must hide them even after the server joins config.mcp.
+# Keep the name-keyed view for approval and arg hiding; source labels use the
+# identity-keyed view below so a later same-name definition in another config
+# is not credited to an earlier import.
 _loaded_from_import: dict[str, str] = {}
+
+# Imported owning entries by identity. Weak references release a replaced
+# config while the identity check still keeps a reused id from inheriting it.
+_loaded_import_entries: dict[
+    int, tuple[weakref.ReferenceType[MCPServerConfig], str]
+] = {}
+
+
+def _forget_loaded_import(
+    key: int, ref: weakref.ReferenceType[MCPServerConfig]
+) -> None:
+    entry = _loaded_import_entries.get(key)
+    if entry is not None and entry[0] is ref:
+        _loaded_import_entries.pop(key, None)
 
 
 def mark_loaded(
@@ -926,6 +944,13 @@ def mark_loaded(
     server_config: MCPServerConfig | None = None,
 ) -> None:
     _loaded_from_import[name] = source
+    if server_config is not None:
+        key = id(server_config)
+
+        def forget(ref: weakref.ReferenceType[MCPServerConfig]) -> None:
+            _forget_loaded_import(key, ref)
+
+        _loaded_import_entries[key] = (weakref.ref(server_config, forget), source)
     if (
         project_import is not None
         and project_import.project_entry is not None
@@ -943,6 +968,17 @@ def was_imported(name: str) -> bool:
 def imported_source(name: str) -> str | None:
     """Where a server loaded this process was imported from, if it was."""
     return _loaded_from_import.get(name)
+
+
+def loaded_import_source(server: MCPServerConfig) -> str | None:
+    """Source for this exact entry, if it is the one a load imported."""
+    entry = _loaded_import_entries.get(id(server))
+    if entry is not None and entry[0]() is server:
+        return entry[1]
+    retained = _loaded_project_imports.get(id(server))
+    if retained is not None and retained[0] is server:
+        return retained[1].source
+    return None
 
 
 # the bounded scheme keeps matching linear on long server-supplied messages
@@ -1441,7 +1477,7 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
         if imported is None:
             return None
         server, source = imported.config, imported.source
-    elif loaded := _loaded_from_import.get(name):
+    elif loaded := loaded_import_source(server):
         source = loaded
         if session_changes(server)[1]:
             source += ", changed by an earlier load override"

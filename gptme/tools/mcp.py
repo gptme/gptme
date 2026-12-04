@@ -162,7 +162,7 @@ def _get_local_server_info(name: str) -> str | None:
     from ..mcp.display import redact_url
     from ..mcp.imports import (
         find_imported_server,
-        imported_source,
+        loaded_import_source,
         url_origin,
         was_imported,
     )
@@ -174,7 +174,7 @@ def _get_local_server_info(name: str) -> str | None:
     # (``--token=${TOKEN}``), and this text is saved in the conversation, so
     # only count them, both before and after the server is loaded.
     hide_args = was_imported(name)
-    if source := imported_source(name):
+    if local_server is not None and (source := loaded_import_source(local_server)):
         origin = f"loaded from {source}"
 
     if not local_server:
@@ -221,11 +221,23 @@ def _load_confirm_preview(
     """
     from ..config import get_config
     from ..config.trust import sanitize_for_prompt
-    from ..mcp.imports import describe_launch, find_imported_server, imported_source
+    from ..mcp.imports import (
+        describe_launch,
+        find_imported_server,
+        loaded_import_source,
+    )
 
     preview = f"Load MCP server '{name}'?"
-    imported = find_imported_server(get_config(), name)
-    source = imported.source if imported else imported_source(name)
+    config = get_config()
+    imported = find_imported_server(config, name)
+    local_server = next((s for s in config.mcp.servers if s.name == name), None)
+    source = (
+        imported.source
+        if imported
+        else loaded_import_source(local_server)
+        if local_server is not None
+        else None
+    )
     if source:
         preview += f"\nIt is configured in {source}"
         preview += " and may use credentials stored there."
