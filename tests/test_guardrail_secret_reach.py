@@ -1683,3 +1683,34 @@ def test_substitution_read_resolves_concatenated_quoted_link(
         _find_secret_path_in_cmd('echo "$(< "./notes".txt)"', linked_workspace)
         is not None
     )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rg -L synthetic .",
+        "rg --follow synthetic .",
+        "rg -iL synthetic .",
+        "rg --no-follow --follow synthetic .",
+        "rg -L synthetic notes.txt",
+    ],
+)
+def test_ripgrep_follow_reads_linked_secret(linked_workspace: Path, command: str):
+    # ripgrep -L/--follow reads through an innocuously named file link.
+    assert _find_secret_path_in_cmd(command, linked_workspace) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rg synthetic .",
+        "rg --follow --no-follow synthetic .",
+        "rg -L --no-follow synthetic .",
+        "rg -L --files .",
+    ],
+)
+def test_ripgrep_without_follow_does_not_read_linked_secret(
+    linked_workspace: Path, command: str
+):
+    # Without following, ripgrep skips the link; --files lists names only.
+    assert _find_secret_path_in_cmd(command, linked_workspace) is None

@@ -277,6 +277,10 @@ def _parse_grep(
             if ripgrep and name == "--no-crlf":
                 result.crlf = False
                 continue
+            # ripgrep's last of -L/--follow and --no-follow wins.
+            if ripgrep and name in {"--follow", "--no-follow"}:
+                result.dereference = name == "--follow"
+                continue
             # Last-wins against -F/--fixed-strings; GNU grep has no equivalent.
             if ripgrep and name == "--no-fixed-strings":
                 result.flags = result.flags.translate(str.maketrans("", "", "F"))
@@ -312,6 +316,8 @@ def _parse_grep(
             continue
         if arg.startswith("-") and len(arg) > 1:
             for index, flag in enumerate(arg[1:], 1):
+                if ripgrep and flag == "L":
+                    result.dereference = True
                 # rg -L follows symlinks and -z searches compressed files;
                 # neither has GNU grep's filename-only/NUL-record meaning.
                 # rg -r/--replace consumes a replacement operand.
