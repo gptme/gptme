@@ -1669,8 +1669,7 @@ is compatible with the Playwright version in use.</p></li>
 <section id="cdp-mode-gptme-browser-cdp-url">
 <h2>CDP mode (<code class="docutils literal notranslate"><span class="pre">GPTME_BROWSER_CDP_URL</span></code>)<a class="headerlink" href="#cdp-mode-gptme-browser-cdp-url" title="Link to this heading">#</a></h2>
 <p>Connect to an already-running Chromium-based browser over the Chrome DevTools
-Protocol instead of launching a new one.  Useful when you want to reuse an
-existing authenticated browser session.</p>
+Protocol instead of launching a new one.  Useful when you want gptme to reuse an existing browser process.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Start Chrome/Chromium with remote debugging</span>
 chromium<span class="w"> </span>--remote-debugging-port<span class="o">=</span><span class="m">9222</span>
 
@@ -1684,6 +1683,16 @@ gptme<span class="w"> </span><span class="s2">"read https://example.com"</span>
 <p>CDP only works with Chromium-based browsers.  <code class="docutils literal notranslate"><span class="pre">GPTME_BROWSER_ENGINE</span></code>
 is ignored in CDP mode.</p>
 </div>
+<p>CDP connections use an isolated context by default, including over LAN or
+container networks. For a trusted, dedicated hosted session that only
+supports its default context, explicitly set
+<code class="docutils literal notranslate"><span class="pre">GPTME_BROWSER_CDP_USE_DEFAULT_CONTEXT=1</span></code> alongside the endpoint in the
+process environment. Only the first conversation
+may borrow that context. Navigation errors discard the affected tab; the same
+conversation can open another. Explicitly closing the session retires the
+lease because the provider can retain browser state. Start a fresh dedicated
+provider session and gptme process to browse again after an explicit close.
+Saving or restoring browser state is unsupported in this mode.</p>
 </section>
 <section id="session-persistence-gptme-browser-storage-state">
 <h2>Session persistence (<code class="docutils literal notranslate"><span class="pre">GPTME_BROWSER_STORAGE_STATE</span></code>)<a class="headerlink" href="#session-persistence-gptme-browser-storage-state" title="Link to this heading">#</a></h2>
