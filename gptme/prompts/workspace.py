@@ -402,7 +402,6 @@ def _is_loadable_agent_file(
         )
     except OSError:
         return False
-    checkout = _trusted_checkout(vouching_workspace)
     # Between the requested path and the final target are the selecting links.
     if len(entries) > 2:
         target = entries[-1]

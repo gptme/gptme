@@ -1642,7 +1642,8 @@ def test_symlink_scope_is_the_nearest_git_checkout(
 
         monkeypatch.setattr(module, "_file_owner_uid", other_owner)
 
-    assert module._is_loadable_agent_file(nested / "AGENTS.md", outer) is False
-    assert module._is_loadable_agent_file(plain / "AGENTS.md", outer) is (
+    checkout = module._trusted_checkout(outer)
+    assert module._is_loadable_agent_file(nested / "AGENTS.md", checkout) is False
+    assert module._is_loadable_agent_file(plain / "AGENTS.md", checkout) is (
         not shared_parent_owner
     )
