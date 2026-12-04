@@ -7,9 +7,12 @@ read must open its tab in the existing context. See gptme#5589.
 
 import time
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+
+if TYPE_CHECKING:
+    from playwright.sync_api import Browser
 
 pytest.importorskip("playwright")
 
@@ -144,9 +147,72 @@ def test_remote_cdp_without_existing_context_creates_one(
     monkeypatch.setattr(bp, "_current_context", None)
     monkeypatch.setattr(bp, "_session_owner", None)
 
-    managed = bp._create_page(browser)
+    managed = bp._create_page(cast("Browser", browser))
 
     assert managed.page is context.page
     assert managed._owned_context is None
     assert thread._session_context is context
     assert created == [bp.get_context_options()]
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "remote"),
+    [
+        (None, False),
+        ("   ", False),
+        ("chrome", False),
+        ("http:///devtools", False),
+        ("http://127.0.0.1:9222", False),
+        ("[::1]:9222", False),
+        ("http://browser.localhost:9222", False),
+        ("http://192.0.2.1:9222", True),
+        ("wss://browser.example/devtools/browser/1", True),
+    ],
+)
+def test_cdp_context_policy_classifies_endpoint(
+    endpoint: str | None, remote: bool
+) -> None:
+    assert bt._is_remote_cdp_endpoint(endpoint) is remote
+
+
+@pytest.mark.parametrize("owned", [False, True], ids=["provider", "local"])
+def test_cdp_context_cleanup_after_disconnect(
+    monkeypatch: pytest.MonkeyPatch, owned: bool
+) -> None:
+    from unittest.mock import Mock
+
+    browser = _RemoteBrowser(_FakeContext())
+    playwright = _FakePlaywright(browser)
+    monkeypatch.setattr(bt, "sync_playwright", lambda: playwright)
+    thread = bt.BrowserThread(cdp_url="wss://browser.example/devtools/browser/1")
+    first = Mock()
+    second = Mock()
+    first.close.side_effect = RuntimeError("Context already gone")
+    second.close.side_effect = RuntimeError("Context already gone")
+    calls = 0
+
+    def read(_browser: "Browser") -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            thread._session_context = first
+            thread._session_context_owned = owned
+            raise RuntimeError("Target closed")
+        assert thread._session_context is None
+        thread._session_context = second
+        thread._session_context_owned = owned
+        return "reconnected"
+
+    try:
+        assert thread.execute(read) == "reconnected"
+    finally:
+        thread.stop()
+
+    assert calls == 2
+    assert thread._session_context is None
+    assert browser.closed
+    for context in (first, second):
+        if owned:
+            context.close.assert_called_once_with()
+        else:
+            context.close.assert_not_called()
