@@ -266,10 +266,10 @@ def _restart_mcp_client(server_name: str, config: Config) -> MCPClient:
                 f"Error closing old MCP client for {server_name}: "
                 f"{_scrub_error(e, server_name)}"
             )
-        # Dynamic failures must also unload their tools and disable their config.
-        # Keep the entry until that cleanup can use the normal unload path.
-        if clients is not _dynamic_servers:
-            clients.pop(server_name, None)
+        # Keep the closed client registered until reconnect succeeds or
+        # unload_mcp_server can find it. Popping a config server here used to
+        # be fine (no unload path); now it leaves cfg.* tools registered while
+        # `/mcp unload` answers "not loaded".
 
     # Create new client and reconnect
     new_client = (
@@ -285,8 +285,7 @@ def _restart_mcp_client(server_name: str, config: Config) -> MCPClient:
         try:
             new_client.close()
         finally:
-            if clients is _dynamic_servers:
-                unload_mcp_server(server_name)
+            unload_mcp_server(server_name)
         raise
 
     # Store the new client
@@ -556,6 +555,8 @@ def create_mcp_tools(
                                 "Failed to close leftover MCP client after strict setup failure",
                                 exc_info=not _needs_scrub(name),
                             )
+                    if client_registry is _mcp_clients:
+                        _config_server_tool_names.pop(name, None)
                 # an imported server's cause chain would carry the unscrubbed text
                 raise RuntimeError(
                     f"Failed to connect to MCP server {server_config.name!r}: "
