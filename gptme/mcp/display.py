@@ -7,7 +7,6 @@ model's context.
 
 from __future__ import annotations
 
-import re
 import shlex
 import weakref
 from typing import TYPE_CHECKING
@@ -112,11 +111,14 @@ def _redact_param_values(params: str) -> str:
     Names are kept so the target stays identifiable. A part without ``=`` may be
     the credential itself (``?token``), so it is masked whole.
     """
+    # A semicolon may separate fields or be part of a single value,
+    # depending on the server. Do not guess which pieces are safe to show.
+    if ";" in params:
+        return _REDACTED_VALUE
+
     redacted: list[str] = []
-    # HTML/WHATWG query strings may use ``;`` as well as ``&`` between
-    # parameters; leaving the part before ``;`` as a name would leak it.
-    for pair in re.split(r"([&;])", params):
-        if not pair or pair in ("&", ";"):
+    for pair in params.split("&"):
+        if not pair:
             redacted.append(pair)
             continue
         name, sep, _ = pair.partition("=")
@@ -124,7 +126,7 @@ def _redact_param_values(params: str) -> str:
             redacted.append(f"{name}={_REDACTED_VALUE}")
         else:
             redacted.append(_REDACTED_VALUE)
-    return "".join(redacted)
+    return "&".join(redacted)
 
 
 def redact_url(url: str | None) -> str:
@@ -145,7 +147,7 @@ def redact_url(url: str | None) -> str:
         # port or IPv6 brackets still match the URL the client will use.
         parts = parts._replace(netloc=parts.netloc.rpartition("@")[2])
     # A credential can ride in any query/fragment parameter, not just the
-    # conventional names, so mask every value and keep only the names.
+    # conventional names, so mask every value and omit ambiguous components.
     if parts.query:
         parts = parts._replace(query=_redact_param_values(parts.query))
     if parts.fragment:

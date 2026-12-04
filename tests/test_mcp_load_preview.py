@@ -428,19 +428,19 @@ def test_noop_override_does_not_mark_the_entry_as_changed(override: dict):
     [
         (
             "https://example.com/mcp?SECRET;a=1",
-            "https://example.com/mcp?***;a=***",
+            "https://example.com/mcp?***",
         ),
         (
             "https://example.com/mcp#SECRET;a=1",
-            "https://example.com/mcp#***;a=***",
+            "https://example.com/mcp#***",
         ),
         (
             "https://example.com/mcp?a=1&b=2;SECRET",
-            "https://example.com/mcp?a=***&b=***;***",
+            "https://example.com/mcp?***",
         ),
     ],
 )
-def test_redact_url_masks_semicolon_separated_parameters(url: str, shown: str):
-    """``;`` separates query/fragment parameters too; its first part is no name."""
+def test_redact_url_masks_ambiguous_components(url: str, shown: str) -> None:
+    """Hide components whose fields cannot be identified safely."""
     assert display.redact_url(url) == shown
     assert "SECRET" not in display.redact_url(url)
