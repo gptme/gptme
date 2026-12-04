@@ -226,7 +226,9 @@ def setup_config_from_cli(
     # lookup. Other frontends keep discovery in init().
     if discover_plugins:
         from ..init import _init_plugins
+        from ..util.env_file import load_user_dotenv
 
+        load_user_dotenv()
         _init_plugins()
 
     # Check if we're resuming an existing conversation

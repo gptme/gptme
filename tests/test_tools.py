@@ -397,7 +397,7 @@ def _entry_point(name: str, load):
 
 
 @pytest.mark.parametrize("explicit", [False, True])
-@pytest.mark.parametrize("dependent", [False, True])
+@pytest.mark.parametrize("dependent", [False, True, "module"])
 def test_entrypoint_plugin_bad_init_is_skipped_and_sibling_loaded(explicit, dependent):
     """Entry-point plugin tools with a bad init() must skip, not abort (#5214 item 6).
 
@@ -440,6 +440,11 @@ def test_entrypoint_plugin_bad_init_is_skipped_and_sibling_loaded(explicit, depe
         with patch("gptme.plugins.entrypoints.entry_points", return_value=[mock_ep]):
             discover_all_plugins()
             allowlist = [t.name for t in plugin.tools] if explicit else None
+            if dependent == "module":
+                # A module-exported spec takes the ordinary named-tool path,
+                # not the direct GptmePlugin.tools path.
+                module_tool = plugin.tools.pop()
+                get_available_tools().append(module_tool)
             tools = init_tools(allowlist)
         names = {t.name for t in tools}
         assert "issue5214_goodtool" in names
@@ -514,6 +519,54 @@ def test_cli_setup_get_toolchain_does_not_hide_later_plugin_tools(tmp_path, allo
         clear_registry()
         clear_entrypoint_cache()
         clear_tools()
+
+
+def test_cli_plugin_discovery_loads_user_dotenv_first(tmp_path, monkeypatch):
+    import os
+
+    from gptme.config import setup_config_from_cli
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry
+    from gptme.tools.base import ToolSpec
+
+    key = "GPTME_TEST_PLUGIN_CREDENTIAL"
+    monkeypatch.delenv(key, raising=False)
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    dotenv = tmp_path / "user.env"
+    dotenv.write_text(f"{key}=configured\n")
+    monkeypatch.setattr("gptme.util.env_file._candidates", lambda: [dotenv])
+
+    def load_plugin():
+        return GptmePlugin(
+            name="dotenv_plugin",
+            tools=[
+                ToolSpec(
+                    name="dotenv_tool",
+                    desc="credential",
+                    available=bool(os.getenv(key)),
+                )
+            ],
+        )
+
+    clear_registry()
+    clear_tools()
+    try:
+        with patch(
+            "gptme.plugins.entrypoints.entry_points",
+            return_value=[_entry_point("dotenv_plugin", load_plugin)],
+        ):
+            config = setup_config_from_cli(
+                workspace=tmp_path,
+                logdir=tmp_path / "logs",
+                tool_allowlist="+dotenv_tool",
+                discover_plugins=True,
+            )
+            assert config.chat is not None
+            assert "dotenv_tool" in {t.name for t in init_tools(config.chat.tools)}
+    finally:
+        clear_registry()
+        clear_tools()
+        os.environ.pop(key, None)
 
 
 def test_plugin_init_failure_unregisters_partial_hooks(tmp_path):

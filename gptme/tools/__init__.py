@@ -660,6 +660,25 @@ def init_tools(
         skipped_plugins = {t.name for t in plugin_tools} - {
             t.name for t in loaded_tools
         }
+        # Module-exported tools may also depend on a failed direct plugin spec.
+        # Cascade across all loaded tools, including transitive dependents.
+        changed = True
+        while changed:
+            changed = False
+            for tool in list(loaded_tools):
+                missing = set(tool.requires_tools) & skipped_plugins
+                if not missing:
+                    continue
+                loaded_tools.remove(tool)
+                skipped_plugins.add(tool.name)
+                _unregister_tool_hooks(tool)
+                _unregister_tool_commands(tool)
+                logger.warning(
+                    "Skipping tool %r: required tool(s) %s failed to load",
+                    tool.name,
+                    ", ".join(sorted(missing)),
+                )
+                changed = True
 
         if is_read_only_session():
             loaded_tools[:] = restrict_tools_for_read_only(loaded_tools)
