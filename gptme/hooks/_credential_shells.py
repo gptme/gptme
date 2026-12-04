@@ -123,7 +123,35 @@ def _may_name_trace_variable(word: str, variable: str) -> bool:
 
 def fish_read_traces(args: list[str]) -> bool:
     """`read` can also enable fish_trace, including with multiple names."""
-    return any(_may_name_trace_variable(arg, "fish_trace") for arg in args)
+    value_options = {
+        "--delimiter",
+        "--nchars",
+        "--prompt",
+        "--prompt-str",
+        "--right-prompt",
+        "--command",
+        "--shell",
+    }
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            i += 1
+            break
+        if not arg.startswith("-") or arg == "-":
+            break
+        i += 1
+        if arg.startswith("--"):
+            option, equals, _ = arg.partition("=")
+            if option in value_options and not equals:
+                i += 1
+        else:
+            for j, letter in enumerate(arg[1:], 2):
+                if letter in "dnpPRcS":
+                    if j == len(arg):
+                        i += 1
+                    break
+    return any(_may_name_trace_variable(arg, "fish_trace") for arg in args[i:])
 
 
 def csh_set_prints(name: str, args: list[str]) -> bool:
@@ -136,7 +164,7 @@ def csh_set_prints(name: str, args: list[str]) -> bool:
         return not args
     if name == "@":
         # Arithmetic assignment also creates echo; ++/-- need no equals sign.
-        return bool(args) and _may_name_trace_variable(
+        return not args or _may_name_trace_variable(
             args[0].rstrip("+-").partition("=")[0], "echo"
         )
     words = args[:]

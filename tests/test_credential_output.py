@@ -1275,6 +1275,11 @@ def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:
         "fish -c 'set -e API_KEY'",
         "fish -c 'set -n'",
         "fish -c 'set -S PATH'",
+        "fish -c 'read --prompt-str fish_trace LABEL'",
+        "fish -c 'read --prompt-str=fish_trace LABEL'",
+        "fish -c 'read -P fish_trace LABEL'",
+        "fish -c 'read -Pfish_trace LABEL'",
+        "fish -c 'read --prompt-str \"{label}\" LABEL'",
     ],
 )
 def test_fish_assignments_and_queries_are_allowed(command: str) -> None:
@@ -1293,6 +1298,7 @@ def test_fish_assignments_and_queries_are_allowed(command: str) -> None:
         "tcsh -c 'set foo= echo'",
         "csh -c 'set foo=1 echo'",
         "tcsh -c 'set {echo,x}'",
+        "tcsh -c '@'",
         "tcsh -c '@ echo = 1'",
         "tcsh -c '@ echo++'",
         "echo setenv | csh -",
