@@ -1190,6 +1190,15 @@ def _save_revoked_acp_reply(
     reading the log by position takes it as that prompt's answer. Insert it
     directly after its prompt instead, and drop it if the prompt was deleted.
     """
+    if any(
+        m.role == "user"
+        and (m.metadata or {}).get("acp_prompt_id") == prompt_id
+        and (m.metadata or {}).get("acp_prompt_deleted")
+        for m in manager.full_log
+    ):
+        logger.info("Dropping reply to explicitly deleted ACP prompt %s", prompt_id)
+        manager.write()
+        return
     messages = list(manager.log.messages)
     prompt_index = next(
         (

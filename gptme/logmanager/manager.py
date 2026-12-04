@@ -1138,7 +1138,33 @@ class LogManager:
         if isinstance(new_log, list):
             new_log = Log(new_log)
         self._save_backup_branch(type="edit")
-        self._reconcile_branch_history(self.log, new_log)
+        previous = self.log
+        self._reconcile_branch_history(previous, new_log)
+        # Main's lossless archive intentionally retains deleted messages. Mark
+        # removed ACP prompts there so an in-flight reply cannot mistake edit
+        # deletion for compaction. Backup branches retain the pre-edit state.
+        retained_ids = {
+            (m.metadata or {}).get("acp_prompt_id") for m in new_log if m.role == "user"
+        }
+        removed_ids = {
+            pid
+            for m in previous
+            if m.role == "user"
+            and isinstance(pid := (m.metadata or {}).get("acp_prompt_id"), str)
+            and pid not in retained_ids
+        }
+        if removed_ids:
+            self.update_messages(
+                lambda m: (
+                    m.replace(
+                        metadata={**(m.metadata or {}), "acp_prompt_deleted": True}
+                    )
+                    if m.role == "user"
+                    and (m.metadata or {}).get("acp_prompt_id") in removed_ids
+                    else m
+                ),
+                write=False,
+            )
         self.log = new_log
         self.write()
         self._write_event_log(eventlog.EVENT_MESSAGE_EDIT)

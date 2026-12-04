@@ -4402,3 +4402,41 @@ def test_revoked_reply_does_not_guess_between_duplicate_archive_prompts(
     assert [m.content for m in manager.log] == (
         ["summary", "same", "answer", "newer"] if keep_prompt else ["summary2", "newer"]
     )
+
+
+@pytest.mark.parametrize("manual_compaction", [False, True])
+def test_revoked_reply_dropped_after_explicit_delete_in_compacted_main(
+    tmp_path, monkeypatch, manual_compaction
+):
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log, LogManager
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager
+
+    monkeypatch.setattr(SessionManager, "add_event", lambda *a, **k: None)
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    manager.append(Message("user", "early"))
+    prompt = Message("user", "delete me")
+    manager.append(prompt)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), prompt]))
+    manager.switch_view("compacted-001")
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (prompt_id,) = _ids(manager.log.messages, "delete me")
+    if manual_compaction:
+        manager.preserve_lossless_log()
+        compacted = manager.log
+        manager.switch_to_master()
+        manager.log = compacted
+    manager.edit([m for m in manager.log if m.content != "delete me"])
+    manager.append(Message("user", "newer"))
+    # The deletion marker must survive the manager being reloaded while the
+    # revoked step is still returning.
+    manager = LogManager.load(manager.logdir.name, lock=False)
+    reply = Message(
+        "assistant", "unwanted", metadata={"acp_answered_user_id": prompt_id}
+    )
+    sessions_mod._save_revoked_acp_reply(
+        manager, cast(Any, SimpleNamespace(conversation_id="conv")), prompt_id, reply
+    )
+    assert "unwanted" not in [m.content for m in manager.log]
+    assert "unwanted" not in [m.content for m in manager.full_log]
