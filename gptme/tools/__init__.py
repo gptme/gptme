@@ -359,6 +359,13 @@ def _restore_command_registry(snapshot: tuple[dict, dict, dict]) -> None:
     _command_owners.update(owners)
 
 
+def _plugin_tool_names() -> set[str]:
+    """Names of ToolSpecs registered on discovered plugins (not file-path plugins)."""
+    from ..plugins.registry import get_all_plugins
+
+    return {spec.name for plugin in get_all_plugins() for spec in plugin.tools}
+
+
 @overload
 def _init_single_tool(
     tool: ToolSpec, *, on_error: Literal["raise"] = ...
@@ -636,13 +643,19 @@ def init_tools(
                     ["complete"], include_mcp=include_mcp, warn_skipped_mcp=False
                 )
             )
+        plugin_tool_names = _plugin_tool_names()
         for tool in selected_tools:
             if is_read_only_session() and _denied_for_read_only(tool):
                 continue
             if has_tool(tool.name):
                 continue
-            tool = _init_single_tool(tool)
-            loaded_tools.append(tool)
+            on_error: Literal["raise", "skip"] = (
+                "skip" if tool.name in plugin_tool_names else "raise"
+            )
+            initialized = _init_single_tool(tool, on_error=on_error)
+            if initialized is None:
+                continue
+            loaded_tools.append(initialized)
 
         if is_read_only_session():
             loaded_tools[:] = restrict_tools_for_read_only(loaded_tools)

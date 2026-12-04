@@ -3,7 +3,8 @@ import sys
 import tempfile
 import types
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -388,6 +389,96 @@ def test_plugin_init_failure_is_skipped(tmp_path):
 
     assert "good_tool" in tool_names, "working plugin tool must be loaded"
     assert "bad_tool" not in tool_names, "broken plugin tool must be skipped"
+
+
+def _entry_point(name: str, load):
+    """Minimal importlib.metadata.EntryPoint stand-in (no dist → skip security scan)."""
+    return SimpleNamespace(name=name, module=name, load=load)
+
+
+def test_entrypoint_plugin_bad_init_is_skipped_and_sibling_loaded():
+    """Entry-point plugin tools with a bad init() must skip, not abort (#5214 item 6).
+
+    File-path plugins already go through ``_init_single_tool(on_error="skip")``.
+    Direct ``GptmePlugin.tools`` specs take the named-tool path, which used
+    ``on_error="raise"`` and crashed ``gptme.init.init`` on ``init() is None``.
+    """
+    from gptme.plugins.entrypoints import clear_entrypoint_cache
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry, discover_all_plugins
+    from gptme.tools.base import ToolSpec
+
+    def bad_init():
+        return None
+
+    def good_init():
+        return ToolSpec(name="issue5214_goodtool", desc="works")
+
+    plugin = GptmePlugin(
+        name="issue5214_plugin",
+        tools=[
+            ToolSpec(name="issue5214_badtool", desc="broken", init=bad_init),
+            ToolSpec(name="issue5214_goodtool", desc="works", init=good_init),
+        ],
+    )
+    mock_ep = _entry_point("issue5214_plugin", MagicMock(return_value=plugin))
+
+    clear_tools()
+    clear_registry()
+    clear_entrypoint_cache()
+    try:
+        with patch("gptme.plugins.entrypoints.entry_points", return_value=[mock_ep]):
+            discover_all_plugins()
+            tools = init_tools()
+        names = {t.name for t in tools}
+        assert "issue5214_goodtool" in names
+        assert "issue5214_badtool" not in names
+    finally:
+        clear_registry()
+        clear_entrypoint_cache()
+        clear_tools()
+
+
+def test_cli_setup_get_toolchain_does_not_hide_later_plugin_tools():
+    """``setup_config_from_cli`` must not freeze a plugin-less tool cache (#5214).
+
+    CLI setup calls ``get_toolchain(None)`` before ``_init_plugins()``. Caching
+    that snapshot hid entry-point tools from later ``init_tools()`` / ``/tools``.
+    """
+    from gptme.init import _init_plugins
+    from gptme.plugins.entrypoints import clear_entrypoint_cache
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry
+    from gptme.tools.base import ToolSpec
+
+    def good_init():
+        return ToolSpec(name="issue5214_cached_good", desc="works")
+
+    plugin = GptmePlugin(
+        name="issue5214_cached",
+        tools=[ToolSpec(name="issue5214_cached_good", desc="works", init=good_init)],
+    )
+    mock_ep = _entry_point("issue5214_cached", MagicMock(return_value=plugin))
+
+    clear_tools()
+    clear_registry()
+    clear_entrypoint_cache()
+    try:
+        # Phase 1: CLI setup's get_toolchain(None) with no plugins discovered yet.
+        with patch("gptme.plugins.entrypoints.entry_points", return_value=[]):
+            names_before = {t.name for t in get_toolchain(None)}
+        assert "issue5214_cached_good" not in names_before
+
+        # Phase 2: real init() order — discover plugins, then init_tools.
+        with patch("gptme.plugins.entrypoints.entry_points", return_value=[mock_ep]):
+            _init_plugins()
+            tools = init_tools()
+        names = {t.name for t in tools}
+        assert "issue5214_cached_good" in names
+    finally:
+        clear_registry()
+        clear_entrypoint_cache()
+        clear_tools()
 
 
 def test_plugin_init_failure_unregisters_partial_hooks(tmp_path):
