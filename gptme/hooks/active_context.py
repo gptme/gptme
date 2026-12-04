@@ -67,9 +67,8 @@ def context_hook(
 
     # Run active discovery
     try:
-        files = select_relevant_files(
-            messages, workspace, max_files=10, use_selector=True
-        )
+        # The selection size comes from [context.selector] max_selected.
+        files = select_relevant_files(messages, workspace, use_selector=True)
     except Exception as e:
         logger.error(f"Failed to select files with context selector: {e}")
         # Fallback to simple mention counting if selector fails
@@ -86,7 +85,7 @@ def context_hook(
 
     # Read contents of selected files, respecting skip lists and token budget
     total_chars = 0
-    for f in files[:10]:
+    for f in files:
         if not f.exists():
             logger.info(f"File not found: {f}")
             continue
