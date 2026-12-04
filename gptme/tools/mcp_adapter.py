@@ -327,7 +327,15 @@ def _call_mcp_tool_with_retry(
 
             if _is_connection_error(e) and attempt < max_retries:
                 logger.info(f"MCP connection failed for {server_name}, restarting...")
-                if clients is None:
+                # Config and dynamic tools pass the global registry into the
+                # execute closure, so they must use _restart_mcp_client (which
+                # unloads on a failed reconnect). A custom session registry
+                # stays isolated.
+                if (
+                    clients is None
+                    or clients is _mcp_clients
+                    or clients is _dynamic_servers
+                ):
                     _restart_mcp_client(server_name, config)
                 else:
                     client = clients.pop(server_name, None)
@@ -341,9 +349,19 @@ def _call_mcp_tool_with_retry(
                         if cwd is not None
                         else MCPClientRuntime(config=config)
                     )
-                    if client is not None:
-                        replacement.copy_session_settings_from(client)
-                    replacement.connect(server_name)
+                    try:
+                        if client is not None:
+                            replacement.copy_session_settings_from(client)
+                        replacement.connect(server_name)
+                    except Exception:
+                        try:
+                            replacement.close()
+                        except Exception:
+                            logger.debug(
+                                "Failed to close replacement MCP client after reconnect failure",
+                                exc_info=not _needs_scrub(server_name),
+                            )
+                        raise
                     clients[server_name] = replacement
                 continue
             break
