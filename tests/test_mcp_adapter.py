@@ -1640,7 +1640,6 @@ def test_load_startup_server_does_not_replace_connection(mock_config, mock_mcp_c
             result = load_mcp_server("test-server", {"command": "other-server"})
             assert "already loaded" in result
             client_factory.assert_not_called()
-            assert "not loaded" in unload_mcp_server("test-server")
         assert mock_config.mcp.servers[0].command == original_command
         assert tools_mod.get_tool(specs[0].name) is not None
         assert tools_mod._get_available_tools_cache() == specs

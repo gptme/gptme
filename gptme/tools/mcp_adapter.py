@@ -97,6 +97,9 @@ _dynamic_servers: dict[str, MCPClient] = {}
 # unload removes exactly that server's tools (server names may share prefixes).
 _dynamic_server_tool_names: dict[str, list[str]] = {}
 
+# The same for servers started from config into _mcp_clients.
+_config_server_tool_names: dict[str, list[str]] = {}
+
 
 def _get_registry() -> MCPRegistry:
     """Lazy getter for MCPRegistry — defers the import until first MCP registry call."""
@@ -125,6 +128,7 @@ def clear_mcp_clients() -> None:
     servers explicitly loaded into the current session.
     """
     _close_client_registry(_mcp_clients)
+    _config_server_tool_names.clear()
 
 
 def close_mcp_clients() -> None:
@@ -518,11 +522,14 @@ def create_mcp_tools(
             client_registry[server_config.name] = client
             owned_this_call.append(server_config.name)
 
-            tool_specs.extend(
-                _build_tool_specs_for_server(
-                    server_config, tools, client_config, client_registry
-                )
+            server_specs = _build_tool_specs_for_server(
+                server_config, tools, client_config, client_registry
             )
+            if client_registry is _mcp_clients:
+                _config_server_tool_names[server_config.name] = [
+                    spec.name for spec in server_specs
+                ]
+            tool_specs.extend(server_specs)
 
         except (Exception, asyncio.CancelledError) as e:
             if client is not None:
@@ -1190,7 +1197,7 @@ def load_mcp_server(
 
 def unload_mcp_server(name: str) -> str:
     """
-    Unload a dynamically loaded MCP server.
+    Unload a loaded MCP server, whether started from config or by ``load``.
 
     Args:
         name: Server name
@@ -1207,13 +1214,20 @@ def unload_mcp_server(name: str) -> str:
         in separate copied contexts (including server tool-execution threads)
         cannot rely on load/unload changes propagating between those contexts.
     """
-    if name not in _dynamic_servers:
+    if name in _dynamic_servers:
+        registry = _dynamic_servers
+        # Exact names tracked at load time: unloading 'foo' must not touch a
+        # distinct 'foo.bar' server's tools.
+        spec_names = _dynamic_server_tool_names.pop(name, [])
+    elif name in _mcp_clients:
+        # Started from config at session start (create_mcp_tools).
+        registry = _mcp_clients
+        spec_names = _config_server_tool_names.pop(name, [])
+    else:
         return f"Server '{name}' is not loaded."
 
     # Remove this server's ToolSpecs from the loaded set and the available-tools
-    # cache. Exact names (tracked at load time) — unloading 'foo' must not
-    # touch a distinct 'foo.bar' server's tools.
-    spec_names = _dynamic_server_tool_names.pop(name, [])
+    # cache.
     if spec_names:
         from gptme.tools import (  # lazy import avoids circular
             unload_dynamic_tool_specs,
@@ -1221,9 +1235,9 @@ def unload_mcp_server(name: str) -> str:
 
         unload_dynamic_tool_specs(spec_names)
 
-    # Remove from dynamic servers and close the connection: the client holds
+    # Remove from its registry and close the connection: the client holds
     # a subprocess/stdio transport that must not outlive the unload.
-    client = _dynamic_servers.pop(name)
+    client = registry.pop(name)
     try:
         client.close()
     except Exception:

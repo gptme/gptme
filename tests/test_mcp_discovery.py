@@ -1181,3 +1181,50 @@ def test_server_approval_never_loads_an_unshown_registry_entry(pending: str) -> 
         assert "the approval did not show it; review it again" in message.content
     get.assert_not_called()
     http.assert_not_called()
+
+
+def test_unload_and_reload_config_started_server() -> None:
+    """A server started from config can be unloaded and then loaded again."""
+    from mcp.types import ListToolsResult, Tool
+
+    from gptme.config import Config, MCPConfig, MCPServerConfig
+    from gptme.mcp.client import MCPClient
+    from gptme.tools import (
+        get_available_tools,
+        has_tool,
+        load_dynamic_tool_specs,
+        mcp_adapter,
+    )
+
+    name = "cfg"
+    tool = Tool(name="ping", inputSchema={"type": "object", "properties": {}})
+    connection = (ListToolsResult(tools=[tool]), MagicMock())
+    config = Config()
+    config.user.mcp = MCPConfig(
+        enabled=True,
+        servers=[MCPServerConfig(name=name, enabled=True, command="/bin/false")],
+    )
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp.confirm", return_value=True),
+        patch.object(MCPClient, "_setup_stdio_connection", return_value=connection),
+    ):
+        # Session start: config servers land in _mcp_clients, not _dynamic_servers.
+        specs = mcp_adapter.create_mcp_tools(config)
+        load_dynamic_tool_specs(specs)
+        assert name in mcp_adapter._mcp_clients
+        assert has_tool("cfg.ping")
+        try:
+            (message,) = execute_mcp(f"unload {name}", None, None)
+            assert f"Successfully unloaded server '{name}'" in message.content
+            assert name not in mcp_adapter.get_mcp_clients()
+            assert not has_tool("cfg.ping")
+            assert all(t.name != "cfg.ping" for t in get_available_tools())
+
+            (message,) = execute_mcp(f"load {name}", None, None)
+            assert f"Successfully loaded server '{name}'" in message.content
+            assert has_tool("cfg.ping")
+        finally:
+            mcp_adapter.unload_mcp_server(name)
+            mcp_adapter._mcp_clients.pop(name, None)
