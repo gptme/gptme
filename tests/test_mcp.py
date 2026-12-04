@@ -1279,9 +1279,10 @@ def test_streamable_http_session_is_deleted_once_after_any_close(
             if "id" not in request:
                 return self._reply(202)
             if method == "tools/call":
-                if failure == "http-500":
+                rotate = request["params"]["arguments"].get("text") == "rotate"
+                if not rotate and failure == "http-500":
                     return self._reply(500)
-                if failure == "stalled-call":
+                if not rotate and failure == "stalled-call":
                     in_tool_call.set()
                     release.wait(10)
                     return
@@ -1302,9 +1303,13 @@ def test_streamable_http_session_is_deleted_once_after_any_close(
                 body.encode(),
                 Content_Type="application/json",
                 Mcp_Session_Id="session-1",
-                # A routing cookie the session's cleanup must present too.
+                # Cleanup must use the replacement, not a handshake snapshot.
                 **(
-                    {"Set_Cookie": "route=r1; Path=/"} if method == "initialize" else {}
+                    {"Set_Cookie": "route=r1; Path=/"}
+                    if method == "initialize"
+                    else {"Set_Cookie": "route=r2; Path=/"}
+                    if method == "tools/call"
+                    else {}
                 ),
             )
 
@@ -1345,6 +1350,8 @@ def test_streamable_http_session_is_deleted_once_after_any_close(
             target=lambda: _ignore_errors(client.call_tool, "echo", {}), daemon=True
         )
         try:
+            # Rotate after initialize, before the clean close or failing call.
+            assert client.call_tool("echo", {"text": "rotate"}) == "ok"
             call.start()
             if failure == "stalled-call":
                 assert in_tool_call.wait(5)
@@ -1371,7 +1378,7 @@ def test_streamable_http_session_is_deleted_once_after_any_close(
                 "session": "session-1",
                 "version": "2025-03-26",
                 "auth": "Bearer test-token",
-                "cookie": "route=r1",
+                "cookie": "route=r2",
             }
         ]
         return
@@ -1382,7 +1389,7 @@ def test_streamable_http_session_is_deleted_once_after_any_close(
             "session": "session-1",
             "version": "2025-03-26",
             "auth": "Bearer test-token",
-            "cookie": "route=r1",
+            "cookie": "route=r2",
         }
     ]
 
