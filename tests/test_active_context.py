@@ -1,9 +1,11 @@
 """Tests for active context hook file filtering and token budget."""
 
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
+from gptme.context.selector.file_config import FileSelectorConfig
 from gptme.hooks.active_context import (
     _SKIP_FILENAMES,
     _SKIP_SUFFIXES,
@@ -210,3 +212,42 @@ def test_selector_failure_fallback_honours_max_selected(workspace):
     content = results[0].content
     assert "a.py" in content and "b.py" in content
     assert "c.py" not in content and "d.py" not in content
+
+
+@pytest.mark.parametrize("config_error", [None, RuntimeError("config unavailable")])
+def test_selector_failure_uses_default_cap_without_project_config(
+    workspace: Path, config_error: RuntimeError | None
+) -> None:
+    """Missing or broken config must not prevent the capped mention fallback."""
+    max_selected = FileSelectorConfig().max_selected
+    files = [workspace / f"source_{i}.py" for i in range(max_selected + 2)]
+    for file in files:
+        file.write_text(f"# {file.name}\n")
+    messages = [Message("user", "test")]
+
+    with (
+        patch(
+            "gptme.config.get_project_config",
+            return_value=None,
+            side_effect=config_error,
+        ),
+        patch(
+            "gptme.hooks.active_context.select_relevant_files",
+            side_effect=RuntimeError("selector down"),
+        ) as select,
+        patch(
+            "gptme.hooks.active_context.get_mentioned_files",
+            return_value=dict.fromkeys(files, 1),
+        ),
+    ):
+        results = _run_hook(messages, workspace)
+
+    select.assert_called_once_with(
+        messages, workspace, max_files=max_selected, use_selector=True
+    )
+    assert len(results) == 1
+    content = results[0].content
+    for file in files[:max_selected]:
+        assert file.name in content
+    for file in files[max_selected:]:
+        assert file.name not in content
