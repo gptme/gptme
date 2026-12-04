@@ -29,7 +29,7 @@ def csh_options(
     scripts: list[str] = []
     xtrace = nofile = False
     i = 0
-    while i < len(args) and args[i].startswith("-") and args[i] != "-":
+    while i < len(args) and args[i].startswith("-"):
         letters = args[i][1:]
         i += 1
         for letter in letters:
@@ -112,7 +112,18 @@ def fish_set_prints(args: list[str], plain_name: Callable[[str], bool]) -> bool:
         return not names or not all(map(plain_name, names))
     if not names:
         return "n" not in flags
-    return names[0].partition("[")[0] == "fish_trace"
+    return _may_name_trace_variable(names[0], "fish_trace")
+
+
+def _may_name_trace_variable(word: str, variable: str) -> bool:
+    # shlex preserves brace expressions but loses their quoting. Do not try
+    # to emulate shell expansion: an ambiguous assignment name may trace.
+    return "{" in word or word.partition("[")[0] == variable
+
+
+def fish_read_traces(args: list[str]) -> bool:
+    """`read` can also enable fish_trace, including with multiple names."""
+    return any(_may_name_trace_variable(arg, "fish_trace") for arg in args)
 
 
 def csh_set_prints(name: str, args: list[str]) -> bool:
@@ -123,6 +134,11 @@ def csh_set_prints(name: str, args: list[str]) -> bool:
     """
     if name == "setenv":
         return not args
+    if name == "@":
+        # Arithmetic assignment also creates echo; ++/-- need no equals sign.
+        return bool(args) and _may_name_trace_variable(
+            args[0].rstrip("+-").partition("=")[0], "echo"
+        )
     words = args[:]
     while words and words[0] in {"-r", "-f", "-l"}:
         words.pop(0)
@@ -131,7 +147,7 @@ def csh_set_prints(name: str, args: list[str]) -> bool:
     i = 0
     while i < len(words):
         variable, equals, value = words[i].partition("=")
-        if variable.partition("[")[0] == "echo":
+        if _may_name_trace_variable(variable, "echo"):
             return True
         # Skip the value: `name = value`, `name= value` or `name=value`.
         if i + 1 < len(words) and words[i + 1] == "=":

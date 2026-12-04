@@ -13,7 +13,13 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
-from ._credential_shells import CSH_SHELLS, csh_options, csh_set_prints, fish_set_prints
+from ._credential_shells import (
+    CSH_SHELLS,
+    csh_options,
+    csh_set_prints,
+    fish_read_traces,
+    fish_set_prints,
+)
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -1483,7 +1489,9 @@ def _command_reason(
         )
     if name == "set" and shell == "fish":
         return _REASON if fish_set_prints(args, _plain_name) else None
-    if shell in CSH_SHELLS and name in {"set", "setenv"}:
+    if name == "read" and shell == "fish" and fish_read_traces(args):
+        return _REASON
+    if shell in CSH_SHELLS and name in {"set", "setenv", "@"}:
         return _REASON if csh_set_prints(name, args) else None
     if name == "set" and not args:
         return _REASON
