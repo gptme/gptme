@@ -359,6 +359,21 @@ def _restore_command_registry(snapshot: tuple[dict, dict, dict]) -> None:
     _command_owners.update(owners)
 
 
+def _plugin_tool_ids() -> set[int]:
+    """Identify plugin specs, including module exports, without name collisions."""
+    from ..config import get_config
+    from ..plugins.registry import get_all_plugins
+
+    plugins = get_all_plugins()
+    modules = [module for plugin in plugins for module in plugin.tool_modules]
+    paths, enabled = get_config().get_plugin_config()
+    if paths:
+        modules.extend(get_plugin_tool_modules(paths, enabled_plugins=enabled))
+    specs = [spec for plugin in plugins for spec in plugin.tools]
+    specs.extend(_discover_tools(modules))
+    return {id(spec) for spec in specs}
+
+
 @overload
 def _init_single_tool(
     tool: ToolSpec, *, on_error: Literal["raise"] = ...
@@ -435,9 +450,15 @@ def _in_pending_cycle(tool: ToolSpec, pending_by_name: dict[str, ToolSpec]) -> b
 
 
 def _init_file_plugin_tools(
-    file_tools: list[ToolSpec], loaded_tools: list[ToolSpec]
+    file_tools: list[ToolSpec],
+    loaded_tools: list[ToolSpec],
+    *,
+    strict_ids: set[int] | None = None,
 ) -> None:
-    """Initialize file-path plugin tools, skipping failures and unsatisfied deps.
+    """Initialize tools in dependency order, isolating plugin failures.
+
+    ``strict_ids`` identifies ordinary specs whose initializer failures must
+    still raise when this scheduler is used for a mixed named-tool selection.
 
     File plugins initialize in dependency order so a skipped companion cannot
     leave a dependent loaded. Mutually-required companions have no valid order:
@@ -459,7 +480,10 @@ def _init_file_plugin_tools(
     added_names: set[str] = set()
 
     def _try_init(tool: ToolSpec) -> bool:
-        initialized = _init_single_tool(tool, on_error="skip")
+        on_error: Literal["raise", "skip"] = (
+            "raise" if strict_ids is not None and id(tool) in strict_ids else "skip"
+        )
+        initialized = _init_single_tool(tool, on_error=on_error)
         if initialized is None:
             return False
         loaded_tools.append(initialized)
@@ -636,13 +660,23 @@ def init_tools(
                     ["complete"], include_mcp=include_mcp, warn_skipped_mcp=False
                 )
             )
-        for tool in selected_tools:
-            if is_read_only_session() and _denied_for_read_only(tool):
-                continue
-            if has_tool(tool.name):
-                continue
-            tool = _init_single_tool(tool)
-            loaded_tools.append(tool)
+        plugin_tool_ids = _plugin_tool_ids()
+        pending_tools = [
+            tool
+            for tool in selected_tools
+            if not (is_read_only_session() and _denied_for_read_only(tool))
+        ]
+        # One scheduler for both groups: a module-exported tool's init() can
+        # require a direct plugin spec (and vice versa). Ordinary init failures
+        # remain fatal; plugin failures and their dependents are skipped.
+        _init_file_plugin_tools(
+            pending_tools,
+            loaded_tools,
+            strict_ids={id(t) for t in pending_tools} - plugin_tool_ids,
+        )
+        skipped_plugins = {t.name for t in pending_tools} - {
+            t.name for t in loaded_tools
+        }
 
         if is_read_only_session():
             loaded_tools[:] = restrict_tools_for_read_only(loaded_tools)
@@ -667,6 +701,8 @@ def init_tools(
                         "Tool '%s' is not loaded in a read-only session.", tool_name
                     )
                     continue
+                if all(tool.name in skipped_plugins for tool in matched_available):
+                    continue  # Failed plugin initializers/companions were logged above.
                 if any(tool.is_available for tool in matched_available):
                     raise ValueError(
                         f"Tool '{tool_name}' matched available tools that should "

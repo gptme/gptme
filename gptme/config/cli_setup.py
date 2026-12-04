@@ -198,6 +198,7 @@ def setup_config_from_cli(
     allow_hosts: list[str] | None = None,
     context_budget: float | int | None = None,
     agent_profile: str | None = None,
+    discover_plugins: bool = False,
 ) -> Config:
     """
     Initialize and return a complete config from CLI arguments and workspace.
@@ -220,16 +221,29 @@ def setup_config_from_cli(
 
     approve_project_config(interactive, workspace=workspace)
 
-    # Check if we're resuming an existing conversation
+    # Check if we're resuming an existing conversation. Plugin factories need
+    # its environment before they compute tool availability during discovery.
     existing_chat_config = None
     if logdir.exists() and (logdir / "config.toml").exists():
         existing_chat_config = ChatConfig.from_logdir(logdir)
+    if discover_plugins:
+        config.chat = existing_chat_config
+
+    # The plain CLI initializes tools before init(), and validates additive
+    # allowlists below. Discover plugins after trust approval but before either
+    # lookup. Other frontends keep discovery in init().
+    if discover_plugins:
+        from ..init import _init_plugins
+        from ..util.env_file import load_user_dotenv
+
+        load_user_dotenv()
+        _init_plugins()
 
     # Resolve the model through the shared layered resolver, so this path and
     # init_model() cannot drift apart again (see #3814).
     #
-    # The existing chat config is not attached to `config` yet (that happens
-    # below, via load_or_create), so hand the resolver a copy that carries it.
+    # Frontends that defer plugin discovery have not attached the existing
+    # chat config yet, so hand the resolver a copy that carries it.
     # Otherwise the chat's own [env].MODEL — a more specific layer than the
     # global default — is invisible, and resuming a conversation that sets it
     # without a saved model would fall through to [models].default.
