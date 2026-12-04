@@ -738,6 +738,14 @@ command or URL (credentials in an HTTP URL — userinfo and query/fragment
 parameter values — are redacted). Declining or
 supplying no input skips the connection; <code class="docutils literal notranslate"><span class="pre">mcp</span> <span class="pre">test</span></code> exits unsuccessfully. Connecting to a stdio server runs its configured command,
 so approve only project servers you trust.</p>
+<p>The <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">load</span></code> confirmation also shows which layer defines the server and the
+command (or URL) it would start, with the load’s overrides applied. Command
+arguments and environment values are masked by the same rules as for imported
+servers below; a configured URL keeps its path, with userinfo and query/fragment
+values masked. A server that an earlier load added or changed with an override is
+labelled as such, not as coming from a config file. If the definition or the
+load’s override changes between that confirmation and the load, the load is
+refused and has to be requested again.</p>
 <section id="servers-from-other-mcp-clients">
 <h3>Servers from other MCP clients<a class="headerlink" href="#servers-from-other-mcp-clients" title="Link to this heading">#</a></h3>
 <p>If you already configured MCP servers in another client, gptme finds them

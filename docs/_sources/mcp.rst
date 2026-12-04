@@ -73,6 +73,15 @@ parameter values — are redacted). Declining or
 supplying no input skips the connection; ``mcp test`` exits unsuccessfully. Connecting to a stdio server runs its configured command,
 so approve only project servers you trust.
 
+The ``/mcp load`` confirmation also shows which layer defines the server and the
+command (or URL) it would start, with the load's overrides applied. Command
+arguments and environment values are masked by the same rules as for imported
+servers below; a configured URL keeps its path, with userinfo and query/fragment
+values masked. A server that an earlier load added or changed with an override is
+labelled as such, not as coming from a config file. If the definition or the
+load's override changes between that confirmation and the load, the load is
+refused and has to be requested again.
+
 Servers from other MCP clients
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
