@@ -94,7 +94,7 @@ def select_relevant_files(
     msgs: list[Message],
     workspace: Path | None,
     query: str | None = None,
-    max_files: int = 10,
+    max_files: int | None = None,
     use_selector: bool = False,
     config: FileSelectorConfig | None = None,
 ) -> list[Path]:
@@ -104,7 +104,8 @@ def select_relevant_files(
         msgs: Conversation messages to analyze
         workspace: Workspace path for resolving relative paths
         query: Optional query for semantic selection (uses last message if None)
-        max_files: Maximum number of files to return
+        max_files: Maximum number of files to return. Defaults to the
+            config's ``max_selected`` (``[context.selector]`` in gptme.toml).
         use_selector: Whether to use context selector (vs simple sorting)
         config: Configuration for file selection
 
@@ -129,6 +130,8 @@ def select_relevant_files(
                 config = FileSelectorConfig(**asdict(pc.context.selector))
 
     config = config or FileSelectorConfig()
+    if max_files is None:
+        max_files = config.max_selected
 
     if not use_selector or not config.enabled:
         # Fallback: return top N by mention count + recency (existing behavior)
