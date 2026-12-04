@@ -592,7 +592,27 @@ def test_stream_reports_usage_to_telemetry():
     assert kwargs["model"] == "gpt-5.4"
     assert kwargs["output_tokens"] == 50
     assert kwargs["total_tokens"] == 150
-    assert kwargs["input_tokens"] + kwargs["cache_read_tokens"] == 100
+    assert kwargs["input_tokens"] == 60
+    assert kwargs["cache_read_tokens"] == 40
+
+
+@pytest.mark.parametrize("usage", [{}, {"input_tokens": None, "output_tokens": None}])
+def test_stream_empty_usage_does_not_report_telemetry(usage):
+    with patch("gptme.llm.llm_openai_subscription.record_llm_request") as record:
+        _, metadata = _drain_stream(
+            [{"type": "response.done", "response": {"usage": usage}}]
+        )
+    record.assert_not_called()
+    assert metadata == {"reasoning_effort": "medium"}
+
+
+def test_stream_zero_usage_reports_telemetry():
+    with patch("gptme.llm.llm_openai_subscription.record_llm_request") as record:
+        _drain_stream(
+            [{"type": "response.done", "response": {"usage": {"input_tokens": 0}}}]
+        )
+    record.assert_called_once()
+    assert record.call_args.kwargs["input_tokens"] == 0
 
 
 def test_stream_without_usage_does_not_report_telemetry():
