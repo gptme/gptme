@@ -7,7 +7,9 @@ model's context.
 
 from __future__ import annotations
 
+import re
 import shlex
+import weakref
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 
@@ -18,20 +20,43 @@ _REDACTED_VALUE = "***"
 
 
 # Server entries a ``/mcp load`` added or edited in memory, by identity: the
-# value is (entry, where an added one came from, whether an override edited it).
-# Holding the entry keeps its id from being reused.
-_session_entries: dict[int, tuple[MCPServerConfig, str | None, bool]] = {}
+# value is (weak reference to the entry, where an added one came from, whether
+# an override edited it). Weak references do not keep the config (and its env
+# and headers) alive after unload or replacement; the identity check still
+# prevents a reused ``id()`` from inheriting another entry's marks.
+_session_entries: dict[
+    int, tuple[weakref.ReferenceType[MCPServerConfig], str | None, bool]
+] = {}
+
+
+def _forget_session_entry(
+    key: int, ref: weakref.ReferenceType[MCPServerConfig]
+) -> None:
+    entry = _session_entries.get(key)
+    if entry is not None and entry[0] is ref:
+        _session_entries.pop(key, None)
 
 
 def mark_session_entry(
     server: MCPServerConfig, *, added_from: str | None = None, overridden: bool = False
 ) -> None:
     """Record that a load added ``server`` to a config layer or overrode fields."""
-    _, was_added_from, was_overridden = _session_entries.get(
-        id(server), (server, None, False)
-    )
-    _session_entries[id(server)] = (
-        server,
+    key = id(server)
+    entry = _session_entries.get(key)
+    was_added_from: str | None
+    was_overridden: bool
+    if entry is not None and entry[0]() is server:
+        ref, was_added_from, was_overridden = entry
+    else:
+
+        def forget(ref: weakref.ReferenceType[MCPServerConfig]) -> None:
+            _forget_session_entry(key, ref)
+
+        ref = weakref.ref(server, forget)
+        was_added_from = None
+        was_overridden = False
+    _session_entries[key] = (
+        ref,
         added_from or was_added_from,
         overridden or was_overridden,
     )
@@ -40,7 +65,7 @@ def mark_session_entry(
 def session_changes(server: MCPServerConfig) -> tuple[str | None, bool]:
     """``(added_from, overridden)`` as recorded by :func:`mark_session_entry`."""
     entry = _session_entries.get(id(server))
-    if entry is None or entry[0] is not server:
+    if entry is None or entry[0]() is not server:
         return None, False
     return entry[1], entry[2]
 
@@ -88,13 +113,18 @@ def _redact_param_values(params: str) -> str:
     the credential itself (``?token``), so it is masked whole.
     """
     redacted: list[str] = []
-    for pair in params.split("&"):
+    # HTML/WHATWG query strings may use ``;`` as well as ``&`` between
+    # parameters; leaving the part before ``;`` as a name would leak it.
+    for pair in re.split(r"([&;])", params):
+        if not pair or pair in ("&", ";"):
+            redacted.append(pair)
+            continue
         name, sep, _ = pair.partition("=")
         if sep:
             redacted.append(f"{name}={_REDACTED_VALUE}")
         else:
-            redacted.append(_REDACTED_VALUE if pair else pair)
-    return "&".join(redacted)
+            redacted.append(_REDACTED_VALUE)
+    return "".join(redacted)
 
 
 def redact_url(url: str | None) -> str:

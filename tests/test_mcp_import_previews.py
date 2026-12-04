@@ -52,7 +52,7 @@ def test_other_imports_do_not_mask_launch_arguments(
         s for s in imports.get_imported_servers(config) if s.config.name == "s"
     )
     loaded = imports.enabled_copy(server.config)
-    imports.mark_loaded("s", server.source)
+    imports.mark_loaded("s", server.source, server_config=loaded)
     loaded_config = _config_with([loaded])
     preview = imports.describe_launch(loaded_config, "s")
     assert preview is not None

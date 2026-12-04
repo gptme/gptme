@@ -911,12 +911,6 @@ def load_mcp_server(
             f"`/mcp load {name}`, or to add it to gptme's own MCP config."
         )
 
-    # the caller's own override edits the definition; one that only a load
-    # override defines is already labelled as such
-    overridden = invented_from != "a load override" and any(
-        key in (config_override or {})
-        for key in ("command", "args", "url", "env", "headers", "transport")
-    )
     if retained is not None and imported is not None:
         # Refresh the retained in-memory layer, not just the merged lookup:
         # connect() reads that layer. Preserve rollback on connection failure.
@@ -929,6 +923,16 @@ def load_mcp_server(
             "transport": imported.config.transport,
             **(config_override or {}),
         }
+
+    # The caller's own override edits the definition; one that only a load
+    # override defines is already labelled as such. A key that restates the
+    # configured value (for example ``{"env": {}}`` over an empty env) does
+    # not make the entry diverge from its file.
+    overrides = config_override or {}
+    overridden = invented_from != "a load override" and any(
+        key in overrides and getattr(server_config, key) != overrides[key]
+        for key in ("command", "args", "url", "env", "headers", "transport")
+    )
 
     # Apply config overrides. Save originals first so a failed connection can
     # restore the merged-copy entry to its pre-load state.

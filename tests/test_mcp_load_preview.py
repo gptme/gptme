@@ -327,3 +327,120 @@ def test_failed_load_leaves_no_session_mark():
     prompt = _load_prompt(config, "load s")
     assert "override" not in prompt
     assert "Command: file-cmd" in prompt
+
+
+def test_session_marks_do_not_retain_a_replaced_config():
+    """A marked entry must not hold its env/headers for the process lifetime."""
+    import gc
+    import weakref
+
+    def mark() -> tuple[int, weakref.ref[MCPServerConfig]]:
+        server = MCPServerConfig(
+            name="s", command="run", env={"API_KEY": "envsekrit123"}
+        )
+        display.mark_session_entry(
+            server, added_from="a load override", overridden=True
+        )
+        return id(server), weakref.ref(server)
+
+    key, ref = mark()
+    gc.collect()
+    assert ref() is None
+    assert key not in display._session_entries
+
+
+def test_later_same_name_own_server_is_not_credited_to_an_import(
+    isolated_home: Path,
+):
+    """A stale import must not label a different config's server as imported."""
+    init_tools(allowlist=["mcp"])
+    (isolated_home / ".claude.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "foo": {
+                        "url": "https://imported.example.net/team/mcp?token=importedsekrit"
+                    }
+                }
+            }
+        )
+    )
+    config = _config_with([])
+    client = MagicMock()
+    client.connect.return_value = (MagicMock(tools=[]), MagicMock())
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch("gptme.mcp.client.MCPClient", return_value=client),
+    ):
+        loaded = mcp_adapter.load_mcp_server("foo", human_approved=True)
+        assert "Successfully loaded server 'foo'" in loaded
+
+    # Another workspace's repository config defines its own foo.
+    own = MCPServerConfig(
+        name="foo", url="https://own.example.net/team/mcp?token=ownsekrit"
+    )
+    other = _config_with([])
+    other.project = ProjectConfig(mcp=MCPConfig(enabled=True, servers=[own]))
+    prompt = _load_prompt(other, "load foo")
+
+    assert "Source: project config (gptme.toml)" in prompt
+    assert "Claude Code" not in prompt
+    assert "may use credentials stored there" not in prompt
+    assert "URL: https://own.example.net/team/mcp?token=***" in prompt
+    assert "sekrit" not in prompt
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"env": {}},
+        {"command": "file-cmd"},
+        {"args": []},
+        {"command": "file-cmd", "args": [], "env": {}},
+    ],
+)
+def test_noop_override_does_not_mark_the_entry_as_changed(override: dict):
+    """An override that restates the file must not make the entry look edited."""
+    init_tools(allowlist=["mcp"])
+    config = _config_with([MCPServerConfig(name="s", command="file-cmd")])
+    client = MagicMock()
+    client.connect.return_value = (MagicMock(tools=[]), MagicMock())
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch("gptme.mcp.client.MCPClient", return_value=client),
+    ):
+        loaded = mcp_adapter.load_mcp_server("s", override)
+        assert "Successfully loaded server 's'" in loaded
+        mcp_adapter.unload_mcp_server("s")
+        prompt = _load_prompt(config, "load s")
+
+    (line,) = [x for x in prompt.splitlines() if x.startswith("Source: ")]
+    assert "changed by an earlier load override" not in line
+    assert line.startswith("Source: user config (")
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        (
+            "https://example.com/mcp?SECRET;a=1",
+            "https://example.com/mcp?***;a=***",
+        ),
+        (
+            "https://example.com/mcp#SECRET;a=1",
+            "https://example.com/mcp#***;a=***",
+        ),
+        (
+            "https://example.com/mcp?a=1&b=2;SECRET",
+            "https://example.com/mcp?a=***&b=***;***",
+        ),
+    ],
+)
+def test_redact_url_masks_semicolon_separated_parameters(url: str, shown: str):
+    """``;`` separates query/fragment parameters too; its first part is no name."""
+    assert display.redact_url(url) == shown
+    assert "SECRET" not in display.redact_url(url)

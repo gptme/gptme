@@ -463,7 +463,7 @@ def test_model_visible_info_hides_imported_args(isolated_home: Path):
         MCPServerConfig(name="s", command="srv", args=["--token=sekrit"])
     )
     config.user.mcp = MCPConfig(enabled=True, servers=[loaded])
-    mark_loaded("s", "Claude Code (user, test)")
+    mark_loaded("s", "Claude Code (user, test)", server_config=loaded)
     try:
         with patch("gptme.config.get_config", return_value=config):
             info = _get_local_server_info("s")
@@ -1896,8 +1896,9 @@ def test_load_prompt_shows_override_and_loaded_again(isolated_home: Path):
     assert "original-cmd" not in prompt
 
     # after load and unload the entry stays in config, still marked as imported
-    imports.mark_loaded("s", "Claude Code (user, ~/.claude.json)")
-    config = _config_with([MCPServerConfig(name="s", command="original-cmd")])
+    server = MCPServerConfig(name="s", command="original-cmd")
+    config = _config_with([server])
+    imports.mark_loaded("s", "Claude Code (user, ~/.claude.json)", server_config=server)
     prompt = _load_prompt(config, "load s")
 
     assert "Command: original-cmd" in prompt
