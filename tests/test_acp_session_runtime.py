@@ -4347,3 +4347,43 @@ def test_revoked_reply_survives_its_prompt_being_compacted_out_of_the_view(
     assert [m.content for m in manager.log] == ["summary2", "q1"]
     manager.switch_to_master()
     assert [m.content for m in manager.log] == ["early", "q0", "a0", "q1"]
+
+
+@pytest.mark.parametrize("keep_prompt", [False, True])
+def test_revoked_reply_does_not_guess_between_duplicate_archive_prompts(
+    tmp_path, monkeypatch, keep_prompt
+):
+    from datetime import datetime, timezone
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager
+
+    monkeypatch.setattr(SessionManager, "add_event", lambda *a, **k: None)
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    ts = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    manager.append(Message("user", "same", timestamp=ts))
+    later = Message("user", "same", timestamp=ts)
+    manager.append(later)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), later]))
+    manager.switch_view("compacted-001")
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (prompt_id,) = _ids(manager.log.messages, "same")
+    newer = Message("user", "newer")
+    manager.append(newer)
+    if not keep_prompt:
+        manager.create_view(
+            "compacted-002", Log([Message("system", "summary2"), newer])
+        )
+        manager.switch_view("compacted-002")
+
+    reply = Message("assistant", "answer", metadata={"acp_answered_user_id": prompt_id})
+    sessions_mod._save_revoked_acp_reply(
+        manager, cast(Any, SimpleNamespace(conversation_id="conv")), prompt_id, reply
+    )
+
+    assert [m.content for m in manager.full_log] == ["same", "same", "newer"]
+    assert [m.content for m in manager.log] == (
+        ["summary", "same", "answer", "newer"] if keep_prompt else ["summary2", "newer"]
+    )
