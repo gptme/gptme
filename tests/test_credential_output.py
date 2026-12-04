@@ -1104,6 +1104,60 @@ def test_unknown_shells_and_wrappers_reading_a_pipe_are_refused(command):
 @pytest.mark.parametrize(
     "command",
     [
+        "fakeroot sh -c env",
+        "fakeroot -u -s /tmp/state -- env",
+        "fakeroot --lib /x.so env",
+        "echo env | fakeroot",
+        "printf sample | xargs -iI fakeroot sh -c env",
+        "fakechroot sh -c env",
+        "fakechroot -c /etc/fakechroot --use-system-libs env",
+        "echo env | fakechroot",
+        "printf sample | xargs -iI fakechroot sh -c env",
+        "proot sh -c env",
+        "proot -r /srv -b /dev -0 --kill-on-exit env",
+        "proot --rootfs=/srv env",
+        "echo env | proot -r /srv",
+        "printf sample | xargs -iI proot sh -c env",
+        "firejail sh -c env",
+        "firejail --noprofile --net=none -- env",
+        "echo env | firejail --quiet",
+        "printf sample | xargs -iI firejail sh -c env",
+        "bwrap sh -c env",
+        "bwrap --ro-bind / / --unshare-all --setenv A b env",
+        "bwrap --overlay /a /b /c -- env",
+        "bwrap --bind / / sh -c env",
+        "echo env | bwrap --bind / / sh",
+        "echo env | bwrap --args 0",
+        "bwrap --no-such-option ls",
+        "printf sample | xargs -iI bwrap sh -c env",
+    ],
+)
+def test_fake_root_and_sandbox_runners_are_transparent(command):
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "fakeroot dpkg-deb --build pkg",
+        "fakeroot --version",
+        "echo hi | fakeroot cat",
+        "fakechroot ls",
+        "proot -r /srv ls",
+        "firejail --noprofile ls",
+        "firejail --version",
+        "bwrap --ro-bind / / --dev /dev ls",
+        "bwrap --setenv env env ls",
+        "echo hi | bwrap --bind / / cat",
+    ],
+)
+def test_fake_root_and_sandbox_runners_allow_other_commands(command):
+    assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         # The shell gets fixed code; replacements are separate arguments.
         """printf sample | xargs -I@ dash -c 'printf "%s" "$1"' _ @""",
         "echo hi | xargs -I{} cp {} /tmp/x",

@@ -172,10 +172,19 @@ _WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
     "unshare": {"-R", "-w", "-S", "-G", "-l"},
     # coreutils `chroot [options] NEWROOT [command]`: long options only.
     "chroot": set(),
+    # Fake-root and sandbox runners. firejail's long values are attached only,
+    # and bwrap's long options take up to three words (`_BWRAP_OPTION_WORDS`).
+    "fakeroot": {"-l", "-f", "-i", "-s", "-b"},
+    "fakechroot": {"-l", "-d", "-e", "-c", "-b"},
+    "proot": {"-r", "-b", "-m", "-q", "-w", "-v", "-k", "-i", "-R", "-S"},
+    "firejail": set(),
+    "bwrap": set(),
 }
 # Wrappers that start `$SHELL` when given no command: with a pipe on stdin that
 # shell runs whatever the pipe carries.
-_DEFAULT_SHELL_WRAPPERS = {"unshare", "chroot"}
+_DEFAULT_SHELL_WRAPPERS = {
+    *("unshare", "chroot", "fakeroot", "fakechroot", "proot", "firejail"),
+}
 # Positional words a wrapper takes before the command (`chrt 10 cmd`,
 # `taskset 0x1 cmd`, `flock lockfile cmd`).
 _WRAPPER_POSITIONALS = {"chrt": 1, "taskset": 1, "flock": 1, "chroot": 1}
@@ -246,6 +255,33 @@ _WRAPPER_LONG_OPTIONS = {
         "setuid setgid monotonic boottime load-interp",
     ),
     "chroot": _long_table("skip-chdir", "groups userspec"),
+    "fakeroot": _long_table("unknown-is-real", "lib faked fd-base"),
+    "fakechroot": _long_table(
+        "use-system-libs", "lib elfloader environment config-dir bindir"
+    ),
+}
+# Wrappers whose long options never take the next word (`--rootfs=/x`).
+_ATTACHED_LONG_WRAPPERS = {"proot", "firejail"}
+# bubblewrap: the number of words each option consumes after itself. `--args`
+# is left out because it reads further options, and the command, from a file.
+_BWRAP_OPTION_WORDS = {
+    f"--{name}": count
+    for count, names in enumerate(
+        (
+            "help version unshare-all share-net unshare-user unshare-user-try "
+            "unshare-ipc unshare-pid unshare-net unshare-uts unshare-cgroup "
+            "unshare-cgroup-try disable-userns assert-userns-disabled clearenv "
+            "new-session die-with-parent as-pid-1",
+            "argv0 userns userns2 pidns uid gid hostname chdir unsetenv lock-file "
+            "sync-fd remount-ro exec-label file-label proc dev tmpfs mqueue dir "
+            "seccomp add-seccomp-fd block-fd userns-block-fd info-fd json-status-fd "
+            "cap-add cap-drop perms size overlay-src tmp-overlay ro-overlay",
+            "bind bind-try dev-bind dev-bind-try ro-bind ro-bind-try bind-fd "
+            "ro-bind-fd file bind-data ro-bind-data symlink setenv chmod",
+            "overlay",
+        )
+    )
+    for name in names.split()
 }
 
 
@@ -269,12 +305,29 @@ def _long_option(name: str, word: str) -> tuple[str, bool] | None:
 _UNKNOWN_OPTION = -1
 
 
+def _bwrap_command_index(args: list[str]) -> int:
+    """`_wrapper_command_index` for bwrap, whose options are exact long names."""
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            return i + 1
+        if not arg.startswith("-") or arg == "-":
+            break
+        if arg not in _BWRAP_OPTION_WORDS:
+            return _UNKNOWN_OPTION
+        i += 1 + _BWRAP_OPTION_WORDS[arg]
+    return i
+
+
 def _wrapper_command_index(name: str, args: list[str]) -> int | None:
     """Index of the first word after a wrapper's options.
 
     None means the options stop the wrapper from running a command;
     `_UNKNOWN_OPTION` means the command cannot be located.
     """
+    if name == "bwrap":
+        return _bwrap_command_index(args)
     value_options = _WRAPPER_VALUE_OPTIONS[name]
     no_run = _WRAPPER_NO_RUN_FLAGS.get(name, set())
     i = 0
@@ -288,6 +341,9 @@ def _wrapper_command_index(name: str, args: list[str]) -> int | None:
             i += 1  # legacy adjustment: `-5`, `--10`, or `-+5`
             continue
         if arg.startswith("--"):
+            if name in _ATTACHED_LONG_WRAPPERS:
+                i += 1
+                continue
             resolved = _long_option(name, arg)
             if resolved is None:
                 return _UNKNOWN_OPTION
