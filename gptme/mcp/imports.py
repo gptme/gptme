@@ -551,11 +551,15 @@ def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
     return found
 
 
-def _read_codex(workspace: Path | None, env: dict[str, str]) -> _Found:
+def _codex_config_path(env: dict[str, str]) -> Path:
     home = env.get("CODEX_HOME")
-    path = (Path(home).expanduser() if home else Path.home() / ".codex") / (
+    return (Path(home).expanduser() if home else Path.home() / ".codex") / (
         "config.toml"
     )
+
+
+def _read_codex(workspace: Path | None, env: dict[str, str]) -> _Found:
+    path = _codex_config_path(env)
     data = _load_toml(path)
     if not isinstance(data, dict):
         return []
@@ -625,7 +629,7 @@ def _cursor_variables(workspace: Path | None) -> dict[str, str]:
 
 
 def _read_cursor(workspace: Path | None, env: dict[str, str]) -> _Found:
-    path = Path.home() / ".cursor" / "mcp.json"
+    path = _cursor_config_path()
     data = _load_json(path)
     if not isinstance(data, dict):
         return []
@@ -634,6 +638,10 @@ def _read_cursor(workspace: Path | None, env: dict[str, str]) -> _Found:
         data.get("mcpServers"), env, variables=_cursor_variables(workspace)
     )
     return _wrap(servers, "cursor", f"Cursor ({shown})")
+
+
+def _cursor_config_path() -> Path:
+    return Path.home() / ".cursor" / "mcp.json"
 
 
 def _claude_desktop_config_path() -> Path:
@@ -673,12 +681,18 @@ CLIENTS: dict[str, Callable[[Path | None, dict[str, str]], _Found]] = {
 
 
 # the executable or package, optionally versioned; not e.g. a "...-server-data" dir
-_GPTME_SERVER_RE = re.compile(r"gptme-mcp-server(\.exe|\.cmd)?((@|==|>=).*)?")
+_GPTME_SERVER_RE = re.compile(r"gptme-mcp-server(?i:\.exe|\.cmd)?((@|==|>=).*)?")
+
+
+def _executable_name(command: str) -> str:
+    """Basename without a Windows executable suffix, regardless of suffix case."""
+    name = Path(command).name
+    return name[:-4] if name.lower().endswith((".exe", ".cmd")) else name
 
 
 def _is_gptme_server(server: MCPServerConfig) -> bool:
     """True for gptme's own MCP server, which must not be imported into gptme."""
-    tokens = [Path(t).name for t in (server.command, *server.args) if t]
+    tokens = [_executable_name(t) for t in (server.command, *server.args) if t]
     if any(_GPTME_SERVER_RE.fullmatch(t) for t in tokens):
         return True
     # `gptme-util mcp serve`, possibly behind uvx/pipx/etc.

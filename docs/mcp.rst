@@ -478,9 +478,27 @@ Options:
 
 - ``--log-level``: Log level sent to stderr (``DEBUG``, ``INFO``, ``WARNING``, ``ERROR``).
 
+**Registering it in a client.** ``gptme-util mcp install`` adds the server to Claude Code, Codex,
+Cursor or Claude Desktop, with an absolute path so that GUI clients find it:
+
+.. code-block:: bash
+
+    gptme-util mcp install --client claude-code
+    gptme-util mcp install --client codex --client cursor
+
+Coding agents get the ``agent`` profile described below and Claude Desktop the default tools; pass
+``--tools`` to choose others. For Claude Code the server is registered for all projects and can be
+turned off per project in ``/mcp``; use ``--scope local`` for the current project only. Running the
+command again updates the executable but keeps the existing tool/profile selection unless you
+pass ``--tools`` explicitly. ``gptme-util mcp uninstall --client ...`` removes it. Only a server
+named ``gptme`` that runs gptme is changed. If you added server arguments such as ``--workspace``
+or ``--log-level``, or launcher options such as ``--with``, ``--python`` or a pinned package
+version, install refuses to overwrite them; update that entry in the client's configuration instead.
+Other entry fields are preserved. Restart Claude Desktop to pick up a change.
+
 **For coding agents.** Claude Code, Codex and Cursor already have a shell and file tools, so
 the default set would only add a second shell that bypasses the host's permission rules. Use the
-``agent`` profile instead, which exposes things they cannot do:
+``agent`` profile instead, which exposes things they cannot do (``mcp install`` does this for you):
 
 .. code-block:: bash
 
