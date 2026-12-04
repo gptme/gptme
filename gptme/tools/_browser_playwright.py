@@ -130,6 +130,21 @@ def _require_provider_context_owner() -> None:
         )
 
 
+def _new_page_in_context(context: BrowserContext) -> Page:
+    """Open a tab and track it when gptme borrows the session context."""
+    page = context.new_page()
+    if (
+        _browser is not None
+        and context is _browser._session_context
+        and not _browser._session_context_owned
+    ):
+        _browser._borrowed_pages = [
+            p for p in _browser._borrowed_pages if not p.is_closed()
+        ]
+        _browser._borrowed_pages.append(page)
+    return page
+
+
 def _create_page(browser: Browser, **context_kwargs) -> _ManagedPage:
     """Create a page, reusing the session context for CDP connections.
 
@@ -169,7 +184,7 @@ def _create_page(browser: Browser, **context_kwargs) -> _ManagedPage:
             _browser._session_context = ctx
             _browser._session_context_owned = not reused_remote_context
         _session_owner = _conversation_key()
-        page = ctx.new_page()
+        page = _new_page_in_context(ctx)
         page.set_default_navigation_timeout(NAVIGATION_TIMEOUT_MS)
         headers = context_kwargs.get("extra_http_headers")
         if headers:
@@ -905,7 +920,7 @@ def _open_page(browser: Browser, url: str) -> str:
         # Page is gone; keep the session and open a new tab in it.
         _drop_current_page_handle()
         try:
-            _current_page = ctx.new_page()
+            _current_page = _new_page_in_context(ctx)
             _current_page.set_extra_http_headers(_OPEN_PAGE_HEADERS)
         except Exception as e:
             _cleanup_failed_page()

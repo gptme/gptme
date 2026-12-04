@@ -11,7 +11,13 @@ from queue import Empty, Queue
 from threading import Event, Lock, Thread
 from typing import Any, Literal, TypeVar, cast
 
-from playwright.sync_api import Browser, BrowserContext, Playwright, sync_playwright
+from playwright.sync_api import (
+    Browser,
+    BrowserContext,
+    Page,
+    Playwright,
+    sync_playwright,
+)
 
 from gptme.config import get_config
 
@@ -279,6 +285,9 @@ class BrowserThread:
         # ours to close.
         self._session_context: BrowserContext | None = None
         self._session_context_owned = True
+        # Tabs gptme opened in a borrowed provider context. Disconnecting does
+        # not close them, so they are closed explicitly before each disconnect.
+        self._borrowed_pages: list[Page] = []
         self.thread = Thread(target=self._run, daemon=True)
         self.thread.start()
         # Wait for browser to be ready
@@ -289,6 +298,20 @@ class BrowserThread:
 
         logger.debug("Browser thread started")
 
+    def _close_borrowed_pages(self) -> None:
+        """Close gptme's tabs in a borrowed context before disconnecting.
+
+        Closing a CDP-connected browser only disconnects, so tabs opened in a
+        provider's default context would otherwise stay open in its session.
+        """
+        pages, self._borrowed_pages = self._borrowed_pages, []
+        for page in pages:
+            try:
+                if not page.is_closed():
+                    page.close()
+            except Exception:
+                logger.debug("Error closing borrowed-context tab during cleanup")
+
     def _run(self):
         playwright: Playwright | None = None
         browser: Browser | None = None
@@ -298,6 +321,7 @@ class BrowserThread:
             if playwright is None:
                 playwright = sync_playwright().start()
             try:
+                self._close_borrowed_pages()
                 if browser is not None:
                     try:
                         browser.close()
@@ -404,6 +428,7 @@ class BrowserThread:
             self.ready.set()  # Prevent hanging in __init__
             raise
         finally:
+            self._close_borrowed_pages()
             # Close session context before browser. A context borrowed from a
             # remote provider belongs to that provider, so only drop the handle.
             if self._session_context is not None:
