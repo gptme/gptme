@@ -13,6 +13,15 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from ._credential_shells import (
+    CSH_SHELLS,
+    csh_options,
+    csh_set_prints,
+    fish_command_words,
+    fish_read_traces,
+    fish_set_prints,
+)
+
 if TYPE_CHECKING:
     from tree_sitter import Node
 
@@ -40,7 +49,7 @@ _TIMEOUT_DURATION = re.compile(r"(?:\+?[.0-9][0-9A-Za-z.]*|inf(?:inity)?)")
 _REASON = "Credential output blocked: shell tracing or variable-value dump."
 _UNKNOWN_OPTION_REASON = (
     "Credential output blocked: cannot tell what a command runner would run "
-    "(unknown or ambiguous long option). Spell the option out."
+    "(unknown option or ambiguous long option). Spell the option out."
 )
 _UNPARSED_REASON = (
     "Credential output blocked: cannot tell what su/runuser/watch/parallel would "
@@ -195,6 +204,10 @@ _STRING_WRAPPERS = {"script", "flock"}
 # `sudo -k`/`-K` only clear cached credentials; they still run a following
 # command, so they are flags rather than no-run options. With no command the
 # unwrap yields nothing and `sudo -k` stays allowed.
+# Wrappers whose every short option is known. Any other letter is an invalid
+# option: util-linux unshare's namespace options take a file only in long form
+# (`--mount=FILE`), so `unshare -m/run/l env` is an error, not `-m` plus `-l`.
+_WRAPPER_SHORT_OPTIONS = {"unshare": frozenset("fhVmuinpCTUrRwSGcl")}
 _WRAPPER_NO_RUN_FLAGS: dict[str, set[str]] = {
     "command": {"v", "V"},
     "sudo": {"e", "l", "v", "V"},
@@ -356,6 +369,8 @@ def _wrapper_command_index(name: str, args: list[str]) -> int | None:
         for pos, letter in enumerate(arg[1:], start=1):
             if letter in no_run:
                 return None
+            if letter not in _WRAPPER_SHORT_OPTIONS.get(name, letter):
+                return _UNKNOWN_OPTION
             if name == "xargs" and letter in "eil":
                 break  # optional value consumes the rest of the word, if any
             if f"-{letter}" in value_options:
@@ -1051,6 +1066,8 @@ def _shell_options(name: str, args: list[str]) -> tuple[bool, list[str], bool | 
     if name == "fish":
         scripts, reads_stdin = _fish_options(args)
         return False, scripts, reads_stdin
+    if name in CSH_SHELLS:
+        return csh_options(args, _is_stdin_operand)
     i = 0
     command_string = False
     stdin_mode = False
@@ -1426,6 +1443,11 @@ def _child_stdin(node: "Node", piped: bool) -> list[tuple["Node", bool]]:
     return [(c, piped) for c in children]
 
 
+def _plain_name(name: str) -> bool:
+    """A literal variable name that does not look like a secret."""
+    return bool(_IDENTIFIER.fullmatch(name)) and not _SECRET_NAME.search(name)
+
+
 def _command_reason(
     words: list[str], depth: int, shell: str, piped: bool = False
 ) -> str | None:
@@ -1466,6 +1488,12 @@ def _command_reason(
             )
             else _REASON
         )
+    if name == "set" and shell == "fish":
+        return _REASON if fish_set_prints(args, _plain_name) else None
+    if name == "read" and shell == "fish" and fish_read_traces(args):
+        return _REASON
+    if shell in CSH_SHELLS and name in {"set", "setenv", "@"}:
+        return _REASON if csh_set_prints(name, args) else None
     if name == "set" and not args:
         return _REASON
     if name == "eval" and args:
@@ -1876,6 +1904,9 @@ def credential_output_reason(
                 return _REASON
         if node.type in {"command", "declaration_command"}:
             raw_words = _command_words_only(_words(node))
+            if shell == "fish":
+                glued = source[node.end_byte : node.end_byte + 1] == b"("
+                raw_words = fish_command_words(raw_words, _ASSIGNMENT, glued)
             # env assignments are words rather than variable_assignment nodes.
             if raw_words and PurePosixPath(raw_words[0]).name == "env":
                 if any(arg.startswith("BASH_XTRACEFD=") for arg in raw_words[1:]):
