@@ -34,6 +34,11 @@ make typecheck      # mypy
 make lint           # ruff + other checks
 ```
 
+PR CI skips `slow` tests; the merge queue and nightly run them. Mark a test
+`@pytest.mark.slow` if it spawns real processes, kernels, browsers, servers or
+terminals, or takes about a second or more. Run with
+`GPTME_UNMARKED_SLOW_SECONDS=1` to list unmarked tests over that budget.
+
 ## Project Structure
 
 Key directories:

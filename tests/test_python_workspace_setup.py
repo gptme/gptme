@@ -74,6 +74,7 @@ def test_sandbox_receives_session_workspace(directories: tuple[Path, Path]) -> N
     assert Path.cwd() == host
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("has_ipykernel", [True, False])
 def test_relative_active_venv_is_preserved_at_kernel_launch(
     directories: tuple[Path, Path],
@@ -117,6 +118,7 @@ def test_relative_active_venv_is_preserved_at_kernel_launch(
             backend.shutdown()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("relative_active_env", [False, True])
 def test_kernel_starts_in_session_workspace(
     directories: tuple[Path, Path],

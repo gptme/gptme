@@ -226,6 +226,7 @@ async def test_turn_has_no_blinks_or_jumps(app_factory, scenario):
     assert not problems, describe(frames, problems)
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_prompt_queued_during_tool_waits_below_it_then_joins(
     app_factory, tmp_path
@@ -297,6 +298,7 @@ async def test_prompt_queued_during_tool_waits_below_it_then_joins(
     assert not problems, describe(frames, problems)
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_multiline_submit_does_not_jump(app_factory):
     """Submitting clears (and shrinks) a multi-line input box; the chat must
@@ -320,6 +322,7 @@ async def test_multiline_submit_does_not_jump(app_factory):
     assert not problems, describe(frames, problems)
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_live_turn_is_grouped_without_blinks(app_factory):
     """Two steps live: one agent block (name once, results under their step),
@@ -349,6 +352,7 @@ async def test_live_turn_is_grouped_without_blinks(app_factory):
     assert not problems, describe(frames, problems)
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_live_results_go_under_their_calls_without_blinks(
     app_factory, monkeypatch

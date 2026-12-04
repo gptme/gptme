@@ -121,6 +121,7 @@ async def test_child_back_preserves_parent_editor_and_widget_identity(
             app.generating = False
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inline", [False, True], ids=["fullscreen", "inline"])
 async def test_locked_child_renders_complete_code_without_loading_manager(

@@ -1641,6 +1641,7 @@ def test_manual_rerun_after_interrupt_continues_once(
     assert not session.pending_tools
 
 
+@pytest.mark.slow
 def test_a2a_turn_leaving_approvals_does_not_block_webui_step(
     v2_conv, client, monkeypatch
 ):

@@ -93,6 +93,7 @@ def live_browser(monkeypatch: pytest.MonkeyPatch) -> Iterator[bt.BrowserThread]:
         set_session_allow_hosts(None)
 
 
+@pytest.mark.slow
 def test_public_direct_navigation_retains_live_auth(
     auth_server: tuple[str, list[tuple[str, str, str]]],
     live_browser: bt.BrowserThread,
@@ -118,6 +119,7 @@ def test_public_direct_navigation_retains_live_auth(
     assert live_browser.execute(state) is None
 
 
+@pytest.mark.slow
 def test_public_navigation_keeps_origin_isolation_and_host_policy(
     auth_server: tuple[str, list[tuple[str, str, str]]],
     live_browser: bt.BrowserThread,
@@ -141,6 +143,7 @@ def test_public_navigation_keeps_origin_isolation_and_host_policy(
     assert "fixture_auth=live" in requests[-1][2]
 
 
+@pytest.mark.slow
 def test_public_restart_drops_unsaved_live_auth(
     auth_server: tuple[str, list[tuple[str, str, str]]],
     live_browser: bt.BrowserThread,
@@ -161,6 +164,7 @@ def test_public_restart_drops_unsaved_live_auth(
         replacement.stop()
 
 
+@pytest.mark.slow
 def test_public_explicit_load_replaces_live_auth(
     auth_server: tuple[str, list[tuple[str, str, str]]],
     live_browser: bt.BrowserThread,
@@ -189,6 +193,7 @@ def test_public_explicit_load_replaces_live_auth(
     assert requests[-1][2] == ""
 
 
+@pytest.mark.slow
 def test_public_navigation_failure_discards_owned_context(
     auth_server: tuple[str, list[tuple[str, str, str]]],
     live_browser: bt.BrowserThread,
@@ -238,6 +243,7 @@ def polling_server() -> Iterator[str]:
         thread.join()
 
 
+@pytest.mark.slow
 def test_read_url_returns_page_that_never_reaches_network_idle(
     polling_server: str,
     live_browser: bt.BrowserThread,
@@ -295,6 +301,7 @@ def stalled_load_server() -> Iterator[str]:
         thread.join()
 
 
+@pytest.mark.slow
 def test_read_url_stops_waiting_for_a_stalled_load_before_worker_timeout(
     stalled_load_server: str,
     live_browser: bt.BrowserThread,

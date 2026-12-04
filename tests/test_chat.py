@@ -1499,6 +1499,7 @@ def test_interactive_does_not_swallow_tool_httpx_errors():
         )
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("transport", ["httpx", "httpx2"])
 def test_step_marks_httpx_from_reply_as_provider_error(transport):
     """Both SDK transports are recoverable only at the provider boundary."""

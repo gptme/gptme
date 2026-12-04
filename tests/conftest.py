@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 import requests
+import slow_budget
 
 # Hook implementation lives in its own module so the regression test can load
 # the exact shipped code via `-p retry_compat` instead of a copy.
@@ -162,6 +163,9 @@ def pytest_configure(config):
         "markers",
         "requires_api: mark test as requiring an API key",
     )
+    # Lists unmarked slow tests when GPTME_UNMARKED_SLOW_SECONDS is set (#5622).
+    if not config.pluginmanager.is_registered(slow_budget):
+        config.pluginmanager.register(slow_budget, "slow_budget")
     # Disable pre-commit checks during tests to avoid interference
     os.environ["GPTME_CHECK"] = "false"
     # Disable chat history context during tests for predictable prompts

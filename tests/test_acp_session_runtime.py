@@ -2084,6 +2084,7 @@ def test_cancelled_start_keeps_a_waiting_start_alive(monkeypatch, tmp_path):
     asyncio.run(_scenario())
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(20)
 def test_cancelled_start_release_cannot_interleave_loop_finally(monkeypatch, tmp_path):
     """The caller-side release and the loop-side ``finally`` are serialized.
@@ -2281,6 +2282,7 @@ def test_start_after_failed_start_reaches_a_live_session(monkeypatch, tmp_path):
     assert runtime._loop_thread is not None and runtime._loop_thread.is_alive()
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(
     sys.platform == "win32", reason="needs POSIX signals and os.WNOHANG"
 )

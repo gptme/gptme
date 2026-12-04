@@ -200,6 +200,7 @@ def test_version_verbose(runner: CliRunner):
     assert __version__ in result.output
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(sys.platform == "win32", reason="cannot remove an active cwd")
 @pytest.mark.parametrize("extra_args", [(), ("--profile",)], ids=["plain", "profile"])
 def test_cli_reports_removed_cwd_with_explicit_workspace(
@@ -366,6 +367,7 @@ def test_no_workspace_and_context_mutually_exclusive(runner):
     assert "mutually exclusive" in result.output
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(os.name == "nt", reason="SIGALRM-based pipe guard is POSIX-only")
 def test_read_stdin_open_pipe_without_data_returns_empty(monkeypatch):
     """An idle pipe should not block forever waiting for stdin bytes."""
@@ -1524,6 +1526,7 @@ def test_fileblock(args: list[str], runner: CliRunner):
     assert content == 'print("hello world")\n'
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(30)
 def test_shell(args: list[str], runner: CliRunner):
     args.append("/shell echo 'yes'")

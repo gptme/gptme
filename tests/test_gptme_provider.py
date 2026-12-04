@@ -560,6 +560,7 @@ def _mock_device_flow_responses(
     return auth_resp, tok_resp
 
 
+@pytest.mark.slow
 def test_device_flow_authenticate_custom_server_no_base_url():
     """Custom server tokens must NOT store base_url; routing relies on server_url+/v1."""
     from gptme.llm.llm_gptme import device_flow_authenticate
@@ -579,6 +580,7 @@ def test_device_flow_authenticate_custom_server_no_base_url():
     assert result["server_url"] == custom_url
 
 
+@pytest.mark.slow
 def test_device_flow_authenticate_default_server_has_base_url():
     """Default Supabase tokens SHOULD store explicit base_url for edge fn routing."""
     from gptme.llm.llm_gptme import (

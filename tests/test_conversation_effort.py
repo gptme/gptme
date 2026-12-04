@@ -68,6 +68,7 @@ def test_subscription_effort_and_metadata_use_conversation_choice():
     assert _codex_model_and_effort("gpt-6.1-sol:low") == ("gpt-6.1-sol", "low")
 
 
+@pytest.mark.slow
 def test_step_persists_effort_and_default_and_rejects_model_switch(client):
     from unittest.mock import patch
 
@@ -148,6 +149,7 @@ def test_step_persists_effort_and_default_and_rejects_model_switch(client):
         )
 
 
+@pytest.mark.slow
 def test_null_step_effort_keeps_saved_choice(client):
     from unittest.mock import patch
 
@@ -643,6 +645,7 @@ def _saved_effort(client, cid: str) -> str:
     ]
 
 
+@pytest.mark.slow
 def test_model_only_switch_keeps_compatible_effort(client):
     from unittest.mock import patch
 
@@ -690,6 +693,7 @@ def test_model_switch_with_explicit_unsupported_effort_still_rejected(client):
     assert _saved_effort(client, cid) == "low"
 
 
+@pytest.mark.slow
 def test_model_only_switch_event_reports_model_and_effort_reset(client):
     from unittest.mock import patch
 
@@ -752,6 +756,7 @@ def test_model_only_switch_to_unresolvable_model_still_rejected(client):
     assert saved["reasoning_effort"] == "low"
 
 
+@pytest.mark.slow
 def test_acp_model_only_switch_keeps_saved_effort(client):
     from unittest.mock import MagicMock, patch
 
@@ -784,6 +789,7 @@ def test_acp_model_only_switch_keeps_saved_effort(client):
     assert saved["model"] == "openai/o4-mini"
 
 
+@pytest.mark.slow
 def test_acp_step_with_inherited_effort_succeeds(client):
     """A later ACP step must not 400 on the effort a previous step left saved."""
     from unittest.mock import MagicMock, patch
@@ -812,6 +818,7 @@ def test_acp_step_with_inherited_effort_succeeds(client):
     assert _saved_effort(client, cid) == "low"
 
 
+@pytest.mark.slow
 def test_acp_model_only_switch_clears_unrepresentable_effort(client):
     """A switch to a model that cannot carry the effort must not save the pair."""
     from unittest.mock import MagicMock, patch
@@ -843,6 +850,7 @@ def test_acp_model_only_switch_clears_unrepresentable_effort(client):
     assert saved["model"] == "openai/gpt-4o"
 
 
+@pytest.mark.slow
 def test_acp_step_without_model_keeps_effort_on_server_default(client, monkeypatch):
     """An ACP step must not clear the saved effort based on the server default.
 

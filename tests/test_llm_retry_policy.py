@@ -305,6 +305,7 @@ def test_reply_does_not_tag_generation_pre_hook_errors(monkeypatch):
     assert not is_provider_error(ei.value)
 
 
+@pytest.mark.slow
 def test_reply_tags_provider_call_errors(monkeypatch):
     """httpx/SDK errors from the provider call after hooks are recoverable."""
     import httpx

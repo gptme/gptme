@@ -233,6 +233,7 @@ def test_get_compacted_name_edge_cases():
     assert re.match(r"^test-before-compaction-compacted-\d{8}-\d{6}$", name)
 
 
+@pytest.mark.slow
 def test_get_compacted_name_uniqueness():
     """Test that multiple calls produce unique compacted names."""
     name1 = _get_compacted_name("my-conversation")
@@ -5430,6 +5431,7 @@ def test_bound_summarize_input_large_checkpoint_keeps_system_prompt():
     assert out[-1].content == "newest progress"
 
 
+@pytest.mark.slow
 def test_bound_summarize_input_recomputes_checkpoint_after_clipping_head():
     """Space freed from an oversized head must be available to the checkpoint."""
     from gptme.tools.autocompact.resume import (

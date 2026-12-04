@@ -46,6 +46,7 @@ def test_echo(shell):
     assert ret == 0
 
 
+@pytest.mark.slow
 def test_echo_multiline(shell):
     # Test multiline and trailing + leading whitespace
     ret, out, err = shell.run("echo 'Line 1  \n  Line 2'")
@@ -162,6 +163,7 @@ multiline command"
     assert len(commands) == 1
 
 
+@pytest.mark.slow
 def test_heredoc_complex(shell):
     # Test nested heredocs
     ret, out, err = shell.run(
@@ -193,6 +195,7 @@ EOF
     assert ret == 0
 
 
+@pytest.mark.slow
 def test_heredoc_quoted_delimiters(shell):
     # Test heredoc with single-quoted delimiter
     ret, out, err = shell.run(
@@ -227,6 +230,7 @@ EOF"""
     assert ret == 0
 
 
+@pytest.mark.slow
 def test_heredoc_quoted_delimiters_with_spaces(shell):
     # Test heredoc with space before single-quoted delimiter
     ret, out, err = shell.run(
@@ -467,6 +471,7 @@ def test_split_commands_bashlex_gaps_run_as_single_command():
         assert split_commands(script) == [script], script
 
 
+@pytest.mark.slow
 def test_split_commands_bashlex_gaps_execute(shell):
     """The constructs bashlex rejects actually run in the persistent shell."""
     ret, out, _ = shell.run("[[ -f /etc/hostname ]] && echo cond-ok", output=False)
@@ -1546,6 +1551,7 @@ EOF"""
     # assert err.strip() == ""
 
 
+@pytest.mark.slow
 def test_pipe_with_stdin_consuming_command(shell):
     """Test that piping commands that consume stdin doesn't hang (issue #684).
 
@@ -1668,6 +1674,7 @@ def test_top_level_return_does_not_skip_completion(shell, command):
     )
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(os.name == "nt", reason="POSIX bubblewrap sandbox")
 def test_shell_starts_with_sandbox_private_tmp():
     """Exercise real startup and command transport with host /tmp hidden."""
@@ -1718,6 +1725,7 @@ with tempfile.NamedTemporaryFile(dir='/tmp') as host_file:
     assert result.returncode == 0, (result.stdout, result.stderr)
 
 
+@pytest.mark.slow
 def test_pipe_with_stderr_redirect(shell):
     """Test that piping commands with stderr redirects doesn't hang (issue #684).
 
@@ -1769,6 +1777,7 @@ else:
     assert "stderr output" in stdout
 
 
+@pytest.mark.slow
 def test_grep_with_alternation(shell):
     """Test that grep with alternation patterns (using \\| ) works correctly.
 
@@ -1797,6 +1806,7 @@ def test_grep_with_alternation(shell):
     shell.run(f"rm {test_file}")
 
 
+@pytest.mark.slow
 def test_compound_operators_without_pipe(shell):
     """Test that commands with compound operators (&&, ||, ;) work correctly.
 
@@ -2402,6 +2412,7 @@ def test_shell_context_local_cwd_does_not_change_process_cwd(tmp_path):
         shell_module._workspace_cwd.reset(cwd_token)
 
 
+@pytest.mark.slow
 def test_shell_tracks_cwd_changed_by_compound_command(tmp_path):
     """A successful compound command must refresh the persistent shell cwd."""
     original_cwd = Path.cwd()
@@ -2462,6 +2473,7 @@ def test_shell_tracks_cwd_changed_by_compound_command(tmp_path):
         os.chdir(original_cwd)
 
 
+@pytest.mark.slow
 def test_shell_forgets_cwd_when_marker_is_lost(tmp_path):
     """Timeout/cap termination must not leave stale cwd validation state."""
     original_cwd = Path.cwd()
@@ -2643,6 +2655,7 @@ def test_check_workspace_config_no_hint_without_subagent(tmp_path, loaded):
         _hinted_workspaces.discard(str(tmp_path.resolve()))
 
 
+@pytest.mark.slow
 def test_workspace_hint_shown_once_across_commands(tmp_path, subagent_tools):
     """Repeated cds into the same workspace only show the hint the first time."""
     from gptme.tools.shell import _hinted_workspaces, execute_shell
@@ -2837,6 +2850,7 @@ def test_workspace_hint_follows_shell_cwd_when_process_chdir_is_skipped(
         _hinted_workspaces.discard(str(tmp_path.resolve()))
 
 
+@pytest.mark.slow
 def test_shell_bare_cd_updates_working_directory(tmp_path):
     """A bare ``cd`` should update cwd to HOME, not leave stale state behind."""
     original_cwd = os.getcwd()
@@ -2949,6 +2963,7 @@ def test_windows_reader_does_not_replace_unreaped_shell(monkeypatch):
     restart.assert_not_called()
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(10)
 @pytest.mark.parametrize("closed_fd", [10, 11], ids=["stdout", "stderr"])
 def test_windows_reader_recovers_when_one_pipe_eof(monkeypatch, closed_fd):
@@ -2998,6 +3013,7 @@ def test_windows_reader_recovers_when_one_pipe_eof(monkeypatch, closed_fd):
     restart.assert_called_once_with()
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(30)
 @pytest.mark.parametrize(
     ("cmd", "code"), [("exit", 0), ("exit 3", 3), ("false || exit 1", 1)]
@@ -3029,6 +3045,7 @@ def test_shell_exit_returns_promptly_and_restarts(cmd, code):
         shell.close()
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(30)
 def test_shell_exit_drains_both_output_pipes():
     """An EOF on one pipe must not discard delayed output from the other."""
@@ -3051,6 +3068,7 @@ def test_shell_exit_drains_both_output_pipes():
         shell.close()
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(30)
 def test_closing_output_pipe_restart_tolerates_slow_reap():
     """A failed post-kill wait must not escape the shell recovery path."""
@@ -3081,6 +3099,7 @@ def test_closing_output_pipe_restart_tolerates_slow_reap():
         shell.close()
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(30)
 def test_closing_output_pipe_does_not_replace_unreaped_shell():
     """Do not lose the process handle or late diagnostics after failed reaping."""
@@ -3127,6 +3146,7 @@ def test_closing_output_pipe_does_not_replace_unreaped_shell():
         shell.close()
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(30)
 def test_closing_output_pipe_restarts_broken_shell():
     """A live shell with a permanently closed output pipe must be replaced."""
@@ -3149,6 +3169,7 @@ def test_closing_output_pipe_restarts_broken_shell():
         shell.close()
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(30)
 def test_run_tail_flush_uses_pre_restart_decoders(monkeypatch):
     """A mid-read shell restart must not break the final UTF-8 tail flush.

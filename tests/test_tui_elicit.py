@@ -229,6 +229,7 @@ async def test_interrupt_cancels_pending_dialog(tmp_path):
         assert box["r"].cancelled
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_form_runs_fields_through_dialogs(tmp_path):
     app = _app(tmp_path)

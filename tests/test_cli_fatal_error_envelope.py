@@ -1056,6 +1056,7 @@ def test_lock_refusal_does_not_append_to_conversation_log(
     assert log_file.read_text() == original_content
 
 
+@pytest.mark.slow
 def test_lock_refusal_with_live_holder_leaves_conversation_log_untouched(
     tmp_path: Path,
 ) -> None:

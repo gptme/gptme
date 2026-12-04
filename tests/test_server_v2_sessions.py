@@ -240,6 +240,7 @@ class TestInterruptNonexistentConversation:
 class TestStepEndpoint:
     """Test POST /api/v2/conversations/<id>/step validation."""
 
+    @pytest.mark.slow
     @pytest.mark.parametrize("peer_session", [False, True])
     def test_step_supersedes_unanswered_approvals(
         self, conv, client: FlaskClient, peer_session

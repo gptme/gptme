@@ -60,6 +60,7 @@ def test_telemetry_imports_lazy():
     subprocess.check_call([sys.executable, "-c", code])
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     ("content_setting", "context_override"),
     [

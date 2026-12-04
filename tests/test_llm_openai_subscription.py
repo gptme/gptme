@@ -849,6 +849,7 @@ def test_stream_records_reasoning_tokens_and_effort():
     assert metadata["reasoning_effort"] == "medium"
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(10)
 def test_stalled_callback_connection_cannot_bypass_deadline():
     """An accepted socket that never sends HTTP must not hang past the OAuth timeout."""
