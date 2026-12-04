@@ -212,6 +212,25 @@ def recovery_scope() -> Iterator[RecoveryBudget]:
         _budget.reset(token)
 
 
+@contextmanager
+def independent_recovery_scope() -> Iterator[None]:
+    """Give an auxiliary reply its own allowance instead of the enclosing one.
+
+    A GENERATION_PRE hook that makes its own LLM call (the context selector)
+    runs inside the main request's ``recovery_scope``. Without this, its send
+    counts as one of the main request's attempts, so with
+    ``GPTME_LLM_MAX_RETRIES=1`` the main request is never sent. The generation
+    gate (Stop) still applies.
+    """
+    budget_token = _budget.set(None)
+    recovering_token = _recovering.set(False)
+    try:
+        yield
+    finally:
+        _recovering.reset(recovering_token)
+        _budget.reset(budget_token)
+
+
 def recovery_remaining_seconds() -> float | None:
     """Remaining monotonic allowance for adapters to cap their network timeout."""
     budget = get_recovery_budget()

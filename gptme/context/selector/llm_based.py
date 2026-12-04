@@ -78,16 +78,20 @@ class LLMSelector(ContextSelector):
 
         # Call LLM
         from ...llm import reply  # fmt: skip
+        from ...llm.recovery import independent_recovery_scope
 
         start = time.monotonic()
-        response = reply(
-            messages=messages,
-            model=self.config.llm_model,
-            workspace=None,  # Context selection doesn't need context discovery (would be circular)
-            max_tokens=self.config.max_tokens,
-            max_input_bytes=self.config.max_input_bytes,
-            max_provider_requests=self.config.max_provider_requests,
-        )
+        # This call runs inside the main request's GENERATION_PRE hooks; keep
+        # it from spending that request's retry budget (#5192 item 13).
+        with independent_recovery_scope():
+            response = reply(
+                messages=messages,
+                model=self.config.llm_model,
+                workspace=None,  # Context selection doesn't need context discovery (would be circular)
+                max_tokens=self.config.max_tokens,
+                max_input_bytes=self.config.max_input_bytes,
+                max_provider_requests=self.config.max_provider_requests,
+            )
         duration = time.monotonic() - start
 
         logger.debug(f"LLM selection took {duration:.2f}s")
