@@ -296,9 +296,14 @@ def test_owned_context_cleanup_unchanged(monkeypatch: pytest.MonkeyPatch) -> Non
     assert not provider_context.page.closed
 
 
-def test_borrowed_context_tab_closed_before_reconnect(
+def test_borrowed_context_tab_closed_before_live_connection_relaunch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A page-level error can relaunch while the CDP connection is still live.
+
+    This is not a transport-loss simulation: unreachable tabs after a dropped
+    websocket cannot be closed through stale Playwright handles.
+    """
     thread, _, provider_context = _start_cdp_thread(monkeypatch, borrowed=True)
     page = thread.execute(bp._create_page).page
     calls = 0
@@ -317,6 +322,51 @@ def test_borrowed_context_tab_closed_before_reconnect(
     finally:
         thread.stop()
     assert not provider_context.closed
+
+
+@pytest.mark.parametrize("cleanup", ["stop", "restart", "relaunch"])
+def test_borrowed_replacement_tab_closed(
+    monkeypatch: pytest.MonkeyPatch, cleanup: str
+) -> None:
+    thread, _, context = _start_cdp_thread(monkeypatch, borrowed=True)
+    monkeypatch.setattr(bp, "_validate_page_url", lambda _url: None)
+    monkeypatch.setattr(bp, "_page_snapshot", lambda: "opened")
+    first = thread.execute(bp._create_page).page
+    monkeypatch.setattr(bp, "_current_page", first)
+
+    def fail_navigation(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("Navigation failed")
+
+    monkeypatch.setattr(first, "goto", fail_navigation)
+    replacement = _FakePage()
+    try:
+        with pytest.raises(RuntimeError, match="Failed to navigate"):
+            thread.execute(
+                lambda _browser: bp._goto_and_snapshot("https://example.com/")
+            )
+        assert first.is_closed()
+        monkeypatch.setattr(context, "new_page", lambda: replacement)
+        assert thread.execute(bp._open_page, "https://example.com/") == "opened"
+        assert not replacement.is_closed()
+        if cleanup == "restart":
+            bp._restart_browser()
+        elif cleanup == "relaunch":
+            calls = 0
+
+            def read(_browser: "Browser") -> str:
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise RuntimeError("Target closed")
+                return "reconnected"
+
+            assert thread.execute(read) == "reconnected"
+        else:
+            thread.stop()
+        assert replacement.is_closed()
+        assert not context.closed
+    finally:
+        thread.stop()
 
 
 @pytest.fixture
@@ -409,6 +459,9 @@ def test_hosted_navigation_cleanup_keeps_owner_lease(
     monkeypatch.setattr(context, "new_page", lambda: fresh_page)
     assert bp._open_page(browser, "https://example.com/") == "opened"
     assert bp._current_page is fresh_page
+    bt.BrowserThread._close_borrowed_pages(thread)
+    assert fresh_page.is_closed()
+    assert not context.closed
 
 
 def test_cdp_workspace_endpoint_cannot_inherit_process_opt_in(

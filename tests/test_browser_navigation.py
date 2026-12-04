@@ -111,7 +111,11 @@ def test_shared_cdp_context_is_not_owned_by_page(
     page.is_closed.return_value = False
     page.url = "https://example.com/account"
     monkeypatch.setattr(
-        pw, "_browser", SimpleNamespace(cdp_url="fixture", _session_context=context)
+        pw,
+        "_browser",
+        SimpleNamespace(
+            cdp_url="fixture", _session_context=context, _session_context_owned=True
+        ),
     )
     pw._open_page(browser, "https://example.com/login")
     pw._open_page(browser, "https://example.com/account")
