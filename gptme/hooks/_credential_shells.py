@@ -223,6 +223,24 @@ def fish_binds_trace(source: str) -> bool:
             words = shlex.split(match.group(1))
         except ValueError:
             words = match.group(1).split()
+        # Normalize attached option arguments before checking the binding.
+        # fish accepts both `--argument-names=NAME` (also abbreviated) and
+        # `-aNAME`; otherwise the name stays hidden in an option token.
+        normalized: list[str] = []
+        for word in words:
+            option, equals, value = word.partition("=")
+            if (
+                equals
+                and option.startswith("--")
+                and len(option) > 2
+                and "--argument-names".startswith(option)
+            ):
+                normalized.extend([option, value])
+            elif word.startswith("-a") and len(word) > 2:
+                normalized.extend(["-a", word[2:]])
+            else:
+                normalized.append(word)
+        words = normalized
         # `-a` and its long spelling take every following word as a name;
         # short flags may be combined (`-da`) and long ones abbreviated.
         names_arguments = any(
