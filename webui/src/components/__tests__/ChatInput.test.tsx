@@ -7,6 +7,7 @@ import { ChatInput } from '../ChatInput';
 import { AttachmentUploadError } from '@/utils/api';
 import type { ModelInfo } from '@/hooks/useModels';
 import type { PendingElicitation } from '@/stores/conversations';
+import { composerDraftKey } from '@/utils/composerDraft';
 
 const mockUploadFiles = jest.fn();
 
@@ -777,6 +778,41 @@ describe('Model selector (gptme#3440)', () => {
     rerender(<ChatInput {...props} />);
     expect(screen.getByRole('combobox', { name: /^Reasoning effort/ })).toBeEnabled();
   });
+
+  it.each([true, false])(
+    'does not submit a saved effort with an unknown home model (loading=%s)',
+    async (loading) => {
+      mockModelsLoading = loading;
+      const key =
+        composerDraftKey({
+          baseUrl: 'http://localhost:5700',
+          authToken: null,
+          useAuthToken: false,
+        }) + '-effort';
+      localStorage.setItem(key, 'high');
+      const onSend = jest.fn();
+      try {
+        render(<ChatInput onSend={onSend} autoFocus$={observable(false)} />, {
+          wrapper: TooltipProvider,
+        });
+
+        expect(screen.getByRole('combobox', { name: 'Reasoning effort: default' })).toBeDisabled();
+        fireEvent.change(screen.getByRole('textbox', { name: 'Chat message' }), {
+          target: { value: 'Use the server default' },
+        });
+        fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+        await waitFor(() =>
+          expect(onSend).toHaveBeenCalledWith(
+            'Use the server default',
+            expect.objectContaining({ model: undefined, reasoningEffort: undefined })
+          )
+        );
+        expect(localStorage.getItem(key)).toBe('high');
+      } finally {
+        localStorage.removeItem(key);
+      }
+    }
+  );
 
   it('shows a configured home model while the catalog is loading', () => {
     mockModelsLoading = true;

@@ -889,13 +889,18 @@ export const ChatInput: FC<Props> = ({
     (m) => m.id === effectiveModel
   )?.reasoning_effort_levels;
   const effortLevels = modelEffortLevels || [];
-  const requestedEffort = effortDraft
-    ? effortDraft === 'default'
-      ? ''
+  // Keep the draft for a known model, but do not show or submit an override
+  // for a new chat whose inherited model is unknown.
+  const requestedEffort =
+    !conversationId && !effectiveModel
+      ? undefined
       : effortDraft
-    : chatConfig
-      ? chatConfig.chat?.reasoning_effort || ''
-      : undefined;
+        ? effortDraft === 'default'
+          ? ''
+          : effortDraft
+        : chatConfig
+          ? chatConfig.chat?.reasoning_effort || ''
+          : undefined;
   // An unresolved/failed config is not an explicit Default selection. Omit the
   // override so admission retains the saved effort rather than resetting it.
   const effortIncompatible =
