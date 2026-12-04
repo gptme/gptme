@@ -859,7 +859,7 @@ helping the assistant understand context across conversation boundaries.</p>
 </dd>
 </dl>
 <p>Example output (interactive=True, model=’claude-sonnet-5-5’):</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261204+f82f01592, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261204+18cd8032f, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
 You are designed to help users with programming tasks, such as writing code, debugging, and learning new concepts.
 You can run code, execute terminal commands, and access the filesystem on the local machine.
 You will help the user with writing code, either from scratch or in existing projects.
@@ -899,7 +899,7 @@ Do not end with an offer to elaborate ("I can give you a patch if you want") or 
 Ask a clarifying question only when the request is genuinely ambiguous and you cannot proceed without the answer.
 </pre></div>
 </div>
-<p>Tokens: 550</p>
+<p>Tokens: 551</p>
 </dd></dl>
 
 <dl class="py function">
@@ -968,7 +968,7 @@ per OpenAI best practices for function calling:
 <p>For text-based formats (markdown/xml), examples are kept even for reasoning models,
 since they serve as documentation in the system prompt rather than few-shot examples.</p>
 </div></blockquote>
-<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x70128241a0c0&gt;, tool_format=’markdown’):</p>
+<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7fc1c21d60c0&gt;, tool_format=’markdown’):</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># Tools Overview</span>
 
 <span class="gu">## append</span>
@@ -1187,7 +1187,7 @@ Use the returned log_dir when names collide. Cross-root discovery requires Linux
 procfs access; explicit paths work without discovery.
 Use chats for past conversations, not current context, files or web search.
 
-Call list_chats(), search_chats(query), read_chat(id, start_message=1, full=True) for history; list_peers(workspace=None), send_peer_message(conversation_id, message, branch='main') for peers. Use ipython or this tool's Python block.
+Call list_chats(), search_chats(query), read_chat(id, start_message=1, full=True) for history; list_peers(workspace=None), send_peer_message(conversation_id, message, branch='main') for peers, through ipython.
 
 <span class="gu">### Examples</span>
 
@@ -1195,8 +1195,8 @@ Call list_chats(), search_chats(query), read_chat(id, start_message=1, full=True
 
 <span class="k">&gt; </span><span class="ge">User: Can you find any mentions of "python" in our past conversations?</span>
 <span class="k">&gt; </span><span class="ge">Assistant: Certainly! I'll search our past conversations for mentions of "python" using the search_chats function.</span>
-<span class="sb">```chats</span>
-<span class="s">search_chats('python')</span>
+<span class="sb">```ipython</span>
+<span class="n">search_chats</span><span class="p">(</span><span class="s1">'python'</span><span class="p">)</span>
 <span class="sb">```</span>
 
 <span class="gu">## choice</span>
@@ -3128,7 +3128,7 @@ state or Python libraries.
 <span class="ge">*End of Tools List.*</span>
 </pre></div>
 </div>
-<p>Tokens: 21112</p>
+<p>Tokens: 21106</p>
 </dd></dl>
 
 <dl class="py function">
