@@ -72,7 +72,18 @@ class _FakePage:
 class _FakeContext:
     def __init__(self, *, stall_navigation: bool = False) -> None:
         self.page = _FakePage(stall_navigation=stall_navigation)
+        self.pages = [self.page]
+        self.handlers: dict[str, list[Any]] = {}
         self.closed = False
+
+    def on(self, event: str, handler: Any) -> None:
+        self.handlers.setdefault(event, []).append(handler)
+
+    def add_page(self, page: _FakePage) -> _FakePage:
+        self.pages.append(page)
+        for handler in self.handlers.get("page", []):
+            handler(page)
+        return page
 
     def new_page(self) -> _FakePage:
         return self.page
@@ -337,7 +348,10 @@ def test_borrowed_popup_tabs_closed(monkeypatch: pytest.MonkeyPatch) -> None:
         nested = _FakePage()
         page.emit("popup", popup)
         popup.emit("popup", nested)
-        user_tab = _FakePage()  # the provider user's own tab: never tracked
+        # A provider tab emits the same context event as a gptme popup, but
+        # has no gptme opener. Context-wide tracking would close it wrongly.
+        user_tab = context.add_page(_FakePage())
+        assert user_tab in context.pages
         thread.stop()
         assert page.is_closed()
         assert popup.is_closed()
@@ -346,6 +360,18 @@ def test_borrowed_popup_tabs_closed(monkeypatch: pytest.MonkeyPatch) -> None:
         assert not context.closed
     finally:
         thread.stop()
+
+
+def test_popup_after_browser_detach_is_not_tracked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = _FakePage()
+    monkeypatch.setattr(bp, "_browser", None)
+
+    bp._track_borrowed_page(cast(Any, page))
+
+    assert page.handlers == {}
+    assert not page.is_closed()
 
 
 @pytest.mark.parametrize("cleanup", ["stop", "restart", "relaunch"])
