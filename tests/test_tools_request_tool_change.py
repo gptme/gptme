@@ -48,29 +48,23 @@ def test_request_tool_change_is_discoverable():
     assert tool in available_tools
 
 
-@patch("gptme.tools.request_tool_change.get_available_tools")
-def test_request_tool_change_reads_fenced_block_json_body(mock_get_available_tools):
+def test_request_tool_change_reads_fenced_block_json_body(isolated_tools):
     """Markdown/xml blocks carry no kwargs: the fields come from the body (#5192 item 8)."""
-    mock_get_available_tools.return_value = [
-        ToolSpec(name="shell", desc="Run commands")
-    ]
     content = (
         "```request_tool_change\n"
-        '{"change_type": "enable_tool", "tool_name": "made_up_tool", '
+        '{"change_type": "enable_tool", "tool_name": "shell", '
         '"reason": "Need it", "urgency": "low"}\n'
         "```"
     )
-    clear_tools()
-    init_tools(allowlist=["request_tool_change"])
-    try:
-        (tooluse,) = ToolUse.iter_from_content(content)
-    finally:
-        clear_tools()
+    (tooluse,) = ToolUse.iter_from_content(content)
+    with _patch_available([_FAKE_SHELL, tool]):
+        result = execute_request_tool_change(
+            tooluse.content, tooluse.args, tooluse.kwargs
+        )
 
-    result = execute_request_tool_change(tooluse.content, tooluse.args, tooluse.kwargs)
-
-    # Reached tool validation, so all four fields were read from the body.
-    assert result.content == "request_tool_change: unknown tool 'made_up_tool'"
+    # Success requires all four fields to pass validation before enabling shell.
+    assert result.content == "Tool 'shell' has been enabled for this session."
+    assert has_tool("shell")
 
 
 @pytest.mark.parametrize("body", ["not json", '["enable_tool"]'])
