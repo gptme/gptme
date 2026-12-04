@@ -1990,6 +1990,120 @@ def test_tools_unknown_hint_fails_cli_validation(runner: CliRunner):
 
 
 @pytest.mark.parametrize(
+    ("tool_args", "tool_env", "expected"),
+    [
+        pytest.param(
+            ["--tools", "read,hashline_edit"],
+            None,
+            ["read", "hashline_edit"],
+            id="explicit",
+        ),
+        pytest.param(
+            ["--tools", "+hashline_edit,read"],
+            None,
+            ["hashline_edit", "read"],
+            id="additive",
+        ),
+        pytest.param(
+            [],
+            "hashline_edit,read",
+            ["hashline_edit", "read"],
+            id="environment",
+        ),
+        pytest.param(
+            [],
+            "hashline_*,read,hashline_edit",
+            ["hashline_edit", "read"],
+            id="environment-glob",
+        ),
+        pytest.param(["--tools", "hashline_edit"], None, None, id="missing-companion"),
+        pytest.param(["--tools", "read"], None, ["read"], id="read-alone"),
+    ],
+)
+def test_startup_allowlist_with_tool_companions(
+    runner: CliRunner,
+    args: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tool_args: list[str],
+    tool_env: str | None,
+    expected: list[str] | None,
+) -> None:
+    from gptme.config.chat import ChatConfig
+    from gptme.tools import clear_tools, get_tools
+
+    monkeypatch.delenv("GPTME_TOOL_ALLOWLIST", raising=False)
+    if tool_env is None:
+        monkeypatch.delenv("TOOL_ALLOWLIST", raising=False)
+    else:
+        monkeypatch.setenv("TOOL_ALLOWLIST", tool_env)
+
+    loaded: set[str] = set()
+
+    def capture_tools(*_: object, **__: object) -> None:
+        loaded.update(tool.name for tool in get_tools())
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", capture_tools)
+    # The autouse fixture initializes the default tools. Start with a fresh CLI registry.
+    clear_tools()
+    result = runner.invoke(
+        cli.main,
+        [
+            *args,
+            "-n",
+            "--model",
+            "local/test",
+            "--system",
+            "short",
+            *tool_args,
+            "hello",
+        ],
+    )
+
+    if expected is None:
+        assert result.exit_code == 2, result.output
+        assert (
+            "Tool 'hashline_edit' requires 'read', which is not permitted by the tool allowlist"
+            in result.output
+        )
+        assert not loaded
+        return
+
+    assert result.exit_code == 0, result.output
+    saved = ChatConfig.from_logdir(cli.get_logs_dir() / args[-1]).tools
+    assert saved is not None
+    # Non-interactive completion is loaded for this run but not persisted.
+    assert "complete" not in saved
+    if tool_args and tool_args[-1].startswith("+"):
+        assert saved[-len(expected) :] == expected
+        assert "shell" in loaded
+    else:
+        assert saved == expected
+    assert loaded == {*saved, "complete"}
+
+
+def test_missing_environment_tool_file_precedes_named_tool_discovery(
+    runner: CliRunner, args: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.config import cli_setup
+
+    tool_file = "./definitely-missing-custom-tool.py"
+    monkeypatch.delenv("GPTME_TOOL_ALLOWLIST", raising=False)
+    monkeypatch.setenv("TOOL_ALLOWLIST", f"{tool_file},unknown_tool_name")
+
+    def unexpected_discovery(*_: object, **__: object) -> None:
+        pytest.fail("Named tool discovery ran before file validation")
+
+    monkeypatch.setattr(cli_setup, "get_toolchain", unexpected_discovery)
+    monkeypatch.setattr(cli_setup, "get_available_tools", unexpected_discovery)
+    result = runner.invoke(
+        cli.main, [*args, "-n", "--model", "local/test", "--system", "short", "hello"]
+    )
+
+    assert result.exit_code == 2, result.output
+    assert f"Tool file does not exist: {tool_file}" in result.output
+
+
+@pytest.mark.parametrize(
     "tool_spec",
     [
         "./definitely-missing-custom-tool.py",

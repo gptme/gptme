@@ -30,7 +30,7 @@ from .core import (
 )
 
 if TYPE_CHECKING:
-    from ..tools.base import ToolFormat, ToolSpec
+    from ..tools.base import ToolFormat
 
 logger = logging.getLogger(__name__)
 
@@ -72,44 +72,31 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
 
     allowlist = expand_tool_allowlist_presets(allowlist)
     assert allowlist is not None
-    normalized: list[str] = []
-    seen: set[str] = set()
-    # Resolve availability at most once for this function's own filter, and only
-    # when a named item needs it. Deferring the call keeps an empty or
-    # file-path-only allowlist (e.g. a child sent `--tools none`) from paying
-    # for discovery, which may attempt MCP connections, when no item reads the
-    # result. Note that get_toolchain() below resolves availability again per
-    # item, so this filter and that expansion can still disagree if a plugin's
-    # availability changes between the two reads; the hoist only removes the
-    # duplicate reads *within* this function.
-    available: list[ToolSpec] | None = None
-    availability_resolved = False
-
+    # Validate file paths before named discovery, which may connect to MCP
+    # servers or obscure a missing-file error with an unknown-tool error.
+    resolved_paths: dict[str, str] = {}
+    named_entries: list[str] = []
     for item in allowlist:
-        if _is_tool_file_path(item):
-            resolved = Path(item).expanduser().resolve()
-            if not resolved.exists():
-                raise ValueError(f"Tool file does not exist: {item}")
-            if not resolved.is_file():
-                raise ValueError(f"Tool path is not a file: {item}")
-            if resolved.suffix != ".py":
-                raise ValueError(f"Tool file must be a .py file: {item}")
-            normalized_item = str(resolved)
-            if normalized_item not in seen:
-                normalized.append(normalized_item)
-                seen.add(normalized_item)
+        if not _is_tool_file_path(item):
+            named_entries.append(item)
             continue
+        resolved = Path(item).expanduser().resolve()
+        if not resolved.exists():
+            raise ValueError(f"Tool file does not exist: {item}")
+        if not resolved.is_file():
+            raise ValueError(f"Tool path is not a file: {item}")
+        if resolved.suffix != ".py":
+            raise ValueError(f"Tool file must be a .py file: {item}")
+        resolved_paths[item] = str(resolved)
 
-        # A managed subprocess subagent gets its allowlist from the parent, which
-        # cannot see this workspace's dependencies, credentials or plugins. A
-        # permitted tool that this workspace does not discover, or discovers but
-        # cannot run, is skipped, not a startup failure. Skipping only narrows
-        # the allowlist; it never adds a tool.
-        if not availability_resolved:
-            available = get_available_tools() if tool_allowlist_deferral() else None
-            availability_resolved = True
-
-        if available is not None:
+    # A managed subprocess subagent gets its allowlist from a parent that
+    # cannot see the child's dependencies, credentials or plugins. Skipping
+    # unavailable entries only narrows that allowlist. Empty or file-only
+    # allowlists never need discovery.
+    if named_entries and tool_allowlist_deferral():
+        available = get_available_tools()
+        permitted_entries: list[str] = []
+        for item in named_entries:
             matched = matching_allowlist_tools(item, available)
             if not matched and not is_hint_pattern(item):
                 logger.warning(
@@ -119,15 +106,25 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
             if matched and not any(tool.is_available for tool in matched):
                 logger.warning("Tool '%s' is unavailable here, skipping", item)
                 continue
+            permitted_entries.append(item)
+        named_entries = permitted_entries
 
-        # Per-item resolution would warn about "excluded" MCP tools once per item
-        for tool in get_toolchain([item], warn_skipped_mcp=False):
-            if tool.name in seen:
-                continue
-            normalized.append(tool.name)
-            seen.add(tool.name)
+    # Resolve named entries together so companions can match any permitted
+    # entry. Keep get_toolchain's strict validation and permission checks.
+    tools = (
+        get_toolchain(named_entries, warn_skipped_mcp=False) if named_entries else []
+    )
+    named_patterns = set(named_entries)
+    normalized: list[str] = []
+    for item in allowlist:
+        if item in resolved_paths:
+            normalized.append(resolved_paths[item])
+        elif item in named_patterns:
+            normalized.extend(
+                tool.name for tool in matching_allowlist_tools(item, tools)
+            )
 
-    return normalized
+    return list(dict.fromkeys(normalized))
 
 
 def parse_tool_specs(specs: Iterable[str]) -> str | None:
