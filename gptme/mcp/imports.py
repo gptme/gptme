@@ -543,8 +543,8 @@ def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
         ]
         # Only a linked worktree needs main-checkout priority. Ordinary checkouts
         # must retain the nearest-first order, including subdirectory records.
-        main_checkout = _claude_code_project_root(workspace)
-        worktree_root = _up_to_git_root(workspace)[-1]
+        main_checkout = _claude_code_project_root(resolved)
+        worktree_root = _up_to_git_root(resolved)[-1]
         linked_worktree = main_checkout.resolve() != worktree_root.resolve()
         if linked_worktree:
             candidates.insert(0, main_checkout)

@@ -53,8 +53,12 @@ def test_claude_code_subdirectory_record_takes_precedence(
 
 
 @pytest.mark.parametrize("main_file_exists", [False, True])
+@pytest.mark.parametrize("use_alias", [False, True])
 def test_linked_worktree_uses_its_own_project_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, main_file_exists: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    main_file_exists: bool,
+    use_alias: bool,
 ) -> None:
     home = tmp_path / "home"
     home.mkdir()
@@ -86,15 +90,25 @@ def test_linked_worktree_uses_its_own_project_file(
         (main / ".mcp.json").write_text(
             json.dumps({"mcpServers": {"db": {"command": "main-db"}}})
         )
+    workspaces = [linked, linked / "sub"]
+    if use_alias:
+        aliases = [tmp_path / "alias-root", tmp_path / "alias-sub"]
+        for alias, target in zip(aliases, workspaces):
+            try:
+                alias.symlink_to(target, target_is_directory=True)
+            except OSError:
+                pytest.skip("directory symlinks unavailable")
+        workspaces = aliases
     imports._file_cache.clear()
     try:
-        for workspace in (linked, linked / "sub"):
+        for workspace in reversed(workspaces):
             found = imports.discover_servers(["claude-code"], workspace, env={})
             assert {s.config.name: s.config.command for s in found} == {
                 "local": "local-command",
                 "db": "linked-db",
             }
             db = next(s for s in found if s.config.name == "db")
-            assert db.project_dir == linked
+            assert db.project_dir is not None
+            assert db.project_dir.resolve() == linked.resolve()
     finally:
         imports._file_cache.clear()
