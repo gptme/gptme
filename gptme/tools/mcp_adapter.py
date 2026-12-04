@@ -232,6 +232,8 @@ def _restart_mcp_client(server_name: str, config: Config) -> MCPClient:
         else MCPClient(config=config)
     )
     try:
+        if old_client is not None:
+            new_client.copy_session_settings_from(old_client)
         tools, session = new_client.connect(server_name)
     except Exception:
         try:
@@ -294,6 +296,8 @@ def _call_mcp_tool_with_retry(
                         if cwd is not None
                         else MCPClientRuntime(config=config)
                     )
+                    if client is not None:
+                        replacement.copy_session_settings_from(client)
                     replacement.connect(server_name)
                     clients[server_name] = replacement
                 continue
