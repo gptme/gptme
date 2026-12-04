@@ -7,6 +7,7 @@ these for code it already knows runs under one of them.
 """
 
 import re
+import shlex
 from collections.abc import Callable
 
 CSH_SHELLS = frozenset({"csh", "tcsh"})
@@ -161,6 +162,66 @@ def fish_read_traces(args: list[str]) -> bool:
     return any(map(_may_name_fish_trace, args[i:]))
 
 
+def fish_export_traces(args: list[str]) -> bool:
+    """fish's bundled `export` function (`set -gx`) can name `fish_trace`.
+
+    `export NAME=VALUE` splits at the first `=`; only the name matters. A
+    computed word may expand to `fish_trace=1`, so it counts as a name too.
+    Bare `export` lists the exported variables with values.
+    """
+    if not args:
+        return True
+    return any(_may_name_fish_trace(arg.partition("=")[0]) for arg in args)
+
+
+def fish_setenv_prints(args: list[str]) -> bool:
+    """fish's bundled `setenv` runs `env` without arguments, else sets NAME."""
+    return not args or _may_name_fish_trace(args[0])
+
+
+_FISH_FOR = re.compile(r"\bfor\s+(\S+)\s+in\b")
+_FISH_FUNCTION = re.compile(r"\bfunction\b([^;\n]*)")
+# `export (echo fish_trace)=1`: the bash parser reads `export` as a
+# declaration and drops a substitution that starts a name. `NAME=(...)` is a
+# value, so a name part (no `=`) must precede the `(`.
+_FISH_EXPORT_COMPUTED = re.compile(r"\bexport\s+(?:[^\s;()]+\s+)*[^\s=;()]*\(")
+
+
+def fish_binds_trace(source: str) -> bool:
+    """True for fish forms the bash parser cannot read that may start tracing.
+
+    A `for` variable or `function -a` argument binds a name the way `set` does
+    (`for fish_trace in 1; ...; end`, `function f -a fish_trace; ...; end; f
+    1`), and `export` followed by a computed name is lost by the parser. Scan
+    the text: a mention inside an argument only adds a refusal.
+    """
+    if any(_may_name_fish_trace(m.group(1)) for m in _FISH_FOR.finditer(source)):
+        return True
+    if _FISH_EXPORT_COMPUTED.search(source):
+        return True
+    for match in _FISH_FUNCTION.finditer(source):
+        try:
+            words = shlex.split(match.group(1))
+        except ValueError:
+            words = match.group(1).split()
+        # `-a` and its long spelling take every following word as a name;
+        # short flags may be combined (`-da`) and long ones abbreviated.
+        names_arguments = any(
+            (
+                word.startswith("--")
+                and len(word) > 2
+                and "--argument-names".startswith(word)
+            )
+            or (not word.startswith("--") and word.startswith("-") and "a" in word)
+            for word in words
+        )
+        if names_arguments and any(
+            _may_name_fish_trace(w) for w in words if not w.startswith("-")
+        ):
+            return True
+    return False
+
+
 # fish keywords that run the command following them (`or not env`).
 _FISH_PREFIXES = frozenset("! and begin else if not or while".split())
 
@@ -180,7 +241,7 @@ def fish_command_words(
     while i and i < len(words) and assignment.match(words[i]):
         i += 1
     words = words[i:]
-    if glued and {"set", "read"} & set(words[:-1]):
+    if glued and {"set", "read", "export", "setenv"} & set(words[:-1]):
         words[-1] += "("
     return words
 

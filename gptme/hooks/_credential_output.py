@@ -17,9 +17,12 @@ from ._credential_shells import (
     CSH_SHELLS,
     csh_options,
     csh_set_prints,
+    fish_binds_trace,
     fish_command_words,
+    fish_export_traces,
     fish_read_traces,
     fish_set_prints,
+    fish_setenv_prints,
 )
 
 if TYPE_CHECKING:
@@ -1492,6 +1495,10 @@ def _command_reason(
         return _REASON if fish_set_prints(args, _plain_name) else None
     if name == "read" and shell == "fish" and fish_read_traces(args):
         return _REASON
+    if name == "export" and shell == "fish" and fish_export_traces(args):
+        return _REASON
+    if name == "setenv" and shell == "fish" and fish_setenv_prints(args):
+        return _REASON
     if shell in CSH_SHELLS and name in {"set", "setenv", "@"}:
         return _REASON if csh_set_prints(name, args) else None
     if name == "set" and not args:
@@ -1877,6 +1884,8 @@ def credential_output_reason(
     # tree-sitter misreads some redirect spellings (`bash 0<<EOF`,
     # `X=1 00<<EOF bash`), so also check the script without the descriptor and
     # the assignments. Both are checked, so this can only add refusals.
+    if shell == "fish" and fish_binds_trace(command):
+        return _REASON
     source = command.encode()
     plain = _STDIN_DESCRIPTOR.sub(b"", source)
     plain = _ASSIGNMENTS_BEFORE_HEREDOC.sub(rb"\1", plain)
