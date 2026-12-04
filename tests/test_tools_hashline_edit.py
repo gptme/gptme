@@ -21,7 +21,7 @@ from gptme.tools._hashline_snapshot import (
     lookup_snapshot,
     store_snapshot,
 )
-from gptme.tools.base import read_text_lf
+from gptme.tools.base import ToolUse, read_text_lf
 from gptme.tools.hashline_edit import (
     HashlineOp,
     OperationKind,
@@ -1000,6 +1000,34 @@ class TestReadIntegration:
         result = f.read_text()
         assert "Hi" in result
         assert "msg" not in result
+
+    @pytest.mark.parametrize(
+        ("edit", "expected"),
+        [
+            pytest.param("PUT 2.=2:\n+", b"a\n\nc\n", id="blank-replacement"),
+            pytest.param("PUT 2.=2:", b"a\nc\n", id="empty-replacement"),
+            pytest.param("PUT 2.=2:\n+B", b"a\nB\nc\n", id="plain-replacement"),
+            pytest.param("PUT <2:\n+B\n+\n+", b"a\nB\n\n\nb\nc\n", id="insert-before"),
+            pytest.param("PUT >2:\n+\n+B\n+", b"a\nb\n\nB\n\nc\n", id="insert-after"),
+            pytest.param("PUT 2*:\n+B\n+", b"a\nB\n\nc\n", id="block-replacement"),
+        ],
+    )
+    def test_read_then_edit_preserves_explicit_blank_lines(
+        self, tmp_path: Path, edit: str, expected: bytes
+    ) -> None:
+        f = tmp_path / "f.txt"
+        f.write_bytes(b"a\nb\nc\n")
+        read_msgs = _msgs(execute_read(None, [str(f)], None))
+        header = next(
+            line for line in read_msgs[0].splitlines() if line.startswith("[")
+        )
+
+        (call,) = ToolUse.iter_from_content(
+            f"```hashline_edit {f}\n{header}\n{edit}\n```",
+            tool_format_override="markdown",
+        )
+        assert any("hashline_edit applied" in msg for msg in _msgs(call.execute()))
+        assert f.read_bytes() == expected
 
     def test_second_read_updates_snapshot(self, tmp_path: Path):
         f = tmp_path / "f.txt"
