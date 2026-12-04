@@ -352,8 +352,11 @@ def _build_tool_specs_for_server(
                 # A property schema can be a bare boolean (JSON Schema
                 # shorthand, e.g. {"flag": true} = allow anything).
                 if isinstance(param_schema, dict):
-                    description = truncate_parameter_description(
-                        param_schema.get("description", ""), param_name
+                    raw_description = param_schema.get("description")
+                    description = (
+                        truncate_parameter_description(raw_description, param_name)
+                        if isinstance(raw_description, str)
+                        else ""
                     )
                     raw_enum = param_schema.get("enum") or None
                     enum_values = bounded_parameter_enum(raw_enum, param_name)

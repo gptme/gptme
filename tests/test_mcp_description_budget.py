@@ -15,7 +15,6 @@ from mcp.types import ListToolsResult, Tool
 from gptme.config import Config, MCPConfig, MCPServerConfig
 from gptme.llm.utils import parameters2dict
 from gptme.tools.base import (
-    MAX_TOOL_DESCRIPTION_LENGTH,
     Parameter,
     ToolSpec,
     bounded_parameter_enum,
@@ -24,8 +23,9 @@ from gptme.tools.mcp_adapter import _build_tool_specs_for_server
 
 # The limits the regression expects. They are intentionally not imported from
 # the new helpers so the test observes the produced values, not the constants.
-SERVER_DESCRIPTION_BUDGET = MAX_TOOL_DESCRIPTION_LENGTH * 16
-PARAMETER_DESCRIPTION_LIMIT = MAX_TOOL_DESCRIPTION_LENGTH
+TOOL_DESCRIPTION_LIMIT = 16384
+SERVER_DESCRIPTION_BUDGET = TOOL_DESCRIPTION_LIMIT * 16
+PARAMETER_DESCRIPTION_LIMIT = 1024
 ENUM_JSON_LIMIT = 4096
 
 
@@ -47,7 +47,7 @@ def test_mcp_server_total_tool_description_budget() -> None:
     tools = [
         Tool(
             name=f"tool{i}",
-            description="D" * 5000,
+            description="D" * 16000,
             inputSchema={"type": "object", "properties": {}},
         )
         for i in range(20)
@@ -55,10 +55,13 @@ def test_mcp_server_total_tool_description_budget() -> None:
 
     specs = _build(tools)
 
-    total = sum(len(spec.desc) for spec in specs)
-    assert total > 0
-    assert total <= SERVER_DESCRIPTION_BUDGET
-    assert all(len(spec.desc) <= MAX_TOOL_DESCRIPTION_LENGTH for spec in specs)
+    assert len(specs) == len(tools)
+    first_description = "[big] " + "D" * 16000
+    assert len(first_description) < TOOL_DESCRIPTION_LIMIT
+    assert len(first_description) * len(tools) > SERVER_DESCRIPTION_BUDGET
+    assert specs[0].desc == first_description
+    assert sum(len(spec.desc) for spec in specs) == SERVER_DESCRIPTION_BUDGET
+    assert all(len(spec.desc) <= TOOL_DESCRIPTION_LIMIT for spec in specs)
 
 
 def test_mcp_parameter_description_and_enum_are_bounded() -> None:
@@ -93,6 +96,33 @@ def test_mcp_parameter_description_and_enum_are_bounded() -> None:
     assert len(prop["description"]) <= PARAMETER_DESCRIPTION_LIMIT
     assert "enum" not in prop
     assert prop["type"] == "string"
+
+
+@pytest.mark.parametrize("description", [42, ["not text"], {"text": "not a string"}])
+def test_invalid_parameter_description_does_not_drop_server_tools(
+    description: Any,
+) -> None:
+    tools = [
+        Tool(
+            name="lookup",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "value": {"type": "string", "description": description},
+                    "mode": {"type": "string", "description": "Pick a mode"},
+                },
+                "required": ["value"],
+            },
+        ),
+        Tool(name="other", inputSchema={"type": "object"}),
+    ]
+
+    first, second = _build(tools)
+    assert second.name == "big.other"
+    schema: dict[str, Any] = parameters2dict(first.parameters)
+    properties = schema["properties"]
+    assert properties["value"] == {"type": "string", "description": ""}
+    assert properties["mode"]["description"] == "Pick a mode"
 
 
 def test_parameters2dict_bounds_untrusted_metadata_directly() -> None:
