@@ -16,6 +16,9 @@ const mockUpdateServer = jest.fn();
 
 jest.mock('@/stores/servers', () => ({
   findOrCreateServerByUrl: mockFindOrCreateServerByUrl,
+  // Every fragment server in these tests is unregistered; the prompt is covered
+  // with the real registry in connectionConfig.fragment.test.ts.
+  findServerByUrl: jest.fn(() => undefined),
   connectServer: mockConnectServer,
   getActiveServer: mockGetActiveServer,
   setActiveServer: mockSetActiveServer,
@@ -115,9 +118,11 @@ describe('processConnectionFromHash', () => {
         }) as Response
     );
     global.fetch = mockFetch;
+    jest.spyOn(window, 'confirm').mockReturnValue(true);
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     global.fetch = originalFetch;
     delete runtimeEnvWindow.__GPTME_WEBUI_ENV__;
   });

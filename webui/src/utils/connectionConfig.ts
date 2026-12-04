@@ -1,5 +1,6 @@
 import {
   findOrCreateServerByUrl,
+  findServerByUrl,
   connectServer,
   getActiveServer,
   setActiveServer,
@@ -260,6 +261,36 @@ export function getConnectionConfigFromSources(hash?: string): ConnectionConfig 
   const pageOrigin = !isTauriEnvironment() ? getBundledLoopbackOrigin() : null;
   const fragmentBaseUrl =
     params.get('baseUrl') || (fragmentUserToken ? (sameOriginServer$.peek() ?? pageOrigin) : null);
+
+  // A link naming a server the user has never added could point the UI (and any
+  // prompts typed into it) at someone else's server. Ask first; the page's own
+  // server and already-registered servers keep switching silently (#5223).
+  const explicitBaseUrl = params.get('baseUrl');
+  if (
+    explicitBaseUrl &&
+    !findServerByUrl(explicitBaseUrl) &&
+    explicitBaseUrl !== sameOriginServer$.peek() &&
+    explicitBaseUrl !== pageOrigin &&
+    typeof window !== 'undefined' &&
+    !window.confirm(
+      `This link wants to connect gptme to a server you have not added:\n\n${explicitBaseUrl}\n\nOnly continue if you trust it.`
+    )
+  ) {
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    const active = getActiveServer();
+    if (active) {
+      return {
+        baseUrl: active.baseUrl,
+        authToken: active.authToken,
+        useAuthToken: active.useAuthToken,
+      };
+    }
+    return {
+      baseUrl: getEnvVar('VITE_GPTME_API_URL') || DEFAULT_API_URL,
+      authToken: null,
+      useAuthToken: false,
+    };
+  }
 
   // Register fragment values as a server in the registry
   if (fragmentBaseUrl) {
