@@ -690,9 +690,16 @@ def _settle_native_replies(
     return settled
 
 
-def _has_dangling_calls(messages: list[Message]) -> bool:
-    """Whether a native call in ``messages`` is unanswered or its result displaced."""
-    return _settle_native_replies(messages, {}) is not messages
+def _has_dangling_calls(manager: LogManager) -> bool:
+    """Check the active view and stored history, which compaction may hide."""
+    return any(
+        _settle_native_replies(messages, {}) is not messages
+        for messages in (
+            manager.log.messages,
+            manager._branches[manager.current_branch].messages,
+            manager.full_log.messages,
+        )
+    )
 
 
 def _repair_dangling_calls(conversation_id: str, branch: str) -> bool:
@@ -727,11 +734,11 @@ def _repair_dangling_calls(conversation_id: str, branch: str) -> bool:
         manager = LogManager.load(conversation_id, branch=branch, lock=False)
     except FileNotFoundError:
         return False
+    if not _has_dangling_calls(manager):
+        return False
     messages = manager.log.messages
     interrupted: dict[tuple[datetime, str], Message] = {}
     settled = _settle_native_replies(messages, interrupted)
-    if settled is messages:
-        return False
     logger.warning(
         "Repairing unanswered or displaced tool calls in %s (branch %s)",
         conversation_id,
@@ -753,10 +760,14 @@ def _repair_dangling_calls(conversation_id: str, branch: str) -> bool:
         conversation_id,
         {
             "type": "conversation_edited",
+            # A stored-history-only repair leaves the active view unchanged.
             "index": next(
-                i
-                for i, message in enumerate(settled)
-                if i >= len(messages) or message is not messages[i]
+                (
+                    i
+                    for i, message in enumerate(settled)
+                    if i >= len(messages) or message is not messages[i]
+                ),
+                0,
             ),
             "truncated": False,
             "log": log_dict.get("log", []),
@@ -1803,7 +1814,7 @@ def step(
     # A call saved by an earlier server run, or by a deleted session, has no
     # in-memory owner left to answer it. Close it before hooks append to the
     # turn or any provider sees it; a failed repair fails the step instead.
-    if _has_dangling_calls(manager.log.messages):
+    if _has_dangling_calls(manager):
         with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq == my_step_seq and not session.interrupted:
                 try:

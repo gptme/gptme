@@ -283,8 +283,12 @@ def test_transcript_after_restart_follows_closed_calls(client):
     assert saved[-1].content == "voice turn"
 
 
-def test_failed_repair_rejects_instead_of_admitting_history(client):
+@pytest.mark.parametrize("compacted", [False, True])
+def test_failed_repair_rejects_instead_of_admitting_history(client, compacted):
     conversation_id, _, manager, _ = _conversation(client)
+    if compacted:
+        manager.create_view("compacted", [Message("system", "summary")])
+        manager.switch_view("compacted")
     _restart(conversation_id)
     session = SessionManager.create_session(conversation_id)
     before = LogManager.load(conversation_id, lock=False).log.messages
@@ -306,11 +310,15 @@ def test_failed_repair_rejects_instead_of_admitting_history(client):
     assert LogManager.load(conversation_id, lock=False).log.messages == before
 
 
-def test_live_pending_call_is_not_repaired(client):
+@pytest.mark.parametrize("compacted", [False, True])
+def test_live_pending_call_is_not_repaired(client, compacted):
     """A call a live session still owns keeps waiting for its real result."""
     from gptme.server.session_step import _repair_dangling_calls
 
-    conversation_id, owner, _, request = _conversation(client)
+    conversation_id, owner, manager, request = _conversation(client)
+    if compacted:
+        manager.create_view("compacted", [Message("system", "summary")])
+        manager.switch_view("compacted")
     owner.pending_tools["b"] = ToolExecution(
         tool_id="b",
         tooluse=list(ToolUse.iter_from_content(CALLS, "tool"))[1],
@@ -328,7 +336,7 @@ def test_live_pending_call_is_not_repaired(client):
         owner.pending_tools.clear()
         owner._executing_tools.clear()
         owner._executing_tool_branches.clear()
-    messages = LogManager.load(conversation_id, lock=False).log.messages
+    messages = LogManager.load(conversation_id, lock=False).full_log.messages
     assert not any(m.call_id == "call_b" for m in messages)
 
 
@@ -481,6 +489,98 @@ def test_older_repair_keeps_the_result_of_a_reused_call_id(client):
     index = next(i for i, m in enumerate(saved) if m.content == newer.content)
     assert saved[index + 1].content == "newer"
     assert sum(m.call_id == "call_b" for m in saved) == 2
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+@pytest.mark.parametrize(
+    ("admission", "branch"),
+    [("step", "main"), ("transcript", "main"), ("step", "alternate")],
+)
+def test_restart_repairs_call_omitted_from_compacted_view(
+    client, admission, branch, checkpoint
+):
+    """A clean active view must not hide an unanswered call in stored history."""
+    from gptme.logmanager.eventlog import recover_messages
+
+    conversation_id, _, manager, request = _conversation(client, branch)
+    manager.create_view("compacted", [Message("system", "summary")])
+    manager.switch_view("compacted")
+    manager.append(Message("user", "continue from summary"))
+    if checkpoint:
+        event_dir = (
+            manager.logdir if branch == "main" else manager.logdir / "branches" / branch
+        )
+        # Put the repair edit at the periodic checkpoint boundary.
+        from gptme.logmanager import eventlog
+
+        while eventlog.sequence_number(event_dir) % eventlog.CHECKPOINT_INTERVAL:
+            eventlog.append_next_event(
+                event_dir,
+                lambda seq: eventlog.build_message_edit_event(
+                    seq, manager._branches[branch].messages
+                ),
+            )
+    _restart(conversation_id)
+    session = SessionManager.create_session(conversation_id)
+    if admission == "step":
+        sent = _step(conversation_id, session, manager.workspace, branch=branch)
+        assert len(sent) == 1
+    else:
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/transcript",
+            json={
+                "turns": [{"role": "user", "text": "voice turn"}],
+                "call_metadata": {"call_sid": "compacted-dangling"},
+            },
+        )
+        assert response.status_code == 200, response.json
+    saved = LogManager.load(conversation_id, branch=branch, lock=False)
+    # Only main restores its selected view on reload; named branches still
+    # own stored views, even though a fresh step uses their branch log.
+    assert all(m.content != request.content for m in saved._views["compacted"].messages)
+    if branch == "main":
+        assert saved.current_view == "compacted"
+    _assert_adjacent(list(saved.full_log.messages), request)
+    _assert_provider_payloads(list(saved.full_log.messages))
+    _assert_adjacent(list(saved._branches[branch].messages), request)
+    recovery_dir = (
+        saved.logdir if branch == "main" else saved.logdir / "branches" / branch
+    )
+    recovered = recover_messages(recovery_dir)
+    assert recovered is not None
+    recovered_ids = [m.get("call_id") for m in recovered]
+    first = recovered_ids.index("call_a")
+    assert recovered_ids[first : first + 2] == ["call_a", "call_b"]
+    assert "interrupted" in recovered[first + 1]["content"]
+    assert recovered[first + 2]["content"] == "hook context"
+    assert recovered == [m.to_dict() for m in saved._branches[branch].messages]
+    # The full history is now settled, so a clean view still costs no rewrite.
+    with patch("gptme.logmanager.LogManager.map_logs") as rewrite:
+        _step(conversation_id, session, manager.workspace, branch=branch)
+    rewrite.assert_not_called()
+
+
+@pytest.mark.parametrize("branch", ["main", "alternate"])
+def test_restart_repairs_call_only_in_lossless_archive(client, branch):
+    """Manual compaction can omit the call from the branch as well as the view."""
+    conversation_id, _, manager, request = _conversation(client, branch)
+    manager.preserve_lossless_log()
+    manager.log = [Message("system", "summary"), Message("user", "continue")]
+    manager.write()
+    _restart(conversation_id)
+    session = SessionManager.create_session(conversation_id)
+    assert len(_step(conversation_id, session, manager.workspace, branch=branch)) == 1
+    saved = LogManager.load(conversation_id, branch=branch, lock=False)
+    assert all(m.content != request.content for m in saved.log.messages)
+    _assert_adjacent(list(saved.full_log.messages), request)
+    _assert_provider_payloads(list(saved.full_log.messages))
+    if branch != "main":
+        # Repairing a named branch must not add its result to main.
+        main = LogManager.load(conversation_id, lock=False)
+        assert not any(m.call_id == "call_b" for m in main.full_log.messages)
+    with patch("gptme.logmanager.LogManager.map_logs") as rewrite:
+        _step(conversation_id, session, manager.workspace, branch=branch)
+    rewrite.assert_not_called()
 
 
 def test_older_call_is_closed_in_compacted_view_and_full_history(client):
