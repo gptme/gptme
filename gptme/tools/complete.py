@@ -853,6 +853,17 @@ def _auto_reply_nudge_interactive(
     )
 
 
+def _owned_subagents_awaiting_drain(manager: "LogManager") -> bool:
+    """True when ``[subagent] drain_timeout`` will wait for this session's children."""
+    if manager.logdir is None:
+        return False
+    from .subagent.drain import drain_timeout, has_pending_owned_work
+
+    return drain_timeout() > 0 and has_pending_owned_work(
+        manager.logdir, manager.current_branch
+    )
+
+
 def auto_reply_hook(
     manager: "LogManager",
     interactive: bool,
@@ -891,6 +902,12 @@ def auto_reply_hook(
 
     # Skip if there are queued prompts
     if prompt_queue:
+        return
+
+    # With a drain window configured, the chat loop waits for owned subagents
+    # once the prompt queue is exhausted. Nudging here (and exiting after two
+    # nudges) would end the session before that wait is reached (#5192 item 11).
+    if _owned_subagents_awaiting_drain(manager):
         return
 
     last_assistant_msg = next(

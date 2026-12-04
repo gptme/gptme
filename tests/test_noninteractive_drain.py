@@ -1044,3 +1044,42 @@ def test_cancel_during_drain_does_not_run_queued_steering(
         grandchild.release()
         with _subagent_results_lock:
             _subagent_results.pop(agent.agent_id, None)
+
+
+def test_complete_auto_reply_defers_to_drain_window(tmp_path, monkeypatch):
+    """With `complete` loaded, its auto-reply must not end the run before the
+    drain wait: a plain-text final turn reaches the window (#5192 item 11)."""
+    monkeypatch.setenv(DRAIN_TIMEOUT_ENV, "0.3")
+    clear_hooks()
+    clear_tools()
+    init_tools(["subagent", "complete"], include_mcp=False)
+    manager = manager_at(tmp_path)
+    child = Child("kid", manager)
+    later(0.1, child.finish)
+    calls: list[int] = []
+
+    def step(*_a, **_kw):
+        calls.append(1)
+        yield Message("assistant", f"plain text {len(calls)}")
+
+    monkeypatch.setattr(chat, "step", step)
+    monkeypatch.setattr(chat, "get_default_model", lambda: None)
+    monkeypatch.setattr(chat, "_run_post_tool_compaction", lambda *_a: False)
+    from gptme.tools.complete import SessionCompleteException
+
+    # Once the child is delivered and nothing is pending, the auto-reply's
+    # normal exit after two nudges ends the run.
+    with (
+        patch("gptme.tools.subagent.api.subagent_cancel"),
+        pytest.raises(SessionCompleteException),
+    ):
+        chat._run_chat_loop(
+            manager,
+            [Message("user", "go")],
+            False,
+            interactive=False,
+            logdir=manager.logdir,
+        )
+
+    # The child's result reached the parent instead of being cancelled.
+    assert completions_in(manager, "kid") == 1
