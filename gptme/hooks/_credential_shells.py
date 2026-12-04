@@ -183,7 +183,11 @@ def fish_setenv_prints(args: list[str]) -> bool:
 # can contain spaces (`for fish_(echo trace) in ...`). Its opening `(` is
 # enough to refuse it conservatively without parsing the substitution.
 _FISH_FOR = re.compile(r"\bfor\s+(\S+)")
-_FISH_FUNCTION = re.compile(r"\bfunction\b([^;\n]*)")
+# A quoted description can contain command separators; only unquoted ones
+# end the header. Keep escapes intact for the conservative name check below.
+_FISH_FUNCTION = re.compile(
+    r"\bfunction\b((?:[^;\n\"'\\]|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\\.)*)"
+)
 # `export (echo fish_trace)=1`: the bash parser reads `export` as a
 # declaration and drops a substitution that starts a name. `NAME=(...)` is a
 # value, so a name part (no `=`) must precede the `(`.
