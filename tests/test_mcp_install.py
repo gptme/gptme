@@ -598,6 +598,7 @@ def test_claude_code_local_scope_in_linked_worktree(
     git_dir = main / ".git" / "worktrees" / "linked"
     git_dir.mkdir(parents=True)
     (git_dir / "commondir").write_text("../..\n")
+    (git_dir / "gitdir").write_text(f"{linked / '.git'}\n")
     linked.mkdir()
     (linked / ".git").write_text(f"gitdir: {git_dir}\n")
     (isolated_home / ".claude.json").write_text(

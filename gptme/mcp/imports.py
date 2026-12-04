@@ -304,6 +304,38 @@ def _up_to_git_root(directory: Path) -> list[Path]:
     return [directory]
 
 
+def _claude_code_project_root(directory: Path) -> Path:
+    """Directory Claude Code stores ``directory``'s local scope under.
+
+    The repository root, and for a linked worktree that of the main checkout.
+
+    A ``.git`` file can arrive in an unpacked archive and name any local path,
+    so it counts as a linked worktree only if the main repository registers
+    this tree: its git directory is ``<commondir>/worktrees/<name>`` and that
+    directory's ``gitdir`` file points back here.
+    """
+    root = _up_to_git_root(directory)[-1]
+    if not (root / ".git").exists():
+        return directory
+    try:
+        # only a linked worktree's git directory has a commondir file
+        pointer = (root / ".git").read_text(encoding="utf-8").strip()
+        git_dir = (root / pointer.removeprefix("gitdir:").strip()).resolve()
+        common = (
+            git_dir / (git_dir / "commondir").read_text(encoding="utf-8").strip()
+        ).resolve()
+        if common.name != ".git" or git_dir.parent != common / "worktrees":
+            return root
+        back_link = git_dir / (git_dir / "gitdir").read_text(encoding="utf-8").strip()
+        # compare the containing directory: following a symlinked ``.git``
+        # would let this tree borrow another worktree's registration
+        if back_link.name != ".git" or not back_link.parent.samefile(root):
+            return root
+    except (OSError, ValueError, RuntimeError):  # RuntimeError: symlink loop
+        return root
+    return common.parent
+
+
 def _claude_code_config_path(env: dict[str, str]) -> Path:
     config_dir = env.get("CLAUDE_CONFIG_DIR")
     if config_dir:
@@ -522,10 +554,23 @@ def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
             for d in pair
             if d is not None
         ]
+        # Only a linked worktree needs main-checkout priority. Ordinary checkouts
+        # must retain the nearest-first order, including subdirectory records.
+        main_checkout = _claude_code_project_root(resolved)
+        worktree_root = _up_to_git_root(resolved)[-1]
+        linked_worktree = main_checkout.resolve() != worktree_root.resolve()
+        if linked_worktree:
+            candidates.insert(0, main_checkout)
         for directory in dict.fromkeys(candidates):
             if isinstance(projects.get(str(directory)), dict):
                 project = projects[str(directory)]
-                project_dir = directory
+                # Local settings share the main-checkout record, but project
+                # definitions and their working directory belong to this tree.
+                project_dir = (
+                    worktree_root
+                    if linked_worktree and directory == main_checkout
+                    else directory
+                )
                 break
     # Servers the user turned off for this project in Claude Code's /mcp.
     disabled = _str_list(project.get("disabledMcpServers"))
