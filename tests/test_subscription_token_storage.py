@@ -63,6 +63,12 @@ def test_token_bytes_are_never_wider_than_0600(tmp_path, monkeypatch, mod, make,
             observed.append(stat.S_IMODE(os.fstat(self._stream.fileno()).st_mode))
             return n
 
+        def flush(self):
+            self._stream.flush()
+
+        def fileno(self):
+            return self._stream.fileno()
+
         def __enter__(self):
             return self
 
@@ -240,7 +246,7 @@ def test_overwrite_in_place_restores_original_after_partial_write(
     def partial_write(fd, data):
         if not state["failed"]:
             state["failed"] = True
-            real_write(fd, bytes(data[:5]))
+            real_write(fd, bytes(data[:20]))
             raise OSError(errno.ENOSPC, "No space left on device")
         return real_write(fd, data)
 
@@ -250,6 +256,33 @@ def test_overwrite_in_place_restores_original_after_partial_write(
         file_write.write_private_text(target, '{"refresh_token": "new"}')
 
     assert target.read_text() == original
+
+
+def test_write_private_text_syncs_staged_bytes_before_replace(tmp_path, monkeypatch):
+    """The new token reaches the staged file before its name is published."""
+    from gptme.util import file_write
+
+    target = tmp_path / "secret.json"
+    target.write_text('{"refresh_token": "old"}')
+    content = '{"refresh_token": "new"}'
+    synced: list[int] = []
+    real_fsync = os.fsync
+    real_replace = os.replace
+
+    def sync(fd):
+        # flush must precede fsync, not just close after the rename.
+        assert os.fstat(fd).st_size == len(content.encode("utf-8"))
+        synced.append(os.fstat(fd).st_ino)
+        real_fsync(fd)
+
+    def replace(src, dst):
+        assert os.stat(src).st_ino in synced
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(file_write.os, "fsync", sync)
+    monkeypatch.setattr(file_write.os, "replace", replace)
+    file_write.write_private_text(target, content)
+    assert target.read_text() == content
 
 
 def test_write_private_text_keeps_old_file_on_disk_full(tmp_path, monkeypatch):
