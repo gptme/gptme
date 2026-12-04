@@ -413,9 +413,9 @@ def parse_lesson(path: Path) -> Lesson:
                     try:
                         loader.flatten_mapping(node)
                     except yaml.YAMLError:
-                        # Keep explicit metadata visible even if a merge is
-                        # invalid; the final load reports the YAML error.
-                        pass
+                        # A merge is YAML, even if flattening fails before its
+                        # metadata is copied. Let the final load report it.
+                        thematic_break = False
                     finally:
                         loader.dispose()
                 declared_mapping = isinstance(node, yaml.MappingNode) and any(

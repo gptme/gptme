@@ -1127,6 +1127,10 @@ def test_quoted_prose_after_heading_is_body(tmp_path: Path, quote: str):
         "{<<: 1, status: deprecated}",
         "{status: deprecated, <<: [1]}",
         '"status": deprecated\n<<: 1',
+        "defaults: &d {status: deprecated}\n<<: [*d, 1]",
+        "{<<: {status: deprecated}, <<: 1}",
+        "defaults: &d {status: deprecated}\n<<: [1, *d]",
+        "defaults: &d {status: deprecated}\nother: &o {<<: [*d, 1]}\n<<: *o",
     ],
 )
 def test_invalid_metadata_after_blank_comment_still_raises(
