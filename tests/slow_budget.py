@@ -19,7 +19,9 @@ from collections import defaultdict
 ENV_VAR = "GPTME_UNMARKED_SLOW_SECONDS"
 _MAX_LISTED = 50
 
-_durations: dict[str, float] = defaultdict(float)
+# nodeid -> phase -> duration. A retried phase overwrites the earlier attempt, so
+# a flaky test is judged by one run, not the sum of its attempts.
+_durations: dict[str, dict[str, float]] = defaultdict(dict)
 
 
 def threshold() -> float:
@@ -34,7 +36,7 @@ def threshold() -> float:
 def pytest_runtest_logreport(report):
     if threshold() <= 0 or "slow" in report.keywords:
         return
-    _durations[report.nodeid] += report.duration
+    _durations[report.nodeid][report.when] = report.duration
 
 
 def pytest_terminal_summary(terminalreporter):
@@ -42,7 +44,7 @@ def pytest_terminal_summary(terminalreporter):
     if budget <= 0:
         return
     offenders = sorted(
-        ((duration, nodeid) for nodeid, duration in _durations.items()),
+        ((sum(phases.values()), nodeid) for nodeid, phases in _durations.items()),
         reverse=True,
     )
     offenders = [(d, n) for d, n in offenders if d >= budget]
