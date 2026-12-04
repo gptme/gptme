@@ -16020,6 +16020,32 @@ For example, to run headless with an isolated browser profile:
     command = "npx"
     args = ["-y", "chrome-devtools-mcp@latest", "--headless", "--isolated"]
 
+Kling AI Server (remote, OAuth)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`Kling AI <https://kling.ai/>`_ runs an official remote MCP server for its video and
+image generation (Official MCP Registry ID: ``io.github.klingai-dev/kling-ai``). It is a
+streamable-HTTP server protected by OAuth 2.1, so it needs no local install and no static
+API key:
+
+.. code-block:: toml
+
+    [[mcp.servers]]
+    name = "kling"
+    enabled = true
+    url = "https://kling.ai/mcp/plugin"
+
+An unauthenticated request to this endpoint returns ``401`` with a ``resource_metadata``
+challenge, which starts the flow described in `OAuth for HTTP servers`_ above: on first
+use gptme prints the authorization URL (and opens it in a browser when it can), you sign in
+to your Kling account, and the token is cached for later sessions. Run the first
+connection from an interactive session, then check it with ``gptme-util mcp test kling``.
+
+Do not set an ``Authorization`` header for this server, since a header overrides the OAuth
+flow. Generation uses your Kling account's credits. Kling also publishes a
+`Claude plugin with a SKILL.md pack <https://github.com/klingai-tech/claude-plugin>`_ and a
+`setup guide <https://kling.ai/app/mcp/guide>`_; see :doc:`skills` for how gptme loads skills.
+
 Running MCP Servers
 -------------------
 
@@ -21638,7 +21664,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 319,302 source lines · 453,680 test lines · generated 2026-12-04T14:22:04+00:00
+Profile: **monorepo** · 319,302 source lines · 453,680 test lines · generated 2026-12-04T17:12:36+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21715,7 +21741,7 @@ Counts exclude prose and configuration files.
 | 2026-W46 | b4420fea79 | 284,215 | 365,853 | `gptme/tui/app.py` (5,447) |
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
-| 2026-W49 | e495cb0d27 | 319,302 | 453,680 | `gptme/tui/app.py` (5,905) |
+| 2026-W49 | 70d5226b22 | 319,302 | 453,680 | `gptme/tui/app.py` (5,905) |
 
 
    :parser: myst_parser.parsers.docutils_

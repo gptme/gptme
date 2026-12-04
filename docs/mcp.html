@@ -661,6 +661,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mcp-server-examples">MCP Server Examples</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#sqlite-server">SQLite Server</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#chrome-devtools-server">Chrome DevTools Server</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#kling-ai-server-remote-oauth">Kling AI Server (remote, OAuth)</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#running-mcp-servers">Running MCP Servers</a></li>
@@ -1046,6 +1047,28 @@ omission notice and file path are added on top of it.</p>
 </pre></div>
 </div>
 </section>
+<section id="kling-ai-server-remote-oauth">
+<h3>Kling AI Server (remote, OAuth)<a class="headerlink" href="#kling-ai-server-remote-oauth" title="Link to this heading">#</a></h3>
+<p><a class="reference external" href="https://kling.ai/">Kling AI</a> runs an official remote MCP server for its video and
+image generation (Official MCP Registry ID: <code class="docutils literal notranslate"><span class="pre">io.github.klingai-dev/kling-ai</span></code>). It is a
+streamable-HTTP server protected by OAuth 2.1, so it needs no local install and no static
+API key:</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[[mcp.servers]]</span>
+<span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"kling"</span>
+<span class="n">enabled</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<span class="n">url</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"https://kling.ai/mcp/plugin"</span>
+</pre></div>
+</div>
+<p>An unauthenticated request to this endpoint returns <code class="docutils literal notranslate"><span class="pre">401</span></code> with a <code class="docutils literal notranslate"><span class="pre">resource_metadata</span></code>
+challenge, which starts the flow described in <a class="reference internal" href="#oauth-for-http-servers">OAuth for HTTP servers</a> above: on first
+use gptme prints the authorization URL (and opens it in a browser when it can), you sign in
+to your Kling account, and the token is cached for later sessions. Run the first
+connection from an interactive session, then check it with <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">test</span> <span class="pre">kling</span></code>.</p>
+<p>Do not set an <code class="docutils literal notranslate"><span class="pre">Authorization</span></code> header for this server, since a header overrides the OAuth
+flow. Generation uses your Kling account’s credits. Kling also publishes a
+<a class="reference external" href="https://github.com/klingai-tech/claude-plugin">Claude plugin with a SKILL.md pack</a> and a
+<a class="reference external" href="https://kling.ai/app/mcp/guide">setup guide</a>; see <a class="reference internal" href="skills.html"><span class="doc">Skills</span></a> for how gptme loads skills.</p>
+</section>
 </section>
 <section id="running-mcp-servers">
 <h2>Running MCP Servers<a class="headerlink" href="#running-mcp-servers" title="Link to this heading">#</a></h2>
@@ -1209,6 +1232,7 @@ across multiple tool calls.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mcp-server-examples">MCP Server Examples</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#sqlite-server">SQLite Server</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#chrome-devtools-server">Chrome DevTools Server</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#kling-ai-server-remote-oauth">Kling AI Server (remote, OAuth)</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#running-mcp-servers">Running MCP Servers</a></li>
