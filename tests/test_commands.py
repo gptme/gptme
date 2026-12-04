@@ -415,7 +415,9 @@ class TestHandleCmd:
 
             list(handle_cmd("/nonexistent_xyz", mock_manager))
 
-            MockToolUse.assert_called_once_with("nonexistent_xyz", [], "")
+            MockToolUse.assert_called_once_with(
+                "nonexistent_xyz", [], "", _human_approved=False
+            )
             # When not runnable, undo and print error
             mock_manager.undo.assert_called_once_with(1, quiet=True)
 
@@ -642,6 +644,120 @@ class TestBuiltinCommands:
 
         captured = capsys.readouterr()
         assert "conversation name must be a single path component" in captured.out
+
+    def test_delete_trailing_flags_only_delete_exact_id_after_confirmation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from gptme.logmanager import LogManager
+
+        monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+        literal_id = "draft -f --force"
+        for conv_id in ("draft", "draft -f", literal_id):
+            LogManager.load(tmp_path / conv_id, create=True).write()
+
+        manager = LogManager.load(tmp_path / "current", create=True)
+        msg = Message("user", f"/delete {literal_id}")
+        manager.append(msg)
+        with patch("builtins.input", return_value="yes") as confirm:
+            assert execute_cmd(msg, manager)
+
+        assert (tmp_path / "draft").is_dir(), (
+            "Deleted 'draft' instead of the literal ID"
+        )
+        assert (tmp_path / "draft -f").is_dir()
+        assert not (tmp_path / literal_id).exists()
+        confirm.assert_called_once_with(
+            f"Delete conversation '{literal_id}'? This cannot be undone. [y/N] "
+        )
+
+    def test_delete_accepts_separator_whitespace_with_log_manager(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from gptme.logmanager import LogManager
+
+        monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+        selected = tmp_path / "draft notes"
+        neighbor = tmp_path / "draft"
+        for logdir in (selected, neighbor):
+            LogManager.load(logdir, create=True).write()
+
+        manager = LogManager.load(tmp_path / "current", create=True)
+        msg = Message("user", "/delete --   draft notes  ")
+        manager.append(msg)
+        with patch("builtins.input", return_value="yes") as confirm:
+            assert execute_cmd(msg, manager)
+        assert not selected.exists()
+        assert neighbor.is_dir()
+        confirm.assert_called_once_with(
+            "Delete conversation 'draft notes'? This cannot be undone. [y/N] "
+        )
+
+    @pytest.mark.parametrize(
+        ("command_text", "conv_id", "force"),
+        [
+            ("/delete notes", "notes", False),
+            ("/delete --force notes", "notes", True),
+            ("/rm -f\tdraft  notes", "draft  notes", True),
+            ("/delete --force -f notes", "-f notes", True),
+            ("/delete --force -- notes", "-- notes", True),
+            ("/delete -- --force", "--force", False),
+            ("/delete --force-chat", "--force-chat", False),
+            ("/delete old --force notes", "old --force notes", False),
+            ("/delete  notes ", "notes", False),
+            ("/delete --force  draft ", "draft", True),
+        ],
+    )
+    def test_delete_parses_only_a_leading_flag(
+        self, mock_manager: MagicMock, command_text: str, conv_id: str, force: bool
+    ) -> None:
+        with (
+            patch("gptme.logmanager.delete_conversation", return_value=True) as delete,
+            patch("builtins.input", return_value=" Y ") as confirm,
+        ):
+            assert execute_cmd(Message("user", command_text), mock_manager)
+
+        delete.assert_called_once_with(conv_id)
+        if force:
+            confirm.assert_not_called()
+        else:
+            confirm.assert_called_once_with(
+                f"Delete conversation '{conv_id}'? This cannot be undone. [y/N] "
+            )
+
+    @pytest.mark.parametrize("error", [EOFError, KeyboardInterrupt])
+    def test_delete_cancels_when_confirmation_is_interrupted(
+        self,
+        mock_manager: MagicMock,
+        capsys: pytest.CaptureFixture[str],
+        error: type[BaseException],
+    ) -> None:
+        with (
+            patch("gptme.logmanager.delete_conversation") as delete,
+            patch("builtins.input", side_effect=error),
+        ):
+            assert execute_cmd(Message("user", "/delete notes"), mock_manager)
+
+        delete.assert_not_called()
+        assert "Cancelled." in capsys.readouterr().out
+
+    def test_delete_refuses_current_conversation(self, mock_manager: MagicMock) -> None:
+        with patch("gptme.logmanager.delete_conversation") as delete:
+            assert execute_cmd(
+                Message("user", "/delete --force test-conversation"), mock_manager
+            )
+
+        delete.assert_not_called()
+
+    def test_delete_refuses_path_like_ids(
+        self, mock_manager: MagicMock, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        with patch("gptme.logmanager.delete_conversation") as delete:
+            assert execute_cmd(
+                Message("user", "/delete --force test-conversation/."), mock_manager
+            )
+
+        delete.assert_not_called()
+        assert "single path component" in capsys.readouterr().out
 
     def test_export_command(self, mock_manager):
         """The /export command should call export_chat_to_html."""

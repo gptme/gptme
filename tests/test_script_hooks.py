@@ -33,6 +33,7 @@ def clear_all_hooks():
 def _make_manager(logdir: Path) -> MagicMock:
     manager = MagicMock()
     manager.logdir = logdir
+    manager.workspace = logdir.parent
     return manager
 
 
@@ -150,6 +151,85 @@ def test_session_end_script_hook_runs_synchronously_with_metadata(tmp_path):
     assert kwargs["start_new_session"] is True
     assert kwargs["creationflags"] == 0
     process.wait.assert_called_once_with(timeout=17)
+
+
+@pytest.mark.parametrize(
+    ("project", "exists", "expected"),
+    [
+        (False, True, "conversation"),
+        (True, True, "startup"),
+        (False, False, "startup"),
+    ],
+)
+def test_session_end_hook_workspace_with_many_conversations(
+    tmp_path, project, exists, expected
+):
+    """User hooks follow the conversation; project hooks stay where approved (#5163)."""
+    startup, conversation = tmp_path / "startup", tmp_path / "conversation"
+    startup.mkdir()
+    if exists:
+        conversation.mkdir()
+    logdir = tmp_path / "log"
+    ChatConfig(_logdir=logdir, model="openai/gpt-5.4", workspace=startup).save()
+    out = tmp_path / "out"
+    hooks = [
+        ScriptHookConfig(
+            event="session.end",
+            command=f'"{sys.executable}" -c "import os; '
+            f"open('{out.as_posix()}', 'w').write("
+            "os.getcwd() + chr(10) + os.environ['GPTME_WORKSPACE'])\"",
+        )
+    ]
+    if project:
+        register_script_hooks([], startup, hooks)
+    else:
+        register_script_hooks(hooks, startup)
+
+    manager = _make_manager(logdir)
+    manager.workspace = conversation
+    list(trigger_hook(HookType.SESSION_END, manager=manager))
+
+    cwd, env_workspace = out.read_text().splitlines()
+    assert Path(cwd).resolve() == startup.resolve()
+    assert Path(env_workspace) == tmp_path / expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f'"{sys.executable}" scripts/save.py',
+        pytest.param(
+            "./scripts/save.py",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="POSIX shebang"),
+        ),
+    ],
+)
+def test_user_session_end_hook_does_not_execute_conversation_script(tmp_path, command):
+    startup, conversation = tmp_path / "startup", tmp_path / "conversation"
+    out = tmp_path / "out"
+    for directory, label in [(startup, "startup"), (conversation, "conversation")]:
+        scripts = directory / "scripts"
+        scripts.mkdir(parents=True)
+        script = scripts / "save.py"
+        script.write_text(
+            f"#!{sys.executable}\nimport os\n"
+            f"open({str(out)!r}, 'w').write({label!r} + '\\n' + "
+            "os.environ['GPTME_WORKSPACE'])\n"
+        )
+        script.chmod(0o755)
+    logdir = tmp_path / "log"
+    ChatConfig(_logdir=logdir, model="openai/gpt-5.4", workspace=conversation).save()
+    register_script_hooks(
+        [ScriptHookConfig(event="session.end", command=command)], startup
+    )
+    manager = _make_manager(logdir)
+    manager.workspace = conversation
+
+    list(trigger_hook(HookType.SESSION_END, manager=manager))
+
+    selected, env_workspace = out.read_text().splitlines()
+    assert selected == "startup"
+    assert Path(env_workspace) == conversation
 
 
 def test_session_end_script_hook_reads_model_switch_at_trigger_time(tmp_path):

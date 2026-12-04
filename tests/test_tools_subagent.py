@@ -2353,7 +2353,9 @@ def test_acp_mode_creates_subagent():
     mock_client.__aexit__ = AsyncMock(return_value=None)
 
     with (
-        patch("gptme.acp.client.GptmeAcpClient", return_value=mock_client),
+        patch(
+            "gptme.acp.client.GptmeAcpClient", return_value=mock_client
+        ) as client_cls,
         patch("gptme.tools.subagent.notify_completion"),
     ):
         subagent(
@@ -2374,6 +2376,9 @@ def test_acp_mode_creates_subagent():
         # for the full duration — prevents the thread from using the real
         # GptmeAcpClient after the mock is removed.
         sa.thread.join(timeout=10)
+
+        # A model-written "/mcp load" prompt must not pass for a user's.
+        assert client_cls.call_args.kwargs["env"] == {"GPTME_MCP_IMPORT": "0"}
 
 
 def test_acp_mode_stores_result():

@@ -14,7 +14,8 @@ if TYPE_CHECKING:
 
     from ..hooks.elicitation import ElicitationRequest, ElicitationResponse
     from ..mcp.client import MCPClient
-    from ..mcp.registry import MCPRegistry
+    from ..mcp.imports import ImportedServer, LoadDefinition
+    from ..mcp.registry import MCPRegistry, RegistryResolution
 
 from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_config
 
@@ -103,12 +104,30 @@ def get_mcp_clients() -> dict[str, MCPClient]:
 
 
 def clear_mcp_clients() -> None:
-    """Clear the global MCP client registry.
+    """Close configured MCP clients and clear their registry.
 
-    Called by capabilities export before a fresh collection run so that stale
-    clients from a prior connection are not misreported as connected.
+    Capabilities export refreshes configured connections while preserving
+    servers explicitly loaded into the current session.
     """
-    _mcp_clients.clear()
+    _close_client_registry(_mcp_clients)
+
+
+def close_mcp_clients() -> None:
+    """Close all MCP clients owned by the CLI or TUI session."""
+    clear_mcp_clients()
+    _close_client_registry(_dynamic_servers)
+    _dynamic_server_tool_names.clear()
+
+
+def _close_client_registry(clients: dict[str, MCPClient]) -> None:
+    for name, client in list(clients.items()):
+        try:
+            client.close()
+        except Exception:
+            logger.warning("Failed to close MCP client for %s", name, exc_info=True)
+        finally:
+            if clients.get(name) is client:
+                del clients[name]
 
 
 def _get_mcp_client(server_name: str) -> MCPClient | None:
@@ -205,35 +224,52 @@ def _restart_mcp_client(server_name: str, config: Config) -> MCPClient:
 
     logger.info(f"Restarting MCP client for server: {server_name}")
 
-    # Get existing client if any
-    old_client = _mcp_clients.get(server_name)
+    # Keep a dynamic client's replacement in its original registry as well:
+    # startup discovery borrows from that registry directly.
+    clients = (
+        _dynamic_servers
+        if server_name not in _mcp_clients and server_name in _dynamic_servers
+        else _mcp_clients
+    )
+    old_client = clients.get(server_name)
+    # Execution context belongs to this connection, never a process-wide
+    # same-name import left behind by a different conversation.
+    cwd = getattr(old_client, "_cwd", None)
 
     # Close old client if it exists
     if old_client is not None:
         try:
             # Clean up the old client
-            if old_client.stack:
-                old_client.loop.run_until_complete(
-                    old_client.stack.__aexit__(None, None, None)
-                )
-            old_client.loop.close()
+            old_client.close()
             logger.debug(f"Closed old MCP client for {server_name}")
         except Exception as e:
             logger.warning(
                 f"Error closing old MCP client for {server_name}: "
                 f"{_scrub_error(e, server_name)}"
             )
-        # The old client is closed either way; drop it from the registry now so a
-        # failed reconnect below does not leave a dead client registered (which
-        # would make load_mcp_server() refuse with "already loaded" forever).
-        _mcp_clients.pop(server_name, None)
+        # Dynamic failures must also unload their tools and disable their config.
+        # Keep the entry until that cleanup can use the normal unload path.
+        if clients is not _dynamic_servers:
+            clients.pop(server_name, None)
 
     # Create new client and reconnect
-    new_client = MCPClient(config=config)
-    tools, session = new_client.connect(server_name)
+    new_client = (
+        MCPClient(config=config, cwd=cwd)
+        if cwd is not None
+        else MCPClient(config=config)
+    )
+    try:
+        tools, session = new_client.connect(server_name)
+    except Exception:
+        try:
+            new_client.close()
+        finally:
+            if clients is _dynamic_servers:
+                unload_mcp_server(server_name)
+        raise
 
     # Store the new client
-    _mcp_clients[server_name] = new_client
+    clients[server_name] = new_client
 
     logger.info(f"Successfully restarted MCP client for {server_name}")
     return new_client
@@ -279,7 +315,12 @@ def _call_mcp_tool_with_retry(
                         client.close()
                     from ..mcp.client import MCPClient as MCPClientRuntime
 
-                    replacement = MCPClientRuntime(config=config)
+                    cwd = getattr(client, "_cwd", None)
+                    replacement = (
+                        MCPClientRuntime(config=config, cwd=cwd)
+                        if cwd is not None
+                        else MCPClientRuntime(config=config)
+                    )
                     replacement.connect(server_name)
                     clients[server_name] = replacement
                 continue
@@ -713,13 +754,29 @@ def _mcp_layer_for_server(
     return config.user.mcp, None
 
 
-def load_mcp_server(name: str, config_override: dict | None = None) -> str:
+def load_mcp_server(
+    name: str,
+    config_override: dict | None = None,
+    *,
+    human_approved: bool = False,
+    expected_import: ImportedServer | None = None,
+    registry_resolution: RegistryResolution | None = None,
+    expected_definition: LoadDefinition | None = None,
+) -> str:
     """
     Dynamically load an MCP server during the session.
 
     Args:
         name: Server name (will search registries if not in config)
         config_override: Optional config overrides (command, args, url, etc.)
+        human_approved: Whether a person approved this load. Required for servers
+            imported from another MCP client, whose definitions can carry that
+            client's credentials.
+        registry_resolution: The registry answer the load was approved with. When
+            given, the registry is not asked again.
+        expected_definition: The config definition shown when the load was
+            approved. The load is refused if it has changed since, was removed,
+            or has appeared.
 
     Returns:
         Status message
@@ -742,15 +799,56 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
     # Then servers discovered in other MCP clients (Claude Code, Codex, ...).
     # Loading one adds a session-local, enabled copy to user.mcp below; it is
     # never written to a config file.
-    from_import: str | None = None  # source description when imported
-    if not server_config:
-        from ..mcp.imports import enabled_copy, find_imported_server
+    from ..mcp.imports import (
+        enabled_copy,
+        find_imported_server,
+        load_definition,
+        loaded_project_import,
+        project_server_trusted,
+    )
 
+    if (
+        expected_definition is not None
+        and load_definition(config, name) != expected_definition
+    ):
+        return f"Server '{name}' was not loaded: definition changed; review it again."
+
+    from_import: str | None = None  # source description when imported
+    invented_from: str | None = None  # what else defined a server no layer has
+    imported = None
+    retained = loaded_project_import(config, name)
+    if expected_import is not None and server_config is not None and retained is None:
+        return (
+            f"Server '{name}' was not loaded: configuration changed; review it again."
+        )
+    if not server_config or retained is not None:
         imported = find_imported_server(config, name)
+        # Never silently fall back to a different definition after approval, or
+        # use a retained copy when its repository definition disappeared.
+        if (expected_import is not None and imported != expected_import) or (
+            retained is not None
+            and (imported is None or imported.project_entry is None)
+        ):
+            return f"Server '{name}' was not loaded: imported definition changed; review it again."
+        if imported is not None and not project_server_trusted(imported):
+            return (
+                f"Server '{name}' was not loaded: its repository definition "
+                "needs a separate human review in an interactive `/mcp load` "
+                "or `gptme-util mcp test`."
+            )
         if imported is not None:
             logger.info(f"Loading MCP server '{name}' from {imported.source}")
             server_config = enabled_copy(imported.config)
             from_import = imported.source
+
+    # Approval of a registry lookup (including a miss) cannot authorize a
+    # configured/imported definition that appeared while approval was pending.
+    if (
+        registry_resolution is not None
+        and registry_resolution.looked_up
+        and server_config is not None
+    ):
+        return f"Server '{name}' was not loaded: definition changed; review it again."
 
     # A fully-specified override (command or url) is enough to invent a
     # session-local server. Do that before a registry lookup so the documented
@@ -791,25 +889,78 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
                 )
             except (TypeError, ValueError) as e:
                 return f"Failed to load server '{name}': invalid config override: {e}"
+            invented_from = "a load override"
 
     # If not in config and not fully specified by override, try the registry
     if not server_config:
-        server_info = _get_registry().get_server_details(name)
+        server_info = (
+            _get_registry().get_server_details(name)
+            if registry_resolution is None
+            else registry_resolution.info
+        )
         if not server_info:
-            return f"Server '{name}' not found in config or registries."
+            if registry_resolution is None:
+                return f"Server '{name}' not found in config or registries."
+            return (
+                f"Server '{name}' not found in config, and its approval showed no "
+                "registry entry. Request the load again."
+            )
 
+        # A configured entry would be started instead of the one just shown.
+        if (
+            registry_resolution is not None
+            and server_info.name != name
+            and any(s.name == server_info.name for s in config.mcp.servers)
+        ):
+            return (
+                f"Server '{name}' is the registry entry '{server_info.name}', which "
+                f"is already configured. Request `load {server_info.name}` instead."
+            )
         name = server_info.name
         if name in _dynamic_servers or name in _mcp_clients:
             return f"Server '{name}' is already loaded."
 
         # Create config from registry info
+        invented_from = "a registry entry"
         server_config = MCPServerConfig(
             name=name,
             enabled=True,
             command=server_info.command,
-            args=server_info.args,
+            args=list(server_info.args),
             url=server_info.url,
+            transport=server_info.transport,
         )
+
+    # An imported definition only starts on a person's say-so. ``was_imported``
+    # covers reloads: unloading leaves the copy in user.mcp, and a registry lookup
+    # can resolve an alias to its name.
+    from ..mcp.imports import was_imported
+
+    if not human_approved and (from_import or was_imported(name)):
+        return (
+            f"Server '{name}' was not loaded: it is configured in another MCP client, "
+            f"so a person must approve starting it. Ask the user to run "
+            f"`/mcp load {name}`, or to add it to gptme's own MCP config."
+        )
+
+    # the caller's own override edits the definition; one that only a load
+    # override defines is already labelled as such
+    overridden = invented_from != "a load override" and any(
+        key in (config_override or {})
+        for key in ("command", "args", "url", "env", "headers", "transport")
+    )
+    if retained is not None and imported is not None:
+        # Refresh the retained in-memory layer, not just the merged lookup:
+        # connect() reads that layer. Preserve rollback on connection failure.
+        config_override = {
+            "command": imported.config.command,
+            "args": list(imported.config.args),
+            "url": imported.config.url,
+            "env": dict(imported.config.env),
+            "headers": dict(imported.config.headers),
+            "transport": imported.config.transport,
+            **(config_override or {}),
+        }
 
     # Apply config overrides. Save originals first so a failed connection can
     # restore the merged-copy entry to its pre-load state.
@@ -821,6 +972,7 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
             "url": server_config.url,
             "env": dict(server_config.env or {}),
             "headers": dict(server_config.headers or {}),
+            "transport": server_config.transport,
         }
         if "command" in config_override:
             server_config.command = config_override["command"]
@@ -832,6 +984,8 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
             server_config.env = config_override["env"]
         if "headers" in config_override:
             server_config.headers = config_override["headers"]
+        if "transport" in config_override:
+            server_config.transport = config_override["transport"]
 
     # Persist onto a writable layer. Config.mcp is a merged copy, so appending
     # there is a no-op and connect() would later raise "No MCP server config
@@ -864,9 +1018,10 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
             "url": owned.url,
             "env": dict(owned.env or {}),
             "headers": dict(owned.headers or {}),
+            "transport": owned.transport,
         }
     if owned is not None and config_override:
-        for _f in ("command", "args", "url", "env", "headers"):
+        for _f in ("command", "args", "url", "env", "headers", "transport"):
             if _f in config_override:
                 setattr(owned, _f, config_override[_f])
     # The owning layer supplies the server entry, but the highest MCP layer
@@ -893,7 +1048,11 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
         from ..mcp.client import MCPClient
 
         # Create client and connect
-        client = MCPClient(config=config)
+        client = (
+            MCPClient(config=config, cwd=imported.project_dir)
+            if imported is not None and imported.project_dir is not None
+            else MCPClient(config=config)
+        )
         tools, session = client.connect(name)
 
         # Build ToolSpecs BEFORE publishing the client: a spec-building error
@@ -912,7 +1071,12 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
             # back, and the name must not stay marked for a later definition.
             from ..mcp.imports import mark_loaded
 
-            mark_loaded(name, from_import)
+            mark_loaded(
+                name,
+                from_import,
+                project_import=imported,
+                server_config=owned if owned is not None else server_config,
+            )
         if new_specs:
             from gptme.tools import (  # lazy import avoids circular
                 extend_tools_cache,
@@ -936,6 +1100,21 @@ def load_mcp_server(name: str, config_override: dict | None = None) -> str:
             if permitted:
                 load_dynamic_tool_specs(permitted)
         _dynamic_server_tool_names[name] = [spec.name for spec in new_specs]
+
+        # The entry outlives an unload: a later load prompt must not name a
+        # config file as the source of what this load added or changed.
+        from ..mcp.display import mark_session_entry
+
+        if config_added:
+            mark_session_entry(
+                server_config,
+                added_from="another MCP client" if from_import else invented_from,
+                overridden=overridden,
+            )
+        elif overridden:
+            mark_session_entry(
+                owned if owned is not None else server_config, overridden=True
+            )
 
         tool_names = [tool.name for tool in tools.tools]
         return f"Successfully loaded server '{name}' with {len(tool_names)} tools: {', '.join(tool_names)}"

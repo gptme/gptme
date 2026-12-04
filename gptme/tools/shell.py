@@ -98,6 +98,7 @@ from ..util.context import md_codeblock
 from ..util.context_savings import record_context_savings
 from ..util.output_storage import save_large_output
 from ..util.redact import redact_secret_values_from_output
+from ..util.terminal import strip_csi_sequences
 from ..util.tokens import get_tokenizer, len_tokens
 from ..util.workspace import (
     _promoted_next_cwd as _promoted_next_cwd,
@@ -170,9 +171,6 @@ if TYPE_CHECKING:
 
 _is_windows = os.name == "nt"
 
-# ANSI escape sequence pattern for stripping terminal formatting
-ANSI_ESCAPE_PATTERN = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
-
 
 def _parse_bash(source: bytes) -> "Node":
     """Parse lazily so shell grammar loading does not affect CLI startup."""
@@ -183,8 +181,15 @@ def _parse_bash(source: bytes) -> "Node":
 
 
 def strip_ansi_codes(text: str) -> str:
-    """Strip ANSI escape sequences from text."""
-    return ANSI_ESCAPE_PATTERN.sub("", text)
+    """Strip ANSI escape sequences from text.
+
+    The pattern is the shared one, so a private-mode sequence like the
+    ``\x1b[?25l`` that hides the cursor is removed too; the local pattern only
+    matched digits and semicolons before the final letter and left it in the
+    output. Carriage returns are kept: they are how a progress line is meant to
+    read, and the caller counts lines after this.
+    """
+    return strip_csi_sequences(text)
 
 
 def trim_blank_lines(text: str) -> str:

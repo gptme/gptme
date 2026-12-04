@@ -491,6 +491,47 @@ def test_context_cmd_receives_initial_prompt(tmp_path):
     assert any(initial_prompt in msg.content for msg in msgs)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Requires a POSIX shell")
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        pytest.param(
+            r"printf 'before\377after\r\nnext'",
+            "before\ufffdafter\nnext",
+            id="invalid-stdout",
+        ),
+        pytest.param(
+            r"printf partial; printf 'bad\377byte\n' >&2; exit 1",
+            "partial\n\n## Context Generation Error (exit 1)\n\nbad\ufffdbyte",
+            id="invalid-stderr",
+        ),
+        pytest.param(
+            "exit 7", "## Context Generation Error (exit 7)", id="silent-failure"
+        ),
+        pytest.param(
+            r"printf 'partial\n'; printf ' \n' >&2; exit 2",
+            "partial\n\n\n## Context Generation Error (exit 2)",
+            id="whitespace-stderr",
+        ),
+        pytest.param(r"printf 'café\r\nnext'", "café\nnext", id="valid-utf8"),
+    ],
+)
+def test_context_cmd_renders_output(
+    tmp_path: Path, command: str, expected: str
+) -> None:
+    """Startup keeps command output and reports failed commands in context."""
+    (tmp_path / "gptme.toml").write_text(
+        f"[prompt]\ncontext_cmd = '''{command}'''\n", encoding="utf-8"
+    )
+
+    messages = get_prompt([], workspace=tmp_path, include_user_context=False)
+
+    heading = "## Project computed context\n\n"
+    assert [msg.content for msg in messages if msg.content.startswith(heading)] == [
+        f"{heading}````{command}\n{expected}\n````"
+    ]
+
+
 def test_context_cmd_omits_oversized_initial_prompt(tmp_path, caplog):
     """Oversized prompt variables do not prevent the subprocess from spawning."""
     from gptme.prompts.context_cmd import get_project_context_cmd_output
@@ -1463,6 +1504,48 @@ def foreign_checkout(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr(workspace, "_file_owner_uid", owner)
     return checkout, owners
+
+
+def test_foreign_instruction_discovery_avoids_redundant_ownership_scans(
+    foreign_checkout: tuple[Path, dict[Path, int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.prompts import workspace
+
+    checkout, owners = foreign_checkout
+    ancestor = checkout / "pkg" / "src"
+    deep = ancestor.joinpath(*(f"level-{i}" for i in range(16)))
+    deep.mkdir(parents=True)
+    foreign_rules = [deep / "AGENTS.md", deep / "CLAUDE.md"]
+    root_rules = deep / "GEMINI.md"
+    for rules in foreign_rules:
+        rules.write_text(rules.name)
+        owners[rules] = 1000
+    root_rules.write_text("Root's rules")
+    owners[root_rules] = 0
+
+    original_owner = workspace._file_owner_uid
+    ancestor_checks = 0
+
+    def count_owner(path: Path, *, follow_symlinks: bool = True) -> int | None:
+        nonlocal ancestor_checks
+        if path == ancestor:
+            ancestor_checks += 1
+        return original_owner(path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(workspace, "_file_owner_uid", count_owner)
+    assert workspace.find_agent_files_in_tree(deep, vouching_workspace=checkout) == [
+        checkout / "pkg" / "AGENTS.md",
+        *foreign_rules,
+        root_rules,
+    ]
+    assert ancestor_checks == len(foreign_rules)
+
+    # A subsequent walk must still check whether the checkout owner owns the path.
+    owners[ancestor] = 1001
+    assert workspace.find_agent_files_in_tree(deep, vouching_workspace=checkout) == [
+        checkout / "pkg" / "AGENTS.md",
+        root_rules,
+    ]
 
 
 def test_subdirectory_rules_load_the_same_from_start_and_mid_session(

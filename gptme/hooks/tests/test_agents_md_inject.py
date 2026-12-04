@@ -477,6 +477,61 @@ def _injected(msgs: list[Message]) -> list[Message]:
     return [m for m in msgs if '<agent-instructions source="' in m.content]
 
 
+@pytest.mark.parametrize("scenario", ["same-path", "same-content", "new", "superseded"])
+def test_startup_instructions_dedup_after_log_reload(
+    tmp_path: Path, scenario: str
+) -> None:
+    from gptme.logmanager import Log
+    from gptme.prompts import get_prompt
+
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    rules = "# Follow the project conventions."
+    source = workspace / "AGENTS.md"
+    source.write_text(rules)
+    startup = get_prompt([], prompt="short", interactive=False, workspace=workspace)
+    instructions = next(m for m in startup if rules in m.content)
+    assert source.resolve() not in instructions.files
+
+    log = Log(messages=[*startup, Message("user", "Continue")])
+    if scenario == "superseded":
+        log.messages.extend(
+            get_prompt(
+                [],
+                prompt="short",
+                interactive=False,
+                workspace=workspace,
+                include_user_context=False,
+                prompt_generation="replacement",
+            )
+        )
+
+    destination = workspace / "src"
+    destination.mkdir()
+    if scenario == "same-content":
+        (destination / "CLAUDE.md").write_text(rules)
+    elif scenario == "new":
+        (destination / "CLAUDE.md").write_text("# Additional source conventions.")
+    elif scenario == "same-path":
+        source.write_text("# Updated since startup.")
+
+    transcript = tmp_path / "conversation.jsonl"
+    log.write_jsonl(transcript)
+    _loaded_agent_files_var.set(None)  # Simulate a fresh server request.
+    messages = _injected(
+        _cd_messages(Log.read_jsonl(transcript), workspace, destination)
+    )
+
+    if scenario == "new":
+        assert len(messages) == 1
+        assert "Additional source conventions." in messages[0].content
+    elif scenario == "superseded":
+        assert len(messages) == 1
+        assert rules in messages[0].content
+    else:
+        assert messages == [], "Startup instructions were injected again"
+
+
 class TestForeignAgentWorkspace:
     """cd into another agent's workspace must not hand over its identity."""
 

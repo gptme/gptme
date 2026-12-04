@@ -8,9 +8,9 @@ from typing import Any
 import click
 
 from ..config import Config, MCPServerConfig
-from ..config.user import get_user_config_paths
 from ..mcp.client import MCPClient
 from ..mcp.display import display_target as _display_target
+from ..mcp.display import server_sources
 from ..mcp.imports import (
     IMPORT_ENV_VAR,
     ImportedServer,
@@ -46,30 +46,6 @@ def _confirm_project_connection(config: Config, server: MCPServerConfig) -> bool
         )
     except click.Abort:
         return False
-
-
-def _server_sources(config: Config, name: str) -> list[str]:
-    """Return the config layers that define server ``name``, strongest first.
-
-    ``Config.mcp`` keeps the first entry it sees for a name (chat, then project,
-    then user) and drops the others whole, so the first layer listed supplied
-    every field and the rest were shadowed without any field merging.
-    """
-    from ..util import path_with_tilde
-
-    user_path = path_with_tilde(get_user_config_paths()[0])
-    layers = (
-        ("chat", config.chat, "chat config"),
-        ("project", config.project, "project config (gptme.toml)"),
-        ("user", config.user, f"user config ({user_path})"),
-    )
-    return [
-        label
-        for _, layer, label in layers
-        if layer
-        and layer.mcp
-        and any(server.name == name for server in layer.mcp.servers)
-    ]
 
 
 def _config_for_imported(config: Config, imported: ImportedServer) -> Config:
@@ -136,7 +112,7 @@ def _list_payload(config: Config) -> dict[str, Any]:
                 "type": "http" if server.is_http else "stdio",
                 "enabled": bool(server.enabled),
                 "origin": "configured",
-                "sources": _server_sources(config, server.name),
+                "sources": server_sources(config, server.name),
             }
             for server in config.mcp.servers
         ],
@@ -246,8 +222,51 @@ def mcp_test(server_name: str):
     server = next((s for s in config.mcp.servers if s.name == server_name), None)
     imported = None if server else find_imported_server(config, server_name)
     if imported is not None:
-        # Testing an imported server is an explicit request to start it.
-        click.echo(f"📥 From {imported.source}")
+        from ..config.trust import sanitize_for_prompt
+
+        # Other clients' user entries can execute workspace files or carry
+        # credentials. Naming one for a test is not consent to its command.
+        # Refuse before displaying args, which may contain expanded credentials.
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise click.ClickException(
+                "Imported server connection requires an interactive terminal"
+            )
+        target = (
+            url_origin(imported.config.url)
+            if imported.config.is_http
+            else _display_target(imported.config)
+        )
+        preview = (
+            f"📥 From {sanitize_for_prompt(imported.source)}; "
+            "may use credentials stored there.\n"
+            f"Target: {sanitize_for_prompt(target)}"
+        )
+        click.echo(preview)
+        try:
+            approved = click.confirm(
+                f"Connect to imported MCP server {server_name!r}?", default=False
+            )
+        except click.Abort:
+            approved = False
+        if not approved:
+            raise click.ClickException("Imported server connection was not approved")
+        from ..mcp.imports import (
+            approve_project_server,
+            describe_project_server,
+            project_server_trusted,
+        )
+
+        if not project_server_trusted(imported):
+            click.echo(describe_project_server(imported))
+            try:
+                trusted = click.confirm(
+                    "Trust this repository definition?", default=False
+                )
+            except click.Abort:
+                trusted = False
+            if not trusted:
+                raise click.ClickException("Repository definition was not approved")
+            approve_project_server(imported)
         config = _config_for_imported(config, imported)
         server = next(s for s in config.mcp.servers if s.name == server_name)
     elif not config.mcp.enabled:
@@ -269,7 +288,11 @@ def mcp_test(server_name: str):
 
     client: MCPClient | None = None
     try:
-        client = MCPClient(config)
+        client = (
+            MCPClient(config, cwd=imported.project_dir)
+            if imported is not None and imported.project_dir is not None
+            else MCPClient(config)
+        )
         tools, session = client.connect(server_name)
         click.echo("✅ Connected successfully!")
         click.echo(f"📋 Available tools ({len(tools.tools)}):")
@@ -336,7 +359,7 @@ def mcp_info(server_name: str):
             server_type = "stdio"
         click.echo(f"   Type: {server_type}")
         click.echo(f"   Enabled: {'✅' if server.enabled else '❌'}")
-        sources = _server_sources(config, server.name)
+        sources = server_sources(config, server.name)
         if sources:
             click.echo(f"   Source: {sources[0]}")
         for shadowed in sources[1:]:

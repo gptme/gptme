@@ -821,11 +821,12 @@ class LogManager:
         event = eventlog.append_next_event(event_dir, build_event)
         seq = event["seq"]
 
-        # Checkpoint if due
+        # Recovery replays the branch, not its selected compacted view.
+        # A view checkpoint would supersede a full-branch repair/edit event.
         if eventlog.should_checkpoint(seq):
             eventlog.write_checkpoint(
                 event_dir,
-                [m.to_dict() for m in self.log.messages],
+                [m.to_dict() for m in self._branches[self.current_branch].messages],
             )
 
     def _record_merged_transcript(self) -> None:

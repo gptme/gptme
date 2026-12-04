@@ -54,6 +54,7 @@ from .tools import (
     has_tool,
 )
 from .tools._url_safety import set_session_allow_hosts
+from .tools.base import unanswered_call_ids
 from .tools.complete import SessionCompleteException
 from .util import console, path_with_tilde
 from .util.auto_naming import MAX_ASSISTANT_MSGS_FOR_NAMING, try_auto_name
@@ -694,7 +695,9 @@ def _run_chat_loop_inner(
                         manager.append(msg)
 
                         # Handle user commands
-                        if msg.role == "user" and execute_cmd(msg, manager):
+                        if msg.role == "user" and execute_cmd(
+                            msg, manager, from_user=True
+                        ):
                             if parked_waiting:
                                 hold_queued_prompts = True
                             continue
@@ -1213,20 +1216,7 @@ def _close_interrupted_tool_calls(manager: LogManager, *, quiet: bool = False) -
     error result and add the interrupt marker, so resume returns to the prompt
     exactly as after Ctrl-C. Returns True if the log was changed.
     """
-    msgs = manager.log.messages
-    last = next(
-        (i for i in range(len(msgs) - 1, -1, -1) if msgs[i].role != "system"), None
-    )
-    if last is None or msgs[last].role != "assistant":
-        return False
-    done = {m.call_id for m in msgs[last + 1 :] if m.call_id}
-    open_ids = [
-        tooluse.call_id
-        for tooluse in ToolUse.iter_from_content(
-            msgs[last].content, (msgs[last].metadata or {}).get("tool_format")
-        )
-        if tooluse.call_id and tooluse.call_id not in done
-    ]
+    open_ids = unanswered_call_ids(manager.log.messages)
     if not open_ids:
         return False
     for call_id in open_ids:

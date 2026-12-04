@@ -103,11 +103,10 @@ def init(
     if not project_trusted:
         project_hooks = []  # denied — skip project-level shell hooks
 
-    all_hooks = user_hooks + project_hooks
-    if all_hooks:
+    if user_hooks or project_hooks:
         from .hooks.script import register_script_hooks
 
-        register_script_hooks(all_hooks, workspace or Path.cwd())
+        register_script_hooks(user_hooks, workspace or Path.cwd(), project_hooks)
 
     init_commands()
     # Expose skills as /skill:<name> commands (after both tools and built-in

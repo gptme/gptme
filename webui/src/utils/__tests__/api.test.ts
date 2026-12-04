@@ -958,6 +958,46 @@ describe('ApiClient event stream reconnection', () => {
     jest.restoreAllMocks();
   });
 
+  it('sends the reconnect cursor for the last delivered event across EventSource instances', async () => {
+    const client = new ApiClient('http://127.0.0.1:5700');
+    const callbacks = { ...createSseCallbacks(), onReconnectState: jest.fn() };
+    await client.subscribeToEvents('conv-1', callbacks);
+    const first = MockEventSource.instances[0];
+    first.emitMessage({
+      type: 'connected',
+      session_id: 'session-1',
+      event_cursor: 'session-1:0',
+      resumed: false,
+    });
+    first.emitMessage({ type: 'generation_progress', token: 'Hel', event_cursor: 'session-1:1' });
+    first.emitMessage({ type: 'ping' });
+    first.emitError();
+    await jest.advanceTimersByTimeAsync(1000);
+
+    const second = MockEventSource.instances[1];
+    expect(new URL(second.url).searchParams.get('cursor')).toBe('session-1:1');
+    second.emitMessage({
+      type: 'generation_progress',
+      token: 'lo',
+      event_cursor: 'session-1:2',
+    });
+    second.emitMessage({
+      type: 'connected',
+      session_id: 'session-1',
+      event_cursor: 'session-1:2',
+      resumed: true,
+      generating: true,
+    });
+    expect(callbacks.onToken.mock.calls.flat().join('')).toBe('Hello');
+    expect(callbacks.onReconnectState).toHaveBeenLastCalledWith(
+      expect.objectContaining({ resumed: true, generating: true })
+    );
+    client.closeEventStream('conv-1');
+    await client.subscribeToEvents('conv-1', callbacks);
+    expect(new URL(MockEventSource.instances[2].url).searchParams.get('cursor')).toBe('');
+    client.closeEventStream('conv-1');
+  });
+
   it('delivers an empty idle reconnect snapshot to clear stale approvals', async () => {
     const client = new ApiClient('http://127.0.0.1:5700');
     const callbacks = { ...createSseCallbacks(), onReconnectState: jest.fn() };

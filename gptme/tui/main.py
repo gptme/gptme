@@ -313,8 +313,22 @@ def _current_dir() -> Path:
         ) from None
 
 
+class _TuiCommand(click.Command):
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        """Reject unknown options before the first prompt, like ``gptme`` does.
+
+        Option-like text after the first prompt (or ``--``) stays prompt text.
+        """
+        parser = self.make_parser(ctx)
+        parser.ignore_unknown_options = False
+        parser.allow_interspersed_args = False
+        parser.parse_args(args=list(args))
+        return super().parse_args(ctx, args)
+
+
 @click.command(
     "gptme-tui",
+    cls=_TuiCommand,
     context_settings={"ignore_unknown_options": True},
 )
 @click.argument("prompts", nargs=-1)
@@ -399,6 +413,9 @@ def main(
             "Install with: pipx install 'gptme[tui]'"
         ) from e
 
+    from ..tools.mcp_adapter import close_mcp_clients
+
+    click.get_current_context().call_on_close(close_mcp_clients)
     init_logging(verbose)
     # quiet: suppress terminal printing from core machinery; the TUI renders
     # messages itself (streaming via on_token, results via step() yields)

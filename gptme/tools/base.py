@@ -56,6 +56,8 @@ from ..util.workspace import (
 if TYPE_CHECKING:
     from ..hooks import HookFunc
     from ..logmanager import Log
+    from ..mcp.imports import LoadDefinition
+    from ..mcp.registry import RegistryResolution
 
 logger = logging.getLogger(__name__)
 _DICT_CHANGED_DURING_ITERATION = "dictionary changed size during iteration"
@@ -489,11 +491,33 @@ def _loaded_tool_names() -> set[str] | None:
         return None
 
 
-# Provider-independent cap on tool descriptions. Tool descriptions (notably MCP
-# server descriptions) are attacker-controlled text that reaches the system
-# prompt; capping them bounds context-budget drain and the prompt-injection
-# surface on every provider, not just OpenAI (#1697 was OpenAI-scoped).
-MAX_TOOL_DESCRIPTION_LENGTH = 1024
+# Provider-independent ceiling on tool descriptions. Tool descriptions (notably
+# MCP server descriptions) are untrusted text that reaches the system prompt, so
+# a buggy or hostile server must not be able to put unbounded text into every
+# request. The ceiling is generous on purpose: complex tools legitimately need a
+# few thousand characters, and clipping them mid-sentence drops the guidance
+# that tells the model when to use them. Matches Claude Code's ceiling for MCP
+# tools loaded on demand (its default for always-loaded ones is 4096). Providers
+# accept more: OpenAI took a 3000-char description on both APIs (#1697's 1024
+# was gptme's own warning, not an API limit).
+MAX_TOOL_DESCRIPTION_LENGTH = 16384
+# Above this a description is kept whole but noted once at info level, so
+# context-hungry tools are visible without nagging on every startup.
+LONG_TOOL_DESCRIPTION_NOTICE = 4096
+
+_noted_long_descriptions: set[str] = set()
+
+
+def _note_long_description(tool_name: str, length: int) -> None:
+    if tool_name in _noted_long_descriptions:
+        return
+    _noted_long_descriptions.add(tool_name)
+    logger.info(
+        "Description for tool `%s` is long (%d chars); sending it whole.",
+        tool_name,
+        length,
+    )
+
 
 # A single MCP server can expose many tools, so cap the combined text from its
 # descriptions as well as each description individually.
@@ -508,6 +532,8 @@ def truncate_tool_description(
 ) -> str:
     """Cap a tool description at ``limit`` characters, logging when it clips."""
     if len(description) <= limit:
+        if len(description) > LONG_TOOL_DESCRIPTION_NOTICE:
+            _note_long_description(tool_name, len(description))
         return description
     logger.warning(
         "Description for tool `%s` is too long (%d > %d chars). Truncating...",
@@ -533,6 +559,8 @@ def truncate_tool_description_xml(
     """
     escaped = xml_escape(description)
     if len(escaped) <= limit:
+        if len(escaped) > LONG_TOOL_DESCRIPTION_NOTICE:
+            _note_long_description(tool_name, len(escaped))
         return escaped
     logger.warning(
         "Description for tool `%s` is too long when XML-escaped (%d > %d chars). Truncating...",
@@ -1015,11 +1043,30 @@ class ToolUse:
     _source_content: str | None = field(default=None, compare=False, repr=False)
     # Confirmation-only metadata, separate from editable execution content.
     confirmation_header: str | None = field(default=None, compare=False)
+    confirmation_question: str | None = field(default=None, compare=False)
+    confirmation_default: bool = field(default=True, compare=False)
+    # Set only where a person approved this exact call before it started (typed
+    # it as a command, or confirmed it in a server client). Never parsed from
+    # model output.
+    _human_approved: bool = field(default=False, compare=False, repr=False)
     # Runtime-only destination selected before a server approval, never serialized
     # into model arguments or persisted assistant messages.
     _memory_root: tuple[str, Path] | None = field(
         default=None, compare=False, repr=False
     )
+    # Runtime-only registry entry shown with a server approval of an MCP load;
+    # the load uses it instead of asking the registry again.
+    _mcp_registry: RegistryResolution | None = field(
+        default=None, compare=False, repr=False
+    )
+    # Runtime-only: the config definition shown with that approval. The load is
+    # refused if it is no longer the same.
+    _mcp_definition: LoadDefinition | None = field(
+        default=None, compare=False, repr=False
+    )
+    # Runtime-only: the load override shown with that approval. The load is
+    # refused unless it runs with the same one.
+    _mcp_override: str | None = field(default=None, compare=False, repr=False)
 
     def execute(
         self,
@@ -1785,3 +1832,22 @@ def load_from_file(path: Path) -> list[ToolSpec]:
         logger.warning("No ToolSpec instances found in %s", path)
 
     return tools
+
+
+def unanswered_call_ids(messages: Sequence[Message]) -> list[str]:
+    """Native tool calls of the latest assistant turn that have no result yet."""
+    last = next(
+        (i for i in range(len(messages) - 1, -1, -1) if messages[i].role != "system"),
+        None,
+    )
+    if last is None or messages[last].role != "assistant":
+        return []
+    done = {m.call_id for m in messages[last + 1 :] if m.call_id}
+    return [
+        tooluse.call_id
+        for tooluse in ToolUse.iter_from_content(
+            messages[last].content,
+            (messages[last].metadata or {}).get("tool_format"),
+        )
+        if tooluse.call_id and tooluse.call_id not in done
+    ]

@@ -563,8 +563,6 @@ def _find_heredoc_regions(cmd: str) -> list[tuple[int, int]]:
                 if nl == -1:
                     break
                 physical = cmd[line_pos:nl]
-                if strip_tabs:
-                    physical = physical.lstrip("\t")
                 trailing = 0
                 k = len(physical) - 1
                 while k >= 0 and physical[k] == "\\":
@@ -582,7 +580,10 @@ def _find_heredoc_regions(cmd: str) -> list[tuple[int, int]]:
                 # EOF. Register the remainder as body.
                 heredoc_regions.append((content_start, len(cmd)))
                 break
-            if "".join(logical) == delimiter:
+            # ``<<-`` strips the leading tabs of the joined line, not those of
+            # each physical line.
+            line = "".join(logical)
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
                 # Include the terminator line but preserve its newline, so a
                 # real command on the following line stays independently
                 # visible.

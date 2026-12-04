@@ -930,7 +930,9 @@ def auto_reply_hook(
         )
         return
 
-    fence_hint = _unparsed_fence_hint(last_assistant_msg.content)
+    fence_hint = _unparsed_fence_hint(last_assistant_msg.content) or _cut_off_call_hint(
+        last_assistant_msg.content
+    )
 
     # First time - inject auto-reply
     # Check for incomplete todos - if present, remind about them instead of asking about completion
@@ -975,6 +977,56 @@ def _unparsed_fence_hint(content: str) -> str:
         " Your message contains fenced code (```) but none of it parsed, so nothing ran: "
         "likely a closing fence directly followed by text. Put a blank line after every "
         "closing ``` and resend the tool calls; do not assume they executed."
+    )
+
+
+def _ends_in_open_fence(content: str) -> bool:
+    """Whether the text ends inside a fenced code block.
+
+    A fence (indented up to three spaces) closes at a line of at least as many
+    backticks and nothing else, so a closed block earlier in the reply doesn't
+    hide a cut-off one at its end.
+    """
+    open_ticks = 0
+    for ticks, rest in re.findall(r"(?m)^ {0,3}(`{3,})(.*)$", content):
+        if not open_ticks:
+            open_ticks = len(ticks)
+        elif len(ticks) >= open_ticks and not rest.strip():
+            open_ticks = 0
+    return open_ticks > 0
+
+
+def _cut_off_call_hint(content: str) -> str:
+    """Explain a zero-tool-call reply that ends inside an unfinished tool call.
+
+    A reply cut off at the output token limit ends in a code block with no
+    closing fence, in a native ``@tool(id): {...`` call whose arguments never
+    close, or in an XML tool call with no closing tag. None of these parse, so
+    nothing ran, and the generic nudge gives the model no reason to split up the
+    oversized call.
+    """
+    from .base import find_json_end, get_tool_format, toolcall_re
+
+    tool_format = get_tool_format()
+    if _ends_in_open_fence(content):
+        what = "a code block that has no closing fence"
+    elif tool_format == "tool" and any(
+        find_json_end(content, match.start(3)) is None
+        for match in toolcall_re.finditer(content)
+    ):
+        what = "a tool call whose arguments never close"
+    elif tool_format == "xml" and any(
+        content.rfind(f"<{tag}>") > content.rfind(f"</{tag}>")
+        for tag in ("tool-use", "function_calls")
+    ):
+        what = "a tool call whose closing tag is missing"
+    else:
+        return ""
+    return (
+        f" Your message ends inside {what}, so it did not run. The reply was "
+        "probably cut off at the output token limit: resend it in smaller parts "
+        "(for example, save the start of a large file and append the rest), and "
+        "do not assume it ran."
     )
 
 

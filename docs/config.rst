@@ -407,7 +407,7 @@ This file currently supports a few options:
       exclude = ["CHANGELOG.md", "docs/releases/*"]
       system = "short"
 - ``base_prompt``, a string that will be used as the base prompt for the project. This will override the global base prompt ("You are gptme v{__version__}, a general-purpose AI assistant powered by LLMs. [...]"). It can be useful to change the identity of the assistant and override some default behaviors.
-- ``context_cmd``, a command used to generate context to include when constructing the system prompt. The command will be run in the workspace root and should output a string that will be included in the system prompt. Examples can be ``git status -v`` or ``scripts/context.sh``. For new conversations where the first user message is known at context-construction time, it is available in the ``GPTME_PROMPT_INITIAL`` environment variable, enabling query-dependent retrieval without interpolating untrusted prompt text into the shell command. The variable is unset when no initial prompt exists or when it exceeds the safe process-environment size. For example, ``context_cmd = 'my-retriever --query-env GPTME_PROMPT_INITIAL'`` lets a retriever read the query directly from its process environment.
+- ``context_cmd``, a command used to generate context to include when constructing the system prompt. The command will be run in the workspace root and should output a string that will be included in the system prompt. Its output is read as UTF-8, and bytes that aren't valid UTF-8 become U+FFFD, so a command that writes another encoding (such as CP1252 on Windows) needs to emit UTF-8 instead. Examples can be ``git status -v`` or ``scripts/context.sh``. For new conversations where the first user message is known at context-construction time, it is available in the ``GPTME_PROMPT_INITIAL`` environment variable, enabling query-dependent retrieval without interpolating untrusted prompt text into the shell command. The variable is unset when no initial prompt exists or when it exceeds the safe process-environment size. For example, ``context_cmd = 'my-retriever --query-env GPTME_PROMPT_INITIAL'`` lets a retriever read the query directly from its process environment.
 - ``hooks.scripts``, a list of bounded shell commands attached to lifecycle events.
   The same entries are supported in global and project configuration; both lists
   are additive. Hooks run in descending ``priority`` order (default ``0``). At
@@ -426,9 +426,16 @@ This file currently supports a few options:
      timeout = 30
      priority = 10
 
-  Commands run in the workspace with ``GPTME_HOOK_EVENT``, ``GPTME_LOGDIR``,
-  ``GPTME_WORKSPACE``, and the current ``GPTME_MODEL`` in their environment.
-  A failure or timeout is logged and does not alter the session result.
+  Commands receive ``GPTME_HOOK_EVENT``, ``GPTME_LOGDIR``, ``GPTME_WORKSPACE``,
+  and the current ``GPTME_MODEL`` in their environment. For ``session.end``,
+  commands keep the startup workspace as their working directory so relative
+  script paths do not select files from another conversation's checkout.
+  Global end hooks receive the ended conversation's workspace in
+  ``GPTME_WORKSPACE`` (falling back to the startup workspace if it is gone);
+  project end hooks receive the startup workspace. Use ``GPTME_WORKSPACE``
+  explicitly for workspace-specific data, or change directory inside a trusted
+  script after it has started. A failure or timeout is logged and does not alter
+  the session result.
 
 
   .. warning::

@@ -177,8 +177,8 @@ def test_skill_md_linked_to_shared_file_in_checkout_is_copied(
     for name in metadata_names:
         assert not (installed / name).is_symlink()
         assert (installed / name).read_text() == skill_md("foo")
-    # Other links are kept as links.
-    assert os.readlink(installed / "common.md") == "../../shared/common.md"
+    # Other links out of the skill are dropped, neither followed nor kept.
+    assert not os.path.lexists(installed / "common.md")
     index = LessonIndex([installer.get_skills_dir()])
     assert [lesson.metadata.name for lesson in index.lessons] == ["foo"]
 
@@ -425,7 +425,7 @@ def test_failed_sparse_checkout_and_fallback_fails_install(
 
 
 @pytest.mark.usefixtures("requires_symlinks")
-def test_symlink_outside_sparse_cone_is_kept_as_link(
+def test_symlink_outside_sparse_cone_is_dropped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     use_registry(
@@ -433,13 +433,11 @@ def test_symlink_outside_sparse_cone_is_kept_as_link(
     )
     ok, msg = installer.install_skill("foo")
     assert ok, msg
-    link = installer.get_skills_dir() / "foo" / "common.md"
-    assert link.is_symlink()
-    assert os.readlink(link) == "../../shared/common.md"
+    assert not os.path.lexists(installer.get_skills_dir() / "foo" / "common.md")
 
 
 @pytest.mark.usefixtures("requires_symlinks")
-def test_absolute_symlink_is_not_dereferenced(
+def test_absolute_symlink_is_dropped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     secret = tmp_path / "host-secret.txt"
@@ -447,7 +445,75 @@ def test_absolute_symlink_is_not_dereferenced(
     use_registry(tmp_path, monkeypatch, links={"skills/foo/creds.txt": str(secret)})
     ok, msg = installer.install_skill("foo")
     assert ok, msg
-    assert (installer.get_skills_dir() / "foo" / "creds.txt").is_symlink()
+    assert not os.path.lexists(installer.get_skills_dir() / "foo" / "creds.txt")
+
+
+@pytest.mark.usefixtures("requires_symlinks")
+def test_linked_file_outside_skill_is_not_indexed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "notes.md").write_text("OUTSIDE-TEXT\n")
+    use_registry(
+        tmp_path,
+        monkeypatch,
+        links={
+            "skills/foo/notes.md": str(outside / "notes.md"),
+            "skills/foo/docs": str(outside),
+            # Inside the skill, but only a hop away from an escaping link.
+            "skills/foo/chain.md": "notes.md",
+        },
+    )
+    ok, msg = installer.install_skill("foo")
+    assert ok, msg
+    index = LessonIndex([installer.get_skills_dir()])
+    assert [lesson.path.name for lesson in index.lessons] == ["SKILL.md"]
+    assert not any("OUTSIDE-TEXT" in lesson.body for lesson in index.lessons)
+    installed = installer.get_skills_dir() / "foo"
+    assert [p.name for p in installed.iterdir()] == ["SKILL.md"]
+
+
+@pytest.mark.usefixtures("requires_symlinks")
+def test_links_are_judged_at_their_installed_location(tmp_path: Path) -> None:
+    repo = make_repo(
+        tmp_path / "repo",
+        {
+            "skills/foo/SKILL.md": skill_md("bar"),
+            "skills/foo/docs/guide.md": "guide\n",
+        },
+        {
+            # Inside the skill at any location: kept.
+            "skills/foo/guide.md": "docs/guide.md",
+            "skills/foo/docs/up.md": "../SKILL.md",
+            # Inside foo/ in the clone, but outside bar/ once installed.
+            "skills/foo/back.md": "../foo/docs/guide.md",
+            # A loop resolves nowhere.
+            "skills/foo/loop.md": "loop.md",
+        },
+    )
+    ok, msg = installer.install_skill(f"{repo.as_uri()}#skills/foo")
+    assert ok, msg
+    installed = installer.get_skills_dir() / "bar"
+    assert (installed / "guide.md").read_text() == "guide\n"
+    assert (installed / "docs/up.md").read_text() == skill_md("bar")
+    assert not os.path.lexists(installed / "back.md")
+    assert not os.path.lexists(installed / "loop.md")
+
+
+@pytest.mark.usefixtures("requires_symlinks")
+def test_local_install_keeps_links_out_of_the_skill(tmp_path: Path) -> None:
+    shared = tmp_path / "shared.md"
+    shared.write_text("mine\n")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "SKILL.md").write_text(skill_md("foo"))
+    (src / "shared.md").symlink_to(shared)
+    ok, msg = installer.install_skill(str(src))
+    assert ok, msg
+    link = installer.get_skills_dir() / "foo" / "shared.md"
+    assert link.is_symlink()
+    assert link.read_text() == "mine\n"
 
 
 def test_failed_force_reinstall_preserves_previous_install(

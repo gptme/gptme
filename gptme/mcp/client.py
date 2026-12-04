@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import re
@@ -11,14 +12,19 @@ from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import AsyncExitStack
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, BinaryIO, TextIO
+from typing import Any, BinaryIO, TextIO, TypeVar
 from urllib.parse import urlparse
 
 import anyio
 import httpx
 import mcp.types as types  # Import all types
 from mcp import ClientSession, McpError
-from mcp.client.auth import OAuthFlowError, OAuthRegistrationError, OAuthTokenError
+from mcp.client.auth import (
+    OAuthClientProvider,
+    OAuthFlowError,
+    OAuthRegistrationError,
+    OAuthTokenError,
+)
 from mcp.client.session import RequestContext
 from mcp.client.sse import sse_client
 from mcp.client.stdio import StdioServerParameters, stdio_client
@@ -49,10 +55,12 @@ ElicitationCallback = Callable[
 
 logger = logging.getLogger(__name__)
 
-# Upper bound for close() waiting on an in-flight _run_async() after it has
-# requested cancellation. ACP session cancel must not hang if a tool call
-# never returns.
+# Bound close() waits for the in-flight operation and for transport teardown.
 MCP_CLOSE_TIMEOUT_S = 5.0
+# The session DELETE is a courtesy to the server; never let it hold up a close.
+MCP_SESSION_DELETE_TIMEOUT_S = 2.0
+_T = TypeVar("_T")
+_Connection = tuple[types.ListToolsResult, ClientSession]
 
 # The MCP handshake is quick, except when the HTTP transport has to run the
 # OAuth flow first: the browser round-trip happens inside initialize(), so that
@@ -86,6 +94,105 @@ class MCPToolCallError(RuntimeError):
 
 class MCPUnknownOutcomeError(MCPToolCallError):
     """A sent tool call failed without a confirmed response."""
+
+
+async def _check_streamable_http_redirect(response: httpx.Response) -> None:
+    """Keep the legacy HTTPX redirect path within the SDK's modern boundary."""
+    if not response.has_redirect_location:
+        return
+    current = response.request.url
+    target = current.join(response.headers["location"])
+    same_origin = (current.scheme, current.host, current.port) == (
+        target.scheme,
+        target.host,
+        target.port,
+    )
+    secure_upgrade = (
+        current.scheme == "http"
+        and target.scheme == "https"
+        and current.host == target.host
+        and current.port is None
+        and target.port is None
+    )
+    if (
+        (same_origin or secure_upgrade)
+        and (not target.userinfo or target.userinfo == current.userinfo)
+        and (
+            response.request.method in {"GET", "HEAD"}
+            or response.status_code in {307, 308}
+        )
+    ):
+        return
+    raise httpx.HTTPStatusError(
+        "MCP redirect changes the request origin or method",
+        request=response.request,
+        response=response,
+    )
+
+
+class _StreamableHTTPClient(httpx.AsyncClient):
+    """Report a failed tool POST to its waiter before the SDK loses the error."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._tool_status: asyncio.Future[int] | None = None
+
+    async def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        # send() returns after HTTPX has finished handling auth, so an OAuth
+        # challenge that the auth flow recovers from does not fail the tool.
+        status = self._tool_status
+        is_tool_request = False
+        if (
+            status is not None
+            and not status.done()
+            and request.method == "POST"
+            and request.headers.get("Content-Type", "").partition(";")[0]
+            == "application/json"
+        ):
+            # SDK-managed redirects rebuild the Request around a ByteStream.
+            # Read the in-memory JSON before sending so content is available
+            # for classifying the final response on both SDK transport paths.
+            try:
+                payload = json.loads(await request.aread())
+            except (ValueError, httpx.StreamError):
+                pass
+            else:
+                is_tool_request = (
+                    isinstance(payload, dict) and payload.get("method") == "tools/call"
+                )
+        response = await super().send(request, **kwargs)
+        if (
+            status is not None
+            and not status.done()
+            and is_tool_request
+            and response.is_error
+            and response.status_code != 404  # The SDK reports session expiry itself.
+        ):
+            status.set_result(response.status_code)
+        return response
+
+    async def await_tool_response(self, coro: Coroutine[Any, Any, Any]) -> Any:
+        # MCPClient serializes calls on its private loop. The SDK uses a
+        # separate task for HTTP and does not send a JSON-RPC reply on failure.
+        status = asyncio.get_running_loop().create_future()
+        self._tool_status = status
+        request = asyncio.create_task(coro)
+        try:
+            await asyncio.wait((request, status), return_when=asyncio.FIRST_COMPLETED)
+            if status.done():
+                raise MCPUnknownOutcomeError(
+                    f"MCP server returned HTTP {status.result()} during the tool call; "
+                    "its result is unknown and it was not retried"
+                )
+            return await _await_tool_response(request)
+        finally:
+            self._tool_status = None
+            status.cancel()
+            if not request.done():
+                request.cancel()
+                await asyncio.gather(request, return_exceptions=True)
+            elif not request.cancelled():
+                request.exception()  # Retrieve any error if the HTTP status won.
 
 
 async def _await_tool_response(coro: Awaitable[Any]) -> Any:
@@ -531,9 +638,10 @@ def _open_stdio_server_errlog(server_name: str) -> _StdioServerErrlog:
 class MCPClient:
     """A client for interacting with MCP servers"""
 
-    def __init__(self, config: Config | None = None):
-        """Initialize the client with optional config"""
+    def __init__(self, config: Config | None = None, *, cwd: Path | None = None):
+        """Initialize the client with optional config and a pinned project cwd."""
         self.config = config or get_config()
+        self._cwd = cwd
         self.loop = asyncio.new_event_loop()
         # Serializes _run_async() with close() so a cancel/shutdown thread cannot
         # run_until_complete (or close) the private loop while a tool call is
@@ -541,8 +649,9 @@ class MCPClient:
         self._op_lock = threading.Lock()
         self._closing = threading.Event()
         # Set while close() or Ctrl-C interrupts an in-flight call. close()
-        # clears it before stack aexit so queued callbacks cannot cancel cleanup.
+        # clears it before transport teardown so queued callbacks cannot cancel it.
         self._interrupt_ops = threading.Event()
+        self._operation: Coroutine[Any, Any, Any] | None = None
         # Don't call asyncio.set_event_loop() — each client owns its own loop
         # and uses it exclusively via self.loop.run_until_complete() in _run_async().
         # Setting it as the thread-global loop would cause multiple MCPClient
@@ -551,11 +660,20 @@ class MCPClient:
         self.session: ClientSession | None = None
         # stdio read stream; its writer closes when the server's stdout hits EOF.
         self._read_stream: Any = None
+        self._streamable_http_client: _StreamableHTTPClient | None = None
+        # What ending a streamable-HTTP session needs: (url, headers, auth,
+        # session id getter), and the protocol version the server agreed to.
+        self._http_session: (
+            tuple[str, dict, httpx.Auth | None, Callable[[], str | None]] | None
+        ) = None
+        self._http_protocol_version: str | None = None
         # An uncertain call is never replayed; the next independent call can
         # safely reconnect before sending anything on this failed session.
         self._tool_transport_failed = False
         self.tools: types.ListToolsResult | None = None
         self.stack: AsyncExitStack | None = None
+        self._connection_task: asyncio.Task[None] | None = None
+        self._stop_connection = asyncio.Event()
         self.roots: list[types.Root] = []
         self._elicitation_callback: ElicitationCallback | None = None
         self._server_name = ""  # set by connect()
@@ -568,15 +686,16 @@ class MCPClient:
         # Where a stdio server's stderr goes; released in close().
         self._errlog: _StdioServerErrlog | None = None
 
-    def _cancel_running_tasks(self) -> None:
-        """Cancel tasks on the private loop. Must run on that loop's thread."""
+    def _cancel_operation(self) -> None:
+        """Cancel the active request without interrupting transport teardown."""
         if not self._interrupt_ops.is_set():
             return
         for task in asyncio.all_tasks(self.loop):
-            if not task.done():
+            if task.get_coro() is self._operation:
                 task.cancel()
+                break
 
-    def _run_async(self, coro):
+    def _run_async(self, coro: Coroutine[Any, Any, _T]) -> _T:
         """Run a coroutine in the event loop.
 
         Handles KeyboardInterrupt gracefully to avoid killing the MCP server
@@ -585,9 +704,9 @@ class MCPClient:
         """
         with self._op_lock:
             if self._closing.is_set() or self.loop.is_closed():
-                if hasattr(coro, "close"):
-                    coro.close()
+                coro.close()
                 raise RuntimeError("MCP client is closed")
+            self._operation = coro
             try:
                 logger.debug(f"_run_async start - Loop ID: {id(self.loop)}")
                 result = self.loop.run_until_complete(coro)
@@ -602,10 +721,7 @@ class MCPClient:
                 # Mark this as a user cancellation before tasks unwind, so an
                 # interrupted HTTP connection cannot start a fresh TLS probe.
                 self._interrupt_ops.set()
-                # Cancel any pending tasks in the event loop
-                for task in asyncio.all_tasks(self.loop):
-                    if not task.done():
-                        task.cancel()
+                self._cancel_operation()
                 # Give tasks a chance to clean up
                 try:
                     self.loop.run_until_complete(asyncio.sleep(0.1))
@@ -628,6 +744,102 @@ class MCPClient:
                         f"Unexpected MCP error: {scrub_error(e, self._server_name)}"
                     )
                 raise
+            finally:
+                self._operation = None
+
+    async def _open_connection(
+        self, setup: Callable[[], Coroutine[Any, Any, _Connection]]
+    ) -> _Connection:
+        # The SDK uses AnyIO cancel scopes. The task that enters them must
+        # stay alive and exit them itself, even across run_until_complete calls.
+        await self._close_connection()
+        self._stop_connection = asyncio.Event()
+        ready: asyncio.Future[_Connection] = self.loop.create_future()
+
+        async def maintain_connection() -> None:
+            try:
+                connection = await setup()
+                if not ready.done():
+                    ready.set_result(connection)
+                    await self._stop_connection.wait()
+            except (asyncio.CancelledError, Exception) as exc:
+                if not ready.done():
+                    ready.set_exception(exc)
+                else:
+                    raise
+            finally:
+                await self._close_stack()
+
+        task = self._connection_task = self.loop.create_task(maintain_connection())
+        try:
+            return await ready
+        except asyncio.CancelledError:
+            if ready.cancelled():
+                task.cancel()
+            raise
+
+    async def _terminate_http_session(self) -> None:
+        """Tell a streamable-HTTP server that this session is over.
+
+        The SDK sends the DELETE from inside its own teardown, so it is lost
+        whenever the transport already failed (a 4xx/5xx on a tool call, a
+        dropped stream): that failure cancels the task group the DELETE would
+        run in, and closes the HTTP client with it. Send it from here instead,
+        on a fresh client, once per session. Best effort: any failure is logged
+        and ignored.
+        """
+        session, self._http_session = self._http_session, None
+        if session is None:
+            return
+        url, headers, auth, get_session_id = session
+        session_id = get_session_id()
+        if not session_id:
+            return
+        headers = {**headers, "mcp-session-id": session_id}
+        if isinstance(auth, OAuthClientProvider):
+            # Use this session's provider, not a later connection's credentials.
+            # Never run its auth flow: on a 401 it could open the consent page.
+            tokens = auth.context.current_tokens
+            auth = None
+            if tokens is not None:
+                headers["Authorization"] = f"Bearer {tokens.access_token}"
+        if self._http_protocol_version:
+            headers["mcp-protocol-version"] = self._http_protocol_version
+        try:
+            async with asyncio.timeout(MCP_SESSION_DELETE_TIMEOUT_S):
+                # Same redirect policy as the connection: the DELETE carries
+                # credentials, so it may only follow a same-origin redirect.
+                async with httpx.AsyncClient(
+                    headers=headers,
+                    auth=auth,
+                    timeout=MCP_SESSION_DELETE_TIMEOUT_S,
+                    follow_redirects=True,
+                    event_hooks={"response": [_check_streamable_http_redirect]},
+                ) as client:
+                    await client.delete(url)
+        except Exception:
+            logger.debug(
+                "MCP session DELETE failed",
+                exc_info=not needs_scrub(self._server_name),
+            )
+
+    async def _close_stack(self) -> None:
+        if self.stack is not None:
+            stack, self.stack = self.stack, None
+            async with asyncio.timeout(MCP_CLOSE_TIMEOUT_S):
+                await stack.aclose()
+
+    async def _close_connection(self) -> None:
+        # From this task, not the connection task: a transport failure cancels
+        # the scope the connection task runs in, and a DELETE sent there is
+        # cancelled before it leaves.
+        await self._terminate_http_session()
+        if self._connection_task is None:
+            await self._close_stack()
+            return
+        self._stop_connection.set()
+        task, self._connection_task = self._connection_task, None
+        await task
 
     def _close_errlog(self, *, wait: bool = False) -> None:
         if self._errlog is not None:
@@ -687,9 +899,17 @@ class MCPClient:
         return self._elicitation_callback is not None
 
     async def _setup_stdio_connection(
-        self, server_params, errlog: TextIO | None = None
+        self, server_params: StdioServerParameters, errlog: TextIO | None = None
+    ) -> _Connection:
+        return await self._open_connection(
+            lambda: self._initialize_stdio_connection(server_params, errlog=errlog)
+        )
+
+    async def _initialize_stdio_connection(
+        self, server_params: StdioServerParameters, errlog: TextIO | None = None
     ) -> tuple[types.ListToolsResult, ClientSession]:
         """Set up stdio connection and maintain it"""
+        self._streamable_http_client = None
         self.stack = AsyncExitStack()
         await self.stack.__aenter__()
 
@@ -727,9 +947,7 @@ class MCPClient:
             return (self.tools, self.session)
         except BaseException:
             self._read_stream = None
-            if self.stack:
-                await self.stack.__aexit__(None, None, None)
-                self.stack = None
+            await self._close_stack()
             raise
 
     async def _setup_http_connection(
@@ -738,9 +956,23 @@ class MCPClient:
         headers: dict,
         use_sse: bool = False,
         auth: httpx.Auth | None = None,
+    ) -> _Connection:
+        return await self._open_connection(
+            lambda: self._initialize_http_connection(url, headers, use_sse, auth)
+        )
+
+    async def _initialize_http_connection(
+        self,
+        url: str,
+        headers: dict,
+        use_sse: bool = False,
+        auth: httpx.Auth | None = None,
     ) -> tuple[types.ListToolsResult, ClientSession]:
         """Set up HTTP connection and maintain it"""
         self._read_stream = None
+        self._streamable_http_client = None
+        self._http_session = None
+        self._http_protocol_version = None
         self.stack = AsyncExitStack()
         await self.stack.__aenter__()
 
@@ -751,10 +983,34 @@ class MCPClient:
                 )
                 read, write = transport
             else:
+
+                def httpx_client_factory(
+                    headers: dict[str, str] | None = None,
+                    timeout: httpx.Timeout | None = None,
+                    auth: httpx.Auth | None = None,
+                ) -> _StreamableHTTPClient:
+                    client = _StreamableHTTPClient(
+                        headers=headers,
+                        timeout=timeout,
+                        auth=auth,
+                        follow_redirects=True,
+                        event_hooks={"response": [_check_streamable_http_redirect]},
+                    )
+                    self._streamable_http_client = client
+                    return client
+
                 transport = await self.stack.enter_async_context(
-                    streamablehttp_client(url, headers=headers, auth=auth)
+                    streamablehttp_client(
+                        url,
+                        headers=headers,
+                        auth=auth,
+                        httpx_client_factory=httpx_client_factory,
+                        # _terminate_http_session() ends the session instead.
+                        terminate_on_close=False,
+                    )
                 )
-                read, write, _ = transport
+                read, write, get_session_id = transport
+                self._http_session = (url, dict(headers), auth, get_session_id)
 
             csession = ClientSession(
                 read,
@@ -768,9 +1024,10 @@ class MCPClient:
             if not self.session:
                 raise RuntimeError("Failed to initialize session")
 
-            await asyncio.wait_for(
+            initialized = await asyncio.wait_for(
                 self.session.initialize(), timeout=_initialize_timeout(auth)
             )
+            self._http_protocol_version = str(initialized.protocolVersion)
             tools = await asyncio.wait_for(self.session.list_tools(), timeout=10.0)
             self.tools = tools
 
@@ -787,15 +1044,13 @@ class MCPClient:
             # Calling that "MCP client is closed" sends the user to debug the
             # wrong thing, so describe the real situation instead. The URL is
             # deliberately omitted: it may carry credentials.
-            if self.stack:
-                try:
-                    await self.stack.__aexit__(None, None, None)
-                except (asyncio.CancelledError, Exception):
-                    logger.debug(
-                        "MCP HTTP stack cleanup failed after cancel",
-                        exc_info=not needs_scrub(self._server_name),
-                    )
-                self.stack = None
+            try:
+                await self._close_stack()
+            except (asyncio.CancelledError, Exception):
+                logger.debug(
+                    "MCP HTTP stack cleanup failed after cancel",
+                    exc_info=not needs_scrub(self._server_name),
+                )
             if self._closing.is_set():
                 raise RuntimeError("MCP client is closed") from None
             if user_interrupted or self._interrupt_ops.is_set():
@@ -825,9 +1080,7 @@ class MCPClient:
                 "SSE), and that any required auth headers are configured."
             ) from None
         except Exception:
-            if self.stack:
-                await self.stack.__aexit__(None, None, None)
-                self.stack = None
+            await self._close_stack()
             raise
 
     def connect(self, server_name: str) -> tuple[types.ListToolsResult, ClientSession]:
@@ -892,7 +1145,10 @@ class MCPClient:
             env = {**os.environ, **(server.env or {})}
 
             params = StdioServerParameters(
-                command=server.command, args=server.args, env=env
+                command=server.command,
+                args=server.args,
+                env=env,
+                cwd=getattr(self, "_cwd", None),
             )
             self._close_errlog()
             errlog = self._errlog = _open_stdio_server_errlog(server_name)
@@ -931,9 +1187,9 @@ class MCPClient:
         """
         self._closing.set()
         self._interrupt_ops.set()
-        if not self.loop.is_closed() and self.loop.is_running():
+        if not self.loop.is_closed():
             try:
-                self.loop.call_soon_threadsafe(self._cancel_running_tasks)
+                self.loop.call_soon_threadsafe(self._cancel_operation)
             except RuntimeError:
                 pass
 
@@ -946,8 +1202,12 @@ class MCPClient:
                 return
             self._interrupt_ops.clear()
             try:
-                if self.stack is not None and not self.loop.is_closed():
-                    self.loop.run_until_complete(self.stack.__aexit__(None, None, None))
+                if not self.loop.is_closed() and (
+                    self._connection_task is not None or self.stack is not None
+                ):
+                    self.loop.run_until_complete(self._close_connection())
+            except TimeoutError:
+                logger.warning("MCP client transport close timed out")
             except (asyncio.CancelledError, Exception):
                 logger.debug(
                     "MCP stack close raised",
@@ -958,6 +1218,7 @@ class MCPClient:
                 self.session = None
                 self.tools = None
                 self._read_stream = None
+                self._streamable_http_client = None
                 close_oauth_provider(self._oauth_provider)
                 self._oauth_provider = None
                 self._close_errlog(wait=True)
@@ -1027,17 +1288,25 @@ class MCPClient:
         """
         if not self.session:
             raise RuntimeError("Not connected to MCP server")
+        # A known-dead transport needs replacement, not another request. Let
+        # the adapter reconnect even if the uncertain call opened the breaker.
+        if self._tool_transport_failed:
+            raise ConnectionError("MCP transport closed after the previous call")
 
-        async def _call_tool():
+        async def _call_tool() -> str:
             session = self.session
             if session is None:
                 raise RuntimeError("Should not be None")
             if self._tool_transport_failed:
                 raise ConnectionError("MCP transport closed after the previous call")
             try:
-                result = await self._unless_transport_closed(
-                    session.call_tool(tool_name, arguments)
-                )
+                request = session.call_tool(tool_name, arguments)
+                if self._streamable_http_client is not None:
+                    result = await self._streamable_http_client.await_tool_response(
+                        request
+                    )
+                else:
+                    result = await self._unless_transport_closed(request)
             except MCPUnknownOutcomeError:
                 self._tool_transport_failed = True
                 raise
