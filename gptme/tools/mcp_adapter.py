@@ -1250,9 +1250,9 @@ def unload_mcp_server(name: str) -> str:
 
     # Optionally disable in config (but don't remove)
     config = get_config()
-    server_config = next((s for s in config.mcp.servers if s.name == name), None)
-    if server_config:
-        server_config.enabled = False
+    _, owned = _mcp_layer_for_server(config, name)
+    if owned is not None:
+        owned.enabled = False
         set_config(config)
 
     return f"Successfully unloaded server '{name}'."

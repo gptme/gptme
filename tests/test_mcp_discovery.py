@@ -1183,11 +1183,13 @@ def test_server_approval_never_loads_an_unshown_registry_entry(pending: str) -> 
     http.assert_not_called()
 
 
-def test_unload_and_reload_config_started_server() -> None:
+@pytest.mark.parametrize("inherited_secrets", [False, True])
+def test_unload_and_reload_config_started_server(inherited_secrets: bool) -> None:
     """A server started from config can be unloaded and then loaded again."""
     from mcp.types import ListToolsResult, Tool
 
     from gptme.config import Config, MCPConfig, MCPServerConfig
+    from gptme.config.chat import ChatConfig
     from gptme.mcp.client import MCPClient
     from gptme.tools import (
         get_available_tools,
@@ -1200,10 +1202,14 @@ def test_unload_and_reload_config_started_server() -> None:
     tool = Tool(name="ping", inputSchema={"type": "object", "properties": {}})
     connection = (ListToolsResult(tools=[tool]), MagicMock())
     config = Config()
-    config.user.mcp = MCPConfig(
-        enabled=True,
-        servers=[MCPServerConfig(name=name, enabled=True, command="/bin/false")],
-    )
+    owner = MCPServerConfig(name=name, enabled=True, command="/bin/false")
+    config.user.mcp = MCPConfig(enabled=True, servers=[owner])
+    if inherited_secrets:
+        owner.env = {"API_KEY": "rotated-test-key"}
+        owner = replace(owner, env={"API_KEY": "old-test-key"})
+        config.chat = ChatConfig()
+        config.chat.mcp = MCPConfig(enabled=True, servers=[owner])
+        assert config.mcp.servers[0] is not owner
     with (
         patch("gptme.config.get_config", return_value=config),
         patch("gptme.tools.mcp_adapter.get_config", return_value=config),
@@ -1221,9 +1227,15 @@ def test_unload_and_reload_config_started_server() -> None:
             assert name not in mcp_adapter.get_mcp_clients()
             assert not has_tool("cfg.ping")
             assert all(t.name != "cfg.ping" for t in get_available_tools())
+            assert not owner.enabled
+            assert not config.mcp.servers[0].enabled
+            assert "**cfg** ✗ disabled" in mcp_adapter.list_loaded_servers()
+            assert mcp_adapter.create_mcp_tools(config) == []
+            assert name not in mcp_adapter.get_mcp_clients()
 
             (message,) = execute_mcp(f"load {name}", None, None)
             assert f"Successfully loaded server '{name}'" in message.content
+            assert owner.enabled
             assert has_tool("cfg.ping")
         finally:
             mcp_adapter.unload_mcp_server(name)
