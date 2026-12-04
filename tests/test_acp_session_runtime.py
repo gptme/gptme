@@ -4405,8 +4405,10 @@ def test_revoked_reply_does_not_guess_between_duplicate_archive_prompts(
 
 
 @pytest.mark.parametrize("manual_compaction", [False, True])
+@pytest.mark.parametrize("use_undo", [False, True])
+@pytest.mark.parametrize("legacy_copy", [False, True])
 def test_revoked_reply_dropped_after_explicit_delete_in_compacted_main(
-    tmp_path, monkeypatch, manual_compaction
+    tmp_path, monkeypatch, manual_compaction, use_undo, legacy_copy
 ):
     import gptme.server.session_step as sessions_mod
     from gptme.logmanager import Log, LogManager
@@ -4420,14 +4422,21 @@ def test_revoked_reply_dropped_after_explicit_delete_in_compacted_main(
     manager.append(prompt)
     manager.create_view("compacted-001", Log([Message("system", "summary"), prompt]))
     manager.switch_view("compacted-001")
-    sessions_mod._persist_acp_prompt_ids(manager)
+    if legacy_copy:
+        messages, _ = sessions_mod._assign_acp_prompt_ids(manager.log.messages)
+        manager.log = manager.log.replace(messages=messages)
+    else:
+        sessions_mod._persist_acp_prompt_ids(manager)
     (prompt_id,) = _ids(manager.log.messages, "delete me")
     if manual_compaction:
         manager.preserve_lossless_log()
         compacted = manager.log
         manager.switch_to_master()
         manager.log = compacted
-    manager.edit([m for m in manager.log if m.content != "delete me"])
+    if use_undo:
+        manager.undo(quiet=True)
+    else:
+        manager.edit([m for m in manager.log if m.content != "delete me"])
     manager.append(Message("user", "newer"))
     # The deletion marker must survive the manager being reloaded while the
     # revoked step is still returning.

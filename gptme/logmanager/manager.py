@@ -1140,34 +1140,42 @@ class LogManager:
         self._save_backup_branch(type="edit")
         previous = self.log
         self._reconcile_branch_history(previous, new_log)
+        self._mark_deleted_acp_prompts(previous, new_log)
+        self.log = new_log
+        self.write()
+        self._write_event_log(eventlog.EVENT_MESSAGE_EDIT)
+
+    def _mark_deleted_acp_prompts(self, previous: Log, updated: Log) -> None:
         # Main's lossless archive intentionally retains deleted messages. Mark
         # removed ACP prompts there so an in-flight reply cannot mistake edit
         # deletion for compaction. Backup branches retain the pre-edit state.
         retained_ids = {
-            (m.metadata or {}).get("acp_prompt_id") for m in new_log if m.role == "user"
+            (m.metadata or {}).get("acp_prompt_id") for m in updated if m.role == "user"
         }
-        removed_ids = {
-            pid
+        removed = {
+            (m.timestamp, m.content): pid
             for m in previous
             if m.role == "user"
             and isinstance(pid := (m.metadata or {}).get("acp_prompt_id"), str)
             and pid not in retained_ids
         }
-        if removed_ids:
-            self.update_messages(
-                lambda m: (
-                    m.replace(
-                        metadata={**(m.metadata or {}), "acp_prompt_deleted": True}
-                    )
-                    if m.role == "user"
-                    and (m.metadata or {}).get("acp_prompt_id") in removed_ids
-                    else m
-                ),
-                write=False,
+        if not removed:
+            return
+        removed_ids = set(removed.values())
+
+        def mark(m: Message) -> Message:
+            if m.role != "user":
+                return m
+            metadata = m.metadata or {}
+            stored = metadata.get("acp_prompt_id")
+            pid = stored or removed.get((m.timestamp, m.content))
+            if pid not in removed_ids:
+                return m
+            return m.replace(
+                metadata={**metadata, "acp_prompt_id": pid, "acp_prompt_deleted": True}
             )
-        self.log = new_log
-        self.write()
-        self._write_event_log(eventlog.EVENT_MESSAGE_EDIT)
+
+        self.update_messages(mark, write=False)
 
     def insert_after(
         self,
@@ -1476,6 +1484,7 @@ class LogManager:
                 )
             peek = updated[-1] if updated else None
         self._reconcile_branch_history(previous, updated)
+        self._mark_deleted_acp_prompts(previous, updated)
         self.log = updated
         self.write()
         self._write_event_log(eventlog.EVENT_UNDO, n=n)
