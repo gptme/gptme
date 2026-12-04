@@ -403,17 +403,21 @@ def parse_lesson(path: Path) -> Lesson:
                 node = yaml.compose(
                     _fix_unquoted_globs(fence.group(1)), Loader=_YamlSafeLoader
                 )
+            except yaml.YAMLError:
+                pass  # Markdown code examples and prose need not be valid YAML.
+            else:
                 if isinstance(node, yaml.MappingNode):
                     # Inspect the same effective keys as the final YAML load,
                     # including declarations inherited through merge aliases.
                     loader = _YamlSafeLoader("")
                     try:
                         loader.flatten_mapping(node)
+                    except yaml.YAMLError:
+                        # Keep explicit metadata visible even if a merge is
+                        # invalid; the final load reports the YAML error.
+                        pass
                     finally:
                         loader.dispose()
-            except yaml.YAMLError:
-                pass  # Markdown code examples and prose need not be valid YAML.
-            else:
                 declared_mapping = isinstance(node, yaml.MappingNode) and any(
                     isinstance(key, yaml.ScalarNode)
                     and key.value

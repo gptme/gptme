@@ -457,7 +457,7 @@ def _maybe_authenticate_gptme_interactively(
     config: Config,
 ) -> bool:
     """Offer inline gptme.ai device-flow auth and return True if it completed."""
-    if provider != "gptme" or not interactive or is_output_json():
+    if provider != "gptme":
         return False
 
     from .llm.llm_gptme import (
@@ -474,6 +474,9 @@ def _maybe_authenticate_gptme_interactively(
                 f"{key} selects a custom endpoint. Set GPTME_CLOUD_API_KEY "
                 "with a key for that endpoint instead of signing in to gptme.ai."
             ) from None
+
+    if not interactive or is_output_json():
+        return False
 
     response = console.input(
         "[yellow]No gptme.ai login found.[/yellow] Start device-flow login now? [Y/n] "
