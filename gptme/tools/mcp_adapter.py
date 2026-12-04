@@ -6,6 +6,7 @@ import json
 import os
 from logging import getLogger
 from typing import TYPE_CHECKING, Literal, cast
+from xml.sax.saxutils import escape as xml_escape
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -45,18 +46,32 @@ MCP_MAX_OUTPUT_CHARS_ENV = "GPTME_MCP_MAX_OUTPUT_CHARS"
 _DEFAULT_MCP_MAX_OUTPUT_CHARS = 100_000  # about 25k tokens
 
 
+def _rendered_prefix(description: str, limit: int) -> str:
+    """Longest prefix of ``description`` whose XML-escaped form fits ``limit``."""
+    used = 0
+    for i, char in enumerate(description):
+        used += len(xml_escape(char))
+        if used > limit:
+            return description[:i]
+    return description
+
+
 def _cap_server_tool_descriptions(specs: list[ToolSpec]) -> list[ToolSpec]:
-    """Apply one combined description budget across a server's tools."""
+    """Apply one combined description budget across a server's tools.
+
+    The budget counts the XML-escaped size, which is what the XML tool format
+    renders (``&`` becomes ``&amp;``). Escaping never shrinks text, so the same
+    bound also holds for the formats that send the description unescaped.
+    """
     remaining = MAX_MCP_SERVER_DESCRIPTION_LENGTH
     bounded: list[ToolSpec] = []
     clipped = False
     for spec in specs:
-        description = spec.desc
         limit = min(MAX_TOOL_DESCRIPTION_LENGTH, remaining)
-        if len(description) > limit:
-            description = description[:limit]
+        description = _rendered_prefix(spec.desc, limit)
+        if description != spec.desc:
             clipped = True
-        remaining -= len(description)
+        remaining -= len(xml_escape(description))
         bounded.append(dataclasses.replace(spec, desc=description))
     if clipped:
         logger.warning(
