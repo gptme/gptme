@@ -158,11 +158,17 @@ def autocommit_on_message_complete(
 
     try:
         # Get autocommit message (asks LLM to review and commit)
-        yield autocommit()
+        msg = autocommit()
+        yield msg.replace(metadata={**(msg.metadata or {}), "modification_check": True})
 
     except Exception as e:
         logger.exception(f"Error during autocommit: {e}")
-        yield Message("system", f"Autocommit failed: {e}", hide=True)
+        yield Message(
+            "system",
+            f"Autocommit failed: {e}",
+            hide=True,
+            metadata={"modification_check": True},
+        )
 
 
 # Tool specification

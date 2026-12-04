@@ -344,6 +344,8 @@ def handle_precommit_command(ctx: CommandContext) -> Generator[Message, None, No
         # Run pre-commit checks on all files
         success, failed_check_message = run_precommit_checks()
 
+        # modification_check marks the edits so far as checked (see
+        # check_for_modifications), so answering a failure does not re-run it.
         if not success and failed_check_message:
             yield Message("system", failed_check_message, quiet=False)
         elif success:
@@ -481,17 +483,32 @@ def run_full_precommit_checks(
         success, failed_check_message = run_precommit_checks(all_files=False)
 
         if not success and failed_check_message:
-            yield Message("system", failed_check_message, quiet=False)
+            yield Message(
+                "system",
+                failed_check_message,
+                quiet=False,
+                metadata={"modification_check": True},
+            )
             # Stop propagation to prevent autocommit from running with failed checks
             yield StopPropagation()
         elif success:
-            yield Message("system", "Pre-commit checks passed", hide=True)
+            yield Message(
+                "system",
+                "Pre-commit checks passed",
+                hide=True,
+                metadata={"modification_check": True},
+            )
 
     except KeyboardInterrupt:
         raise
     except Exception as e:
         logger.exception(f"Error running pre-commit checks: {e}")
-        yield Message("system", f"Pre-commit check failed: {e}", hide=True)
+        yield Message(
+            "system",
+            f"Pre-commit check failed: {e}",
+            hide=True,
+            metadata={"modification_check": True},
+        )
 
 
 # Tool specification

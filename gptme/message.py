@@ -300,6 +300,10 @@ class MessageMetadata(TypedDict, total=False):
     idle_notification: bool
     # Executor-generated return-to-input signal, distinct from tool output text.
     interrupt_marker: bool
+    # Output of a TURN_POST hook gated on check_for_modifications (pre-commit,
+    # autocommit). Edits before it were already checked, so the next check
+    # starts after it instead of re-triggering on the same edit.
+    modification_check: bool
     # Set by the harness on its own auto-reply/completion nudges (user-role).
     # Provenance, never inferred from text: consumers such as subagent result
     # recovery treat the nudge as transparent, while a real user message that
