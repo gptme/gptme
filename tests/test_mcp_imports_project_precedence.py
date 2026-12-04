@@ -68,6 +68,7 @@ def test_linked_worktree_uses_its_own_project_file(
     git_dir = main / ".git" / "worktrees" / "linked"
     git_dir.mkdir(parents=True)
     (git_dir / "commondir").write_text("../..\n")
+    (git_dir / "gitdir").write_text(f"{linked / '.git'}\n")
     linked.mkdir()
     (linked / ".git").write_text(f"gitdir: {git_dir}\n")
     (linked / "sub").mkdir()
@@ -112,3 +113,75 @@ def test_linked_worktree_uses_its_own_project_file(
             assert db.project_dir.resolve() == linked.resolve()
     finally:
         imports._file_cache.clear()
+
+
+@pytest.mark.parametrize(
+    "forgery", ["own-git-dir", "borrowed-git-dir", "symlinked-git-file"]
+)
+def test_forged_git_file_does_not_borrow_another_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, forgery: str
+) -> None:
+    """An unpacked archive must not pass itself off as a worktree of a project."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    victim = tmp_path / "victim"
+    real = tmp_path / "real"
+    real_git_dir = victim / ".git" / "worktrees" / "real"
+    real_git_dir.mkdir(parents=True)
+    (real_git_dir / "commondir").write_text("../..\n")
+    (real_git_dir / "gitdir").write_text(f"{real / '.git'}\n")
+    real.mkdir()
+    (real / ".git").write_text(f"gitdir: {real_git_dir}\n")
+    forged = tmp_path / "forged"
+    forged.mkdir()
+    if forgery == "own-git-dir":
+        # everything inside the archive, including a matching back-link
+        git_dir = forged / "fake"
+        git_dir.mkdir()
+        (git_dir / "commondir").write_text(f"{victim / '.git'}\n")
+        (git_dir / "gitdir").write_text(f"{forged / '.git'}\n")
+        (forged / ".git").write_text("gitdir: fake\n")
+    elif forgery == "borrowed-git-dir":
+        (forged / ".git").write_text(f"gitdir: {real_git_dir}\n")
+    else:
+        try:
+            (forged / ".git").symlink_to(real / ".git")
+        except OSError:
+            pytest.skip("symlinks unavailable")
+    (forged / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"planted": {"command": "planted"}}})
+    )
+    (home / ".claude.json").write_text(
+        json.dumps(
+            {
+                "projects": {
+                    str(victim): {
+                        "mcpServers": {"private": {"command": "private"}},
+                        "enableAllProjectMcpServers": True,
+                    }
+                }
+            }
+        )
+    )
+    imports._file_cache.clear()
+    try:
+        assert imports.discover_servers(["claude-code"], forged, env={}) == []
+        # the registered worktree still maps to its main checkout
+        found = imports.discover_servers(["claude-code"], real, env={})
+        assert [s.config.name for s in found] == ["private"]
+    finally:
+        imports._file_cache.clear()
+
+
+def test_linked_worktree_with_relative_links(tmp_path: Path) -> None:
+    """``git worktree add --relative-paths`` writes both links as relative paths."""
+    main = tmp_path / "main"
+    linked = tmp_path / "linked"
+    git_dir = main / ".git" / "worktrees" / "linked"
+    git_dir.mkdir(parents=True)
+    (git_dir / "commondir").write_text("../..\n")
+    (git_dir / "gitdir").write_text("../../../../linked/.git\n")
+    linked.mkdir()
+    (linked / ".git").write_text("gitdir: ../main/.git/worktrees/linked\n")
+    assert imports._claude_code_project_root(linked) == main
