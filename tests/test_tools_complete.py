@@ -19,6 +19,7 @@ Tests cover:
 - tool spec: registration, hooks, block_types, disabled_by_default
 """
 
+import os
 import shutil
 import subprocess
 from typing import TYPE_CHECKING, Literal
@@ -580,6 +581,36 @@ class TestCompleteHookVerification:
         result = _run_verify_cmd("make test", tmp_path, argv=("make", "test"))
 
         assert result.returncode != 0
+
+    @pytest.mark.skipif(
+        os.name == "nt" or shutil.which("make") is None, reason="needs POSIX and make"
+    )
+    @pytest.mark.parametrize("flags", ["n", "i"])
+    def test_workspace_script_ignores_parent_makeflags(
+        self, monkeypatch, tmp_path, flags
+    ):
+        """A workspace verifier wrapping make must actually run and fail its tests."""
+        monkeypatch.setenv("MAKEFLAGS", flags)
+        (tmp_path / "Makefile").write_text("test:\n\t@exit 3\n")
+
+        result = _run_verify_cmd(
+            "verify-completion.sh", tmp_path, script_content="#!/bin/sh\nmake test\n"
+        )
+
+        assert result.returncode != 0
+
+    @pytest.mark.skipif(
+        os.name == "nt" or shutil.which("make") is None, reason="needs POSIX and make"
+    )
+    def test_explicit_command_keeps_parent_makeflags(self, monkeypatch, tmp_path):
+        """An operator's explicit command retains its chosen make environment."""
+        monkeypatch.setenv("MAKEFLAGS", "n")
+        (tmp_path / "Makefile").write_text("test:\n\t@exit 3\n")
+
+        result = _run_verify_cmd("make test", tmp_path)
+
+        assert result.returncode == 0
+        assert "exit 3" in result.stdout
 
     @pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
     def test_discovered_make_reports_top_level_under_parent_make(
