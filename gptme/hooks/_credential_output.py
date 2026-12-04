@@ -16,7 +16,14 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from tree_sitter import Node
 
-_SHELLS = {"bash", "sh", "dash", "zsh", "ksh"}
+_SHELLS = {
+    *("bash", "sh", "dash", "zsh", "ksh", "ash", "rbash", "mksh", "yash", "posh"),
+    *("csh", "tcsh", "fish"),
+}
+# su/runuser -s is only unwrapped for shells whose language this policy can
+# inspect. csh/tcsh/fish have their own option and variable-dump spellings, so
+# keep the historical refusal instead of checking them as another shell.
+_SU_SHELLS = frozenset({"bash", "sh", "dash", "zsh", "ksh"})
 # Literal variable names. printenv of named operands prints only those values,
 # so it follows the same secret-name rule as echo "$NAME"; compgen -e (names
 # only) is not a value dump.
@@ -39,9 +46,18 @@ _UNPARSED_REASON = (
     "Credential output blocked: cannot tell what su/runuser/watch/parallel would "
     "run (unrecognized option or shell). Use a simpler invocation."
 )
+_SHELL_OPTION_REASON = (
+    "Credential output blocked: cannot tell what the shell would run "
+    "(unknown or ambiguous option). Use a simpler invocation."
+)
 _STDIN_SHELL_REASON = (
     "Credential output blocked: a shell reading its commands from a pipe runs "
     "code that cannot be checked. Pass the command with -c or use a script file."
+)
+_RUNNER_INPUT_REASON = (
+    "Credential output blocked: a command runner would use piped input as "
+    "shell code or a command name. Keep the command fixed and pass data as "
+    "separate arguments."
 )
 # Spellings of "the file this process already has on stdin".
 _STDIN_PATHS = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
@@ -149,10 +165,29 @@ _WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
     "taskset": {"-c"},
     "flock": {"-w", "-E"},
     "doas": {"-u", "-C"},
+    # `busybox APPLET ...` runs the applet (`busybox sh`, `busybox env`).
+    "busybox": set(),
+    # util-linux `unshare [options] [program]`: only -R/-w/-S/-G/-l take a value
+    # (namespace flags such as `-m` take theirs attached).
+    "unshare": {"-R", "-w", "-S", "-G", "-l"},
+    # coreutils `chroot [options] NEWROOT [command]`: long options only.
+    "chroot": set(),
+    # Fake-root and sandbox runners. firejail's long values are attached only,
+    # and bwrap's long options take up to three words (`_BWRAP_OPTION_WORDS`).
+    "fakeroot": {"-l", "-f", "-i", "-s", "-b"},
+    "fakechroot": {"-l", "-d", "-e", "-c", "-b"},
+    "proot": {"-r", "-b", "-m", "-q", "-w", "-v", "-k", "-i", "-R", "-S"},
+    "firejail": set(),
+    "bwrap": set(),
+}
+# Wrappers that start `$SHELL` when given no command: with a pipe on stdin that
+# shell runs whatever the pipe carries.
+_DEFAULT_SHELL_WRAPPERS = {
+    *("unshare", "chroot", "fakeroot", "fakechroot", "proot", "firejail"),
 }
 # Positional words a wrapper takes before the command (`chrt 10 cmd`,
 # `taskset 0x1 cmd`, `flock lockfile cmd`).
-_WRAPPER_POSITIONALS = {"chrt": 1, "taskset": 1, "flock": 1}
+_WRAPPER_POSITIONALS = {"chrt": 1, "taskset": 1, "flock": 1, "chroot": 1}
 # Wrappers whose `-c`/`--command` operand is a shell command string
 # (`script -qc env /dev/null`, `flock -c env lock`). They unwrap to
 # `sh -c STRING` so the nested-shell check covers the string.
@@ -212,6 +247,41 @@ _WRAPPER_LONG_OPTIONS = {
         "shared exclusive unlock nonblock nonblocking nb close command no-fork verbose",
         "timeout wait conflict-exit-code",
     ),
+    "busybox": _long_table("list list-full install"),
+    "unshare": _long_table(
+        "mount uts ipc net pid user cgroup time fork map-root-user map-current-user "
+        "map-auto kill-child mount-proc keep-caps",
+        "map-user map-group map-users map-groups propagation setgroups root wd "
+        "setuid setgid monotonic boottime load-interp",
+    ),
+    "chroot": _long_table("skip-chdir", "groups userspec"),
+    "fakeroot": _long_table("unknown-is-real", "lib faked fd-base"),
+    "fakechroot": _long_table(
+        "use-system-libs", "lib elfloader environment config-dir bindir"
+    ),
+}
+# Wrappers whose long options never take the next word (`--rootfs=/x`).
+_ATTACHED_LONG_WRAPPERS = {"proot", "firejail"}
+# bubblewrap: the number of words each option consumes after itself. `--args`
+# is left out because it reads further options, and the command, from a file.
+_BWRAP_OPTION_WORDS = {
+    f"--{name}": count
+    for count, names in enumerate(
+        (
+            "help version unshare-all share-net unshare-user unshare-user-try "
+            "unshare-ipc unshare-pid unshare-net unshare-uts unshare-cgroup "
+            "unshare-cgroup-try disable-userns assert-userns-disabled clearenv "
+            "new-session die-with-parent as-pid-1",
+            "argv0 userns userns2 pidns uid gid hostname chdir unsetenv lock-file "
+            "sync-fd remount-ro exec-label file-label proc dev tmpfs mqueue dir "
+            "seccomp add-seccomp-fd block-fd userns-block-fd info-fd json-status-fd "
+            "cap-add cap-drop perms size overlay-src tmp-overlay ro-overlay",
+            "bind bind-try dev-bind dev-bind-try ro-bind ro-bind-try bind-fd "
+            "ro-bind-fd file bind-data ro-bind-data symlink setenv chmod",
+            "overlay",
+        )
+    )
+    for name in names.split()
 }
 
 
@@ -235,12 +305,29 @@ def _long_option(name: str, word: str) -> tuple[str, bool] | None:
 _UNKNOWN_OPTION = -1
 
 
+def _bwrap_command_index(args: list[str]) -> int:
+    """`_wrapper_command_index` for bwrap, whose options are exact long names."""
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            return i + 1
+        if not arg.startswith("-") or arg == "-":
+            break
+        if arg not in _BWRAP_OPTION_WORDS:
+            return _UNKNOWN_OPTION
+        i += 1 + _BWRAP_OPTION_WORDS[arg]
+    return i
+
+
 def _wrapper_command_index(name: str, args: list[str]) -> int | None:
     """Index of the first word after a wrapper's options.
 
     None means the options stop the wrapper from running a command;
     `_UNKNOWN_OPTION` means the command cannot be located.
     """
+    if name == "bwrap":
+        return _bwrap_command_index(args)
     value_options = _WRAPPER_VALUE_OPTIONS[name]
     no_run = _WRAPPER_NO_RUN_FLAGS.get(name, set())
     i = 0
@@ -254,6 +341,9 @@ def _wrapper_command_index(name: str, args: list[str]) -> int | None:
             i += 1  # legacy adjustment: `-5`, `--10`, or `-+5`
             continue
         if arg.startswith("--"):
+            if name in _ATTACHED_LONG_WRAPPERS:
+                i += 1
+                continue
             resolved = _long_option(name, arg)
             if resolved is None:
                 return _UNKNOWN_OPTION
@@ -266,6 +356,8 @@ def _wrapper_command_index(name: str, args: list[str]) -> int | None:
         for pos, letter in enumerate(arg[1:], start=1):
             if letter in no_run:
                 return None
+            if name == "xargs" and letter in "eil":
+                break  # optional value consumes the rest of the word, if any
             if f"-{letter}" in value_options:
                 if pos == len(arg) - 1:
                     step = 2
@@ -410,7 +502,7 @@ def _read_su(args: list[str], *, runuser: bool, permute: bool) -> list[str] | No
             command = value
         elif option in {"-u", "--user"}:
             direct = True
-    if PurePosixPath(shell).name not in _SHELLS:
+    if PurePosixPath(shell).name not in _SU_SHELLS:
         # An unknown shell runs code this policy cannot read (`-s /usr/bin/env`).
         return None
     if command is not None:
@@ -908,8 +1000,57 @@ def _is_stdin_operand(word: str) -> bool:
     return _is_stdin_path(word) or _is_stdin_path(word.removeprefix("$"))
 
 
-def _shell_options(args: list[str]) -> tuple[bool, str | None, bool]:
-    """Return xtrace enabled, -c script, and whether stdin supplies shell code."""
+_FISH_LONG_FLAGS, _FISH_LONG_VALUES = _long_table(
+    "private interactive login no-config no-execute print-rusage-self print-debug-categories",
+    "command init-command profile profile-startup debug debug-output debug-stack-frames features",
+)
+
+
+def _fish_options(args: list[str]) -> tuple[list[str], bool | None]:
+    """Return Fish's init and batch commands and whether it reads stdin as code.
+
+    Fish uses getopt with a leading '+' (stop at the first operand). Its
+    command and init-command options may both occur more than once.
+    """
+    parsed = _parse_options(
+        args,
+        short_flags="hPilNnv",
+        short_values="cCpdfDo",
+        long_flags=_FISH_LONG_FLAGS,
+        long_values=_FISH_LONG_VALUES,
+        abbreviate=True,
+        permute=False,
+    )
+    if parsed is None:
+        return [], None
+    options, operands = parsed
+    startup: list[str] = []
+    commands: list[str] = []
+    has_batch = False
+    for option, value in options:
+        if option in {"-v", "--version", "--print-debug-categories"}:
+            return [], False
+        if option in {"-h", "--help"}:
+            has_batch = True  # Fish runs its help command after startup commands.
+        elif option in {"-C", "--init-command"}:
+            startup.append(value)
+        elif option in {"-c", "--command"}:
+            commands.append(value)
+            has_batch = True
+    reads_stdin = not has_batch and (
+        not operands or _is_stdin_operand(operands[0]) or operands[0] == "-"
+    )
+    return [*startup, *commands], reads_stdin
+
+
+def _shell_options(name: str, args: list[str]) -> tuple[bool, list[str], bool | None]:
+    """Return tracing, literal scripts, and whether stdin supplies code.
+
+    A None stdin decision indicates the invocation cannot be parsed safely.
+    """
+    if name == "fish":
+        scripts, reads_stdin = _fish_options(args)
+        return False, scripts, reads_stdin
     i = 0
     command_string = False
     stdin_mode = False
@@ -929,7 +1070,7 @@ def _shell_options(args: list[str]) -> tuple[bool, str | None, bool]:
         if arg.startswith("--"):
             # zsh accepts long option names (`zsh --xtrace`).
             if _is_xtrace_name(arg[2:]):
-                return True, None, False
+                return True, [], False
             i += 1
             continue
         letters = arg[1:]
@@ -952,18 +1093,18 @@ def _shell_options(args: list[str]) -> tuple[bool, str | None, bool]:
             if letter == "o" and any(
                 _enables_xtrace(value, arg[0]) for value in candidates if value
             ):
-                return True, None, False
+                return True, [], False
         if arg.startswith("-"):
             if "x" in letters:
-                return True, None, False
+                return True, [], False
             command_string |= "c" in letters
         if "s" in letters:
             stdin_mode = arg.startswith("-")
         i += 1 + consumed
-    script = args[i] if command_string and i < len(args) else None
+    scripts = [args[i]] if command_string and i < len(args) else []
     # `i` passes the end when `-o` has no name (`set -o`).
     reads_stdin = stdin_mode or i >= len(args) or _is_stdin_operand(args[i])
-    return False, script, not command_string and reads_stdin
+    return False, scripts, not command_string and reads_stdin
 
 
 def _runs_stdin_as_code(words: list[str]) -> bool:
@@ -972,7 +1113,7 @@ def _runs_stdin_as_code(words: list[str]) -> bool:
     if args in [["--help"], ["--version"]]:
         return False
     if name in _SHELLS:
-        return _shell_options(args)[2]
+        return _shell_options(name, args)[2] is True
     if words[0] in {"source", "."}:  # `PurePosixPath(".").name` is empty
         return bool(args) and _is_stdin_operand(args[0])
     if name in {"sudo", "doas"}:
@@ -997,6 +1138,12 @@ def _runs_stdin_as_code(words: list[str]) -> bool:
         # Operands after `--` name the transcript file, not a child command.
         options = args[: args.index("--")] if "--" in args else args
         return not {"-h", "-V", "--help", "--version"} & set(options)
+    if name in _DEFAULT_SHELL_WRAPPERS:
+        # No command left after the options: the wrapper starts `$SHELL`.
+        index = _wrapper_command_index(name, args)
+        return (
+            index not in {None, _UNKNOWN_OPTION} and _unwrap_wrapper(name, args) is None
+        )
     return False
 
 
@@ -1050,6 +1197,158 @@ def _takes_pipe(words: list[str]) -> bool:
         # custom `-I`/`-i` replacement strings, not just `{}`.
         return bool(template) and _unwrap_parallel(args) != ["sh"]
     return False
+
+
+def _xargs_single_arg(value: str) -> bool:
+    """Whether a GNU xargs max-args value is the numeric value one."""
+    return re.fullmatch(r"[ \t\n\r\v\f]*\+?0*1", value) is not None
+
+
+def _xargs_replacement(options: list[str]) -> str | None:
+    """The effective GNU xargs replacement string, if replacement mode wins."""
+    replacement = None
+    i = 0
+    while i < len(options):
+        arg = options[i]
+        i += 1
+        if arg.startswith("--"):
+            resolved = _long_option("xargs", arg)
+            if resolved is None:
+                continue
+            name, takes_next = resolved
+            value = arg.partition("=")[2]
+            if takes_next and i < len(options):
+                value = options[i]
+                i += 1
+            if name == "--replace":
+                replacement = value or "{}"
+            elif name == "--max-lines" or (
+                name == "--max-args" and not _xargs_single_arg(value)
+            ):
+                replacement = None
+            continue
+        for pos, letter in enumerate(arg[1:], start=1):
+            attached = arg[pos + 1 :]
+            if letter == "i":
+                replacement = attached or "{}"
+                break
+            if letter == "l":
+                replacement = None
+                break  # optional value consumes the rest of the word, if any
+            if letter == "e":
+                break  # optional EOF string does not change the mode
+            if f"-{letter}" in _WRAPPER_VALUE_OPTIONS["xargs"]:
+                if not attached and i < len(options):
+                    attached = options[i]
+                    i += 1
+                if letter == "I":
+                    replacement = attached or None
+                elif letter == "L" or (
+                    letter == "n" and not _xargs_single_arg(attached)
+                ):
+                    replacement = None
+                break
+    return replacement
+
+
+_RUNNER_INPUT_MARKER = "GPTME_RUNNER_INPUT"
+_RUNNER_INPUT_PATTERN = re.compile(_RUNNER_INPUT_MARKER)
+
+
+def _runner_input_is_code(words: list[str], input_word: re.Pattern[str]) -> bool:
+    """Check command names and code-bearing operands, not normal arguments."""
+    # Stop before unwrapping a command name that itself comes from the input.
+    words = _unwrap(words, until=lambda cmd: bool(input_word.search(cmd[0])))
+    if not words:
+        return False
+    if input_word.search(words[0]):
+        return True
+    name, args = PurePosixPath(words[0]).name, words[1:]
+    if name == "eval":
+        return any(input_word.search(arg) for arg in args)
+    if name in _SHELLS:
+        _, scripts, stdin_code = _shell_options(name, args)
+        if stdin_code is None:
+            return any(input_word.search(arg) for arg in args)
+        # The runner substitutes into these words before the child shell
+        # parses them. A fixed prefix in that source does not make it data.
+        return any(input_word.search(script) for script in scripts)
+    return False
+
+
+def _parallel_stdin_is_code(
+    template: list[str], options: list[tuple[str, str]], placeholder: re.Pattern[str]
+) -> bool:
+    """Parallel may interpret a joined template, not just a single argv."""
+    from ..tools.shell import _parse_bash
+
+    if not template:
+        return True
+    pattern = placeholder
+    if not any(placeholder.search(word) for word in template):
+        template = [*template, _RUNNER_INPUT_MARKER]
+        pattern = _RUNNER_INPUT_PATTERN
+    if _runner_input_is_code(template, pattern):
+        return True
+    if any(option in {"-q", "--quote"} for option, _ in options):
+        return False  # this invocation preserves argv boundaries
+
+    # Inspect command positions inside compound templates too. Replace the
+    # placeholder with a stand-in so the parser sees a normal shell word.
+    source = pattern.sub(_RUNNER_INPUT_MARKER, " ".join(template))
+    root = _parse_bash(source.encode())
+    if root.has_error:
+        return True
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.type in {"command", "declaration_command"} and _runner_input_is_code(
+            _command_words_only(_words(node)), _RUNNER_INPUT_PATTERN
+        ):
+            return True
+        pending.extend(node.named_children)
+    return False
+
+
+def _stdin_names_command(words: list[str]) -> bool:
+    """True when a runner passes stdin into a command name or shell source."""
+    command = _unwrap(words, until=_takes_pipe)
+    if not command or not _takes_pipe(command):
+        return False
+    name, args = PurePosixPath(command[0]).name, command[1:]
+    if name == "xargs":
+        index = _wrapper_command_index("xargs", args)
+        if index is None or index == _UNKNOWN_OPTION:
+            return False
+        inner = args[index:]
+        if not inner:
+            return False  # xargs defaults to echo
+        replacement = _xargs_replacement(args[:index])
+        if replacement is None:
+            inner = [*inner, _RUNNER_INPUT_MARKER]
+        else:
+            if inner[0].startswith(replacement):
+                return True  # keep rejecting a replacement as an executable
+            # GNU xargs substitutes in arguments, not the initial executable.
+            # A wrapper can make one of those arguments a new command name.
+            inner = [
+                inner[0],
+                *(arg.replace(replacement, _RUNNER_INPUT_MARKER) for arg in inner[1:]),
+            ]
+        return _runner_input_is_code(inner, _RUNNER_INPUT_PATTERN)
+
+    parts = _parallel_parts(args)
+    if parts is None or parts[2]:
+        return False  # not parseable, or literal/file sources replace stdin
+    options, template, _ = parts
+    if any(option in {"-a", "--arg-file"} for option, _ in options):
+        return False
+    replacement = "{}"
+    for option, value in options:
+        if option in {"-I", "-i"} and value:
+            replacement = value
+    pattern = re.compile(f"{re.escape(replacement)}|{_PARALLEL_REPLACEMENT}")
+    return _parallel_stdin_is_code(template, options, pattern)
 
 
 def _keeps_stdin(words: list[str]) -> bool:
@@ -1239,11 +1538,17 @@ def _command_reason(
         if "o" in flags and "s" in flags and "xtrace" in args:
             return _REASON
     if name == "set" or name in _SHELLS:
-        xtrace, script, _ = _shell_options(args)
+        xtrace, scripts, stdin_code = _shell_options(name, args)
         if xtrace:
             return _REASON
-        if script and name in _SHELLS:
-            return credential_output_reason(script, depth + 1, shell=name, piped=piped)
+        if stdin_code is None:
+            return _SHELL_OPTION_REASON
+        if name in _SHELLS:
+            for script in scripts:
+                if reason := credential_output_reason(
+                    script, depth + 1, shell=name, piped=piped
+                ):
+                    return reason
     return None
 
 
@@ -1439,7 +1744,7 @@ def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None
         return None
     # A here-string is shell code only when stdin supplies the code. With `-c`
     # or a script operand it is ordinary stdin data, like a heredoc there.
-    if not _shell_options(unwrapped[1:])[2]:
+    if not _shell_options(shell, unwrapped[1:])[2]:
         return None
     for child in node.named_children:
         if child.type != "herestring_redirect":
@@ -1579,9 +1884,10 @@ def credential_output_reason(
             ordered_redirects = sorted(
                 [*node.named_children, *redirects], key=lambda child: child.start_byte
             )
-            feeds_code = _stdin_after(ordered_redirects, piped) and _keeps_stdin(
-                raw_words
-            )
+            stdin_piped = _stdin_after(ordered_redirects, piped)
+            if stdin_piped and _stdin_names_command(raw_words):
+                return _RUNNER_INPUT_REASON
+            feeds_code = stdin_piped and _keeps_stdin(raw_words)
             if reason := _command_reason(words, depth, shell, feeds_code):
                 return reason
             # A find with several actions stays one `find` word; each action is
@@ -1613,13 +1919,13 @@ def credential_output_reason(
                 ]
             words = _unwrap(_command_words_only(_words(body))) if body else []
             if words and PurePosixPath(words[0]).name in _SHELLS:
-                _, _, stdin_code = _shell_options(words[1:])
+                child_shell = PurePosixPath(words[0]).name
+                _, _, stdin_code = _shell_options(child_shell, words[1:])
                 if stdin_code:
                     # A child shell only governs its own code. Reassigning the
                     # enclosing `shell` would re-check earlier siblings under
                     # the wrong shell: `zsh -c 'typeset TOKEN; bash <<EOF...'`
                     # must still apply zsh's named-value printing rule.
-                    child_shell = PurePosixPath(words[0]).name
                     for redirect in node.named_children:
                         for child in redirect.named_children:
                             if child.type == "heredoc_body":

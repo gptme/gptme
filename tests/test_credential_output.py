@@ -9,10 +9,39 @@ import pytest
 
 from gptme.hooks._credential_output import (
     _WRAPPER_LONG_OPTIONS,
+    _xargs_replacement,
     credential_output_reason,
 )
 from gptme.hooks.guardrails import guardrail_hook
 from gptme.tools.base import ToolUse
+
+
+@pytest.mark.parametrize(
+    ("options", "replacement"),
+    [
+        (["-I", "ITEM", "-L", "2"], None),
+        (["-iITEM", "-0l2"], None),
+        (["--replace=ITEM", "--max-lines=2"], None),
+        (["--replace=ITEM", "--max-lines"], None),
+        (["--replace=ITEM", "--max-a=2"], None),
+        (["-IITEM", "-0n2"], None),
+        (["-IITEM", "-n", "2"], None),
+        (["-IITEM", "-n1"], "ITEM"),
+        (["--replace=ITEM", "--max-args", "1"], "ITEM"),
+        (["--replace=ITEM", "--max-args=+01"], "ITEM"),
+        (["-IITEM", "-n2", "-n1"], None),
+        (["-L2", "--replace=ITEM"], "ITEM"),
+        (["--max-args=2", "-iITEM"], "ITEM"),
+        (["-l2", "-I", "ITEM"], "ITEM"),
+        (["-IITEM", "-l2", "--replace"], "{}"),
+        (["-IITEM", "-d", "-n2"], "ITEM"),
+        (["-IITEM", "-e-n2"], "ITEM"),
+    ],
+)
+def test_xargs_replacement_follows_gnu_mode_precedence(
+    options: list[str], replacement: str | None
+) -> None:
+    assert _xargs_replacement(options) == replacement
 
 
 @pytest.mark.parametrize(
@@ -702,6 +731,9 @@ def _nested_bash(depth: int, command: str) -> str:
         "su -s /bin/zsh -c 'typeset API_KEY'",
         "runuser --shell=/bin/zsh -c 'typeset API_KEY'",
         "su -l root -c env",
+        "su -s /bin/fish -c 'set -S'",
+        "runuser -s /bin/tcsh -c setenv",
+        "su -s /usr/bin/fish root --command=env",
         "runuser -u nobody -- env",
         "runuser nobody -c env",
         "script -qc env /dev/null",
@@ -1023,6 +1055,187 @@ def test_pipes_that_do_not_feed_shell_code_are_allowed(command):
     assert credential_output_reason(command) is None
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Piped input that becomes the shell's whole script, or its command word.
+        "echo env | xargs -I{} sh -c {}",
+        "echo env | xargs -I {} bash -c '{}'",
+        "echo env | xargs -I@ sh -c @",
+        "echo env | xargs -i sh -c {}",
+        "echo env | xargs --replace sh -c {}",
+        "echo env | xargs -I{} env sh -c '{} -x'",
+        "echo env | xargs -I{} {}",
+        "echo env | xargs -tI{} sh -c {}",
+        "echo env | xargs -P4 -I {} sh -c {}",
+        "echo env | xargs -I{} timeout 5 sh -c {}",
+        "echo env | parallel --plain sh -c {}",
+        "echo env | parallel --plain bash -c {.}",
+        "echo env | parallel --plain -I@ sh -c @",
+        # `busybox` runs the applet it is given.
+        "echo env | busybox sh",
+        "echo env | busybox ash",
+        "busybox env",
+        # Shells beyond bash/sh/dash/zsh/ksh read their code from a pipe too.
+        *(
+            f"echo env | {shell}"
+            for shell in "ash rbash mksh yash posh csh tcsh fish".split()
+        ),
+        "fish -c env",
+        "tcsh -c printenv",
+        # A namespace/root wrapper runs its command, or `$SHELL` without one.
+        "echo env | unshare sh",
+        "echo env | unshare -r bash",
+        "echo env | unshare --map-root-user -R /x sh",
+        "echo env | unshare -r",
+        "echo env | unshare",
+        "echo env | unshare -l /x",
+        "unshare -r env",
+        "echo env | chroot / sh",
+        "echo env | chroot --userspec=u:g / /bin/bash",
+        "echo env | chroot /",
+        "chroot / env",
+    ],
+)
+def test_unknown_shells_and_wrappers_reading_a_pipe_are_refused(command):
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "fakeroot sh -c env",
+        "fakeroot -u -s /tmp/state -- env",
+        "fakeroot --lib /x.so env",
+        "echo env | fakeroot",
+        "printf sample | xargs -iI fakeroot sh -c env",
+        "fakechroot sh -c env",
+        "fakechroot -c /etc/fakechroot --use-system-libs env",
+        "echo env | fakechroot",
+        "printf sample | xargs -iI fakechroot sh -c env",
+        "proot sh -c env",
+        "proot -r /srv -b /dev -0 --kill-on-exit env",
+        "proot --rootfs=/srv env",
+        "echo env | proot -r /srv",
+        "printf sample | xargs -iI proot sh -c env",
+        "firejail sh -c env",
+        "firejail --noprofile --net=none -- env",
+        "echo env | firejail --quiet",
+        "printf sample | xargs -iI firejail sh -c env",
+        "bwrap sh -c env",
+        "bwrap --ro-bind / / --unshare-all --setenv A b env",
+        "bwrap --overlay /a /b /c -- env",
+        "bwrap --bind / / sh -c env",
+        "echo env | bwrap --bind / / sh",
+        "echo env | bwrap --args 0",
+        "bwrap --no-such-option ls",
+        "printf sample | xargs -iI bwrap sh -c env",
+    ],
+)
+def test_fake_root_and_sandbox_runners_are_transparent(command):
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "fakeroot dpkg-deb --build pkg",
+        "fakeroot --version",
+        "echo hi | fakeroot cat",
+        "fakechroot ls",
+        "proot -r /srv ls",
+        "firejail --noprofile ls",
+        "firejail --version",
+        "bwrap --ro-bind / / --dev /dev ls",
+        "bwrap --setenv env env ls",
+        "echo hi | bwrap --bind / / cat",
+    ],
+)
+def test_fake_root_and_sandbox_runners_allow_other_commands(command):
+    assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The shell gets fixed code; replacements are separate arguments.
+        """printf sample | xargs -I@ dash -c 'printf "%s" "$1"' _ @""",
+        "echo hi | xargs -I{} cp {} /tmp/x",
+        "echo hi | xargs sh -c 'echo $0'",
+        """printf sample | parallel --plain -q dash -c 'printf "%s" "$1"' _ {}""",
+        "echo hi | parallel --plain echo {}",
+        "echo hi | busybox cat",
+        "busybox --list",
+        "unshare -r id",
+        "unshare --help",
+        "chroot --help",
+        "chroot / ls",
+        "echo hi | chroot / cat",
+        "fish -c 'echo hi'",
+        "echo hi | fish -c cat",
+        "xargs -a files sh -c ls",
+    ],
+)
+def test_other_uses_of_those_shells_and_wrappers_are_allowed(command):
+    assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf sample | xargs -I@ dash -c 'printf <%s> @'",
+        "printf sample | xargs -I@ dash -c 'true; printf %s @'",
+        "printf sample | xargs -iarg dash -c 'printf %s arg'",
+        "printf sample | xargs -n1 dash -c",
+        "printf sample | parallel --plain -q dash -c 'true; printf %s {}'",
+        "printf sample | parallel --plain 'true; dash -c {}'",
+        "printf sample | xargs -I@ fish --init-command='printf %s @' -c cat",
+        "printf sample | xargs -I@ env ./sample-@",
+    ],
+)
+def test_runner_input_in_shell_source_is_refused(command: str) -> None:
+    assert credential_output_reason(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "fish --command 'printf sample | dash'",
+        "fish '--command=printf sample | dash'",
+        "fish '-cprintf sample | dash'",
+        "fish --init-command 'printf sample | dash' -c true",
+        "fish '--init-command=printf sample | dash' hello.fish",
+        "fish '-NCprintf sample | dash' -c true",
+        "fish -C true -c true -C 'printf sample | dash'",
+        "fish --init-c 'printf sample | dash' -c true",
+        "fish -c true --command 'printf sample | dash'",
+        "printf sample | fish --init-command 'printf ready'",
+        "printf sample | fish --debug-output=diagnostics.log",
+        "printf sample | fish -odiagnostics.log",
+        "printf sample | fish --unknown-option hello.fish",
+    ],
+)
+def test_fish_checks_all_commands_and_stdin(command: str) -> None:
+    assert credential_output_reason(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf sample | fish --command cat",
+        "printf sample | fish --command=cat",
+        "printf sample | fish -c cat",
+        "printf sample | fish -Nccat",
+        "printf sample | fish --init-command='printf ready' --command cat",
+        "printf sample | fish --debug-output diagnostics.log hello.fish",
+        "printf sample | fish -c cat -- --init-command 'printf ignored'",
+        "printf sample | fish --help",
+    ],
+)
+def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None:
+    assert credential_output_reason(command) is None
+
+
 @pytest.mark.parametrize("descriptor", ["", "0", "00"])
 @pytest.mark.parametrize("assignments", ["", "X=1 ", "X='a b' Y=2 "])
 @pytest.mark.parametrize(
@@ -1091,7 +1304,12 @@ def _long_option_prefixes():
 @pytest.mark.parametrize(("name", "prefix", "option"), list(_long_option_prefixes()))
 def test_abbreviated_long_options_hide_nothing(name, prefix, option):
     value = " 1" if option in _WRAPPER_LONG_OPTIONS[name][1] else ""
-    positional = {"timeout": " 1", "chrt": " 10", "flock": " /tmp/lock"}.get(name, "")
+    positional = {
+        "timeout": " 1",
+        "chrt": " 10",
+        "flock": " /tmp/lock",
+        "chroot": " /",
+    }.get(name, "")
     if name == "taskset" and option != "--cpu-list":
         positional = " 1"
     full = f"{name} {option}{value}{positional} env"
