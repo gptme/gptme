@@ -541,8 +541,11 @@ def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
             for d in pair
             if d is not None
         ]
-        # a linked worktree's record is stored under the main checkout
-        candidates.insert(0, _claude_code_project_root(workspace))
+        # Only a linked worktree needs main-checkout priority. Ordinary checkouts
+        # must retain the nearest-first order, including subdirectory records.
+        main_checkout = _claude_code_project_root(workspace)
+        if main_checkout.resolve() != _up_to_git_root(workspace)[-1].resolve():
+            candidates.insert(0, main_checkout)
         for directory in dict.fromkeys(candidates):
             if isinstance(projects.get(str(directory)), dict):
                 project = projects[str(directory)]
