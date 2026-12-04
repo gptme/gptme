@@ -859,7 +859,7 @@ helping the assistant understand context across conversation boundaries.</p>
 </dd>
 </dl>
 <p>Example output (interactive=True, model=’claude-sonnet-5-5’):</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261204+b756e0107, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261204+f82f01592, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
 You are designed to help users with programming tasks, such as writing code, debugging, and learning new concepts.
 You can run code, execute terminal commands, and access the filesystem on the local machine.
 You will help the user with writing code, either from scratch or in existing projects.
@@ -968,7 +968,7 @@ per OpenAI best practices for function calling:
 <p>For text-based formats (markdown/xml), examples are kept even for reasoning models,
 since they serve as documentation in the system prompt rather than few-shot examples.</p>
 </div></blockquote>
-<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x76a52bf16020&gt;, tool_format=’markdown’):</p>
+<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x70128241a0c0&gt;, tool_format=’markdown’):</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># Tools Overview</span>
 
 <span class="gu">## append</span>
@@ -2251,6 +2251,9 @@ The following Python functions are available:
 
 Changes take effect immediately; the next LLM turn will see the updated tool list.
 
+In a fenced block, the body is a JSON object with all four fields, e.g.
+``{"change_type": "enable_tool", "tool_name": "browser", "reason": "...", "urgency": "low"}``.
+
 <span class="gu">## restart</span>
 
 <span class="gs">**Description:**</span> Restart the gptme process
@@ -3125,7 +3128,7 @@ state or Python libraries.
 <span class="ge">*End of Tools List.*</span>
 </pre></div>
 </div>
-<p>Tokens: 21061</p>
+<p>Tokens: 21112</p>
 </dd></dl>
 
 <dl class="py function">

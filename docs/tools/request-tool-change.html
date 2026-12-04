@@ -675,6 +675,9 @@ for them without altering the enable/disable paths.</p>
 <span class="k">-</span><span class="w"> </span>``configure_tool``: records a configuration change request (audit-only for now).
 
 Changes take effect immediately; the next LLM turn will see the updated tool list.
+
+In a fenced block, the body is a JSON object with all four fields, e.g.
+``{"change_type": "enable_tool", "tool_name": "browser", "reason": "...", "urgency": "low"}``.
 </pre></div>
 </div>
 <dl class="py function">
@@ -684,6 +687,8 @@ Changes take effect immediately; the next LLM turn will see the updated tool lis
 <p><code class="docutils literal notranslate"><span class="pre">enable_tool</span></code> and <code class="docutils literal notranslate"><span class="pre">disable_tool</span></code> requests are applied immediately by
 mutating the session-local tool list returned by <code class="docutils literal notranslate"><span class="pre">get_tools()</span></code>.
 <code class="docutils literal notranslate"><span class="pre">configure_tool</span></code> requests are still audit-only.</p>
+<p>Native tool calls pass the fields as <code class="docutils literal notranslate"><span class="pre">kwargs</span></code>. A fenced block (markdown,
+xml) carries them as a JSON object in its body.</p>
 </dd></dl>
 
 </section>
