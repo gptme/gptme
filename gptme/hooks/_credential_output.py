@@ -13,6 +13,8 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from ..codeblock import _decode_ansi_c_quote
+
 if TYPE_CHECKING:
     from tree_sitter import Node
 
@@ -52,6 +54,9 @@ _REDIRECT_WORDS = frozenset(
 )
 
 
+_ANY_POSITIVE_POSITIONAL = "*"  # Widened state, not a concrete argument index.
+
+
 # An explicit stdin descriptor on a redirect (`0<<EOF`, `00<<<x`, `00< f`).
 _STDIN_DESCRIPTOR = re.compile(rb"(?<![^\s;|&()])0+(?=<)")
 # Assignments before a heredoc that precedes its command (`X=1 <<EOF bash`):
@@ -65,13 +70,7 @@ _ASSIGNMENTS_BEFORE_HEREDOC = re.compile(
 
 
 def _command_words_only(words: list[str]) -> list[str]:
-    """Drop redirection operators and their operands from a command's words.
-
-    `_words` shlex-splits the whole node, so `bash <<< :` yields `["bash",
-    "<<<", ":"]` and the here-string operand looks like a script operand. A
-    shell only reads stdin when nothing after its options is a script, so the
-    redirect tokens must not count as one.
-    """
+    """Strip redirection tokens when falling back to whole-node splitting."""
     for index, word in enumerate(words):
         if word in _REDIRECT_WORDS:
             return words[:index]
@@ -110,17 +109,53 @@ def _is_stdin_path(path: str) -> bool:
 _DYNAMIC_PATH = re.compile(r"[$`*?\[{]")
 
 
-def _words(node: "Node") -> list[str]:
-    """Read literal argv after leading assignment nodes, preserving quoted args."""
-    text = node.text or b""
-    # Last first, so earlier offsets stay valid.
-    for start, end in reversed(_glued_descriptors(node)):
-        text = text[: start - node.start_byte] + text[end - node.start_byte :]
+class _SecretWord(str):
+    """An argv word containing a value expansion, kept intact by wrapper slices."""
+
+
+def _word_source(node: "Node") -> str:
+    """Convert ANSI-C quoting to a form shlex can read, including word parts."""
+    if node.type in {"command_name", "concatenation"}:
+        return "".join(_word_source(child) for child in node.named_children)
+    source = (node.text or b"").decode(errors="replace")
+    if node.type == "ansi_c_string":
+        return shlex.quote(_decode_ansi_c_quote(source[2:-1]))
+    return source
+
+
+def _words(node: "Node", secret_positionals: frozenset[str] = frozenset()) -> list[str]:
+    """Read argv without assignments or redirect operands."""
     name = node.child_by_field_name("name")
-    if name is not None:
-        text = text[name.start_byte - node.start_byte :]
     try:
-        return shlex.split(text.decode())
+        if name is None or node.type == "declaration_command":
+            text = (node.text or b"").decode(errors="replace")
+            return _command_words_only(shlex.split(text))
+        glued = set(_glued_descriptors(node))
+        arguments = node.children_by_field_name("argument")
+        for container in (node, node.parent):
+            if container is None:
+                continue
+            if container != node and container.child_by_field_name("body") != node:
+                continue
+            # Bash permits arguments after redirections. tree-sitter puts
+            # those words in extra destination fields after the actual target.
+            for redirect in container.children_by_field_name("redirect"):
+                if redirect.type == "file_redirect":
+                    arguments.extend(redirect.children_by_field_name("destination")[1:])
+        words: list[str] = []
+        for word in [name, *sorted(arguments, key=lambda arg: arg.start_byte)]:
+            if (word.start_byte, word.end_byte) in glued:
+                continue
+            source = _word_source(word)
+            parts = shlex.split(source)
+            # A dynamic expression may look like several words to shlex.
+            value = parts[0] if len(parts) == 1 else source
+            words.append(
+                _SecretWord(value)
+                if _prints_secret_expansion([word], secret_positionals)
+                else value
+            )
+        return words
     except ValueError:
         return []
 
@@ -712,8 +747,8 @@ _FIND_VALUE_PRIMARIES = set(
     "-D -files0-from -maxdepth -mindepth -regextype -name -iname -path -ipath "
     "-wholename -iwholename -regex -iregex -lname -ilname -type -xtype -fstype "
     "-uid -gid -user -group -perm -size -links -inum -samefile "
-    "-amin -atime -anewer -cmin -ctime -cnewer -mmin -mtime -newer -used "
-    "-printf -fprintf -fprint -fprint0 -fls -context".split()
+    "-amin -atime -anewer -Bmin -Btime -Bnewer -cmin -ctime -cnewer -mmin -mtime -newer -used "
+    "-f -flags -printf -fprintf -fprint -fprint0 -fls -context".split()
 )
 _FIND_EXEC_ACTIONS = {"-exec", "-execdir", "-ok", "-okdir"}
 # Actions that disclose their own operands. `-ok`/`-okdir` prompt before asking:
@@ -758,20 +793,12 @@ def _find_action_ranges(args: list[str]) -> list[tuple[str, int, int]]:
 
 
 def _find_exec_commands(args: list[str]) -> list[list[str]]:
-    """Return the command of every `find -exec ... ;` (or `+`) action."""
-    commands: list[list[str]] = []
-    index = 0
-    while index < len(args):
-        if args[index] in {"-exec", "-execdir", "-ok", "-okdir"}:
-            command: list[str] = []
-            index += 1
-            while index < len(args) and args[index] not in {";", "+"}:
-                command.append(args[index])
-                index += 1
-            if command:
-                commands.append(command)
-        index += 1
-    return commands
+    """Return execution argv using the same primary spans as the output check."""
+    return [
+        args[start:end]
+        for action, start, end in _find_action_ranges(args)
+        if action in _FIND_EXEC_ACTIONS
+    ]
 
 
 def _find_output_positions(args: list[str]) -> list[int]:
@@ -908,8 +935,8 @@ def _is_stdin_operand(word: str) -> bool:
     return _is_stdin_path(word) or _is_stdin_path(word.removeprefix("$"))
 
 
-def _shell_options(args: list[str]) -> tuple[bool, str | None, bool]:
-    """Return xtrace enabled, -c script, and whether stdin supplies shell code."""
+def _shell_options(args: list[str]) -> tuple[bool, int | None, bool]:
+    """Return xtrace enabled, -c script index, and whether stdin supplies code."""
     i = 0
     command_string = False
     stdin_mode = False
@@ -960,7 +987,7 @@ def _shell_options(args: list[str]) -> tuple[bool, str | None, bool]:
         if "s" in letters:
             stdin_mode = arg.startswith("-")
         i += 1 + consumed
-    script = args[i] if command_string and i < len(args) else None
+    script = i if command_string and i < len(args) else None
     # `i` passes the end when `-o` has no name (`set -o`).
     reads_stdin = stdin_mode or i >= len(args) or _is_stdin_operand(args[i])
     return False, script, not command_string and reads_stdin
@@ -1148,6 +1175,8 @@ def _command_reason(
             if reason := _command_reason(_unwrap(action), depth, shell, piped):
                 return reason
         return None
+    if name in {"echo", "printf"} and any(isinstance(arg, _SecretWord) for arg in args):
+        return _REASON
     if name == "env":
         return None if args in [["--help"], ["--version"]] else _REASON
     if name == "printenv":
@@ -1239,15 +1268,71 @@ def _command_reason(
         if "o" in flags and "s" in flags and "xtrace" in args:
             return _REASON
     if name == "set" or name in _SHELLS:
-        xtrace, script, _ = _shell_options(args)
+        xtrace, script_index, _ = _shell_options(args)
         if xtrace:
             return _REASON
-        if script and name in _SHELLS:
-            return credential_output_reason(script, depth + 1, shell=name, piped=piped)
+        if script_index is not None and name in _SHELLS:
+            # The first word after the script is $0, followed by $1, $2, etc.
+            secret_positionals = frozenset(
+                str(index)
+                for index, arg in enumerate(args[script_index + 1 :])
+                if isinstance(arg, _SecretWord)
+            )
+            return credential_output_reason(
+                args[script_index],
+                depth + 1,
+                shell=name,
+                piped=piped,
+                _secret_positionals=secret_positionals,
+            )
     return None
 
 
-def _prints_secret_expansion(arguments: list["Node"]) -> bool:
+def _set_may_replace_positionals(args: list[str]) -> bool:
+    """Recognize option-only forms of set; treat unfamiliar forms conservatively."""
+    words = iter(args)
+    for word in words:
+        if word in {"-o", "+o"}:
+            option = next(words, "")
+            if not option or _IDENTIFIER.fullmatch(option):
+                continue
+        elif re.fullmatch(r"[-+][abCefhmnuvx]+", word):
+            continue
+        return True  # An operand, '--', or options we do not model.
+    return False
+
+
+def _widen_secret_positionals(
+    root: "Node", secret_positionals: frozenset[str]
+) -> frozenset[str]:
+    """Do not retain exact indexes if a shell may modify its arguments."""
+    if not secret_positionals:
+        return secret_positionals
+
+    # This is a syntax walk, not a shell interpreter. Conservatively widen
+    # for the whole script, including for mutations on conditional paths.
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.type == "command":
+            words = _words(node)
+            # Only builtins dispatched in this shell can change its arguments.
+            while words and words[0] in {"builtin", "command"}:
+                words = _unwrap_wrapper(words[0], words[1:]) or []
+            if words:
+                name = words[0]
+                if (name == "shift" and secret_positionals - {"0"}) or (
+                    name == "set" and _set_may_replace_positionals(words[1:])
+                ):
+                    # The builtins can change $1 onward, but leave $0 alone.
+                    return secret_positionals | {_ANY_POSITIVE_POSITIONAL}
+        pending.extend(node.named_children)
+    return secret_positionals
+
+
+def _prints_secret_expansion(
+    arguments: list["Node"], secret_positionals: frozenset[str]
+) -> bool:
     pending = list(arguments)
     while pending:
         child = pending.pop()
@@ -1255,9 +1340,19 @@ def _prints_secret_expansion(arguments: list["Node"]) -> bool:
         # those separately. Assignments and redirects are not printed argv.
         if child.type == "command_substitution":
             continue
-        if child.type == "variable_name" and _SECRET_NAME.search(
-            (child.text or b"").decode()
-        ):
+        if child.type in {"variable_name", "special_variable_name"}:
+            name = (child.text or b"").decode(errors="replace")
+            if not (
+                _SECRET_NAME.search(name)
+                or name in secret_positionals
+                or (
+                    _ANY_POSITIVE_POSITIONAL in secret_positionals
+                    and name.isdecimal()
+                    and name != "0"
+                )
+                or (name in {"@", "*"} and secret_positionals - {"0"})
+            ):
+                continue
             parent_text = (child.parent.text or b"") if child.parent else b""
             # Length/presence diagnostics do not print the value. Continue
             # visiting children so ${TOKEN:+$OTHER_TOKEN} still gets checked.
@@ -1292,7 +1387,9 @@ def _may_split(node: "Node") -> bool:
     return "{" in bare and ("," in bare or ".." in bare)
 
 
-def _find_print_arguments(args: list[str], arguments: list["Node"]) -> list["Node"]:
+def _find_print_arguments(
+    args: list[str], arguments: list["Node"], secret_positionals: frozenset[str]
+) -> list["Node"]:
     spans = _find_action_ranges(args)
     # Wrappers can remove a prefix; the find operands still form a suffix of
     # the outer argv. If the AST and lexer disagree, retain the broad check.
@@ -1307,7 +1404,7 @@ def _find_print_arguments(args: list[str], arguments: list["Node"]) -> list["Nod
         return arguments
     # Wrappers repeat their own operands in diagnostics (`env -C`, `nice -n`),
     # so a secret anywhere in the stripped prefix keeps the broad check.
-    if _prints_secret_expansion(arguments[: -len(operands)]):
+    if _prints_secret_expansion(arguments[: -len(operands)], secret_positionals):
         return arguments
     # An expanding word (`-name {x,-o,-printf,"$KEY"}`) can add actions or move
     # operands between them, so none of the spans below can be trusted.
@@ -1344,14 +1441,20 @@ def _find_print_arguments(args: list[str], arguments: list["Node"]) -> list["Nod
                 or any(PurePosixPath(w).name in _STRICT_WRAPPERS for w in words[:head])
             ):
                 head = len(words)
-            if _prints_secret_expansion(operands[start : start + head]):
+            if _prints_secret_expansion(
+                operands[start : start + head], secret_positionals
+            ):
                 return arguments
             if name in {"echo", "printf"}:
                 printed.extend(operands[start:end])
             elif name == "find":
                 # Preserve argv/AST alignment through wrappers and recurse into
                 # every nested action, without scanning nonprinting predicates.
-                printed.extend(_find_print_arguments(action[1:], operands[start:end]))
+                printed.extend(
+                    _find_print_arguments(
+                        action[1:], operands[start:end], secret_positionals
+                    )
+                )
     return printed
 
 
@@ -1373,7 +1476,12 @@ def _find_action_command_reason(
 
 
 def _find_reason(
-    node: "Node", raw_words: list[str], depth: int, shell: str, piped: bool
+    node: "Node",
+    raw_words: list[str],
+    depth: int,
+    shell: str,
+    piped: bool,
+    secret_positionals: frozenset[str],
 ) -> str | None:
     """Extra `find` checks on top of the whole-command scan: they only add refusals."""
     words = _unwrap(raw_words, keep_find=True)
@@ -1382,7 +1490,10 @@ def _find_reason(
     if reason := _find_action_command_reason(words[1:], depth, shell, piped):
         return reason
     arguments = node.children_by_field_name("argument")
-    if _prints_secret_expansion(_find_print_arguments(words[1:], arguments)):
+    if _prints_secret_expansion(
+        _find_print_arguments(words[1:], arguments, secret_positionals),
+        secret_positionals,
+    ):
         return _REASON
     return None
 
@@ -1416,30 +1527,9 @@ def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None
     if not words or PurePosixPath(words[0]).name not in _SHELLS:
         return None
     shell = PurePosixPath(words[0]).name
-    # Rebuild argv from the name and argument fields (node.text also carries
-    # the redirect), then unwrap wrappers so `sudo bash -s <<< env` is read as
-    # bash's own options rather than sudo's.
-    raw: list[str] = []
-    name = node.child_by_field_name("name")
-    if name is not None:
-        try:
-            raw.extend(shlex.split((name.text or b"").decode()))
-        except ValueError:
-            return None
-    glued = _glued_descriptors(node)
-    for child in node.children_by_field_name("argument"):
-        if (child.start_byte, child.end_byte) in glued:
-            continue
-        try:
-            raw.extend(shlex.split((child.text or b"").decode()))
-        except ValueError:
-            return None
-    unwrapped = _unwrap(raw)
-    if not unwrapped or PurePosixPath(unwrapped[0]).name != shell:
-        return None
     # A here-string is shell code only when stdin supplies the code. With `-c`
     # or a script operand it is ordinary stdin data, like a heredoc there.
-    if not _shell_options(unwrapped[1:])[2]:
+    if not _shell_options(words[1:])[2]:
         return None
     for child in node.named_children:
         if child.type != "herestring_redirect":
@@ -1524,7 +1614,12 @@ def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
 
 
 def credential_output_reason(
-    command: str, depth: int = 0, shell: str = "bash", piped: bool = False
+    command: str,
+    depth: int = 0,
+    shell: str = "bash",
+    piped: bool = False,
+    *,
+    _secret_positionals: frozenset[str] = frozenset(),
 ) -> str | None:
     """Return a static refusal reason, never matched source or variable values.
 
@@ -1544,13 +1639,20 @@ def credential_output_reason(
     # tree-sitter misreads some redirect spellings (`bash 0<<EOF`,
     # `X=1 00<<EOF bash`), so also check the script without the descriptor and
     # the assignments. Both are checked, so this can only add refusals.
-    source = command.encode()
+    source = command.encode(errors="surrogateescape")
     plain = _STDIN_DESCRIPTOR.sub(b"", source)
     plain = _ASSIGNMENTS_BEFORE_HEREDOC.sub(rb"\1", plain)
     if plain != source:
-        if reason := credential_output_reason(plain.decode(), depth + 1, shell, piped):
+        if reason := credential_output_reason(
+            plain.decode(errors="surrogateescape"),
+            depth + 1,
+            shell,
+            piped,
+            _secret_positionals=_secret_positionals,
+        ):
             return reason
     root = _parse_bash(source)
+    _secret_positionals = _widen_secret_positionals(root, _secret_positionals)
     pending = [(root, piped)]
     # Statements whose redirect tree-sitter hoisted above the command it feeds.
     redirected: dict[tuple[int, int, str], list[Node]] = {}
@@ -1570,7 +1672,7 @@ def credential_output_reason(
             if name and name.text == b"BASH_XTRACEFD":
                 return _REASON
         if node.type in {"command", "declaration_command"}:
-            raw_words = _command_words_only(_words(node))
+            raw_words = _words(node, _secret_positionals)
             # env assignments are words rather than variable_assignment nodes.
             if raw_words and PurePosixPath(raw_words[0]).name == "env":
                 if any(arg.startswith("BASH_XTRACEFD=") for arg in raw_words[1:]):
@@ -1584,9 +1686,6 @@ def credential_output_reason(
             )
             if reason := _command_reason(words, depth, shell, feeds_code):
                 return reason
-            # A find with several actions stays one `find` word; each action is
-            # a command of its own, so `-exec echo "$API_KEY" \\; -exec true \\;`
-            # still prints the value.
             actions = (
                 [_unwrap(action) for action in _find_exec_commands(words[1:])]
                 if words and PurePosixPath(words[0]).name == "find"
@@ -1596,9 +1695,15 @@ def credential_output_reason(
                 action and PurePosixPath(action[0]).name in {"echo", "printf"}
                 for action in actions
             ) or _parallel_may_print(raw_words):
-                if _prints_secret_expansion(node.children_by_field_name("argument")):
+                if any(
+                    isinstance(arg, _SecretWord) for arg in raw_words[1:]
+                ) or _prints_secret_expansion(
+                    node.children_by_field_name("argument"), _secret_positionals
+                ):
                     return _REASON
-            if reason := _find_reason(node, raw_words, depth, shell, feeds_code):
+            if reason := _find_reason(
+                node, raw_words, depth, shell, feeds_code, _secret_positionals
+            ):
                 return reason
             span = (node.start_byte, node.end_byte, node.type)
             if span not in herestring_overridden:
@@ -1611,7 +1716,7 @@ def credential_output_reason(
                 redirected[(body.start_byte, body.end_byte, body.type)] = [
                     c for c in node.named_children if c.type.endswith("_redirect")
                 ]
-            words = _unwrap(_command_words_only(_words(body))) if body else []
+            words = _unwrap(_words(body, _secret_positionals)) if body else []
             if words and PurePosixPath(words[0]).name in _SHELLS:
                 _, _, stdin_code = _shell_options(words[1:])
                 if stdin_code:
