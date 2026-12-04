@@ -26,7 +26,11 @@ from typing import TYPE_CHECKING
 from ..hooks import HookType, StopPropagation, register_hook
 from ..prompts import find_agent_files_in_tree
 from ..util.workspace import resolve_in_workspace
-from .agents_md_inject import _get_loaded_files, inject_agent_instruction_files
+from .agents_md_inject import (
+    _get_loaded_files,
+    _session_checkout,
+    inject_agent_instruction_files,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -180,9 +184,10 @@ def on_tool_execute_post(
         candidate_files: list[Path] = []
         seen_files: set[str] = set()
 
+        checkout = _session_checkout(log, data.workspace)
         for directory in candidate_dirs:
             new_files = find_agent_files_in_tree(
-                directory, exclude=loaded, vouching_workspace=data.workspace
+                directory, exclude=loaded, checkout=checkout
             )
             if not new_files:
                 continue
@@ -204,6 +209,7 @@ def on_tool_execute_post(
             log,
             reversed(candidate_files),
             workspace=data.workspace,
+            checkout=checkout,
             max_files=_MAX_INJECT_PER_EVENT,
             max_bytes=_MAX_BYTES_PER_EVENT,
         )

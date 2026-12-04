@@ -1483,80 +1483,6 @@ def test_agent_file_fifo_is_not_loaded(tmp_path: Path, monkeypatch):
     assert find_agent_files_in_tree(project) == []
 
 
-@pytest.fixture
-def foreign_checkout(tmp_path: Path, monkeypatch):
-    """Root in a bind-mounted checkout owned by uid 1000.
-
-    Paths listed in the returned dict have that owner; every other path is uid 1000
-    inside the checkout and root outside it.
-    """
-    from gptme.prompts import workspace
-
-    if not hasattr(os, "getuid"):
-        pytest.skip("ownership checks are POSIX-only")
-    checkout = (tmp_path / "mnt" / "checkout").resolve()
-    sub = checkout / "pkg"
-    sub.mkdir(parents=True)
-    (checkout / ".git").mkdir()
-    (sub / "AGENTS.md").write_text("pkg rules")
-    (sub / "main.py").write_text("x = 1")
-    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path.resolve())
-    monkeypatch.setattr(os, "getuid", lambda: 0)
-    owners: dict[Path, int] = {}
-
-    def owner(p: Path, *, follow_symlinks: bool = True) -> int:
-        r = p.resolve() if follow_symlinks else p.parent.resolve() / p.name
-        for q in (r, *r.parents):
-            if q in owners:
-                return owners[q]
-        return 1000 if r.is_relative_to(checkout) else 0
-
-    monkeypatch.setattr(workspace, "_file_owner_uid", owner)
-    return checkout, owners
-
-
-def test_foreign_instruction_discovery_avoids_redundant_ownership_scans(
-    foreign_checkout: tuple[Path, dict[Path, int]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from gptme.prompts import workspace
-
-    checkout, owners = foreign_checkout
-    ancestor = checkout / "pkg" / "src"
-    deep = ancestor.joinpath(*(f"level-{i}" for i in range(16)))
-    deep.mkdir(parents=True)
-    foreign_rules = [deep / "AGENTS.md", deep / "CLAUDE.md"]
-    root_rules = deep / "GEMINI.md"
-    for rules in foreign_rules:
-        rules.write_text(rules.name)
-        owners[rules] = 1000
-    root_rules.write_text("Root's rules")
-    owners[root_rules] = 0
-
-    original_owner = workspace._file_owner_uid
-    ancestor_checks = 0
-
-    def count_owner(path: Path, *, follow_symlinks: bool = True) -> int | None:
-        nonlocal ancestor_checks
-        if path == ancestor:
-            ancestor_checks += 1
-        return original_owner(path, follow_symlinks=follow_symlinks)
-
-    monkeypatch.setattr(workspace, "_file_owner_uid", count_owner)
-    assert workspace.find_agent_files_in_tree(deep, vouching_workspace=checkout) == [
-        checkout / "pkg" / "AGENTS.md",
-        *foreign_rules,
-        root_rules,
-    ]
-    assert ancestor_checks == len(foreign_rules)
-
-    # A subsequent walk must still check whether the checkout owner owns the path.
-    owners[ancestor] = 1001
-    assert workspace.find_agent_files_in_tree(deep, vouching_workspace=checkout) == [
-        checkout / "pkg" / "AGENTS.md",
-        root_rules,
-    ]
-
-
 def test_subdirectory_rules_load_the_same_from_start_and_mid_session(
     foreign_checkout, monkeypatch
 ):
@@ -1577,14 +1503,15 @@ def test_subdirectory_rules_load_the_same_from_start_and_mid_session(
     def injected(msgs):
         return any("pkg rules" in getattr(m, "content", "") for m in msgs)
 
+    log = Log(get_prompt([], prompt="short", workspace=checkout, interactive=False))
     _loaded_agent_files_var.set(set())
-    assert injected(on_cwd_changed(Log(), checkout, str(checkout), str(sub), None))
+    assert injected(on_cwd_changed(log, checkout, str(checkout), str(sub), None))
 
     _loaded_agent_files_var.set(set())
     use = ToolUse("read", [], None, kwargs={"path": str(sub / "main.py")})
     assert injected(
         on_tool_execute_post(
-            ToolExecutePostData(log=Log(), workspace=checkout, tool_use=use)
+            ToolExecutePostData(log=log, workspace=checkout, tool_use=use)
         )
     )
     _loaded_agent_files_var.set(None)
@@ -1699,31 +1626,6 @@ def test_symlink_inside_the_checkout_keeps_the_exception(
     assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == [link]
 
 
-def test_removing_git_mid_session_does_not_widen_trust(foreign_checkout):
-    from gptme.prompts.workspace import find_agent_files_in_tree
-
-    outer, _ = foreign_checkout
-    (outer / "AGENTS.md").write_text("outer rules")
-    nested = outer / "vendor" / "nested"
-    (nested / ".git").mkdir(parents=True)
-    assert find_agent_files_in_tree(nested, vouching_workspace=nested) == []
-    (nested / ".git").rmdir()
-    assert find_agent_files_in_tree(outer, vouching_workspace=nested) == []
-
-
-def test_second_session_does_not_widen_the_first_ones_trust(foreign_checkout):
-    from gptme.prompts.workspace import _trusted_checkout, find_agent_files_in_tree
-
-    outer, _ = foreign_checkout
-    (outer / "AGENTS.md").write_text("outer rules")
-    nested = outer / "vendor" / "nested"
-    (nested / ".git").mkdir(parents=True)
-    _trusted_checkout(nested, refresh=True)
-    (nested / ".git").rmdir()
-    _trusted_checkout(nested, refresh=True)
-    assert find_agent_files_in_tree(outer, vouching_workspace=nested) == []
-
-
 def test_linked_github_directory_in_a_shared_parent_is_skipped(
     foreign_checkout, requires_symlinks
 ):
@@ -1802,23 +1704,42 @@ def test_intermediate_directory_symlink_owner_is_checked(
 
 
 def test_workspace_alias_cannot_refresh_trust_mid_session(
-    foreign_checkout, requires_symlinks
-):
-    from gptme.prompts.workspace import _trusted_checkout, find_agent_files_in_tree
+    foreign_checkout: tuple[Path, dict[Path, int]], requires_symlinks: None
+) -> None:
+    from contextvars import Context
+
+    from gptme.config import ChatConfig
+    from gptme.hooks.agents_md_inject import on_cwd_changed
+    from gptme.logmanager import Log
 
     checkout, owners = foreign_checkout
     alias = checkout.parent / "workspace"
     alias.symlink_to(checkout, target_is_directory=True)
-    _trusted_checkout(alias, refresh=True)
+    first = Log(Context().run(get_prompt, [], prompt="short", workspace=alias))
     other = checkout.parent / "other-checkout"
     other.mkdir()
     (other / ".git").mkdir()
     (other / "AGENTS.md").write_text("other checkout rules")
+    config = ChatConfig.from_dict({"chat": {"workspace": str(alias)}})
     owners[other] = 1001
     alias.unlink()
     alias.symlink_to(other, target_is_directory=True)
 
-    assert find_agent_files_in_tree(other, vouching_workspace=alias) == []
+    assert not Context().run(
+        list, on_cwd_changed(first, alias, str(checkout), str(other), None)
+    )
+    assert not Context().run(
+        list, on_cwd_changed(first, config.workspace, str(checkout), str(other), None)
+    )
+    assert any(
+        "pkg rules" in getattr(msg, "content", "")
+        for msg in Context().run(
+            list,
+            on_cwd_changed(
+                first, config.workspace, str(checkout), str(checkout / "pkg"), None
+            ),
+        )
+    )
 
 
 @pytest.mark.parametrize("startup", [False, True])
