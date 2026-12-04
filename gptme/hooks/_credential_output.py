@@ -1039,7 +1039,7 @@ def _runs_stdin_as_code(words: list[str]) -> bool:
 def _reads_arg_file(args: list[str]) -> bool:
     """True when xargs takes its arguments from a file, leaving stdin alone."""
     skip_value = False
-    for arg in args:
+    for index, arg in enumerate(args):
         if skip_value:
             skip_value = False
             continue
@@ -1050,12 +1050,18 @@ def _reads_arg_file(args: list[str]) -> bool:
             if resolved is None:
                 return False  # refused as an unknown option
             if resolved[0] == "--arg-file":
-                return True
+                value = (
+                    arg.partition("=")[2]
+                    if not resolved[1]
+                    else next(iter(args[index + 1 :]), "")
+                )
+                return not _is_stdin_operand(value)
             skip_value = resolved[1]
             continue
         for pos, letter in enumerate(arg[1:], start=1):
             if letter == "a":
-                return True
+                value = arg[pos + 1 :] or next(iter(args[index + 1 :]), "")
+                return not _is_stdin_operand(value)
             if letter in "eil":
                 break  # optional value, attached only
             if f"-{letter}" in _WRAPPER_VALUE_OPTIONS["xargs"]:
