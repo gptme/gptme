@@ -1360,6 +1360,12 @@ def test_fish_assignments_and_queries_are_allowed(command: str) -> None:
         "csh -c 'set x=(a b) echo; true'",
         "tcsh -c 'set x = (a ; b) echo'",
         "tcsh -c 'set y = \"a;b\" echo'",
+        # csh treats an escaped newline as a word separator, not a literal.
+        "tcsh -c 'set x = (a b) \\\necho'",
+        "csh -c '@ x = ( 1 ) \\\necho = 1'",
+        # Exit-status expressions consume the whole brace command operand.
+        "tcsh -c '@ x = { true } echo = 1'",
+        "csh -c '@ x = 1 + { true } echo = 1'",
         "echo setenv | csh -",
         "echo setenv | tcsh -",
         "csh - <<< setenv",
@@ -1405,6 +1411,10 @@ def test_csh_dumps_tracing_and_stdin_code_are_refused(command: str) -> None:
         "tcsh -c '@ a = ( $i <= $j ) && echo hi'",
         "tcsh -c '@ a = ( $i < 3 && $j > 1 )'",
         "tcsh -c 'set x = 1 # echo'",
+        "tcsh -c 'set x = (a b) \\\ny'",
+        "tcsh -c '@ x = { true } y = 1'",
+        "tcsh -c '@ x = 1 + { true } y = 1'",
+        "tcsh -c '@ x = { true echo } y = 1'",
         "echo env | tcsh - script.csh",
         "tcsh -c cat - <<< setenv",
         "tcsh -fc 'echo hi'",

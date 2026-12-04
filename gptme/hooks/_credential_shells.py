@@ -212,7 +212,16 @@ def csh_let_targets(args: list[str]) -> list[str]:
     """
     targets: list[str] = []
     state = "target"
+    command_depth = 0
     for word in args:
+        if command_depth:
+            if word == "{":
+                command_depth += 1
+            elif word == "}":
+                command_depth -= 1
+                if not command_depth:
+                    state = "after_operand"
+            continue
         if state == "after_operand":
             if word in _CSH_EXPR_BINARY:
                 state = "operand"
@@ -221,6 +230,10 @@ def csh_let_targets(args: list[str]) -> list[str]:
                 continue
             state = "target"
         if state == "operand":
+            # `{ command }` is one exit-status operand, not assignments.
+            if word == "{":
+                command_depth = 1
+                continue
             if word in _CSH_EXPR_PREFIX or re.fullmatch(r"-[a-zA-Z]+", word):
                 continue
             state = "after_operand"
@@ -312,7 +325,13 @@ def csh_statement_args(text: str) -> list[str] | None:
             if char == quote:
                 quote = ""
         elif char == "\\":
-            word = (word or "") + text[i : i + 1]
+            if text[i : i + 1] == "\n":
+                # Unlike sh, csh replaces backslash-newline with a blank.
+                if word is not None:
+                    words.append(word)
+                    word = None
+            else:
+                word = (word or "") + text[i : i + 1]
             i += 1
         elif char == "#" and word is None:
             # A comment (`set x = 1 # echo`) ends the statement in tcsh -c too.
