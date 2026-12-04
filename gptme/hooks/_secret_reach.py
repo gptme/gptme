@@ -941,11 +941,12 @@ def _check_reader_path(
             follow_file_symlinks=grep.dereference,
             include_hidden=reader_name != "rg" or grep.searches_hidden,
         ):
+            # Recursion results are concrete names grep will read, so their
+            # link targets count whatever spelling produced the search root
+            # (including the implicit "." root of a recursive grep with no
+            # FILE operand).
             if (
-                (
-                    is_secret(os.path.abspath(reached))
-                    or (scanned and links_to_secret(reached))
-                )
+                (is_secret(os.path.abspath(reached)) or links_to_secret(reached))
                 and _selected(grep, reached, path)
                 and _matches_values(grep, reached)
             ):
