@@ -15,6 +15,37 @@ export interface ServerInfo {
   capabilities?: Record<string, boolean>;
 }
 
+// GET /api/v2/voice — realtime voice availability, as configured on the server
+export interface VoiceProviderStatus {
+  id: string;
+  label: string;
+  available: boolean;
+  reason: string | null;
+}
+
+export interface VoiceStatus {
+  available: boolean;
+  reason: string | null;
+  providers: VoiceProviderStatus[];
+  default_provider: string | null;
+}
+
+// POST /api/v2/conversations/<id>/voice/session — single-use WebSocket ticket,
+// or (gateway mode) where to get one from a shared voice gateway
+export type VoiceSessionTicket =
+  | {
+      mode?: undefined;
+      provider: string;
+      ticket: string;
+      path: string;
+      expires_in: number;
+    }
+  | {
+      mode: 'gateway';
+      provider: string;
+      ticket_url: string;
+    };
+
 export interface ServerHealth {
   session_count: number;
   generating_count: number;
@@ -173,6 +204,13 @@ export interface McpConfig {
   servers: McpServerConfig[];
 }
 
+/** User/project MCP state a conversation follows; names and switches only. */
+export interface InheritedMcpConfig {
+  enabled: boolean;
+  auto_start: boolean;
+  servers: Pick<McpServerConfig, 'name' | 'enabled'>[];
+}
+
 export interface ChatConfig {
   chat: {
     name: string | null;
@@ -192,4 +230,6 @@ export interface ChatConfig {
   };
   env: Record<string, string>;
   mcp: McpConfig;
+  // Read-only. Set by the server when the conversation has no `mcp` of its own.
+  inherited_mcp?: InheritedMcpConfig;
 }

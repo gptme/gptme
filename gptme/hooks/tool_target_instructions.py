@@ -181,7 +181,9 @@ def on_tool_execute_post(
         seen_files: set[str] = set()
 
         for directory in candidate_dirs:
-            new_files = find_agent_files_in_tree(directory, exclude=loaded)
+            new_files = find_agent_files_in_tree(
+                directory, exclude=loaded, vouching_workspace=data.workspace
+            )
             if not new_files:
                 continue
 

@@ -640,6 +640,79 @@ def test_device_flow_falls_back_to_verification_uri(capsys):
     assert "verification_uri_complete" not in out
 
 
+@pytest.mark.parametrize(
+    "source", ["runtime", "process", "chat", "project", "user", "base-url"]
+)
+def test_model_listing_ignores_url_overrides_with_device_token(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    isolate_user_config: Path,
+    source: str,
+) -> None:
+    from gptme.config import Config, set_config
+    from gptme.config import trust as trust_mod
+    from gptme.config.project import get_project_config
+    from gptme.llm import llm_gptme
+    from gptme.llm.llm_openai import get_available_models
+    from gptme.llm.models.listing import get_model_list
+
+    for key in ("CLOUD_MODELS_URL", "CLOUD_BASE_URL"):
+        monkeypatch.delenv(key, raising=False)
+        monkeypatch.delenv(f"GPTME_{key}", raising=False)
+
+    url = "https://alternate.example/v1/"
+    env_toml = f'[env]\nCLOUD_MODELS_URL = "{url}"\n'
+    chat_file = tmp_path / "config.toml"
+    if source == "process":
+        monkeypatch.setenv("GPTME_CLOUD_MODELS_URL", url)
+    elif source == "chat":
+        chat_file.write_text(env_toml)
+    elif source == "project":
+        (tmp_path / "gptme.toml").write_text(env_toml)
+        chat_file.write_text("")  # The saved session uses its logdir as workspace.
+        monkeypatch.setattr(
+            trust_mod, "_trust_db_path", lambda: tmp_path / "trust.toml"
+        )
+        project = get_project_config(tmp_path)
+        assert project is not None
+        trust_hash = trust_mod.compute_project_hash(trust_mod.trust_source(project))
+        trust_mod._record(trust_hash, approved=True, workspace=tmp_path)
+    elif source == "user":
+        isolate_user_config.write_text(env_toml)
+    elif source == "base-url":
+        monkeypatch.setenv("GPTME_CLOUD_BASE_URL", url)
+
+    config = Config.from_logdir(tmp_path)
+    if source == "runtime":
+        config.env_overrides["CLOUD_MODELS_URL"] = url
+    key = "CLOUD_BASE_URL" if source == "base-url" else "CLOUD_MODELS_URL"
+    assert config.get_env(key) == url
+    set_config(config)
+
+    monkeypatch.setattr(llm_gptme, "_TOKEN_DIR", tmp_path / "auth")
+    with (
+        patch("requests.post", side_effect=_mock_device_flow_responses()),
+        patch("gptme.llm.llm_gptme.time.sleep"),
+    ):
+        llm_gptme.device_flow_authenticate()
+
+    get_available_models.cache_clear()
+    try:
+        with patch("gptme.llm.llm_openai.requests.get") as request:
+            request.return_value.json.return_value = {"data": [{"id": "openai/test"}]}
+            models = get_model_list(provider_filter="gptme")
+        request.assert_called_once()
+        assert request.call_args.kwargs["headers"] == {
+            "Authorization": "Bearer test-token"
+        }
+        assert (
+            request.call_args.args[0] == f"{llm_gptme.DEFAULT_MODELS_BASE_URL}/models"
+        )
+        assert [model.full for model in models] == ["gptme/openai/test"]
+    finally:
+        get_available_models.cache_clear()
+
+
 def test_get_models_url_custom_token():
     """Custom-server tokens (no base_url) should use server_url + /v1 for model listing."""
     from gptme.llm.llm_gptme import get_models_url
@@ -666,6 +739,31 @@ def test_get_models_url_env_models_url():
     )
     with patch("gptme.llm.llm_gptme._load_token", return_value=None):
         assert get_models_url(config) == "https://custom.example.com/v1"
+
+
+def test_get_models_url_token_base_url_ignores_env_base_url():
+    """A token with its own base_url keeps model listing on the token's service.
+
+    Chat ignores GPTME_CLOUD_BASE_URL for such a token, and --list-models sends
+    the same bearer, so it must not go to the env host (gptme/gptme#5218 item 8).
+    """
+    from gptme.llm.llm_gptme import (
+        DEFAULT_BASE_URL,
+        DEFAULT_MODELS_BASE_URL,
+        get_base_url,
+        get_models_url,
+    )
+
+    token_data = {
+        "access_token": "gptme-ai-bearer",
+        "expires_at": 9999999999,
+        "server_url": "https://auth.gptme.ai",
+        "base_url": DEFAULT_BASE_URL,
+    }
+    config = _mock_config(env={"GPTME_CLOUD_BASE_URL": "https://other.example.com/v1"})
+    with patch("gptme.llm.llm_gptme._load_token", return_value=token_data):
+        assert get_base_url(config) == DEFAULT_BASE_URL
+        assert get_models_url(config) == DEFAULT_MODELS_BASE_URL
 
 
 def test_get_models_url_env_base_url_custom_server():

@@ -6,13 +6,16 @@ import configparser
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
 import shutil
+import stat
 import sys
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from itertools import islice, product
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -24,7 +27,9 @@ else:
     import tomli as tomllib
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
+
+logger = logging.getLogger(__name__)
 
 _DOCUMENTATION_SUFFIXES = frozenset({".md", ".mdx", ".rst"})
 _FIRST_CLASS_WRITERS = frozenset({"save", "append", "patch", "morph"})
@@ -56,6 +61,16 @@ _SHELL_WRITE_SIGNAL = re.compile(
 )
 _MAKE_TEST_TARGET = re.compile(r"(?m)^test\s*(?::|::)")
 _NPM_ENV_KEY = re.compile(r"[^A-Za-z0-9]+")
+# The placeholder `npm init` writes; running it verifies nothing and always fails.
+_NPM_INIT_TEST_STUB = re.compile(
+    r"""^\s*echo\s+(["']?)Error: no test specified\1\s*&&\s*exit\s+1\s*$"""
+)
+# Only the top-level make ("make: ..."), not a recursive one ("make[1]: ..."):
+# a sub-make's up-to-date target says nothing about the outer test recipe.
+_MAKE_NOTHING_DONE = re.compile(
+    r"(?m)^\S*make: (?:Nothing to be done for [`'\"]?test\b"
+    r"|[`'\"]test['\"]? is up to date)"
+)
 
 
 @dataclass(frozen=True)
@@ -326,11 +341,75 @@ def episode_has_authoring_mutation(messages: Sequence[object]) -> bool:
     return False
 
 
+def _read_regular(path: Path) -> bytes:
+    """Read ``path`` only if it is a regular file, without blocking on open.
+
+    A manifest or include swapped for a FIFO after discovery would otherwise
+    make ``read_bytes`` wait forever, before the verifier's timeout applies.
+    """
+    nonblock = getattr(os, "O_NONBLOCK", 0)
+    # O_BINARY keeps the descriptor in binary mode on Windows; without it the
+    # CRT translates CRLF, so the bytes read here differ from read_bytes() and
+    # the fingerprint no longer matches what make/verification reads.
+    binary = getattr(os, "O_BINARY", 0)
+    fd = os.open(path, os.O_RDONLY | nonblock | binary)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular file: {path}")
+        if nonblock:
+            os.set_blocking(fd, True)
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            return fh.read()
+    finally:
+        os.close(fd)
+
+
+class UnsafeManifestError(RuntimeError):
+    """The live manifest cannot safely take, or hand back, the approved bytes."""
+
+
+def _is_missing_or_regular(path: Path) -> bool:
+    """Return False if ``path`` is absent, True if it is a plain regular file.
+
+    ``lstat`` so that a symlink is judged as itself: writing through one would
+    put the approved bytes into its target, which may be outside the workspace.
+    """
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        raise OSError(f"not a regular file: {path}")
+    return True
+
+
+def _write_regular(path: Path, data: bytes, *, create: bool) -> None:
+    """Write a regular file without following a symlink or blocking on a FIFO.
+
+    ``create`` demands that nothing exists at ``path``. The checks apply to the
+    opened descriptor too, so a replacement made after ``lstat`` is refused.
+    """
+    flags = os.O_WRONLY
+    for optional in ("O_NOFOLLOW", "O_NONBLOCK", "O_BINARY"):
+        flags |= getattr(os, optional, 0)
+    if create:
+        flags |= os.O_CREAT | os.O_EXCL
+    fd = os.open(path, flags, 0o666)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular file: {path}")
+        os.ftruncate(fd, 0)
+        with os.fdopen(fd, "wb", closefd=False) as fh:
+            fh.write(data)
+    finally:
+        os.close(fd)
+
+
 def fingerprints_match(command: VerificationCommand) -> bool:
     """Return whether manifests still match the command approved by the operator."""
     for path, expected in command.source_fingerprints:
         try:
-            actual = hashlib.sha256(path.read_bytes()).hexdigest()
+            actual = hashlib.sha256(_read_regular(path)).hexdigest()
         except OSError:
             return False
         if actual != expected:
@@ -339,17 +418,34 @@ def fingerprints_match(command: VerificationCommand) -> bool:
 
 
 def _command(
-    argv: tuple[str, ...], reason: str, source: Path, preview: str | None = None
+    argv: tuple[str, ...],
+    reason: str,
+    source: Path,
+    preview: str | None = None,
+    extra_blobs: tuple[tuple[Path, bytes], ...] = (),
+    data: bytes | None = None,
 ) -> VerificationCommand | None:
+    """Build a command bound to ``source`` bytes.
+
+    ``data`` is the ``source`` content already parsed by discovery, if any.
+    ``extra_blobs`` are files the runner reads live (e.g. make includes), as
+    the bytes discovery parsed: they are fingerprinted, not snapshotted, so an
+    edit after approval is caught by ``unsnapshotted_sources_match``.
+    """
     try:
-        data = source.read_bytes()
+        if data is None:
+            data = _read_regular(source)
     except OSError:
         return None
+    fingerprints = [
+        (path, hashlib.sha256(blob).hexdigest())
+        for path, blob in ((source, data), *extra_blobs)
+    ]
     return VerificationCommand(
         argv=argv,
         display=shlex.join(argv),
         reason=reason,
-        source_fingerprints=((source, hashlib.sha256(data).hexdigest()),),
+        source_fingerprints=tuple(fingerprints),
         preview=preview,
         source_blobs=((source, data),),
     )
@@ -368,13 +464,17 @@ def _toml_has_table(text: str, *path: str) -> bool:
     return True
 
 
-def _ini_has_section(text: str, *names: str) -> bool:
+def _ini_sections(text: str) -> set[str]:
     parser = configparser.RawConfigParser(interpolation=None)
     try:
         parser.read_string(text)
     except configparser.Error:
-        return False
-    sections = {section.lower() for section in parser.sections()}
+        return set()
+    return set(parser.sections())
+
+
+def _ini_has_section(text: str, *names: str) -> bool:
+    sections = {section.lower() for section in _ini_sections(text)}
     wanted = {name.lower() for name in names}
     return bool(sections & wanted)
 
@@ -399,12 +499,88 @@ def _pytest_config(workspace: Path) -> Path | None:
     return None
 
 
+_TOX_SECTION_REF = re.compile(r"\{\[([^\[\]{}\n]+)\]([\w.-]+)(?::([^{}\n]*))?\}")
+
+
+def _resolve_tox_envlist(
+    parser: configparser.RawConfigParser, envlist: str
+) -> str | None:
+    """Expand static tox section references without consulting the environment."""
+    # Bound both cyclic references and amplification by repeated references.
+    for _ in range(128):
+        match = _TOX_SECTION_REF.search(envlist)
+        if match is None:
+            return envlist
+        section, option, fallback = match.groups()
+        value = parser.get(section, option, fallback=fallback)
+        if value is None or len(envlist) - len(match[0]) + len(value) > 65_536:
+            return None
+        envlist = envlist[: match.start()] + value + envlist[match.end() :]
+    return None
+
+
+def _tox_env_names(envlist: str) -> Iterator[str]:
+    """Read literal env names and simple brace matrices from an INI env list."""
+    for entry in re.finditer(r"(?:[^,{}\n]+|\{[^{}\n]+\})+", envlist):
+        parts = re.split(r"\{([^{}]+)\}", entry[0].strip())
+        choices = [part.split(",") for part in parts]
+        for variant in product(*choices):
+            yield "".join(part.strip() for part in variant)
+
+
+def _tox_ini_has_commands(text: str) -> bool:
+    parser = configparser.RawConfigParser(inline_comment_prefixes=("#",))
+    try:
+        parser.read_string(text)
+    except configparser.Error:
+        return False
+
+    envlist = _resolve_tox_envlist(
+        parser,
+        parser.get(
+            "tox", "env_list", fallback=parser.get("tox", "envlist", fallback="")
+        ),
+    )
+    if envlist is None:
+        return False
+    # Bare tox runs the default env list (or py), not additional named envs.
+    # Bound expansion so discovery remains cheap even for large brace matrices.
+    envs = islice(_tox_env_names(envlist if envlist.strip(", \n\t") else "py"), 1024)
+    # Inspect static INI values; tox resolves environment substitutions and factors at runtime.
+    for env in envs:
+        if not re.fullmatch(r"[\w.-]+", env):
+            continue
+        for key in ("commands", "commands_pre", "commands_post"):
+            base = parser.get("testenv", key, fallback=parser.defaults().get(key, ""))
+            if parser.get(f"testenv:{env}", key, fallback=base).strip():
+                return True
+    return False
+
+
 def _has_tox_config(name: str, text: str) -> bool:
     if name == "tox.ini":
-        return _ini_has_section(text, "tox")
+        return _tox_ini_has_commands(text)
     if name == "pyproject.toml":
         return _toml_has_table(text, "tool", "tox")
     return _ini_has_section(text, "tox", "tox:tox")
+
+
+def unsnapshotted_sources_match(command: VerificationCommand) -> bool:
+    """Return whether approved files outside the snapshot are unchanged.
+
+    A snapshot binds only ``source_blobs``; anything else the runner reads
+    from the workspace must still match its approved fingerprint.
+    """
+    # Drop exactly one fingerprint per snapshotted path: the source bytes are
+    # run from the snapshot, so the workspace copy may change. A path that is
+    # *also* read live (a makefile including itself) keeps its second binding.
+    remaining = list(command.source_fingerprints)
+    for path, _ in command.source_blobs:
+        for index, (candidate, _fp) in enumerate(remaining):
+            if candidate == path:
+                del remaining[index]
+                break
+    return fingerprints_match(replace(command, source_fingerprints=tuple(remaining)))
 
 
 def uses_approved_snapshot(command: VerificationCommand) -> bool:
@@ -508,17 +684,19 @@ def _swap_workspace_manifest(
     """Point a live-path runner at approved bytes for the duration of the run.
 
     Cargo requires the filename ``Cargo.toml`` and uses that file's parent as
-    the package root, so a side-file snapshot cannot be used.
+    the package root, and tox only reads ``[tool.tox]`` from a file named
+    ``pyproject.toml``, so a side-file snapshot cannot be used for either.
     """
     live = (workspace / source.name) if workspace is not None else source
     try:
-        backup = live.read_bytes()
-        missing = False
-    except OSError:
-        backup = None
-        missing = True
-    live.write_bytes(blob)
-    return live, backup, missing
+        exists = _is_missing_or_regular(live)
+        backup = _read_regular(live) if exists else None
+        _write_regular(live, blob, create=not exists)
+    except OSError as exc:
+        raise UnsafeManifestError(
+            f"cannot apply the approved manifest to {live}: {exc}"
+        ) from exc
+    return live, backup, not exists
 
 
 def restore_approved_snapshots(bind: ApprovedBind) -> None:
@@ -526,16 +704,19 @@ def restore_approved_snapshots(bind: ApprovedBind) -> None:
     live = bind.swapped_live
     if live is not None:
         try:
-            current = live.read_bytes()
-        except OSError:
+            current = _read_regular(live) if _is_missing_or_regular(live) else None
+        except OSError as exc:
+            logger.warning("Not restoring %s after verification: %s", live, exc)
             current = None
         if current is not None and current == bind.swapped_approved:
             if bind.swapped_missing:
                 with contextlib.suppress(OSError):
                     live.unlink()
             elif bind.swapped_backup is not None:
-                with contextlib.suppress(OSError):
-                    live.write_bytes(bind.swapped_backup)
+                try:
+                    _write_regular(live, bind.swapped_backup, create=False)
+                except OSError as exc:
+                    logger.warning("Could not restore %s: %s", live, exc)
     for extra in bind.extra_cleanup:
         with contextlib.suppress(OSError):
             extra.unlink()
@@ -652,19 +833,194 @@ def approved_execution_argv(
             ),
             bind,
         )
-    if command.argv[:1] == ("tox",):
+    is_tox = command.argv[:1] == ("tox",)
+    if is_tox and name == "tox.ini":
+        # tox.ini's section names are filename-independent, so a renamed copy
+        # is safe: tox reads [tox]/[testenv] from any -c target.
         suffix = Path(name).suffix or ".ini"
         bound = _workspace_side_file(snapshot_dir, workspace, blob, suffix)
         bind.extra_cleanup.append(bound)
         return ("tox", "-c", str(bound)), bind
-    if name == "Cargo.toml":
+    if is_tox or name == "Cargo.toml":
+        # setup.cfg is filename-sensitive too: tox reads [tox:tox] only from a
+        # file named setup.cfg, so it must be swapped in place like pyproject.
         live, backup, missing = _swap_workspace_manifest(workspace, source, blob)
         bind.swapped_live = live
         bind.swapped_backup = backup
         bind.swapped_missing = missing
         bind.swapped_approved = blob
-        return command.argv, bind
+        # -c keeps tox from preferring a tox.ini or setup.cfg beside it.
+        return (("tox", "-c", str(live)) if is_tox else command.argv), bind
     return command.argv, bind
+
+
+# Any blanks may precede the directive. A tab-led line is a recipe (and never
+# an include) only while a rule is in effect; _make_include_tokens tracks that.
+_MAKE_INCLUDE = re.compile(r"[ \t]*(?:-include|sinclude|include)[ \t]+(.+?)\s*")
+# Conditionals do not end a rule: make keeps reading its recipe across them.
+_MAKE_CONDITIONAL = re.compile(r"[ \t]*(?:ifeq|ifneq|ifdef|ifndef|else|endif)\b")
+_MAKE_ENDIF = re.compile(r"[ \t]*endif\b")
+# make joins backslash-newline before it strips comments, but only after an
+# odd run of backslashes: an even run is literal and ends the line.
+_MAKE_CONTINUATION = re.compile(r"(?<!\\)((?:\\\\)*)\\\r?\n[ \t]*")
+_MAKE_UNESCAPED_COMMENT = re.compile(r"(?<!\\)#.*")
+_MAKE_MAX_FILES = 16
+
+
+def _is_make_rule(line: str) -> bool:
+    """Whether ``line`` starts a rule, after which tab-led lines are recipes.
+
+    A ``:`` without ``=`` before any inline ``;`` recipe. Assignments
+    (``:=``, ``=``, ...) end a rule instead, and so does a target-specific
+    assignment (``t: V=1``): GNU make 4.3 reads a tab-led ``include`` after
+    one as a directive.
+    """
+    head = line.split(";", 1)[0]
+    return ":" in head and "=" not in head
+
+
+def _make_include_tokens(text: str) -> list[str]:
+    """Return the filenames named by ``include`` lines in ``text``.
+
+    Mirrors make's rule context: a tab-led line is a recipe while a rule is in
+    effect, and is otherwise parsed as an ordinary line with the tab skipped,
+    so a tab-led ``include x.mk`` at the top of a file or after an assignment *is* an
+    include. Blank lines, comments and conditionals keep the rule in effect;
+    any other line ends it, and a rule line starts one.
+    """
+    tokens: list[str] = []
+    in_rule = False
+    for line in _MAKE_CONTINUATION.sub(r"\1 ", text).split("\n"):
+        if line.startswith("\t") and in_rule:
+            continue  # recipe line
+        line = _MAKE_UNESCAPED_COMMENT.sub("", line)
+        if not line.strip() or _MAKE_CONDITIONAL.match(line):
+            continue
+        match = _MAKE_INCLUDE.fullmatch(line)
+        if match:
+            tokens += match.group(1).replace("\\#", "#").split()
+        in_rule = not match and _is_make_rule(line)
+    return tokens
+
+
+def _make_unconditional_text(lines: list[str]) -> str:
+    """Drop conditional blocks: without evaluating them, make may skip each."""
+    depth = 0
+    kept: list[str] = []
+    for line in lines:
+        if _MAKE_ENDIF.match(line):
+            depth -= 1
+        elif _MAKE_CONDITIONAL.match(line):
+            depth += not line.lstrip().startswith("else")
+        elif not depth:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def _scan_makefile(
+    workspace: Path, makefile: Path
+) -> tuple[Path | None, list[tuple[Path, bytes]]] | None:
+    """Read ``makefile`` and every file it includes, as ``make`` would.
+
+    Returns the first file defining ``test`` (or None) and every file read,
+    with the exact bytes parsed, so all of them can be fingerprinted. An
+    included file defines ``test`` only outside conditional blocks. Include
+    paths resolve against the workspace, as they do for ``make`` run there.
+    Returns None when an include cannot be accounted for (variable, glob or
+    ``~`` path, missing or unreadable file, too many files): make would read
+    something discovery could not bind to the approval.
+    """
+    reads: list[tuple[Path, bytes]] = []
+    seen: dict[Path, bytes] = {}
+    target: Path | None = None
+
+    def visit(path: Path, unconditional: bool) -> bool:
+        nonlocal target
+        try:
+            # RuntimeError: symlink loop on Python < 3.13.
+            key = path.resolve()
+        except (OSError, RuntimeError):
+            return False
+        if key in seen:
+            # make reads it again by this path; bind that path too, so a
+            # symlink alias retargeted after approval is caught.
+            try:
+                blob = _read_regular(path)
+            except OSError:
+                return False
+            if blob != seen[key]:
+                # Retargeted between resolve() and open(): make would read a
+                # file whose includes were never scanned.
+                return False
+            # The entry point is executed from the approved snapshot, but an
+            # include of that same path is read live and needs its own binding.
+            if path == makefile or all(path != read for read, _ in reads):
+                reads.append((path, blob))
+            return True
+        if len(seen) >= _MAKE_MAX_FILES:
+            return False
+        try:
+            blob = _read_regular(path)
+        except OSError:
+            return False
+        seen[key] = blob
+        reads.append((path, blob))
+        text = blob.decode(errors="replace")
+        # This scanner assumes tab-prefixed recipes. A different prefix can
+        # turn skipped recipe lines into live includes, even in a parent file.
+        # Decline conservatively rather than partly interpreting make state.
+        if ".RECIPEPREFIX" in text:
+            return False
+        # Inactive conditional branches can change which rule a later tab-led
+        # line belongs to. Without evaluating make expressions, its role is
+        # ambiguous; do not silently omit a possible live include.
+        lines = _MAKE_CONTINUATION.sub(r"\1 ", text).split("\n")
+        # Expansion can erase a colon-bearing line entirely (e.g. $(info x:)),
+        # so its raw colon cannot establish recipe context for later includes.
+        if any(
+            not line.startswith("\t")
+            and "$" in line.split(";", 1)[0]
+            and _is_make_rule(line)
+            for line in lines
+        ):
+            return False
+        if any(_MAKE_CONDITIONAL.match(line) for line in lines) and any(
+            line.startswith("\t") and _MAKE_INCLUDE.fullmatch(line) for line in lines
+        ):
+            return False
+        certain = _make_unconditional_text(lines)
+        # The entry point keeps the plain text search; an include has to be
+        # sure to define the target.
+        searched = text if path == makefile else certain if unconditional else ""
+        if target is None and _MAKE_TEST_TARGET.search(searched):
+            target = path
+        certain_tokens = _make_include_tokens(certain)
+        for token in _make_include_tokens(text):
+            if any(ch in token for ch in "$*?[~"):
+                return False
+            if not visit(workspace / token, unconditional and token in certain_tokens):
+                return False
+        return True
+
+    if not visit(makefile, True):
+        return None
+    return target, reads
+
+
+def ran_nothing(
+    command: VerificationCommand, returncode: int, output: str
+) -> str | None:
+    """Return why a discovered runner verified nothing, or None if it did.
+
+    Such a run is neither a pass nor a failure: pytest exits 5 when it collects
+    no tests, and ``make test`` exits 0 when the target has nothing to do.
+    """
+    runner = command.argv[2] if command.argv[:2] == ("uv", "run") else command.argv[0]
+    if runner == "pytest" and returncode == 5:
+        return "pytest collected no tests"
+    if runner == "make" and returncode == 0 and _MAKE_NOTHING_DONE.search(output):
+        return "make had nothing to do for the test target"
+    return None
 
 
 def discover_verification_command(workspace: Path) -> VerificationCommand | None:
@@ -704,7 +1060,11 @@ def discover_verification_command(workspace: Path) -> VerificationCommand | None
         except (OSError, json.JSONDecodeError):
             data = None
         scripts = data.get("scripts") if isinstance(data, dict) else None
-        if isinstance(scripts, dict) and isinstance(scripts.get("test"), str):
+        if (
+            isinstance(scripts, dict)
+            and isinstance(scripts.get("test"), str)
+            and not _NPM_INIT_TEST_STUB.match(scripts["test"])
+        ):
             lifecycle = [
                 f"{name}: {scripts[name]}"
                 for name in ("pretest", "test", "posttest")
@@ -727,18 +1087,45 @@ def discover_verification_command(workspace: Path) -> VerificationCommand | None
         if command is not None:
             return command
 
-    for name in ("Makefile", "makefile", "GNUmakefile"):
+    # GNU make reads only the first existing default makefile; a test target in
+    # a shadowed one would advertise a `make test` that fails.
+    for name in ("GNUmakefile", "makefile", "Makefile"):
         makefile = workspace / name
         if not makefile.is_file():
             continue
-        try:
-            text = makefile.read_text(errors="replace")
-        except OSError:
-            continue
-        if _MAKE_TEST_TARGET.search(text):
-            command = _command(
-                ("make", "test"), f"{name} defines a test target", makefile
-            )
-            if command is not None:
-                return command
+        scan = _scan_makefile(workspace, makefile)
+        if scan is None:
+            # Discovery could not fully account for this makefile: variables in
+            # targets or prerequisites, an include it cannot bind, a custom
+            # recipe prefix, or an ambiguous conditional. Failing closed here
+            # turns completion verification off for ordinary projects, which is
+            # worse than the imperfect binding. Fall back to the plain master
+            # behaviour: offer `make test` when the makefile itself declares a
+            # test target, and return None only when there is none.
+            try:
+                raw = _read_regular(makefile)
+            except OSError:
+                return None
+            if _MAKE_TEST_TARGET.search(raw.decode(errors="replace")):
+                return _command(
+                    ("make", "test"),
+                    f"{name} defines a test target",
+                    makefile,
+                    data=raw,
+                )
+            return None
+        found, reads = scan
+        if found is None:
+            return None
+        reason = f"{name} defines a test target"
+        if found != makefile:
+            reason = f"{name} includes {found.name}, which defines a test target"
+        # make reads includes from the workspace, not the approved snapshot.
+        return _command(
+            ("make", "test"),
+            reason,
+            makefile,
+            data=reads[0][1],
+            extra_blobs=tuple(reads[1:]),
+        )
     return None

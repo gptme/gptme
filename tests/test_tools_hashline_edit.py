@@ -1442,6 +1442,28 @@ class TestMergeRecovery:
         # File is left unchanged so the user can resolve manually
         assert f.read_text() == "EXTERNAL_CHANGE\nline2\n"
 
+    def test_conflict_preview_fence_survives_inner_backticks(self, tmp_path: Path):
+        """A conflicting file containing ``` must not break the preview fence."""
+        from markdown_it import MarkdownIt
+
+        f = tmp_path / "conflict.md"
+        original = "line1\n```python\nprint(1)\n```\n"
+        f.write_text(original)
+        tag = store_snapshot(str(f.resolve()), original)
+        # External change and model edit both touch line 1 -> conflict.
+        f.write_text("EXTERNAL\n```python\nprint(2)\n```\n")
+        block = f"[{f.resolve()}#{tag}]\nPUT 1.=1:\n+MODEL\n"
+        msgs = _msgs(execute_hashline_edit(block, [str(f)], None))
+        assert "conflict" in msgs[0].lower(), msgs
+        fences = [
+            t for t in MarkdownIt("commonmark").parse(msgs[0]) if t.type == "fence"
+        ]
+        # One preview fence, with the conflict markers and the file's own
+        # ```python block kept inside it.
+        assert len(fences) == 1, msgs
+        assert "<<<<<<<" in fences[0].content
+        assert "```python" in fences[0].content
+
     def test_merge_recovery_note_absent_on_clean_apply(self, tmp_path: Path):
         """When file is unchanged, success message has no merge-recovery note."""
         f = tmp_path / "f.txt"
@@ -1807,3 +1829,43 @@ def test_3way_merge_keeps_lone_carriage_returns_in_untouched_text():
     merged, had_conflicts = _try_3way_merge(snapshot, ops, live)
     assert not had_conflicts
     assert merged == "zero\na\rb\nc\nd\ne\n"
+
+
+@pytest.mark.parametrize("mode", ["confirm", "edit", "rewrite-crlf"])
+def test_hashline_edit_preserves_trailing_content_cr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    from gptme.hooks import ConfirmationResult
+
+    def confirm(*, preview: str, default_confirm: bool) -> ConfirmationResult:
+        assert default_confirm
+        assert preview == "first\r\nnew\nlast\n"
+        if mode == "rewrite-crlf":
+            return ConfirmationResult.edit(
+                preview.replace("\r\n", "\n").replace("\n", "\r\n")
+            )
+        if mode == "edit":
+            return ConfirmationResult.edit(preview.replace("last", "LAST"))
+        return ConfirmationResult.confirm()
+
+    monkeypatch.setattr("gptme.hooks.get_confirmation", confirm)
+    target = tmp_path / "target.txt"
+    target.write_bytes(b"first\r\r\nold\r\nlast\r\n")
+
+    list(execute_read(None, [str(target)], None))
+    tag = get_stored_tag(str(target.resolve()))
+    assert tag is not None
+    expected_snapshot = "first\r\nold\nlast\n"
+    assert read_text_lf(target) == expected_snapshot
+    assert lookup_snapshot(str(target.resolve()), tag) == (True, expected_snapshot)
+
+    block = f"[{target.resolve()}#{tag}]\nPUT 2.=2:\n+new\n"
+    messages = _msgs(execute_hashline_edit(block, [str(target)], None))
+
+    if mode == "rewrite-crlf":
+        assert "ambiguous CRLF" in messages[0]
+        assert target.read_bytes() == b"first\r\r\nold\r\nlast\r\n"
+        return
+    assert "applied" in messages[0].lower()
+    last = b"LAST" if mode == "edit" else b"last"
+    assert target.read_bytes() == b"first\r\r\nnew\r\n" + last + b"\r\n"

@@ -98,7 +98,7 @@ PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "openrouter": "openrouter/anthropic/claude-haiku-5.5",
     "requesty": "requesty/openai/gpt-4o-mini",
     "opencode-go": "opencode-go/deepseek-v4.1-flash",
-    "gemini": "gemini/gemini-2.0-flash",
+    "gemini": "gemini/gemini-3.8-flash",
     "groq": "groq/llama-3.3-70b-versatile",
     "xai": "xai/grok-3-mini",
     "grok-subscription": "grok-subscription/grok-4.6",
@@ -475,6 +475,11 @@ def reply(
         )
     )
 
+    from .recovery import check_generation_gate, recover_generation
+
+    # Hooks can be slow: let the caller abort (e.g. on Stop) before any request.
+    check_generation_gate()
+
     # Add context messages for generation (don't modify original messages)
     generation_msgs = list(messages)  # Create a copy
     if context_msgs:
@@ -492,8 +497,6 @@ def reply(
         tools=tools,
         output_schema=output_schema,
     )
-
-    from .recovery import recover_generation
 
     # The strict request allowance surrounds all attempts, not each replay.
     # Hooks above run once; only provider work below is replayed.

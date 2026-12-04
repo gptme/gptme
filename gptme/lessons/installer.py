@@ -192,6 +192,7 @@ def _clone_skill_from_git(url: str, skill_path: str | None, tmp: Path) -> Path |
                 "1",
                 "--filter=blob:none",
                 *sparse,
+                "--",
                 url,
                 str(tmp),
             ],
@@ -212,7 +213,7 @@ def _clone_skill_from_git(url: str, skill_path: str | None, tmp: Path) -> Path |
 
     if skill_path:
         for args, failure in (
-            (["set", skill_path], "Sparse checkout failed, using full clone"),
+            (["set", "--", skill_path], "Sparse checkout failed, using full clone"),
             (["disable"], "Disabling sparse checkout failed"),
         ):
             try:
@@ -279,7 +280,7 @@ def _copy_skill_md_link(tmp: Path, source_dir: Path, skill_md: Path) -> bool:
 
     The skill is published without the rest of the checkout, so such a link
     would dangle. Reject metadata links outside the clone or into .git before
-    reading them. Non-metadata links are left as-is.
+    reading them. Non-metadata links are handled when the skill is staged.
     """
     if not skill_md.is_symlink():
         return True
@@ -306,6 +307,7 @@ def _copy_skill_md_link(tmp: Path, source_dir: Path, skill_md: Path) -> bool:
                     GIT_CMD,
                     "sparse-checkout",
                     "add",
+                    "--",
                     target.parent.relative_to(root).as_posix(),
                 ],
                 cwd=tmp,
@@ -380,14 +382,46 @@ def _staged_metadata_path(path: Path, dest: Path, staged: Path) -> Path:
     )
 
 
+def _drop_escaping_links(staged: Path, dest: Path) -> None:
+    """Remove links that would leave the skill once it is published at ``dest``.
+
+    Links are resolved against the final location, not the checkout: a relative
+    link can stay inside the clone and still point elsewhere after publication.
+    """
+    escaping: list[Path] = []
+    for root, dirs, files in os.walk(staged, followlinks=False):
+        for entry in (Path(root) / n for n in (*dirs, *files)):
+            if not entry.is_symlink():
+                continue
+            relative = entry.relative_to(staged)
+            try:
+                resolved = _staged_metadata_path(dest / relative, dest, staged)
+            except OSError:
+                # A loop or a path through a missing component: unusable anyway.
+                escaping.append(entry)
+                continue
+            if not resolved.is_relative_to(staged):
+                escaping.append(entry)
+    for entry in escaping:
+        logger.warning(
+            f"Dropping link that leaves the skill: {entry.relative_to(staged)}"
+        )
+        entry.unlink()
+
+
 def _install_local_skill(
     source: str,
     local_path: Path,
     name: str | None,
     force: bool,
     manifest: SkillManifest,
+    *,
+    drop_escaping_links: bool = False,
 ) -> tuple[bool, str]:
     """Stage local replacements before publishing either the tree or manifest.
+
+    ``drop_escaping_links`` is for fetched skills. A local source is the user's
+    own tree, whose links out of the skill are kept as they are.
 
     Rollback covers ordinary filesystem errors, not concurrent installers or
     process/power loss. If rollback itself fails, keep the backup for recovery
@@ -440,7 +474,11 @@ def _install_local_skill(
         staging = Path(tempfile.mkdtemp(prefix=".skill-install-", dir=skills_dir))
         copied = staging / "new"
         backup = staging / "old"
-        manifest_path = get_manifest_path()
+        # Publish to the symlink's target: replacing the link itself would turn
+        # a manifest kept elsewhere (dotfiles, a persistent volume) into a local
+        # file. realpath() also accepts a target that does not exist yet.
+        manifest_path = Path(os.path.realpath(get_manifest_path()))
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_staging = Path(
             tempfile.mkdtemp(prefix=".skill-manifest-", dir=manifest_path.parent)
         )
@@ -452,6 +490,8 @@ def _install_local_skill(
         staged = Path(tempfile.mkdtemp(prefix=".skill-new-", dir=skills_dir))
         staged.rmdir()
         copied.rename(staged)
+        if drop_escaping_links:
+            _drop_escaping_links(staged, dest)
         staged_md = _find_skill_md(staged)
         if staged_md is None:
             return False, "Skill validation failed:\nMissing SKILL.md file"
@@ -587,7 +627,12 @@ def install_skill(
             if source_dir is None:
                 return False, f"Failed to install skill from {git_url}"
             return _install_local_skill(
-                source, source_dir.resolve(), name, force, manifest
+                source,
+                source_dir.resolve(),
+                name,
+                force,
+                manifest,
+                drop_escaping_links=True,
             )
     if local_path:
         return _install_local_skill(source, local_path, name, force, manifest)

@@ -1,7 +1,16 @@
 """Credential-output policy tests use inert source strings, never real dumps."""
 
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
 import pytest
 
+from gptme.hooks._credential_output import (
+    _WRAPPER_LONG_OPTIONS,
+    credential_output_reason,
+)
 from gptme.hooks.guardrails import guardrail_hook
 from gptme.tools.base import ToolUse
 
@@ -44,6 +53,19 @@ from gptme.tools.base import ToolUse
         "export -p",
         "declare -p",
         "typeset -p",
+        # Bash prints values for `+p` too, with or without a name operand.
+        "declare +p",
+        "declare +p FOO",
+        "typeset +p FOO",
+        "bash -c 'declare +p FOO'",
+        "declare -x",
+        "typeset -x",
+        "declare -rx",
+        "declare -x | grep TOKEN",
+        "shopt -os xtrace",
+        "shopt -so xtrace",
+        "shopt -s -o xtrace",
+        "shopt -o -s xtrace",
         "export",
         "declare",
         "typeset",
@@ -74,6 +96,250 @@ from gptme.tools.base import ToolUse
         "bash -s - arg <<'EOF'\nprintenv\nEOF",
         'echo "$(printf %s "$API_KEY")"',
         'API_KEY=synthetic echo "$OTHER_TOKEN"',
+        # In zsh and ksh, -F selects floating-point variables and prints values.
+        "zsh -c 'typeset -F'",
+        "ksh -c 'typeset -F'",
+        "zsh <<'EOF'\ntypeset -F\nEOF",
+        "zsh -c 'typeset -Fx'",
+        "ksh -c 'typeset -F -x'",
+        "zsh <<'EOF'\ntypeset -Fx\nEOF",
+        "zsh -c 'typeset OPENAI_API_KEY'",
+        "zsh -c 'declare GITHUB_TOKEN'",
+        "zsh -c 'typeset -px OPENAI_API_KEY'",
+        "zsh -c 'typeset -x +p OPENAI_API_KEY'",
+        # `+m` forces matching parameters to print even inside a function.
+        "zsh -c 'typeset -x +m OPENAI_API_KEY'",
+        "zsh -c 'typeset +m OPENAI_API_KEY'",
+        "zsh -c \"typeset -x +m '*TOKEN*'\"",
+        "zsh -c 'declare -x +m GITHUB_TOKEN'",
+        "zsh -c 'declare -x +p GITHUB_TOKEN'",
+        "zsh -c 'typeset + -x OPENAI_API_KEY'",
+        "zsh <<'EOF'\ntypeset -x +p OPENAI_API_KEY\nEOF",
+        "zsh -c \"typeset -mx '*TOKEN*'\"",
+        "zsh -c \"typeset -m '*TOKEN*'\"",
+        "zsh <<'EOF'\ntypeset OPENAI_API_KEY\nEOF",
+        "sh -c 'declare -Fx'",
+        # An end-of-options marker names nothing, so these still dump.
+        "export --",
+        "declare --",
+        "declare -- -x",
+        "export -x --",
+        "typeset --",
+        "zsh -c 'typeset --'",
+        "zsh -c 'typeset -'",
+        "zsh -c 'export -'",
+        # Zsh accepts a lone `+` as that marker too.
+        "zsh -c 'typeset +'",
+        "zsh -c 'export +'",
+        "zsh -c 'declare +'",
+        "zsh <<'EOF'\ntypeset +\nEOF",
+        # `builtin NAME` runs the builtin with identical output.
+        "builtin declare -x",
+        "builtin typeset -x",
+        "builtin -- export",
+        # With no name operand, these options still print values.
+        "export -n",
+        "export -n --",
+        "declare -g",
+        "typeset -g",
+        "declare +x",
+        "declare +f",
+        "declare +F",
+        "declare -I",
+        "builtin export -n",
+        "bash -c 'builtin export -n'",
+        # GNU-style long options are still option-only argv; a shell that
+        # accepts them must not turn a no-name call into a dump.
+        "declare --export",
+        "export --no-export",
+        "typeset --readonly",
+        # `--` does not stop the shopt check from seeing `xtrace`.
+        "shopt -o -s -- xtrace",
+        "zsh -c 'typeset -g'",
+        "zsh -c 'typeset +g'",
+        "zsh -c 'typeset +m'",
+        "zsh <<'EOF'\ntypeset +g\nEOF",
+        "command builtin set",
+        "builtin shopt -os xtrace",
+        'builtin echo "$API_KEY"',
+        # Bare readonly lists readonly variables with their values.
+        "readonly",
+        "readonly -p",
+        "bash -c 'readonly'",
+        # zsh option spellings: setopt, case and underscores are ignored.
+        "zsh -c 'setopt xtrace'",
+        "zsh -c 'setopt XTRACE'",
+        "zsh -c 'setopt x_trace'",
+        "zsh -c 'unsetopt noxtrace'",
+        # zsh accepts a `no` prefix in `set -o`/`set +o` too: `set +o noxtrace`
+        # unsets NO_XTRACE and enables tracing.
+        "zsh -c 'set +o noxtrace'",
+        "zsh -c 'set +o no_xtrace'",
+        "set +o noxtrace",
+        "zsh -c 'set -o x_trace'",
+        "set -o XTRACE",
+        "zsh --xtrace -c true",
+        # Top-level text may run under zsh, where typeset/declare are the same
+        # builtin and print values.
+        "typeset GITHUB_TOKEN",
+        "typeset -F",
+        "typeset -F -x",
+        "declare GITHUB_TOKEN",
+        "declare -F",
+        "declare -Fx",
+        # `-o NAME` inside an option cluster.
+        "set -eo xtrace",
+        "bash -eo xtrace -c true",
+        "bash -O extglob -eo xtrace script.sh",
+        # `-o` inside a cluster takes the NEXT word as its value even when the
+        # cluster carries an attached remainder: `bash -oc pipefail printenv`
+        # sets both pipefail and -c, then runs printenv.
+        "bash -oc pipefail printenv",
+        "bash -oc pipefail 'printenv'",
+        "bash -oce pipefail printenv",
+        "bash -eco pipefail printenv",
+        "bash -oc pipefail env",
+        # Here-strings feed shell code like heredocs do, also behind wrappers.
+        "bash <<< 'env'",
+        "bash <<< printenv",
+        'zsh <<< "setopt xtrace"',
+        "sudo bash <<< 'env'",
+        "env bash <<< printenv",
+        "command -p bash <<< env",
+        # A here-string after another redirect still feeds the shell; the
+        # parser loses the operator, so it must be recovered from the text.
+        "bash 2>&1 <<< printenv",
+        "bash 2>/tmp/err <<< 'env'",
+        "bash 2>&1 <<< 'printenv'",
+        # Bash applies the LAST stdin redirection, so the dump after a second
+        # here-string is what runs: `bash <<< : 2>&1 <<< printenv` dumps env.
+        "bash <<< : 2>&1 <<< printenv",
+        "bash <<< 'echo hi' 2>&1 <<< 'printenv'",
+        # A child shell must not change how its earlier siblings are checked:
+        # the enclosing zsh script still prints the named value on `typeset`.
+        "zsh -c 'typeset GITHUB_TOKEN; bash <<EOF\n:\nEOF'",
+        # A quoted `<<<` before the real operator is not the operator: bash
+        # ignores a missing non-interactive rcfile and runs the here-string.
+        # The ANSI-C quoting spelling parses as `ansi_c_string`, not `string`.
+        "bash --rcfile 'a<<<b' 2>&1 <<< env",
+        "bash --rcfile $'a<<<b' 2>&1 <<< printenv",
+        # Every `find` action runs, not only the first; wrapper long options
+        # take a separate value; an overridden here-string never hides the
+        # command substitutions among the shell's own arguments.
+        "find . -maxdepth 0 -exec true \\; -exec env \\;",
+        "find . -maxdepth 0 -exec echo hi {} + -exec printenv {} +",
+        'find . -maxdepth 0 -exec echo "$API_KEY" \\; -exec true \\;',
+        'find . -maxdepth 0 -exec true \\; -exec printf "%s" "$API_KEY" \\;',
+        'find . -execdir printf "%s" "+" "$API_KEY" {} +',
+        'env A=1 find . -ok echo pre"$API_KEY" \\; -exec true \\;',
+        # Primary operands can look like actions; only real actions run.
+        'find . -maxdepth 0 -not -name -exec -exec echo "$API_KEY" \\; -exec echo hi \\;',
+        'find . -name -exec -o -exec echo "$API_KEY" \\; -exec echo hi \\;',
+        "find . -not -path -exec -exec env \\;",
+        "find . ! -fstype -name -exec env \\;",
+        'find . ! -fstype -name -exec echo "$API_KEY" \\;',
+        'find . -ok find . -exec true {} + -exec echo "$API_KEY" {} + \\;',
+        'find . -okdir sudo find . -exec true {} + -exec printf "%s" "$API_KEY" {} + \\;',
+        'find . -ok find . -printf "$API_KEY" \\;',
+        # `-ok`/`-okdir` prompt with their command line, even if it prints nothing.
+        'find . -maxdepth 0 -ok "$API_KEY" {} \\; -exec echo ready \\;',
+        'find . -maxdepth 0 -okdir "$API_KEY" {} \\; -exec echo ready \\;',
+        'find . -maxdepth 0 -ok test -n "$API_KEY" {} \\;',
+        'find . -maxdepth 0 -okdir sudo test -n "$API_KEY" {} \\;',
+        'find . -exec find . -ok test -n "$API_KEY" {} \\; \\;',
+        'find . -ok find . -exec test -n "$API_KEY" {} + -exec echo ready {} + \\;',
+        'find . -okdir sudo find . -name "$API_KEY" -exec true {} + -exec echo ready {} + \\;',
+        # Find's own output formats also print expanded values.
+        'find . -exec echo hi \\; -printf "$API_KEY\\n"',
+        'find . -printf "$API_KEY"',
+        'find . -fprintf /dev/stdout "%s$API_KEY"',
+        'find . -fprint "$API_KEY"',
+        'find . -fprint0 "$API_KEY"',
+        'find . -fls "$API_KEY"',
+        'find . -fprintf "$API_KEY" "%p"',
+        # One source word can expand into extra actions.
+        'find . -exec echo ready \\; -name {x,-o,-printf,"$API_KEY\\n"}',
+        "find . -exec echo ready \\; -name x${IFS}-o${IFS}-printf${IFS}$API_KEY",
+        'find . -name {x,-o,-printf,"$API_KEY"}',
+        'find . -exec test -n {x,\\;,-printf,"$API_KEY"} \\;',
+        'find . -exec test -n x$SEP "$API_KEY" \\;',
+        # A glob can expand to the `;` or `+` that ends an action.
+        'find . -maxdepth 0 -exec true ? -printf "$API_KEY" -exec true \\;',
+        'find . -maxdepth 0 -exec true {} [+] -printf "$API_KEY" -exec true {} +',
+        'find . -maxdepth 0 -exec true * -printf "$API_KEY" -exec true \\;',
+        # Quoted array expansions are still several words.
+        'find . -maxdepth 0 -exec test -n "$@" "$API_KEY" \\; -exec echo ready \\;',
+        'find . -exec test -n "${args[@]}" "$API_KEY" \\; -exec echo ready \\;',
+        'find . -exec test -n "${!ref}" "$API_KEY" \\; -exec echo ready \\;',
+        # Stopping, skipping or removing after output also reveals a name test.
+        'find . -exec echo {} \\; -name "$API_KEY" -quit',
+        'find . -exec echo {} \\; -name "$API_KEY" -prune',
+        'find . -print -name "$API_KEY" -delete',
+        # Output that follows a secret name test reveals what it matched.
+        'find . -name "$API_KEY" -exec echo {} \\;',
+        'find . -path "*$API_KEY*" -exec echo {} \\;',
+        'find . -iname "${API_KEY}*" -exec sudo printf "%s" {} +',
+        'find . -wholename "*$API_KEY*" -exec echo ready \\;',
+        'find . -ipath "*$API_KEY*"',
+        'find . -lname "$API_KEY" -maxdepth 1',
+        'find . -name "$API_KEY" -print',
+        'find . -name "$API_KEY" -print0',
+        'find . -name "$API_KEY" -ls',
+        'find . -name "$API_KEY" -printf "%p\\n"',
+        'find . -name "$API_KEY" -ok true {} \\;',
+        'find . -not -name "$API_KEY" -print',
+        'find . -name "$API_KEY" -prune -o -print',
+        'find . -name "$API_KEY" -exec find {} \\;',
+        'find . -exec find . -name "$API_KEY" \\;',
+        # An echo/printf action anywhere keeps the whole-command scan.
+        'find . -exec test -n "$API_KEY" \\; -exec echo ready \\;',
+        'find . -exec cat "$API_KEY" \\; -exec echo ready \\;',
+        "find . -maxdepth 0 -exec echo r \\; -name x -exec true $';' -exec echo \"$API_KEY\" \\;",
+        'find . -exec echo r \\; -name "$API_KEY" -exec ls -d {} \\;',
+        "watch --interval 1 env",
+        "taskset --cpu-list 0 env",
+        'bash --rcfile "$(printenv)" 2>&1 <<< : <<< :',
+        'bash --rcfile "$(env)" 2>&1 <<< : 2>&1 <<< :',
+        # Wrappers that run their operand.
+        "command -p env",
+        "exec -a foo env",
+        "sudo -E env",
+        "sudo -u root env",
+        "sudo -uroot env",
+        "sudo -Eu root printenv",
+        # -k/-K clear cached credentials but still run the operand.
+        "sudo -k env",
+        "sudo -K env",
+        "sudo --chdir /tmp env",
+        "sudo --chroot / env",
+        "xargs --process-slot-var X env",
+        "time env",
+        "time -p env",
+        "time -f %e env",
+        "time --format %e env",
+        "nohup env",
+        "nice env",
+        "nice -n 5 env",
+        "nice -5 env",
+        "timeout 5 env",
+        "timeout 0.5s env",
+        # GNU timeout also accepts a leading-dot fraction (verified: dumps env).
+        "timeout .5s env",
+        "timeout .25 printenv",
+        # ... a leading plus, and the unbounded spellings.
+        "timeout +5 env",
+        "timeout inf env",
+        "timeout infinity env",
+        "timeout 1m30s env",
+        "timeout -s KILL 5 env",
+        "timeout --signal KILL 5 env",
+        # No DURATION: timeout rejects the invocation, but the command word
+        # must not be dropped as if it were one.
+        "timeout -k 1 env",
+        "timeout --signal KILL env",
+        "timeout 5 bash -x script.sh",
+        "echo | xargs env",
+        "xargs -0 -n1 printenv",
     ],
 )
 def test_credential_output_is_blocked(command, monkeypatch):
@@ -123,7 +389,44 @@ def test_credential_output_is_blocked(command, monkeypatch):
         'printf "%s" "${API_KEY:+present}"',
         "python3 script.py --api-key $API_KEY",
         "compgen -e",
-        "declare -F",
+        # Function listings and name operands print no other variable's value.
+        "declare -f",
+        "export -f",
+        "export -nf",
+        "declare -f my_function",
+        "export -n FOO",
+        "declare -g FOO=bar",
+        "zsh -c 'typeset -f'",
+        "typeset -f",
+        "bash -c 'typeset -F -x'",
+        "bash -c 'declare -Fx'",
+        # `builtin` inside a nested shell keeps that shell's dialect: bash -F
+        # lists function names only, and zsh named -x does not print.
+        "bash -c 'builtin typeset -F'",
+        "bash -c 'builtin declare -f'",
+        "zsh -c 'builtin typeset -x OPENAI_API_KEY'",
+        "declare -x FOO=bar",
+        "declare -- FOO=bar",
+        "declare +x FOO=bar",
+        "export -- FOO=bar",
+        "set --",
+        "builtin shopt -s nullglob",
+        "builtin cd /tmp",
+        "zsh -c 'typeset OPENAI_API_KEY=synthetic'",
+        "zsh -c 'typeset -x OPENAI_API_KEY=synthetic'",
+        "zsh -c 'typeset -x OPENAI_API_KEY'",
+        "zsh -c 'typeset -x + OPENAI_API_KEY'",
+        "zsh -c 'declare -x + GITHUB_TOKEN'",
+        "zsh -c 'declare -x GITHUB_TOKEN'",
+        "zsh <<'EOF'\ntypeset -x OPENAI_API_KEY\nEOF",
+        "zsh -c 'typeset SESSION_LABEL'",
+        "bash -c 'typeset OPENAI_API_KEY'",
+        # Bash rejects a lone `+` as an identifier instead of dumping.
+        "bash -c 'typeset +'",
+        "bash -c 'export +'",
+        "bash -c 'declare +'",
+        "shopt -s nullglob",
+        "shopt -ou xtrace",
         "set -e",
         "set -o",
         "set -o pipefail",
@@ -135,11 +438,221 @@ def test_credential_output_is_blocked(command, monkeypatch):
         "bash - script.sh <<'EOF'\nprintenv\nEOF",
         "bash -sc 'cat' arg <<'EOF'\nprintenv\nEOF",
         "bash -s arg <<'EOF'\nprintf configured\nEOF",
+        "readonly FOO=bar",
+        "readonly -f",
+        "set -eo pipefail",
+        # bash consumes `-o` as the -O value and rejects it, so nothing runs.
+        "bash -Oe -o pipefail -c true",
+        "bash -Oe -o xtrace -c true",
+        "bash -O extglob -c true",
+        "set +o xtrace",
+        "set -o noxtrace",
+        "set +x",
+        "zsh -c 'setopt extendedglob'",
+        "zsh -c 'unsetopt xtrace'",
+        "find . -maxdepth 0 -exec true \\; -exec echo hi \\;",
+        'find . -name "$API_KEY" -exec true \\;',
+        'find . -name "$API_KEY" -delete',
+        'find . -print -name "$API_KEY"',
+        'find . -name "$API_KEY" -exec find {} -delete \\;',
+        'find . -name "${#API_KEY}" -print',
+        'find . -name "{a,b}" -exec test -n "$API_KEY" \\;',
+        'find . -name \\{a,b} -exec test -n "$API_KEY" \\;',
+        'find "$HOME" -exec test -n "$API_KEY" \\; -print',
+        "find . -name {a,b} -exec echo {} \\;",
+        'find . -print -exec test -z "$API_KEY" \\;',
+        'env A=1 find . -exec test -n "$API_KEY" \\; -print',
+        'find . -name -exec -exec test -n "$API_KEY" \\; -print',
+        'find . -path -printf -exec test -n "$API_KEY" \\; -print',
+        'find . -fprintf /dev/null -exec -exec test -n "$API_KEY" \\; -print',
+        'find . -printf "%p\\n" -exec test -n "$API_KEY" \\;',
+        'find . -fprintf /dev/null "%p\\n" -exec test -n "$API_KEY" \\;',
+        'find . ! -fstype -name -exec test -n "$API_KEY" \\; -print',
+        'find . -exec find . -exec test -n "$API_KEY" {} + -print \\;',
+        'find . -execdir sudo find . -name "$API_KEY" -exec true {} + -print \\;',
+        'find . -maxdepth 0 -exec test -n "$API_KEY" \\;',
+        'find . -maxdepth 0 -ok true {} \\; -exec test -n "$API_KEY" \\;',
+        "watch --interval 1 echo hi",
+        "taskset --cpu-list 0 true",
+        "bash --rcfile harmless.rc <<< : <<< :",
+        "bash <<< 'echo hi'",
+        "cat <<< 'env'",
+        "bash 2>&1 <<< 'echo hi'",
+        # The last here-string wins, so a dump before a later benign operand
+        # is not the code bash runs.
+        "bash <<< printenv 2>&1 <<< 'echo MARKER'",
+        # A `<<<` inside a comment or heredoc body is not redirect syntax.
+        "bash <<'EOF'\n# <<< bash -x\nEOF",
+        # With -c or a script operand the here-string is stdin data, not code.
+        "bash -c 'cat' <<< 'printenv'",
+        "bash -c 'cat' 2>&1 <<< 'printenv'",
+        "bash script.sh <<< env",
+        "command -v env",
+        "command -V printenv",
+        "sudo -l",
+        # -k/-K alone run no command.
+        "sudo -k",
+        "sudo -K",
+        "sudo -E make install",
+        "time make test",
+        "nohup python3 server.py",
+        "nice -n 5 pytest",
+        "timeout 5 pytest",
+        "echo hi | xargs echo",
+        "xargs",
     ],
 )
 def test_benign_commands_are_not_credential_output(command, monkeypatch):
     monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
     assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'find "$API_KEY" -maxdepth 0 -exec echo {} \\;',
+        'find "$API_KEY" -maxdepth 0 -exec true \\;',
+        'find "$API_KEY"',
+        'env A=1 find "$API_KEY" -exec echo {} \\;',
+        'find . -user "x$API_KEY" -exec echo ready \\;',
+        'find . -type "$API_KEY" -exec echo ready \\;',
+        'find . -perm "$API_KEY" -exec echo ready \\;',
+        'find . -mtime "$API_KEY" -exec echo ready \\;',
+        'find . -maxdepth "$API_KEY" -exec echo ready \\;',
+        'find . -newer "$API_KEY" -exec echo ready \\;',
+        'find . -newermt "$API_KEY" -exec echo ready \\;',
+        'find . -regex "[$API_KEY" -exec echo ready \\;',
+        'find . -exec find "$API_KEY" -exec echo {} + \\;',
+    ],
+)
+def test_find_paths_and_diagnostic_operands_are_credential_output(
+    command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
+
+
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        'env -C "$API_KEY"',
+        'env -C"$API_KEY"',
+        'env --chdir="$API_KEY"',
+        'env -u "$API_KEY"',
+        'env A="$API_KEY"',
+        'nice -n "$API_KEY"',
+        'nice --adjustment="$API_KEY"',
+        'timeout -s "$API_KEY" 5',
+        'timeout -k "$API_KEY" 5',
+        'stdbuf -o "$API_KEY"',
+        'ionice -c "$API_KEY"',
+        'chrt "$API_KEY"',
+        'taskset "$API_KEY"',
+        'taskset -c "$API_KEY"',
+        'flock "$API_KEY"',
+        'flock -w "$API_KEY" lock',
+        'sudo -u "$API_KEY"',
+        'doas -u "$API_KEY"',
+        'runuser -u "$API_KEY" --',
+        'exec -a "$API_KEY"',
+        'time -o "$API_KEY"',
+        'xargs -I "$API_KEY"',
+        'nohup env -C "$API_KEY"',
+    ],
+)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{} find . -exec echo ready \\;",
+        "find . -exec {} find . -exec echo ready \\; \\;",
+        "find . -exec {} true \\; -exec echo ready \\;",
+    ],
+)
+def test_find_wrapper_operands_are_credential_output(
+    wrapper: str, template: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wrappers repeat their operands in diagnostics: keep the broad find check."""
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    command = template.format(wrapper)
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        '"$API_KEY"',
+        'nohup "$API_KEY"',
+        'timeout "$API_KEY"',
+        'ionice -p "$API_KEY"',
+        'flock "$API_KEY" -c true',
+        'script -qc true "$API_KEY"',
+        'su -s /bin/sh -c "$API_KEY"',
+        'nohup su -s /bin/sh -c "$API_KEY"',
+    ],
+)
+def test_find_exec_command_position_secrets_are_credential_output(
+    action: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    command = f"find . -exec {action} \\; -exec echo ready \\;"
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'env -C /tmp find . -exec test -n "$API_KEY" \\; -print',
+        'nice -n 5 find . -exec test -n "$API_KEY" \\; -print',
+        'env A="${#API_KEY}" find . -exec echo ready \\;',
+        'find . -exec env A=1 test -n "$API_KEY" \\; -print',
+        'find . -exec nice -n 5 test -n "$API_KEY" \\; -print',
+    ],
+)
+def test_find_wrappers_without_secrets_are_allowed(
+    command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is None
+
+
+@pytest.mark.parametrize("mode", ["path", "missing", "user", "regex"])
+def test_find_discloses_synthetic_operands(mode: str, tmp_path: Path) -> None:
+    """Check real find semantics without expanding or executing any live secret."""
+    marker = "gptme-synthetic-operand-96114d770b44"
+    if mode == "path":
+        path = tmp_path / marker
+        path.mkdir()
+        args = [str(path), "-maxdepth", "0", "-exec", "echo", "{}", ";"]
+    elif mode == "missing":
+        args = [str(tmp_path / marker), "-exec", "true", ";"]
+    elif mode == "user":
+        args = [str(tmp_path), "-user", marker, "-exec", "echo", "ready", ";"]
+    else:
+        args = [str(tmp_path), "-regex", "[" + marker, "-exec", "echo", "ready", ";"]
+    result = subprocess.run(
+        ["find", *args], capture_output=True, text=True, check=False
+    )
+    assert marker in result.stdout + result.stderr
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh not installed")
+def test_zsh_named_x_sets_attribute_without_printing() -> None:
+    """Pin the zsh semantics the named ``-x`` allowance relies on.
+
+    zsh's ``typeset -x NAME`` only sets the export attribute; it does not echo
+    the value (unlike ``-p``/``+p``/``+m``). Run a real zsh so the guard's
+    exemption cannot silently become a dump on a future zsh release.
+    """
+    env = {**os.environ, "SYNTHETIC_TOKEN": "synthetic-value"}
+    result = subprocess.run(
+        ["zsh", "-c", "typeset -x SYNTHETIC_TOKEN"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert result.stdout == ""
 
 
 def test_no_sensitive_value_in_reason_or_shadow_log(monkeypatch, caplog):
@@ -152,3 +665,487 @@ def test_no_sensitive_value_in_reason_or_shadow_log(monkeypatch, caplog):
     assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is None
     assert "Credential output blocked" in caplog.text
     assert "987654321" not in caplog.text
+
+
+def _nested_bash(depth: int, command: str) -> str:
+    import shlex
+
+    for _ in range(depth):
+        command = "bash -c " + shlex.quote(command)
+    return command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "stdbuf -oL env",
+        "stdbuf -o L env",
+        "setsid env",
+        "setsid -w env",
+        "chrt 10 env",
+        "chrt -f 10 env",
+        "ionice -c3 env",
+        "taskset 0x3 env",
+        "taskset -c 0 env",
+        "taskset --cpu-list=0 env",
+        "taskset --cpu-list=0 printenv",
+        "flock /tmp/lock env",
+        "flock -n /tmp/lock env",
+        "flock -c env /tmp/lock",
+        "flock /tmp/lock -c env",
+        "flock /tmp/lock bash -xc 'echo hi'",
+        "flock /tmp/lock bash -xc 'test -n \"$API_KEY\"'",
+        "doas env",
+        "doas -u root env",
+        "su -c env",
+        "su -cenv",
+        "su -s /bin/zsh -c 'typeset API_KEY'",
+        "runuser --shell=/bin/zsh -c 'typeset API_KEY'",
+        "su -l root -c env",
+        "runuser -u nobody -- env",
+        "runuser nobody -c env",
+        "script -qc env /dev/null",
+        "script -q -cenv /dev/null",
+        "script -qcenv /dev/null",
+        "watch env",
+        "watch 'env; true'",
+        "watch -n 1 'true; printenv'",
+        "watch --exec env",
+        "watch -x env",
+        "watch -n 1 env",
+        "parallel env ::: a",
+        "parallel 'true; printenv' ::: a",
+        "parallel -j2 env ::: a b",
+        "find . -exec env \\;",
+        "find . -name x -execdir printenv {} +",
+        "eval env",
+        'eval "bash -c env"',
+    ],
+)
+def test_runner_wrappers_do_not_hide_a_dump(command: str) -> None:
+    assert credential_output_reason(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "stdbuf -oL echo hi",
+        "chrt 10 echo hi",
+        "ionice -p 1",
+        "taskset 0x3 echo hi",
+        "taskset -c 0 echo hi",
+        "taskset --cpu-list=0 echo hi",
+        "flock -n /tmp/lock echo hi",
+        "flock /tmp/lock bash -c 'echo hi'",
+        "flock /tmp/lock grep -c env notes.txt",
+        "su -c 'echo hi'",
+        "su '-cecho hi'",
+        "script -q '-cecho hi' /dev/null",
+        "watch -n 1 echo hi",
+        "watch 'echo hi; true'",
+        "watch --exec printf '%s' 'env; true'",
+        "watch -x printf '%s' 'env; true'",
+        "parallel --plain echo ::: a b",
+        "find . -name x -exec echo {} \\;",
+        "eval echo hi",
+    ],
+)
+def test_runner_wrappers_around_benign_commands_pass(command: str) -> None:
+    assert credential_output_reason(command) is None
+
+
+def test_nesting_past_the_depth_limit_fails_closed() -> None:
+    assert credential_output_reason(_nested_bash(2, "env")) is not None
+    assert credential_output_reason(_nested_bash(10, "env")) is not None
+    # Too deep to inspect is refused even when the payload is harmless.
+    assert credential_output_reason(_nested_bash(10, "echo hi")) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "su -s/bin/zsh -c 'typeset API_KEY'",
+        "su --shell=/bin/zsh -c 'typeset API_KEY'",
+        "su --sh /bin/zsh -c 'typeset API_KEY'",
+        "su -s /bin/fish -c env",
+        "su -s/bin/fish -c env",
+        "su -s /usr/bin/env root",
+        "su --session-command env",
+        "su --session-command=env root",
+        "su --sess env",
+        "su root -- -c env",
+        "su - root -c env",
+        "su -c env -- root",
+        "su root <<< env",
+        "su --unknown-option root",
+        "runuser -u nobody env",
+        "runuser -u nobody -- printenv",
+        "runuser --user=nobody env",
+        "runuser -s/bin/fish -c env",
+        "sudo --shell env",
+        "script --comm=env /dev/null",
+        "watch -q 1 env",
+        "watch -q1 env",
+        "watch --equexit 1 env",
+        "watch -d env",
+        "watch -dpermanent env",
+        "watch --int 1 env",
+        "watch -x env",
+        "watch --unknown-option 1 env",
+        "watch -Z env",
+        "parallel ::: env",
+        "parallel -j2 ::: true printenv",
+        "parallel {} ::: env",
+        "parallel -I @@ @@ ::: env",
+        "parallel --colsep , env ::: a",
+        "parallel --colsep=, env ::: a",
+        "parallel -C , env ::: a",
+        "parallel --unknown-option x env ::: a",
+        "parallel --arg-sep ,, env ,, a",
+        "parallel ::: echo ::: env",
+        "parallel <<< env",
+        "parallel -q bash -c env ::: a",
+        "parallel bash -c ::: env",
+        "parallel -q bash -c ::: env",
+        "parallel sh -c {} ::: env",
+        "parallel '{} ; env' ::: true",
+        "parallel {1} ::: env",
+        "parallel sh -c {1} ::: env",
+        "parallel sh -c {.} ::: env.txt",
+        "parallel sh -c {/} ::: /x/env",
+        "parallel --colsep , sh -c {2} ::: true,env",
+        "parallel --colsep , sh -c {} ::: env,x",
+        "su -c env --help",
+        'parallel echo ::: "$API_KEY"',
+        'nice parallel -j2 printf "%s" ::: a "$API_KEY"',
+        "parallel sh -c 'echo {}' ::: \"$API_KEY\"",
+        "POSIXLY_CORRECT=1 su root -c env --help",
+        "parallel sh -c {-1} ::: env",
+        "parallel sh -c {.} ::: env",
+        "parallel sh -c {1} ::: true ::: env",
+        "parallel sh -c '{= 1 =}' ::: env",
+        "parallel --header : sh -c {cmd} ::: cmd env",
+        "POSIXLY_CORRECT=1 su -p -s /bin/bash root -c env -c true",
+        "su root -c true -c env",
+        "runuser -s /bin/bash root -c env -c true",
+        "parallel -q bash -c 'echo \"$API_KEY\"' ::: x",
+        "parallel --quote bash -c 'env; true' ::: x",
+        "parallel -q bash -c 'true; {}' ::: env",
+        'parallel sh -c ::: "echo $API_KEY"',
+        'parallel ::: "echo $API_KEY"',
+        'parallel "true; {}" ::: "echo $API_KEY"',
+        'parallel X=1 ::: "echo $API_KEY"',
+        "parallel --colsep , '\"sh\" -c {2}' ::: true,env",
+        "parallel --colsep , 's\\h -c {2}' ::: true,env",
+        "parallel --colsep , \"\\$'sh' -c {2}\" ::: true,env",
+        "parallel --colsep , 'true;sh -c {2}' ::: true,env",
+        'parallel \'"echo"\' ::: "$API_KEY"',
+    ],
+)
+def test_strict_wrapper_parsing_refuses(command):
+    assert credential_output_reason(command) is not None
+    if "parallel " in command:
+        assert (
+            credential_output_reason(command.replace("parallel ", "parallel --plain "))
+            is not None
+        )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "su",
+        "su - postgres",
+        "su - postgres -c 'psql -l'",
+        "su -s/bin/bash -c 'echo ready' nobody",
+        "su --session-command='echo ready' nobody",
+        "su root -- script.sh",
+        "su --help",
+        "runuser -u nobody -- ls -la",
+        "runuser -u nobody id",
+        "watch -n 5 date",
+        "watch -q 3 -d 'ls | wc -l'",
+        "watch --differences=permanent df -h",
+        "watch -x echo env",
+        "watch --version",
+        "parallel --plain echo ::: env",
+        "parallel --plain ::: 'echo a' 'echo b'",
+        "parallel --plain {} --version ::: ls cat",
+        "parallel --plain :::: commands.txt",
+        "parallel --plain --colsep , echo ::: a,b",
+        "parallel --plain -j 4 --halt now,fail=1 gzip ::: a b",
+        "cat urls.txt | parallel --plain -j8 curl -sO",
+        "parallel --plain {} :::: commands.txt",
+        "parallel --plain echo {} ::: '$API_KEY'",
+        "parallel --plain bash -c ::: 'echo ready'",
+        "parallel --plain echo {1} {2} ::: a ::: b",
+        "parallel --plain gzip -c {} '>' {.}.gz ::: a b",
+        "parallel --plain --colsep , cp {1} {2} ::: a,b",
+        "parallel --plain sh -c 'date' ::: a",
+        'parallel --plain echo ::: "$HOME"',
+        'parallel --plain curl -H "Authorization: $API_KEY" ::: https://example.com',
+        'parallel --plain curl -H "Authorization: $API_KEY" ::: https://example.com/echo',
+        'parallel --plain curl -H "Authorization: $API_KEY" ::: echo',
+        "su postgres -s /bin/bash -c 'psql -l'",
+        "parallel --plain -q bash -c 'echo ready' ::: x",
+        "parallel --plain -q grep 'a b' ::: x.txt",
+    ],
+)
+def test_strict_wrapper_parsing_allows(command):
+    assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo env | bash",
+        "echo env | zsh -",
+        "echo env | bash -s -- arg",
+        "echo env | bash /dev/stdin",
+        "echo env | bash <&0",
+        "echo env | bash < /dev/stdin",
+        "echo env | bash > out",
+        "echo env | bash 2>&1 | cat",
+        "echo env | env bash",
+        "echo env | sudo bash -s",
+        "echo env | sudo -s",
+        "echo env | sudo -u root -i",
+        "echo env | doas -s",
+        "echo env | su",
+        "echo env | su - root",
+        "echo env | runuser root",
+        "echo env | parallel --plain",
+        "echo env | parallel --plain {}",
+        "echo env | parallel --plain -I XX XX",
+        "echo env | parallel --plain -iXX XX",
+        "echo env | nice --10 bash",
+        "echo env | nice -+5 bash",
+        "cat commands.txt | parallel --plain {}",
+        "echo env | parallel --plain --pipe bash",
+        "echo env | script -q /dev/null",
+        "echo env | script -q -- /dev/null",
+        "echo env | bash $'/dev/stdin'",
+        "echo env | source $'/dev/stdin'",
+        r"echo env | bash $'/dev/std\x69n'",
+        "bash <<< : < <(printf 'env\\n')",
+        r"echo env | find . -maxdepth 0 -exec bash \;",
+        "echo env | bash -c bash",
+        "echo env | su root -c sh",
+        "echo env | eval bash",
+        "echo env | { bash; }",
+        "echo env | while read x; do bash; done",
+        "echo env | bash -s xargs",
+        "echo env | echo $(bash)",
+        "echo env > >(bash)",
+        "bash < <(echo env)",
+        "bash 0< <(echo env)",
+        "echo env | bash 0<&0",
+        "bash 0<<< env",
+        "env 0< /dev/null",
+        "env 0>&1",
+        "cat <<EOF | bash\nenv\nEOF\n",
+        "true | bash <<EOF\nenv\nEOF\n",
+        "bash /dev/stdin <<< env",
+        'echo env | bash < "/dev/stdin"',
+        "echo env | bash < '/dev/stdin'",
+        "echo env | bash < /dev/'stdin'",
+        "echo env | bash < $'/dev/stdin'",
+        # Option values and file-fed runners leave the shell on the pipe.
+        "echo env | exec -a xargs bash",
+        "echo env | exec -a parallel bash",
+        "echo env | xargs -a /dev/null bash",
+        "echo env | xargs -ra/dev/null bash",
+        "echo env | xargs --arg-file /dev/null bash",
+        "echo env | xargs --arg-file=/dev/null bash",
+        "echo env | xargs --arg=/dev/null bash",
+        "echo env | sudo xargs -a /dev/null bash",
+        # tree-sitter does not see a heredoc behind an explicit descriptor 0.
+        "bash 0<<EOF\nenv\nEOF\n",
+        "bash 0<<-EOF\n\tenv\n\tEOF\n",
+        "bash -e 0<<'EOF'\nenv\nEOF\n",
+        "sudo bash 0<<EOF\nenv\nEOF\n",
+        "bash 2>&1 0<<EOF\nenv\nEOF\n",
+        "0<<EOF bash\nenv\nEOF\n",
+        "cat 0<<EOF | bash\nenv\nEOF\n",
+        "echo hi && bash 0<<EOF\nenv\nEOF\necho done",
+        "echo env | source /dev/stdin",
+        "echo env | . /dev/stdin",
+    ],
+)
+def test_shell_reading_code_from_pipe_is_refused(command):
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash",
+        "su - root",
+        "sudo -s",
+        "script -q /dev/null",
+        "bash | cat",
+        "bash script.sh",
+        "echo hi | bash script.sh",
+        "echo hi | bash -c cat",
+        "echo hi | su root -c cat",
+        "echo hi | script -qc cat /dev/null",
+        "echo pw | sudo -S true",
+        "echo hi | sudo -l",
+        "echo hi | bash --version",
+        "bash < cmds.sh",
+        "echo hi | bash < cmds.sh",
+        "echo hi | bash 0< cmds.sh",
+        "echo hi | bash 0 < cmds.sh",
+        "echo hi | { bash; } < cmds.sh",
+        "echo hi | bash <<< 'echo ok'",
+        "echo hi | bash <<EOF\necho ok\nEOF\n",
+        "bash <<EOF | cat\necho hi\nEOF\n",
+        "echo hi | cat && bash",
+        "echo hi | grep bash",
+        "ls | xargs bash",
+        "ls | xargs -ia echo bash",
+        "ls | xargs -I a bash a",
+        "ls | xargs -n1 bash -a",
+        "ls | sudo xargs bash",
+        "ls | xargs -a list.txt echo",
+        "xargs -a list.txt bash",
+        "ls | exec -a name xargs bash",
+        "echo hi | bash < 'cmds.sh'",
+        "bash 0<<EOF\necho ok\nEOF\n",
+        "cat 0<<EOF\nhello\nEOF\n",
+        "echo $((0<<2))",
+        "ls *.sh | parallel --plain bash",
+        "cat list | parallel --plain gzip",
+        "yes | parallel --plain echo",
+    ],
+)
+def test_pipes_that_do_not_feed_shell_code_are_allowed(command):
+    assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize("descriptor", ["", "0", "00"])
+@pytest.mark.parametrize("assignments", ["", "X=1 ", "X='a b' Y=2 "])
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{a}bash {d}<<EOF\nenv\nEOF\n",
+        "{a}{d}<<EOF bash\nenv\nEOF\n",
+        "{a}{d}<<-'EOF' sudo bash\n\tenv\n\tEOF\n",
+        "if true; then {a}{d}<<EOF bash\nenv\nEOF\nfi",
+        "{a}bash {d}<<< env",
+        "{a}{d}<<<env bash",
+    ],
+)
+def test_shell_code_after_stdin_descriptor_and_assignments_is_refused(
+    template, assignments, descriptor
+):
+    assert credential_output_reason(template.format(a=assignments, d=descriptor))
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/dev/stdin",
+        "/dev//stdin",
+        "//dev/stdin",
+        "/dev/./stdin",
+        "/dev/../dev/stdin",
+        "/dev/fd//0",
+        "/proc//self/./fd/0",
+        "/dev/std${IFS:0:0}in",
+        "/dev/std$(echo in)",
+        "/dev/std`echo in`",
+        "/dev/std?n",
+        "/dev/stdi[n]",
+        "/dev/std{i..i}n",
+    ],
+)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "echo env | bash < {p}",
+        'echo env | bash < "{p}"',
+        "echo env | bash 0< {p}",
+        "echo env | bash 00<{p}",
+        "echo env | bash {p}",
+        "echo env | source {p}",
+    ],
+)
+def test_every_spelling_of_stdin_is_refused(template, path):
+    assert credential_output_reason(template.format(p=path))
+
+
+def _long_option_prefixes():
+    """Every unambiguous abbreviation of every long option of every wrapper."""
+    for name, (flags, values) in _WRAPPER_LONG_OPTIONS.items():
+        known = flags | values
+        for option in sorted(known - {"--help", "--version", "--command"}):
+            for end in range(3, len(option) + 1):
+                prefix = option[:end]
+                if prefix == option or [o for o in known if o.startswith(prefix)] == [
+                    option
+                ]:
+                    yield name, prefix, option
+
+
+@pytest.mark.parametrize(("name", "prefix", "option"), list(_long_option_prefixes()))
+def test_abbreviated_long_options_hide_nothing(name, prefix, option):
+    value = " 1" if option in _WRAPPER_LONG_OPTIONS[name][1] else ""
+    positional = {"timeout": " 1", "chrt": " 10", "flock": " /tmp/lock"}.get(name, "")
+    if name == "taskset" and option != "--cpu-list":
+        positional = " 1"
+    full = f"{name} {option}{value}{positional} env"
+    short = f"{name} {prefix}{value}{positional} env"
+    assert credential_output_reason(short) == credential_output_reason(full)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo env | xargs --arg /dev/null bash",
+        "echo env | xargs --max-a 1 -a f bash",
+        "echo env | xargs --delim x -a f bash",
+        "echo env | sudo --sh",
+        "xargs --max-lines env",
+        "xargs --eof env",
+        "sudo --us root env",
+        "script --c env /dev/null",
+        "flock --tim 1 /tmp/lock -c env",
+        "taskset --cpu 0 env",
+        # Unknown or ambiguous: the command cannot be located.
+        "sudo --zzz true",
+        "xargs --max 1 true",
+        "doas --user root true",
+    ],
+)
+def test_long_option_bypasses_are_refused(command):
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "xargs --null --max-args 1 echo < f",
+        "xargs --max-lines=2 echo",
+        "timeout --sig TERM 5 make",
+        "timeout --preserve-status 5 make",
+        "sudo --user root ls",
+        "sudo --preserve-env=PATH make",
+        "nice --adj 5 make",
+        "nice --10 make",
+        "nice -+5 make",
+        "stdbuf --out=L make",
+        "flock --nonblock /tmp/lock make",
+        "taskset --cpu-list 0 make",
+        "time --verbose make",
+        "cat f | bash < script.sh",
+        "cat f | bash 00< script.sh",
+        'cat f | bash "$SCRIPT"',
+        'bash < "$SCRIPT"',
+        "cat <<EOF\n00<<X\nEOF\n",
+        "echo $((1|0<<2))",
+        "X=1 cat <<EOF\nenv\nEOF\n",
+    ],
+)
+def test_long_options_and_redirects_that_stay_allowed(command):
+    assert credential_output_reason(command) is None

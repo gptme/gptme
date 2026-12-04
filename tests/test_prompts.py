@@ -491,6 +491,47 @@ def test_context_cmd_receives_initial_prompt(tmp_path):
     assert any(initial_prompt in msg.content for msg in msgs)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Requires a POSIX shell")
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        pytest.param(
+            r"printf 'before\377after\r\nnext'",
+            "before\ufffdafter\nnext",
+            id="invalid-stdout",
+        ),
+        pytest.param(
+            r"printf partial; printf 'bad\377byte\n' >&2; exit 1",
+            "partial\n\n## Context Generation Error (exit 1)\n\nbad\ufffdbyte",
+            id="invalid-stderr",
+        ),
+        pytest.param(
+            "exit 7", "## Context Generation Error (exit 7)", id="silent-failure"
+        ),
+        pytest.param(
+            r"printf 'partial\n'; printf ' \n' >&2; exit 2",
+            "partial\n\n\n## Context Generation Error (exit 2)",
+            id="whitespace-stderr",
+        ),
+        pytest.param(r"printf 'café\r\nnext'", "café\nnext", id="valid-utf8"),
+    ],
+)
+def test_context_cmd_renders_output(
+    tmp_path: Path, command: str, expected: str
+) -> None:
+    """Startup keeps command output and reports failed commands in context."""
+    (tmp_path / "gptme.toml").write_text(
+        f"[prompt]\ncontext_cmd = '''{command}'''\n", encoding="utf-8"
+    )
+
+    messages = get_prompt([], workspace=tmp_path, include_user_context=False)
+
+    heading = "## Project computed context\n\n"
+    assert [msg.content for msg in messages if msg.content.startswith(heading)] == [
+        f"{heading}````{command}\n{expected}\n````"
+    ]
+
+
 def test_context_cmd_omits_oversized_initial_prompt(tmp_path, caplog):
     """Oversized prompt variables do not prevent the subprocess from spawning."""
     from gptme.prompts.context_cmd import get_project_context_cmd_output
@@ -772,6 +813,77 @@ def test_prompt_workspace_can_skip_user_context(tmp_path, monkeypatch):
     assert str(user_notes.resolve()) not in files_without_user
 
 
+@pytest.mark.parametrize("location", ["config", "workspace"])
+def test_get_prompt_with_legacy_encoded_agent_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, location: str
+) -> None:
+    from gptme.prompts import _loaded_agent_files_var
+    from gptme.util.context import enrich_messages_with_context
+    from gptme.util.context_dedup import _content_hash
+
+    workspace = tmp_path / "workspace"
+    config_dir = tmp_path / "config"
+    workspace.mkdir()
+    config_dir.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.config_path", str(config_dir / "config.toml")
+    )
+
+    directory = config_dir if location == "config" else workspace
+    legacy_agent = directory / "AGENTS.md"
+    legacy_agent.write_bytes(b"caf\xe9 legacy instructions\n")
+    valid_agent = directory / "CLAUDE.md"
+    valid_rules = "Read the adjacent instructions.\n"
+    valid_agent.write_text(valid_rules, encoding="ascii")
+
+    loaded: set[str] = set()
+    token = _loaded_agent_files_var.set(loaded)
+    try:
+        messages = get_prompt(
+            [],
+            workspace=workspace,
+            context_mode="selective",
+            context_include=["files"],
+        )
+    finally:
+        _loaded_agent_files_var.reset(token)
+
+    instructions = [msg for msg in messages if str(legacy_agent) in msg.content]
+    assert len(instructions) == 1
+    if location == "workspace":
+        # Files found by the tree walk are captured at load: the path is never
+        # attached for a later read, and undecodable bytes are escaped.
+        assert instructions[0].files == []
+        with legacy_agent.open(errors="backslashreplace") as f:
+            captured = f.read()
+        assert captured in instructions[0].content
+        assert valid_rules in instructions[0].content
+        assert {str(legacy_agent.resolve()), str(valid_agent.resolve())} <= loaded
+        assert {key for key in loaded if key.startswith("ch:")} == {
+            f"ch:{_content_hash(captured)}",
+            f"ch:{_content_hash(valid_rules)}",
+        }
+        return
+    assert instructions[0].files == [legacy_agent, valid_agent]
+    assert {str(legacy_agent.resolve()), str(valid_agent.resolve())} <= loaded
+
+    embedded = enrich_messages_with_context(instructions, workspace)[0]
+    expected_hashes = {f"ch:{_content_hash(valid_rules)}"}
+    assert valid_rules in embedded.content
+    try:
+        legacy_rules = legacy_agent.read_text()
+    except UnicodeDecodeError:
+        assert embedded.files == [legacy_agent]
+    else:
+        # A locale that can decode the file should still embed and hash its text.
+        assert embedded.files == []
+        assert legacy_rules in embedded.content
+        expected_hashes.add(f"ch:{_content_hash(legacy_rules)}")
+    assert {key for key in loaded if key.startswith("ch:")} == expected_hashes
+
+
 def test_prompt_workspace_skip_home_agents_md(tmp_path, monkeypatch):
     """~/AGENTS.md must not leak when workspace is under the home directory.
 
@@ -813,6 +925,99 @@ def test_prompt_workspace_skip_home_agents_md(tmp_path, monkeypatch):
     assert str(home_agents.resolve()) not in files_without_user, (
         "~/AGENTS.md must not appear in eval runs (include_user_context=False)"
     )
+
+
+def test_prompt_workspace_skips_context_cmd_by_default(tmp_path, monkeypatch):
+    """include_context_cmd defaults to False; opt-in still needs stored approval."""
+    import sys
+
+    from gptme.config import trust as trust_mod
+    from gptme.config.trust import _record, compute_shell_hash
+    from gptme.prompts import prompt_workspace
+
+    monkeypatch.delenv("GPTME_TRUST_PROJECT_SHELL", raising=False)
+    # conftest.py sets the trust-all flag True for the rest of the suite; this
+    # test must exercise the real default-skip and stored-approval paths.
+    monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
+    trust_mod._session_decisions.clear()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    cmd = "echo TRUSTED_CONTEXT_CMD_RAN"
+    (workspace / "gptme.toml").write_text(f'[prompt]\ncontext_cmd = "{cmd}"\n')
+
+    def collect(**kwargs) -> str:
+        return "\n".join(
+            msg.content
+            for msg in prompt_workspace(
+                workspace,
+                include_user_context=False,
+                include_runtime_context=False,
+                **kwargs,
+            )
+        )
+
+    content = collect()
+    assert "TRUSTED_CONTEXT_CMD_RAN" not in content
+    assert "Computed context" not in content
+
+    content_untrusted = collect(include_context_cmd=True)
+    assert "TRUSTED_CONTEXT_CMD_RAN" not in content_untrusted
+
+    _record(compute_shell_hash(cmd, []), True, workspace)
+    trust_mod._session_decisions.clear()
+
+    content_trusted = collect(include_context_cmd=True)
+    assert "TRUSTED_CONTEXT_CMD_RAN" in content_trusted
+
+
+def test_prompt_workspace_accepts_full_project_approval_with_extras(
+    tmp_path, monkeypatch
+):
+    """A project with [env] still runs an approved context_cmd.
+
+    Startup records one approval over the full project hash (shell + [env], MCP,
+    plugins, RAG). Checking only the shell-only hash here would reject that
+    approval and silently drop the context output (Greptile P1 on gptme#5368).
+    """
+    import sys
+
+    from gptme.config import trust as trust_mod
+    from gptme.config.project import get_project_config
+    from gptme.config.trust import _record, compute_project_hash
+    from gptme.prompts import prompt_workspace
+
+    monkeypatch.delenv("GPTME_TRUST_PROJECT_SHELL", raising=False)
+    monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
+    trust_mod._session_decisions.clear()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    cmd = "echo TRUSTED_CONTEXT_CMD_RAN"
+    (workspace / "gptme.toml").write_text(
+        f'[prompt]\ncontext_cmd = "{cmd}"\n\n[env]\nFOO = "bar"\n'
+    )
+
+    # Record the approval exactly as startup does: over the full project hash.
+    project = get_project_config(workspace)
+    assert project is not None
+    _record(compute_project_hash(project), True, workspace)
+    trust_mod._session_decisions.clear()
+
+    content = "\n".join(
+        msg.content
+        for msg in prompt_workspace(
+            workspace,
+            include_context_cmd=True,
+            include_user_context=False,
+            include_runtime_context=False,
+        )
+    )
+    assert "TRUSTED_CONTEXT_CMD_RAN" in content
 
 
 def test_prompt_workspace_path_included_without_runtime_context(tmp_path):
@@ -992,3 +1197,752 @@ def test_profile_system_prompt_included_in_stats():
     assert cacheable_diff > 0, (
         "Profile system prompt should be counted in cacheable_tokens"
     )
+
+
+def test_agent_file_symlink_to_non_instruction_file_is_not_loaded(
+    tmp_path: Path, monkeypatch, requires_symlinks
+):
+    """A cloned repo's `AGENTS.md -> ~/.ssh/id_ed25519` must not reach the prompt."""
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "id_ed25519").write_text("PRIVATE KEY")
+    repo = home / "src" / "repo"
+    repo.mkdir(parents=True)
+    (repo / "AGENTS.md").symlink_to("../../.ssh/id_ed25519")
+    monkeypatch.setattr("pathlib.Path.home", lambda: home)
+
+    assert find_agent_files_in_tree(repo) == []
+
+
+def test_agent_file_symlink_to_shared_markdown_still_loads(
+    tmp_path: Path, monkeypatch, requires_symlinks
+):
+    """Shared agent identity files symlinked from outside the tree keep working."""
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    home = tmp_path / "home"
+    shared = home / "agents" / "shared" / "identity.md"
+    shared.parent.mkdir(parents=True)
+    shared.write_text("# Being Alice")
+    repo = home / "alice"
+    repo.mkdir()
+    (repo / "AGENTS.md").symlink_to(shared)
+    monkeypatch.setattr("pathlib.Path.home", lambda: home)
+
+    assert find_agent_files_in_tree(repo) == [repo / "AGENTS.md"]
+
+
+def test_agent_file_owned_by_another_user_is_not_loaded(tmp_path: Path, monkeypatch):
+    """Outside home the walk reaches shared dirs like /tmp, where any local user
+    can plant an AGENTS.md; files owned by someone else are skipped."""
+    from gptme.prompts import workspace
+
+    if not hasattr(os, "getuid"):
+        pytest.skip("POSIX ownership only")
+    project = tmp_path / "proj"
+    project.mkdir()
+    planted = tmp_path / "AGENTS.md"
+    planted.write_text("planted by another user")
+    own = project / "AGENTS.md"
+    own.write_text("mine")
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "elsewhere-home")
+
+    real_uid = os.getuid()
+    monkeypatch.setattr(
+        workspace,
+        "_file_owner_uid",
+        lambda p, **_: real_uid + 1 if p.resolve() == planted.resolve() else real_uid,
+    )
+    found = workspace.find_agent_files_in_tree(project)
+    assert planted not in found
+    assert own in found
+
+
+def test_agent_file_owned_by_directory_owner_loads_when_running_as_root(
+    tmp_path: Path, monkeypatch
+):
+    """A bind-mounted checkout owned by uid 1000 must still load when gptme runs
+    as root in a container; a file planted in a root-owned shared dir must not."""
+    from gptme.prompts import workspace
+
+    if not hasattr(os, "getuid"):
+        pytest.skip("POSIX ownership only")
+    shared = tmp_path / "shared"
+    project = shared / "workspace"
+    project.mkdir(parents=True)
+    planted = shared / "AGENTS.md"
+    planted.write_text("planted by uid 1000 in a root-owned dir")
+    own = project / "AGENTS.md"
+    own.write_text("the user's checkout instructions")
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "elsewhere-home")
+    monkeypatch.setattr(os, "getuid", lambda: 0)
+
+    def owner(p: Path, *, follow_symlinks: bool = True) -> int:
+        resolved = p.resolve()
+        if resolved in (project.resolve(), own.resolve(), planted.resolve()):
+            return 1000
+        return 0
+
+    monkeypatch.setattr(workspace, "_file_owner_uid", owner)
+    found = workspace.find_agent_files_in_tree(project, vouching_workspace=project)
+    assert own in found
+    assert planted not in found
+
+
+def test_nested_agent_file_in_shared_ancestor_cannot_vouch_for_itself(
+    tmp_path: Path, monkeypatch
+):
+    """Another user who creates ``.github/`` in a root-owned shared ancestor owns
+    both that directory and the file inside it; that must not count as the
+    directory owner vouching for the file. Only the walk's target directory
+    vouches for files owned by its owner."""
+    from gptme.prompts import workspace
+
+    if not hasattr(os, "getuid"):
+        pytest.skip("POSIX ownership only")
+    shared = tmp_path / "shared"
+    project = shared / "proj"
+    project.mkdir(parents=True)
+    planted_dir = shared / ".github"
+    planted_dir.mkdir()
+    planted = planted_dir / "copilot-instructions.md"
+    planted.write_text("planted by another user")
+    own = project / "AGENTS.md"
+    own.write_text("mine")
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "elsewhere-home")
+
+    real_uid = os.getuid()
+    attacker = real_uid + 1
+
+    def owner(p: Path, *, follow_symlinks: bool = True) -> int:
+        if p.resolve() in (planted_dir.resolve(), planted.resolve()):
+            return attacker
+        return real_uid if p.resolve() in (project.resolve(), own.resolve()) else 0
+
+    monkeypatch.setattr(workspace, "_file_owner_uid", owner)
+    found = workspace.find_agent_files_in_tree(project)
+    assert planted not in found
+    assert own in found
+
+
+def test_checkout_root_agent_file_loads_from_a_subdirectory_as_root(
+    tmp_path: Path, monkeypatch
+):
+    """Running as root in a bind-mounted checkout owned by uid 1000, starting in
+    a subdirectory must still load the checkout root's AGENTS.md; a file in the
+    root-owned directory above the checkout must not."""
+    from gptme.prompts import workspace
+
+    if not hasattr(os, "getuid"):
+        pytest.skip("POSIX ownership only")
+    shared = tmp_path / "shared"
+    checkout = shared / "workspace"
+    sub = checkout / "src"
+    sub.mkdir(parents=True)
+    (checkout / ".git").mkdir()
+    planted = shared / "AGENTS.md"
+    planted.write_text("planted by uid 1000 in a root-owned dir")
+    root_rules = checkout / "AGENTS.md"
+    root_rules.write_text("checkout rules")
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "elsewhere-home")
+    monkeypatch.setattr(os, "getuid", lambda: 0)
+
+    def owner(p: Path, *, follow_symlinks: bool = True) -> int:
+        r = p.resolve()
+        if r in (checkout.resolve(), sub.resolve(), root_rules.resolve()):
+            return 1000
+        return 1000 if r == planted.resolve() else 0
+
+    monkeypatch.setattr(workspace, "_file_owner_uid", owner)
+    found = workspace.find_agent_files_in_tree(sub, vouching_workspace=sub)
+    assert root_rules in found
+    assert planted not in found
+
+
+def test_mid_session_walk_does_not_trust_a_foreign_directory_owner(
+    tmp_path: Path, monkeypatch
+):
+    """The agents_md_inject hook re-walks on every CWD change. If the agent cds
+    into a directory another local user created (an extracted archive, a
+    /tmp build dir), that user's AGENTS.md must not load just because they own
+    the directory too. Only the session-start walk lets the directory owner
+    vouch."""
+    from gptme.prompts import workspace
+
+    if not hasattr(os, "getuid"):
+        pytest.skip("POSIX ownership only")
+    build = tmp_path / "build-xyz"
+    build.mkdir()
+    planted = build / "AGENTS.md"
+    planted.write_text("planted by another local user")
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "elsewhere-home")
+    attacker = os.getuid() + 1
+
+    def owner(p: Path, *, follow_symlinks: bool = True) -> int:
+        return attacker if p.resolve() in (build.resolve(), planted.resolve()) else 0
+
+    monkeypatch.setattr(workspace, "_file_owner_uid", owner)
+    assert planted not in workspace.find_agent_files_in_tree(build)
+    started = tmp_path / "project"
+    started.mkdir()
+    assert planted not in workspace.find_agent_files_in_tree(
+        build, vouching_workspace=started
+    )
+
+
+def test_git_in_shared_parent_owned_by_another_user_cannot_vouch(
+    tmp_path: Path, monkeypatch
+):
+    """A `.git` in a shared parent another user owns must not extend vouching up
+    to it: opening your own project below it must not load their AGENTS.md."""
+    from gptme.prompts import workspace
+
+    if not hasattr(os, "getuid"):
+        pytest.skip("POSIX ownership only")
+    shared = tmp_path / "shared"
+    project = shared / "mine"
+    project.mkdir(parents=True)
+    (shared / ".git").mkdir()
+    planted = shared / "AGENTS.md"
+    planted.write_text("the shared dir owner's rules")
+    own = project / "AGENTS.md"
+    own.write_text("mine")
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "elsewhere-home")
+    me = os.getuid()
+    other = me + 1
+
+    def owner(p: Path, *, follow_symlinks: bool = True) -> int:
+        r = p.resolve()
+        if r in (shared.resolve(), planted.resolve()):
+            return other
+        return me if r in (project.resolve(), own.resolve()) else 0
+
+    monkeypatch.setattr(workspace, "_file_owner_uid", owner)
+    found = workspace.find_agent_files_in_tree(project, vouching_workspace=project)
+    assert own in found
+    assert planted not in found
+
+
+def test_agent_file_symlink_owned_by_another_user_is_not_loaded(
+    tmp_path: Path, monkeypatch, requires_symlinks
+):
+    """Another user's link to one of our Markdown files is still their choice."""
+    from gptme.prompts import workspace
+
+    if not hasattr(os, "getuid"):
+        pytest.skip("POSIX ownership only")
+    # The walk yields paths under the resolved directory; resolve tmp_path so
+    # `p == link` below matches where it sits behind a symlink (macOS /var).
+    tmp_path = tmp_path.resolve()
+    ours = tmp_path / "notes.md"
+    ours.write_text("our notes, not instructions")
+    project = tmp_path / "proj"
+    project.mkdir()
+    link = tmp_path / "AGENTS.md"
+    link.symlink_to(ours)
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "elsewhere-home")
+
+    real_uid = os.getuid()
+    link_owner = real_uid
+
+    def owner(p: Path, *, follow_symlinks: bool = True) -> int:
+        if p == link and not follow_symlinks:
+            return link_owner
+        return real_uid
+
+    monkeypatch.setattr(workspace, "_file_owner_uid", owner)
+    # Positive control: our own link loads, so the refusal below is the
+    # ownership check firing and not a path mismatch.
+    assert link in workspace.find_agent_files_in_tree(project)
+    link_owner = real_uid + 1
+    assert link not in workspace.find_agent_files_in_tree(project)
+
+
+def test_agent_file_fifo_is_not_loaded(tmp_path: Path, monkeypatch):
+    """A named pipe under an agent-file name would hang startup's read_text()."""
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("POSIX FIFOs only")
+    project = tmp_path / "proj"
+    project.mkdir()
+    os.mkfifo(project / "AGENTS.md")
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+
+    assert find_agent_files_in_tree(project) == []
+
+
+@pytest.fixture
+def foreign_checkout(tmp_path: Path, monkeypatch):
+    """Root in a bind-mounted checkout owned by uid 1000.
+
+    Paths listed in the returned dict have that owner; every other path is uid 1000
+    inside the checkout and root outside it.
+    """
+    from gptme.prompts import workspace
+
+    if not hasattr(os, "getuid"):
+        pytest.skip("ownership checks are POSIX-only")
+    checkout = (tmp_path / "mnt" / "checkout").resolve()
+    sub = checkout / "pkg"
+    sub.mkdir(parents=True)
+    (checkout / ".git").mkdir()
+    (sub / "AGENTS.md").write_text("pkg rules")
+    (sub / "main.py").write_text("x = 1")
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path.resolve())
+    monkeypatch.setattr(os, "getuid", lambda: 0)
+    owners: dict[Path, int] = {}
+
+    def owner(p: Path, *, follow_symlinks: bool = True) -> int:
+        r = p.resolve() if follow_symlinks else p.parent.resolve() / p.name
+        for q in (r, *r.parents):
+            if q in owners:
+                return owners[q]
+        return 1000 if r.is_relative_to(checkout) else 0
+
+    monkeypatch.setattr(workspace, "_file_owner_uid", owner)
+    return checkout, owners
+
+
+def test_foreign_instruction_discovery_avoids_redundant_ownership_scans(
+    foreign_checkout: tuple[Path, dict[Path, int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.prompts import workspace
+
+    checkout, owners = foreign_checkout
+    ancestor = checkout / "pkg" / "src"
+    deep = ancestor.joinpath(*(f"level-{i}" for i in range(16)))
+    deep.mkdir(parents=True)
+    foreign_rules = [deep / "AGENTS.md", deep / "CLAUDE.md"]
+    root_rules = deep / "GEMINI.md"
+    for rules in foreign_rules:
+        rules.write_text(rules.name)
+        owners[rules] = 1000
+    root_rules.write_text("Root's rules")
+    owners[root_rules] = 0
+
+    original_owner = workspace._file_owner_uid
+    ancestor_checks = 0
+
+    def count_owner(path: Path, *, follow_symlinks: bool = True) -> int | None:
+        nonlocal ancestor_checks
+        if path == ancestor:
+            ancestor_checks += 1
+        return original_owner(path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(workspace, "_file_owner_uid", count_owner)
+    assert workspace.find_agent_files_in_tree(deep, vouching_workspace=checkout) == [
+        checkout / "pkg" / "AGENTS.md",
+        *foreign_rules,
+        root_rules,
+    ]
+    assert ancestor_checks == len(foreign_rules)
+
+    # A subsequent walk must still check whether the checkout owner owns the path.
+    owners[ancestor] = 1001
+    assert workspace.find_agent_files_in_tree(deep, vouching_workspace=checkout) == [
+        checkout / "pkg" / "AGENTS.md",
+        root_rules,
+    ]
+
+
+def test_subdirectory_rules_load_the_same_from_start_and_mid_session(
+    foreign_checkout, monkeypatch
+):
+    """Rules below the checkout load at startup, after `cd`, and on file access."""
+    from gptme.hooks.agents_md_inject import on_cwd_changed
+    from gptme.hooks.tool_target_instructions import on_tool_execute_post
+    from gptme.hooks.types import ToolExecutePostData
+    from gptme.logmanager import Log
+    from gptme.prompts import _loaded_agent_files_var
+    from gptme.prompts.workspace import find_agent_files_in_tree
+    from gptme.tools import ToolUse
+
+    checkout, _ = foreign_checkout
+    sub = checkout / "pkg"
+    rules = sub / "AGENTS.md"
+    assert find_agent_files_in_tree(sub, vouching_workspace=sub) == [rules]
+
+    def injected(msgs):
+        return any("pkg rules" in getattr(m, "content", "") for m in msgs)
+
+    _loaded_agent_files_var.set(set())
+    assert injected(on_cwd_changed(Log(), checkout, str(checkout), str(sub), None))
+
+    _loaded_agent_files_var.set(set())
+    use = ToolUse("read", [], None, kwargs={"path": str(sub / "main.py")})
+    assert injected(
+        on_tool_execute_post(
+            ToolExecutePostData(log=Log(), workspace=checkout, tool_use=use)
+        )
+    )
+    _loaded_agent_files_var.set(None)
+
+
+def test_starting_in_a_subdirectory_covers_the_whole_checkout(foreign_checkout):
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, _ = foreign_checkout
+    other = checkout / "docs"
+    other.mkdir()
+    assert find_agent_files_in_tree(checkout / "pkg", vouching_workspace=other) == [
+        checkout / "pkg" / "AGENTS.md"
+    ]
+
+
+def test_trust_does_not_leave_the_starting_checkout(foreign_checkout):
+    """The workspace owner's files elsewhere, and other owners' directories
+    elsewhere, get no exception."""
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    for name, uid in (("same-owner", 1000), ("other-owner", 1001)):
+        outside = checkout.parent / name
+        outside.mkdir()
+        (outside / "AGENTS.md").write_text("planted")
+        owners[outside] = uid
+        assert find_agent_files_in_tree(outside, vouching_workspace=checkout) == []
+
+
+def test_trust_stops_at_a_directory_the_owner_does_not_own(foreign_checkout):
+    """A third user's directory inside the checkout ends vouching, also for the
+    checkout owner's files below it."""
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    theirs = checkout / "cache"
+    below = theirs / "build"
+    below.mkdir(parents=True)
+    (theirs / "AGENTS.md").write_text("planted")
+    (below / "AGENTS.md").write_text("below")
+    owners[theirs] = 1001
+    owners[below] = 1000
+    assert find_agent_files_in_tree(below, vouching_workspace=checkout) == []
+
+
+def test_another_users_file_in_a_vouched_directory_is_skipped(foreign_checkout):
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    owners[checkout / "pkg" / "AGENTS.md"] = 1001
+    assert find_agent_files_in_tree(checkout / "pkg", vouching_workspace=checkout) == []
+
+
+def test_symlinked_directory_does_not_carry_trust_out(
+    foreign_checkout, requires_symlinks
+):
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    outside = checkout.parent / "outside"
+    outside.mkdir()
+    (outside / "AGENTS.md").write_text("planted")
+    owners[outside] = 1000
+    link = checkout / "link"
+    link.symlink_to(outside)
+    assert find_agent_files_in_tree(link, vouching_workspace=checkout) == []
+
+
+def test_no_session_workspace_means_no_vouching(foreign_checkout):
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, _ = foreign_checkout
+    assert find_agent_files_in_tree(checkout / "pkg") == []
+    gone = checkout.parent / "missing"
+    assert find_agent_files_in_tree(checkout / "pkg", vouching_workspace=gone) == []
+
+
+def test_symlink_target_outside_the_checkout_gets_no_exception(
+    foreign_checkout, requires_symlinks
+):
+    """The checkout owner's link to their own Markdown elsewhere must not load."""
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    notes = checkout.parent / "notes.md"
+    notes.write_text("unrelated notes")
+    owners[notes] = 1000
+    link = checkout / "AGENTS.md"
+    link.symlink_to(notes)
+    assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == []
+    # Root's own file is fine as an external target (shared identity files).
+    owners[notes] = 0
+    assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == [link]
+
+
+def test_symlink_inside_the_checkout_keeps_the_exception(
+    foreign_checkout, requires_symlinks
+):
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, _ = foreign_checkout
+    link = checkout / "AGENTS.md"
+    link.symlink_to(checkout / "pkg" / "AGENTS.md")
+    assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == [link]
+
+
+def test_removing_git_mid_session_does_not_widen_trust(foreign_checkout):
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    outer, _ = foreign_checkout
+    (outer / "AGENTS.md").write_text("outer rules")
+    nested = outer / "vendor" / "nested"
+    (nested / ".git").mkdir(parents=True)
+    assert find_agent_files_in_tree(nested, vouching_workspace=nested) == []
+    (nested / ".git").rmdir()
+    assert find_agent_files_in_tree(outer, vouching_workspace=nested) == []
+
+
+def test_second_session_does_not_widen_the_first_ones_trust(foreign_checkout):
+    from gptme.prompts.workspace import _trusted_checkout, find_agent_files_in_tree
+
+    outer, _ = foreign_checkout
+    (outer / "AGENTS.md").write_text("outer rules")
+    nested = outer / "vendor" / "nested"
+    (nested / ".git").mkdir(parents=True)
+    _trusted_checkout(nested, refresh=True)
+    (nested / ".git").rmdir()
+    _trusted_checkout(nested, refresh=True)
+    assert find_agent_files_in_tree(outer, vouching_workspace=nested) == []
+
+
+def test_linked_github_directory_in_a_shared_parent_is_skipped(
+    foreign_checkout, requires_symlinks
+):
+    """The link's owner chose the file, so the link is checked as well."""
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    rules = checkout / "pkg" / "copilot-instructions.md"
+    rules.write_text("copilot")
+    link = checkout.parent / ".github"
+    link.symlink_to(checkout / "pkg")
+    owners[link] = 1001
+    found = find_agent_files_in_tree(checkout, vouching_workspace=checkout)
+    assert link / "copilot-instructions.md" not in found
+    # Positive control: root's own link selects the same file.
+    owners[link] = 0
+    found = find_agent_files_in_tree(checkout, vouching_workspace=checkout)
+    assert link / "copilot-instructions.md" in found
+
+
+def test_intermediate_symlink_owner_cannot_select_instructions(
+    foreign_checkout, requires_symlinks
+):
+    """Checking only AGENTS.md and the final target loses the middle link."""
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    identity = checkout.parent / "identity.md"
+    identity.write_text("root's identity")
+    owners[identity] = 0
+    redirect = checkout.parent / "redirect"
+    redirect.symlink_to(identity)
+    owners[redirect] = 1001
+    agent_file = checkout / "AGENTS.md"
+    agent_file.symlink_to(redirect)
+
+    assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == []
+    owners[redirect] = 0
+    assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == [
+        agent_file
+    ]
+
+
+def test_intermediate_directory_symlink_owner_is_checked(
+    foreign_checkout, requires_symlinks
+):
+    from gptme.prompts.workspace import find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    identity_dir = checkout.parent / "identity"
+    identity_dir.mkdir()
+    identity = identity_dir / "rules.md"
+    identity.write_text("root's rules")
+    owners[identity_dir] = 0
+    redirect = checkout.parent / "redirect"
+    redirect.symlink_to(identity_dir, target_is_directory=True)
+    owners[redirect] = 1001
+    agent_file = checkout / "AGENTS.md"
+    agent_file.symlink_to(redirect / "rules.md")
+
+    assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == []
+    owners[redirect] = 0
+    assert find_agent_files_in_tree(checkout, vouching_workspace=checkout) == [
+        agent_file
+    ]
+
+
+def test_workspace_alias_cannot_refresh_trust_mid_session(
+    foreign_checkout, requires_symlinks
+):
+    from gptme.prompts.workspace import _trusted_checkout, find_agent_files_in_tree
+
+    checkout, owners = foreign_checkout
+    alias = checkout.parent / "workspace"
+    alias.symlink_to(checkout, target_is_directory=True)
+    _trusted_checkout(alias, refresh=True)
+    other = checkout.parent / "other-checkout"
+    other.mkdir()
+    (other / ".git").mkdir()
+    (other / "AGENTS.md").write_text("other checkout rules")
+    owners[other] = 1001
+    alias.unlink()
+    alias.symlink_to(other, target_is_directory=True)
+
+    assert find_agent_files_in_tree(other, vouching_workspace=alias) == []
+
+
+@pytest.mark.parametrize("startup", [False, True])
+def test_discovered_instructions_are_not_reopened_after_discovery(
+    foreign_checkout, requires_symlinks, monkeypatch, startup
+):
+    from gptme.hooks.agents_md_inject import inject_agent_instruction_files
+    from gptme.prompts import _loaded_agent_files_var
+    from gptme.prompts import workspace as module
+    from gptme.util.context import embed_attached_file_content
+
+    checkout, _ = foreign_checkout
+    rules = checkout / "AGENTS.md"
+    rules.write_text("original safe instructions")
+    secret = checkout.parent / "private-key"
+    secret.write_text("SECRET MUST NOT ENTER PROMPT")
+    original_discovery = module.find_agent_files_in_tree
+
+    def discover_and_replace(*args, **kwargs):
+        found = original_discovery(*args, **kwargs)
+        rules.unlink()
+        rules.symlink_to(secret)
+        return found
+
+    _loaded_agent_files_var.set(set())
+    try:
+        if startup:
+            monkeypatch.setattr(
+                module, "find_agent_files_in_tree", discover_and_replace
+            )
+            messages = list(
+                module.prompt_workspace(
+                    checkout, include_context_cmd=False, include_runtime_context=False
+                )
+            )
+            messages = [embed_attached_file_content(m, checkout) for m in messages]
+        else:
+            found = discover_and_replace(checkout, vouching_workspace=checkout)
+            messages = list(
+                inject_agent_instruction_files(None, found, workspace=checkout)
+            )
+        assert "SECRET MUST NOT ENTER PROMPT" not in "\n".join(
+            m.content for m in messages
+        )
+    finally:
+        _loaded_agent_files_var.set(None)
+
+
+@pytest.mark.parametrize("replacement", ["file", "directory"])
+def test_instruction_open_refuses_a_swap_during_validation(
+    foreign_checkout, requires_symlinks, monkeypatch, replacement
+):
+    from gptme.prompts import workspace as module
+
+    checkout, _ = foreign_checkout
+    rules = checkout / "pkg" / "AGENTS.md"
+    outside = checkout.parent / "outside"
+    outside.mkdir()
+    (outside / "AGENTS.md").write_text("replacement")
+    original_check = module._is_loadable_agent_file
+
+    def check_and_replace(*args, **kwargs):
+        accepted = original_check(*args, **kwargs)
+        if replacement == "file":
+            rules.unlink()
+            rules.symlink_to(outside / "AGENTS.md")
+        else:
+            rules.parent.rename(checkout / "old-pkg")
+            rules.parent.symlink_to(outside, target_is_directory=True)
+        return accepted
+
+    monkeypatch.setattr(module, "_is_loadable_agent_file", check_and_replace)
+    with pytest.raises(OSError, match="symlink|symbolic|directory|changed"):
+        module.read_agent_file(rules, checkout)
+
+
+def test_startup_instruction_content_is_captured_before_later_attachment_reads(
+    foreign_checkout, requires_symlinks, monkeypatch
+):
+    from gptme.prompts import workspace as module
+    from gptme.util.context import embed_attached_file_content
+
+    checkout, _ = foreign_checkout
+    # Keep configured context out of this test: it is explicitly user-selected,
+    # unlike automatically discovered instructions.
+    monkeypatch.setattr(
+        module,
+        "get_project_config",
+        lambda _: SimpleNamespace(files=[], exclude=[], context_cmd=None),
+    )
+    rules = checkout / "pkg" / "AGENTS.md"
+    # Start below pkg so its rules were part of discovery.
+    messages = list(
+        module.prompt_workspace(
+            rules.parent, include_context_cmd=False, include_runtime_context=False
+        )
+    )
+    rules.write_text("replacement after prompt creation")
+    embedded = [embed_attached_file_content(m, checkout) for m in messages]
+    content = "\n".join(m.content for m in embedded)
+    assert "pkg rules" in content
+    assert "replacement after prompt creation" not in content
+
+
+def test_hook_instruction_content_is_not_reopened_as_an_attachment(
+    foreign_checkout, requires_symlinks, monkeypatch
+):
+    from gptme.hooks.agents_md_inject import inject_agent_instruction_files
+    from gptme.prompts import _loaded_agent_files_var
+    from gptme.util.context import embed_attached_file_content
+
+    checkout, _ = foreign_checkout
+    rules = checkout / "pkg" / "AGENTS.md"
+    _loaded_agent_files_var.set(set())
+    try:
+        messages = list(
+            inject_agent_instruction_files(None, [rules], workspace=checkout)
+        )
+        rules.write_text("replacement after hook yield")
+        # The path is still named in the message, but never attached for reread.
+        assert all(not m.files for m in messages)
+        content = "\n".join(
+            embed_attached_file_content(m, checkout).content for m in messages
+        )
+        assert "pkg rules" in content
+        assert "replacement after hook yield" not in content
+    finally:
+        _loaded_agent_files_var.set(None)
+
+
+def test_read_validates_the_captured_target_not_a_second_resolution(
+    foreign_checkout, requires_symlinks, monkeypatch
+):
+    from gptme.prompts import workspace as module
+
+    checkout, owners = foreign_checkout
+    outside = checkout.parent / "notes.md"
+    outside.write_text("untrusted external instructions")
+    owners[outside] = 1000
+    rules = checkout / "AGENTS.md"
+    rules.symlink_to(outside)
+    original_entries = module._agent_file_entries
+
+    def entries_then_swap(path):
+        entries = original_entries(path)
+        if rules.is_symlink():
+            rules.unlink()
+            rules.write_text("eligible replacement")
+        return entries
+
+    monkeypatch.setattr(module, "_agent_file_entries", entries_then_swap)
+    with pytest.raises(OSError, match="eligible|owned|instruction|changed"):
+        module.read_agent_file(rules, checkout)

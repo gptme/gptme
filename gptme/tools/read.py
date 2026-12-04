@@ -406,6 +406,25 @@ def _read_one(
         selected = lines[start_idx:end_idx]
     elif range_truncated:
         end_idx = start_idx + len(selected)
+
+    # A range that selects nothing has to say why. An empty code block headed
+    # "lines 99-5 of 5" reads as if the file had content in that span, which is
+    # the one thing the caller asked for.
+    if not selected and (start_line > 1 or end_line is not None):
+        if end_line is not None and end_line < start_line:
+            yield Message(
+                "system",
+                f"end_line={end_line} is before start_line={start_line}; "
+                f"{path} has {total_lines} lines.",
+            )
+        else:
+            yield Message(
+                "system",
+                f"start_line={start_line} is past the end of {path}, "
+                f"which has {total_lines} lines.",
+            )
+        return
+
     display_pairs = list(enumerate(selected, start=start_idx + 1))
 
     pruned_message_prefix = ""

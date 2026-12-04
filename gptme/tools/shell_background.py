@@ -30,7 +30,7 @@ from typing import Any, Literal, cast
 from ..hooks._policy_block import policy_block_message
 from ..hooks.types import StopPropagation
 from ..message import Message
-from ..sandbox import apply_memory_limit
+from ..sandbox import apply_memory_limit, sandbox_shell_cmd
 from ..util.context import md_codeblock
 from ..util.output_storage import (
     TOOL_OUTPUTS_DIRNAME,
@@ -1702,8 +1702,14 @@ def _requeue_completed_jobs(
                 if notice is None and job._late_kill_notice is not None:
                     job.kill_reason = job._late_kill_notice
                     job._late_kill_notice = None
-                # Otherwise the claimed item was itself a notice; the newer one
-                # supersedes it. Either way, do not queue the job twice.
+                elif notice is not None and job._late_kill_notice is None:
+                    # Another failed wake may have restored the original
+                    # completion while this wake held its rendered notice.
+                    # Keep both in that completion rather than dropping the
+                    # reason or replacing the output with a notice-only item.
+                    job.kill_reason = notice
+                # A still-present newer notice supersedes this snapshot.
+                # Either way, do not queue the job twice.
                 continue
             if job._late_kill_notice is None:
                 job._late_kill_notice = notice
@@ -1726,7 +1732,27 @@ def _record_kill_reason(job: BackgroundJob, reason: str) -> None:
         job._late_kill_notice = reason
         _completion_queue.put(job)
     # The original completion may already have woken and finished a step.
-    # Ring again for this new notice, outside the job lock like _notify_completion.
+    # The memory guard records the reason BEFORE killing the process group.
+    # Never make it wait for server admission (which takes conversation_lock).
+    # Queue synchronously above so even a failed thread start leaves STEP_PRE
+    # and the step-end retry able to deliver the notice.
+    try:
+        threading.Thread(
+            target=_wake_server_for_kill_notice,
+            args=(job,),
+            name=f"shell-job-{job.id}-kill-notice",
+            daemon=True,
+        ).start()
+    except Exception:
+        logger.debug(
+            "Could not schedule background job #%s kill notice wake",
+            job.id,
+            exc_info=True,
+        )
+
+
+def _wake_server_for_kill_notice(job: BackgroundJob) -> None:
+    """Ring the late-notice doorbell without blocking the memory guard."""
     try:
         wake_server_for_completed_jobs(job.conversation_id)
     except Exception:
@@ -1917,12 +1943,18 @@ def start_background_job(
     # A server conversation's job starts in its live session cwd (following the
     # foreground shell's ``cd``), not the host process cwd. CLI sessions have no
     # session workspace and keep inheriting the process cwd.
+    cwd = get_workspace_cwd()
+    # Same sandbox and scrubbed env as the foreground shell. The bind root is
+    # the pinned session workspace, never ``cwd``: binding the live cwd lets
+    # ``cd /home`` widen the sandbox to the host's real /home.
+    shell_cmd, env = sandbox_shell_cmd(shell_cmd)
     process = subprocess.Popen(
         shell_cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         stdin=subprocess.DEVNULL,
-        cwd=get_workspace_cwd(),
+        cwd=cwd,
+        env=env,
         **popen_kwargs,
     )
     # A subprocess subagent's parent records the group so it can force the
@@ -2357,7 +2389,9 @@ def execute_bg_command(
 
     try:
         job = start_background_job(command, memory_limit=memory_limit)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
+        # RuntimeError: the configured sandbox backend is unavailable. Report it
+        # like any other spawn failure instead of letting it escape the tool.
         yield Message("system", f"Error: Failed to start background job: {exc}")
         return
     yield Message(
@@ -2437,6 +2471,9 @@ def execute_output_command(job_id_str: str) -> Generator[Message, None, None]:
 
     msg = f"**Job #{job_id}** - {status} ({elapsed:.1f}s)\n"
     msg += f"Command: `{job.command}`\n\n"
+    if not job.is_running() and job.kill_reason:
+        # A guard-killed job's exit code alone (e.g. -15) doesn't say why.
+        msg += f"{job.kill_reason}\n\n"
     if not job.is_running() and not job.is_output_complete():
         msg += (
             "The command exited, but a descendant still holds an output pipe. "
@@ -2528,9 +2565,10 @@ def execute_kill_command(job_id_str: str) -> Generator[Message, None, None]:
         return
 
     if not job.is_running():
+        reason = f" {job.kill_reason}" if job.kill_reason else ""
         yield Message(
             "system",
-            f"Job #{job_id} is already finished (exit code: {job.process.returncode}).",
+            f"Job #{job_id} is already finished (exit code: {job.process.returncode}).{reason}",
         )
         return
 

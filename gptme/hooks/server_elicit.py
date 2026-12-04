@@ -29,7 +29,11 @@ from .elicitation import ElicitationRequest, ElicitationResponse
 
 # Re-use the context variables from server_confirm - these are set by the server
 # before starting tool execution and are the same context for confirm+elicit
-from .server_confirm import current_conversation_id, current_session_id
+from .server_confirm import (
+    PENDING_WAIT_TIMEOUT_S,
+    current_conversation_id,
+    current_session_id,
+)
 
 if TYPE_CHECKING:
     from ..server.api_v2_common import ElicitPendingEvent
@@ -224,8 +228,13 @@ def server_elicit_hook(
             f"Server elicitation hook: emitted SSE event for elicit {elicit_id}"
         )
 
+        # Notify out-of-band sinks that the agent is about to block on the human.
+        from .types import emit_turn_blocked
+
+        emit_turn_blocked("elicitation", request.prompt)
+
         # Wait for resolution (with timeout to prevent infinite blocking)
-        if not pending.event.wait(timeout=3600):  # 1 hour timeout
+        if not pending.event.wait(timeout=PENDING_WAIT_TIMEOUT_S):
             logger.warning(f"Server elicitation timed out for {elicit_id}")
             return ElicitationResponse.cancel()
 

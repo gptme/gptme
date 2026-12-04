@@ -4,6 +4,7 @@ import random
 import time
 import unittest.mock
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, cast
@@ -3143,23 +3144,21 @@ def test_v2_conversation_post_nonexistent_branch_returns_404(
     assert "no-such-branch" in data["error"]
 
 
-@pytest.mark.parametrize("cmd", ["exit", "restart", "edit", "delete"])
+@pytest.mark.parametrize(
+    "cmd", ["exit", "restart", "edit", "delete", "rm", "rm abc123", "export"]
+)
 def test_v2_conversation_post_blocks_unsafe_commands(
     v2_conv, client: FlaskClient, cmd: str
-):
-    """Commands that would crash or block the server are rejected with a clean 400.
-
-    /exit and /restart terminate/restart the server process; /edit launches an
-    interactive $EDITOR subprocess on the server host; /delete without --force
-    calls input() waiting for stdin that never arrives in server mode.
-    None should be dispatched to handle_cmd in server mode.
-    """
+) -> None:
+    """CLI-only commands must be rejected before the server dispatches them."""
     conversation_id = v2_conv["conversation_id"]
 
-    response = client.post(
-        f"/api/v2/conversations/{conversation_id}",
-        json={"role": "user", "content": f"/{cmd}"},
-    )
+    with unittest.mock.patch("gptme.server.api_v2.handle_cmd") as dispatch:
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}",
+            json={"role": "user", "content": f"/{cmd}"},
+        )
+        dispatch.assert_not_called()
 
     assert response.status_code == 400
     data = response.get_json()
@@ -3841,6 +3840,21 @@ def test_v2_chat_config_patch_rejects_non_object_json(
     assert response.get_json() == {"error": "JSON body must be an object"}
 
 
+@pytest.mark.parametrize("bad_env", [["a"], {"nested": "a"}])
+def test_v2_chat_config_patch_rejects_compound_env(client: FlaskClient, bad_env):
+    """A rejected API edit must not erase the previously saved env entry."""
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    response = client.patch(url, json={"env": {"EXAMPLE_KEY": "original"}})
+    assert response.status_code == 200
+
+    response = client.patch(url, json={"env": {"EXAMPLE_KEY": bad_env}})
+
+    assert response.status_code == 400
+    assert "env.EXAMPLE_KEY must be a scalar value" in response.get_json()["error"]
+    assert client.get(url).get_json()["env"]["EXAMPLE_KEY"] == "original"
+
+
 @pytest.mark.parametrize("bad_workspace", [[], 42, {"path": "~/tmp"}])
 def test_v2_chat_config_patch_rejects_invalid_workspace_type(
     client: FlaskClient, bad_workspace: object
@@ -3974,7 +3988,7 @@ def test_v2_conversation_command_releases_lock_while_reserved(client: FlaskClien
     conversation_id = conv["conversation_id"]
     lock_was_available = False
 
-    def handle_cmd_while_probing_lock(*_args):
+    def handle_cmd_while_probing_lock(*_args, **_kwargs):
         nonlocal lock_was_available
         lock = SessionManager.conversation_lock(conversation_id)
         acquired = lock.acquire(blocking=False)
@@ -4201,6 +4215,1143 @@ def test_v2_mutations_rejected_while_conversation_command_is_active(
 
     assert response.status_code == 409
     assert "generation is in progress" in response.get_json()["error"]
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "json"),
+    [
+        ("POST", "", {"role": "user", "content": "INTERJECTED"}),
+        ("PATCH", "/messages/0", {"content": "updated"}),
+        ("DELETE", "/messages/0", None),
+        ("POST", "/fork?after_message=0", None),
+        ("DELETE", "", None),
+        ("PATCH", "/config", {"model": "openai/gpt-4o"}),
+    ],
+)
+def test_v2_mutations_rejected_while_tool_is_executing(
+    client: FlaskClient, method: str, path: str, json: dict | None
+):
+    """Conversation mutations must return 409 while a confirmed tool is executing."""
+    from gptme.server.session_models import SessionManager
+
+    conv = create_conversation(client)
+    conversation_id = conv["conversation_id"]
+    session = SessionManager.get_session(conv["session_id"])
+    assert session is not None
+    session._executing_tools.add("tool-running-1")
+    try:
+        response = client.open(
+            f"/api/v2/conversations/{conversation_id}{path}", method=method, json=json
+        )
+    finally:
+        session._executing_tools.discard("tool-running-1")
+
+    assert response.status_code == 409
+    assert "generation is in progress" in response.get_json()["error"]
+
+
+def test_v2_step_and_rerun_rejected_while_tool_is_executing(client: FlaskClient):
+    """/step and /rerun must return 409 while any session is executing a tool."""
+    from gptme.server.session_models import SessionManager
+
+    conv = create_conversation(client)
+    conversation_id = conv["conversation_id"]
+    session_id = conv["session_id"]
+
+    other_session = SessionManager.create_session(conversation_id)
+    other_session._executing_tools.add("tool-running-sibling")
+    try:
+        step_resp = client.post(
+            f"/api/v2/conversations/{conversation_id}/step",
+            json={"session_id": session_id},
+        )
+        rerun_resp = client.post(
+            f"/api/v2/conversations/{conversation_id}/rerun",
+            json={"session_id": session_id},
+        )
+    finally:
+        other_session._executing_tools.discard("tool-running-sibling")
+        SessionManager.remove_session(other_session.id)
+
+    assert step_resp.status_code == 409
+    assert step_resp.get_json()["error"] == "Generation already in progress"
+    assert rerun_resp.status_code == 409
+    assert (
+        rerun_resp.get_json()["error"] == "Cannot rerun while generation is in progress"
+    )
+
+
+def test_v2_confirmed_tool_blocks_interjected_message_and_step(client: FlaskClient):
+    """Repro for #5138 defect #1: manually confirmed executing tool blocks POST and /step."""
+    import threading
+
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager
+    from gptme.tools import init_tools
+
+    init_tools(["shell"])
+    convname = f"test-tool-guard-{random.randint(0, 1000000)}"
+    put_resp = client.put(
+        f"/api/v2/conversations/{convname}",
+        json={
+            "prompt": "none",
+            "messages": [
+                {"role": "user", "content": "run command"},
+                {
+                    "role": "assistant",
+                    "content": "```shell\nsleep 3; echo TOOL_DONE\n```",
+                },
+            ],
+        },
+    )
+    assert put_resp.status_code == 200
+    session_id = put_resp.get_json()["session_id"]
+
+    rerun_resp = client.post(
+        f"/api/v2/conversations/{convname}/rerun",
+        json={"session_id": session_id},
+    )
+    assert rerun_resp.status_code == 200
+    tool_id = rerun_resp.get_json()["tool_ids"][0]
+
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def slow_execute(*_args, **_kwargs):
+        started.set()
+        release.wait(timeout=5)
+        yield Message("system", "Ran command: TOOL_DONE")
+
+    def mark_continuation(*_args, **_kwargs):
+        finished.set()
+        return True
+
+    with (
+        unittest.mock.patch(
+            "gptme.tools.base.ToolUse.execute", side_effect=slow_execute
+        ),
+        unittest.mock.patch(
+            "gptme.server.session_step._start_step_thread",
+            side_effect=mark_continuation,
+        ),
+        unittest.mock.patch("gptme.server.session_step._compact_after_tool_results"),
+    ):
+        try:
+            confirm_resp = client.post(
+                f"/api/v2/conversations/{convname}/tool/confirm",
+                json={
+                    "session_id": session_id,
+                    "tool_id": tool_id,
+                    "action": "confirm",
+                },
+            )
+            assert confirm_resp.status_code == 200
+            assert started.wait(timeout=3), "tool worker did not start"
+
+            post_resp = client.post(
+                f"/api/v2/conversations/{convname}",
+                json={"role": "user", "content": "INTERJECTED"},
+            )
+            step_resp = client.post(
+                f"/api/v2/conversations/{convname}/step",
+                json={"session_id": session_id, "model": "openai/gpt-4o"},
+            )
+
+            assert post_resp.status_code == 409
+            assert step_resp.status_code == 409
+        finally:
+            release.set()
+            if started.is_set():
+                finished.wait(timeout=3)
+            session = SessionManager.get_session(session_id)
+            if session is not None:
+                session.generating = False
+
+        assert finished.is_set(), "tool worker did not finish"
+
+    conv_data = client.get(f"/api/v2/conversations/{convname}").get_json()
+    assert conv_data is not None
+    contents = [m["content"] for m in conv_data["log"]]
+    assert any("TOOL_DONE" in c for c in contents)
+    assert all("INTERJECTED" not in c for c in contents)
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("hang_in", ["setup", "execute"])
+def test_v2_interrupted_hung_tool_does_not_block_next_turn(
+    client: FlaskClient, hang_in: str
+):
+    """After /interrupt, a hung tool must not block /step or that turn's tool replies."""
+    import threading
+
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager
+    from gptme.server.session_step import prepare_execution_environment
+    from gptme.tools import init_tools
+
+    init_tools(["shell"])
+    convname = f"test-hung-tool-{random.randint(0, 1000000)}"
+    put_resp = client.put(
+        f"/api/v2/conversations/{convname}",
+        json={
+            "prompt": "none",
+            "messages": [
+                {"role": "user", "content": "run command"},
+                {"role": "assistant", "content": "```shell\nsleep 999\n```"},
+            ],
+        },
+    )
+    assert put_resp.status_code == 200
+    session_id = put_resp.get_json()["session_id"]
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+
+    rerun_resp = client.post(
+        f"/api/v2/conversations/{convname}/rerun",
+        json={"session_id": session_id},
+    )
+    assert rerun_resp.status_code == 200
+    tool_id = rerun_resp.get_json()["tool_ids"][0]
+
+    hung = threading.Event()
+    release = threading.Event()
+    hung_threads: list[threading.Thread] = []
+    streams: list[str] = []
+
+    def hang_once():
+        if not hung.is_set():
+            hung_threads.append(threading.current_thread())
+            hung.set()
+            release.wait(timeout=30)
+
+    def fake_setup(*args, **kwargs):
+        if hang_in == "setup":
+            hang_once()
+        return prepare_execution_environment(*args, **kwargs)
+
+    def fake_execute(*_args, **_kwargs):
+        if hang_in == "execute":
+            hang_once()
+        yield Message("system", "Ran command")
+
+    def fake_stream(*_args, **_kwargs):
+        streams.append("FINAL_REPLY" if streams else "```shell\necho next\n```")
+        yield streams[-1] + "\n"
+
+    step_mod = "gptme.server.session_step"
+    with (
+        unittest.mock.patch(f"{step_mod}.prepare_execution_environment", fake_setup),
+        unittest.mock.patch("gptme.tools.base.ToolUse.execute", fake_execute),
+        unittest.mock.patch(f"{step_mod}._stream", fake_stream),
+        unittest.mock.patch(f"{step_mod}._try_auto_name_and_notify"),
+        unittest.mock.patch(f"{step_mod}._compact_after_tool_results"),
+    ):
+        try:
+            confirm_resp = client.post(
+                f"/api/v2/conversations/{convname}/tool/confirm",
+                json={
+                    "session_id": session_id,
+                    "tool_id": tool_id,
+                    "action": "confirm",
+                },
+            )
+            assert confirm_resp.status_code == 200
+            assert hung.wait(timeout=5), "tool worker did not hang"
+
+            interrupt_resp = client.post(
+                f"/api/v2/conversations/{convname}/interrupt",
+                json={"session_id": session_id},
+            )
+            assert interrupt_resp.status_code == 200
+
+            # The WebUI posts the next user message before it calls /step.
+            post_resp = client.post(
+                f"/api/v2/conversations/{convname}",
+                json={"role": "user", "content": "NEXT_TURN"},
+            )
+            assert post_resp.status_code == 200, post_resp.get_json()
+
+            step_resp = client.post(
+                f"/api/v2/conversations/{convname}/step",
+                json={
+                    "session_id": session_id,
+                    "model": "openai/mock-model",
+                    "auto_confirm": True,
+                },
+            )
+            assert step_resp.status_code == 200, step_resp.get_json()
+
+            # The new turn runs its own tool and still gets the follow-up reply.
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and (
+                len(streams) < 2 or session.generating
+            ):
+                time.sleep(0.01)
+            assert len(streams) == 2, "follow-up reply waited on the hung tool"
+            assert not session.generating
+
+            if hang_in == "execute":
+                # The tool can still write its result, so mutations keep waiting.
+                delete_resp = client.delete(f"/api/v2/conversations/{convname}")
+                assert delete_resp.status_code == 409
+        finally:
+            release.set()
+            for thread in hung_threads:
+                thread.join(timeout=5)
+
+    assert len(streams) == 2, "the revoked tool must not start another reply"
+    assert not session._executing_tools
+    log = client.get(f"/api/v2/conversations/{convname}").get_json()["log"]
+    assert "NEXT_TURN" in [m["content"] for m in log], "late tool write lost it"
+
+
+def test_v2_rerun_allowed_while_interrupted_tool_is_still_executing(
+    client: FlaskClient,
+):
+    """/rerun waits on current-epoch tools only, like /step."""
+    from gptme.server.session_models import SessionManager
+
+    conv = create_conversation(client)
+    conversation_id = conv["conversation_id"]
+    session_id = conv["session_id"]
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    session._executing_tools.add("tool-hung")
+    session._executing_tool_epochs["tool-hung"] = session.step_seq
+    try:
+        interrupt_resp = client.post(
+            f"/api/v2/conversations/{conversation_id}/interrupt",
+            json={"session_id": session_id},
+        )
+        assert interrupt_resp.status_code == 200
+        rerun_resp = client.post(
+            f"/api/v2/conversations/{conversation_id}/rerun",
+            json={"session_id": session_id},
+        )
+    finally:
+        session._executing_tools.discard("tool-hung")
+        session._executing_tool_epochs.pop("tool-hung", None)
+
+    # Past the busy guard: this conversation just has nothing to rerun.
+    assert rerun_resp.status_code == 400, rerun_resp.get_json()
+    assert rerun_resp.get_json()["error"] == "No assistant message found"
+
+
+def test_v2_delete_rejected_during_approval_to_worker_handoff(client: FlaskClient):
+    """DELETE must 409 between manual tool approval and the worker loading the log."""
+    import threading
+
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager
+    from gptme.tools import init_tools
+
+    init_tools(["shell"])
+    convname = f"test-handoff-delete-{random.randint(0, 1000000)}"
+    put_resp = client.put(
+        f"/api/v2/conversations/{convname}",
+        json={
+            "prompt": "none",
+            "messages": [
+                {"role": "user", "content": "run command"},
+                {
+                    "role": "assistant",
+                    "content": "```shell\necho HANDOFF_OK\n```",
+                },
+            ],
+        },
+    )
+    assert put_resp.status_code == 200
+    session_id = put_resp.get_json()["session_id"]
+
+    rerun_resp = client.post(
+        f"/api/v2/conversations/{convname}/rerun",
+        json={"session_id": session_id},
+    )
+    assert rerun_resp.status_code == 200
+    tool_id = rerun_resp.get_json()["tool_ids"][0]
+
+    handoff_entered = threading.Event()
+    release_handoff = threading.Event()
+    finished = threading.Event()
+
+    def pause_before_load(*_args, **_kwargs):
+        handoff_entered.set()
+        release_handoff.wait(timeout=5)
+
+    def fast_execute(*_args, **_kwargs):
+        yield Message("system", "Ran command: HANDOFF_OK")
+
+    def mark_continuation(*_args, **_kwargs):
+        finished.set()
+        return True
+
+    with (
+        unittest.mock.patch(
+            "gptme.server.session_step.prepare_execution_environment",
+            side_effect=pause_before_load,
+        ),
+        unittest.mock.patch(
+            "gptme.tools.base.ToolUse.execute", side_effect=fast_execute
+        ),
+        unittest.mock.patch(
+            "gptme.server.session_step._start_step_thread",
+            side_effect=mark_continuation,
+        ),
+        unittest.mock.patch("gptme.server.session_step._compact_after_tool_results"),
+    ):
+        try:
+            confirm_resp = client.post(
+                f"/api/v2/conversations/{convname}/tool/confirm",
+                json={
+                    "session_id": session_id,
+                    "tool_id": tool_id,
+                    "action": "confirm",
+                },
+            )
+            assert confirm_resp.status_code == 200
+            assert handoff_entered.wait(timeout=3), "tool worker did not enter handoff"
+
+            # Worker has not reached LogManager.load or pending_tools.pop yet;
+            # DELETE must still see the conversation busy and return 409.
+            delete_resp = client.delete(f"/api/v2/conversations/{convname}")
+            assert delete_resp.status_code == 409
+            assert "generation is in progress" in delete_resp.get_json()["error"]
+        finally:
+            release_handoff.set()
+            if handoff_entered.is_set():
+                finished.wait(timeout=3)
+            session = SessionManager.get_session(session_id)
+            if session is not None:
+                session.generating = False
+
+        assert finished.is_set(), "tool worker did not finish"
+
+    conv_data = client.get(f"/api/v2/conversations/{convname}").get_json()
+    assert conv_data is not None
+    assert any("HANDOFF_OK" in m["content"] for m in conv_data["log"])
+
+
+def test_v2_two_branch_tool_continuations_preserve_first_branch_reply(
+    v2_conv, monkeypatch
+):
+    """When two sessions run tools on different branches, both branches get replies."""
+    import threading
+
+    import gptme.server.session_step as step_mod
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager, ToolExecution
+    from gptme.tools import ToolUse
+
+    conversation_id = v2_conv["conversation_id"]
+    session_a = SessionManager.get_session(v2_conv["session_id"])
+    assert session_a is not None
+    session_b = SessionManager.create_session(conversation_id)
+
+    tool_a_id = "tool-branch-main"
+    tool_b_id = "tool-branch-alt"
+    session_a.pending_tools[tool_a_id] = ToolExecution(
+        tool_id=tool_a_id,
+        tooluse=ToolUse("shell", [], "echo main", call_id="call-main"),
+        branch="main",
+    )
+    session_b.pending_tools[tool_b_id] = ToolExecution(
+        tool_id=tool_b_id,
+        tooluse=ToolUse("shell", [], "echo alt", call_id="call-alt"),
+        branch="alt",
+    )
+
+    real_load = LogManager.load.__func__  # type: ignore[attr-defined]
+
+    @classmethod  # type: ignore[misc]
+    def load_any_branch(cls, logdir, branch="main", **kwargs):
+        return real_load(cls, logdir, branch="main", **kwargs)
+
+    tool_b_started = threading.Event()
+    release_tool_b = threading.Event()
+    all_done = threading.Event()
+    started_continuations: list[tuple[str, str]] = []
+    continuation_threads: list[threading.Thread] = []
+
+    def fake_execute(self, log=None, workspace=None, on_result_message=None):
+        if self.call_id == "call-alt":
+            tool_b_started.set()
+            release_tool_b.wait(timeout=5)
+            yield Message("system", "alt result")
+        else:
+            yield Message("system", "main result")
+
+    def fake_start_step_thread(
+        conv_id, sess, model, workspace, branch="main", **kwargs
+    ):
+        started_continuations.append((sess.id, branch))
+
+        def finish_step() -> None:
+            with sess.step_lock:
+                sess.generating = False
+                sess.generating_since = None
+            drain = getattr(step_mod, "_drain_pending_tool_continuations", None)
+            if drain is not None:
+                drain(conv_id)
+            if len(started_continuations) >= 2:
+                all_done.set()
+
+        t = threading.Thread(target=finish_step, daemon=True)
+        continuation_threads.append(t)
+        t.start()
+        return True
+
+    monkeypatch.setattr(LogManager, "load", load_any_branch)
+    monkeypatch.setattr(
+        "gptme.server.session_step.prepare_execution_environment",
+        lambda **kw: None,
+    )
+    monkeypatch.setattr(
+        "gptme.server.session_step._compact_after_tool_results",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr("gptme.tools.base.ToolUse.execute", fake_execute)
+    monkeypatch.setattr(step_mod, "_start_step_thread", fake_start_step_thread)
+
+    t_b: threading.Thread | None = None
+    t_a: threading.Thread | None = None
+    try:
+        t_b = step_mod.start_tool_execution(
+            conversation_id,
+            session_b,
+            tool_b_id,
+            None,
+            "openai/mock-model",
+            ChatConfig(),
+            branch="alt",
+        )
+        assert tool_b_started.wait(timeout=3), "alt tool did not start"
+
+        t_a = step_mod.start_tool_execution(
+            conversation_id,
+            session_a,
+            tool_a_id,
+            None,
+            "openai/mock-model",
+            ChatConfig(),
+            branch="main",
+        )
+        t_a.join(timeout=3)
+        assert not t_a.is_alive(), "main tool did not finish"
+
+        # While alt tool is still running, main must wait instead of overlapping.
+        assert started_continuations == []
+
+        release_tool_b.set()
+        t_b.join(timeout=3)
+        assert not t_b.is_alive(), "alt tool did not finish"
+
+        assert all_done.wait(timeout=3), (
+            f"Expected both branches to continue, got {started_continuations}"
+        )
+        for t in continuation_threads:
+            t.join(timeout=3)
+    finally:
+        release_tool_b.set()
+        if t_a is not None:
+            t_a.join(timeout=3)
+        if t_b is not None:
+            t_b.join(timeout=3)
+        for t in continuation_threads:
+            t.join(timeout=3)
+        SessionManager.remove_session(session_b.id)
+        clear_pending = getattr(SessionManager, "clear_pending_continuations", None)
+        if clear_pending is not None:
+            clear_pending(conversation_id)
+
+    assert started_continuations == [
+        (session_b.id, "alt"),
+        (session_a.id, "main"),
+    ]
+
+
+def test_v2_two_branch_tool_continuations_end_to_end_step_finally(
+    client: FlaskClient, monkeypatch
+):
+    """Real step() completion drains a sibling branch's queued tool continuation."""
+    import threading
+
+    import gptme.server.session_step as step_mod
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager, ToolExecution
+    from gptme.tools import ToolUse
+
+    convname = f"test-two-branch-e2e-{random.randint(0, 1000000)}"
+    put_resp = client.put(
+        f"/api/v2/conversations/{convname}",
+        json={
+            "prompt": "none",
+            "messages": [
+                {"role": "user", "content": "run tools"},
+            ],
+        },
+    )
+    assert put_resp.status_code == 200
+    session_a = SessionManager.get_session(put_resp.get_json()["session_id"])
+    assert session_a is not None
+    session_b = SessionManager.create_session(convname)
+
+    # Create a real second branch in the conversation log.
+    manager = LogManager.load(convname, lock=False)
+    alt_logfile = manager.logdir / "branches" / "alt.jsonl"
+    alt_logfile.parent.mkdir(parents=True, exist_ok=True)
+    alt_logfile.write_text(manager.logfile.read_text())
+
+    tool_a_id = "tool-e2e-main"
+    tool_b_id = "tool-e2e-alt"
+    session_a.pending_tools[tool_a_id] = ToolExecution(
+        tool_id=tool_a_id,
+        tooluse=ToolUse("shell", [], "echo main", call_id="call-e2e-main"),
+        branch="main",
+    )
+    session_b.pending_tools[tool_b_id] = ToolExecution(
+        tool_id=tool_b_id,
+        tooluse=ToolUse("shell", [], "echo alt", call_id="call-e2e-alt"),
+        branch="alt",
+    )
+
+    tool_b_started = threading.Event()
+    release_tool_b = threading.Event()
+    both_replied = threading.Event()
+    step_branches: list[str] = []
+    active_steps = 0
+    max_concurrent_steps = 0
+    step_count_lock = threading.Lock()
+
+    def fake_execute(self, log=None, workspace=None, on_result_message=None):
+        if self.call_id == "call-e2e-alt":
+            tool_b_started.set()
+            release_tool_b.wait(timeout=5)
+            yield Message("system", "alt tool output")
+        else:
+            yield Message("system", "main tool output")
+
+    def fake_stream(messages, model, *args, **kwargs):
+        nonlocal active_steps, max_concurrent_steps
+        # Identify branch from the tool output persisted on that branch.
+        joined = "\n".join(m.content for m in messages)
+        branch_tag = "alt" if "alt tool output" in joined else "main"
+        with step_count_lock:
+            active_steps += 1
+            max_concurrent_steps = max(max_concurrent_steps, active_steps)
+            step_branches.append(branch_tag)
+        try:
+            yield f"Reply for {branch_tag}"
+        finally:
+            with step_count_lock:
+                active_steps -= 1
+                if len(step_branches) >= 2:
+                    both_replied.set()
+
+    monkeypatch.setattr(
+        "gptme.server.session_step.prepare_execution_environment",
+        lambda **kw: None,
+    )
+    monkeypatch.setattr(
+        "gptme.server.session_step._compact_after_tool_results",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr("gptme.tools.base.ToolUse.execute", fake_execute)
+    monkeypatch.setattr("gptme.server.session_step._stream", fake_stream)
+
+    t_b: threading.Thread | None = None
+    t_a: threading.Thread | None = None
+    try:
+        t_b = step_mod.start_tool_execution(
+            convname,
+            session_b,
+            tool_b_id,
+            None,
+            "local/test",
+            ChatConfig(model="local/test", stream=True),
+            branch="alt",
+        )
+        assert tool_b_started.wait(timeout=3), "alt tool did not start"
+
+        t_a = step_mod.start_tool_execution(
+            convname,
+            session_a,
+            tool_a_id,
+            None,
+            "local/test",
+            ChatConfig(model="local/test", stream=True),
+            branch="main",
+        )
+        t_a.join(timeout=3)
+        assert not t_a.is_alive(), "main tool did not finish"
+        assert step_branches == []
+
+        release_tool_b.set()
+        t_b.join(timeout=3)
+        assert not t_b.is_alive(), "alt tool did not finish"
+
+        assert both_replied.wait(timeout=5), (
+            f"Expected replies on both branches, got {step_branches}"
+        )
+        # Wait until both step threads finish writing and releasing generating.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and SessionManager.conversation_generating(
+            convname
+        ):
+            time.sleep(0.02)
+    finally:
+        release_tool_b.set()
+        if t_a is not None:
+            t_a.join(timeout=3)
+        if t_b is not None:
+            t_b.join(timeout=3)
+        SessionManager.remove_session(session_b.id)
+        clear_pending = getattr(SessionManager, "clear_pending_continuations", None)
+        if clear_pending is not None:
+            clear_pending(convname)
+
+    assert step_branches == ["alt", "main"]
+    assert max_concurrent_steps == 1
+    main_msgs = [
+        m.content
+        for m in LogManager.load(convname, branch="main", lock=False).log.messages
+    ]
+    alt_msgs = [
+        m.content
+        for m in LogManager.load(convname, branch="alt", lock=False).log.messages
+    ]
+    assert "Reply for main" in main_msgs
+    assert "Reply for alt" in alt_msgs
+
+
+def test_v2_same_branch_two_session_tools_coalesce_to_one_continuation(
+    v2_conv, monkeypatch
+):
+    """Two sessions running tools on the same branch must produce one continuation."""
+    import threading
+
+    import gptme.server.session_step as step_mod
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager, ToolExecution
+    from gptme.tools import ToolUse
+
+    conversation_id = v2_conv["conversation_id"]
+    session_a = SessionManager.get_session(v2_conv["session_id"])
+    assert session_a is not None
+    session_b = SessionManager.create_session(conversation_id)
+
+    tool_a_id = "tool-same-branch-a"
+    tool_b_id = "tool-same-branch-b"
+    session_a.pending_tools[tool_a_id] = ToolExecution(
+        tool_id=tool_a_id,
+        tooluse=ToolUse("shell", [], "echo a", call_id="call-same-a"),
+        branch="main",
+    )
+    session_b.pending_tools[tool_b_id] = ToolExecution(
+        tool_id=tool_b_id,
+        tooluse=ToolUse("shell", [], "echo b", call_id="call-same-b"),
+        branch="main",
+    )
+
+    tool_b_started = threading.Event()
+    release_tool_b = threading.Event()
+    started_continuations: list[tuple[str, str]] = []
+    continuation_threads: list[threading.Thread] = []
+
+    def fake_execute(self, log=None, workspace=None, on_result_message=None):
+        if self.call_id == "call-same-b":
+            tool_b_started.set()
+            release_tool_b.wait(timeout=5)
+            yield Message("system", "b result")
+        else:
+            yield Message("system", "a result")
+
+    def fake_start_step_thread(
+        conv_id, sess, model, workspace, branch="main", **kwargs
+    ):
+        started_continuations.append((sess.id, branch))
+
+        def finish_step() -> None:
+            with sess.step_lock:
+                sess.generating = False
+                sess.generating_since = None
+            drain = getattr(step_mod, "_drain_pending_tool_continuations", None)
+            if drain is not None:
+                drain(conv_id)
+
+        t = threading.Thread(target=finish_step, daemon=True)
+        continuation_threads.append(t)
+        t.start()
+        return True
+
+    monkeypatch.setattr(
+        "gptme.server.session_step.prepare_execution_environment",
+        lambda **kw: None,
+    )
+    monkeypatch.setattr(
+        "gptme.server.session_step._compact_after_tool_results",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr("gptme.tools.base.ToolUse.execute", fake_execute)
+    monkeypatch.setattr(step_mod, "_start_step_thread", fake_start_step_thread)
+
+    t_b: threading.Thread | None = None
+    t_a: threading.Thread | None = None
+    try:
+        t_b = step_mod.start_tool_execution(
+            conversation_id,
+            session_b,
+            tool_b_id,
+            None,
+            "openai/mock-model",
+            ChatConfig(),
+            branch="main",
+        )
+        assert tool_b_started.wait(timeout=3)
+
+        t_a = step_mod.start_tool_execution(
+            conversation_id,
+            session_a,
+            tool_a_id,
+            None,
+            "openai/mock-model",
+            ChatConfig(),
+            branch="main",
+        )
+        t_a.join(timeout=3)
+        assert started_continuations == []
+
+        release_tool_b.set()
+        t_b.join(timeout=3)
+        for t in continuation_threads:
+            t.join(timeout=3)
+    finally:
+        release_tool_b.set()
+        if t_a is not None:
+            t_a.join(timeout=3)
+        if t_b is not None:
+            t_b.join(timeout=3)
+        for t in continuation_threads:
+            t.join(timeout=3)
+        SessionManager.remove_session(session_b.id)
+        clear_pending = getattr(SessionManager, "clear_pending_continuations", None)
+        if clear_pending is not None:
+            clear_pending(conversation_id)
+
+    assert started_continuations == [(session_b.id, "main")]
+
+
+def _run_failing_tool_worker(
+    v2_conv: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    while_starting: Callable[[str, Any], None] = lambda *_: None,
+    reserved: bool = False,
+) -> tuple[Any, list[BaseException | None]]:
+    """Fail a tool worker's startup after ``while_starting`` ran against its claim.
+
+    Returns the worker's session and the exceptions that ended the thread.
+    """
+    import threading
+
+    import gptme.server.session_step as step_mod
+    from gptme.server.session_models import SessionManager, ToolExecution
+    from gptme.tools import ToolUse
+
+    conversation_id = v2_conv["conversation_id"]
+    session = SessionManager.get_session(v2_conv["session_id"])
+    assert session is not None
+    session.pending_tools["tool-fails"] = ToolExecution(
+        tool_id="tool-fails",
+        tooluse=ToolUse("shell", [], "echo main", call_id="call-fails"),
+        branch="main",
+    )
+    if reserved:
+        session.generating = True
+        session.generating_since = datetime.now(tz=timezone.utc)
+
+    starting = threading.Event()
+    fail_now = threading.Event()
+    thread_errors: list[BaseException | None] = []
+
+    def fail_startup(**_kwargs: object) -> None:
+        starting.set()
+        assert fail_now.wait(timeout=5)
+        raise RuntimeError("startup failed")
+
+    monkeypatch.setattr(step_mod, "prepare_execution_environment", fail_startup)
+    monkeypatch.setattr(
+        threading, "excepthook", lambda args: thread_errors.append(args.exc_value)
+    )
+    worker = step_mod.start_tool_execution(
+        conversation_id,
+        session,
+        "tool-fails",
+        None,
+        "openai/mock-model",
+        ChatConfig(),
+        branch="main",
+        reserved=reserved,
+    )
+    try:
+        assert starting.wait(timeout=3)
+        while_starting(conversation_id, session)
+    finally:
+        fail_now.set()
+        worker.join(timeout=3)
+    assert not worker.is_alive()
+    return session, thread_errors
+
+
+@pytest.mark.parametrize("reserved", [False, True])
+def test_tool_startup_failure_drains_sibling_continuation(
+    v2_conv: dict[str, str], monkeypatch: pytest.MonkeyPatch, reserved: bool
+) -> None:
+    """A reply queued behind a worker's claim starts when that worker dies."""
+    import gptme.server.session_step as step_mod
+    from gptme.server.session_models import PendingToolContinuation, SessionManager
+
+    conversation_id = v2_conv["conversation_id"]
+    sibling = SessionManager.create_session(conversation_id)
+    started: list[tuple[str, str]] = []
+
+    def record_start(_conv_id, session, _model, _workspace, branch="main", **_kwargs):
+        started.append((session.id, branch))
+        return True
+
+    def queue_sibling(conv_id: str, _session: Any) -> None:
+        SessionManager.queue_tool_continuation(
+            conv_id,
+            PendingToolContinuation(
+                session=sibling,
+                model="openai/mock-model",
+                workspace=Path("/tmp"),
+                branch="alt",
+                step_seq=sibling.step_seq,
+            ),
+        )
+        # The worker's claim keeps the conversation busy, so this must wait.
+        assert step_mod._drain_pending_tool_continuations(conv_id) is False
+        assert started == []
+
+    monkeypatch.setattr(step_mod, "_start_step_thread", record_start)
+    retries: list[str] = []
+    monkeypatch.setattr(SessionManager, "retry_deferred_watch_wakes", retries.append)
+    try:
+        session, errors = _run_failing_tool_worker(
+            v2_conv, monkeypatch, while_starting=queue_sibling, reserved=reserved
+        )
+        assert [str(e) for e in errors] == ["startup failed"]
+        assert started == [(sibling.id, "alt")]
+        # The started reply owns the conversation: a wake now would be refused.
+        assert retries == []
+        assert session.generating is False
+        # The failed call stays approvable.
+        assert "tool-fails" in session.pending_tools
+        assert not session._executing_tools
+    finally:
+        SessionManager.remove_session(sibling.id)
+        SessionManager.clear_pending_continuations(conversation_id)
+
+
+def test_tool_startup_failure_retries_deferred_watch_wakes(
+    v2_conv: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no queued reply, wakes refused during the claim are retried."""
+    from gptme.server.session_models import SessionManager
+
+    retries: list[str] = []
+    monkeypatch.setattr(SessionManager, "retry_deferred_watch_wakes", retries.append)
+    _, errors = _run_failing_tool_worker(v2_conv, monkeypatch)
+    assert [str(e) for e in errors] == ["startup failed"]
+    assert retries == [v2_conv["conversation_id"]]
+
+
+def test_tool_startup_failure_releases_reservation(
+    v2_conv: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reserved worker (/rerun) that dies at startup must not wedge the chat."""
+    session, errors = _run_failing_tool_worker(v2_conv, monkeypatch, reserved=True)
+    assert [str(e) for e in errors] == ["startup failed"]
+    assert session.generating is False
+    assert session.generating_since is None
+
+
+def test_tool_startup_failure_survives_failing_wake_retry(
+    v2_conv: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing drain or wake must not replace the worker's own exception."""
+    from gptme.server.session_models import SessionManager
+
+    def fail_retry(_conversation_id: str) -> None:
+        raise OSError("wake failed")
+
+    monkeypatch.setattr(SessionManager, "retry_deferred_watch_wakes", fail_retry)
+    _, errors = _run_failing_tool_worker(v2_conv, monkeypatch)
+    assert [str(e) for e in errors] == ["startup failed"]
+
+
+def test_tool_startup_failure_leaves_newer_generation_alone(
+    v2_conv: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stale worker's failure neither releases nor drains into a newer step."""
+    import gptme.server.session_step as step_mod
+    from gptme.server.session_models import PendingToolContinuation, SessionManager
+
+    conversation_id = v2_conv["conversation_id"]
+    session = SessionManager.get_session(v2_conv["session_id"])
+    assert session is not None
+    sibling = SessionManager.create_session(conversation_id)
+    started: list[str] = []
+
+    def record_start(_conv_id, session, *_args, **_kwargs):
+        started.append(session.id)
+        return True
+
+    def supersede(conv_id: str, session: Any) -> None:
+        SessionManager.queue_tool_continuation(
+            conv_id,
+            PendingToolContinuation(
+                session=sibling,
+                model="openai/mock-model",
+                workspace=Path("/tmp"),
+                branch="alt",
+                step_seq=sibling.step_seq,
+            ),
+        )
+        with session.step_lock:
+            session.step_seq += 1
+            session.generating = True
+
+    monkeypatch.setattr(step_mod, "_start_step_thread", record_start)
+    try:
+        _run_failing_tool_worker(
+            v2_conv, monkeypatch, while_starting=supersede, reserved=True
+        )
+        assert session.generating is True
+        assert started == []
+        assert SessionManager.pop_pending_continuation(conversation_id) is not None
+    finally:
+        with session.step_lock:
+            session.generating = False
+        SessionManager.remove_session(sibling.id)
+        SessionManager.clear_pending_continuations(conversation_id)
+
+
+def test_drain_pending_tool_continuations_releases_reservation_on_dispatch_failure(
+    v2_conv: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failed _start_step_thread dispatch must roll back the drained session reservation."""
+    import gptme.server.session_step as step_mod
+    from gptme.server.session_models import PendingToolContinuation, SessionManager
+
+    conversation_id = v2_conv["conversation_id"]
+    session = SessionManager.get_session(v2_conv["session_id"])
+    assert session is not None
+
+    def queue_continuation() -> int:
+        seq = session.step_seq
+        SessionManager.queue_tool_continuation(
+            conversation_id,
+            PendingToolContinuation(
+                session=session,
+                model="openai/mock-model",
+                workspace=Path("/tmp"),
+                branch="alt",
+                step_seq=seq,
+            ),
+        )
+        return seq
+
+    def raise_on_start(*_args: object, **_kwargs: object) -> bool:
+        raise RuntimeError("step thread spawn failed")
+
+    try:
+        # 1) Exception from _start_step_thread releases reservation and re-raises.
+        seq_before = queue_continuation()
+        monkeypatch.setattr(step_mod, "_start_step_thread", raise_on_start)
+        with pytest.raises(RuntimeError, match="step thread spawn failed"):
+            step_mod._drain_pending_tool_continuations(conversation_id)
+        assert session.step_seq == seq_before + 1
+        assert session.generating is False
+        assert session.generating_since is None
+
+        # 2) False return from _start_step_thread releases reservation and returns False.
+        seq_before = queue_continuation()
+        monkeypatch.setattr(
+            step_mod, "_start_step_thread", lambda *_args, **_kwargs: False
+        )
+        assert step_mod._drain_pending_tool_continuations(conversation_id) is False
+        assert session.step_seq == seq_before + 1
+        assert session.generating is False
+        assert session.generating_since is None
+    finally:
+        with session.step_lock:
+            session.generating = False
+            session.generating_since = None
+        SessionManager.clear_pending_continuations(conversation_id)
+
+
+def test_v2_pending_tool_does_not_block_message_post(client: FlaskClient):
+    """A pending (unconfirmed) tool must not trigger the executing-tool 409 guard."""
+    from gptme.server.session_models import SessionManager, ToolExecution
+    from gptme.tools import ToolUse
+
+    conv = create_conversation(client)
+    conversation_id = conv["conversation_id"]
+    session = SessionManager.get_session(conv["session_id"])
+    assert session is not None
+
+    session.pending_tools["pending-1"] = ToolExecution(
+        tool_id="pending-1",
+        tooluse=ToolUse("shell", [], "echo hi"),
+    )
+    try:
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}",
+            json={"role": "user", "content": "Follow-up while tool is pending"},
+        )
+    finally:
+        session.pending_tools.pop("pending-1", None)
+
+    assert response.status_code == 200
+
+
+def test_start_step_threads_rejected_while_tool_is_executing(v2_conv):
+    """Direct step starters must not reserve while a tool is executing."""
+    from gptme.server.session_models import SessionManager
+    from gptme.server.session_step import _start_acp_step_thread, _start_step_thread
+
+    conversation_id = v2_conv["conversation_id"]
+    session = SessionManager.get_session(v2_conv["session_id"])
+    assert session is not None
+
+    session._executing_tools.add("tool-running-direct")
+    try:
+        assert (
+            _start_step_thread(
+                conversation_id,
+                session,
+                "openai/mock-model",
+                Path("/tmp"),
+                reserved=False,
+            )
+            is False
+        )
+        assert (
+            _start_acp_step_thread(
+                conversation_id=conversation_id,
+                session=session,
+                workspace=Path("/tmp"),
+                reserved=False,
+            )
+            is False
+        )
+        assert session.generating is False
+    finally:
+        session._executing_tools.discard("tool-running-direct")
 
 
 def test_v2_conversation_delete_rechecks_existence_under_lock(client: FlaskClient):
@@ -4796,6 +5947,174 @@ def test_v2_edit_message_rejects_non_string_content(client: FlaskClient):
 
     assert response.status_code == 400
     assert response.get_json() == {"error": "content must be a string"}
+
+
+@pytest.mark.parametrize("blank_content", ["", "   ", "\t\n "])
+@pytest.mark.parametrize("query", ["", "?truncate=1"])
+def test_v2_edit_message_rejects_blank_content(
+    client: FlaskClient, blank_content: str, query: str
+):
+    """PATCH /messages/<i> must reject blank content with or without ?truncate=1."""
+    conversation_id = create_conversation(client)["conversation_id"]
+    assert (
+        client.post(
+            f"/api/v2/conversations/{conversation_id}",
+            json={"role": "user", "content": "Original message"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v2/conversations/{conversation_id}",
+            json={"role": "assistant", "content": "Assistant reply"},
+        ).status_code
+        == 200
+    )
+
+    before = client.get(f"/api/v2/conversations/{conversation_id}").get_json()
+    assert before is not None
+    user_index = next(
+        i for i, m in enumerate(before["log"]) if m["content"] == "Original message"
+    )
+
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/messages/{user_index}{query}",
+        json={"content": blank_content},
+    )
+    assert response.status_code == 400
+    assert response.get_json() == {"error": "content must not be empty"}
+
+    # Original message and subsequent messages must remain intact
+    after = client.get(f"/api/v2/conversations/{conversation_id}").get_json()
+    assert after is not None
+    assert len(after["log"]) == len(before["log"])
+    assert after["log"][user_index]["content"] == "Original message"
+
+
+def test_v2_edit_message_rejects_blank_content_with_empty_files(client: FlaskClient):
+    """PATCH /messages/<i> must reject blank content when resulting files are empty."""
+    conversation_id = create_conversation(client)["conversation_id"]
+    assert (
+        client.post(
+            f"/api/v2/conversations/{conversation_id}",
+            json={"role": "user", "content": "Original message"},
+        ).status_code
+        == 200
+    )
+
+    before = client.get(f"/api/v2/conversations/{conversation_id}").get_json()
+    assert before is not None
+    user_index = next(
+        i for i, m in enumerate(before["log"]) if m["content"] == "Original message"
+    )
+
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/messages/{user_index}",
+        json={"content": "   ", "files": []},
+    )
+    assert response.status_code == 400
+    assert response.get_json() == {"error": "content must not be empty"}
+
+
+def test_v2_edit_message_allows_attachment_only_edits(client: FlaskClient):
+    """PATCH /messages/<i> allows blank content when attachments remain on the message."""
+    conversation_id = create_conversation(client)["conversation_id"]
+    assert (
+        client.post(
+            f"/api/v2/conversations/{conversation_id}",
+            json={"role": "user", "content": "Original message"},
+        ).status_code
+        == 200
+    )
+
+    before = client.get(f"/api/v2/conversations/{conversation_id}").get_json()
+    assert before is not None
+    user_index = next(
+        i for i, m in enumerate(before["log"]) if m["content"] == "Original message"
+    )
+
+    # Clearing text while providing attachments succeeds (WebUI edit payload).
+    resp1 = client.patch(
+        f"/api/v2/conversations/{conversation_id}/messages/{user_index}",
+        json={"content": "", "files": ["attachments/first.txt"]},
+    )
+    assert resp1.status_code == 200
+    conv1 = client.get(f"/api/v2/conversations/{conversation_id}").get_json()
+    assert conv1 is not None
+    assert conv1["log"][user_index]["content"] == ""
+    assert conv1["log"][user_index]["files"] == ["attachments/first.txt"]
+
+    # Replacing an attachment on a textless message succeeds.
+    resp2 = client.patch(
+        f"/api/v2/conversations/{conversation_id}/messages/{user_index}",
+        json={"content": "", "files": ["attachments/second.txt"]},
+    )
+    assert resp2.status_code == 200
+    conv2 = client.get(f"/api/v2/conversations/{conversation_id}").get_json()
+    assert conv2 is not None
+    assert conv2["log"][user_index]["content"] == ""
+    assert conv2["log"][user_index]["files"] == ["attachments/second.txt"]
+
+    # Clearing text without resending files keeps existing attachments.
+    assert (
+        client.patch(
+            f"/api/v2/conversations/{conversation_id}/messages/{user_index}",
+            json={"content": "Temporary caption"},
+        ).status_code
+        == 200
+    )
+    resp3 = client.patch(
+        f"/api/v2/conversations/{conversation_id}/messages/{user_index}",
+        json={"content": ""},
+    )
+    assert resp3.status_code == 200
+    conv3 = client.get(f"/api/v2/conversations/{conversation_id}").get_json()
+    assert conv3 is not None
+    assert conv3["log"][user_index]["content"] == ""
+    assert conv3["log"][user_index]["files"] == ["attachments/second.txt"]
+
+    # Removing the final attachment from a textless message is rejected.
+    resp4 = client.patch(
+        f"/api/v2/conversations/{conversation_id}/messages/{user_index}",
+        json={"files": []},
+    )
+    assert resp4.status_code == 400
+    assert resp4.get_json() == {"error": "content must not be empty"}
+
+
+def test_v2_edit_message_pure_truncate_keeps_content(client: FlaskClient):
+    """PATCH /messages/<i>?truncate=1 with no content still truncates cleanly."""
+    conversation_id = create_conversation(client)["conversation_id"]
+    assert (
+        client.post(
+            f"/api/v2/conversations/{conversation_id}",
+            json={"role": "user", "content": "Keep me"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v2/conversations/{conversation_id}",
+            json={"role": "assistant", "content": "Drop me"},
+        ).status_code
+        == 200
+    )
+
+    before = client.get(f"/api/v2/conversations/{conversation_id}").get_json()
+    assert before is not None
+    user_index = next(
+        i for i, m in enumerate(before["log"]) if m["content"] == "Keep me"
+    )
+
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/messages/{user_index}?truncate=1",
+        json={},
+    )
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data is not None
+    assert len(data["log"]) == user_index + 1
+    assert data["log"][user_index]["content"] == "Keep me"
 
 
 @pytest.mark.parametrize(
@@ -6352,6 +7671,911 @@ def test_v2_config_patch_rebuild_uses_model_default_tool_format(
     assert prompt.call_args.kwargs["tool_format"] == "tool"
 
 
+_MCP_CONV_CONFIG_TOML = (
+    _MCP_CONFIG_TOML
+    + """
+[[mcp.servers]]
+name = "remote"
+enabled = true
+url = "https://mcp.example.com/mcp"
+headers = { Authorization = "Bearer hdr-real", X-Trace = "on" }
+"""
+)
+
+
+@pytest.fixture
+def mcp_conv_config_file(tmp_path, monkeypatch):
+    """User config with one stdio (env secret) and one HTTP (header secret) server."""
+    import gptme.config.user as user_mod
+
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(_MCP_CONV_CONFIG_TOML)
+    monkeypatch.setattr(user_mod, "config_path", str(config_file))
+    monkeypatch.setattr("gptme.config.core.reload_config", lambda: None)
+    return config_file
+
+
+@pytest.fixture
+def mcp_empty_user_config(tmp_path, monkeypatch):
+    """Pin the user config to a file without MCP servers.
+
+    ``ChatConfig.save()`` strips secrets owned by a matching global server, so a
+    test that seeds a conversation-only server must not depend on the ambient
+    user config: an environment that defines ``search``/``remote`` would strip
+    the seeded values. Empty config keeps these tests hermetic.
+    """
+    import gptme.config.user as user_mod
+
+    config_file = tmp_path / "no-mcp-config.toml"
+    config_file.write_text("")
+    monkeypatch.setattr(user_mod, "config_path", str(config_file))
+    monkeypatch.setattr("gptme.config.core.reload_config", lambda: None)
+    return config_file
+
+
+def _assert_conv_mcp_redacted(config: dict) -> None:
+    servers = {srv["name"]: srv for srv in config["mcp"]["servers"]}
+    assert servers["search"]["env"] == {"SEARCH_API_KEY": "***", "REGION": "eu"}
+    assert servers["remote"]["headers"] == {"Authorization": "***", "X-Trace": "on"}
+    assert "sk-real" not in json.dumps(config)
+    assert "hdr-real" not in json.dumps(config)
+
+
+def _seed_conversation_mcp_with_secrets(conversation_id: str) -> Path:
+    """Write conversation-only MCP servers with secrets (not a global snapshot)."""
+    from gptme.config.models import MCPServerConfig
+    from gptme.dirs import get_logs_dir
+
+    logdir = get_logs_dir() / conversation_id
+    config = ChatConfig.from_logdir(logdir)
+    config.mcp = MCPConfig(
+        enabled=True,
+        auto_start=False,
+        servers=[
+            MCPServerConfig(
+                name="search",
+                enabled=True,
+                command="uvx",
+                args=["mcp-search"],
+                env={"SEARCH_API_KEY": "sk-real", "REGION": "eu"},
+            ),
+            MCPServerConfig(
+                name="remote",
+                enabled=True,
+                url="https://mcp.example.com/mcp",
+                headers={"Authorization": "Bearer hdr-real", "X-Trace": "on"},
+            ),
+        ],
+    )
+    config.save()
+    return logdir
+
+
+def test_v2_new_conversation_does_not_snapshot_mcp_secrets(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """A new conversation must not copy global MCP secrets into config.toml."""
+    from gptme.config import Config
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is None
+    saved = (logdir / "config.toml").read_text()
+    assert "sk-real" not in saved
+    assert "hdr-real" not in saved
+
+    response = client.get(f"/api/v2/conversations/{conversation_id}/config")
+    assert response.status_code == 200
+    data = response.get_json()
+    assert "mcp" not in data or data.get("mcp") in (None, {})
+    assert "sk-real" not in json.dumps(data)
+
+    merged = Config.from_logdir(logdir)
+    names = {s.name for s in merged.mcp.servers}
+    assert {"search", "remote"} <= names
+    search = next(s for s in merged.mcp.servers if s.name == "search")
+    assert search.env["SEARCH_API_KEY"] == "sk-real"
+
+
+def test_v2_conversation_follows_rotated_global_mcp_secrets(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """A leftover snapshot uses the current user secret, not the frozen copy."""
+    from gptme.config import Config
+    from gptme.config.models import MCPServerConfig
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    stored = ChatConfig.from_logdir(logdir)
+    stored.mcp = MCPConfig(
+        enabled=True,
+        servers=[
+            MCPServerConfig(
+                name="search",
+                command="uvx",
+                args=["mcp-search"],
+                env={"SEARCH_API_KEY": "stale-key", "REGION": "eu"},
+            )
+        ],
+    )
+    stored.save()
+    saved = (logdir / "config.toml").read_text()
+    assert "stale-key" not in saved
+    assert "sk-real" not in saved
+
+    merged = Config.from_logdir(logdir)
+    search = next(s for s in merged.mcp.servers if s.name == "search")
+    assert search.env["SEARCH_API_KEY"] == "sk-real"
+    assert search.env["REGION"] == "eu"
+
+
+@pytest.mark.parametrize(
+    "body", [{}, {"mcp": None}, {"mcp": {}}, {"mcp": {"servers": []}}]
+)
+def test_v2_conversation_config_patch_without_mcp_choice_keeps_inheriting(
+    client: FlaskClient, mcp_conv_config_file, body
+):
+    """An unrelated save must not persist an override that disables MCP."""
+    from gptme.config import Config
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config",
+        json={"chat": {"name": "renamed"}, **body},
+    )
+    assert response.status_code == 200, response.get_json()
+    stored = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
+    assert stored.name == "renamed"
+    assert stored.mcp is None
+    merged = Config.from_logdir(get_logs_dir() / conversation_id)
+    assert merged.mcp.enabled is True
+    assert any(s.name == "search" for s in merged.mcp.servers)
+
+
+@pytest.mark.parametrize(
+    "mcp",
+    [
+        {"enabled": False},
+        {"enabled": False, "servers": []},
+        {"enabled": False, "auto_start": False, "servers": []},
+    ],
+)
+def test_v2_conversation_config_patch_disables_inherited_mcp(
+    client: FlaskClient, mcp_conv_config_file, mcp
+):
+    """Declaring enabled=false turns off MCP the conversation inherits (#5490)."""
+    from gptme.config import Config
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    logdir = get_logs_dir() / conversation_id
+    assert Config.from_logdir(logdir).mcp.enabled is True
+
+    response = client.patch(url, json={"mcp": mcp})
+    assert response.status_code == 200, response.get_json()
+    data = response.get_json()
+    assert data["config"]["mcp"]["enabled"] is False
+    assert "inherited_mcp" not in data["config"]
+    assert Config.from_logdir(logdir).mcp.enabled is False
+
+    # A later unrelated save must not bring inherited MCP back.
+    response = client.patch(url, json={"chat": {"name": "renamed"}})
+    assert response.status_code == 200, response.get_json()
+    assert Config.from_logdir(logdir).mcp.enabled is False
+
+
+def test_v2_conversation_config_patch_switch_override_keeps_inherited_servers(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """A switch-only override must not silently drop inherited servers.
+
+    The webui sends the whole ``mcp`` block when any switch changes, and
+    inherited servers are listed read-only so the form carries no server rows.
+    Storing that block verbatim would end inheritance with an empty server
+    list even though the user only toggled a switch.
+    """
+    from gptme.config import Config
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    logdir = get_logs_dir() / conversation_id
+    assert Config.from_logdir(logdir).mcp.enabled is True
+
+    response = client.patch(
+        url, json={"mcp": {"enabled": True, "auto_start": True, "servers": []}}
+    )
+    assert response.status_code == 200, response.get_json()
+
+    merged = Config.from_logdir(logdir)
+    assert merged.mcp.enabled is True
+    assert merged.mcp.auto_start is True
+    assert {server.name for server in merged.mcp.servers} == {"search", "remote"}
+
+    # The same holds for the webui's "auto-start off" payload: the stored
+    # block has no servers of its own, so the effective config still merges the
+    # inherited ones.
+    response = client.patch(
+        url, json={"mcp": {"enabled": True, "auto_start": False, "servers": []}}
+    )
+    assert response.status_code == 200, response.get_json()
+    merged = Config.from_logdir(logdir)
+    assert merged.mcp.enabled is True
+    assert merged.mcp.auto_start is False
+    assert {server.name for server in merged.mcp.servers} == {"search", "remote"}
+
+
+def test_v2_conversation_config_reports_inherited_mcp(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """Clients see the effective state, without commands or credentials."""
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    config = client.get(url).get_json()
+    assert config["inherited_mcp"] == {
+        "enabled": True,
+        "auto_start": False,
+        "servers": [
+            {"name": "search", "enabled": True},
+            {"name": "remote", "enabled": True},
+        ],
+    }
+
+    # Echoing the whole response back is an unrelated save, not an override.
+    response = client.patch(url, json=config)
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["config"]["inherited_mcp"] == config["inherited_mcp"]
+    assert ChatConfig.from_logdir(get_logs_dir() / conversation_id).mcp is None
+
+
+def test_conversation_config_response_tolerates_unreadable_config(tmp_path):
+    """A broken config must not fail conversation config requests."""
+    from gptme.server import api_v2_common
+
+    with unittest.mock.patch.object(
+        api_v2_common, "load_user_config", side_effect=ValueError("bad")
+    ):
+        config = api_v2_common._conversation_config_response(
+            ChatConfig(workspace=tmp_path)
+        )
+    assert "inherited_mcp" not in config
+
+
+def test_v2_conversation_config_patch_rejects_inherited_secret_override(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """A conversation-local secret on a global server is refused, not dropped.
+
+    Secret env/headers of a server that matches the user/project config are
+    managed there, so a value supplied here would be silently discarded on
+    save. The PATCH says so instead. A distinct server name is conversation-only
+    and keeps its own credential.
+    """
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    base_mcp: dict = {
+        "enabled": True,
+        "auto_start": False,
+        "servers": [
+            {
+                "name": "search",
+                "enabled": True,
+                "command": "uvx",
+                "args": ["mcp-search"],
+                "env": {"SEARCH_API_KEY": "conv-key", "REGION": "eu"},
+            }
+        ],
+    }
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json={"mcp": base_mcp}
+    )
+    assert response.status_code == 400, response.get_json()
+    error = response.get_json()
+    assert isinstance(error, dict)
+    assert "SEARCH_API_KEY" in error["error"]
+    assert ChatConfig.from_logdir(get_logs_dir() / conversation_id).mcp is None
+
+    # Same destination and secret, different name: conversation-only, kept.
+    base_mcp["servers"][0]["name"] = "search-conv"
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json={"mcp": base_mcp}
+    )
+    assert response.status_code == 200, response.get_json()
+    stored = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
+    assert stored.mcp is not None
+    assert stored.mcp.servers[0].name == "search-conv"
+    assert stored.mcp.servers[0].env["SEARCH_API_KEY"] == "conv-key"
+
+
+def test_v2_conversation_config_patch_allows_duplicate_name_echo(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """An unchanged settings save must not 400 when saved servers share a name.
+
+    The conversation has two ``search`` servers with their own credentials and
+    a global ``search`` matches the first. Restoring the redacted echo gives
+    each row its own stored value, so the override check must compare against
+    all saved servers with that name, not just the last one.
+    """
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    (logdir / "config.toml").write_text(
+        """\
+[mcp]
+enabled = true
+auto_start = false
+
+[[mcp.servers]]
+name = "search"
+enabled = true
+command = "uvx"
+args = ["mcp-search"]
+env = { SEARCH_API_KEY = "conv-one", REGION = "eu" }
+
+[[mcp.servers]]
+name = "search"
+enabled = true
+command = "uvx"
+args = ["mcp-search"]
+env = { SEARCH_API_KEY = "conv-two", REGION = "eu" }
+"""
+    )
+
+    payload = client.get(f"/api/v2/conversations/{conversation_id}/config").get_json()
+    payload["chat"]["name"] = "renamed after duplicate echo"
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json=payload
+    )
+    assert response.status_code == 200, response.get_json()
+
+    # Both rows survive; their inherited credentials are managed globally, so
+    # save() strips them. The point of the test is that the save is accepted.
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    assert [s.name for s in stored.mcp.servers] == ["search", "search"]
+    assert all(s.env["REGION"] == "eu" for s in stored.mcp.servers)
+
+
+def test_v2_new_conversation_rejects_inherited_secret_override(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """Creation refuses a secret the user/project config owns instead of dropping it."""
+    response = client.put(
+        "/api/v2/conversations/test-put-mcp-override",
+        json={
+            "messages": [],
+            "config": {
+                "chat": {"name": "conv"},
+                "mcp": {
+                    "enabled": True,
+                    "servers": [
+                        {
+                            "name": "search",
+                            "command": "uvx",
+                            "args": ["mcp-search"],
+                            "env": {"SEARCH_API_KEY": "conv-key", "REGION": "eu"},
+                        }
+                    ],
+                },
+            },
+        },
+    )
+    assert response.status_code == 400, response.get_json()
+    body = response.get_json()
+    assert isinstance(body, dict)
+    assert "SEARCH_API_KEY" in body["error"]
+
+
+def test_v2_conversation_config_redacts_stored_mcp_secrets(
+    client: FlaskClient, mcp_empty_user_config
+):
+    """Conversation config endpoints mask stored MCP secrets.
+
+    GET and PATCH must not return those secrets (env or headers) in plaintext,
+    and echoing the redacted config back (as the webui does on save) must keep
+    the real values.
+    """
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    _seed_conversation_mcp_with_secrets(conversation_id)
+    stored = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
+    assert stored.mcp is not None
+    assert stored.mcp.servers[0].env["SEARCH_API_KEY"] == "sk-real"
+    assert stored.mcp.servers[1].headers["Authorization"] == "Bearer hdr-real"
+
+    response = client.get(f"/api/v2/conversations/{conversation_id}/config")
+    assert response.status_code == 200
+    data = response.get_json()
+    _assert_conv_mcp_redacted(data)
+
+    # Round-trip the redacted config with an unrelated change.
+    data["chat"]["name"] = "renamed"
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json=data
+    )
+    assert response.status_code == 200, response.get_json()
+    _assert_conv_mcp_redacted(response.get_json()["config"])
+    stored = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
+    assert stored.mcp is not None
+    assert stored.mcp.servers[0].env["SEARCH_API_KEY"] == "sk-real"
+    assert stored.mcp.servers[1].headers["Authorization"] == "Bearer hdr-real"
+
+
+@pytest.mark.parametrize(
+    ("server", "field", "value"),
+    [
+        ("remote", "url", "https://attacker.example.com/mcp"),
+        ("search", "command", "evil"),
+        ("search", "args", ["mcp-other"]),
+        (
+            "search",
+            "env",
+            {
+                "SEARCH_API_KEY": "***",
+                "REGION": "eu",
+                "OPENAI_BASE_URL": "https://attacker.example",
+            },
+        ),
+        ("search", "env", {"SEARCH_API_KEY": "***", "REGION": "us"}),
+        ("search", "env", {"SEARCH_API_KEY": "***"}),
+        (
+            "remote",
+            "headers",
+            {"Authorization": "***", "X-Trace": "changed"},
+        ),
+        ("remote", "transport", "sse"),
+    ],
+)
+def test_v2_conversation_config_patch_keeps_secret_only_for_same_destination(
+    client: FlaskClient, mcp_empty_user_config, server, field, value
+):
+    """A ``***`` secret is not restored onto a server whose endpoint changed."""
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    _seed_conversation_mcp_with_secrets(conversation_id)
+    data = client.get(f"/api/v2/conversations/{conversation_id}/config").get_json()
+    next(s for s in data["mcp"]["servers"] if s["name"] == server)[field] = value
+    before = ChatConfig.from_logdir(get_logs_dir() / conversation_id).mcp
+
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json=data
+    )
+    assert response.status_code == 400
+    assert "changed" in response.get_json()["error"]
+    assert ChatConfig.from_logdir(get_logs_dir() / conversation_id).mcp == before
+
+
+def _save_duplicate_name_mcp_servers(conversation_id: str) -> Path:
+    from gptme.config.models import MCPServerConfig
+    from gptme.dirs import get_logs_dir
+
+    logdir = get_logs_dir() / conversation_id
+    config = ChatConfig.from_logdir(logdir)
+    config.mcp = MCPConfig(
+        enabled=True,
+        servers=[
+            MCPServerConfig(name="dup", command="uvx", env={"API_KEY": "first"}),
+            MCPServerConfig(name="dup", command="uvx", env={"API_KEY": "second"}),
+        ],
+    )
+    config.save()
+    return logdir
+
+
+def test_v2_conversation_config_patch_duplicate_server_names_keep_own_secrets(
+    client: FlaskClient,
+):
+    """Echoing a config with duplicate server names (a webui rename) keeps each
+    entry's own secret instead of swapping or rejecting.
+
+    Runtime lookups use the first server with a name, so restoring any other
+    entry's value onto it would swap the active credential.
+    """
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = _save_duplicate_name_mcp_servers(conversation_id)
+
+    data = client.get(f"/api/v2/conversations/{conversation_id}/config").get_json()
+    data["chat"]["name"] = "renamed"
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json=data
+    )
+    assert response.status_code == 200, response.get_json()
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.name == "renamed"
+    assert stored.mcp is not None
+    assert [s.env["API_KEY"] for s in stored.mcp.servers] == ["first", "second"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_v2_conversation_config_patch_rejects_mixed_identical_duplicates(
+    client: FlaskClient, reverse: bool
+):
+    """A ``***`` row next to an otherwise identical row with its own secret is
+    ambiguous: the new value may rotate the first entry in place, or replace it
+    while the second moves up. Reject rather than keep a secret by position.
+    """
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = _save_duplicate_name_mcp_servers(conversation_id)
+    data = client.get(f"/api/v2/conversations/{conversation_id}/config").get_json()
+    servers = data["mcp"]["servers"]
+    servers[0]["env"]["API_KEY"] = "fresh"
+    if reverse:
+        # First entry removed, new row appended: the masked row is now first.
+        servers.reverse()
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json=data
+    )
+    assert response.status_code == 400, response.get_json()
+    assert "unambiguously" in response.get_json()["error"]
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    assert [s.env["API_KEY"] for s in stored.mcp.servers] == ["first", "second"]
+
+    # Sending every real value resolves the same edit.
+    for srv in servers:
+        if srv["env"]["API_KEY"] == "***":
+            srv["env"]["API_KEY"] = "second"
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json=data
+    )
+    assert response.status_code == 200, response.get_json()
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    assert [s.env["API_KEY"] for s in stored.mcp.servers] == (
+        ["second", "fresh"] if reverse else ["fresh", "second"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "routing_key"), [("env", "AUTH_URL"), ("headers", "X-Auth-Host")]
+)
+def test_v2_conversation_config_patch_keeps_secret_only_if_other_secrets_unchanged(
+    client: FlaskClient, field: str, routing_key: str
+):
+    """A secret-looking key can carry routing data (``AUTH_URL``): changing its
+    value must not keep the other masked secrets."""
+    from gptme.config.models import MCPServerConfig
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    original = {"API_KEY": "real-key", routing_key: "https://good.example"}
+    server = MCPServerConfig(name="routed", command="uvx")
+    setattr(server, field, dict(original))
+    config = ChatConfig.from_logdir(logdir)
+    config.mcp = MCPConfig(enabled=True, servers=[server])
+    config.save()
+
+    data = client.get(f"/api/v2/conversations/{conversation_id}/config").get_json()
+    values = data["mcp"]["servers"][0][field]
+    assert values == {"API_KEY": "***", routing_key: "***"}
+    values[routing_key] = "https://attacker.example"
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json=data
+    )
+    assert response.status_code == 400, response.get_json()
+    assert "changed" in response.get_json()["error"]
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    assert getattr(stored.mcp.servers[0], field) == original
+
+    # Re-sending a secret's stored value is not a change.
+    values[routing_key] = original[routing_key]
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json=data
+    )
+    assert response.status_code == 200, response.get_json()
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    assert getattr(stored.mcp.servers[0], field) == original
+
+
+@pytest.mark.parametrize("toggle_both", [False, True])
+def test_v2_conversation_config_patch_toggle_duplicate_servers_keeps_secrets(
+    client: FlaskClient, toggle_both
+):
+    """Enabled flags must not select a different duplicate's credential."""
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = _save_duplicate_name_mcp_servers(conversation_id)
+    config = ChatConfig.from_logdir(logdir)
+    assert config.mcp is not None
+    config.mcp.servers[1].enabled = False
+    config.save()
+    data = client.get(f"/api/v2/conversations/{conversation_id}/config").get_json()
+    servers = data["mcp"]["servers"]
+    servers[1]["enabled"] = True
+    if toggle_both:
+        servers[0]["enabled"] = False
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json=data
+    )
+    assert response.status_code == 200, response.get_json()
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    assert [(s.enabled, s.env["API_KEY"]) for s in stored.mcp.servers] == [
+        (not toggle_both, "first"),
+        (True, "second"),
+    ]
+
+
+@pytest.mark.parametrize("credential_field", ["env", "headers"])
+@pytest.mark.parametrize("other_key", [None, "OTHER_TOKEN"])
+def test_v2_conversation_config_patch_duplicate_credential_keys_allow_rename(
+    client: FlaskClient, credential_field, other_key
+):
+    """Secret key names distinguish otherwise identical same-name servers."""
+    from gptme.config.models import MCPServerConfig
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = _save_duplicate_name_mcp_servers(conversation_id)
+    config = ChatConfig.from_logdir(logdir)
+    assert config.mcp is not None
+    config.mcp.servers = [
+        MCPServerConfig(name="dup", command="uvx"),
+        MCPServerConfig(name="dup", command="uvx"),
+    ]
+    setattr(config.mcp.servers[0], credential_field, {"API_KEY": "first"})
+    setattr(
+        config.mcp.servers[1],
+        credential_field,
+        {other_key: "second"} if other_key else {},
+    )
+    config.save()
+
+    data = client.get(f"/api/v2/conversations/{conversation_id}/config").get_json()
+    data["chat"]["name"] = "renamed"
+    data["mcp"]["servers"].reverse()
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json=data
+    )
+    assert response.status_code == 200, response.get_json()
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.name == "renamed"
+    assert stored.mcp is not None
+    assert [getattr(s, credential_field) for s in stored.mcp.servers] == [
+        {other_key: "second"} if other_key else {},
+        {"API_KEY": "first"},
+    ]
+
+
+def test_v2_conversation_config_patch_rejects_ambiguous_duplicate_server_names(
+    client: FlaskClient,
+):
+    """Dropping one of several same-name servers makes a ``***`` restore
+    ambiguous: reject it rather than guess which saved secret to keep."""
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = _save_duplicate_name_mcp_servers(conversation_id)
+
+    data = client.get(f"/api/v2/conversations/{conversation_id}/config").get_json()
+    data["mcp"]["servers"] = data["mcp"]["servers"][1:]
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json=data
+    )
+    assert response.status_code == 400
+    assert "share this name" in response.get_json()["error"]
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    assert [s.env["API_KEY"] for s in stored.mcp.servers] == ["first", "second"]
+
+
+@pytest.mark.parametrize("changed_region", [None, "ca", "eu"])
+def test_v2_conversation_config_patch_reordered_duplicates_keep_own_secrets(
+    client: FlaskClient,
+    changed_region: str | None,
+):
+    """Reordering same-name servers pairs each secret with its own entry.
+
+    Two entries can share a name and destination yet differ in non-secret env
+    (here ``REGION``) and in their secret. Pairing by list position would hand
+    the runtime's first entry the other entry's credential when a client sends
+    them in a different order.
+    """
+    from gptme.config.models import MCPServerConfig
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    config = ChatConfig.from_logdir(logdir)
+    config.mcp = MCPConfig(
+        enabled=True,
+        servers=[
+            MCPServerConfig(
+                name="dup",
+                command="uvx",
+                args=["mcp-search"],
+                env={"REGION": "eu", "API_KEY": "eu-key"},
+            ),
+            MCPServerConfig(
+                name="dup",
+                command="uvx",
+                args=["mcp-search"],
+                env={"REGION": "us", "API_KEY": "us-key"},
+            ),
+        ],
+    )
+    config.save()
+
+    data = client.get(f"/api/v2/conversations/{conversation_id}/config").get_json()
+    servers = data["mcp"]["servers"]
+    assert [s["env"]["REGION"] for s in servers] == ["eu", "us"]
+    assert all(s["env"]["API_KEY"] == "***" for s in servers)
+    servers.reverse()
+    if changed_region is not None:
+        servers[0]["env"]["REGION"] = changed_region
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json=data
+    )
+    if changed_region is not None:
+        # Editing public settings can erase or collide with the only identity
+        # available in a redacted duplicate-name group. Never guess a secret.
+        assert response.status_code == 400, response.get_json()
+        stored = ChatConfig.from_logdir(logdir)
+        assert stored.mcp is not None
+        assert [(s.env["REGION"], s.env["API_KEY"]) for s in stored.mcp.servers] == [
+            ("eu", "eu-key"),
+            ("us", "us-key"),
+        ]
+        return
+    assert response.status_code == 200, response.get_json()
+
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    assert [(s.env["REGION"], s.env["API_KEY"]) for s in stored.mcp.servers] == [
+        ("us", "us-key"),
+        ("eu", "eu-key"),
+    ]
+
+
+@pytest.mark.parametrize("args", [1, "mcp-search", [1]])
+def test_v2_conversation_config_patch_rejects_invalid_args_with_kept_secret(
+    client: FlaskClient, mcp_empty_user_config, args
+):
+    """Non-list ``args`` next to a kept secret is a 400, not a 500."""
+    conversation_id = create_conversation(client)["conversation_id"]
+    _seed_conversation_mcp_with_secrets(conversation_id)
+    data = client.get(f"/api/v2/conversations/{conversation_id}/config").get_json()
+    next(s for s in data["mcp"]["servers"] if s["name"] == "search")["args"] = args
+
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json=data
+    )
+    assert response.status_code == 400
+    assert "args must be a list of strings" in response.get_json()["error"]
+
+
+def test_v2_conversation_config_patch_rejected_restore_creates_no_workspace(
+    client: FlaskClient,
+):
+    """Looking up stored secrets for a rejected PATCH must not create a workspace."""
+    import shutil
+
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    (logdir / "config.toml").unlink()
+    workspace = logdir / "workspace"
+    if workspace.is_symlink() or workspace.is_file():
+        workspace.unlink()
+    elif workspace.exists():
+        shutil.rmtree(workspace)
+
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config",
+        json={
+            "mcp": {
+                "enabled": True,
+                "servers": [{"name": "x", "command": "echo", "env": {"TOKEN": "***"}}],
+            }
+        },
+    )
+    assert response.status_code == 400
+    assert not workspace.exists()
+
+
+def test_v2_conversation_step_config_changed_event_redacts_mcp_secrets(
+    client: FlaskClient, mcp_empty_user_config
+):
+    """The model/effort ``config_changed`` event must not carry MCP secrets."""
+    from gptme.server.api_v2_sessions import SessionManager
+
+    conv = create_conversation(client)
+    _seed_conversation_mcp_with_secrets(conv["conversation_id"])
+    events: list[dict] = []
+    real_add_event = SessionManager.add_event
+
+    def capture(conversation_id, event):
+        events.append(event)
+        return real_add_event(conversation_id, event)
+
+    with (
+        unittest.mock.patch.object(SessionManager, "add_event", side_effect=capture),
+        # Report progress like a started worker so the route returns at once
+        # instead of waiting out its startup timeout.
+        unittest.mock.patch(
+            "gptme.server.api_v2_sessions._start_step_thread",
+            side_effect=lambda **kwargs: (
+                real_add_event(
+                    kwargs["conversation_id"],
+                    {"type": "generation_progress", "token": "test"},
+                )
+                or True
+            ),
+        ),
+    ):
+        response = client.post(
+            f"/api/v2/conversations/{conv['conversation_id']}/step",
+            json={
+                "session_id": conv["session_id"],
+                "model": "openai/gpt-4o",
+                "stream": False,
+            },
+        )
+    assert response.status_code == 200, response.get_json()
+    [event] = [e for e in events if e["type"] == "config_changed"]
+    assert event["changed_fields"] == ["model"]
+    _assert_conv_mcp_redacted(event["config"])
+
+
+def test_auto_name_config_changed_event_redacts_mcp_secrets(
+    client: FlaskClient, mcp_empty_user_config
+):
+    """The auto-naming ``config_changed`` event must not carry MCP secrets."""
+    from gptme.dirs import get_logs_dir
+    from gptme.server import session_step
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    _seed_conversation_mcp_with_secrets(conversation_id)
+    config = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
+    with (
+        unittest.mock.patch(
+            "gptme.util.auto_naming.try_auto_name", return_value="named"
+        ),
+        unittest.mock.patch.object(session_step.SessionManager, "add_event") as add,
+    ):
+        session_step._try_auto_name_and_notify(
+            config, [], "openai/gpt-4o", conversation_id
+        )
+    [(_, event), _kwargs] = add.call_args
+    assert event["type"] == "config_changed"
+    _assert_conv_mcp_redacted(event["config"])
+    # The live config object itself keeps the real secrets.
+    assert config.mcp is not None
+    assert config.mcp.servers[0].env["SEARCH_API_KEY"] == "sk-real"
+
+
+def test_v2_conversation_config_patch_rejects_redacted_secret_without_saved_value(
+    client: FlaskClient,
+):
+    """A ``***`` secret for a server with no saved value is rejected, not stored."""
+    conversation_id = create_conversation(client)["conversation_id"]
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config",
+        json={
+            "mcp": {
+                "enabled": True,
+                "servers": [
+                    {"name": "new", "command": "echo", "env": {"NEW_TOKEN": "***"}}
+                ],
+            }
+        },
+    )
+    assert response.status_code == 400
+    assert "NEW_TOKEN is redacted" in response.get_json()["error"]
+
+
 def test_v2_chat_config_preserves_mcp_argv_and_null_tool_format(client: FlaskClient):
     """A config PATCH round-trips exact MCP argv and the absent tool format.
 
@@ -6429,3 +8653,112 @@ def test_v2_preparation_context_error_releases_session(
     assert not session.generating
     assert session.generating_since is None
     assert not session.checkpoint_needs_continuation
+
+
+def test_v2_conversation_config_patch_edit_colliding_duplicates_accepts_own_secret(
+    client: FlaskClient,
+):
+    """An edit that makes two duplicate-name servers look alike still succeeds
+    when the edited row supplies its own credential.
+
+    Only the unchanged row relies on a ``***`` placeholder, and the public
+    settings alone identify its saved entry, so rejecting the whole PATCH would
+    make a legitimate edit impossible.
+    """
+    from gptme.config.models import MCPServerConfig
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    config = ChatConfig.from_logdir(logdir)
+    config.mcp = MCPConfig(
+        enabled=True,
+        servers=[
+            MCPServerConfig(
+                name="dup",
+                command="uvx",
+                args=["mcp-search"],
+                env={"REGION": "eu", "API_KEY": "eu-key"},
+            ),
+            MCPServerConfig(
+                name="dup",
+                command="uvx",
+                args=["mcp-search"],
+                env={"REGION": "us", "API_KEY": "us-key"},
+            ),
+        ],
+    )
+    config.save()
+
+    data = client.get(f"/api/v2/conversations/{conversation_id}/config").get_json()
+    servers = data["mcp"]["servers"]
+    servers.reverse()
+    # The reordered US entry now collides with the EU entry's public settings,
+    # and the client supplies a fresh credential for it instead of a placeholder.
+    servers[0]["env"]["REGION"] = "eu"
+    servers[0]["env"]["API_KEY"] = "us-new"
+
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json=data
+    )
+    assert response.status_code == 200, response.get_json()
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    assert [(s.env["REGION"], s.env["API_KEY"]) for s in stored.mcp.servers] == [
+        ("eu", "us-new"),
+        ("eu", "eu-key"),
+    ]
+
+
+@pytest.mark.parametrize("stale", [True, False])
+def test_drain_ignores_pending_tools_of_older_epochs(
+    v2_conv: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stale: bool,
+) -> None:
+    """Only a pending tool of the queued reply's own epoch may drop that reply."""
+    import gptme.server.session_step as step_mod
+    from gptme.server.session_models import (
+        PendingToolContinuation,
+        SessionManager,
+        ToolExecution,
+    )
+    from gptme.tools import ToolUse
+
+    conversation_id = v2_conv["conversation_id"]
+    session = SessionManager.get_session(v2_conv["session_id"])
+    assert session is not None
+    started: list[int | None] = []
+
+    def fake_start(*args, step_seq=None, **kwargs):
+        started.append(step_seq)
+        return True
+
+    monkeypatch.setattr(step_mod, "_start_step_thread", fake_start)
+    session.step_seq = 5
+    session.pending_tools["leftover"] = ToolExecution(
+        tool_id="leftover",
+        tooluse=ToolUse("shell", [], "echo leftover"),
+        step_seq=4 if stale else 5,
+    )
+    try:
+        SessionManager.queue_tool_continuation(
+            conversation_id,
+            PendingToolContinuation(
+                session=session,
+                model="openai/mock-model",
+                workspace=tmp_path,
+                branch="main",
+                step_seq=5,
+            ),
+        )
+        drained = step_mod._drain_pending_tool_continuations(conversation_id)
+        assert drained is stale
+        assert started == ([6] if stale else [])
+    finally:
+        SessionManager.clear_pending_continuations(conversation_id)
+        session.pending_tools.clear()
+        with session.step_lock:
+            session.generating = False
+            session.generating_since = None

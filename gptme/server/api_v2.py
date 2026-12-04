@@ -17,6 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from base64 import b64encode
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
 from dataclasses import asdict, replace
@@ -40,7 +41,11 @@ from gptme.config import (
     set_config_value,
 )
 from gptme.credentials import get_stored_api_key
-from gptme.llm import PROVIDER_API_KEYS, list_available_providers
+from gptme.llm import (
+    PROVIDER_API_KEYS,
+    get_provider_from_model,
+    list_available_providers,
+)
 from gptme.llm.constants import OPENROUTER_APP_HEADERS
 from gptme.llm.models import (
     PROVIDERS,
@@ -61,7 +66,13 @@ from gptme.prompts import get_prompt
 
 from ..commands import handle_cmd
 from ..config import get_project_config
-from ..config.models import MCPConfig
+from ..config.models import (
+    MCPConfig,
+    MCPServerConfig,
+    is_mcp_secret_key,
+    mcp_server_destination,
+    mcp_servers_by_name,
+)
 from ..config.user import (
     _parse_mcp_config,
     get_default_model_source,
@@ -80,6 +91,12 @@ from ..logmanager import (
 )
 from ..logmanager import conversations as conversations_module
 from ..logmanager.fork import copy_messages_for_fork as _copy_messages_for_fork
+from ..logmanager.metadata import (
+    METADATA_READ_ERRORS,
+    read_metadata,
+    update_metadata,
+    validate_metadata_patch,
+)
 from ..message import Message
 from ..prompt_queue import drain_prompt_queue
 from ..tools import get_toolchain, get_tools, init_tools
@@ -88,8 +105,12 @@ from ..util.content import is_message_command
 from ..util.uri import URI, FilePath, is_uri, parse_file_reference
 from .api_v2_agents import agents_api
 from .api_v2_common import (
+    _MCP_SECRET_KEY_RE,
+    _REDACT_SENTINEL,
     _abs_to_rel_workspace,
+    _conversation_config_response,
     _default_conversation_tools,
+    _redact_mcp_secret_values,
     _resolve_requested_tools,
     _tools_unset,
     _validate_branch,
@@ -112,6 +133,8 @@ from .openapi_docs import (
     ConversationConfigUpdateResponse,
     ConversationCreateRequest,
     ConversationListResponse,
+    ConversationMetadataPatchRequest,
+    ConversationMetadataResponse,
     ConversationResponse,
     DeployStatusResponse,
     DeployTriggerResponse,
@@ -152,8 +175,9 @@ _ALLOWED_AVATAR_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".ico"}
 # Commands that must not run in server mode:
 # - exit/restart: terminate or restart the server process
 # - edit: launches an interactive $EDITOR subprocess, blocking the worker thread
-# - delete (without --force): calls input() waiting for stdin that never arrives
-_SERVER_BLOCKED_COMMANDS = {"exit", "restart", "edit", "delete"}
+# - delete/rm (without --force): calls input() waiting for stdin that never arrives
+# - export: writes a local HTML file as a CLI operation, not a server download
+_SERVER_BLOCKED_COMMANDS = {"exit", "restart", "edit", "delete", "rm", "export"}
 
 
 def _parse_conversation_cursor(raw: str) -> tuple[float, str | None]:
@@ -330,6 +354,57 @@ def _validate_model_input(model: str, expected_provider: str | None = None) -> s
     return trimmed_model
 
 
+def _saved_model_and_effort(
+    conversation_id: str,
+) -> tuple[str | None, str | None, str | None]:
+    """The stored model and reasoning effort, plus the model that effort
+    resolves against (which may come from the server default or workspace)."""
+    logdir = get_logs_dir() / conversation_id
+    if not (logdir / "config.toml").is_file():
+        return None, None, None
+    try:
+        saved = ChatConfig.from_logdir(logdir, create_workspace=False)
+        effective = _effective_model_for_effort_validation(saved)
+    except Exception:
+        return None, None, None
+    model = saved.model.strip() if isinstance(saved.model, str) else None
+    return model, saved.reasoning_effort, effective
+
+
+def _validate_conversation_model(model: str) -> None:
+    """Reject a conversation model the next step could not run.
+
+    A qualified ``provider/model`` must name a built-in, configured or plugin
+    provider; that is the check that fails the step. A bare name must be a
+    known model or a provider name, since it has no provider to route to
+    otherwise. Unknown model names under a known provider stay allowed:
+    providers ship models before gptme's metadata lists them, and those run
+    with fallback metadata.
+    """
+    model = model.strip()
+    if not model:
+        return
+    if "/" in model:
+        get_provider_from_model(model)  # raises "Unknown provider: ..."
+        if not model.split("/", 1)[1].strip():
+            raise ValueError(
+                "model must include a model name after the provider prefix"
+            )
+    else:
+        # A bare provider name (e.g. a configured custom provider) selects that
+        # provider's default model; check it before resolving the name as a
+        # model, which a custom provider without default_model cannot do.
+        try:
+            get_provider_from_model(f"{model}/")
+            return
+        except ValueError:
+            pass
+        if get_model(model).provider == "unknown":
+            raise ValueError(
+                f"Unknown model: {model} (use a fully qualified provider/model)"
+            )
+
+
 def _effective_model_for_effort_validation(chat_config: ChatConfig) -> str | None:
     """Resolve the model effort validation should use.
 
@@ -347,7 +422,7 @@ def _effective_model_for_effort_validation(chat_config: ChatConfig) -> str | Non
             effective_model = Config.from_workspace(
                 workspace=chat_config.workspace
             ).get_env("MODEL")
-    return effective_model
+    return effective_model.strip() if isinstance(effective_model, str) else None
 
 
 def _append_conversation_system_prompt(
@@ -522,9 +597,6 @@ def _validate_api_key_input(api_key: str) -> str:
     return trimmed
 
 
-# Sentinel substituted for secret values in GET /config-file responses.
-_REDACT_SENTINEL = "***"
-
 # Matches TOML section headers: [section] or [section.subsection]
 _SECTION_HEADER_RE = re.compile(r"^\s*\[([^\]]+)\]")
 
@@ -641,21 +713,98 @@ def _read_user_config_file_text() -> str:
     return config_file.read_text()
 
 
-# env/header keys whose values are secrets in the structured MCP endpoint.
-_MCP_SECRET_KEY_RE = re.compile(r"(?i)(api[_-]?key|secret|password|token|auth)")
-
 # Serialises atomic read-modify-write of the user config file.
 _config_write_lock = threading.Lock()
 
 
+def _mcp_patch_is_inherit_default(mcp: MCPConfig | None) -> bool:
+    """Whether a PATCH mcp block leaves the user/project MCP config in effect.
+
+    A conversation without a stored ``[mcp]`` inherits (#5467). A block that
+    declares ``enabled`` is an explicit choice, so ``enabled=false`` disables
+    inherited MCP (#5490). A block that declares nothing to override must not
+    end that inheritance.
+    """
+    if mcp is None:
+        return True
+    return not mcp.enabled_declared and not mcp.auto_start and not mcp.servers
+
+
+def _global_mcp_servers(workspace: Path | None) -> dict[str, MCPServerConfig]:
+    """User/project MCP servers by name, tolerating an unreadable config.
+
+    A broken workspace ``gptme.toml`` must not turn a settings save into a 500.
+    The override check then simply sees no global server, so the save behaves as
+    it did before the check existed.
+    """
+    try:
+        project = get_project_config(workspace)
+        return mcp_servers_by_name(
+            project.mcp if project else None, load_user_config().mcp
+        )
+    except (OSError, ValueError) as error:
+        logger.warning("Could not load global MCP config: %s", error)
+        return {}
+
+
+def _mcp_secret_override_error(
+    request_mcp: MCPConfig | None,
+    stored_mcp: MCPConfig | None,
+    global_by_name: dict,
+) -> str | None:
+    """Reject a conversation-local secret on a server the global config owns.
+
+    Conversation servers that match a user/project server by name and
+    destination inherit its secret env/headers (#5467): values stored here are
+    dropped on save and replaced at runtime, because a stored secret cannot be
+    told apart from an inherited leftover. That used to happen silently, so a
+    changed secret value is refused with guidance instead.
+
+    Echoing the stored value (a ``***`` restore, or an unchanged save) is not
+    an override, so only a *changed* value is refused.
+    """
+    if request_mcp is None:
+        return None
+    # Several saved servers may share a name (a pre-existing conversation, or a
+    # PUT body). Comparing only the last one made an unchanged echo of the
+    # first row look like an override and returned 400 on a plain settings save.
+    stored_by_name: dict[str, list[MCPServerConfig]] = {}
+    for stored_srv in stored_mcp.servers if stored_mcp else []:
+        stored_by_name.setdefault(stored_srv.name, []).append(stored_srv)
+    for srv in request_mcp.servers:
+        source = global_by_name.get(srv.name)
+        if source is None or mcp_server_destination(srv) != mcp_server_destination(
+            source
+        ):
+            continue
+        candidates = [
+            stored_srv
+            for stored_srv in stored_by_name.get(srv.name, [])
+            if mcp_server_destination(stored_srv) == mcp_server_destination(srv)
+        ]
+        for field_name in ("env", "headers"):
+            values = getattr(srv, field_name) or {}
+            for key, value in values.items():
+                if not is_mcp_secret_key(str(key)):
+                    continue
+                if any(
+                    value == (getattr(stored_srv, field_name) or {}).get(key)
+                    for stored_srv in candidates
+                ):
+                    continue
+                return (
+                    f"mcp server '{srv.name}': {field_name}.{key} would be "
+                    "discarded, because secret env/headers of a server that "
+                    "matches the user/project config are managed there. "
+                    "Change it in the global config, or rename the server "
+                    "to keep a conversation-only credential."
+                )
+    return None
+
+
 def _mcp_config_response(mcp: MCPConfig) -> dict:
     """Serialize ``[mcp]`` for the API, redacting secret env/header values."""
-
-    def _redact(values: dict) -> dict:
-        return {
-            k: _REDACT_SENTINEL if _MCP_SECRET_KEY_RE.search(str(k)) else v
-            for k, v in values.items()
-        }
+    _redact = _redact_mcp_secret_values
 
     return {
         "enabled": mcp.enabled,
@@ -666,6 +815,184 @@ def _mcp_config_response(mcp: MCPConfig) -> dict:
         ],
         "path": get_user_config_runtime_info()["config_path"],
     }
+
+
+def _mcp_server_signature(server: dict | object) -> tuple:
+    """Content identity of an MCP server, ignoring enabled and secret values.
+
+    Secret key names are retained, but not their values. The enabled flag is
+    mutable without changing the credential destination, so it must not select
+    a different saved server. Otherwise-identical entries keep relative order.
+    """
+
+    def get(field_name: str, default):
+        if isinstance(server, dict):
+            return server.get(field_name, default)
+        return getattr(server, field_name, default)
+
+    def public_values(values) -> tuple:
+        if not isinstance(values, dict):
+            return ()
+        return tuple(
+            sorted(
+                (
+                    str(key),
+                    _REDACT_SENTINEL
+                    if _MCP_SECRET_KEY_RE.search(str(key))
+                    else str(value),
+                )
+                for key, value in values.items()
+            )
+        )
+
+    args = get("args", [])
+    return (
+        get("command", "") or "",
+        tuple(args) if isinstance(args, list) else (),
+        get("url", "") or "",
+        get("transport", "") or "",
+        public_values(get("env", {})),
+        public_values(get("headers", {})),
+    )
+
+
+def _has_redacted_mcp_secret(server: dict) -> bool:
+    """Whether a body server still relies on ``***`` values for secret keys."""
+
+    for field_name in ("env", "headers"):
+        values = server.get(field_name)
+        if not isinstance(values, dict):
+            continue
+        for key, value in values.items():
+            if value == _REDACT_SENTINEL and _MCP_SECRET_KEY_RE.search(str(key)):
+                return True
+    return False
+
+
+def _match_saved_mcp_server(
+    body_server: dict,
+    matches: list,
+    body_group: list[dict],
+    masked_ids: set[int],
+):
+    """Pair duplicate-name entries one-to-one using their public settings.
+
+    Only rows relying on ``***`` need a saved entry, and each public signature
+    must have exactly as many of those rows as saved entries. Rows sharing a
+    signature then keep their relative order, as in an unchanged redacted echo.
+    Anything else is ambiguous and rejected rather than guessed, including an
+    identical row that supplies its own secret: it may have rotated or replaced
+    any of the saved entries.
+    """
+    if len(matches) <= 1:
+        return matches[0] if matches else None
+    signature = _mcp_server_signature(body_server)
+    same = [srv for srv in matches if _mcp_server_signature(srv) == signature]
+    peers = [
+        srv
+        for srv in body_group
+        if id(srv) in masked_ids and _mcp_server_signature(srv) == signature
+    ]
+    if len(same) != len(peers):
+        raise ValueError(
+            f"{body_server.get('name', '')}: redacted secrets cannot be matched "
+            "unambiguously after editing duplicate-name MCP servers; send the real value"
+        )
+    for peer, saved in zip(peers, same):
+        if peer is body_server:
+            return saved
+    return None
+
+
+def _changes_mcp_secret(body_server: dict, saved) -> bool:
+    """Whether a body server sends a new value for any secret-looking key.
+
+    ``_mcp_server_signature`` ignores these values, but a key such as
+    ``AUTH_URL`` looks secret while configuring the destination.
+    """
+    for field_name in ("env", "headers"):
+        values = body_server.get(field_name)
+        if not isinstance(values, dict):
+            continue
+        original = getattr(saved, field_name) or {}
+        for key, value in values.items():
+            if _MCP_SECRET_KEY_RE.search(str(key)) and value not in (
+                _REDACT_SENTINEL,
+                original.get(key),
+            ):
+                return True
+    return False
+
+
+def _restore_conversation_mcp_secrets(
+    body: dict, load_stored: Callable[[], MCPConfig | None]
+) -> None:
+    """Swap redacted ``***`` MCP secrets in a config PATCH body for stored values.
+
+    Clients echo the redacted config back on save; writing the sentinel would
+    replace the real secret. A body server matches the saved server with the
+    same name; several saved servers sharing a name are paired as described in
+    ``_match_saved_mcp_server``. A secret is only kept when command, args, url,
+    transport, env/header keys and every other env/header value (secret-looking
+    ones included) are unchanged, since any of them can configure the
+    destination. Toggling enabled is allowed. ``load_stored`` is called at most
+    once, and only when a redacted value needs restoring. Raises ValueError when
+    a redacted secret has no unambiguous stored value to keep.
+    """
+    mcp = body.get("mcp")
+    if not isinstance(mcp, dict) or not isinstance(mcp.get("servers"), list):
+        return
+    body_servers = [srv for srv in mcp["servers"] if isinstance(srv, dict)]
+    # Snapshot before restoring, so already-restored rows still count as masked.
+    masked_ids = {id(srv) for srv in body_servers if _has_redacted_mcp_secret(srv)}
+    body_name_counts: dict[str, int] = {}
+    for srv in body_servers:
+        name = str(srv.get("name", ""))
+        body_name_counts[name] = body_name_counts.get(name, 0) + 1
+    stored_servers: list | None = None
+    for srv in body_servers:
+        name = str(srv.get("name", ""))
+        for field_name in ("env", "headers"):
+            values = srv.get(field_name)
+            if not isinstance(values, dict):
+                continue
+            for key, value in values.items():
+                if value != _REDACT_SENTINEL or not _MCP_SECRET_KEY_RE.search(str(key)):
+                    continue
+                if stored_servers is None:
+                    stored = load_stored()
+                    stored_servers = list(stored.servers) if stored else []
+                matches = [s for s in stored_servers if s.name == name]
+                if len(matches) > 1 and len(matches) != body_name_counts[name]:
+                    raise ValueError(
+                        f"{name}: {field_name}.{key} is redacted but several saved "
+                        "MCP servers share this name and the request changes how "
+                        "many there are; send the real value"
+                    )
+                args = srv.get("args", [])
+                if not isinstance(args, list) or not all(
+                    isinstance(a, str) for a in args
+                ):
+                    raise ValueError(f"{name}: args must be a list of strings")
+                body_group = [s for s in body_servers if str(s.get("name", "")) == name]
+                saved = _match_saved_mcp_server(srv, matches, body_group, masked_ids)
+                original = getattr(saved, field_name, None) if saved else None
+                if saved is None or not original or key not in original:
+                    raise ValueError(
+                        f"{name}: {field_name}.{key} is redacted but has no "
+                        "saved value to keep; send the real value"
+                    )
+                # Env/header settings can redirect a stdio server just as
+                # changing an HTTP URL can.
+                if _mcp_server_signature(srv) != _mcp_server_signature(
+                    saved
+                ) or _changes_mcp_secret(srv, saved):
+                    raise ValueError(
+                        f"{name}: {field_name}.{key} is redacted but the server's "
+                        "command, args, url, transport or env/headers (other "
+                        "secrets included) changed; send every real value"
+                    )
+                values[key] = original[key]
 
 
 def _parse_mcp_request(body: dict, current: MCPConfig) -> MCPConfig:
@@ -759,7 +1086,14 @@ def _etag_conversations(conversations: "list[ConversationMeta]") -> str:
     """Compute a stable ETag from conversation IDs and modification times."""
     h = hashlib.md5()
     for c in conversations:
-        h.update(f"{c.id}:{c.modified}\n".encode())
+        # Metadata edits (star, tags, ...) do not touch the log's mtime.
+        # JSON keeps a null description distinct from the text "None".
+        h.update(
+            json.dumps(
+                [c.id, c.modified, c.starred, c.pinned_order, c.description, c.tags]
+            ).encode()
+            + b"\n"
+        )
     return h.hexdigest()[:16]
 
 
@@ -1876,6 +2210,9 @@ def api_conversation_put(conversation_id: str):
     config_dict["chat"].setdefault("workspace", "@log")
     try:
         request_config = ChatConfig.from_dict(config_dict, create_workspace=False)
+        if isinstance(request_config.model, str):
+            request_config.model = request_config.model.strip()
+            _validate_conversation_model(request_config.model)
         effective_model = _effective_model_for_effort_validation(request_config)
         if effective_model:
             from ..llm.models.effort import validate_reasoning_effort
@@ -1885,6 +2222,17 @@ def api_conversation_put(conversation_id: str):
             )
     except ValueError as exc:
         return flask.jsonify({"error": str(exc)}), 400
+
+    # A secret supplied at creation for a server the user/project config owns
+    # would be stripped on save (see _mcp_secret_override_error).
+    if request_config.mcp is not None:
+        mcp_override_error = _mcp_secret_override_error(
+            request_config.mcp,
+            None,
+            _global_mcp_servers(request_config.workspace),
+        )
+        if mcp_override_error:
+            return flask.jsonify({"error": mcp_override_error}), 400
 
     # Create the log directory atomically to avoid TOCTOU race
     try:
@@ -1977,10 +2325,10 @@ def api_conversation_put(conversation_id: str):
     log = LogManager.load(logdir=logdir, initial_msgs=msgs, create=True)
     log.write()
 
-    if not chat_config.mcp:
-        # load from user or project config
-        config = Config.from_workspace(chat_config.workspace)
-        chat_config.mcp = config.mcp
+    # Do not snapshot user/project MCP into the conversation config.toml:
+    # that copied global env/headers secrets onto disk (#5467). Config.mcp
+    # already merges those layers at runtime, so omitted chat.mcp follows
+    # rotations. Explicit request mcp is still persisted above.
 
     # Save the chat config
     chat_config.save()
@@ -2064,10 +2412,13 @@ def api_conversation_post(conversation_id: str):
                 404,
             )
 
-        sessions = SessionManager.get_sessions_for_conversation(conversation_id)
-        if any(
-            sess.generating for sess in sessions
-        ) or SessionManager.command_is_active(conversation_id):
+        # Current-epoch tools only: the WebUI posts the next message before
+        # /step, so a tool revoked by /interrupt must not block it.
+        if (
+            SessionManager.conversation_generating(conversation_id)
+            or SessionManager.conversation_executing_current_tools(conversation_id)
+            or SessionManager.command_is_active(conversation_id)
+        ):
             return (
                 flask.jsonify(
                     {"error": "Cannot add message while generation is in progress"}
@@ -2180,7 +2531,7 @@ def api_conversation_post(conversation_id: str):
             )
 
         try:
-            for resp in handle_cmd(msg.content, log):
+            for resp in handle_cmd(msg.content, log, from_user=True):
                 _emit(resp)
             # For skill commands: emit only when the handler did not undo the
             # message (log length stayed at or above the pre-responses baseline).
@@ -2287,7 +2638,7 @@ def api_conversation_edit_message(conversation_id: str, index: int):
         return flask.jsonify({"error": "files must be a list of strings"}), 400
 
     # Content or files required for edits, but optional for pure truncation
-    has_changes = (content and content.strip()) or files is not None
+    has_changes = content is not None or files is not None
     if not truncate and not has_changes:
         return flask.jsonify({"error": "content or files is required"}), 400
 
@@ -2304,10 +2655,11 @@ def api_conversation_edit_message(conversation_id: str, index: int):
     # /step takes the same lock before reserving generation. Reload inside the
     # lock so deletion between the existence check and lock acquisition is safe.
     with SessionManager.conversation_lock(conversation_id):
-        sessions = SessionManager.get_sessions_for_conversation(conversation_id)
-        if any(
-            sess.generating for sess in sessions
-        ) or SessionManager.command_is_active(conversation_id):
+        if (
+            SessionManager.conversation_generating(conversation_id)
+            or SessionManager.conversation_executing_tools(conversation_id)
+            or SessionManager.command_is_active(conversation_id)
+        ):
             return (
                 flask.jsonify({"error": "Cannot edit while generation is in progress"}),
                 409,
@@ -2338,6 +2690,14 @@ def api_conversation_edit_message(conversation_id: str, index: int):
         )
         if (content_changed or files_changed) and msgs[index].role != "user":
             return flask.jsonify({"error": "Can only edit user messages"}), 400
+
+        # Reject edits that would leave a message with neither text nor attachments.
+        # Attachment-only edits (e.g. content="" with non-empty files) remain valid.
+        if content is not None or files is not None:
+            resulting_content = content if content is not None else msgs[index].content
+            resulting_files = files if files is not None else msgs[index].files
+            if not resulting_content.strip() and not resulting_files:
+                return flask.jsonify({"error": "content must not be empty"}), 400
 
         if content_changed or files_changed:
             replacements: dict = {}
@@ -2429,10 +2789,11 @@ def api_conversation_delete_message(conversation_id: str, index: int):
     # /step takes the same lock before reserving generation. Reload inside the
     # lock so deletion between the existence check and lock acquisition is safe.
     with SessionManager.conversation_lock(conversation_id):
-        sessions = SessionManager.get_sessions_for_conversation(conversation_id)
-        if any(
-            sess.generating for sess in sessions
-        ) or SessionManager.command_is_active(conversation_id):
+        if (
+            SessionManager.conversation_generating(conversation_id)
+            or SessionManager.conversation_executing_tools(conversation_id)
+            or SessionManager.command_is_active(conversation_id)
+        ):
             return (
                 flask.jsonify(
                     {"error": "Cannot delete while generation is in progress"}
@@ -2553,10 +2914,11 @@ def api_conversation_fork(conversation_id: str):
     # config. /step takes the same lock before reserving generation. Reload inside
     # the lock so deletion between the existence check and lock acquisition is safe.
     with SessionManager.conversation_lock(conversation_id):
-        sessions = SessionManager.get_sessions_for_conversation(conversation_id)
-        if any(
-            sess.generating for sess in sessions
-        ) or SessionManager.command_is_active(conversation_id):
+        if (
+            SessionManager.conversation_generating(conversation_id)
+            or SessionManager.conversation_executing_tools(conversation_id)
+            or SessionManager.command_is_active(conversation_id)
+        ):
             return (
                 flask.jsonify({"error": "Cannot fork while generation is in progress"}),
                 409,
@@ -2684,10 +3046,11 @@ def api_conversation_delete(conversation_id: str):
                 404,
             )
 
-        sessions = SessionManager.get_sessions_for_conversation(conversation_id)
-        if any(
-            sess.generating for sess in sessions
-        ) or SessionManager.command_is_active(conversation_id):
+        if (
+            SessionManager.conversation_generating(conversation_id)
+            or SessionManager.conversation_executing_tools(conversation_id)
+            or SessionManager.command_is_active(conversation_id)
+        ):
             return (
                 flask.jsonify(
                     {"error": "Cannot delete while generation is in progress"}
@@ -2708,6 +3071,7 @@ def api_conversation_delete(conversation_id: str):
         # Evict before releasing the lock. If this runs after the lock
         # drops, a recreate of the same id can bind a new window that this
         # delayed end_session then deletes.
+        SessionManager.clear_pending_continuations(conversation_id)
         CostTracker.end_session(cost_session_id)
 
     SessionManager.remove_all_sessions_for_conversation(conversation_id)
@@ -3009,14 +3373,112 @@ def api_commands():
     """
     from ..commands import get_user_commands
 
-    return flask.jsonify({"commands": get_user_commands()})
+    commands = [
+        command
+        for command in get_user_commands()
+        if command.lstrip("/") not in _SERVER_BLOCKED_COMMANDS
+    ]
+    return flask.jsonify({"commands": commands})
+
+
+@v2_api.route(
+    "/api/v2/conversations/<string:conversation_id>/metadata", methods=["GET"]
+)
+@require_auth
+@api_doc(
+    summary="Get conversation metadata",
+    description="Starred state, description, tags and pin order of a conversation.",
+    responses={
+        200: ConversationMetadataResponse,
+        400: ErrorResponse,
+        404: ErrorResponse,
+    },
+    tags=["conversations"],
+)
+def api_conversation_metadata_get(conversation_id: str):
+    """Get the user-edited metadata of a conversation."""
+    if error := _validate_conversation_id(conversation_id):
+        return error
+    logdir = get_logs_dir() / conversation_id
+    if not (logdir / "conversation.jsonl").is_file():
+        return _conversation_not_found(conversation_id)
+    return flask.jsonify(read_metadata(logdir).to_dict())
+
+
+@v2_api.route(
+    "/api/v2/conversations/<string:conversation_id>/metadata", methods=["PATCH"]
+)
+@require_auth
+@api_doc(
+    summary="Update conversation metadata",
+    description=(
+        "Partially update starred/description/tags/pinned_order. Stored in a "
+        "metadata.toml sidecar, separate from the chat config. null clears a field."
+    ),
+    request_body=ConversationMetadataPatchRequest,
+    responses={
+        200: ConversationMetadataResponse,
+        400: ErrorResponse,
+        404: ErrorResponse,
+        409: ErrorResponse,
+    },
+    tags=["conversations"],
+)
+def api_conversation_metadata_patch(conversation_id: str):
+    """Update the user-edited metadata of a conversation."""
+    if error := _validate_conversation_id(conversation_id):
+        return error
+    req_json = request.get_json(silent=True)
+    if not isinstance(req_json, dict):
+        return flask.jsonify({"error": "JSON body must be an object"}), 400
+    if error_msg := validate_metadata_patch(req_json):
+        return flask.jsonify({"error": error_msg}), 400
+    logdir = get_logs_dir() / conversation_id
+    # Reject missing conversations before allocating a persistent lock entry.
+    if not (logdir / "conversation.jsonl").is_file():
+        return _conversation_not_found(conversation_id)
+    # Check under the lock: a DELETE that wins the lock removes the folder.
+    with SessionManager.conversation_lock(conversation_id):
+        if not (logdir / "conversation.jsonl").is_file():
+            return _conversation_not_found(conversation_id)
+        try:
+            meta = update_metadata(logdir, req_json)
+        except METADATA_READ_ERRORS:
+            # The sidecar exists but cannot be read: refuse to overwrite it and
+            # tell the client why, instead of escaping as an opaque 500.
+            logger.exception("Conversation metadata is unreadable: %s", conversation_id)
+            return (
+                flask.jsonify(
+                    {
+                        "error": (
+                            "Conversation metadata is unreadable; "
+                            "fix or remove metadata.toml before editing"
+                        )
+                    }
+                ),
+                409,
+            )
+    _invalidate_conversations_cache()
+    return flask.jsonify(meta.to_dict())
+
+
+def _conversation_not_found(conversation_id: str):
+    return (
+        flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
+        404,
+    )
 
 
 @v2_api.route("/api/v2/conversations/<string:conversation_id>/config", methods=["GET"])
 @require_auth
 @api_doc(
     summary="Get conversation config",
-    description="Return the stored chat config for a conversation.",
+    description=(
+        "Return the stored chat config for a conversation. Secret-looking MCP "
+        "env/header values are redacted as `***`; sending `***` back in a PATCH "
+        "keeps the stored value. `inherited_mcp` is the read-only user/project "
+        "state in effect when the conversation has no `mcp` of its own."
+    ),
     responses={200: ConversationConfigResponse, 404: ErrorResponse},
     tags=["conversations"],
 )
@@ -3030,7 +3492,7 @@ def api_conversation_config(conversation_id: str):
     chat_config_path = logdir / "config.toml"
     if chat_config_path.exists():
         chat_config = ChatConfig.from_logdir(logdir)
-        return flask.jsonify(chat_config.to_dict())
+        return flask.jsonify(_conversation_config_response(chat_config))
     return (
         flask.jsonify({"error": f"Chat config not found: {conversation_id}"}),
         404,
@@ -3045,6 +3507,8 @@ def api_conversation_config(conversation_id: str):
     summary="Update conversation config",
     description=(
         "Partially update a conversation's chat config (model, tools, workspace, ...). "
+        "Omit `mcp` to keep following the user/project MCP config; send "
+        "`mcp.enabled=false` to disable MCP for this conversation. "
         "Rejected with 409 while a generation is in progress."
     ),
     request_body=ConversationConfigPatchRequest,
@@ -3072,6 +3536,7 @@ def api_conversation_config_patch(conversation_id: str):
     # init_tools validation is deferred to after the 404/409 guards because it
     # mutates process-wide state (loaded_tools, _tools_init_lock).
     tool_allowlist: list[str] | None = None
+    patch_model: str | None = None
     chat_patch = req_json.get("chat")
     if isinstance(chat_patch, dict):
         if "tools" in chat_patch:
@@ -3085,6 +3550,9 @@ def api_conversation_config_patch(conversation_id: str):
             return flask.jsonify(
                 {"error": "model must be a string (e.g. 'gpt-4', 'claude-sonnet-5-5')"}
             ), 400
+        if isinstance(chat_patch.get("model"), str):
+            # Save the same trimmed value that is validated under the lock.
+            chat_patch["model"] = patch_model = chat_patch["model"].strip()
 
     normalized_tools, forbidden = _resolve_requested_tools(tool_allowlist)
     if forbidden:
@@ -3127,16 +3595,32 @@ def api_conversation_config_patch(conversation_id: str):
                 404,
             )
 
-        sessions = SessionManager.get_sessions_for_conversation(conversation_id)
-        if any(
-            sess.generating for sess in sessions
-        ) or SessionManager.command_is_active(conversation_id):
+        if (
+            SessionManager.conversation_generating(conversation_id)
+            or SessionManager.conversation_executing_tools(conversation_id)
+            or SessionManager.command_is_active(conversation_id)
+        ):
             return (
                 flask.jsonify(
                     {"error": "Cannot update config while generation is in progress"}
                 ),
                 409,
             )
+
+        # Read the saved model and effort under the lock that writes them, so
+        # a save that landed while this request waited is what we compare to.
+        saved_model, saved_effort, saved_effective = _saved_model_and_effort(
+            conversation_id
+        )
+        # Saving an unroutable model makes every later step fail; reject it
+        # here like /step does (gptme/gptme#5187). Only a change is checked: a
+        # settings save that echoes the stored model must not 400 because that
+        # model is no longer known.
+        if patch_model is not None and patch_model != saved_model:
+            try:
+                _validate_conversation_model(patch_model)
+            except ValueError as exc:
+                return flask.jsonify({"error": str(exc)}), 400
 
         # Validate tool allowlist now that 404/409 guards have passed.
         # init_tools mutates process-wide state; must run AFTER guards, not before.
@@ -3155,12 +3639,36 @@ def api_conversation_config_patch(conversation_id: str):
         # `elif _logdir and (_logdir / "workspace").exists()` branch).
         workspace_in_patch = isinstance(chat_patch, dict) and "workspace" in chat_patch
 
+        try:
+            _restore_conversation_mcp_secrets(
+                req_json,
+                lambda: ChatConfig.from_logdir(logdir, create_workspace=False).mcp,
+            )
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
+
+        # Read-only in responses; a client may echo it back with the config.
+        req_json.pop("inherited_mcp", None)
+
         # Create and set config
         req_json["_logdir"] = logdir  # Pass logdir for "@log" workspace resolution
         try:
             request_config = ChatConfig.from_dict(req_json)
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
+
+        stored_mcp = ChatConfig.from_logdir(logdir, create_workspace=False).mcp
+        if _mcp_patch_is_inherit_default(request_config.mcp) and stored_mcp is None:
+            request_config.mcp = None
+
+        if request_config.mcp is not None:
+            mcp_override_error = _mcp_secret_override_error(
+                request_config.mcp,
+                stored_mcp,
+                _global_mcp_servers(request_config.workspace),
+            )
+            if mcp_override_error:
+                return flask.jsonify({"error": mcp_override_error}), 400
 
         # Enforce workspace containment: a PATCH must not *redirect* the agent of
         # an existing conversation outside the conversation's logdir.
@@ -3182,7 +3690,23 @@ def api_conversation_config_patch(conversation_id: str):
         try:
             chat_config = ChatConfig.load_or_create(logdir, request_config)
             effective_model = _effective_model_for_effort_validation(chat_config)
-            if effective_model:
+            # Keep a saved model/effort pair as is when neither changes: its
+            # model may no longer be known, and that must not block other edits.
+            # The resolved model counts too: a workspace change can swap the
+            # inherited MODEL without touching the saved fields.
+            # The saved model is compared stripped: older PATCHes stored it
+            # untrimmed, and an omitted model keeps that padded value here.
+            current_model = (
+                chat_config.model.strip()
+                if isinstance(chat_config.model, str)
+                else chat_config.model
+            )
+            pair_changed = (
+                current_model,
+                chat_config.reasoning_effort,
+                effective_model,
+            ) != (saved_model, saved_effort, saved_effective)
+            if effective_model and pair_changed:
                 from ..llm.models.effort import validate_reasoning_effort
 
                 validate_reasoning_effort(
@@ -3239,7 +3763,7 @@ def api_conversation_config_patch(conversation_id: str):
             {
                 "status": "ok",
                 "message": "Chat config updated",
-                "config": chat_config.to_dict(),
+                "config": _conversation_config_response(chat_config),
                 "tools": [t.name for t in tools],
             }
         )

@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import cast
 
+from .codeblock import find_unterminated_heredocs
 from .commands import execute_cmd
 from .config import ChatConfig, get_config, require_workspace_exists
 from .constants import (
@@ -53,6 +54,7 @@ from .tools import (
     has_tool,
 )
 from .tools._url_safety import set_session_allow_hosts
+from .tools.base import unanswered_call_ids
 from .tools.complete import SessionCompleteException
 from .util import console, path_with_tilde
 from .util.auto_naming import MAX_ASSISTANT_MSGS_FOR_NAMING, try_auto_name
@@ -693,7 +695,9 @@ def _run_chat_loop_inner(
                         manager.append(msg)
 
                         # Handle user commands
-                        if msg.role == "user" and execute_cmd(msg, manager):
+                        if msg.role == "user" and execute_cmd(
+                            msg, manager, from_user=True
+                        ):
                             if parked_waiting:
                                 hold_queued_prompts = True
                             continue
@@ -1138,8 +1142,10 @@ def _process_message_conversation(
                 (m.content for m in reversed(manager.log) if m.role == "assistant"),
                 "",
             )
+            # A native call to a tool that isn't runnable still gets an error
+            # result (execute_msg), which the model needs to see.
             has_runnable = any(
-                tooluse.is_runnable
+                tooluse.is_runnable or tooluse.call_id
                 for tooluse in ToolUse.iter_from_content(last_content)
             )
         if not has_runnable:
@@ -1147,6 +1153,27 @@ def _process_message_conversation(
 
     _trigger_turn_post(manager)
     return interrupted
+
+
+def _warn_unterminated_heredocs(msg: Message) -> None:
+    """Log once when an unterminated heredoc made the parser drop code blocks.
+
+    Dropping them is accepted behaviour (gptme/gptme#5287); this only makes
+    the loss visible. Checked on the complete reply, never while streaming,
+    where an open heredoc is just an unfinished message.
+    """
+    if get_tool_format() == "xml":
+        return
+    if not (losses := find_unterminated_heredocs(msg.content)):
+        return
+    first = losses[0]
+    logger.warning(
+        "Unterminated heredoc (<<%s) in the %s block at line %d of the reply: "
+        "that block and every later code block in it were not run",
+        first.delimiter,
+        first.lang,
+        first.line,
+    )
 
 
 def _trigger_turn_post(manager: "LogManager") -> None:
@@ -1189,20 +1216,7 @@ def _close_interrupted_tool_calls(manager: LogManager, *, quiet: bool = False) -
     error result and add the interrupt marker, so resume returns to the prompt
     exactly as after Ctrl-C. Returns True if the log was changed.
     """
-    msgs = manager.log.messages
-    last = next(
-        (i for i in range(len(msgs) - 1, -1, -1) if msgs[i].role != "system"), None
-    )
-    if last is None or msgs[last].role != "assistant":
-        return False
-    done = {m.call_id for m in msgs[last + 1 :] if m.call_id}
-    open_ids = [
-        tooluse.call_id
-        for tooluse in ToolUse.iter_from_content(
-            msgs[last].content, (msgs[last].metadata or {}).get("tool_format")
-        )
-        if tooluse.call_id and tooluse.call_id not in done
-    ]
+    open_ids = unanswered_call_ids(manager.log.messages)
     if not open_ids:
         return False
     for call_id in open_ids:
@@ -1219,13 +1233,18 @@ def _close_interrupted_tool_calls(manager: LogManager, *, quiet: bool = False) -
 
 
 def _has_pending_tooluse(log: Log) -> bool:
-    """True if the latest assistant message contains a runnable tool use."""
+    """True if the latest assistant message has a tool use whose result the model needs.
+
+    That is a runnable tool use, or any native call: one to a tool that isn't
+    runnable is answered with an error result.
+    """
     last_content = next(
         (m.content for m in reversed(log) if m.role == "assistant"),
         "",
     )
     return any(
-        tooluse.is_runnable for tooluse in ToolUse.iter_from_content(last_content)
+        tooluse.is_runnable or tooluse.call_id
+        for tooluse in ToolUse.iter_from_content(last_content)
     )
 
 
@@ -1274,6 +1293,10 @@ def _should_prompt_for_input(log: Log) -> bool:
     Returns True if we should prompt for input, False if we should generate response.
     This preserves the original logic for handling edge cases like crash recovery.
     """
+    # Context-only hook messages carry data for the provider, not turn intent.
+    # Remove them from all control-marker and crash-recovery decisions.
+    log = Log([m for m in log if not (m.metadata or {}).get("context_only")])
+
     # Budget reminders and idle child/watch notices are transparent to the
     # last-message decision. Other system messages may be markdown tool
     # results without a call_id, including results from older saved logs.
@@ -1676,8 +1699,13 @@ def step(
     logdir: Path | None = None,
     max_tokens: int | None = None,
     on_tool_execution: Callable[[int, ToolUse], None] | None = None,
+    stream_tool_outputs: bool = False,
 ) -> Generator[Message, None, None]:
-    """Runs a single pass of the chat - generates response and executes tools."""
+    """Generate a response and execute tools.
+
+    With ``stream_tool_outputs``, yield the reply before tools run and each
+    result as it completes. The reply then carries no aggregate tool timings.
+    """
     default_model = get_default_model()
     # Only require default_model if no explicit model was passed
     # Use nested if/else for proper mypy type narrowing
@@ -1777,7 +1805,7 @@ def step(
             # token, so suppress the later LogManager print in that mode. JSON
             # output is non-streaming and needs this structured assistant event.
             msg_response = msg_response.replace(quiet=not is_output_json())
-            # Buffer tool outputs so we can attach per-step timing to the
+            # By default, buffer outputs to attach per-step timing to the
             # assistant message *before* it is yielded. The yielded message is
             # therefore only available once all tools in this step complete.
             # Callers whose log is observed live, or must survive an interrupt
@@ -1790,16 +1818,22 @@ def step(
             # before a potentially long-running tool blocks the thread.
             if on_before_tool_execution is not None:
                 on_before_tool_execution(msg_response)
-            # list() exhausts execute_msg which populates tool_timings in-place.
-            tool_outputs = list(
-                execute_msg(
-                    msg_response,
-                    log=log,
-                    workspace=workspace,
-                    tool_timings=tool_timings,
-                    on_tool_execution=on_tool_execution,
-                )
+            _warn_unterminated_heredocs(msg_response)
+            tool_output_iter = execute_msg(
+                msg_response,
+                log=log,
+                workspace=workspace,
+                tool_timings=tool_timings,
+                on_tool_execution=on_tool_execution,
             )
+            if stream_tool_outputs:
+                # Cancellable consumers need each result before the next tool
+                # boundary can abort the iterator and discard buffered output.
+                yield msg_response
+                yield from tool_output_iter
+                return
+            # Exhaust the iterator to populate aggregate timings in-place.
+            tool_outputs = list(tool_output_iter)
             if tool_timings:
                 # Preserve aggregates for buffered step() consumers. CLI/TUI
                 # persist the early reply unchanged; durable per-call timings

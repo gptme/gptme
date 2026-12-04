@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -178,6 +179,47 @@ def test_update_grok_cli_tokens_writes_back_variant_key(tmp_path):
     assert data[other_key] == {"key": "other", "refresh_token": "other-refresh"}
     assert reloaded is not None
     assert reloaded.refresh_token == "new-refresh"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="st_mode is not an ACL on Windows")
+@pytest.mark.parametrize("initial_mode", [0o600, 0o644])
+def test_update_grok_cli_tokens_keeps_auth_file_private(tmp_path, initial_mode):
+    """Write-back must not install a world-readable auth.json.
+
+    The temp file used to be created at 0666 & ~umask and swapped in, so every
+    refresh permanently widened ~/.grok/auth.json and exposed the live refresh
+    token to other local users (gptme/gptme#5226).
+    """
+    auth_file = tmp_path / "auth.json"
+    auth_file.write_text(
+        json.dumps(
+            {
+                GROK_AUTH_KEY: {
+                    "key": "old-token",
+                    "refresh_token": "old-refresh",
+                    "expires_at": "2000-01-01T00:00:00.000000000Z",
+                }
+            }
+        )
+    )
+    auth_file.chmod(initial_mode)
+    refreshed = SubscriptionAuth(
+        access_token="new-token",
+        refresh_token="new-refresh",
+        expires_at=time.time() + 3600,
+    )
+    with patch(
+        "gptme.llm.llm_grok_subscription._get_grok_cli_auth_path",
+        return_value=auth_file,
+    ):
+        _update_grok_cli_tokens(refreshed)
+
+    data = json.loads(auth_file.read_text())
+    assert data[GROK_AUTH_KEY]["refresh_token"] == "new-refresh"
+    mode = stat.S_IMODE(auth_file.stat().st_mode)
+    assert mode & 0o077 == 0
+    if initial_mode == 0o600:
+        assert mode == 0o600
 
 
 def test_update_grok_cli_tokens_ignores_other_clients(tmp_path):

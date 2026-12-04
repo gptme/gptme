@@ -8,6 +8,8 @@ JSON/text/HTML output.
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -17,6 +19,9 @@ from gptme.util.capabilities_export import (
     redact_secret_like,
     render,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _fixture_snapshot(**overrides: object) -> dict:
@@ -284,6 +289,30 @@ def test_html_escapes_untrusted_snapshot_scalars():
     assert "&lt;b&gt;xss&lt;/b&gt;" in html
 
 
+def test_collect_live_shows_plugin_enabled_by_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry
+
+    (tmp_path / "gptme.toml").write_text('[plugins]\nenabled = ["gptme-fixture"]\n')
+    plugin = GptmePlugin(name="fixture-manifest")
+    entry_point = SimpleNamespace(
+        name="fixture", module="gptme_fixture.plugin", load=lambda: plugin
+    )
+    monkeypatch.setattr(
+        "gptme.plugins.entrypoints.entry_points", lambda *, group: [entry_point]
+    )
+    try:
+        snapshot = collect_live(tmp_path)
+    finally:
+        clear_registry()
+
+    assert {p["name"]: p["enabled"] for p in snapshot["plugins"]} == {
+        "fixture-manifest": True
+    }
+
+
 def test_collect_live_default_does_not_connect_mcp(tmp_path, monkeypatch):
     """Default collect_live must not call create_mcp_tools even if MCP is enabled."""
     (tmp_path / "gptme.toml").write_text(
@@ -364,7 +393,8 @@ def test_collect_live_clears_stale_mcp_clients_before_fresh_collection(
         'command = "true"\n'
     )
     # Inject a stale client as if a prior session connected this server
-    mcp_mod._mcp_clients["fake-server"] = MagicMock()
+    stale_client = MagicMock()
+    mcp_mod._mcp_clients["fake-server"] = stale_client
 
     def fake_create(config: object) -> list:
         # Reconnection fails — returns no tools, does not update _mcp_clients
@@ -374,6 +404,7 @@ def test_collect_live_clears_stale_mcp_clients_before_fresh_collection(
     snap = collect_live(tmp_path, connect_mcp=True, generated_at="2026-09-02T00:00:00Z")
 
     # The stale client must have been cleared; connection failure → mcp_not_connected
+    stale_client.close.assert_called_once_with()
     servers = {s["name"]: s for s in snap["mcp_servers"]}
     assert "fake-server" in servers
     assert servers["fake-server"]["reason"] == "mcp_not_connected"
