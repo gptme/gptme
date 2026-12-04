@@ -198,6 +198,7 @@ def setup_config_from_cli(
     allow_hosts: list[str] | None = None,
     context_budget: float | int | None = None,
     agent_profile: str | None = None,
+    discover_plugins: bool = False,
 ) -> Config:
     """
     Initialize and return a complete config from CLI arguments and workspace.
@@ -219,6 +220,14 @@ def setup_config_from_cli(
     from .trust import approve_project_config
 
     approve_project_config(interactive, workspace=workspace)
+
+    # The plain CLI initializes tools before init(), and validates additive
+    # allowlists below. Discover plugins after trust approval but before either
+    # lookup. Other frontends keep discovery in init().
+    if discover_plugins:
+        from ..init import _init_plugins
+
+        _init_plugins()
 
     # Check if we're resuming an existing conversation
     existing_chat_config = None

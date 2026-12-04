@@ -155,14 +155,22 @@ def _register_core_compaction_hook() -> None:
 def _init_plugins():
     """Discover and initialize all plugins (folder-based + entry-point)."""
     from .plugins import discover_all_plugins
-    from .tools import _set_available_tools_cache
+    from .tools import (
+        _get_available_tools_cache,
+        _set_available_tools_cache,
+        get_available_tools,
+    )
 
     config = get_config()
     folder_paths, enabled = config.get_plugin_config()
     discover_all_plugins(folder_paths=folder_paths or None, enabled_plugins=enabled)
-    # CLI setup may have snapshotted builtins via get_toolchain(None) before
-    # this ran. Drop that cache so init_tools() rebuilds with plugin tools.
-    _set_available_tools_cache(None)
+    # Refresh a pre-discovery snapshot without reconnecting MCP servers. Their
+    # specs retain the existing clients and dynamically loaded server tools.
+    cached = _get_available_tools_cache()
+    if cached is not None:
+        _set_available_tools_cache(
+            [*get_available_tools(include_mcp=False), *(t for t in cached if t.is_mcp)]
+        )
 
 
 def init_model(

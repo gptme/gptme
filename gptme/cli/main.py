@@ -1294,6 +1294,7 @@ def main(
                     interactive=interactive,
                     agent_path=Path(agent_path) if agent_path else None,
                     context_budget=context_budget,
+                    discover_plugins=True,
                 )
             except ValueError as e:
                 raise click.UsageError(str(e)) from e
@@ -1447,6 +1448,7 @@ def main(
             allow_hosts=allow_hosts_list,
             context_budget=context_budget,
             agent_profile=persisted_agent_profile,
+            discover_plugins=True,
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e

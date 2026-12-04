@@ -644,18 +644,22 @@ def init_tools(
                 )
             )
         plugin_tool_names = _plugin_tool_names()
+        plugin_tools: list[ToolSpec] = []
         for tool in selected_tools:
             if is_read_only_session() and _denied_for_read_only(tool):
                 continue
             if has_tool(tool.name):
                 continue
-            on_error: Literal["raise", "skip"] = (
-                "skip" if tool.name in plugin_tool_names else "raise"
-            )
-            initialized = _init_single_tool(tool, on_error=on_error)
-            if initialized is None:
-                continue
-            loaded_tools.append(initialized)
+            if tool.name in plugin_tool_names:
+                plugin_tools.append(tool)
+            else:
+                loaded_tools.append(_init_single_tool(tool))
+        # Entry-point specs need the same failure isolation, dependency ordering
+        # and hook/command cleanup as file-path plugin specs.
+        _init_file_plugin_tools(plugin_tools, loaded_tools)
+        skipped_plugins = {t.name for t in plugin_tools} - {
+            t.name for t in loaded_tools
+        }
 
         if is_read_only_session():
             loaded_tools[:] = restrict_tools_for_read_only(loaded_tools)
@@ -680,6 +684,8 @@ def init_tools(
                         "Tool '%s' is not loaded in a read-only session.", tool_name
                     )
                     continue
+                if all(tool.name in skipped_plugins for tool in matched_available):
+                    continue  # Failed plugin initializers/companions were logged above.
                 if any(tool.is_available for tool in matched_available):
                     raise ValueError(
                         f"Tool '{tool_name}' matched available tools that should "

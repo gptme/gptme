@@ -2084,6 +2084,55 @@ def test_startup_allowlist_with_tool_companions(
     assert loaded == {*saved, "complete"}
 
 
+def test_startup_additive_entrypoint_tool(
+    runner: CliRunner, args: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry
+    from gptme.tools import clear_tools, get_tools
+    from gptme.tools.base import ToolSpec
+
+    plugin = GptmePlugin(
+        name="startup_plugin",
+        tools=[ToolSpec(name="startup_entrypoint_tool", desc="works")],
+    )
+    entrypoint = SimpleNamespace(
+        name=plugin.name, module=plugin.name, load=lambda: plugin
+    )
+    loaded: set[str] = set()
+
+    def capture_tools(*_: object, **__: object) -> None:
+        loaded.update(tool.name for tool in get_tools())
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", capture_tools)
+    monkeypatch.setattr(
+        "gptme.plugins.entrypoints.entry_points", lambda **_: [entrypoint]
+    )
+    clear_registry()
+    clear_tools()
+    try:
+        result = runner.invoke(
+            cli.main,
+            [
+                *args,
+                "-n",
+                "--model",
+                "local/test",
+                "--system",
+                "short",
+                "--tools",
+                "+startup_entrypoint_tool",
+                "hello",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "startup_entrypoint_tool" in loaded
+        assert "shell" in loaded
+    finally:
+        clear_registry()
+        clear_tools()
+
+
 def test_missing_environment_tool_file_precedes_named_tool_discovery(
     runner: CliRunner, args: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

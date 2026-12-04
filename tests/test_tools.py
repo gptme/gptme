@@ -396,7 +396,9 @@ def _entry_point(name: str, load):
     return SimpleNamespace(name=name, module=name, load=load)
 
 
-def test_entrypoint_plugin_bad_init_is_skipped_and_sibling_loaded():
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("dependent", [False, True])
+def test_entrypoint_plugin_bad_init_is_skipped_and_sibling_loaded(explicit, dependent):
     """Entry-point plugin tools with a bad init() must skip, not abort (#5214 item 6).
 
     File-path plugins already go through ``_init_single_tool(on_error="skip")``.
@@ -421,6 +423,14 @@ def test_entrypoint_plugin_bad_init_is_skipped_and_sibling_loaded():
             ToolSpec(name="issue5214_goodtool", desc="works", init=good_init),
         ],
     )
+    if dependent:
+        plugin.tools.append(
+            ToolSpec(
+                name="issue5214_dependent",
+                desc="needs broken companion",
+                requires_tools=["issue5214_badtool"],
+            )
+        )
     mock_ep = _entry_point("issue5214_plugin", MagicMock(return_value=plugin))
 
     clear_tools()
@@ -429,22 +439,28 @@ def test_entrypoint_plugin_bad_init_is_skipped_and_sibling_loaded():
     try:
         with patch("gptme.plugins.entrypoints.entry_points", return_value=[mock_ep]):
             discover_all_plugins()
-            tools = init_tools()
+            allowlist = [t.name for t in plugin.tools] if explicit else None
+            tools = init_tools(allowlist)
         names = {t.name for t in tools}
         assert "issue5214_goodtool" in names
         assert "issue5214_badtool" not in names
+        assert "issue5214_dependent" not in names
     finally:
         clear_registry()
         clear_entrypoint_cache()
         clear_tools()
 
 
-def test_cli_setup_get_toolchain_does_not_hide_later_plugin_tools():
+@pytest.mark.parametrize(
+    "allowlist", [None, "+issue5214_cached_good", "issue5214_cached_good"]
+)
+def test_cli_setup_get_toolchain_does_not_hide_later_plugin_tools(tmp_path, allowlist):
     """``setup_config_from_cli`` must not freeze a plugin-less tool cache (#5214).
 
     CLI setup calls ``get_toolchain(None)`` before ``_init_plugins()``. Caching
     that snapshot hid entry-point tools from later ``init_tools()`` / ``/tools``.
     """
+    from gptme.config import setup_config_from_cli
     from gptme.init import _init_plugins
     from gptme.plugins.entrypoints import clear_entrypoint_cache
     from gptme.plugins.plugin import GptmePlugin
@@ -465,16 +481,35 @@ def test_cli_setup_get_toolchain_does_not_hide_later_plugin_tools():
     clear_entrypoint_cache()
     try:
         # Phase 1: CLI setup's get_toolchain(None) with no plugins discovered yet.
-        with patch("gptme.plugins.entrypoints.entry_points", return_value=[]):
+        mcp_spec = ToolSpec(name="existing_server.tool", desc="existing", is_mcp=True)
+        with (
+            patch("gptme.plugins.entrypoints.entry_points", return_value=[]),
+            patch("gptme.tools.mcp_adapter.create_mcp_tools", return_value=[mcp_spec]),
+        ):
             names_before = {t.name for t in get_toolchain(None)}
         assert "issue5214_cached_good" not in names_before
 
         # Phase 2: real init() order — discover plugins, then init_tools.
-        with patch("gptme.plugins.entrypoints.entry_points", return_value=[mock_ep]):
+        with (
+            patch("gptme.plugins.entrypoints.entry_points", return_value=[mock_ep]),
+            patch(
+                "gptme.tools.mcp_adapter.create_mcp_tools", return_value=[]
+            ) as create_mcp,
+        ):
+            config = setup_config_from_cli(
+                workspace=tmp_path,
+                logdir=tmp_path / "logs",
+                tool_allowlist=allowlist,
+                discover_plugins=True,
+            )
+            assert config.chat is not None
+            tools = init_tools(config.chat.tools)
             _init_plugins()
-            tools = init_tools()
+            init_tools(config.chat.tools)
         names = {t.name for t in tools}
         assert "issue5214_cached_good" in names
+        create_mcp.assert_not_called()  # Reuse the initial MCP discovery snapshot.
+        assert next(t for t in get_available_tools() if t.is_mcp) is mcp_spec
     finally:
         clear_registry()
         clear_entrypoint_cache()
