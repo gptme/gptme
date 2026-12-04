@@ -16,10 +16,19 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from tree_sitter import Node
 
-_SHELLS = {
-    *("bash", "sh", "dash", "zsh", "ksh", "ash", "rbash", "mksh", "yash", "posh"),
-    *("csh", "tcsh", "fish"),
+_BOURNE_SHELLS = {
+    "bash",
+    "sh",
+    "dash",
+    "zsh",
+    "ksh",
+    "ash",
+    "rbash",
+    "mksh",
+    "yash",
+    "posh",
 }
+_SHELLS = _BOURNE_SHELLS | {"csh", "tcsh", "fish"}
 # Literal variable names. printenv of named operands prints only those values,
 # so it follows the same secret-name rule as echo "$NAME"; compgen -e (names
 # only) is not a value dump.
@@ -154,9 +163,9 @@ _WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
     "doas": {"-u", "-C"},
     # `busybox APPLET ...` runs the applet (`busybox sh`, `busybox env`).
     "busybox": set(),
-    # util-linux `unshare [options] [program]`: only -R/-w/-S/-G take a value
+    # util-linux `unshare [options] [program]`: -l/-R/-w/-S/-G take a value
     # (namespace flags such as `-m` take theirs attached).
-    "unshare": {"-R", "-w", "-S", "-G"},
+    "unshare": {"-l", "-R", "-w", "-S", "-G"},
     # coreutils `chroot [options] NEWROOT [command]`: long options only.
     "chroot": set(),
 }
@@ -431,7 +440,7 @@ def _read_su(args: list[str], *, runuser: bool, permute: bool) -> list[str] | No
             command = value
         elif option in {"-u", "--user"}:
             direct = True
-    if PurePosixPath(shell).name not in _SHELLS:
+    if PurePosixPath(shell).name not in _BOURNE_SHELLS:
         # An unknown shell runs code this policy cannot read (`-s /usr/bin/env`).
         return None
     if command is not None:
@@ -1085,6 +1094,8 @@ def _xargs_replacement(options: list[str]) -> str | None:
     i = 0
     while i < len(options):
         arg = options[i]
+        if arg == "--" or not arg.startswith("-") or arg == "-":
+            break
         i += 1
         if arg.startswith("--"):
             resolved = _long_option("xargs", arg)
@@ -1123,27 +1134,42 @@ def _stdin_names_command(words: list[str]) -> bool:
         if index is None or index == _UNKNOWN_OPTION:
             return False
         replacement = _xargs_replacement(args[:index])
+        inner = args[index:]
         if replacement is None:
-            return False
-        inner, pattern = args[index:], re.escape(replacement)
+            # Without -I, xargs appends input words: `xargs sh -c` takes its
+            # missing script from the pipe. A marker exposes that position.
+            replacement = "GPTME_XARGS_INPUT"
+            inner = [*inner, replacement]
+        pattern = re.escape(replacement)
     else:
         parts = _parallel_parts(args)
-        if parts is None or parts[2]:
-            return False  # not parseable, or literal/file sources replace stdin
-        options, inner, _ = parts
-        if any(option in {"-a", "--arg-file"} for option, _ in options):
+        if parts is None:
             return False
+        options, inner, sources = parts
+        arg_files = [
+            value for option, value in options if option in {"-a", "--arg-file"}
+        ]
+        file_source = False
+        for word in sources:
+            if word in _PARALLEL_SOURCES:
+                file_source = word.startswith("::::")
+            elif file_source:
+                arg_files.append(word)
+        if (sources or arg_files) and "-" not in arg_files:
+            return False  # explicit sources replace stdin, except the file `-`
         replacement = "{}"
         for option, value in options:
             if option in {"-I", "-i"} and value:
                 replacement = value
         pattern = f"{re.escape(replacement)}|{_PARALLEL_REPLACEMENT}"
     starts = re.compile(f"(?:{pattern})").match
-    if inner and starts(inner[0]):
+    # xargs replaces arguments, not the utility name. Parallel replaces both.
+    if name == "parallel" and inner and starts(inner[0]):
         return True
-    inner = _unwrap(inner)
-    if inner and starts(inner[0]):
-        return True
+    unwrapped = _unwrap(inner)
+    if unwrapped and unwrapped != inner and starts(unwrapped[0]):
+        return True  # a runner argument (e.g. `xargs -I{} env {}`)
+    inner = unwrapped
     if inner and PurePosixPath(inner[0]).name in _SHELLS:
         script = _shell_options(inner[1:])[1]
         return bool(script and starts(script.lstrip()))
