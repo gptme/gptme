@@ -201,7 +201,7 @@ Current mechanisms — they share primitives but **not one transport**:
 | Peer mail | other process → `prompt_queue.py` (`prompt-queue.jsonl`, flock) | yes | **yes, by polling**: `_run_peer_wake_check` every `_PEER_WAKE_INTERVAL = 2.0` s → `request_peer_wake` |
 | Watch event | in-process queue | no (re-queued on failed wake) | yes, `request_watch_wake`; retried at step end by `retry_deferred_watch_wakes` |
 | Subagent completion | in-process queue + `notification_ready.signal` | no | yes, via `request_watch_wake` (`subagent/hooks.py:348`) |
-| Shell background job completion | `shell_background._completion_queue` + condition | no | yes, via `request_watch_wake` (fixed after this audit, below); retried at step end |
+| Shell background job completion | `shell_background._completion_queue` + condition | no | yes, via `request_shell_wake` for the originating session and branch; retried at step end |
 | Progress | in-process queue, drained into the next wake | no | rides along; never wakes by itself |
 
 **Historical audit finding — shell-background completion had no idle wake.** Before
@@ -213,34 +213,27 @@ a real `printf` job; it has been replaced by
 `tests/test_wake_admission_matrix.py::test_shell_background_completion_wakes_idle_conversation`,
 which verifies the corrected behaviour below.
 
-**Fixed** (third pass): `_notify_completion` now rings the same doorbell as subagent
-completion. `wake_server_for_completed_jobs` claims the conversation's queued
-completions, persists them through `request_watch_wake` (so busy, ACP,
-`watch_autowake` and the interrupt rule of the next paragraph apply unchanged), and
-puts back whatever it could not deliver for STEP_PRE; `retry_deferred_watch_wakes`
-calls it at step end, so a job that finished while the conversation was busy still
-wakes it once idle. The job records the branch of the log that started it. It is a
-no-op outside a server process and for conversations without a server session (CLI,
-thread-mode subagents), which keep the condition/LOOP_CONTINUE path. The matrix test
-now pins idle wake (claimed once, not re-delivered by STEP_PRE), busy deferral plus
-step-end retry, and the no-session no-op. Known residual: like subagent completion,
-a step ending in the short window between a failed wake's claim and its requeue can
-leave a completion queued until the next step or wake.
+**Fixed** (third pass, with origin scoping): `_notify_completion` queues a result
+once and requests admission for the server session and branch that launched the job.
+`wake_server_for_completed_jobs` claims and persists admitted results through
+`request_shell_wake`. Busy, interrupted, ACP-owned, and opted-out sessions keep the
+result queued for a later step on its branch. `retry_deferred_watch_wakes` retries shell
+wakes at step end, after watch and subagent work. A new session does not inherit an
+older session's wake. CLI and thread-mode subagent jobs keep their condition and
+LOOP_CONTINUE path. The matrix covers origin selection, busy retry, no duplicate
+delivery, and the no-session case. A step ending between a failed wake's claim and
+its requeue can still leave a completion queued until the next step or wake.
 
-Shared already: `_conversation_busy` and `_dispatch_reserved_step` (admission +
-dispatch) are used by both the watch and peer paths, and `use_acp` conversations
-explicitly defer both (so a wake never answers a conversation whose input cursor a
-different runtime owns). `session.interrupted` suppresses peer wakes (a user-stopped
-conversation is not restarted). **`request_watch_wake` does not check it and clears it**
-(`session.interrupted = False` at reservation), so a subagent completion, shell job completion or watch event
-restarts a conversation the user stopped. Pinned by
+Watch, peer, and shell wakes share `_conversation_busy` and `_dispatch_reserved_step`,
+and all three defer when ACP owns a conversation's input cursor. `session.interrupted`
+suppresses peer and shell wakes. **`request_watch_wake` does not check it and clears it**
+at reservation, so a subagent completion or watch event can restart a user-stopped
+conversation. That difference is pinned by
 `test_interrupted_watch_wake_restarts_conversation_today` next to
-`test_interrupted_peer_wake_leaves_conversation_stopped`. Whether that is intended (a
-finished child is something the user asked for) is a maintainer decision; either way the
-unified admission step of §5.1 must make it one explicit rule per `kind` rather than two
-code paths that drifted.
+`test_interrupted_peer_wake_leaves_conversation_stopped`. The unified admission step
+of §5.1 must make this policy explicit per event kind.
 
-The idle/busy/ACP/interrupted matrix for peer and watch wakes is exercised against the
+The idle/busy/ACP/interrupted matrix for peer, watch, and shell wakes is exercised against the
 real `SessionManager` (dispatcher and config mocked) in
 `tests/test_wake_admission_matrix.py`; run it with
 `pytest tests/test_wake_admission_matrix.py`.
