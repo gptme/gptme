@@ -314,3 +314,45 @@ class TestAutoConfirmWrappers:
 
         reset_auto_confirm()
         assert not is_auto_confirm_active()
+
+
+class TestPrintConfirmationHelp:
+    """Help text must only advertise choices the hook will honour (#5571)."""
+
+    def test_default_yes_advertises_auto_confirm(self, capsys):
+        from gptme.util.ask_execute import print_confirmation_help
+
+        print_confirmation_help(copiable=True, editable=True, default=True)
+        out = capsys.readouterr().out
+        assert " y - execute the code" in out
+        assert " n - do not execute the code" in out
+        assert " c - copy the code to the clipboard" in out
+        assert " e - edit the code before executing" in out
+        assert " auto - stop asking for the rest of the session" in out
+        assert " auto N - auto-confirm next N operations" in out
+        assert "Default is 'y' if answer is empty." in out
+        assert "explicit decision" not in out
+
+    def test_default_no_hides_auto_confirm(self, capsys):
+        from gptme.util.ask_execute import print_confirmation_help
+
+        print_confirmation_help(copiable=True, editable=False, default=False)
+        out = capsys.readouterr().out
+        assert " y - execute the code" in out
+        assert " n - do not execute the code" in out
+        assert " c - copy the code to the clipboard" in out
+        assert " e - edit" not in out
+        assert "auto -" not in out
+        assert "auto N" not in out
+        assert "explicit decision: 'y' approves, 'n' declines." in out
+        assert "Auto-confirm is not available here." in out
+        assert "Default is 'n' if answer is empty." in out
+
+    def test_help_response_for_ordinary_confirmation_lists_auto(self, capsys):
+        """Unpatched `?` on a default-Yes tool still shows the auto choices."""
+        tool = ToolUse(tool="shell", args=None, content="ls")
+        result = _handle_response("?", "ls", True, True, tool)
+        assert result.action == ConfirmAction.SKIP
+        out = capsys.readouterr().out
+        assert " auto - stop asking for the rest of the session" in out
+        assert "Default is 'y' if answer is empty." in out

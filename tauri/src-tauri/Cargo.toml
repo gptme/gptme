@@ -37,7 +37,7 @@ tauri-plugin-shell = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-updater = "2"
 local-ip-address = "0.6"
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

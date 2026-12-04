@@ -195,7 +195,11 @@ def test_cli_character_continuation_and_boundaries(history):
         page = content[offset : offset + 37]
         assert result.output[len(header) :].startswith(page + "\n")
         if offset + 37 < len(content):
-            assert f"content_offset={offset + 37}" in result.output
+            # The CLI hint spells CLI flags, not read_chat() arguments (#5214).
+            assert (
+                "continue with --start 4 --full --limit 1 "
+                f"--content-offset {offset + 37} --max-chars 37]"
+            ) in result.output
         else:
             assert "truncated" not in result.output
 
@@ -248,3 +252,25 @@ def test_full_default_cap_and_exact_boundary(history, tmp_path, capsys):
     assert "x" * 10000 in output
     assert "x" * 10001 not in output
     assert "content_offset=10000" in output
+
+
+@pytest.mark.parametrize("system", [False, True])
+def test_cli_continuation_hint_replays(history, tmp_path, system):
+    conv_id, _ = history
+    (tmp_path / conv_id / "conversation.jsonl").write_text(
+        json.dumps(
+            {
+                "role": "system" if system else "user",
+                "content": "s" * 10000 + "REMAINING_TEXT",
+            }
+        )
+        + "\n"
+    )
+    base = ["chats", "read", conv_id]
+    args = ["--full"] + (["--system"] if system else [])
+    first = CliRunner().invoke(main, base + args)
+    assert first.exit_code == 0, first.output
+    hint = first.output.split("continue with ", 1)[1].split("]", 1)[0]
+    second = CliRunner().invoke(main, base + hint.split())
+    assert second.exit_code == 0, second.output
+    assert "REMAINING_TEXT" in second.output

@@ -1,16 +1,18 @@
 """
-Master Context utilities for tracking byte offsets in conversation.jsonl.
+Master Context utilities for tracking byte offsets in conversation transcripts.
 
-The master context is the original conversation.jsonl file which is never
-compacted. This allows aggressive compaction on the working context while
-preserving exact recovery via byte ranges.
+The master context is the branch transcript behind the working view.
+Compacting the view preserves the original transcript for exact recovery.
 """
 
 import json
 import logging
-from collections.abc import Sequence
+import os
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import TextIO
 
 from ..message import Message
 
@@ -93,6 +95,16 @@ class MessageByteRange:
     byte_end: int
 
 
+def _iter_transcript_rows(file: TextIO) -> Iterator[tuple[int, int, str]]:
+    """Yield original byte offsets and reader-compatible decoded text."""
+    offset = 0
+    for line in file:
+        raw_line = line.encode("utf-8", errors="surrogateescape")
+        end = offset + len(raw_line)
+        yield offset, end, raw_line.decode("utf-8", errors="replace")
+        offset = end
+
+
 def build_master_context_index(logfile: Path) -> list[MessageByteRange]:
     """
     Build an index of byte offsets for each message in the master log.
@@ -103,30 +115,98 @@ def build_master_context_index(logfile: Path) -> list[MessageByteRange]:
     Returns:
         List of MessageByteRange objects mapping message indices to byte ranges
     """
-    index = []
+    from ..logmanager.manager import _parse_jsonl_message
+
+    index: list[MessageByteRange] = []
 
     try:
-        with open(logfile, "rb") as f:
-            byte_offset = 0
-            msg_idx = 0
-
-            for line in f:
-                line_len = len(line)
-                index.append(
-                    MessageByteRange(
-                        message_idx=msg_idx,
-                        byte_start=byte_offset,
-                        byte_end=byte_offset + line_len,
-                    )
-                )
-                byte_offset += line_len
-                msg_idx += 1
+        # Recognize the same line endings as the log reader and preserve the
+        # original bytes (including invalid UTF-8) when counting offsets.
+        with logfile.open(encoding="utf-8", errors="surrogateescape", newline="") as f:
+            file_mtime = datetime.fromtimestamp(
+                os.fstat(f.fileno()).st_mtime, timezone.utc
+            )
+            for start, end, decoded in _iter_transcript_rows(f):
+                if _parse_jsonl_message(decoded, logfile, file_mtime) is not None:
+                    index.append(MessageByteRange(len(index), start, end))
 
     except FileNotFoundError:
         logger.warning(f"Master log not found: {logfile}")
         return []
 
     return index
+
+
+def _message_fields(message: Message) -> tuple[str, str | None, str]:
+    call_id = message.call_id if isinstance(message.call_id, str) else None
+    return message.role, call_id or None, message.content
+
+
+def _message_key(message: Message) -> tuple[datetime, str, str | None, str]:
+    return message.timestamp, *_message_fields(message)
+
+
+def _row_key(
+    message: Message, has_timestamp: bool
+) -> tuple[datetime | None, str, str | None, str]:
+    """Identity used to pair a transcript row with a working-view message.
+
+    Timestamped rows match on timestamp plus role/call_id/content. Rows with
+    no persisted timestamp match on the other fields so a later append that
+    changes the file mtime still recovers the original range. Duplicate rows
+    that share a key are skipped, matching the timestamped path.
+    """
+    fields = _message_fields(message)
+    if has_timestamp:
+        return message.timestamp, *fields
+    return None, *fields
+
+
+def find_master_context_ranges(
+    logfile: Path, messages: Sequence[Message]
+) -> dict[int, MessageByteRange]:
+    """Map input positions to matching transcript ranges, skipping ambiguous matches."""
+    from ..logmanager.manager import _message_from_json_line
+
+    timestamped_keys = [_message_key(message) for message in messages]
+    untimestamped_keys = [(None, *_message_fields(message)) for message in messages]
+    wanted = set(timestamped_keys) | set(untimestamped_keys)
+    matches: dict[
+        tuple[datetime | None, str, str | None, str], MessageByteRange | None
+    ] = {}
+    try:
+        with logfile.open(
+            encoding="utf-8", errors="surrogateescape", newline=""
+        ) as file:
+            mtime = datetime.fromtimestamp(
+                os.fstat(file.fileno()).st_mtime, timezone.utc
+            )
+            for index, (start, end, line) in enumerate(_iter_transcript_rows(file)):
+                decoded = line.strip()
+                try:
+                    raw = json.loads(decoded)
+                    message = _message_from_json_line(decoded, logfile, mtime)
+                except (ValueError, TypeError, AttributeError, KeyError):
+                    continue
+                key = _row_key(message, isinstance(raw, dict) and "timestamp" in raw)
+                if key in wanted:
+                    matches[key] = (
+                        None if key in matches else MessageByteRange(index, start, end)
+                    )
+    except FileNotFoundError:
+        return {}
+
+    ranges: dict[int, MessageByteRange] = {}
+    for index, timestamped_key in enumerate(timestamped_keys):
+        if timestamped_key in matches:
+            byte_range = matches[timestamped_key]
+            if byte_range is not None:
+                ranges[index] = byte_range
+            continue
+        byte_range = matches.get(untimestamped_keys[index])
+        if byte_range is not None:
+            ranges[index] = byte_range
+    return ranges
 
 
 def create_master_context_reference(

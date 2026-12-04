@@ -17,7 +17,7 @@ tracking pre/post CWD values.
 In server mode (Flask), ContextVars don't propagate across HTTP request contexts, so
 _loaded_agent_files_var starts as None on each request. To avoid re-injecting
 already-loaded files, _get_loaded_files() falls back to scanning the conversation log
-for <agent-instructions> system messages when the ContextVar is empty.
+for startup provenance and <agent-instructions> system messages.
 
 Agent-identity guard: instruction files inside a *different gptme agent workspace*
 (a directory whose ``gptme.toml`` declares an ``[agent]`` name other than the
@@ -47,7 +47,7 @@ from ..hooks import HookType, StopPropagation, register_hook
 from ..logmanager import Log
 from ..message import Message
 from ..prompts import _loaded_agent_files_var, find_agent_files_in_tree
-from ..prompts.workspace import _agent_name_of, _nearest_agent_root
+from ..prompts.workspace import _agent_name_of, _nearest_agent_root, read_agent_file
 from ..util.context_dedup import _content_hash
 
 # Prefix used to store content hashes (vs file paths) in _loaded_agent_files_var.
@@ -68,13 +68,19 @@ def _derive_loaded_files_from_log(log: Log) -> set[str]:
 
     Used in server mode where ContextVars don't propagate across HTTP request
     contexts, causing _loaded_agent_files_var to start as None each request.
-    Parses <agent-instructions source="..."> tags in system messages to rebuild
-    the loaded-files set from the persistent conversation state.
+    Uses the active startup prompt's recorded sources and parses
+    <agent-instructions source="..."> tags for later injections.
 
     Also records content hashes (prefixed with ``ch:``) so that worktree copies
     with the same content but a different path are not re-injected.
     """
     loaded: set[str] = set()
+    for msg in _current_prompt_messages(log):
+        if msg.metadata:
+            sources = msg.metadata.get("startup_agent_instructions", {})
+            loaded.update(sources)
+            loaded.update(f"{_HASH_PREFIX}{digest}" for digest in sources.values())
+
     for msg in log.messages:
         if msg.role == "system":
             # Extract source paths from opening tags (works even if closing tag missing).
@@ -414,8 +420,8 @@ def inject_agent_instruction_files(
         seen_candidates.add(resolved)
 
         try:
-            content = agent_file.read_text()
-        except OSError as e:
+            content = read_agent_file(agent_file, workspace)
+        except (OSError, UnicodeError) as e:
             logger.warning(f"Could not read agent file {agent_file}: {e}")
             continue
 
@@ -470,7 +476,8 @@ def inject_agent_instruction_files(
             f"# Agent Instructions ({display_path})\n\n"
             f"{content}\n"
             f"</agent-instructions>",
-            files=[agent_file],
+            # Content was captured by read_agent_file; attaching the mutable
+            # pathname would let provider preparation reopen a replacement.
             # Display-only hide: the instructions still reach the LLM, but this
             # injected context message shouldn't clutter the conversation view
             # (it's transient/not persisted, so it otherwise only appeared live
@@ -504,7 +511,9 @@ def on_cwd_changed(
     """
     try:
         new_files = find_agent_files_in_tree(
-            Path(new_cwd), exclude=_get_loaded_files(log)
+            Path(new_cwd),
+            exclude=_get_loaded_files(log),
+            vouching_workspace=workspace,
         )
         if not new_files:
             return

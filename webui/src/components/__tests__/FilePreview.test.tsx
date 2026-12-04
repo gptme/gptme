@@ -59,6 +59,21 @@ jest.mock('@/components/ui/button', () => ({
   ),
 }));
 
+// Track whether the three.js-backed viewer package has been evaluated. The
+// factory only runs when something actually requires the module. A global is
+// used because the factory can run while imports are hoisted, before any
+// module-level `let` in this file is initialized.
+const modelViewerState = globalThis as { __modelViewerLoaded?: boolean };
+// A mock function is the order-independent signal for the negative test:
+// `jest.clearAllMocks()` resets its call count each test, while the global
+// above stays set once the factory has run for the rest of the file.
+const mockModelViewerLoad = jest.fn();
+jest.mock('@google/model-viewer', () => {
+  mockModelViewerLoad();
+  (globalThis as { __modelViewerLoaded?: boolean }).__modelViewerLoaded = true;
+  return {};
+});
+
 describe('FilePreview', () => {
   const textFile: FileType = {
     name: 'example.py',
@@ -286,6 +301,61 @@ describe('FilePreview', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('markdown-preview')).toBeInTheDocument();
+    });
+  });
+
+  describe('3D model preview', () => {
+    const glbFile: FileType = {
+      name: 'scene.glb',
+      path: 'models/scene.glb',
+      type: 'file',
+      size: 4096,
+      modified: '2026-03-28T12:00:00Z',
+      mime_type: 'model/gltf-binary',
+    };
+
+    const objFile: FileType = {
+      name: 'mesh.obj',
+      path: 'models/mesh.obj',
+      type: 'file',
+      size: 4096,
+      modified: '2026-03-28T12:00:00Z',
+      mime_type: 'model/obj',
+    };
+
+    it('does not load the 3D viewer package for non-model previews', async () => {
+      mockPreviewFile.mockResolvedValue({ type: 'text', content: 'print(1)' });
+
+      render(<FilePreview file={textFile} conversationId={conversationId} />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('code-display')).toBeInTheDocument();
+      });
+      // Order-independent: a fresh call count, unlike the once-set global.
+      expect(mockModelViewerLoad).not.toHaveBeenCalled();
+    });
+
+    it('lazy-loads the viewer for glTF-like files', async () => {
+      mockPreviewFile.mockResolvedValue({ type: 'model3d', content: 'blob:scene' });
+
+      const { container } = render(<FilePreview file={glbFile} conversationId={conversationId} />);
+
+      await waitFor(() => {
+        expect(container.querySelector('model-viewer')).not.toBeNull();
+      });
+      expect(container.querySelector('model-viewer')).toHaveAttribute('src', 'blob:scene');
+      expect(modelViewerState.__modelViewerLoaded).toBe(true);
+    });
+
+    it('shows a download prompt for OBJ/STL instead of the viewer', async () => {
+      mockPreviewFile.mockResolvedValue({ type: 'model3d', content: 'blob:mesh' });
+
+      const { container } = render(<FilePreview file={objFile} conversationId={conversationId} />);
+
+      await waitFor(() => {
+        expect(screen.getByText('OBJ/STL preview not available inline.')).toBeInTheDocument();
+      });
+      expect(container.querySelector('model-viewer')).toBeNull();
     });
   });
 });

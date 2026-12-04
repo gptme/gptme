@@ -1,28 +1,82 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { PCMPlayer } from '@/audio/pcm-player';
 
-export type VoiceState = 'idle' | 'connecting' | 'recording' | 'ended';
+export type VoiceState = 'idle' | 'connecting' | 'recording' | 'reconnecting' | 'ended';
+
+/** A call being set up, running, or waiting to rejoin: one that can be ended. */
+export function isVoiceCallActive(state: VoiceState): boolean {
+  return state === 'connecting' || state === 'recording' || state === 'reconnecting';
+}
+
+// Wait before each rejoin attempt, and give up on one that gets no answer.
+const REJOIN_DELAY_MS = 500;
+const REJOIN_ATTEMPT_MS = 5_000;
+// The gateway treats 1000 as hanging up, so an abandoned attempt, which may
+// already carry the call, has to be closed with something else.
+const CLOSE_HANGUP = 1000;
+const CLOSE_REFUSED = 1008;
+const CLOSE_ABANDONED = 4000;
 
 export interface UseVoiceSessionReturn {
   state: VoiceState;
   error: string | null;
   /** Level 0–1 from mic analyser (0 when not recording). */
   level: number;
-  start: () => void;
+  /** Start a call; *override* replaces the hook's target for this call only. */
+  start: (override?: VoiceTarget) => void;
   stop: () => void;
   /** Flush the server's VAD input buffer (optional push-to-talk signal). */
   commit: () => void;
+  /** Send a typed message into the call. Returns false when no call is live. */
+  sendText: (text: string) => boolean;
 }
 
 interface Session {
   ws: WebSocket;
+  /** Whether *ws* carries the call: its server has said "ready". */
+  ready: boolean;
   player: PCMPlayer;
   audioCtx: AudioContext;
   stream: MediaStream;
   rafId: number;
+  /** How to rejoin the call after a lost connection, if the server offers it. */
+  resume: { token: string; graceMs: number } | null;
+  /** Pending rejoin delay or attempt timeout. */
+  rejoinTimer: ReturnType<typeof setTimeout> | undefined;
 }
 
-export function useVoiceSession(voiceServerUrl: string): UseVoiceSessionReturn {
+/**
+ * Where to connect: a fixed WebSocket URL, or a resolver called once per call
+ * (e.g. to fetch a single-use ticket from the gptme server). Empty/null disables.
+ */
+export type VoiceTarget = string | (() => Promise<string>) | null;
+
+/** Whether *session* can be sent to; not true of an unanswered rejoin attempt. */
+function isLive(session: Session | null): session is Session {
+  return !!session?.ready && session.ws.readyState === WebSocket.OPEN;
+}
+
+function detach(ws: WebSocket): void {
+  ws.onopen = null;
+  ws.onmessage = null;
+  ws.onerror = null;
+  ws.onclose = null;
+}
+
+/** The call's own URL, with the single-use ticket replaced by *token*. */
+function resumeUrl(callUrl: string, token: string): string {
+  const url = new URL(callUrl);
+  url.searchParams.delete('ticket');
+  url.searchParams.delete('resumable');
+  url.searchParams.set('resume', token);
+  return url.toString();
+}
+
+function closeAudioContext(ctx: AudioContext | null | undefined): void {
+  if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => undefined);
+}
+
+export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
   const [state, setState] = useState<VoiceState>('idle');
   const [error, setError] = useState<string | null>(null);
   const [level, setLevel] = useState(0);
@@ -30,6 +84,17 @@ export function useVoiceSession(voiceServerUrl: string): UseVoiceSessionReturn {
   const sessionRef = useRef<Session | null>(null);
   // Incremented on each start/stop call to cancel in-flight async setup.
   const setupGenRef = useRef(0);
+  // Mic and audio context of a call that is still connecting (waiting for its
+  // conversation or ticket), so stop() can release them at once instead of
+  // when the pending request eventually settles.
+  const pendingRef = useRef<{ stream: MediaStream; ctx: AudioContext | null } | null>(null);
+
+  const releasePending = useCallback(() => {
+    const pending = pendingRef.current;
+    pendingRef.current = null;
+    pending?.stream.getTracks().forEach((t) => t.stop());
+    closeAudioContext(pending?.ctx);
+  }, []);
 
   const cleanup = useCallback(() => {
     const s = sessionRef.current;
@@ -38,154 +103,264 @@ export function useVoiceSession(voiceServerUrl: string): UseVoiceSessionReturn {
 
     cancelAnimationFrame(s.rafId);
     s.stream.getTracks().forEach((t) => t.stop());
-    s.ws.onopen = null;
-    s.ws.onmessage = null;
-    s.ws.onerror = null;
-    s.ws.onclose = null;
-    if (s.ws.readyState <= WebSocket.OPEN) s.ws.close();
+    clearTimeout(s.rejoinTimer);
+    detach(s.ws);
+    // With an explicit code: the gateway cannot tell a bare close() from a lost
+    // connection, and would hold the call for a browser that hung up.
+    if (s.ws.readyState <= WebSocket.OPEN) s.ws.close(CLOSE_HANGUP);
     s.player.close();
     void s.audioCtx.close();
     setLevel(0);
   }, []);
 
-  const start = useCallback(() => {
-    if (!voiceServerUrl || sessionRef.current) return;
+  const start = useCallback(
+    (override?: VoiceTarget) => {
+      const callTarget = override ?? target;
+      if (!callTarget || sessionRef.current) return;
 
-    setError(null);
-    setState('connecting');
-    const gen = ++setupGenRef.current;
+      setError(null);
+      setState('connecting');
+      const gen = ++setupGenRef.current;
 
-    void (async () => {
-      // Declared outside try so catch can release them if setup fails
-      // before sessionRef is assigned (cleanup() would be a no-op otherwise).
-      let stream: MediaStream | null = null;
-      let ctx: AudioContext | null = null;
-      let player: PCMPlayer | null = null;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        // stop() may have been called while we were awaiting getUserMedia.
-        if (setupGenRef.current !== gen) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-
-        ctx = new AudioContext();
-        // Resume immediately — browsers may auto-suspend an AudioContext created
-        // after an async getUserMedia() call (outside the user-gesture stack).
-        if (ctx.state === 'suspended') await ctx.resume();
-        if (setupGenRef.current !== gen) {
-          stream.getTracks().forEach((t) => t.stop());
-          void ctx.close();
-          return;
-        }
-
-        await ctx.audioWorklet.addModule('/pcm-recorder-worklet.js');
-        if (setupGenRef.current !== gen) {
-          stream.getTracks().forEach((t) => t.stop());
-          void ctx.close();
-          return;
-        }
-        const workletNode = new AudioWorkletNode(ctx, 'pcm-recorder-processor');
-
-        // Level meter
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 256;
-
-        // Route mic → analyser + worklet; mute to speakers
-        const silentGain = ctx.createGain();
-        silentGain.gain.value = 0;
-        const micSource = ctx.createMediaStreamSource(stream);
-        micSource.connect(analyser);
-        micSource.connect(workletNode);
-        workletNode.connect(silentGain);
-        silentGain.connect(ctx.destination);
-
-        player = new PCMPlayer(24000);
-        const ws = new WebSocket(voiceServerUrl);
-        ws.binaryType = 'arraybuffer';
-
-        // Stash session before async events can fire
-        const session: Session = { ws, player: player!, audioCtx: ctx!, stream: stream!, rafId: 0 };
-        sessionRef.current = session;
-
-        ws.onmessage = (evt) => {
-          if (typeof evt.data === 'string') {
-            try {
-              const msg = JSON.parse(evt.data) as { type: string };
-              if (msg.type === 'ready') {
-                void session.player.resume();
-                setState('recording');
-
-                // Wire worklet output → WebSocket
-                workletNode.port.onmessage = (e: MessageEvent<ArrayBuffer>) => {
-                  if (ws.readyState === WebSocket.OPEN) ws.send(e.data);
-                };
-
-                // Start level meter loop
-                const levelBuf = new Uint8Array(analyser.frequencyBinCount);
-                const tick = () => {
-                  analyser.getByteFrequencyData(levelBuf);
-                  const avg = levelBuf.reduce((sum, v) => sum + v, 0) / levelBuf.length;
-                  setLevel(Math.min(1, avg / 64));
-                  const id = requestAnimationFrame(tick);
-                  if (sessionRef.current === session) session.rafId = id;
-                };
-                session.rafId = requestAnimationFrame(tick);
-              } else if (msg.type === 'audio_end') {
-                session.player.reset();
-              }
-            } catch {
-              // non-JSON control frame — ignore
-            }
-          } else {
-            // Binary: raw PCM from the model
-            session.player.feed(evt.data as ArrayBuffer);
+      void (async () => {
+        // Declared outside try so catch can release them if setup fails
+        // before sessionRef is assigned (cleanup() would be a no-op otherwise).
+        let stream: MediaStream | null = null;
+        let ctx: AudioContext | null = null;
+        let player: PCMPlayer | null = null;
+        // This setup's session once created; the shared sessionRef may already
+        // belong to a newer call by the time this setup fails.
+        let ownSession: Session | null = null;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          // stop() may have been called while we were awaiting getUserMedia.
+          if (setupGenRef.current !== gen) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
           }
-        };
+          pendingRef.current = { stream, ctx: null };
 
-        ws.onerror = () => {
-          setError('Voice connection error');
-          setState('ended');
-          cleanup();
-        };
+          ctx = new AudioContext();
+          if (pendingRef.current?.stream === stream) pendingRef.current.ctx = ctx;
+          // Resume immediately — browsers may auto-suspend an AudioContext created
+          // after an async getUserMedia() call (outside the user-gesture stack).
+          if (ctx.state === 'suspended') await ctx.resume();
+          if (setupGenRef.current !== gen) {
+            stream.getTracks().forEach((t) => t.stop());
+            closeAudioContext(ctx);
+            return;
+          }
 
-        ws.onclose = () => {
-          // Guard against double-setState: onerror fires before onclose on errors,
-          // and cleanup() already cleared sessionRef. Only act if session is still active.
-          if (sessionRef.current === session) {
+          await ctx.audioWorklet.addModule('/pcm-recorder-worklet.js');
+          if (setupGenRef.current !== gen) {
+            stream.getTracks().forEach((t) => t.stop());
+            closeAudioContext(ctx);
+            return;
+          }
+          const workletNode = new AudioWorkletNode(ctx, 'pcm-recorder-processor');
+
+          // Level meter
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+
+          // Route mic → analyser + worklet; mute to speakers
+          const silentGain = ctx.createGain();
+          silentGain.gain.value = 0;
+          const micSource = ctx.createMediaStreamSource(stream);
+          micSource.connect(analyser);
+          micSource.connect(workletNode);
+          workletNode.connect(silentGain);
+          silentGain.connect(ctx.destination);
+
+          // Resolve after mic permission, so a slow permission prompt cannot
+          // outlive a short-lived ticket.
+          const url = typeof callTarget === 'string' ? callTarget : await callTarget();
+          if (setupGenRef.current !== gen) {
+            stream.getTracks().forEach((t) => t.stop());
+            closeAudioContext(ctx);
+            return;
+          }
+
+          player = new PCMPlayer(24000);
+
+          // Stash session before async events can fire
+          const session: Session = {
+            ws: new WebSocket(url),
+            ready: false,
+            player: player!,
+            audioCtx: ctx!,
+            stream: stream!,
+            rafId: 0,
+            resume: null,
+            rejoinTimer: undefined,
+          };
+          sessionRef.current = session;
+          ownSession = session;
+          if (pendingRef.current?.stream === stream) pendingRef.current = null;
+
+          // Mic audio goes to whichever socket carries the call; while none
+          // does it is dropped, not queued.
+          const onReady = () => {
+            void session.player.resume();
+            setState('recording');
+            if (session.rafId) return; // rejoined: mic and level meter already run
+
+            // Wire worklet output → WebSocket
+            workletNode.port.onmessage = (e: MessageEvent<ArrayBuffer>) => {
+              if (isLive(session)) session.ws.send(e.data);
+            };
+
+            // Start level meter loop
+            const levelBuf = new Uint8Array(analyser.frequencyBinCount);
+            const tick = () => {
+              analyser.getByteFrequencyData(levelBuf);
+              const avg = levelBuf.reduce((sum, v) => sum + v, 0) / levelBuf.length;
+              setLevel(Math.min(1, avg / 64));
+              const id = requestAnimationFrame(tick);
+              if (sessionRef.current === session) session.rafId = id;
+            };
+            session.rafId = requestAnimationFrame(tick);
+          };
+
+          const fail = (message: string) => {
+            setError(message);
             setState('ended');
             cleanup();
+          };
+
+          // Replace a lost connection, trying until the server stops holding
+          // the call. *deadline* counts from when the connection was lost.
+          const rejoin = (token: string, deadline: number) => {
+            clearTimeout(session.rejoinTimer);
+            detach(session.ws);
+            session.ready = false;
+            if (Date.now() + REJOIN_DELAY_MS >= deadline) {
+              fail('Voice connection lost');
+              return;
+            }
+            setState('reconnecting');
+            session.rejoinTimer = setTimeout(() => {
+              const ws = new WebSocket(resumeUrl(url, token));
+              session.ws = ws;
+              connect(ws, (code) => {
+                if (code === CLOSE_HANGUP || code === CLOSE_REFUSED) fail('Voice connection lost');
+                else rejoin(token, deadline);
+              });
+              session.rejoinTimer = setTimeout(
+                () => {
+                  ws.close(CLOSE_ABANDONED);
+                  rejoin(token, deadline);
+                },
+                Math.min(REJOIN_ATTEMPT_MS, deadline - Date.now())
+              );
+            }, REJOIN_DELAY_MS);
+          };
+
+          // *onLost* handles a close before the socket carries the call.
+          const connect = (ws: WebSocket, onLost: (code: number) => void) => {
+            let carriesCall = false;
+            ws.binaryType = 'arraybuffer';
+
+            ws.onmessage = (evt) => {
+              if (typeof evt.data !== 'string') {
+                // Binary: raw PCM from the model
+                session.player.feed(evt.data as ArrayBuffer);
+                return;
+              }
+              try {
+                const msg = JSON.parse(evt.data) as {
+                  type: string;
+                  resume_token?: string;
+                  resume_grace_seconds?: number;
+                };
+                if (msg.type === 'ready') {
+                  carriesCall = true;
+                  session.ready = true;
+                  clearTimeout(session.rejoinTimer);
+                  session.resume =
+                    msg.resume_token && msg.resume_grace_seconds
+                      ? { token: msg.resume_token, graceMs: msg.resume_grace_seconds * 1000 }
+                      : null;
+                  onReady();
+                } else if (msg.type === 'clear') {
+                  // The user started talking over the reply: drop queued audio.
+                  // ('audio_end' only means the provider finished streaming the
+                  // reply, usually long before playback finishes, so it must not stop it.)
+                  session.player.reset();
+                }
+              } catch {
+                // non-JSON control frame — ignore
+              }
+            };
+
+            ws.onerror = () => {
+              // A close always follows; only it says whether the call can go on.
+              if (session.resume) return;
+              fail('Voice connection error');
+            };
+
+            ws.onclose = (evt) => {
+              // Guard against double-setState: onerror fires before onclose on errors,
+              // and cleanup() already cleared sessionRef. Only act if session is still active.
+              if (sessionRef.current !== session) return;
+              if (!carriesCall) {
+                onLost(evt.code);
+              } else if (
+                session.resume &&
+                evt.code !== CLOSE_HANGUP &&
+                evt.code !== CLOSE_REFUSED
+              ) {
+                rejoin(session.resume.token, Date.now() + session.resume.graceMs);
+              } else {
+                setState('ended');
+                cleanup();
+              }
+            };
+          };
+
+          connect(session.ws, () => {
+            setState('ended');
+            cleanup();
+          });
+        } catch (err) {
+          if (ownSession && sessionRef.current === ownSession) {
+            cleanup();
+          } else {
+            // Release only this setup's own mic, context and player: the shared
+            // session (if any) belongs to a newer call, which must keep running.
+            stream?.getTracks().forEach((t) => t.stop());
+            player?.close();
+            closeAudioContext(ctx);
+            if (stream && pendingRef.current?.stream === stream) pendingRef.current = null;
           }
-        };
-      } catch (err) {
-        // If setup failed before sessionRef was assigned, cleanup() is a no-op;
-        // release mic, recording context, and player explicitly to prevent leaks.
-        if (!sessionRef.current) {
-          stream?.getTracks().forEach((t) => t.stop());
-          player?.close();
-          void ctx?.close();
+          // Don't update UI state if this setup was already cancelled by stop().
+          if (setupGenRef.current === gen) {
+            setError(err instanceof Error ? err.message : 'Voice setup failed');
+            setState('ended');
+          }
         }
-        // Don't update UI state if this setup was already cancelled by stop().
-        if (setupGenRef.current === gen) {
-          setError(err instanceof Error ? err.message : 'Voice setup failed');
-          setState('ended');
-        }
-        cleanup();
-      }
-    })();
-  }, [voiceServerUrl, cleanup]);
+      })();
+    },
+    [target, cleanup]
+  );
 
   const stop = useCallback(() => {
     setupGenRef.current++; // cancel any in-flight async setup IIFE
     setState('ended');
+    releasePending(); // a connecting call's mic must stop now, not when its request settles
     cleanup();
-  }, [cleanup]);
+  }, [cleanup, releasePending]);
 
   const commit = useCallback(() => {
-    const ws = sessionRef.current?.ws;
-    if (ws?.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'commit' }));
-    }
+    const session = sessionRef.current;
+    if (isLive(session)) session.ws.send(JSON.stringify({ type: 'commit' }));
+  }, []);
+
+  const sendText = useCallback((text: string) => {
+    const session = sessionRef.current;
+    if (!isLive(session)) return false;
+    session.ws.send(JSON.stringify({ type: 'text', text }));
+    return true;
   }, []);
 
   // Auto-reset ended → idle so the button becomes clickable again
@@ -199,5 +374,5 @@ export function useVoiceSession(voiceServerUrl: string): UseVoiceSessionReturn {
   // which cancels any in-flight async setup that is still awaiting getUserMedia/addModule.
   useEffect(() => () => stop(), [stop]);
 
-  return { state, error, level, start, stop, commit };
+  return { state, error, level, start, stop, commit, sendText };
 }

@@ -4,7 +4,10 @@ import os
 import random
 import re
 import signal
+import subprocess
+import sys
 import tempfile
+import textwrap
 import threading
 import time
 from pathlib import Path
@@ -195,6 +198,45 @@ def test_version_verbose(runner: CliRunner):
     # --version --verbose shows the full human-readable info block
     assert "gptme" in result.output
     assert __version__ in result.output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="cannot remove an active cwd")
+@pytest.mark.parametrize("extra_args", [(), ("--profile",)], ids=["plain", "profile"])
+def test_cli_reports_removed_cwd_with_explicit_workspace(
+    tmp_path: Path, extra_args: tuple[str, ...]
+) -> None:
+    script = textwrap.dedent(
+        """
+        import os
+        import sys
+        from pathlib import Path
+
+        from gptme.cli.main import main
+
+        root = Path(sys.argv[1]).resolve()
+        cwd = root / "gone"
+        cwd.mkdir()
+        os.chdir(cwd)
+        cwd.rmdir()
+        main([
+            "-n", "-m", "mock/echo", "-w", str(root), "--name", "removed-cwd",
+            "--tools", "complete", *sys.argv[2:], "hi",
+        ])
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path), *extra_args],
+        env={**os.environ, "HOME": str(tmp_path)},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 2, result.stderr
+    assert "Current working directory no longer exists" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert "Profiling enabled" not in result.stdout
 
 
 def test_show_prompt_stats_exits_before_chat(monkeypatch, tmp_path: Path, runner):
@@ -1953,29 +1995,29 @@ def test_tools_unknown_hint_fails_cli_validation(runner: CliRunner):
         pytest.param(
             ["--tools", "read,hashline_edit"],
             None,
-            ["read", "hashline_edit", "complete"],
+            ["read", "hashline_edit"],
             id="explicit",
         ),
         pytest.param(
             ["--tools", "+hashline_edit,read"],
             None,
-            ["hashline_edit", "read", "complete"],
+            ["hashline_edit", "read"],
             id="additive",
         ),
         pytest.param(
             [],
             "hashline_edit,read",
-            ["hashline_edit", "read", "complete"],
+            ["hashline_edit", "read"],
             id="environment",
         ),
         pytest.param(
             [],
             "hashline_*,read,hashline_edit",
-            ["hashline_edit", "read", "complete"],
+            ["hashline_edit", "read"],
             id="environment-glob",
         ),
         pytest.param(["--tools", "hashline_edit"], None, None, id="missing-companion"),
-        pytest.param(["--tools", "read"], None, ["read", "complete"], id="read-alone"),
+        pytest.param(["--tools", "read"], None, ["read"], id="read-alone"),
     ],
 )
 def test_startup_allowlist_with_tool_companions(
@@ -1989,6 +2031,7 @@ def test_startup_allowlist_with_tool_companions(
     from gptme.config.chat import ChatConfig
     from gptme.tools import clear_tools, get_tools
 
+    monkeypatch.delenv("GPTME_TOOL_ALLOWLIST", raising=False)
     if tool_env is None:
         monkeypatch.delenv("TOOL_ALLOWLIST", raising=False)
     else:
@@ -2028,12 +2071,36 @@ def test_startup_allowlist_with_tool_companions(
     assert result.exit_code == 0, result.output
     saved = ChatConfig.from_logdir(cli.get_logs_dir() / args[-1]).tools
     assert saved is not None
+    # Non-interactive completion is loaded for this run but not persisted.
+    assert "complete" not in saved
     if tool_args and tool_args[-1].startswith("+"):
         assert saved[-len(expected) :] == expected
         assert "shell" in loaded
     else:
         assert saved == expected
-    assert loaded == set(saved)
+    assert loaded == {*saved, "complete"}
+
+
+def test_missing_environment_tool_file_precedes_named_tool_discovery(
+    runner: CliRunner, args: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.config import cli_setup
+
+    tool_file = "./definitely-missing-custom-tool.py"
+    monkeypatch.delenv("GPTME_TOOL_ALLOWLIST", raising=False)
+    monkeypatch.setenv("TOOL_ALLOWLIST", f"{tool_file},unknown_tool_name")
+
+    def unexpected_discovery(*_: object, **__: object) -> None:
+        pytest.fail("Named tool discovery ran before file validation")
+
+    monkeypatch.setattr(cli_setup, "get_toolchain", unexpected_discovery)
+    monkeypatch.setattr(cli_setup, "get_available_tools", unexpected_discovery)
+    result = runner.invoke(
+        cli.main, [*args, "-n", "--model", "local/test", "--system", "short", "hello"]
+    )
+
+    assert result.exit_code == 2, result.output
+    assert f"Tool file does not exist: {tool_file}" in result.output
 
 
 @pytest.mark.parametrize(
@@ -2421,6 +2488,69 @@ def test_resolve_resume_profile_unknown_name_resumes_without_profile(caplog):
     with caplog.at_level("WARNING"):
         assert cli._resolve_resume_profile("definitely-missing-profile") is None
     assert "no longer available" in caplog.text
+
+
+def _chats_functions_seen_by_chat(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> set[str]:
+    from gptme.tools import get_tools
+
+    seen: dict[str, set[str]] = {}
+    monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
+
+    def fake_chat(*a: Any, **k: Any) -> None:
+        chats = next(t for t in get_tools() if t.name == "chats")
+        seen["functions"] = {f.fn.__name__ for f in chats.functions or []}
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", fake_chat)
+    result = runner.invoke(cli.main, args, catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    return seen["functions"]
+
+
+def test_read_only_agent_profile_cannot_message_peers(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """--agent-profile explorer must not expose send_peer_message to the model."""
+    functions = _chats_functions_seen_by_chat(
+        runner,
+        monkeypatch,
+        [
+            "--name",
+            "readonly-profile-peers",
+            "--workspace",
+            str(tmp_path),
+            "--agent-profile",
+            "explorer",
+            "--non-interactive",
+            "hello",
+        ],
+    )
+    assert "send_peer_message" not in functions
+    assert "list_peers" in functions
+
+
+def test_resumed_read_only_profile_cannot_message_peers(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A persisted read-only profile restricts tools on resume without the flag."""
+    workspace = tmp_path / "workspace"
+    conv = _write_conversation("resume-readonly-peers", workspace=workspace)
+    with (conv / "config.toml").open("a") as f:
+        f.write('agent_profile = "explorer"\n')
+    functions = _chats_functions_seen_by_chat(
+        runner,
+        monkeypatch,
+        [
+            "--resume",
+            "--name",
+            conv.name,
+            "--workspace",
+            str(workspace),
+            "--non-interactive",
+        ],
+    )
+    assert "send_peer_message" not in functions
 
 
 def test_resume_reapplies_agent_profile(

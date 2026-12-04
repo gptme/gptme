@@ -6,11 +6,12 @@ import { getClientForServer } from '@/stores/serverClients';
 import {
   conversations$,
   initConversation,
+  replaceLog,
   setConnectionStatus,
   type PendingElicitation,
 } from '@/stores/conversations';
 import { useConversation } from '../useConversation';
-import { ApiClientError } from '@/utils/api';
+import { ApiClientError, type ToolConfirmResult } from '@/utils/api';
 import type { Message } from '@/types/conversation';
 import { request } from 'node:http';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -49,23 +50,42 @@ describe('useConversation', () => {
   const interruptGenerationApi = jest.fn().mockResolvedValue(undefined);
   const editMessageApi = jest.fn();
   const rerunTools = jest.fn().mockResolvedValue(undefined);
-  const confirmToolApi = jest.fn().mockResolvedValue(undefined);
+  const confirmed: ToolConfirmResult = {
+    alreadyHandled: false,
+    continuationStarted: true,
+    pendingTools: [],
+  };
+  const duplicate: ToolConfirmResult = {
+    ...confirmed,
+    alreadyHandled: true,
+    continuationStarted: false,
+  };
+  const confirmToolApi = jest.fn().mockResolvedValue(confirmed);
   const respondToElicitationApi = jest.fn().mockResolvedValue(undefined);
   const closeEventStream = jest.fn();
   const getChatConfig = jest.fn().mockResolvedValue(null);
   let eventHandlers:
     | {
         onConnected?: () => void;
+        onToolState?: (state: {
+          generating: boolean;
+          pendingTools: ToolConfirmResult['pendingTools'];
+        }) => void;
         onReconnectState?: (state: {
           generating: boolean;
           latestUserTimestamp?: string;
+          reconnectAttempt?: number;
+          resumed?: boolean;
           pendingTools: {
             tool_id: string;
             tooluse: { tool: string; content: string };
             auto_confirm: boolean;
           }[];
+          pendingElicitations?: { id: string; type: string; prompt: string; options?: string[] }[];
         }) => void;
         onMessageStart?: () => void;
+        onToken?: (token: string) => void;
+        onMessageComplete?: (message: Message) => void;
         onMessageAdded?: (message: Message) => void;
         onStepComplete?: () => void;
         onToolPending?: (id: string, tooluse: any, auto: boolean) => void;
@@ -91,8 +111,10 @@ describe('useConversation', () => {
     confirmTool: confirmToolApi,
     respondToElicitation: respondToElicitationApi,
     closeEventStream,
+    refreshEventState: jest.fn(),
     getConversation: jest.fn(),
     reconcileLateUploadOrder: jest.fn().mockResolvedValue(undefined),
+    resyncLogAfterReconnect: jest.fn().mockResolvedValue(undefined),
     getChatConfig,
     waitForConversationCreation: jest.fn().mockResolvedValue(undefined),
   });
@@ -109,7 +131,7 @@ describe('useConversation', () => {
     interruptGenerationApi.mockReset().mockResolvedValue(undefined);
     editMessageApi.mockReset().mockResolvedValue({ log: [], branches: {} });
     rerunTools.mockReset().mockResolvedValue(undefined);
-    confirmToolApi.mockReset().mockResolvedValue(undefined);
+    confirmToolApi.mockReset().mockResolvedValue(confirmed);
     respondToElicitationApi.mockReset().mockResolvedValue(undefined);
     closeEventStream.mockClear();
     getChatConfig.mockReset().mockResolvedValue(null);
@@ -362,6 +384,352 @@ describe('useConversation', () => {
     expect(conversations$.get('chat-placeholder')!.pendingElicitation.get()).toBeNull();
   });
 
+  it('fetches full history when the reconnect cursor cannot be replayed', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const resync = primaryClient.resyncLogAfterReconnect as jest.Mock;
+    const snapshot = { generating: false, pendingTools: [], resumed: false };
+    act(() => eventHandlers!.onReconnectState!(snapshot));
+    expect(resync).not.toHaveBeenCalled();
+
+    act(() =>
+      eventHandlers!.onReconnectState!({ ...snapshot, resumed: true, reconnectAttempt: 1 })
+    );
+    expect(resync).toHaveBeenLastCalledWith('chat-placeholder');
+
+    act(() => eventHandlers!.onReconnectState!({ ...snapshot, reconnectAttempt: 1 }));
+    expect(resync).toHaveBeenCalledWith('chat-placeholder', { full: true });
+  });
+
+  it('restores an unanswered elicit request from the reconnect snapshot', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const older = { id: 'el-old', type: 'text', prompt: 'Older' };
+    const latest = { id: 'el-new', type: 'choice', prompt: 'Pick', options: ['a', 'b'] };
+    act(() =>
+      eventHandlers!.onReconnectState!({
+        generating: true,
+        pendingTools: [],
+        pendingElicitations: [older, latest],
+      })
+    );
+    const conversation = conversations$.get('chat-placeholder')!;
+    expect(conversation.pendingElicitation.get()).toEqual(latest);
+    expect(conversation.isGenerating.get()).toBe(false);
+
+    // Same request again: keep it (and its revision) so an in-flight answer stays valid.
+    const revision = conversation.elicitationRevision.get();
+    act(() =>
+      eventHandlers!.onReconnectState!({
+        generating: false,
+        pendingTools: [],
+        pendingElicitations: [latest],
+      })
+    );
+    expect(conversation.elicitationRevision.get()).toBe(revision);
+
+    // Answered elsewhere during the outage.
+    act(() =>
+      eventHandlers!.onReconnectState!({
+        generating: true,
+        pendingTools: [],
+        pendingElicitations: [],
+      })
+    );
+    expect(conversation.pendingElicitation.get()).toBeNull();
+  });
+
+  it.each([false, true])(
+    'keeps an in-flight answer valid after snapshot-then-live delivery (success=%s)',
+    async (succeeds) => {
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      const elicitation = { id: 'replayed', type: 'text', prompt: 'Name?' };
+      act(() =>
+        eventHandlers!.onReconnectState!({
+          generating: true,
+          pendingTools: [],
+          pendingElicitations: [elicitation],
+        })
+      );
+      let resolve!: () => void;
+      let reject!: (error: Error) => void;
+      respondToElicitationApi.mockImplementationOnce(
+        () =>
+          new Promise<void>((done, fail) => {
+            resolve = done;
+            reject = fail;
+          })
+      );
+      let response!: Promise<void>;
+      act(() => {
+        response = result.current.respondToElicitation({ action: 'accept', value: 'Bob' });
+      });
+      const conversation = conversations$.get('chat-placeholder')!;
+      const revision = conversation.elicitationRevision.get();
+      act(() => eventHandlers!.onElicitPending!(elicitation));
+      expect(conversation.elicitationRevision.get()).toBe(revision);
+      expect(conversation.isGenerating.get()).toBe(true);
+      await act(async () => {
+        if (succeeds) {
+          resolve();
+          await response;
+        } else {
+          reject(new Error('offline'));
+          await expect(response).rejects.toThrow('offline');
+        }
+      });
+      expect(conversation.pendingElicitation.get()).toEqual(succeeds ? null : elicitation);
+      expect(conversation.isGenerating.get()).toBe(succeeds);
+    }
+  );
+
+  it('leaves the elicit request alone when the server sends no elicitation snapshot', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const elicitation = { id: 'el-4', type: 'text', prompt: 'Q' };
+    act(() => eventHandlers!.onElicitPending!(elicitation));
+    act(() => eventHandlers!.onReconnectState!({ generating: false, pendingTools: [] }));
+    expect(conversations$.get('chat-placeholder')!.pendingElicitation.get()).toEqual(elicitation);
+  });
+
+  it('re-syncs the log on reconnect handshakes but not the first one (#5145)', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const resync = primaryClient.resyncLogAfterReconnect as jest.Mock;
+    act(() => eventHandlers!.onReconnectState!({ generating: false, pendingTools: [] }));
+    expect(resync).not.toHaveBeenCalled();
+    act(() => eventHandlers!.onReconnectState!({ generating: false, pendingTools: [] }));
+    expect(resync).toHaveBeenCalledTimes(1);
+    expect(resync).toHaveBeenCalledWith('chat-placeholder');
+  });
+
+  it('discards an older page fetched before a reconnect resync replaced the window', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.logOffset.set(10);
+    conv$.hasMoreBefore.set(true);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    let resolvePage!: (data: unknown) => void;
+    (primaryClient.getConversation as jest.Mock).mockImplementationOnce(
+      () => new Promise((resolve) => (resolvePage = resolve))
+    );
+    let loading!: Promise<void>;
+    act(() => {
+      loading = result.current.loadOlderMessages();
+    });
+    // Resync replaced the window (bumping logRevision) while the page was in flight.
+    act(() => conv$.logRevision.set((revision) => revision + 1));
+    await act(async () => {
+      resolvePage({
+        log: [{ role: 'user', content: 'stale older', timestamp: '2026-06-06T00:00:00.000Z' }],
+        has_more: false,
+      });
+      await loading;
+    });
+    expect(conv$.data.log.get().map((message) => message.content)).not.toContain('stale older');
+    expect(conv$.logOffset.get()).toBe(10);
+  });
+
+  it('re-syncs when the first handshake follows a failed connection attempt (#5145)', async () => {
+    // The load succeeded but the first EventSource attempt failed before its
+    // handshake, so events persisted in between are never replayed.
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const resync = primaryClient.resyncLogAfterReconnect as jest.Mock;
+    act(() =>
+      eventHandlers!.onReconnectState!({
+        generating: false,
+        pendingTools: [],
+        reconnectAttempt: 1,
+      })
+    );
+    expect(resync).toHaveBeenCalledTimes(1);
+    expect(resync).toHaveBeenCalledWith('chat-placeholder');
+  });
+
+  it('rebinds streaming to the surviving reply when a merge drops the partial (#5158)', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onMessageStart!());
+    const conversation = conversations$.get('chat-placeholder')!;
+    const withPlaceholder = conversation.data.log.get();
+    expect(withPlaceholder.at(-1)?.role).toBe('assistant');
+
+    // A reconnect merge dropped or replaced the partial (its saved copy had
+    // already finished), so the tracked timestamp is gone from the log. Later
+    // tokens still belong to the reply being written.
+    act(() => {
+      replaceLog('chat-placeholder', [
+        withPlaceholder[0],
+        {
+          role: 'assistant',
+          content: 'Hello',
+          timestamp: '2026-11-25T00:00:05Z',
+          isComplete: false,
+        },
+      ]);
+    });
+    act(() => eventHandlers!.onToken!(' world'));
+
+    const log = conversations$.get('chat-placeholder')!.data.log.get();
+    expect(log.at(-1)?.content).toBe('Hello world');
+  });
+
+  it('does not append to a completed row that shares the tracked timestamp (#5158)', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onMessageStart!());
+    const conversation = conversations$.get('chat-placeholder')!;
+    const prompt = conversation.data.log.get()[0];
+    const placeholder = conversation.data.log.get().at(-1)!;
+    // The server finished the partial during the outage (a complete saved row
+    // now carries the same timestamp) and started a new generation whose
+    // generation_started was lost. The tracked timestamp still matches, but the
+    // row is complete, so tokens must not be appended to it.
+    const saved: Message = {
+      role: 'assistant',
+      content: 'Hel',
+      timestamp: String(placeholder.timestamp),
+    };
+    act(() => replaceLog('chat-placeholder', [prompt, saved]));
+
+    act(() => eventHandlers!.onToken!('Next'));
+    const rows = conversation.data.log.get();
+    expect(rows[1].content).toBe('Hel');
+    expect(rows.at(-1)?.content).toBe('Next');
+  });
+
+  it('completes the folded saved row instead of duplicating it (#5158)', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onMessageStart!());
+    const conversation = conversations$.get('chat-placeholder')!;
+    const prompt = conversation.data.log.get()[0];
+    const placeholder = conversation.data.log.get().at(-1)!;
+    // A reconnect fold merged the live partial into its saved copy, which drops
+    // `isComplete: false`. A late generation_complete for that same reply must
+    // complete the existing row, not add a second one.
+    const saved: Message = {
+      role: 'assistant',
+      content: 'Hello',
+      timestamp: String(placeholder.timestamp),
+    };
+    act(() => replaceLog('chat-placeholder', [prompt, saved]));
+    act(() =>
+      eventHandlers!.onMessageComplete!({
+        role: 'assistant',
+        content: 'Hello world',
+        timestamp: String(placeholder.timestamp),
+      })
+    );
+    const rows = conversation.data.log.get();
+    expect(rows.filter((row) => row.role === 'assistant')).toHaveLength(1);
+    expect(rows.at(-1)?.content).toBe('Hello world');
+  });
+
+  it.each([true, false])(
+    'recovers a stream row with a prior start event=%s (#5158)',
+    async (sawStart) => {
+      renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      if (sawStart) act(() => eventHandlers!.onMessageStart!());
+      const conversation = conversations$.get('chat-placeholder')!;
+      const prompt = conversation.data.log.get()[0];
+      const saved: Message = {
+        role: 'assistant',
+        content: 'Hello world',
+        timestamp: '2026-11-25T00:00:05Z',
+      };
+      const output: Message = {
+        role: 'system',
+        content: 'tool output',
+        timestamp: '2026-11-25T00:00:06Z',
+      };
+      // The old partial was superseded; the next generation_started was lost
+      // during the outage. Neither tokens nor completion may mutate saved.
+      act(() => replaceLog('chat-placeholder', [prompt, saved, output]));
+      act(() => eventHandlers!.onToken!('Next reply'));
+      expect(conversation.data.log.get().map((row) => row.content)).toEqual([
+        prompt.content,
+        saved.content,
+        output.content,
+        'Next reply',
+      ]);
+      act(() =>
+        eventHandlers!.onMessageComplete!({
+          role: 'assistant',
+          content: 'Next reply complete',
+          timestamp: '2026-11-25T00:00:07Z',
+        })
+      );
+      expect(conversation.data.log.get().map((row) => row.content)).toEqual([
+        prompt.content,
+        saved.content,
+        output.content,
+        'Next reply complete',
+      ]);
+    }
+  );
+
+  it('keeps distinct saved prompts sharing a timestamp and dedupes their replay (#5158)', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const prompt = (content: string): Message => ({
+      role: 'user',
+      content,
+      timestamp: '2026-11-25T00:00:00.000Z',
+    });
+    act(() => {
+      eventHandlers!.onMessageAdded!(prompt('A'));
+      eventHandlers!.onMessageAdded!(prompt('B'));
+      eventHandlers!.onMessageAdded!(prompt('A'));
+    });
+    expect(
+      conversations$
+        .get('chat-placeholder')!
+        .data.log.get()
+        .slice(-2)
+        .map((row) => row.content)
+    ).toEqual(['A', 'B']);
+  });
+
+  it('keeps synthetic notices that share a timestamp but differ in content (#5158)', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const timestamp = '2026-11-25T00:00:00.000Z';
+    const notice = (content: string): Message => ({
+      role: 'system',
+      content,
+      timestamp,
+      _synthetic: true,
+    });
+    act(() => {
+      eventHandlers!.onMessageAdded!(notice('subagent A finished'));
+      eventHandlers!.onMessageAdded!(notice('subagent B finished'));
+      // An identical replay (e.g. after a reconnect resync restored the row)
+      // still dedupes.
+      eventHandlers!.onMessageAdded!(notice('subagent A finished'));
+    });
+    const synthetic = conversations$
+      .get('chat-placeholder')!
+      .data.log.get()
+      .filter((message) => message._synthetic)
+      .map((message) => message.content);
+    expect(synthetic).toEqual(['subagent A finished', 'subagent B finished']);
+  });
+
+  it('re-syncs on the first handshake when re-subscribing a cached conversation (#5145)', async () => {
+    // Evicted by the connection cap or moved to a replacement client: the
+    // cached window is reused (no load), so the stream outage is unrecovered.
+    conversations$.get('chat-placeholder')!.streamClientGeneration.set(999);
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const resync = primaryClient.resyncLogAfterReconnect as jest.Mock;
+    act(() => eventHandlers!.onReconnectState!({ generating: false, pendingTools: [] }));
+    expect(resync).toHaveBeenCalledTimes(1);
+    expect(resync).toHaveBeenCalledWith('chat-placeholder');
+  });
+
   it('clears stale pending approval when reconnect reports no pending tools', async () => {
     renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
@@ -372,11 +740,323 @@ describe('useConversation', () => {
     expect(conversations$.get('chat-placeholder')!.pendingTool.get()).toBeNull();
   });
 
+  it('asks for each approval of a batch in order', async () => {
+    // Hiding the first card left the server waiting for it: the turn never continued.
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => {
+      eventHandlers!.onToolPending!('first', { tool: 'shell', content: 'git status' }, false);
+      eventHandlers!.onToolPending!('second', { tool: 'shell', content: 'ls' }, false);
+    });
+    expect(conv$.pendingTool.get()?.id).toBe('first');
+    act(() => eventHandlers!.onToolExecuting!('first'));
+    expect(conv$.executingTool.get()?.tooluse.content).toBe('git status');
+    act(() => eventHandlers!.onToolComplete!('first', 1, true));
+    expect(conv$.pendingTool.get()?.id).toBe('second');
+    act(() => eventHandlers!.onToolExecuting!('second'));
+    act(() => eventHandlers!.onToolComplete!('second', 1, true));
+    expect(conv$.pendingTool.get()).toBeNull();
+    expect(conv$.announcedTools!.get()).toEqual([]);
+  });
+
+  it('asks for the rest of a batch restored on reconnect', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const tool = (tool_id: string) => ({
+      tool_id,
+      tooluse: { tool: 'shell', args: [], content: tool_id },
+      auto_confirm: false,
+    });
+    act(() =>
+      eventHandlers!.onReconnectState!({
+        generating: false,
+        pendingTools: [tool('first'), tool('second')],
+      })
+    );
+    act(() => {
+      eventHandlers!.onToolExecuting!('first');
+      eventHandlers!.onToolComplete!('first', 1, true);
+    });
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('second');
+  });
+
+  it('forgets a batch when a new generation starts', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => {
+      eventHandlers!.onToolPending!('first', { tool: 'shell' }, false);
+      eventHandlers!.onToolPending!('second', { tool: 'shell' }, false);
+      eventHandlers!.onToolExecuting!('first');
+      eventHandlers!.onMessageStart!();
+      eventHandlers!.onToolComplete!('first', 1, true);
+    });
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()).toBeNull();
+  });
+
+  it('shows a new approval after local Stop without waiting for a snapshot', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => eventHandlers!.onToolPending!('canceled', { tool: 'shell' }, false));
+    await act(async () => {
+      await result.current.interruptGeneration();
+    });
+    act(() => eventHandlers!.onToolPending!('live', { tool: 'shell' }, false));
+    expect(conv$.pendingTool.get()?.id).toBe('live');
+    expect(conv$.announcedTools!.get()?.map((tool) => tool.id)).toEqual(['live']);
+  });
+
+  it('does not reveal a canceled sibling when a tool completes during Stop', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => {
+      eventHandlers!.onToolPending!('running', { tool: 'shell' }, false);
+      eventHandlers!.onToolPending!('canceled', { tool: 'shell' }, false);
+      eventHandlers!.onToolExecuting!('running');
+    });
+    let finish!: () => void;
+    interruptGenerationApi.mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)));
+    let stopping!: Promise<void>;
+    act(() => {
+      stopping = result.current.interruptGeneration();
+      eventHandlers!.onToolComplete!('running', 1, true);
+    });
+    expect(conv$.pendingTool.get()).toBeNull();
+    expect(conv$.announcedTools!.get()).toEqual([]);
+    await act(async () => {
+      finish();
+      await stopping;
+    });
+  });
+
+  it('replaces the old approval batch when rerunning without generation_started', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => eventHandlers!.onToolPending!('old', { tool: 'shell' }, false));
+    rerunTools.mockImplementationOnce(async () => {
+      eventHandlers!.onToolPending!('first', { tool: 'shell' }, false);
+      eventHandlers!.onToolPending!('second', { tool: 'shell' }, false);
+    });
+    await act(async () => {
+      await result.current.rerunFromMessage(0);
+    });
+    expect(rerunTools).toHaveBeenCalledTimes(1);
+    expect(conv$.pendingTool.get()?.id).toBe('first');
+    act(() => {
+      eventHandlers!.onToolExecuting!('first');
+      eventHandlers!.onToolComplete!('first', 1, true);
+    });
+    expect(conv$.pendingTool.get()?.id).toBe('second');
+    expect(conv$.announcedTools!.get()?.map((tool) => tool.id)).toEqual(['second']);
+  });
+
+  it('stays busy while a rerun replaces the approval batch', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => eventHandlers!.onToolPending!('old', { tool: 'shell' }, false));
+    let finish!: () => void;
+    rerunTools.mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)));
+    let rerunning!: Promise<void>;
+    act(() => {
+      rerunning = result.current.rerunFromMessage(0);
+    });
+    // ChatInput flushes its queued prompt when all three of these are absent.
+    expect(conv$.pendingTool.get()).toBeNull();
+    expect(conv$.executingTool.get()).toBeNull();
+    expect(conv$.isGenerating.get()).toBe(true);
+    await act(async () => {
+      eventHandlers!.onToolPending!('replacement', { tool: 'shell' }, false);
+      finish();
+      await rerunning;
+    });
+    expect(conv$.pendingTool.get()?.id).toBe('replacement');
+    expect(interruptGenerationApi).not.toHaveBeenCalled();
+  });
+
+  it('reconciles outstanding approvals when Stop fails', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onToolPending!('still-pending', { tool: 'shell' }, false));
+    let failStop!: (error: Error) => void;
+    interruptGenerationApi.mockReturnValueOnce(
+      new Promise<void>((_resolve, reject) => (failStop = reject))
+    );
+    let stopping!: Promise<void>;
+    act(() => {
+      stopping = result.current.interruptGeneration();
+      // The original step can finish its approval pause after local Stop hid
+      // the card. That completion is not an acknowledgment of the Stop request.
+      eventHandlers!.onStepComplete!();
+    });
+    await act(async () => {
+      failStop(new Error('Network error'));
+      await stopping;
+    });
+    expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
+    act(() =>
+      eventHandlers!.onToolState!({
+        generating: false,
+        pendingTools: [
+          {
+            tool_id: 'still-pending',
+            tooluse: { tool: 'shell', args: [], content: 'pwd' },
+            auto_confirm: false,
+          },
+        ],
+      })
+    );
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('still-pending');
+    await act(async () => {
+      await result.current.confirmTool('confirm');
+    });
+    act(() => {
+      eventHandlers!.onToolExecuting!('still-pending');
+      eventHandlers!.onToolComplete!('still-pending', 1, true);
+      eventHandlers!.onMessageStart!();
+    });
+    // The failed Stop must not cancel the recovered turn's continuation.
+    expect(interruptGenerationApi).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconciles outstanding approvals when rerun and its fallback fail', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onToolPending!('still-pending', { tool: 'shell' }, false));
+    rerunTools.mockRejectedValueOnce(new Error('Network error'));
+    step.mockRejectedValueOnce(new Error('Network error'));
+    await act(async () => {
+      await result.current.rerunFromMessage(0);
+    });
+    expect(step).toHaveBeenCalledTimes(1);
+    expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
+    act(() =>
+      eventHandlers!.onToolState!({
+        generating: false,
+        pendingTools: [
+          {
+            tool_id: 'still-pending',
+            tooluse: { tool: 'shell', args: [], content: 'pwd' },
+            auto_confirm: false,
+          },
+        ],
+      })
+    );
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('still-pending');
+  });
+
+  it('keeps the approval on screen when an auto tool starts', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => {
+      eventHandlers!.onToolPending!('auto', { tool: 'shell', content: 'pwd' }, true);
+      eventHandlers!.onToolPending!('manual', { tool: 'shell', content: 'ls' }, false);
+      eventHandlers!.onToolExecuting!('auto');
+    });
+    expect(conv$.pendingTool.get()?.id).toBe('manual');
+  });
+
+  it('keeps a running tool when an announced sibling starts', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => {
+      eventHandlers!.onToolPending!('running', { tool: 'shell', content: 'make' }, false);
+      eventHandlers!.onToolExecuting!('running');
+      eventHandlers!.onToolPending!('auto', { tool: 'shell', content: 'pwd' }, true);
+      eventHandlers!.onToolPending!('manual', { tool: 'shell', content: 'ls' }, false);
+      eventHandlers!.onToolExecuting!('auto');
+    });
+    expect(conv$.executingTool.get()?.id).toBe('running');
+    expect(conv$.pendingTool.get()?.id).toBe('manual');
+  });
+
+  it('shows the rest of a batch after a Skip another viewer already made', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => {
+      eventHandlers!.onToolPending!('a', { tool: 'shell' }, false);
+      eventHandlers!.onToolPending!('b', { tool: 'shell' }, false);
+    });
+    primaryClient.getSessions = jest.fn().mockResolvedValue([]);
+    confirmToolApi.mockResolvedValueOnce(duplicate);
+    await act(async () => {
+      await result.current.confirmTool('skip');
+    });
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('b');
+  });
+
+  it('keeps the whole batch a deferred Skip reports', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const tool = (tool_id: string) => ({
+      tool_id,
+      tooluse: { tool: 'shell', args: [], content: tool_id },
+      auto_confirm: false,
+    });
+    act(() => eventHandlers!.onToolPending!('a', { tool: 'shell' }, false));
+    confirmToolApi.mockResolvedValueOnce({ ...deferredSkip, pendingTools: [tool('b'), tool('c')] });
+    await act(async () => {
+      await result.current.confirmTool('skip');
+    });
+    act(() => {
+      eventHandlers!.onToolExecuting!('b');
+      eventHandlers!.onToolComplete!('b', 1, true);
+    });
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('c');
+  });
+
+  it('asks again for a tool whose Skip failed after a sibling card appeared', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => {
+      eventHandlers!.onToolPending!('a', { tool: 'shell', content: 'a' }, false);
+      eventHandlers!.onToolPending!('b', { tool: 'shell', content: 'b' }, false);
+    });
+    let fail!: (error: Error) => void;
+    confirmToolApi.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject;
+      })
+    );
+    let skipping!: Promise<void>;
+    act(() => {
+      skipping = result.current.confirmTool('skip');
+    });
+    act(() => eventHandlers!.onToolComplete!('auto-sibling', 1, true));
+    expect(conv$.pendingTool.get()?.id).toBe('b');
+    await act(async () => {
+      fail(new Error('offline'));
+      await skipping;
+    });
+    // The client cannot tell whether another viewer ran "a" meanwhile.
+    expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
+    expect(conv$.pendingTool.get()?.id).toBe('b');
+    const tool = (tool_id: string) => ({
+      tool_id,
+      tooluse: { tool: 'shell', args: [], content: tool_id },
+      auto_confirm: false,
+    });
+    act(() =>
+      eventHandlers!.onToolState!({ generating: false, pendingTools: [tool('a'), tool('b')] })
+    );
+    act(() => {
+      eventHandlers!.onToolExecuting!('a');
+      eventHandlers!.onToolComplete!('a', 1, true);
+    });
+    expect(conv$.pendingTool.get()?.id).toBe('b');
+  });
+
   it('clears a duplicate approval without clearing a newer pending tool', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
     act(() => eventHandlers!.onToolPending!('done', { tool: 'shell' }, false));
-    confirmToolApi.mockResolvedValue(true);
+    confirmToolApi.mockResolvedValue(duplicate);
     await act(async () => {
       await result.current.confirmTool('confirm');
     });
@@ -384,13 +1064,83 @@ describe('useConversation', () => {
     act(() => eventHandlers!.onToolPending!('old', { tool: 'shell' }, false));
     confirmToolApi.mockImplementationOnce(async () => {
       eventHandlers!.onToolPending!('new', { tool: 'shell' }, false);
-      return true;
+      return duplicate;
     });
     await act(async () => {
       await result.current.confirmTool('confirm');
     });
     expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('new');
   });
+
+  it('clears a stale duplicate confirmation after sibling completion', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onToolPending!('done', { tool: 'shell' }, false));
+    let finish!: (value: ToolConfirmResult) => void;
+    confirmToolApi.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+    );
+    let confirming!: Promise<void>;
+    act(() => {
+      confirming = result.current.confirmTool('confirm');
+    });
+    act(() => eventHandlers!.onToolComplete!('sibling', 1, true));
+    await act(async () => {
+      finish(duplicate);
+      await confirming;
+    });
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()).toBeNull();
+    expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
+  });
+
+  it.each(['progress', 'stop', 'generation'])(
+    'reconciles a failed Skip overtaken by %s',
+    async (event) => {
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      act(() => eventHandlers!.onToolPending!('approval', { tool: 'shell' }, false));
+      let fail!: (error: Error) => void;
+      confirmToolApi.mockReturnValueOnce(
+        new Promise((_, reject) => {
+          fail = reject;
+        })
+      );
+      let skipping!: Promise<void>;
+      act(() => {
+        skipping = result.current.confirmTool('skip');
+      });
+      await act(async () => {
+        if (event === 'progress') eventHandlers!.onToolExecuting!('sibling');
+        if (event === 'stop') await result.current.interruptGeneration();
+        if (event === 'generation') eventHandlers!.onMessageStart!();
+      });
+      await act(async () => {
+        fail(new ApiClientError('Busy', 409));
+        await skipping;
+      });
+      if (event === 'progress') {
+        expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
+        act(() =>
+          eventHandlers!.onToolState!({
+            generating: true,
+            pendingTools: [
+              {
+                tool_id: 'approval',
+                tooluse: { tool: 'shell', args: [], content: 'pwd' },
+                auto_confirm: false,
+              },
+            ],
+          })
+        );
+        expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('approval');
+        expect(conversations$.get('chat-placeholder')!.isGenerating.get()).toBe(false);
+      } else {
+        expect(primaryClient.refreshEventState).not.toHaveBeenCalled();
+      }
+    }
+  );
 
   it('reports a genuine missing approval without blind retries', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));
@@ -401,6 +1151,29 @@ describe('useConversation', () => {
       await expect(result.current.confirmTool('confirm')).rejects.toThrow('Tool not found');
     });
     expect(confirmToolApi).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects failed approval even when a sibling event overtakes it', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onToolPending!('approval', { tool: 'shell' }, false));
+    let reject!: (error: Error) => void;
+    confirmToolApi.mockReturnValueOnce(
+      new Promise((_, fail) => {
+        reject = fail;
+      })
+    );
+    let confirming!: Promise<void>;
+    act(() => {
+      confirming = result.current.confirmTool('confirm');
+    });
+    act(() => eventHandlers!.onToolComplete!('sibling', 1, true));
+    await act(async () => {
+      const rejected = expect(confirming).rejects.toThrow('Approval failed');
+      reject(new ApiClientError('Approval failed', 500));
+      await rejected;
+    });
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('approval');
   });
 
   it('retries generation without reposting a saved user message', async () => {
@@ -1579,6 +2352,7 @@ describe('useConversation', () => {
     act(() => eventHandlers!.onToolPending!('skip-tool', { tool: 'shell', content: 'pwd' }, false));
     (primaryClient.confirmTool as jest.Mock).mockImplementationOnce(async () => {
       eventHandlers!.onStepComplete!();
+      return confirmed;
     });
     await act(async () => {
       await result.current.confirmTool('skip');
@@ -1601,9 +2375,9 @@ describe('useConversation', () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
     act(() => eventHandlers!.onToolPending!('skip-tool', { tool: 'shell', content: 'pwd' }, false));
-    let finish!: () => void;
+    let finish!: (value: ToolConfirmResult) => void;
     (primaryClient.confirmTool as jest.Mock).mockReturnValueOnce(
-      new Promise<void>((resolve) => {
+      new Promise<ToolConfirmResult>((resolve) => {
         finish = resolve;
       })
     );
@@ -1619,7 +2393,7 @@ describe('useConversation', () => {
     act(() => eventHandlers!.onStepComplete!());
     expect(conv$.isGenerating.get()).toBe(false);
     await act(async () => {
-      finish();
+      finish(confirmed);
       await skipping;
     });
     expect(conv$.isGenerating.get()).toBe(false);
@@ -1639,7 +2413,7 @@ describe('useConversation', () => {
       act(() =>
         eventHandlers!.onToolPending!('skip-tool', { tool: 'shell', content: 'pwd' }, false)
       );
-      confirmToolApi.mockResolvedValueOnce(true);
+      confirmToolApi.mockResolvedValueOnce(duplicate);
       await act(async () => {
         await result.current.confirmTool('skip');
       });
@@ -1647,6 +2421,319 @@ describe('useConversation', () => {
       expect(conv$.pendingTool.get()).toBeNull();
     }
   );
+
+  const deferredSkip: ToolConfirmResult = {
+    alreadyHandled: false,
+    continuationStarted: false,
+    pendingTools: [
+      {
+        tool_id: 'sibling',
+        tooluse: { tool: 'shell', args: [], content: 'pwd' },
+        auto_confirm: false,
+      },
+    ],
+  };
+
+  it('restores the next manual approval when Skip defers the reply', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onToolPending!('skip-tool', { tool: 'shell' }, false));
+    confirmToolApi.mockResolvedValueOnce(deferredSkip);
+    await act(async () => {
+      await result.current.confirmTool('skip');
+    });
+    const conv$ = conversations$.get('chat-placeholder')!;
+    expect(conv$.pendingTool.get()?.id).toBe('sibling');
+    expect(conv$.isGenerating.get()).toBe(false);
+  });
+
+  it.each([
+    'interrupt',
+    'local stop',
+    'generation',
+    'tool pending',
+    'tool executing',
+    'tool complete',
+    'message complete',
+    'reconnect',
+    'error',
+  ])('does not restore a deferred Skip snapshot after newer %s', async (event) => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onToolPending!('skip-tool', { tool: 'shell' }, false));
+    let finish!: (value: ToolConfirmResult) => void;
+    confirmToolApi.mockReturnValueOnce(
+      new Promise<ToolConfirmResult>((resolve) => {
+        finish = resolve;
+      })
+    );
+    let skipping!: Promise<void>;
+    act(() => {
+      skipping = result.current.confirmTool('skip');
+    });
+    await act(async () => {
+      if (event === 'interrupt') eventHandlers!.onInterrupted!();
+      if (event === 'local stop') await result.current.interruptGeneration();
+      if (event === 'generation') eventHandlers!.onMessageStart!();
+      if (event === 'tool pending')
+        eventHandlers!.onToolPending!('new-tool', { tool: 'shell' }, false);
+      if (event === 'tool executing') eventHandlers!.onToolExecuting!('sibling');
+      if (event === 'tool complete') eventHandlers!.onToolComplete!('sibling', 1, true);
+      if (event === 'message complete') {
+        eventHandlers!.onMessageComplete!({ role: 'assistant', content: 'Finished' });
+        eventHandlers!.onStepComplete!();
+      }
+      if (event === 'reconnect')
+        eventHandlers!.onReconnectState!({ generating: false, pendingTools: [] });
+      if (event === 'error') eventHandlers!.onError!('Disconnected');
+    });
+    const conv$ = conversations$.get('chat-placeholder')!;
+    const before = {
+      pendingId: conv$.pendingTool.peek()?.id,
+      generating: conv$.isGenerating.peek(),
+    };
+    await act(async () => {
+      finish(deferredSkip);
+      await skipping;
+    });
+    expect(conv$.pendingTool.get()?.id).toBe(before.pendingId);
+    expect(conv$.isGenerating.get()).toBe(before.generating);
+  });
+
+  it.each(['executing', 'complete'])(
+    'refreshes hidden approvals after sibling %s overtakes Skip',
+    async (event) => {
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      act(() => eventHandlers!.onToolPending!('skip-tool', { tool: 'shell' }, false));
+      let finish!: (value: ToolConfirmResult) => void;
+      confirmToolApi.mockReturnValueOnce(
+        new Promise<ToolConfirmResult>((resolve) => {
+          finish = resolve;
+        })
+      );
+      let skipping!: Promise<void>;
+      act(() => {
+        skipping = result.current.confirmTool('skip');
+      });
+      act(() => {
+        if (event === 'executing') eventHandlers!.onToolExecuting!('running-sibling');
+        else eventHandlers!.onToolComplete!('running-sibling', 1, true);
+      });
+      await act(async () => {
+        finish(deferredSkip);
+        await skipping;
+      });
+      expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
+      // The old HTTP payload is never restored. The ordered tool snapshot
+      // reveals the third tool, without reconnecting or losing live results.
+      expect(conversations$.get('chat-placeholder')!.pendingTool.get()).toBeNull();
+      act(() =>
+        eventHandlers!.onToolState!({
+          generating: false,
+          pendingTools: [
+            {
+              tool_id: 'third-tool',
+              tooluse: { tool: 'shell', args: [], content: 'pwd' },
+              auto_confirm: false,
+            },
+          ],
+        })
+      );
+      expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('third-tool');
+      expect(conversations$.get('chat-placeholder')!.isGenerating.get()).toBe(false);
+    }
+  );
+
+  it('refreshes approvals when a generation boundary overtakes a deferred Skip', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onToolPending!('skip-tool', { tool: 'shell' }, false));
+    let finish!: (value: ToolConfirmResult) => void;
+    confirmToolApi.mockReturnValueOnce(
+      new Promise<ToolConfirmResult>((resolve) => {
+        finish = resolve;
+      })
+    );
+    let skipping!: Promise<void>;
+    act(() => {
+      skipping = result.current.confirmTool('skip');
+    });
+    // Skip clears the card optimistically, so the skipped tool's own
+    // step_complete now closes the turn and bumps generationRevision.
+    act(() => eventHandlers!.onStepComplete!());
+    await act(async () => {
+      finish(deferredSkip);
+      await skipping;
+    });
+    // The stale snapshot must not be restored, but the server still holds the
+    // remaining approval: without a refresh it stays hidden forever.
+    expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()).toBeNull();
+    act(() =>
+      eventHandlers!.onToolState!({
+        generating: false,
+        pendingTools: [
+          {
+            tool_id: 'elder-tool',
+            tooluse: { tool: 'shell', args: [], content: 'pwd' },
+            auto_confirm: false,
+          },
+        ],
+      })
+    );
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('elder-tool');
+  });
+
+  it.each(['interrupted event', 'newer approval'])(
+    'applies approval snapshots again after Stop once an %s arrives',
+    async (settledBy) => {
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      act(() => eventHandlers!.onToolPending!('canceled', { tool: 'shell' }, false));
+      await act(async () => {
+        await result.current.interruptGeneration();
+      });
+      const snapshot = (id: string) => ({
+        generating: false,
+        pendingTools: [
+          {
+            tool_id: id,
+            tooluse: { tool: 'shell', args: [], content: 'pwd' },
+            auto_confirm: false,
+          },
+        ],
+      });
+      // Queued before the server handled Stop: must not restore a canceled card.
+      act(() => eventHandlers!.onToolState!(snapshot('stale')));
+      expect(conversations$.get('chat-placeholder')!.pendingTool.get()).toBeNull();
+      expect(conversations$.get('chat-placeholder')!.announcedTools!.get()).toEqual([]);
+
+      // Another viewer reruns two tools and skips the one displayed here.
+      act(() => {
+        if (settledBy === 'interrupted event') eventHandlers!.onInterrupted!();
+        else eventHandlers!.onToolPending!('skipped', { tool: 'shell' }, false);
+      });
+      act(() => eventHandlers!.onToolState!(snapshot('remaining')));
+      expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('remaining');
+    }
+  );
+
+  it('ignores a late Skip failure after a new approval arrives', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onToolPending!('skip-tool', { tool: 'shell' }, false));
+    let reject!: (error: Error) => void;
+    confirmToolApi.mockReturnValueOnce(
+      new Promise((_, fail) => {
+        reject = fail;
+      })
+    );
+    let skipping!: Promise<void>;
+    act(() => {
+      skipping = result.current.confirmTool('skip');
+    });
+    act(() => eventHandlers!.onToolPending!('new-tool', { tool: 'shell' }, false));
+    await act(async () => {
+      reject(new ApiClientError('Busy', 409));
+      await skipping;
+    });
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('new-tool');
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  it('ignores duplicate Skip reconciliation overtaken by a new generation', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onToolPending!('skip-tool', { tool: 'shell' }, false));
+    confirmToolApi.mockResolvedValueOnce(duplicate);
+    let finish!: (sessions: object[]) => void;
+    primaryClient.getSessions = jest.fn().mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+    );
+    let skipping!: Promise<void>;
+    await act(async () => {
+      skipping = result.current.confirmTool('skip');
+    });
+    expect(primaryClient.getSessions).toHaveBeenCalledTimes(1);
+    act(() => eventHandlers!.onMessageStart!());
+    await act(async () => {
+      finish([]);
+      await skipping;
+    });
+    expect(conversations$.get('chat-placeholder')!.isGenerating.get()).toBe(true);
+  });
+
+  it('ignores a delayed Skip snapshot after switching the same conversation ID to another server', async () => {
+    const newClient = makeClient(jest.fn().mockResolvedValue(undefined));
+    newClient.getConversation.mockResolvedValue({
+      id: 'chat-placeholder',
+      name: 'Server B',
+      log: [],
+      logfile: 'chat-placeholder',
+      branches: {},
+      workspace: '.',
+    });
+    mockedUseApi.mockReturnValue({
+      getClient: (id: string) => (id === 'server-b' ? newClient : primaryClient),
+      isConnected$: observable(true),
+    } as unknown as ReturnType<typeof useApi>);
+    const { result, rerender } = renderHook(
+      ({ owner }) => useConversation('chat-placeholder', owner),
+      { initialProps: { owner: 'server-a' } }
+    );
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onToolPending!('skip-tool', { tool: 'shell' }, false));
+    let finish!: (value: ToolConfirmResult) => void;
+    confirmToolApi.mockReturnValueOnce(
+      new Promise<ToolConfirmResult>((resolve) => {
+        finish = resolve;
+      })
+    );
+    let skipping!: Promise<void>;
+    act(() => {
+      skipping = result.current.confirmTool('skip');
+    });
+    rerender({ owner: 'server-b' });
+    await waitFor(() =>
+      expect(conversations$.get('chat-placeholder')!.data.name.get()).toBe('Server B')
+    );
+    await act(async () => {
+      finish(deferredSkip);
+      await skipping;
+    });
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()).toBeNull();
+    expect(conversations$.get('chat-placeholder')!.isGenerating.get()).toBe(false);
+  });
+
+  it('uses shared event state when Skip comes from a second hook instance', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => setConnectionStatus('chat-placeholder', 'connected'));
+    const firstHandlers = eventHandlers!;
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    act(() => firstHandlers.onToolPending!('skip-tool', { tool: 'shell' }, false));
+    let finish!: (value: ToolConfirmResult) => void;
+    confirmToolApi.mockReturnValueOnce(
+      new Promise<ToolConfirmResult>((resolve) => {
+        finish = resolve;
+      })
+    );
+    let skipping!: Promise<void>;
+    act(() => {
+      skipping = result.current.confirmTool('skip');
+    });
+    act(() => firstHandlers.onMessageStart!());
+    await act(async () => {
+      finish(deferredSkip);
+      await skipping;
+    });
+    expect(subscribeToEvents).toHaveBeenCalledTimes(1);
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()).toBeNull();
+    expect(conversations$.get('chat-placeholder')!.isGenerating.get()).toBe(true);
+  });
 
   it('releases the Skip reservation when confirmation fails', async () => {
     const conv$ = conversations$.get('chat-placeholder')!;
@@ -1716,6 +2803,31 @@ describe('useConversation', () => {
     const after = conv$.data.log.get();
     expect(after.find((message) => message.timestamp === a!.timestamp)!._status).not.toBe('failed');
     expect(after.find((message) => message.timestamp === b!.timestamp)!._status).toBe('failed');
+  });
+
+  it('ignores message_added for rows a reconnect resync already restored', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.needsInitialStep.set(false);
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const prompt = conv$.data.log.get()[0];
+    const reply: Message = {
+      role: 'assistant',
+      content: 'Done',
+      timestamp: '2026-11-25T10:00:01Z',
+    };
+    const output: Message = {
+      role: 'system',
+      content: 'tool output',
+      timestamp: '2026-11-25T10:00:02Z',
+    };
+    // The resync GET added both saved rows before their events arrived.
+    conv$.data.log.set([prompt, reply, output]);
+    act(() => {
+      eventHandlers!.onMessageAdded!({ ...reply, timestamp: '2026-11-25T10:00:01.000000+00:00' });
+      eventHandlers!.onMessageAdded!(output);
+    });
+    expect(conv$.data.log.get()).toEqual([prompt, reply, output]);
   });
 
   it('keeps Retry when initial HTTP refusal precedes its SSE diagnostic', async () => {
@@ -2202,6 +3314,7 @@ describe('useConversation', () => {
           timestamp: 'refusal',
         });
         eventHandlers!.onError!('Error code: 402 - Payment required');
+        return confirmed;
       });
       await act(async () => {
         await result.current.confirmTool(action);

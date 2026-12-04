@@ -1,5 +1,5 @@
 import os
-import sys
+from pathlib import Path
 
 import pytest
 
@@ -19,14 +19,8 @@ def test_execute_patch(tmp_path):
     target.write_text("original lines")
     result = next(execute_patch(example_patch, [str(target)], None)).content
 
-    if sys.platform in ("win32", "darwin"):
-        reason = "Windows security descriptor" if os.name == "nt" else "macOS ACL"
-        assert reason in result
-        assert "successfully" not in result
-        assert target.read_text() == "original lines"
-    else:
-        assert "successfully" in result
-        assert target.read_text() == "modified lines"
+    assert "successfully" in result
+    assert target.read_text() == "modified lines"
 
 
 def test_apply_simple():
@@ -527,14 +521,8 @@ short
     target.write_text(long_original)
     result = next(execute_patch(patch, [str(target)], None)).content
 
-    if sys.platform in ("win32", "darwin"):
-        reason = "Windows security descriptor" if os.name == "nt" else "macOS ACL"
-        assert reason in result
-        assert "Note: The patch was big" not in result
-        assert target.read_text() == long_original
-    else:
-        assert "Note: The patch was big" in result
-        assert target.read_text() == "short"
+    assert "Note: The patch was big" in result
+    assert target.read_text() == "short"
 
 
 def test_execute_patch_non_utf8_file_mentions_encoding(tmp_path):
@@ -621,3 +609,49 @@ def test_patch_refuse_fifo(tmp_path):
     messages = list(execute_patch(example_patch, [str(fifo)], None))
     assert any("non-regular file" in m.content for m in messages)
     assert all("successfully" not in m.content for m in messages)
+
+
+def test_execute_patch_keeps_lone_carriage_return(tmp_path):
+    """Patching one line must not turn a lone CR elsewhere into a newline."""
+    f = tmp_path / "progress.py"
+    f.write_bytes(b'one\nbar = "a\rb"\ntwo\n')
+    patch = "<<<<<<< ORIGINAL\ntwo\n=======\nTWO\n>>>>>>> UPDATED\n"
+
+    result = next(execute_patch(patch, [str(f)], None)).content
+
+    assert "successfully" in result
+    assert f.read_bytes() == b'one\nbar = "a\rb"\nTWO\n'
+
+
+@pytest.mark.parametrize(
+    "include_context", [False, True], ids=["outside-hunk", "in-hunk"]
+)
+def test_execute_patch_preserves_trailing_content_cr(
+    tmp_path: Path, include_context: bool
+) -> None:
+    target = tmp_path / "target.txt"
+    target.write_bytes(b"first\r\r\noriginal lines\r\nlast\r\n")
+    context = "first\r\n" if include_context else ""
+    patch = (
+        f"<<<<<<< ORIGINAL\n{context}original lines\n"
+        f"=======\n{context}modified lines\n>>>>>>> UPDATED\n"
+    )
+
+    result = next(execute_patch(patch, [str(target)], None)).content
+
+    assert "successfully" in result
+    assert target.read_bytes() == b"first\r\r\nmodified lines\r\nlast\r\n"
+
+
+@pytest.mark.parametrize("ending", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_execute_patch_drops_cr_from_closing_marker(
+    tmp_path: Path, ending: bytes
+) -> None:
+    target = tmp_path / "target.txt"
+    target.write_bytes(b"old" + ending + b"untouched" + ending)
+    patch = "<<<<<<< ORIGINAL\nold\n=======\nnew\r\n>>>>>>> UPDATED\n"
+
+    messages = list(execute_patch(patch, [str(target)], None))
+
+    assert any("successfully" in msg.content for msg in messages)
+    assert target.read_bytes() == b"new" + ending + b"untouched" + ending

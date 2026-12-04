@@ -1,14 +1,26 @@
 name: Test
 
 on:
-  push:
-    branches: [ master ]
+  # No master push trigger: the merge queue runs the core suites on the exact
+  # commit master fast-forwards to, so a push run repeated them on the same SHA.
+  # The jobs merge_group skips (py3.15, Windows, API) run nightly instead, and
+  # the nightly also re-runs the core suites as a full master signal.
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
   pull_request:
     # Stacked PRs target feature branches before their base lands on master.
     branches: [ master, 'feat/*' ]
+    # ready_for_review is not in the default pull_request types. Heavy jobs
+    # skip drafts (review rounds cost no runner slots on the 20-job org
+    # pool); this type retriggers Test when a draft is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
+  # Merge queue: the queue waits for required checks on its temporary merge
+  # commit, so the required jobs below must run for merge_group events.
+  merge_group:
 
 # Cancel a PR's older runs when it gets a new push (they're superseded).
-# Every other run (master push, release, dispatch, schedule) gets its own
+# Every other run (merge queue, dispatch, schedule) gets its own
 # group, so none of them can cancel or replace another.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
@@ -24,7 +36,10 @@ jobs:
   # Detect which paths changed to skip expensive jobs on config-only PRs
   # (docs-only PRs still run the no-API tests; API tests stay code-gated)
   changes:
-    name: Detect changes
+    # Unique name: tauri.yml also has a "Detect changes" job, and this one is a
+    # required check for the merge queue (a failed changes job would otherwise
+    # skip the test jobs, and skipped satisfies a required check).
+    name: Test / detect changes
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -34,10 +49,15 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
       # LLM/API-related code changed (llm, acp, tools, agent, tests)
       api-related: ${{ steps.filter.outputs.api-related }}
+      # Dependency or interpreter setup changed (gates the Python 3.15 job on PRs)
+      deps: ${{ steps.filter.outputs.deps }}
     steps:
     - uses: actions/checkout@v7
+      if: github.event_name == 'pull_request'
     - uses: dorny/paths-filter@v4
       id: filter
+      # Only PRs are path-filtered; merge_group/schedule/dispatch run unconditionally.
+      if: github.event_name == 'pull_request'
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
         filters: |
@@ -69,18 +89,26 @@ jobs:
             - 'uv.lock'
             - 'Makefile'
             - '.github/workflows/test.yml'
+          deps:
+            - 'uv.lock'
+            - 'pyproject.toml'
+            - 'Makefile'
+            - '.github/workflows/test.yml'
 
   # Core tests: no API keys needed, runs all tests except requires_api/eval
   # Also includes slow tests (browser, MCP, integration, etc.) since they don't need API
   test-no-api:
     needs: changes
-    # Always run on push to master; on PRs, only when code changed
-    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
+    # Always run in the merge queue and nightly; on PRs, only when code changed.
+    # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true')
     name: Test without API keys
     runs-on: ubuntu-latest
     # A hung xdist worker otherwise burns the 6h default (gptme/gptme#4009:
     # TestTmuxRealTerminal::test_confirm_dialog_keys_work ran until cancel).
-    timeout-minutes: 45
+    # About 2x p95: runs take 27-38 min with SLOW=true, and this job now gates
+    # the merge queue, so a timeout ejects a healthy PR instead of reddening master.
+    timeout-minutes: 75
     env:
       RELEASE: false
       # Explicitly unset API keys to test without them
@@ -93,7 +121,11 @@ jobs:
       with:
         submodules: 'recursive'
     - name: Install apt dependencies
-      run: sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb xdotool scrot xterm fluxbox imagemagick
+      run: |
+        # Unused here, and its intermittent 403s fail `apt-get update`.
+        grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f
+        # zsh/fish: the real-shell completion tests skip without them (gptme/gptme#5118).
+        sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb xdotool scrot xterm fluxbox imagemagick zsh fish
 
     - name: Set up Xvfb
       run: |
@@ -113,9 +145,9 @@ jobs:
     - name: Install playwright
       run: uv run playwright install chromium
 
-    # Slow tests (browser, MCP, integration) run on master and dispatch only:
-    # they dominate this job's runtime, and PR CI waits on it.
-    - name: Run tests (without API keys; slow tests on master only)
+    # Slow tests (browser, MCP, integration) run in the merge queue, nightly and
+    # on dispatch, not on PRs. Measured 2026-11-29 they add ~0.2 min to this job.
+    - name: Run tests (without API keys; slow tests outside PRs)
       env:
         TERM: xterm
         MODEL: local/test
@@ -155,8 +187,9 @@ jobs:
   # Minimal install test: no extras, tests the most common user installation config
   test-minimal:
     needs: changes
-    # Always run on push to master; on PRs, only when code changed
-    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
+    # Always run in the merge queue and nightly; on PRs, only when code changed.
+    # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true')
     name: Test without API keys or extras
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -171,7 +204,11 @@ jobs:
       with:
         submodules: 'recursive'
     - name: Install apt dependencies
-      run: sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb
+      run: |
+        # Unused here, and its intermittent 403s fail `apt-get update`.
+        grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f
+        # zsh/fish: the real-shell completion tests skip without them (gptme/gptme#5118).
+        sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb zsh fish
 
     - name: Set up Xvfb
       run: |
@@ -202,9 +239,15 @@ jobs:
         report_type: test_results
 
   # Newest supported Python: the minimal install on 3.15, without coverage uploads.
+  # Runs nightly and on dispatch. On PRs it runs only when dependencies or the
+  # interpreter setup change: for a code-only PR it repeats test-minimal's
+  # suite (3.11) at ~18 runner-minutes, the second-largest job in this workflow.
+  # A 3.15-only regression from a code PR surfaces on the nightly instead, and
+  # release.yml's pre-flight check reads that result before releasing.
   test-py315:
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
+    # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.deps == 'true')
     name: Test on Python 3.15 without API keys or extras
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -219,7 +262,10 @@ jobs:
       with:
         submodules: 'recursive'
     - name: Install apt dependencies
-      run: sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb
+      run: |
+        # Unused here, and its intermittent 403s fail `apt-get update`.
+        grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f
+        sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb
 
     - name: Set up Xvfb
       run: |
@@ -244,8 +290,9 @@ jobs:
   # not a full matrix — a broad skip-marked suite would only buy fake confidence.
   test-windows:
     needs: changes
-    # Always run on push to master; on PRs, only when code changed
-    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
+    # Always run nightly; on PRs, only when code changed.
+    # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.code == 'true')
     name: Test Windows path/config slice
     runs-on: windows-latest
     # The path-walk bug this job exists to catch manifests as an infinite loop,
@@ -276,6 +323,7 @@ jobs:
       run: |
         uv run pytest -v `
           tests/test_dirs.py `
+          tests/test_cmd_init_junctions.py `
           tests/test_logmanager_locking.py `
           tests/test_file_publication.py `
           tests/test_tools_patch.py::test_execute_patch `
@@ -293,7 +341,8 @@ jobs:
   # runner-PATH pytest cannot mask a broken project env.
   test-uv:
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
+    # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true')
     name: Test with uv (lockfile smoke)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -329,11 +378,15 @@ jobs:
   # Note: Anthropic tests route through OpenRouter (OPENROUTER_API_KEY) for cost controls
   test-api:
     needs: changes
-    # Run on push to master, or on PRs when API-related code changed (and not a fork)
+    # Run nightly, or on ready (non-draft) PRs when API-related code
+    # changed (and not a fork). Drafts skip so review rounds cost no API or runners.
     if: |
-      (github.event_name == 'push') ||
-      (needs.changes.outputs.api-related == 'true' &&
-       (github.event.pull_request.head.repo.full_name == github.repository || github.event_name != 'pull_request'))
+      (github.event_name != 'pull_request' || github.event.pull_request.draft == false) &&
+      (
+        (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') ||
+        (needs.changes.outputs.api-related == 'true' &&
+         (github.event.pull_request.head.repo.full_name == github.repository || github.event_name != 'pull_request'))
+      )
     name: API tests with ${{ matrix.model }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -357,7 +410,10 @@ jobs:
       with:
         submodules: 'recursive'
     - name: Install apt dependencies
-      run: sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb
+      run: |
+        # Unused here, and its intermittent 403s fail `apt-get update`.
+        grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f
+        sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb
 
     - name: Set up Xvfb
       run: |

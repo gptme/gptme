@@ -109,6 +109,24 @@ def test_openai_lazy_client_materializes_with_sdk_retries_disabled(monkeypatch):
     assert client._materialize().max_retries == SDK_MAX_RETRIES
 
 
+def test_openai_client_ignores_shell_openai_base_url(monkeypatch):
+    """OPENAI_BASE_URL is for local/ only; openai/ must not send its key there (#5179)."""
+    from gptme.config import Config
+    from gptme.llm import llm_openai
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.delenv("LLM_PROXY_URL", raising=False)
+    monkeypatch.delitem(llm_openai.clients, "openai", raising=False)
+    llm_openai.init("openai", Config())
+
+    client = llm_openai.get_client("openai")
+    assert isinstance(client, llm_openai._LazyClient)
+    assert (
+        str(client._materialize().base_url).rstrip("/") == "https://api.openai.com/v1"
+    )
+
+
 @pytest.mark.parametrize(
     ("provider", "env_var", "extra_env"),
     [
@@ -338,6 +356,21 @@ def test_is_context_length_error_requires_provider_origin():
         )
         mark_llm_reply_origin(unrelated)
         assert not is_context_length_error(unrelated)
+
+    # Anthropic's own overflow error carries no dedicated code.
+    anthropic_overflow = BadRequestError(
+        "Error code: 400",
+        response=response,
+        body={
+            "type": "error",
+            "error": {
+                "type": "invalid_request_error",
+                "message": "prompt is too long: 208310 tokens > 200000 maximum",
+            },
+        },
+    )
+    mark_llm_reply_origin(anthropic_overflow)
+    assert is_context_length_error(anthropic_overflow)
 
 
 def test_anthropic_clients_have_sdk_retries_disabled():

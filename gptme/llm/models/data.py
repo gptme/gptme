@@ -133,6 +133,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "max_output": 128_000,
             "price_input": 2,
             "price_output": 10,
+            "price_cache_read": 0.10,
             "supports_vision": True,
             "supports_reasoning": True,
             "supports_parallel_tool_calls": True,
@@ -144,6 +145,19 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "max_output": 128_000,
             "price_input": 4,
             "price_output": 20,
+            "price_cache_read": 0.20,
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+            "preferred_edit_format": "diff",
+            "knowledge_cutoff": datetime(2026, 6, 1, tzinfo=timezone.utc),
+        },
+        "claude-fable-5-2": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            "price_input": 8,
+            "price_output": 40,
+            "price_cache_read": 0.20,
             "supports_vision": True,
             "supports_reasoning": True,
             "supports_parallel_tool_calls": True,
@@ -319,7 +333,9 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
         },
+        # Shut down on 2026-06-01: https://ai.google.dev/gemini-api/docs/deprecations#gemini-2.0-models
         "gemini-2.0-flash": {
+            "deprecated": True,
             "context": 1_048_576,
             "max_output": 8192,
             "price_input": 0.10,
@@ -392,12 +408,15 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
         },
+        # Since 2026-12-01 Google routes this ID to gemini-3.8-flash at Flash rates:
+        # https://ai.google.dev/gemini-api/docs/deprecations#gemini-2.5-pro-models
+        # Keep the prices in step with gemini-3.8-flash above.
         "gemini-2.5-pro": {
             "context": 1_048_576,
             "max_output": 65_536,
-            # NOTE: at >200k context price is 2x for input and 1.5x for output
-            "price_input": 1.25,
-            "price_output": 10,
+            "price_input": 0.75,
+            "price_output": 3.75,
+            "price_cache_read": 0.075,
             "supports_vision": True,
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
@@ -707,20 +726,14 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_parallel_tool_calls": True,  # Gemini parallel function calling
             "preferred_edit_format": "diff",
         },
-        "moonshotai/kimi-k2": {
-            "context": 262_144,
-            "max_output": 262_144,
-            "price_input": 0.38,
-            "price_output": 1.52,
-            "supports_vision": True,
-            "preferred_edit_format": "diff",
-        },
+        # Text-only: OpenRouter lists input "text" for kimi-k2-0905
+        # (vision arrived with kimi-k2.5). Verified 2026-11-29.
+        # The unpinned moonshotai/kimi-k2 alias was delisted 2026-11-30.
         "moonshotai/kimi-k2-0905": {
             "context": 262_144,
             "max_output": 262_144,
             "price_input": 0.38,
             "price_output": 1.52,
-            "supports_vision": True,
             "preferred_edit_format": "diff",
         },
         # https://openrouter.ai/deepseek/deepseek-v4-pro (pricing verified 2026-05-30)
@@ -809,6 +822,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_output": 0.5,
             "price_cache_read": 0.03,  # OpenRouter catalog, 2026-10-03
             "supports_reasoning": True,
+            "supports_vision": True,  # OpenRouter input: text+image+video, 2026-11-29
             "supports_parallel_tool_calls": True,
             "preferred_edit_format": "diff",
         },
@@ -849,12 +863,14 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_vision": True,
             "preferred_edit_format": "diff",
         },
+        # Text-only: same 0905-era K2 snapshot as openrouter/moonshotai/kimi-k2-0905
+        # (vision arrived with kimi-k2.5). Moonshot-pinned OpenRouter image request
+        # rejected 2026-12-02: "No endpoints found that support image input".
         "kimi-k2": {
             "context": 262_144,
             "max_output": 262_144,
             "price_input": 0.38,
             "price_output": 1.52,
-            "supports_vision": True,
             "preferred_edit_format": "diff",
         },
     },
