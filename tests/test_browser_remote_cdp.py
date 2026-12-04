@@ -332,7 +332,7 @@ def test_borrowed_context_tab_closed_before_live_connection_relaunch(
 def test_borrowed_popup_tabs_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     thread, _, context = _start_cdp_thread(monkeypatch, borrowed=True)
     try:
-        page = thread.execute(bp._create_page).page
+        page = cast(_FakePage, thread.execute(bp._create_page).page)
         popup = _FakePage()
         nested = _FakePage()
         page.emit("popup", popup)
