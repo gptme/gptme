@@ -1409,7 +1409,8 @@ def test_agent_file_symlink_owned_by_another_user_is_not_loaded(
     project.mkdir()
     link = tmp_path / "AGENTS.md"
     link.symlink_to(ours)
-    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "elsewhere-home")
+    # Not below the link's directory: a directory holding home is never a scope.
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path.parent / "elsewhere-home")
 
     real_uid = os.getuid()
     link_owner = real_uid

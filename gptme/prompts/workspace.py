@@ -343,6 +343,27 @@ def _agent_file_scope(agent_file: Path) -> Path:
     return agent_file.parent
 
 
+def _symlink_scope(agent_file: Path) -> Path | None:
+    """Directory an instruction symlink may point into without consent.
+
+    The nearest git checkout holding the discovery directory, or just that
+    directory without one. The session checkout never widens it: a session
+    started in home would cover every clone below. None for home or above.
+    """
+    directory = _agent_file_scope(agent_file)
+    home = Path.home().resolve()
+    owner = _file_owner_uid(directory)
+    scope = directory
+    for candidate in (directory, *directory.parents):
+        # Stop at another user's directory, such as a shared parent with a .git.
+        if candidate == home or _file_owner_uid(candidate) != owner:
+            break
+        if (candidate / ".git").exists():
+            scope = candidate
+            break
+    return None if home.is_relative_to(scope) else scope
+
+
 def _is_loadable_agent_file(
     agent_file: Path,
     vouching_workspace: Path | None = None,
@@ -351,9 +372,10 @@ def _is_loadable_agent_file(
 ) -> bool:
     """Whether a discovered agent file is safe to embed in the prompt.
 
-    - A symlink can select an instruction file in its discovery directory or
-      within the session checkout if the instruction path is also inside it.
-      External targets require explicit consent in the user's prompt files.
+    - A symlink can select an instruction file within the instruction path's
+      own git checkout, or its discovery directory without one (see
+      ``_symlink_scope``). External targets require explicit consent in the
+      user's prompt files.
     - Only regular files load, so a FIFO or device under an agent-file name
       cannot block startup on ``read_text()``.
     - On POSIX, files owned by another (non-root) user are skipped unless that
@@ -388,10 +410,10 @@ def _is_loadable_agent_file(
                 target,
             )
             return False
-        scope = _agent_file_scope(agent_file)
-        if checkout is not None and scope.is_relative_to(checkout[0]):
-            scope = checkout[0]
-        if not target.is_relative_to(scope) and target not in resolve_prompt_files(
+        scope = _symlink_scope(agent_file)
+        if (
+            scope is None or not target.is_relative_to(scope)
+        ) and target not in resolve_prompt_files(
             _user_prompt_files(), Path(config_path).expanduser().resolve().parent
         ):
             logger.warning(

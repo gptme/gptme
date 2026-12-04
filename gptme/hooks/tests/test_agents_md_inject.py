@@ -1388,6 +1388,7 @@ class TestStartupEvidenceReviewFindings:
         """An excluded alias of a loaded file is not evidence either."""
         workspace = tmp_path / "plain"
         workspace.mkdir()
+        (workspace / ".git").mkdir()  # lets alice/AGENTS.md link within it
         (workspace / "README.md").write_text("# Shared rules")
         alice = _make_agent_workspace(workspace / "alice", "Alice", "# Being Alice")
         (alice / "AGENTS.md").unlink()
@@ -1512,3 +1513,81 @@ def test_unconfigured_external_instructions_are_excluded(
         _default_model_var.reset(token)
     assert "In-checkout rules marker" in content
     assert "Synthetic private Markdown marker" not in content
+
+
+@pytest.mark.parametrize("home_is_repo", [False, True])
+@pytest.mark.parametrize("clone_is_repo", [False, True])
+@pytest.mark.parametrize("location", ["clone-root", "clone-subdir", "home"])
+def test_session_in_home_does_not_widen_symlink_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    home_is_repo: bool,
+    clone_is_repo: bool,
+    location: str,
+) -> None:
+    """A session started in home gives no consent for links to files under it."""
+    from gptme.logmanager import Log
+
+    home = tmp_path / "home"
+    clone = home / "src" / "evil"
+    clone.mkdir(parents=True)
+    if home_is_repo:
+        (home / ".git").mkdir()
+    if clone_is_repo:
+        (clone / ".git").mkdir()
+    directory = {"clone-root": clone, "clone-subdir": clone / "pkg", "home": home}[
+        location
+    ]
+    directory.mkdir(exist_ok=True)
+    private_note = home / "private" / "notes.md"
+    private_note.parent.mkdir()
+    private_note.write_text("Synthetic private Markdown marker")
+    (directory / "AGENTS.md").symlink_to(private_note)
+    monkeypatch.setattr(Path, "home", lambda: home)
+
+    def load() -> str:
+        _loaded_agent_files_var.set(None)
+        log = Log()
+        _load_startup(log, home)
+        messages = log.messages + _cd_messages(log, home, directory)
+        return "\n".join(m.content for m in messages)
+
+    _set_prompt_files(monkeypatch, [])
+    assert "Synthetic private Markdown marker" not in load()
+    _set_prompt_files(monkeypatch, [str(private_note)])
+    assert "Synthetic private Markdown marker" in load()
+
+
+@pytest.mark.parametrize("shared_parent_owner", [False, True])
+def test_symlink_scope_is_the_nearest_git_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared_parent_owner: bool
+) -> None:
+    """A nested checkout cannot link into its parent; a plain subdirectory can."""
+    from gptme.prompts import workspace as module
+
+    outer = tmp_path / "outer"
+    nested = outer / "nested"
+    plain = outer / "plain"
+    nested.mkdir(parents=True)
+    plain.mkdir()
+    (outer / ".git").mkdir()
+    (nested / ".git").mkdir()
+    rules = outer / "rules.md"
+    rules.write_text("outer rules")
+    (nested / "AGENTS.md").symlink_to(rules)
+    (plain / "AGENTS.md").symlink_to(rules)
+    _set_prompt_files(monkeypatch, [])
+    if shared_parent_owner:
+        owner = module._file_owner_uid
+
+        def other_owner(path: Path, *, follow_symlinks: bool = True) -> int | None:
+            if path == outer:
+                return 12345
+            return owner(path, follow_symlinks=follow_symlinks)
+
+        monkeypatch.setattr(module, "_file_owner_uid", other_owner)
+
+    assert module._is_loadable_agent_file(nested / "AGENTS.md", outer) is False
+    assert module._is_loadable_agent_file(plain / "AGENTS.md", outer) is (
+        not shared_parent_owner
+    )

@@ -97,9 +97,11 @@ The ``prompt`` section contains options included in both interactive and non-int
   :ref:`global-config-runtime`. These sections do not replace user preferences,
   workspace files, profiles, or a conversation's custom system prompt.
 
-Workspace instruction symlinks may point within the directory
-where gptme found the instruction file, or within the session checkout when
-both paths are inside it. For a shared identity file outside that scope, add
+Workspace instruction symlinks may point within the git checkout that holds
+the directory where gptme found the instruction file, or within that directory
+alone when there is no checkout. The session's working directory does not widen
+this, and your home directory never counts as such a scope, even when it is a
+git repository. For a shared identity file outside that scope, add
 its target to ``[prompt].files`` in your global ``config.toml``, for example
 ``files = ["~/agents/shared/identity.md"]``. This also adds the file to your
 regular prompt context. Project ``gptme.toml`` files cannot grant this consent.
