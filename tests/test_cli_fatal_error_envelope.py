@@ -461,6 +461,32 @@ def test_write_terminal_error_appends_to_existing_log(tmp_path: Path) -> None:
     assert err_event["metadata"]["error_class"] == "auth_error"
 
 
+def test_write_terminal_error_with_real_logmanager_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ownership registry covers POSIX too, not only Windows locks."""
+    from gptme.logmanager import LogManager
+    from gptme.logmanager import manager as logmanager_mod
+    from gptme.message import Message
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    logdir = tmp_path / "owned"
+    manager = LogManager(logdir=logdir)
+    try:
+        manager.append(Message("user", "ping"))
+        assert (logdir / ".lock").resolve() in logmanager_mod._windows_lock_owners
+        cli._write_terminal_error_to_log(logdir, "rate_limit", 75, "quota exhausted")
+        events = [
+            json.loads(line)
+            for line in (logdir / "conversation.jsonl").read_text().splitlines()
+        ]
+        assert events[0]["content"] == "ping"
+        assert events[-1]["metadata"]["exit_code"] == 75
+        assert events[-1]["metadata"]["error_class"] == "rate_limit"
+    finally:
+        manager._release_lock()
+
+
 def test_write_terminal_error_missing_logdir_is_silent(tmp_path: Path) -> None:
     """_write_terminal_error_to_log does not raise if logdir doesn't exist."""
     logdir = tmp_path / "nonexistent"
@@ -509,6 +535,50 @@ def test_write_terminal_error_skips_when_lifecycle_lock_held(tmp_path: Path) -> 
     cli._write_terminal_error_to_log(logdir, "generic", 1, "after release")
     lines = log_file.read_text().strip().splitlines()
     assert len(lines) == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses a POSIX flock holder")
+def test_write_terminal_error_skips_foreign_lock_with_colliding_pid(
+    tmp_path: Path,
+) -> None:
+    """A foreign flock holder whose recorded PID equals ours must still block.
+
+    Two containers sharing a logs dir can both run as PID 1, so the PID text in
+    ``.lock`` cannot identify the in-process owner.
+    """
+    logdir = tmp_path / "conv"
+    logdir.mkdir()
+    log_file = logdir / "conversation.jsonl"
+    original_content = '{"role":"user","content":"existing"}\n'
+    log_file.write_text(original_content)
+    lockfile = logdir / ".lock"
+    lockfile.write_text(str(os.getpid()))
+
+    holder_code = (
+        "import fcntl, sys\n"
+        "f = open(sys.argv[1], 'r+')\n"
+        "fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "print('LOCKED', flush=True)\n"
+        "sys.stdin.readline()\n"
+    )
+    holder = subprocess.Popen(
+        [sys.executable, "-c", holder_code, str(lockfile)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        ready = _read_line_with_timeout(holder)
+        if ready != "LOCKED":
+            holder.kill()
+            _, stderr = holder.communicate(timeout=5)
+            pytest.fail(f"Lock holder failed to start ({ready!r}): {stderr}")
+
+        cli._write_terminal_error_to_log(logdir, "generic", 1, "must not append")
+        assert log_file.read_text() == original_content
+    finally:
+        _stop_child(holder)
 
 
 def test_write_terminal_error_holds_lifecycle_lock_through_append(
@@ -881,10 +951,10 @@ def test_write_terminal_error_skips_when_logdir_deleted_before_lock_acquired(
     assert not logdir.exists()
 
 
-def test_write_terminal_error_same_pid_fallback_and_unlock_error_ignored(
+def test_write_terminal_error_unregistered_same_pid_lock_and_unlock_error_ignored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Cover same-PID lock fallback and best-effort unlock error handling."""
+    """Unregistered same-PID lock holders block; unlock errors are ignored."""
     from gptme.logmanager import manager as logmanager_mod
 
     logdir = tmp_path / "conv"
@@ -893,20 +963,19 @@ def test_write_terminal_error_same_pid_fallback_and_unlock_error_ignored(
     lockfile = logdir / ".lock"
     lockfile.write_text(str(os.getpid()))
 
-    # Case 1: .lock is locked by an open handle in this process (not registered
-    # in _windows_lock_owners) with our own PID -> fallback PID check allows write.
+    # Case 1: .lock is locked by an open handle in this process that is not
+    # registered in _windows_lock_owners. The PID text matching ours proves
+    # nothing (containers sharing a logs dir can both be PID 1) -> no append.
     holder_fd = FileIO(lockfile, "r+")
     try:
         holder_fd.seek(0)
         logmanager_mod.LogManager._platform_lock(holder_fd)
-        cli._write_terminal_error_to_log(logdir, "auth_error", 76, "same pid fallback")
+        cli._write_terminal_error_to_log(logdir, "auth_error", 76, "same pid ignored")
     finally:
         logmanager_mod.LogManager._platform_unlock(holder_fd)
         holder_fd.close()
 
-    lines = log_file.read_text().strip().splitlines()
-    assert len(lines) == 1
-    assert json.loads(lines[0])["metadata"]["error_class"] == "auth_error"
+    assert not log_file.exists()
 
     # Case 2: .lock is unlocked (acquired by writer), and _platform_unlock raises
     # on cleanup -> error is swallowed and the record still lands cleanly.
@@ -929,8 +998,8 @@ def test_write_terminal_error_same_pid_fallback_and_unlock_error_ignored(
     cli._write_terminal_error_to_log(logdir, "rate_limit", 75, "unlock error ignored")
     assert unlock_calls == 1
     lines = log_file.read_text().strip().splitlines()
-    assert len(lines) == 2
-    assert json.loads(lines[1])["metadata"]["error_class"] == "rate_limit"
+    assert len(lines) == 1
+    assert json.loads(lines[0])["metadata"]["error_class"] == "rate_limit"
 
 
 # ---------------------------------------------------------------------------

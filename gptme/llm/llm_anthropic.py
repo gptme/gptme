@@ -30,7 +30,12 @@ from ..tools.base import ToolSpec, find_json_end, toolcall_re, truncate_tool_des
 from ..tools.native_names import canonical_tool_name, native_tool_name
 from .constants import _MIN_RESPONSE_TOKENS
 from .models import ModelMeta, get_model
-from .request_limits import bounded_attempts, bounded_client, reserve_request
+from .request_limits import (
+    bounded_attempts,
+    bounded_client,
+    cap_timeout,
+    reserve_request,
+)
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import (
     DEFAULT_BASE_DELAY,
@@ -1104,9 +1109,14 @@ def chat(
             "anthropic",
             {"messages": messages_dicts, "system": system_messages},
         )
-        from .recovery import reserve_recovery_request
+        from .recovery import recovery_remaining_seconds, reserve_recovery_request
 
         reserve_recovery_request()
+        # chat() passes an explicit timeout to bypass the SDK's streaming
+        # requirement; do not let it override bounded_client's deadline cap.
+        timeout = _call_timeout
+        if (remaining := recovery_remaining_seconds()) is not None:
+            timeout = cap_timeout(send_client.timeout, min(_call_timeout, remaining))
         optional_params: _ChatOptionalParams = {}
         if tools_dict:
             optional_params["tools"] = tools_dict
@@ -1123,7 +1133,7 @@ def chat(
             **_fast_mode_kwargs(),
             # Apply the subagent budget when present; ordinary calls still need
             # an explicit timeout to bypass the SDK's streaming-required check.
-            timeout=_call_timeout,
+            timeout=timeout,
         )
     content = response.content
     metadata = _stamp_served_model(

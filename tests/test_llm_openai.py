@@ -5318,6 +5318,10 @@ class TestDegenerationStreamBehaviour:
         mock_client = SimpleNamespace(
             chat=SimpleNamespace(completions=SimpleNamespace(create=_create)),
             _client=SimpleNamespace(follow_redirects=False),
+            timeout=600.0,
+        )
+        mock_client.with_options = lambda **kwargs: SimpleNamespace(
+            **{**vars(mock_client), **kwargs}
         )
         monkeypatch.setattr(llm_openai, "get_client", lambda provider: mock_client)
         monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)

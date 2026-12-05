@@ -405,6 +405,49 @@ def test_match_dedup_requires_session_id_without_hook_payload(
     assert second.output == ""
 
 
+@pytest.mark.parametrize("source", [["--prompt", "-"], ["-"]])
+@pytest.mark.parametrize(
+    "text", ["zap thing", '"zap thing"', "42", "true", "null", '["zap thing"]']
+)
+def test_match_dedup_rejects_plain_text_stdin_without_session_id(
+    tmp_path, monkeypatch, source, text
+):
+    """Raw non-JSON stdin is not a hook payload: same usage error as --prompt TEXT."""
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "mem"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    write_entry(tmp_path / "mem", "zap-rule", keywords=["zap thing"], body="body")
+    result = CliRunner().invoke(
+        util_main,
+        ["memory", "match", *source, "--dedup-session"],
+        input=text,
+    )
+    assert result.exit_code == 2, result.output
+    assert "--dedup-session" in result.output
+    assert "--session-id" in result.output
+
+    # An explicit --session-id makes plain-text stdin valid again.
+    ok = CliRunner().invoke(
+        util_main,
+        ["memory", "match", *source, "--dedup-session", "--session-id", "S1"],
+        input=text,
+    )
+    assert ok.exit_code == 0, ok.output
+    if text == "zap thing":
+        assert "zap-rule" in ok.output
+
+
+@pytest.mark.parametrize("text", ["", '{"hook_event_name":', '"zap thing"'])
+def test_match_dedup_malformed_hook_stdin_does_not_block(tmp_path, monkeypatch, text):
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "mem"))
+    result = CliRunner().invoke(
+        util_main,
+        ["memory", "match", "-", "--dedup-session", "--format", "hook-json"],
+        input=text,
+    )
+    assert result.exit_code == 0, result.output
+    assert "Warning: --dedup-session" in result.output
+
+
 def test_match_dedup_explicit_session_id_for_plain_text(tmp_path, monkeypatch):
     monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "mem"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))

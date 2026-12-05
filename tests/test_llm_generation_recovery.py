@@ -469,6 +469,29 @@ def test_send_deadline_and_remaining(monkeypatch):
     recovery.reserve_recovery_request()  # no-op outside generation scope
 
 
+def test_independent_scope_deadline_capped_by_enclosing_request(monkeypatch):
+    """An auxiliary reply must not outlive the main request's deadline."""
+    now = 1000.0
+    monkeypatch.setattr(recovery.time, "monotonic", lambda: now)
+
+    with recovery.recovery_scope() as main:
+        main.deadline = now + 5
+        with recovery.independent_recovery_scope():
+            assert recovery.get_recovery_budget() is None
+            with recovery.recovery_scope() as aux:
+                assert aux is not main
+                assert aux.deadline == main.deadline
+                assert recovery.recovery_remaining_seconds() == 5
+            # The cap is dropped again once the independent scope exits.
+        assert recovery.get_recovery_budget() is main
+
+    # Outside any request the auxiliary scope keeps its full default allowance.
+    with recovery.independent_recovery_scope(), recovery.recovery_scope() as solo:
+        assert solo.deadline == now + recovery.DEFAULT_RECOVERY_SECONDS
+    with recovery.recovery_scope() as later:
+        assert later.deadline == now + recovery.DEFAULT_RECOVERY_SECONDS
+
+
 def test_shared_scope_retries_and_does_not_reset_allowance(monkeypatch):
     calls = []
 

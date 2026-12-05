@@ -275,6 +275,11 @@ def _update_grok_cli_tokens(
                 raise
             with stream:
                 stream.write(json.dumps(data, indent=2))
+                # Flush to disk before the rename publishes it: the provider
+                # may already have spent the old refresh token, so a crash
+                # leaving an empty auth.json would force ``grok login``.
+                stream.flush()
+                os.fsync(stream.fileno())
             os.chmod(tmp_path, existing_mode)
             os.replace(tmp_path, grok_path)
             logger.debug("Updated grok CLI auth file with refreshed tokens")
