@@ -328,39 +328,40 @@ def _string_values(root: object) -> list[str]:
 
 def _read_match_prompt(
     prompt: str | None, pre_tool: bool
-) -> tuple[str, str, str | None]:
+) -> tuple[str, str, str | None, bool]:
     """Accept plain text or the relevant fields of a Claude Code hook payload.
 
-    Returns ``(text, event, session_id)``; ``session_id`` comes from the hook
-    envelope and is only used for opt-in dedup, never for matching.
+    Returns ``(text, event, session_id, raw_stdin)``; ``session_id`` comes from
+    the hook envelope and is only used for opt-in dedup, never for matching.
+    ``raw_stdin`` is true when stdin was read but is not a JSON hook payload.
     """
     event = "PreToolUse" if pre_tool else "UserPromptSubmit"
     if prompt != "-":
-        return _read_recall_prompt(prompt), event, None
+        return _read_recall_prompt(prompt), event, None, False
     raw = sys.stdin.read()
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
-        return raw, event, None
+        return raw, event, None, True
     if not isinstance(payload, dict):
-        return "", event, None
+        return "", event, None, False
     session = payload.get("session_id")
     session_id = session if isinstance(session, str) and session else None
     event = payload.get("hook_event_name", event)
     if event == "PreToolUse":
         tool_input = payload.get("tool_input")
         if not isinstance(tool_input, dict):
-            return "", event, session_id
+            return "", event, session_id, False
 
         # All string values under tool_input describe the pending action,
         # including nested keys that reuse envelope names (cwd, session_id,
         # transcript_path). Outer envelope fields never participate because
         # traversal starts at tool_input, not the payload root.
-        return "\n".join(_string_values(tool_input)), event, session_id
+        return "\n".join(_string_values(tool_input)), event, session_id, False
     if event == "UserPromptSubmit":
         value = payload.get("prompt")
-        return (value if isinstance(value, str) else ""), event, session_id
-    return "", event, session_id
+        return (value if isinstance(value, str) else ""), event, session_id, False
+    return "", event, session_id, False
 
 
 @memory.command("match")
@@ -437,12 +438,13 @@ def memory_match(
     if query is not None and prompt is not None:
         raise click.UsageError("use either QUERY or --prompt, not both")
     source = prompt if prompt is not None else query
-    text, event, payload_session = _read_match_prompt(source, pre_tool)
+    text, event, payload_session, raw_stdin = _read_match_prompt(source, pre_tool)
     session_key = session_id or payload_session
     if dedup_session and not session_key:
         # A positional "-" reads the hook payload from stdin too, and exit 2
         # would block a Claude Code PreToolUse hook.
-        if source != "-":
+        # Raw non-JSON stdin is not a hook payload, so it gets the same error.
+        if source != "-" or raw_stdin:
             raise click.UsageError(
                 "--dedup-session requires --session-id "
                 "(or a hook payload with session_id via --prompt -)"

@@ -405,6 +405,33 @@ def test_match_dedup_requires_session_id_without_hook_payload(
     assert second.output == ""
 
 
+@pytest.mark.parametrize("source", [["--prompt", "-"], ["-"]])
+def test_match_dedup_rejects_plain_text_stdin_without_session_id(
+    tmp_path, monkeypatch, source
+):
+    """Raw non-JSON stdin is not a hook payload: same usage error as --prompt TEXT."""
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "mem"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    write_entry(tmp_path / "mem", "zap-rule", keywords=["zap thing"], body="body")
+    result = CliRunner().invoke(
+        util_main,
+        ["memory", "match", *source, "--dedup-session"],
+        input="zap thing",
+    )
+    assert result.exit_code == 2, result.output
+    assert "--dedup-session" in result.output
+    assert "--session-id" in result.output
+
+    # An explicit --session-id makes plain-text stdin valid again.
+    ok = CliRunner().invoke(
+        util_main,
+        ["memory", "match", *source, "--dedup-session", "--session-id", "S1"],
+        input="zap thing",
+    )
+    assert ok.exit_code == 0, ok.output
+    assert "zap-rule" in ok.output
+
+
 def test_match_dedup_explicit_session_id_for_plain_text(tmp_path, monkeypatch):
     monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "mem"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
