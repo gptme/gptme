@@ -23,6 +23,7 @@ from gptme.tools.subagent.drain import (
     DrainWindow,
     drain_timeout,
     has_owned_completion,
+    has_pending_owned_work,
     unfinished_owned_subagents,
     wait_for_owned_completion,
 )
@@ -359,6 +360,31 @@ def test_wait_returns_on_signal_without_waiting_out_window(tmp_path):
     # The record is enqueued before the child thread exits; wait for exit.
     child.thread.join(5)
     assert unfinished_owned_subagents(manager.logdir) == []
+
+
+@pytest.mark.parametrize("execution_mode", ["thread", "subprocess", "monitor"])
+def test_pending_work_only_counts_active_branch(tmp_path, execution_mode):
+    manager = manager_at(tmp_path)
+    child = Child("side-child", manager)
+    with _subagents_lock:
+        agent = next(sa for sa in _subagents if sa.agent_id == child.agent_id)
+    object.__setattr__(agent, "parent_branch", "side")
+    if execution_mode in {"subprocess", "monitor"}:
+        object.__setattr__(agent, "execution_mode", "subprocess")
+        returncode = 0 if execution_mode == "monitor" else None
+        object.__setattr__(agent, "process", Mock(poll=lambda: returncode))
+        assert agent.is_running() == (execution_mode == "subprocess")
+        assert agent.thread is not None and agent.thread.is_alive()
+    try:
+        assert has_pending_owned_work(manager.logdir)
+        assert has_pending_owned_work(manager.logdir, "side")
+        assert not has_pending_owned_work(manager.logdir, "main")
+        # Legacy children without a branch belong to main, as do their records.
+        object.__setattr__(agent, "parent_branch", None)
+        assert has_pending_owned_work(manager.logdir, "main")
+        assert not has_pending_owned_work(manager.logdir, "side")
+    finally:
+        child.release()
 
 
 def test_wait_skips_completion_for_other_branch(tmp_path):
