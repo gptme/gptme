@@ -54,8 +54,9 @@ _TRANSIENT_STREAM_CODES = {
 class RecoveryBudget:
     """One reply's attempt allowance and monotonic replay deadline.
 
-    The deadline bounds starting retries/waits, not a blocking provider request;
-    adapter network timeouts remain responsible for individual request duration.
+    The deadline bounds starting retries/waits. SDK adapters also cap network
+    phase timeouts to the remaining allowance; this is not a wall-clock watchdog
+    for a continuously progressing response.
     """
 
     max_attempts: int
@@ -229,7 +230,8 @@ def independent_recovery_scope() -> Iterator[None]:
     counts as one of the main request's attempts, so with
     ``GPTME_LLM_MAX_RETRIES=1`` the main request is never sent. The generation
     gate (Stop) still applies, and the enclosing request's deadline caps the
-    auxiliary reply's own deadline so a stalling call cannot burn it.
+    auxiliary reply's own deadline. SDK network phase timeouts use the remaining
+    allowance, but the selector can still consume all of that allowance.
     """
     enclosing = get_recovery_budget()
     cap_token = _deadline_cap.set(
