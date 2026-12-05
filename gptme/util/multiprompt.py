@@ -55,21 +55,38 @@ def parse_args_keeping_dash_text(
     that is the value of a preceding option is left alone.
     """
     value_opts = {
-        opt
+        opt: param.nargs
         for param in command.get_params(ctx)
         if isinstance(param, click.Option) and not param.is_flag and param.nargs != 0
         for opt in param.opts + param.secondary_opts
     }
     restore: dict[str, str] = {}
     protected: list[str] = []
-    prev: str | None = None
+    pending_values = 0
+    end_options = False
     for arg in args:
-        if _is_dash_text(arg) and prev not in value_opts:
+        if pending_values:
+            # Values are opaque, even when they spell another option name.
+            pending_values -= 1
+        elif end_options:
+            pass
+        elif arg == "--":
+            end_options = True
+        elif _is_dash_text(arg):
             placeholder = _DASH_TEXT_PLACEHOLDER.format(len(restore))
             restore[placeholder] = arg
             arg = placeholder
+        elif arg.startswith("--"):
+            name, sep, _ = arg.partition("=")
+            pending_values = max(0, value_opts.get(name, 0) - bool(sep))
+        elif arg.startswith("-"):
+            # Click consumes a short-option cluster left to right. The first
+            # value-taking option uses the remainder, or the following token.
+            for index, char in enumerate(arg[1:], start=1):
+                if nargs := value_opts.get(f"-{char}"):
+                    pending_values = nargs - (index < len(arg) - 1)
+                    break
         protected.append(arg)
-        prev = arg
     if not restore:
         return parse(ctx, args)
 

@@ -515,6 +515,32 @@ def test_markdown_list_item_prompt_is_not_an_option(
             assert ctx.params["model"] == "mock/echo"
 
 
+@pytest.mark.parametrize("command", [main, tui], ids=["gptme", "gptme-tui"])
+@pytest.mark.parametrize("option", ["-w", "-vw", "-vvw", "-vw- workspace"])
+def test_dash_text_workspace_option_value_is_kept(
+    command: click.Command,
+    option: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    workspace = tmp_path / "- workspace"
+    workspace.mkdir()
+    args = [option]
+    if option != "-vw- workspace":
+        args.append("- workspace")
+    with command.make_context("gptme", [*args, "- item"]) as ctx:
+        assert Path(ctx.params["workspace"]).resolve() == workspace
+        assert ctx.params["prompts"] == ("- item",)
+
+
+def test_option_value_that_names_an_option_does_not_consume_prompt() -> None:
+    with main.make_context("gptme", ["--system", "--model", "- item"]) as ctx:
+        assert ctx.params["prompt_system"] == "--model"
+        assert ctx.params["prompts"] == ("- item",)
+        assert not ctx.params["tool_allowlist"]
+
+
 def test_markdown_list_item_as_option_value_is_kept() -> None:
     with main.make_context("gptme", ["--system", "- be terse", "hello"]) as ctx:
         assert ctx.params["prompt_system"] == "- be terse"
