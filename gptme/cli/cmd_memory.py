@@ -344,7 +344,7 @@ def _read_match_prompt(
     except json.JSONDecodeError:
         return raw, event, None, True
     if not isinstance(payload, dict):
-        return "", event, None, False
+        return "", event, None, True
     session = payload.get("session_id")
     session_id = session if isinstance(session, str) and session else None
     event = payload.get("hook_event_name", event)
@@ -443,8 +443,9 @@ def memory_match(
     if dedup_session and not session_key:
         # A positional "-" reads the hook payload from stdin too, and exit 2
         # would block a Claude Code PreToolUse hook.
-        # Raw non-JSON stdin is not a hook payload, so it gets the same error.
-        if source != "-" or raw_stdin:
+        # Explicit hook output stays fail-open even on empty/malformed input;
+        # ordinary raw stdin still gets the same error as --prompt TEXT.
+        if source != "-" or (raw_stdin and format_ != "hook-json"):
             raise click.UsageError(
                 "--dedup-session requires --session-id "
                 "(or a hook payload with session_id via --prompt -)"

@@ -406,8 +406,11 @@ def test_match_dedup_requires_session_id_without_hook_payload(
 
 
 @pytest.mark.parametrize("source", [["--prompt", "-"], ["-"]])
+@pytest.mark.parametrize(
+    "text", ["zap thing", '"zap thing"', "42", "true", "null", '["zap thing"]']
+)
 def test_match_dedup_rejects_plain_text_stdin_without_session_id(
-    tmp_path, monkeypatch, source
+    tmp_path, monkeypatch, source, text
 ):
     """Raw non-JSON stdin is not a hook payload: same usage error as --prompt TEXT."""
     monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "mem"))
@@ -416,7 +419,7 @@ def test_match_dedup_rejects_plain_text_stdin_without_session_id(
     result = CliRunner().invoke(
         util_main,
         ["memory", "match", *source, "--dedup-session"],
-        input="zap thing",
+        input=text,
     )
     assert result.exit_code == 2, result.output
     assert "--dedup-session" in result.output
@@ -426,10 +429,23 @@ def test_match_dedup_rejects_plain_text_stdin_without_session_id(
     ok = CliRunner().invoke(
         util_main,
         ["memory", "match", *source, "--dedup-session", "--session-id", "S1"],
-        input="zap thing",
+        input=text,
     )
     assert ok.exit_code == 0, ok.output
-    assert "zap-rule" in ok.output
+    if text == "zap thing":
+        assert "zap-rule" in ok.output
+
+
+@pytest.mark.parametrize("text", ["", '{"hook_event_name":', '"zap thing"'])
+def test_match_dedup_malformed_hook_stdin_does_not_block(tmp_path, monkeypatch, text):
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "mem"))
+    result = CliRunner().invoke(
+        util_main,
+        ["memory", "match", "-", "--dedup-session", "--format", "hook-json"],
+        input=text,
+    )
+    assert result.exit_code == 0, result.output
+    assert "Warning: --dedup-session" in result.output
 
 
 def test_match_dedup_explicit_session_id_for_plain_text(tmp_path, monkeypatch):

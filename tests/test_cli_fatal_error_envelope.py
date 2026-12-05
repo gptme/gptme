@@ -461,6 +461,32 @@ def test_write_terminal_error_appends_to_existing_log(tmp_path: Path) -> None:
     assert err_event["metadata"]["error_class"] == "auth_error"
 
 
+def test_write_terminal_error_with_real_logmanager_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ownership registry covers POSIX too, not only Windows locks."""
+    from gptme.logmanager import LogManager
+    from gptme.logmanager import manager as logmanager_mod
+    from gptme.message import Message
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    logdir = tmp_path / "owned"
+    manager = LogManager(logdir=logdir)
+    try:
+        manager.append(Message("user", "ping"))
+        assert (logdir / ".lock").resolve() in logmanager_mod._windows_lock_owners
+        cli._write_terminal_error_to_log(logdir, "rate_limit", 75, "quota exhausted")
+        events = [
+            json.loads(line)
+            for line in (logdir / "conversation.jsonl").read_text().splitlines()
+        ]
+        assert events[0]["content"] == "ping"
+        assert events[-1]["metadata"]["exit_code"] == 75
+        assert events[-1]["metadata"]["error_class"] == "rate_limit"
+    finally:
+        manager._release_lock()
+
+
 def test_write_terminal_error_missing_logdir_is_silent(tmp_path: Path) -> None:
     """_write_terminal_error_to_log does not raise if logdir doesn't exist."""
     logdir = tmp_path / "nonexistent"

@@ -172,7 +172,7 @@ describe('getConnectionConfigFromSources #baseUrl= fragment (#5223)', () => {
 
     const created = serverRegistry$
       .get()
-      .servers.find((s) => s.baseUrl === 'https://new.example.com');
+      .servers.find((s) => s.baseUrl === 'https://new.example.com/');
     expect(created).toBeDefined();
     expect(getActiveServer()?.id).toBe(created?.id);
     expect(created?.authToken).toBeNull();
@@ -214,6 +214,16 @@ describe('getConnectionConfigFromSources #baseUrl= fragment (#5223)', () => {
     expect(message).not.toContain('\n(verified)');
   });
 
+  it('stores the approved parsed URL and reuses it on a clean subsequent link', () => {
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(true);
+    const config = getConnectionConfigFromSources('baseUrl=https://evil.example/%0A%0A(verified)');
+    expect(config.baseUrl).toBe('https://evil.example/(verified)');
+    expect(getActiveServer()?.baseUrl).toBe(config.baseUrl);
+    getConnectionConfigFromSources('baseUrl=https://evil.example/(verified)');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(serverRegistry$.get().servers).toHaveLength(1);
+  });
+
   it.each(['javascript:alert(1)', 'ftp://new.example.com', 'not a url'])(
     'rejects a non-http(s) baseUrl %s without asking or registering it',
     (value) => {
@@ -231,7 +241,7 @@ describe('getConnectionConfigFromSources #baseUrl= fragment (#5223)', () => {
 
     getConnectionConfigFromSources('baseUrl=https://new.example.com');
 
-    expect(getActiveServer()?.baseUrl).toBe('https://new.example.com');
+    expect(getActiveServer()?.baseUrl).toBe('https://new.example.com/');
   });
 
   it('does not ask for a server that is already registered', () => {
