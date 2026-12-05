@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
 
 import httpx
@@ -444,25 +445,32 @@ def test_reset_callback_consumes_deadline(monkeypatch):
 def test_subagent_deadline_prevents_retry_after_retry_after(monkeypatch):
     from gptme.llm.subagent_deadline import set_subagent_request_deadline
 
-    monkeypatch.setattr(recovery, "_retry_after_seconds", lambda _error: 5.0)
-    error = httpx.ReadError("cut")
-    llm.mark_llm_reply_origin(error)
-    calls = 0
+    response = requests.Response()
+    response.status_code = 429
+    response.headers["Retry-After"] = "60"
+    error = requests.HTTPError(response=response)
+    calls, _ = install_stream(monkeypatch, [[error]])
+    wait = Mock(return_value=False)
+    monkeypatch.setattr(recovery, "backoff_wait", wait)
+    max_time = 0.1
 
-    def generate():
-        nonlocal calls
-        calls += 1
-        raise error
+    def subagent_request():
+        set_subagent_request_deadline(time.time() + max_time)
+        try:
+            return llm.reply([Message("user", "hi")], MODEL, stream=True)
+        finally:
+            set_subagent_request_deadline(None)
 
-    set_subagent_request_deadline(time.time() + 1.0)
-    try:
-        with pytest.raises(httpx.ReadError, match="cut"):
-            recovery.recover_generation(generate)
-    finally:
-        set_subagent_request_deadline(None)
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        worker = executor.submit(subagent_request)
+        with pytest.raises(requests.HTTPError):
+            worker.result(timeout=1.0)
 
-    assert calls == 1
-
+    assert worker.done()
+    assert len(calls) == 1
+    wait.assert_not_called()
+    assert time.monotonic() - started < 1.0
 
 def test_actual_sends_share_budget_even_with_fallback(monkeypatch):
     requests_sent = []
