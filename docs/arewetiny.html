@@ -693,20 +693,20 @@ This is a major goal of the project, and it is important to keep in mind that th
 make[2]: Entering directory '/home/runner/work/gptme/gptme'
 Benchmarking import time for gptme
 time uv run python -X importtime -m gptme --model openai --non-interactive 2&gt;&amp;1 | grep "import time" | cut -d'|' -f 2- | sort -n | tail -n 10
-     105118 |       anthropic.lib.vertex._client
-     105197 |     anthropic.lib.vertex
-     139670 |     anthropic.types
-     159885 | gptme.chat
-     176843 |           anthropic.types.beta
-     176865 |         anthropic.types.beta.beta_message
-     178373 |       anthropic.lib.middleware._fallbacks
-     178441 |     anthropic.lib.middleware
-     503685 |   anthropic
-     503699 | anthropic._types
+     104526 |       anthropic.lib.vertex._client
+     104634 |     anthropic.lib.vertex
+     137932 |     anthropic.types
+     157285 | gptme.chat
+     173983 |           anthropic.types.beta
+     174003 |         anthropic.types.beta.beta_message
+     175516 |       anthropic.lib.middleware._fallbacks
+     175592 |     anthropic.lib.middleware
+     493900 |   anthropic
+     493913 | anthropic._types
 
-real	0m1.139s
-user	0m1.053s
-sys	0m0.108s
+real	0m1.098s
+user	0m0.994s
+sys	0m0.123s
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
 </div>
@@ -714,28 +714,28 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 make[2]: Entering directory '/home/runner/work/gptme/gptme'
 Benchmarking startup time for gptme
 Benchmark 1: import gptme.cli.main
-  Time (mean ± σ):      64.1 ms ±   0.3 ms    [User: 56.2 ms, System: 7.6 ms]
-  Range (min … max):    63.4 ms …  64.5 ms    10 runs
+  Time (mean ± σ):      62.1 ms ±   0.9 ms    [User: 54.7 ms, System: 7.2 ms]
+  Range (min … max):    61.3 ms …  64.3 ms    10 runs
  
 Benchmark 2: gptme --help
-  Time (mean ± σ):      1.054 s ±  0.038 s    [User: 0.975 s, System: 0.079 s]
-  Range (min … max):    1.024 s …  1.156 s    10 runs
+  Time (mean ± σ):      1.011 s ±  0.015 s    [User: 0.931 s, System: 0.080 s]
+  Range (min … max):    0.983 s …  1.032 s    10 runs
  
 Benchmark 3: full start/exit cycle
-  Time (mean ± σ):      1.341 s ±  0.015 s    [User: 1.230 s, System: 0.121 s]
-  Range (min … max):    1.318 s …  1.363 s    10 runs
+  Time (mean ± σ):      1.327 s ±  0.007 s    [User: 1.217 s, System: 0.120 s]
+  Range (min … max):    1.315 s …  1.340 s    10 runs
  
 Summary
   import gptme.cli.main ran
-   16.46 ± 0.61 times faster than gptme --help
-   20.94 ± 0.26 times faster than full start/exit cycle
+   16.28 ± 0.35 times faster than gptme --help
+   21.36 ± 0.34 times faster than full start/exit cycle
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
 </div>
 </section>
 <section id="code-size">
 <h2>Code size<a class="headerlink" href="#code-size" title="Link to this heading">#</a></h2>
-<p>Profile: <strong>monorepo</strong> · 320,089 source lines · 456,952 test lines · generated 2026-12-05T03:51:38+00:00</p>
+<p>Profile: <strong>monorepo</strong> · 320,114 source lines · 457,045 test lines · generated 2026-12-05T05:11:22+00:00</p>
 <p>Counts exclude prose and configuration files.</p>
 <section id="largest-source-files">
 <h3>Largest source files<a class="headerlink" href="#largest-source-files" title="Link to this heading">#</a></h3>
@@ -803,10 +803,10 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 <td><p>Core</p></td>
 <td class="text-right"><p>12</p></td>
 </tr>
-<tr class="row-odd"><td class="text-right"><p>2,336</p></td>
+<tr class="row-odd"><td class="text-right"><p>2,356</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">gptme/logmanager/manager.py</span></code></p></td>
 <td><p>Core</p></td>
-<td class="text-right"><p>31</p></td>
+<td class="text-right"><p>32</p></td>
 </tr>
 <tr class="row-even"><td class="text-right"><p>2,224</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">gptme/cli/util.py</span></code></p></td>
@@ -830,7 +830,7 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 <section id="over-threshold">
 <h3>Over threshold<a class="headerlink" href="#over-threshold" title="Link to this heading">#</a></h3>
 <ul class="simple">
-<li><p><strong>≥ 1,500 lines</strong> (41): <code class="docutils literal notranslate"><span class="pre">gptme/tui/app.py</span></code> (5,905), <code class="docutils literal notranslate"><span class="pre">gptme/server/api_v2.py</span></code> (4,960), <code class="docutils literal notranslate"><span class="pre">gptme/tools/shell.py</span></code> (4,233), <code class="docutils literal notranslate"><span class="pre">gptme/server/session_step.py</span></code> (3,541), <code class="docutils literal notranslate"><span class="pre">gptme/llm/llm_openai.py</span></code> (3,497), <code class="docutils literal notranslate"><span class="pre">webui/src/utils/api.ts</span></code> (3,142), <code class="docutils literal notranslate"><span class="pre">gptme/tools/computer.py</span></code> (2,968), <code class="docutils literal notranslate"><span class="pre">gptme/tools/subagent/api.py</span></code> (2,962), <code class="docutils literal notranslate"><span class="pre">gptme/tools/shell_background.py</span></code> (2,602), <code class="docutils literal notranslate"><span class="pre">gptme/acp/agent.py</span></code> (2,435), <code class="docutils literal notranslate"><span class="pre">gptme/cli/doctor.py</span></code> (2,409), <code class="docutils literal notranslate"><span class="pre">gptme/logmanager/manager.py</span></code> (2,336), <code class="docutils literal notranslate"><span class="pre">gptme/cli/util.py</span></code> (2,224), <code class="docutils literal notranslate"><span class="pre">gptme/llm/llm_anthropic.py</span></code> (2,223), <code class="docutils literal notranslate"><span class="pre">gptme/tools/subagent/execution.py</span></code> (2,218), <code class="docutils literal notranslate"><span class="pre">gptme/cli/cmd_computer.py</span></code> (2,143), <code class="docutils literal notranslate"><span class="pre">gptme/hooks/_credential_output.py</span></code> (1,985), <code class="docutils literal notranslate"><span class="pre">webui/src/components/ChatInput.tsx</span></code> (1,983), <code class="docutils literal notranslate"><span class="pre">webui/src/hooks/useConversation.ts</span></code> (1,936), <code class="docutils literal notranslate"><span class="pre">gptme/chat.py</span></code> (1,909), <code class="docutils literal notranslate"><span class="pre">gptme/util/gh.py</span></code> (1,905), <code class="docutils literal notranslate"><span class="pre">gptme/cli/main.py</span></code> (1,904), <code class="docutils literal notranslate"><span class="pre">gptme/tools/mcp_adapter.py</span></code> (1,870), <code class="docutils literal notranslate"><span class="pre">gptme/tools/base.py</span></code> (1,853), <code class="docutils literal notranslate"><span class="pre">gptme/tools/autocompact/resume.py</span></code> (1,824), <code class="docutils literal notranslate"><span class="pre">gptme/server/api_v2_sessions.py</span></code> (1,813), <code class="docutils literal notranslate"><span class="pre">webui/src/utils/smd.js</span></code> (1,728), <code class="docutils literal notranslate"><span class="pre">gptme/codeblock.py</span></code> (1,704), <code class="docutils literal notranslate"><span class="pre">gptme/config/user.py</span></code> (1,679), <code class="docutils literal notranslate"><span class="pre">tauri/src-tauri/src/lib.rs</span></code> (1,669), <code class="docutils literal notranslate"><span class="pre">gptme/hooks/workspace_agents.py</span></code> (1,641), <code class="docutils literal notranslate"><span class="pre">gptme/server/openapi_docs.py</span></code> (1,605), <code class="docutils literal notranslate"><span class="pre">gptme/mcp/imports.py</span></code> (1,588), <code class="docutils literal notranslate"><span class="pre">gptme/tools/_browser_playwright.py</span></code> (1,587), <code class="docutils literal notranslate"><span class="pre">gptme/mcp/client.py</span></code> (1,577), <code class="docutils literal notranslate"><span class="pre">gptme/tools/browser.py</span></code> (1,550), <code class="docutils literal notranslate"><span class="pre">gptme/tools/python.py</span></code> (1,547), <code class="docutils literal notranslate"><span class="pre">gptme/util/review.py</span></code> (1,514), <code class="docutils literal notranslate"><span class="pre">gptme/llm/__init__.py</span></code> (1,507), <code class="docutils literal notranslate"><span class="pre">gptme/tools/complete.py</span></code> (1,504), <code class="docutils literal notranslate"><span class="pre">gptme/tools/gh.py</span></code> (1,504)</p></li>
+<li><p><strong>≥ 1,500 lines</strong> (41): <code class="docutils literal notranslate"><span class="pre">gptme/tui/app.py</span></code> (5,905), <code class="docutils literal notranslate"><span class="pre">gptme/server/api_v2.py</span></code> (4,960), <code class="docutils literal notranslate"><span class="pre">gptme/tools/shell.py</span></code> (4,233), <code class="docutils literal notranslate"><span class="pre">gptme/server/session_step.py</span></code> (3,541), <code class="docutils literal notranslate"><span class="pre">gptme/llm/llm_openai.py</span></code> (3,497), <code class="docutils literal notranslate"><span class="pre">webui/src/utils/api.ts</span></code> (3,142), <code class="docutils literal notranslate"><span class="pre">gptme/tools/computer.py</span></code> (2,968), <code class="docutils literal notranslate"><span class="pre">gptme/tools/subagent/api.py</span></code> (2,962), <code class="docutils literal notranslate"><span class="pre">gptme/tools/shell_background.py</span></code> (2,602), <code class="docutils literal notranslate"><span class="pre">gptme/acp/agent.py</span></code> (2,435), <code class="docutils literal notranslate"><span class="pre">gptme/cli/doctor.py</span></code> (2,409), <code class="docutils literal notranslate"><span class="pre">gptme/logmanager/manager.py</span></code> (2,356), <code class="docutils literal notranslate"><span class="pre">gptme/cli/util.py</span></code> (2,224), <code class="docutils literal notranslate"><span class="pre">gptme/llm/llm_anthropic.py</span></code> (2,223), <code class="docutils literal notranslate"><span class="pre">gptme/tools/subagent/execution.py</span></code> (2,218), <code class="docutils literal notranslate"><span class="pre">gptme/cli/cmd_computer.py</span></code> (2,143), <code class="docutils literal notranslate"><span class="pre">gptme/hooks/_credential_output.py</span></code> (1,985), <code class="docutils literal notranslate"><span class="pre">webui/src/components/ChatInput.tsx</span></code> (1,983), <code class="docutils literal notranslate"><span class="pre">webui/src/hooks/useConversation.ts</span></code> (1,936), <code class="docutils literal notranslate"><span class="pre">gptme/chat.py</span></code> (1,909), <code class="docutils literal notranslate"><span class="pre">gptme/util/gh.py</span></code> (1,905), <code class="docutils literal notranslate"><span class="pre">gptme/cli/main.py</span></code> (1,904), <code class="docutils literal notranslate"><span class="pre">gptme/tools/mcp_adapter.py</span></code> (1,870), <code class="docutils literal notranslate"><span class="pre">gptme/tools/base.py</span></code> (1,853), <code class="docutils literal notranslate"><span class="pre">gptme/tools/autocompact/resume.py</span></code> (1,824), <code class="docutils literal notranslate"><span class="pre">gptme/server/api_v2_sessions.py</span></code> (1,813), <code class="docutils literal notranslate"><span class="pre">webui/src/utils/smd.js</span></code> (1,728), <code class="docutils literal notranslate"><span class="pre">gptme/codeblock.py</span></code> (1,704), <code class="docutils literal notranslate"><span class="pre">gptme/config/user.py</span></code> (1,679), <code class="docutils literal notranslate"><span class="pre">tauri/src-tauri/src/lib.rs</span></code> (1,669), <code class="docutils literal notranslate"><span class="pre">gptme/hooks/workspace_agents.py</span></code> (1,641), <code class="docutils literal notranslate"><span class="pre">gptme/server/openapi_docs.py</span></code> (1,605), <code class="docutils literal notranslate"><span class="pre">gptme/mcp/imports.py</span></code> (1,588), <code class="docutils literal notranslate"><span class="pre">gptme/tools/_browser_playwright.py</span></code> (1,587), <code class="docutils literal notranslate"><span class="pre">gptme/mcp/client.py</span></code> (1,577), <code class="docutils literal notranslate"><span class="pre">gptme/tools/browser.py</span></code> (1,550), <code class="docutils literal notranslate"><span class="pre">gptme/tools/python.py</span></code> (1,547), <code class="docutils literal notranslate"><span class="pre">gptme/util/review.py</span></code> (1,514), <code class="docutils literal notranslate"><span class="pre">gptme/llm/__init__.py</span></code> (1,507), <code class="docutils literal notranslate"><span class="pre">gptme/tools/complete.py</span></code> (1,504), <code class="docutils literal notranslate"><span class="pre">gptme/tools/gh.py</span></code> (1,504)</p></li>
 <li><p><strong>≥ 3,000 lines</strong> (6): <code class="docutils literal notranslate"><span class="pre">gptme/tui/app.py</span></code> (5,905), <code class="docutils literal notranslate"><span class="pre">gptme/server/api_v2.py</span></code> (4,960), <code class="docutils literal notranslate"><span class="pre">gptme/tools/shell.py</span></code> (4,233), <code class="docutils literal notranslate"><span class="pre">gptme/server/session_step.py</span></code> (3,541), <code class="docutils literal notranslate"><span class="pre">gptme/llm/llm_openai.py</span></code> (3,497), <code class="docutils literal notranslate"><span class="pre">webui/src/utils/api.ts</span></code> (3,142)</p></li>
 </ul>
 </section>
@@ -880,15 +880,15 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 <td class="text-right"><p>22</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">webui/src/utils/api.ts</span></code></p></td>
 </tr>
-<tr class="row-odd"><td class="text-right"><p>13520</p></td>
+<tr class="row-odd"><td class="text-right"><p>13534</p></td>
+<td class="text-right"><p>2,356</p></td>
+<td class="text-right"><p>32</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">gptme/logmanager/manager.py</span></code></p></td>
+</tr>
+<tr class="row-even"><td class="text-right"><p>13520</p></td>
 <td class="text-right"><p>2,602</p></td>
 <td class="text-right"><p>26</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">gptme/tools/shell_background.py</span></code></p></td>
-</tr>
-<tr class="row-even"><td class="text-right"><p>13214</p></td>
-<td class="text-right"><p>2,336</p></td>
-<td class="text-right"><p>31</p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">gptme/logmanager/manager.py</span></code></p></td>
 </tr>
 <tr class="row-odd"><td class="text-right"><p>12349</p></td>
 <td class="text-right"><p>2,218</p></td>
@@ -937,13 +937,13 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </thead>
 <tbody>
 <tr class="row-even"><td><p>Core</p></td>
-<td class="text-right"><p>117,270</p></td>
+<td class="text-right"><p>117,293</p></td>
 <td class="text-right"><p>11,191</p></td>
 <td class="text-right"><p>9%</p></td>
 <td><p>2026-12-05</p></td>
 </tr>
 <tr class="row-odd"><td><p>Tools</p></td>
-<td class="text-right"><p>62,126</p></td>
+<td class="text-right"><p>62,128</p></td>
 <td class="text-right"><p>0</p></td>
 <td class="text-right"><p>0%</p></td>
 <td><p>2026-12-05</p></td>
@@ -1004,7 +1004,7 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </tr>
 <tr class="row-odd"><td><p>Tests</p></td>
 <td class="text-right"><p>0</p></td>
-<td class="text-right"><p>399,323</p></td>
+<td class="text-right"><p>399,416</p></td>
 <td class="text-right"><p>100%</p></td>
 <td><p>2026-12-05</p></td>
 </tr>
@@ -1067,9 +1067,9 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 <td><p><code class="docutils literal notranslate"><span class="pre">gptme/tui/app.py</span></code> (5,874)</p></td>
 </tr>
 <tr class="row-odd"><td><p>2026-W49</p></td>
-<td><p>2e7d597232</p></td>
-<td class="text-right"><p>320,089</p></td>
-<td class="text-right"><p>456,952</p></td>
+<td><p>8b5602f12b</p></td>
+<td class="text-right"><p>320,114</p></td>
+<td class="text-right"><p>457,045</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">gptme/tui/app.py</span></code> (5,905)</p></td>
 </tr>
 </tbody>
@@ -1090,8 +1090,8 @@ make[2]: Entering directory '/home/runner/work/gptme/gptme'
 
 Project Overview:
   Files: 1308
-  Total blocks: 30002
-  Average complexity: 4.1509899340044
+  Total blocks: 30004
+  Average complexity: 4.151313158245567
 
 Most Complex Functions (D+):
   gptme/config/models.py
@@ -1455,8 +1455,8 @@ Most Complex Functions (D+):
       F 201:0 cmd_tools - D
       F 293:0 cmd_context - D
   gptme/message.py
-      F 784:0 format_msgs - D
-      F 894:0 print_msg - D
+      F 787:0 format_msgs - D
+      F 897:0 print_msg - D
   gptme/chat.py
       F 1292:0 _should_prompt_for_input - E
       F 320:0 chat - D
@@ -1582,7 +1582,7 @@ Largest Files (&gt;300 SLOC):
   3566 tests/test_tui.py
   3535 tests/test_config.py
   3457 tests/test_server_v2_sessions.py
-  3384 tests/test_acp_session_runtime.py
+  3422 tests/test_acp_session_runtime.py
   3202 tests/test_tools_subagent.py
   3167 tests/test_util_review.py
   3156 gptme/tools/shell.py
@@ -1609,9 +1609,9 @@ Largest Files (&gt;300 SLOC):
   1644 tests/test_mcp_imports.py
   1620 tests/test_llm_anthropic.py
   1599 tests/test_init.py
+  1595 gptme/logmanager/manager.py
   1592 gptme/cli/cmd_computer.py
   1581 tests/test_tools_gh.py
-  1580 gptme/logmanager/manager.py
   1571 gptme/cli/util.py
   1566 tests/test_tools_watch.py
   1498 tests/test_llm_utils.py
@@ -1793,9 +1793,9 @@ Largest Files (&gt;300 SLOC):
    578 tests/test_cli_resume.py
    576 tests/test_served_model_metadata.py
    571 gptme/tools/subagent/__init__.py
+   568 gptme/message.py
    567 scripts/github_ci_self_heal.py
    567 gptme/tools/computer_transport.py
-   567 gptme/message.py
    562 gptme/memory/store.py
    554 tests/test_eval_subagent.py
    553 tests/test_server_conversation_metadata.py
@@ -1837,6 +1837,7 @@ Largest Files (&gt;300 SLOC):
    487 gptme/llm/llm_openai_models.py
    484 tests/test_hooks_cache_awareness.py
    482 tests/test_computer_demo_cmd.py
+   479 tests/test_tools_rag.py
    479 tests/test_plugin_security.py
    478 gptme/logmanager/conversations.py
    477 tests/test_snapshot_command.py
@@ -1871,7 +1872,6 @@ Largest Files (&gt;300 SLOC):
    445 scripts/analyze_compression.py
    445 gptme/server/voice_api.py
    444 tests/test_hooks_dirty_diff.py
-   442 tests/test_tools_rag.py
    442 tests/test_server_v2_auto_stepping.py
    438 tests/test_util_cli_providers.py
    437 tests/test_hybrid_lessons.py
@@ -2429,13 +2429,13 @@ Clone found (python)
    logmanager/manager.py [873:13 - 878:18]
 Clone found (python)
  - logmanager/manager.py [1130:9 - 1135:14] (6 lines, 56 tokens)
-   logmanager/manager.py [1619:13 - 1624:14]
+   logmanager/manager.py [1639:13 - 1644:14]
 Clone found (python)
  - mcp/oauth.py [119:52 - 135:68] (17 lines, 127 tokens)
    memory/store.py [171:38 - 187:68]
 Clone found (python)
- - message.py [732:19 - 738:52] (7 lines, 56 tokens)
-   message.py [1009:16 - 1015:52]
+ - message.py [735:19 - 741:52] (7 lines, 56 tokens)
+   message.py [1012:16 - 1018:52]
 Clone found (python)
  - plugins/__init__.py [481:5 - 506:4] (26 lines, 110 tokens)
    util/install.py [14:5 - 39:4]
@@ -2724,7 +2724,7 @@ Clone found (python)
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ markup     │ 2              │ 488         │ 3271         │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
-│ python     │ 555            │ 270558      │ 1349113      │ 225          │ 2918 (1.08%)     │ 15761 (1.17%)     │
+│ python     │ 555            │ 270583      │ 1349255      │ 225          │ 2918 (1.08%)     │ 15761 (1.17%)     │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ rest       │ 54             │ 15171       │ 136062       │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
@@ -2734,10 +2734,10 @@ Clone found (python)
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ yaml       │ 3              │ 257         │ 1648         │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
-│ Total:     │ 639            │ 290154      │ 1514824      │ 225          │ 2918 (1.01%)     │ 15761 (1.04%)     │
+│ Total:     │ 639            │ 290179      │ 1514966      │ 225          │ 2918 (1.01%)     │ 15761 (1.04%)     │
 └────────────┴────────────────┴─────────────┴──────────────┴──────────────┴──────────────────┴───────────────────┘
 Found 225 clones.
-time: 578.304ms
+time: 560.067ms
 make[3]: Leaving directory '/home/runner/work/gptme/gptme'
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
