@@ -11,7 +11,17 @@ import { MarkdownPreviewTabs } from './MarkdownPreviewTabs';
 
 // Loaded on demand: @google/model-viewer pulls in three.js, which would
 // otherwise ship in every chat bundle for a preview few users ever open.
-const ModelViewer = lazy(() => import('./ModelViewer'));
+// React.lazy caches a rejected import for the component's lifetime, so a
+// failed load swaps in a fresh loader: the next attempt imports again.
+function createModelViewer() {
+  return lazy(() =>
+    import('./ModelViewer').catch((error: unknown) => {
+      ModelViewer = createModelViewer();
+      throw error;
+    })
+  );
+}
+let ModelViewer = createModelViewer();
 
 // Helper function to check if a file is a markdown file
 function isMarkdownFileType(file: FileType): boolean {
@@ -68,6 +78,7 @@ export function FilePreview({ file, conversationId, root = 'workspace' }: FilePr
   const [error, setError] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [viewerAttempt, setViewerAttempt] = useState(0);
   const activeControllerRef = useRef<AbortController | null>(null);
 
   const { previewFile, downloadFile } = useWorkspaceApi();
@@ -206,11 +217,18 @@ export function FilePreview({ file, conversationId, root = 'workspace' }: FilePr
                     reach the page-wide boundary and replace the whole chat, so a
                     failed optional preview gets an inline fallback instead. */}
                 <ErrorBoundary
-                  key={file.path}
+                  key={`${file.path}:${viewerAttempt}`}
                   fallback={
                     <div className="flex flex-col items-center gap-2 p-4 text-center text-sm text-muted-foreground">
                       <p>Could not load the 3D viewer.</p>
                       <p>Use the download button above to open this file locally.</p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setViewerAttempt((n) => n + 1)}
+                      >
+                        Try again
+                      </Button>
                     </div>
                   }
                 >
