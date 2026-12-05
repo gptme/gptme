@@ -1478,6 +1478,8 @@ def main(
             context_budget=context_budget,
             agent_profile=persisted_agent_profile,
             discover_plugins=True,
+            workspace_explicit=ctx.get_parameter_source("workspace")
+            == ParameterSource.COMMANDLINE,
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e

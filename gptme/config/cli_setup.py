@@ -199,6 +199,9 @@ def setup_config_from_cli(
     context_budget: float | int | None = None,
     agent_profile: str | None = None,
     discover_plugins: bool = False,
+    # True when the workspace came from an explicit -w/--workspace flag, so a
+    # resume honours it even when it equals the cwd (gptme/gptme#5182).
+    workspace_explicit: bool = False,
 ) -> Config:
     """
     Initialize and return a complete config from CLI arguments and workspace.
@@ -370,7 +373,19 @@ def setup_config_from_cli(
     else:
         # Fall back to env/config, then model default, then "markdown"
         env_tool_format = config.get_env("TOOL_FORMAT")
-        model_tool_format = _get_model_default_tool_format(resolved_model)
+        format_model = resolved_model
+        if format_model is None:
+            # No configured model: init_model() will auto-detect the provider
+            # from available credentials, so pick the format from that same
+            # provider. Only the format is derived here; the model itself is
+            # still left for init_model() to choose.
+            # Same first-available rule as guess_provider_from_config(),
+            # without its "Found ... API key" log (init_model() emits it).
+            from ..llm import list_available_providers
+
+            available = list_available_providers()
+            format_model = available[0][0] if available else None
+        model_tool_format = _get_model_default_tool_format(format_model)
         if env_tool_format:
             resolved_tool_format = cast("ToolFormat", env_tool_format)
         elif model_tool_format:
@@ -378,7 +393,7 @@ def setup_config_from_cli(
             logger.info(
                 "Using model default tool_format=%s for %s",
                 model_tool_format,
-                resolved_model,
+                format_model,
             )
         else:
             resolved_tool_format = "markdown"
@@ -420,6 +435,7 @@ def setup_config_from_cli(
             context_budget=context_budget,
             agent_profile=agent_profile,
         ),
+        workspace_explicit=workspace_explicit,
     )
     # stream/interactive/no_confirm describe this run, not the conversation.
     # load_or_create only applies CLI values that differ from the dataclass
