@@ -29,6 +29,8 @@ from .retry_policy import (
     is_quota_exhausted,
     retry_delay_for_error,
 )
+from .subagent_deadline import remaining_subagent_timeout
+
 
 logger = logging.getLogger(__name__)
 DEFAULT_RECOVERY_SECONDS = 600.0
@@ -469,7 +471,12 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
                     _retry_after_seconds(error) or 0.0,
                 )
                 remaining = budget.deadline - time.monotonic()
-                if not math.isfinite(delay) or delay >= remaining:
+                subagent_remaining = remaining_subagent_timeout()
+                if (
+                    not math.isfinite(delay)
+                    or delay >= remaining
+                    or (subagent_remaining is not None and delay >= subagent_remaining)
+                ):
                     raise
                 notice = RetryNotice(
                     budget.attempts,
