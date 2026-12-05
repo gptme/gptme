@@ -181,6 +181,56 @@ def test_update_grok_cli_tokens_writes_back_variant_key(tmp_path):
     assert reloaded.refresh_token == "new-refresh"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="grok CLI write-back uses flock")
+def test_update_grok_cli_tokens_fsyncs_before_replace(tmp_path):
+    """Rotated tokens must reach disk before the rename publishes them.
+
+    The provider may already have spent the old refresh token, so a crash after
+    the rename must not leave an empty auth.json (forces ``grok login``).
+    """
+    auth_file = tmp_path / "auth.json"
+    auth_file.write_text(
+        json.dumps(
+            {
+                GROK_AUTH_KEY: {
+                    "key": "old-token",
+                    "refresh_token": "old-refresh",
+                    "expires_at": "2000-01-01T00:00:00.000000000Z",
+                }
+            }
+        )
+    )
+    refreshed = SubscriptionAuth(
+        access_token="new-token",
+        refresh_token="new-refresh",
+        expires_at=time.time() + 3600,
+    )
+    events: list[str] = []
+    real_fsync = os.fsync
+    real_replace = os.replace
+
+    def _fsync(fd: int) -> None:
+        events.append("fsync")
+        real_fsync(fd)
+
+    def _replace(src, dst):
+        events.append("replace")
+        real_replace(src, dst)
+
+    with (
+        patch(
+            "gptme.llm.llm_grok_subscription._get_grok_cli_auth_path",
+            return_value=auth_file,
+        ),
+        patch("os.fsync", _fsync),
+        patch("os.replace", _replace),
+    ):
+        _update_grok_cli_tokens(refreshed)
+
+    assert events == ["fsync", "replace"]
+    assert json.loads(auth_file.read_text())[GROK_AUTH_KEY]["key"] == "new-token"
+
+
 @pytest.mark.skipif(os.name != "posix", reason="st_mode is not an ACL on Windows")
 @pytest.mark.parametrize("initial_mode", [0o600, 0o644])
 def test_update_grok_cli_tokens_keeps_auth_file_private(tmp_path, initial_mode):
