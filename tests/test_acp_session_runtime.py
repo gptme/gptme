@@ -3838,6 +3838,56 @@ def test_acp_answered_indices_mixed_tagged_and_untagged_replies():
     assert _acp_answered_indices(pending) == {0, 1, 2}
 
 
+@pytest.mark.parametrize(
+    ("interrupted", "has_output"), [(True, False), (True, True), (False, True)]
+)
+def test_acp_step_only_publishes_post_hook_output_while_owned(
+    monkeypatch: pytest.MonkeyPatch,
+    client: FlaskClient,
+    tmp_path: Path,
+    interrupted: bool,
+    has_output: bool,
+) -> None:
+    from gptme.hooks import HookType
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.server import session_step
+
+    sid = "sid-revoked-post-hook"
+    conversation_id, session, _ = _acp_session_over_log(
+        monkeypatch, client, tmp_path, sid, [("user", "question", None)]
+    )
+
+    def post_hook(hook_type: HookType, **kwargs: object) -> list[Message]:
+        if hook_type is HookType.TURN_POST:
+            if interrupted:
+                with session.step_lock:
+                    session.step_seq += 1
+                    session.generating = True
+            if has_output:
+                return [Message("system", "post-hook output")]
+        return []
+
+    monkeypatch.setattr(session_step, "trigger_hook", post_hook)
+    try:
+        _run(session_step._acp_step(conversation_id, session, tmp_path))
+
+        messages = LogManager.load(conversation_id, lock=False).log.messages
+        assert any((m.metadata or {}).get("acp_answered_user_id") for m in messages)
+        hook_outputs = [m.content for m in messages if m.content == "post-hook output"]
+        events = [event["type"] for event in session.events]
+        if interrupted:
+            assert not hook_outputs
+            assert session.generating
+            assert "generation_complete" not in events
+            assert "step_complete" not in events
+        else:
+            assert hook_outputs == ["post-hook output"]
+            assert events.count("generation_complete") == 1
+    finally:
+        _drop_acp_session(conversation_id, sid)
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_acp_step_clears_sent_mark_unless_interrupted(
     monkeypatch, client: FlaskClient, tmp_path, fails
