@@ -401,10 +401,11 @@ def _copy_template_tree(src: Path, dst: Path) -> None:
                 out.unlink()
             _copy_template_tree(entry, out)
             continue
-        if out.is_symlink() or out.is_file():
-            out.unlink()
-        elif out.is_dir():
-            shutil.rmtree(out)
+        if out_stat is not None:
+            if stat.S_ISDIR(out_stat.st_mode):
+                shutil.rmtree(out)
+            else:
+                out.unlink()
         shutil.copy2(entry, out, follow_symlinks=False)
 
 

@@ -64,7 +64,9 @@ def _make_template_repo(tmp_path: Path) -> Path:
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo)]
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     subprocess.run([*git, "add", "."], check=True)
-    subprocess.run([*git, "commit", "-qm", "init"], check=True)
+    subprocess.run(
+        [*git, "-c", "commit.gpgsign=false", "commit", "-qm", "init"], check=True
+    )
     return repo
 
 
@@ -189,6 +191,38 @@ def test_template_does_not_personalize_supplied_symlinks(
     assert result.exit_code == 0, result.output
     assert outside.read_text() == content
     assert (target / filename).is_symlink()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO")
+def test_template_replaces_fifo_before_copying(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, dst = tmp_path / "template", tmp_path / "proj"
+    src.mkdir()
+    dst.mkdir()
+    (src / "README.md").write_text("template\n")
+    os.mkfifo(dst / "README.md")
+    real_copy = cmd_init.shutil.copy2
+
+    def checked_copy(source, destination, **kwargs):
+        # Fail before opening a FIFO, which would otherwise block the test.
+        assert not destination.exists(), "destination FIFO was not removed"
+        return real_copy(source, destination, **kwargs)
+
+    monkeypatch.setattr(cmd_init.shutil, "copy2", checked_copy)
+    cmd_init._copy_template_tree(src, dst)
+    assert (dst / "README.md").read_text() == "template\n"
+
+
+def test_template_fixture_ignores_global_commit_signing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    global_config = tmp_path / "gitconfig"
+    global_config.write_text(
+        "[commit]\n gpgsign = true\n[gpg]\n program = missing-gpg\n"
+    )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    assert (_make_template_repo(tmp_path) / "README.md").read_text() == "# template\n"
 
 
 @pytest.mark.parametrize("directory_source", [False, True])
