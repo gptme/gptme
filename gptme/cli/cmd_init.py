@@ -16,6 +16,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 from pathlib import Path
 
 import click
@@ -374,39 +375,69 @@ typecheck:
     return target
 
 
+def _copy_template_tree(src: Path, dst: Path) -> None:
+    """Copy a cloned template into ``dst``, skipping ``.git``.
+
+    Existing destination entries are replaced rather than written through,
+    so a symlink in the target is never followed.
+    """
+    dst.mkdir(parents=True, exist_ok=True)
+    for entry in src.iterdir():
+        if entry.name == ".git":
+            continue
+        out = dst / entry.name
+        if entry.is_dir() and not entry.is_symlink():
+            if out.is_symlink() or (out.exists() and not out.is_dir()):
+                out.unlink()
+            _copy_template_tree(entry, out)
+            continue
+        if out.is_symlink() or out.is_file():
+            out.unlink()
+        elif out.is_dir():
+            shutil.rmtree(out)
+        shutil.copy2(entry, out, follow_symlinks=False)
+
+
 def _scaffold_from_template(
     target: Path, name: str, description: str, template_repo: str
 ) -> Path:
     """Create project from a custom template repository."""
     template_url = f"https://github.com/{template_repo}.git"
 
-    # Check if gh is available
-    has_gh = shutil.which("gh") is not None
+    # Clone into a fresh temporary directory, then copy into the target.
+    # git/gh refuse to clone into a non-empty directory, which made
+    # ``--force`` unusable with ``--template``, and cloning in place would
+    # also mean deleting the target's own ``.git`` afterwards.
+    with tempfile.TemporaryDirectory(prefix="gptme-init-") as tmp:
+        clone_dir = Path(tmp) / "template"
 
-    if has_gh:
-        click.echo(f"  Cloning template from {template_repo}...")
-        result = subprocess.run(
-            ["gh", "repo", "clone", template_repo, str(target)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    else:
-        click.echo(f"  Cloning template from {template_url}...")
-        result = subprocess.run(
-            [GIT_CMD, "clone", template_url, str(target)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        # Check if gh is available
+        has_gh = shutil.which("gh") is not None
 
-    if result.returncode != 0:
-        raise click.ClickException(f"Failed to clone template: {result.stderr.strip()}")
+        if has_gh:
+            click.echo(f"  Cloning template from {template_repo}...")
+            result = subprocess.run(
+                ["gh", "repo", "clone", template_repo, str(clone_dir)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        else:
+            click.echo(f"  Cloning template from {template_url}...")
+            result = subprocess.run(
+                [GIT_CMD, "clone", template_url, str(clone_dir)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
 
-    # Remove .git history to start fresh
-    git_dir = target / ".git"
-    if git_dir.exists():
-        shutil.rmtree(git_dir)
+        if result.returncode != 0:
+            raise click.ClickException(
+                f"Failed to clone template: {result.stderr.strip()}"
+            )
+
+        # Copy without the template's git history to start fresh
+        _copy_template_tree(clone_dir, target)
 
     # Apply user-supplied name/description to standard template files
     toml_path = target / "gptme.toml"

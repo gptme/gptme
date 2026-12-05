@@ -1478,6 +1478,7 @@ def main(
             context_budget=context_budget,
             agent_profile=persisted_agent_profile,
             discover_plugins=True,
+            workspace_explicit=workspace is not None,
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e
