@@ -31,7 +31,6 @@ from .retry_policy import (
 )
 from .subagent_deadline import remaining_subagent_timeout
 
-
 logger = logging.getLogger(__name__)
 DEFAULT_RECOVERY_SECONDS = 600.0
 T = TypeVar("T")
