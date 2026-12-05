@@ -280,9 +280,13 @@ def test_template_rejects_destination_junction_tag(
     assert (tasks / "README.md").read_text() == "preserve me\n"
 
 
+@pytest.mark.parametrize("env_workspace", [False, True])
 @pytest.mark.parametrize("explicit", [False, True])
 def test_cli_resume_workspace_flag(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    explicit: bool,
+    env_workspace: bool,
 ) -> None:
     from gptme.cli.main import main
 
@@ -295,6 +299,10 @@ def test_cli_resume_workspace_flag(
     setup_config_from_cli(workspace=ws_a, logdir=logs / "conv", model="openai/gpt-4o")
     (logs / "conv/conversation.jsonl").write_text('{"role":"user","content":"hello"}\n')
     os.chdir(ws_b)
+    if env_workspace:
+        monkeypatch.setenv("GPTME_WORKSPACE", str(ws_b))
+    else:
+        monkeypatch.delenv("GPTME_WORKSPACE", raising=False)
     seen = []
 
     def fake_chat(*args, **kwargs):
@@ -310,7 +318,12 @@ def test_cli_resume_workspace_flag(
         main, ["--resume", "--name", "conv", *(["-w", "."] if explicit else [])]
     )
     assert result.exit_code == 0, result.output
-    assert [Path(p).resolve() for p in seen] == [(ws_b if explicit else ws_a).resolve()]
+    expected = (ws_b if explicit else ws_a).resolve()
+    assert [Path(p).resolve() for p in seen] == [expected]
+    from gptme.config.chat import ChatConfig
+
+    assert ChatConfig.from_logdir(logs / "conv").workspace.resolve() == expected
+    assert (logs / "conv/workspace").resolve() == expected
 
 
 def test_resume_honours_explicit_workspace_equal_to_cwd(tmp_path):
