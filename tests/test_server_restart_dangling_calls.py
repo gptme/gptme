@@ -636,7 +636,10 @@ def test_discarded_approval_is_closed_before_the_new_user_turn(client, endpoint)
     assert response.status_code == 200
     if endpoint == "rerun":
         # A rerun re-registers the reply's calls, so none is left unanswered.
-        assert all(t.tooluse.call_id for t in owner.pending_tools.values())
+        assert sorted(t.tooluse.call_id for t in owner.pending_tools.values()) == [
+            "call_a",
+            "call_b",
+        ]
         return
     assert not owner.pending_tools
 
