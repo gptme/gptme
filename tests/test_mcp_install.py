@@ -484,6 +484,36 @@ def test_config_edit_refuses_unpreservable_metadata(isolated_home: Path, verb: s
     assert os.getxattr(path, "user.gptme-test") == b"retain"
 
 
+@pytest.mark.parametrize("verb", ["install", "uninstall"])
+def test_config_edit_handles_bind_mount(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, verb: str
+):
+    import errno
+
+    from gptme.util import file_write
+
+    path = _write(
+        _path(isolated_home, "cursor"),
+        json.dumps({"mcpServers": {"gptme": {**AGENT_ENTRY, "args": []}}}),
+    )
+    before = path.stat()
+
+    def busy_replace(src, dst):
+        raise OSError(errno.EBUSY, "Device or resource busy")
+
+    monkeypatch.setattr(file_write.os, "replace", busy_replace)
+    options = ["--tools", "shell"] if verb == "install" else []
+    result = _run(verb, "--client", "cursor", *options)
+    assert result.exit_code == 0, result.output
+    assert path.stat().st_ino == before.st_ino
+    servers = json.loads(path.read_text())["mcpServers"]
+    assert servers == (
+        {"gptme": {**AGENT_ENTRY, "args": ["--tools", "shell"]}}
+        if verb == "install"
+        else {}
+    )
+
+
 CODEX_CONFIG = """\
 # my settings
 model = "x"  # keep

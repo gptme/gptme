@@ -15,6 +15,7 @@ on the other servers' entries.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -28,7 +29,11 @@ import tomlkit.exceptions
 import tomlkit.items
 import tomllib
 
-from ..util.file_write import write_private_text, write_text_preserving_original
+from ..util.file_write import (
+    _rewrite_in_place,
+    write_private_text,
+    write_text_preserving_original,
+)
 from .imports import (
     _GPTME_SERVER_RE,
     _claude_code_config_path,
@@ -277,7 +282,15 @@ def _write_text(path: Path, text: str, original: str) -> None:
             # Keep explicit ACLs/security descriptors on Windows and macOS;
             # refuse metadata we cannot retain on other platforms. New configs
             # still use the private writer's 0600 creation policy.
-            write_text_preserving_original(path, text, newline="")
+            try:
+                write_text_preserving_original(path, text, newline="")
+            except OSError as e:
+                if e.errno != errno.EBUSY:
+                    raise
+                # A writable single-file bind mount cannot be replaced. Keep
+                # its inode and access rules rather than creating a new file.
+                target = path.resolve()
+                _rewrite_in_place(target, target.stat(), text.encode("utf-8"))
         else:
             write_private_text(path, text)
     except (OSError, ValueError) as e:
