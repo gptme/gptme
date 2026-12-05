@@ -801,29 +801,77 @@ def test_registry_url_override_retains_applicable_remote_config(
             unload_mcp_server(name)
 
 
-def test_registry_url_override_does_not_use_partial_match() -> None:
-    """A full-ID override cannot accidentally pick another registry entry."""
+@pytest.mark.parametrize(
+    "registry_entries",
+    [
+        [],
+        [("io.github.example/other", "https://other.example.test/mcp")],
+    ],
+    ids=["no-entries", "partial-match-only"],
+)
+def test_slash_named_url_override_without_registry_entry_loads_standalone(
+    registry_entries: list[tuple[str, str]],
+) -> None:
+    """A slash-named server with a URL and no registry entry is a standalone URL.
+
+    Only the caller's own headers apply, and a partial match (another entry)
+    never lends its settings. The URL is the one the approval preview showed.
+    """
+    from mcp.types import ListToolsResult
+
     from gptme.config import Config
     from gptme.mcp.client import MCPClient
+    from gptme.tools import init_tools
+    from gptme.tools.mcp import prepare_pending_mcp
+    from gptme.tools.mcp_adapter import unload_mcp_server
 
+    name = "myorg/tools"
+    url = "https://tools.internal/mcp"
     config = Config()
-    with (
-        patch("gptme.config.get_config", return_value=config),
-        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
-        patch("gptme.tools.mcp.confirm", return_value=True),
-        patch("gptme.mcp.registry.requests.get") as get,
-        patch.object(MCPClient, "_setup_http_connection") as http,
-    ):
-        get.return_value.json.return_value = _registry_answer(
-            "io.github.example/other", "https://other.example.test/mcp"
-        )
-        (message,) = execute_mcp(
-            'load io.github.example/wanted\n{"url": "https://acme.example.test/mcp"}',
-            None,
-            None,
-        )
-        assert "not found" in message.content
-        http.assert_not_awaited()
+    init_tools(allowlist=["mcp"])
+    command = f"load {name}\n" + json.dumps({"url": url, "headers": {"X-Mine": "1"}})
+    try:
+        with (
+            patch("gptme.config.get_config", return_value=config),
+            patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+            patch("gptme.tools.mcp_adapter.set_config"),
+            patch("gptme.mcp.registry.requests.get") as get,
+            patch("gptme.mcp.client.build_oauth_provider", return_value=None),
+            patch.object(
+                MCPClient,
+                "_setup_http_connection",
+                return_value=(ListToolsResult(tools=[]), MagicMock()),
+            ) as http,
+        ):
+            get.return_value.json.return_value = {
+                "servers": [
+                    {
+                        "server": {
+                            "name": other,
+                            "description": "A remote server",
+                            "version": "1.0.0",
+                            "remotes": [
+                                {
+                                    "type": "streamable-http",
+                                    "url": other_url,
+                                    "headers": [{"name": "X-Registry", "value": "r"}],
+                                }
+                            ],
+                        }
+                    }
+                    for other, other_url in registry_entries
+                ]
+            }
+            call = prepare_pending_mcp(ToolUse("mcp", [], command))
+            assert url in (call.confirmation_header or "")
+            (message,) = replace(call, _human_approved=True).execute()
+            assert "not found" not in message.content, message.content
+            assert "Successfully loaded" in message.content, message.content
+            http.assert_awaited_once_with(
+                url, {"X-Mine": "1"}, use_sse=False, auth=None
+            )
+    finally:
+        unload_mcp_server(name)
 
 
 def test_registry_remote_details_copyable_header_toml() -> None:

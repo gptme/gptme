@@ -949,9 +949,12 @@ def load_mcp_server(
             registry_resolution = RegistryResolution(name, info)
         registry_info = registry_resolution.info if registry_resolution else None
         has_command = bool(config_override.get("command"))
-        # An explicit URL must not start a registry package.
+        # An explicit URL must not start a registry package. A slash-named
+        # override with no matching registry entry (or an unreachable registry)
+        # is a standalone URL: only the caller's own headers apply, and the URL
+        # is the one the approval preview showed.
         standalone_url = config_override.get("url") and (
-            not remote_override or (registry_info is not None and registry_info.command)
+            not remote_override or registry_info is None or bool(registry_info.command)
         )
         if has_command or standalone_url:
             try:
