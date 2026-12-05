@@ -1903,7 +1903,7 @@ def extra_body(
 _CUTOFF_FINISH_REASONS = frozenset({"length", "content_filter"})
 
 
-def _subagent_timeout_kwargs(client: Any) -> dict[str, float]:
+def _subagent_timeout_kwargs(client: Any) -> dict[str, Any]:
     """Return a request timeout only when a subagent deadline is active."""
     if remaining_subagent_timeout() is None:
         return {}
