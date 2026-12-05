@@ -6,6 +6,7 @@ from typing import Protocol, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
+import tomllib
 
 from gptme.hooks import ConfirmationResult
 from gptme.mcp.registry import (
@@ -382,6 +383,509 @@ def test_load_remote_from_official_registry(
             stdio.assert_not_awaited()
         finally:
             unload_mcp_server(name)
+
+
+def test_registry_remote_resolves_headers_and_url_variables() -> None:
+    """Resolve registry variable defaults and carry the remote's headers."""
+    from gptme.mcp.registry import MCPRegistry
+
+    with patch("gptme.mcp.registry.requests.get") as get:
+        get.return_value.json.return_value = {
+            "servers": [
+                {
+                    "server": {
+                        "name": "io.github.example/tpl",
+                        "description": "A templated remote",
+                        "version": "1.0.0",
+                        "remotes": [
+                            {
+                                "type": "streamable-http",
+                                "url": "https://{tenant}.ex.com/mcp",
+                                "variables": {
+                                    "tenant": {
+                                        "description": "Tenant host",
+                                        "isRequired": True,
+                                        "default": "acme",
+                                    }
+                                },
+                                "headers": [
+                                    {
+                                        "name": "Authorization",
+                                        "value": "Bearer {token}",
+                                        "variables": {
+                                            "token": {
+                                                "description": "API token",
+                                                "isRequired": True,
+                                                "default": "registry-token",
+                                            }
+                                        },
+                                    },
+                                    {"name": "X-Static", "value": "yes"},
+                                ],
+                            }
+                        ],
+                    }
+                }
+            ]
+        }
+        (server,) = MCPRegistry().search_official_registry("tpl")
+
+    assert server.url == "https://acme.ex.com/mcp"
+    assert getattr(server, "headers", None) == {
+        "Authorization": "Bearer registry-token",
+        "X-Static": "yes",
+    }
+    assert getattr(server, "missing_requirements", None) == []
+
+
+def test_registry_remote_reports_unresolved_required_configuration() -> None:
+    """Say which required URL variables and headers need a manual override."""
+    from gptme.mcp.registry import MCPRegistry
+
+    with patch("gptme.mcp.registry.requests.get") as get:
+        get.return_value.json.return_value = {
+            "servers": [
+                {
+                    "server": {
+                        "name": "io.github.example/tpl",
+                        "description": "A templated remote",
+                        "version": "1.0.0",
+                        "remotes": [
+                            {
+                                "type": "streamable-http",
+                                "url": "https://{tenant}.ex.com/mcp",
+                                "variables": {
+                                    "tenant": {
+                                        "description": "Tenant host",
+                                        "isRequired": True,
+                                    }
+                                },
+                                "headers": [
+                                    {
+                                        "name": "Authorization",
+                                        "value": "Bearer {token}",
+                                        "variables": {
+                                            "token": {
+                                                "description": "API token",
+                                                "isRequired": True,
+                                            }
+                                        },
+                                    },
+                                    {"name": "X-Static", "value": "yes"},
+                                ],
+                            }
+                        ],
+                    }
+                }
+            ]
+        }
+        (server,) = MCPRegistry().search_official_registry("tpl")
+
+    assert server.url == "https://{tenant}.ex.com/mcp"
+    assert getattr(server, "headers", None) == {"X-Static": "yes"}
+    requirements = getattr(server, "missing_requirements", None)
+    assert requirements is not None
+    assert any("tenant" in item for item in requirements)
+    assert any("Authorization" in item for item in requirements)
+    details = format_server_details(server)
+    assert "Authorization" in details
+    assert "override" in details.lower()
+
+
+def test_load_remote_from_official_registry_carries_headers() -> None:
+    """A registry remote's resolved headers reach the HTTP connection."""
+    from mcp.types import ListToolsResult
+
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+    from gptme.tools.mcp_adapter import unload_mcp_server
+
+    name = "io.github.example/tpl"
+    url = "https://acme.ex.com/mcp"
+    headers = {"Authorization": "Bearer registry-token"}
+    config = Config()
+    connection = (ListToolsResult(tools=[]), MagicMock())
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp.confirm", return_value=True),
+        patch("gptme.mcp.registry.requests.get") as get,
+        patch("gptme.mcp.client.build_oauth_provider", return_value=None),
+        patch.object(
+            MCPClient, "_setup_http_connection", return_value=connection
+        ) as http,
+        patch.object(
+            MCPClient, "_setup_stdio_connection", return_value=connection
+        ) as stdio,
+    ):
+        get.return_value.json.return_value = {
+            "servers": [
+                {
+                    "server": {
+                        "name": name,
+                        "description": "A templated remote",
+                        "version": "1.0.0",
+                        "remotes": [
+                            {
+                                "type": "streamable-http",
+                                "url": "https://{tenant}.ex.com/mcp",
+                                "variables": {
+                                    "tenant": {
+                                        "description": "Tenant host",
+                                        "isRequired": True,
+                                        "default": "acme",
+                                    }
+                                },
+                                "headers": [
+                                    {
+                                        "name": "Authorization",
+                                        "value": "Bearer {token}",
+                                        "variables": {
+                                            "token": {
+                                                "description": "API token",
+                                                "isRequired": True,
+                                                "default": "registry-token",
+                                            }
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                }
+            ]
+        }
+        (message,) = execute_mcp(f"load {name}", None, None)
+        try:
+            assert f"Successfully loaded server '{name}'" in message.content
+            http.assert_awaited_once_with(url, headers, use_sse=False, auth=None)
+            stdio.assert_not_awaited()
+            assert config.user.mcp is not None
+            [saved] = config.user.mcp.servers
+            assert saved.url == url
+            assert saved.headers == headers
+        finally:
+            unload_mcp_server(name)
+
+
+def test_load_remote_with_unresolved_registry_configuration_requests_override() -> None:
+    """Refuse to connect with a template URL and tell the user what to override."""
+    from mcp.types import ListToolsResult
+
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+    from gptme.tools.mcp_adapter import unload_mcp_server
+
+    name = "io.github.example/tpl"
+    config = Config()
+    connection = (ListToolsResult(tools=[]), MagicMock())
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp.confirm", return_value=True),
+        patch("gptme.mcp.registry.requests.get") as get,
+        patch("gptme.mcp.client.build_oauth_provider", return_value=None),
+        patch.object(
+            MCPClient, "_setup_http_connection", return_value=connection
+        ) as http,
+    ):
+        get.return_value.json.return_value = {
+            "servers": [
+                {
+                    "server": {
+                        "name": name,
+                        "description": "A templated remote",
+                        "version": "1.0.0",
+                        "remotes": [
+                            {
+                                "type": "streamable-http",
+                                "url": "https://{tenant}.ex.com/mcp",
+                                "variables": {
+                                    "tenant": {
+                                        "description": "Tenant host",
+                                        "isRequired": True,
+                                    }
+                                },
+                                "headers": [
+                                    {
+                                        "name": "Authorization",
+                                        "value": "Bearer {token}",
+                                        "variables": {
+                                            "token": {
+                                                "description": "API token",
+                                                "isRequired": True,
+                                            }
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                }
+            ]
+        }
+        (message,) = execute_mcp(f"load {name}", None, None)
+        try:
+            http.assert_not_awaited()
+            assert "tenant" in message.content
+            assert "Authorization" in message.content
+            assert "override" in message.content
+        finally:
+            unload_mcp_server(name)
+
+
+@pytest.mark.parametrize(
+    ("registry_url", "url", "provided", "effective", "missing"),
+    [
+        (
+            "https://{tenant}.example.test/mcp",
+            "https://acme.example.test/mcp",
+            {"X-Unrelated": "test"},
+            None,
+            "Authorization",
+        ),
+        (
+            "https://{tenant}.example.test/mcp",
+            "https://acme.example.test/mcp",
+            {"authorization": "fixture-auth"},
+            None,
+            "X-Private",
+        ),
+        (
+            "https://{tenant}.example.test/mcp",
+            "https://acme.example.test/mcp",
+            {"authorization": "fixture-auth", "x-private": "fixture-private"},
+            {
+                "X-Static": "default",
+                "authorization": "fixture-auth",
+                "x-private": "fixture-private",
+            },
+            "",
+        ),
+        (
+            "https://{tenant}.example.test/mcp",
+            "https://elsewhere.example.org/mcp",
+            {"authorization": "fixture-auth", "x-private": "fixture-private"},
+            {"authorization": "fixture-auth", "x-private": "fixture-private"},
+            "",
+        ),
+        (
+            "https://acme.example.test/mcp",
+            "https://acme.example.test:443/mcp-v2",
+            {"x-static": "override", "authorization": "fixture-auth"},
+            {
+                "x-static": "override",
+                "authorization": "fixture-auth",
+                "X-Private": "registry-private",
+                "Cookie": "registry-cookie",
+                "X-Opaque": "unspecified-sensitivity",
+            },
+            "",
+        ),
+        (
+            "https://acme.example.test/mcp",
+            "https://acme.example.test:8443/mcp",
+            {"authorization": "fixture-auth"},
+            None,
+            "X-Private",
+        ),
+        (
+            "https://{tenant}.example.test/mcp",
+            "http://acme.example.test/mcp",
+            {"authorization": "fixture-auth"},
+            None,
+            "complete https",
+        ),
+    ],
+)
+def test_registry_url_override_retains_applicable_remote_config(
+    registry_url: str,
+    url: str,
+    provided: dict[str, str],
+    effective: dict[str, str] | None,
+    missing: str,
+) -> None:
+    """Run the real approval/load path, with a fake registry and connection."""
+    from mcp.types import ListToolsResult
+
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+    from gptme.tools import init_tools
+    from gptme.tools.mcp import prepare_pending_mcp
+    from gptme.tools.mcp_adapter import unload_mcp_server
+
+    name = "io.github.example/tpl"
+    registry = {
+        "servers": [
+            {
+                "server": {
+                    "name": name,
+                    "description": "A templated remote",
+                    "remotes": [
+                        {
+                            "type": "sse",
+                            "url": registry_url,
+                            "headers": [
+                                {
+                                    "name": "X-Static",
+                                    "value": "default",
+                                    "isSecret": False,
+                                },
+                                {
+                                    "name": "X-Opaque",
+                                    "value": "unspecified-sensitivity",
+                                },
+                                {"name": "Authorization", "isRequired": True},
+                                {
+                                    "name": "X-Private",
+                                    "default": "registry-private",
+                                    "isSecret": True,
+                                    "isRequired": True,
+                                },
+                                {
+                                    "name": "Cookie",
+                                    "value": "registry-cookie",
+                                    "isSecret": False,
+                                },
+                            ],
+                        }
+                    ],
+                }
+            }
+        ]
+    }
+    config = Config()
+    init_tools(allowlist=["mcp"])
+    command = f"load {name}\n" + json.dumps({"url": url, "headers": provided})
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch(
+            "gptme.tools.mcp.get_confirmation",
+            return_value=ConfirmationResult.confirm(),
+        ),
+        patch("gptme.mcp.registry.requests.get") as get,
+        patch("gptme.mcp.client.build_oauth_provider", return_value=None),
+        patch.object(
+            MCPClient,
+            "_setup_http_connection",
+            return_value=(ListToolsResult(tools=[]), MagicMock()),
+        ) as http,
+    ):
+        get.return_value.json.return_value = registry
+        call = prepare_pending_mcp(ToolUse("mcp", [], command))
+        assert url in (call.confirmation_header or "")
+        get.return_value.json.return_value = {"servers": []}
+        (message,) = replace(call, _human_approved=True).execute()
+        assert get.call_count == 1
+        try:
+            if effective is None:
+                assert missing in message.content
+                assert missing in (call.confirmation_header or "")
+                http.assert_not_awaited()
+            else:
+                assert "requires configuration" not in (call.confirmation_header or "")
+                assert "Successfully loaded" in message.content
+                http.assert_awaited_once_with(url, effective, use_sse=True, auth=None)
+                unload_mcp_server(name)
+                http.reset_mock()
+                (message,) = execute_mcp(
+                    f'load {name}\n{{"url": "https://new.example.net/mcp"}}',
+                    None,
+                    None,
+                )
+                assert "new standalone server name" in message.content
+                http.assert_not_awaited()
+        finally:
+            unload_mcp_server(name)
+
+
+@pytest.mark.parametrize(
+    "registry_entries",
+    [
+        [],
+        [("io.github.example/other", "https://other.example.test/mcp")],
+    ],
+    ids=["no-entries", "partial-match-only"],
+)
+def test_slash_named_url_override_without_registry_entry_loads_standalone(
+    registry_entries: list[tuple[str, str]],
+) -> None:
+    """A slash-named server with a URL and no registry entry is a standalone URL.
+
+    Only the caller's own headers apply, and a partial match (another entry)
+    never lends its settings. The URL is the one the approval preview showed.
+    """
+    from mcp.types import ListToolsResult
+
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+    from gptme.tools import init_tools
+    from gptme.tools.mcp import prepare_pending_mcp
+    from gptme.tools.mcp_adapter import unload_mcp_server
+
+    name = "myorg/tools"
+    url = "https://tools.internal/mcp"
+    config = Config()
+    init_tools(allowlist=["mcp"])
+    command = f"load {name}\n" + json.dumps({"url": url, "headers": {"X-Mine": "1"}})
+    try:
+        with (
+            patch("gptme.config.get_config", return_value=config),
+            patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+            patch("gptme.tools.mcp_adapter.set_config"),
+            patch("gptme.mcp.registry.requests.get") as get,
+            patch("gptme.mcp.client.build_oauth_provider", return_value=None),
+            patch.object(
+                MCPClient,
+                "_setup_http_connection",
+                return_value=(ListToolsResult(tools=[]), MagicMock()),
+            ) as http,
+        ):
+            get.return_value.json.return_value = {
+                "servers": [
+                    {
+                        "server": {
+                            "name": other,
+                            "description": "A remote server",
+                            "version": "1.0.0",
+                            "remotes": [
+                                {
+                                    "type": "streamable-http",
+                                    "url": other_url,
+                                    "headers": [{"name": "X-Registry", "value": "r"}],
+                                }
+                            ],
+                        }
+                    }
+                    for other, other_url in registry_entries
+                ]
+            }
+            call = prepare_pending_mcp(ToolUse("mcp", [], command))
+            assert url in (call.confirmation_header or "")
+            (message,) = replace(call, _human_approved=True).execute()
+            assert "not found" not in message.content, message.content
+            assert "Successfully loaded" in message.content, message.content
+            http.assert_awaited_once_with(
+                url, {"X-Mine": "1"}, use_sse=False, auth=None
+            )
+    finally:
+        unload_mcp_server(name)
+
+
+def test_registry_remote_details_copyable_header_toml() -> None:
+    """Configuration snippets preserve quoted keys and values."""
+    headers = {"X.Example": 'a "quoted" value', "Authorization": "fixture-auth"}
+    server = MCPServerInfo(
+        name="io.github.example/server",
+        description="Registry server",
+        url="https://example.test/mcp",
+        headers=headers,
+    )
+
+    snippet = format_server_details(server).split("```toml\n")[1].split("```")[0]
+    assert tomllib.loads(snippet)["mcp"]["servers"][0]["headers"] == headers
 
 
 def test_load_override_switches_saved_transport() -> None:
