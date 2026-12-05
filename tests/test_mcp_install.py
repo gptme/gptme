@@ -417,6 +417,7 @@ def test_which_ignores_binaries_in_the_working_directory(
     cwd = tmp_path / "repo"
     trusted = tmp_path / "trusted"
     _executable(cwd / "claude.EXE")
+    _executable(cwd / "bin" / "claude.EXE")
     _executable(trusted / "claude")  # Unix shell script from the same package
     _executable(trusted / "claude.CMD")
     monkeypatch.chdir(cwd)
@@ -431,7 +432,12 @@ def test_which_ignores_binaries_in_the_working_directory(
     assert install._which("claude.CMD", path=str(trusted)) == str(
         trusted / "claude.CMD"
     )
-    assert install._which("claude", path=str(cwd)) is None
+    # Relative entries resolve against the working directory: still refused.
+    assert install._which("claude", path=".") is None
+    assert install._which("claude", path=os.pathsep.join(["", "bin"])) is None
+    # An absolute entry the caller asked for is honoured even when it is the cwd,
+    # e.g. `gptme-util mcp install` run from inside `.venv\Scripts`.
+    assert install._which("claude", path=str(cwd)) == str(cwd / "claude.EXE")
 
 
 @pytest.mark.parametrize("verb", ["install", "uninstall"])

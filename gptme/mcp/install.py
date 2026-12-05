@@ -88,7 +88,10 @@ def _which(cmd: str, path: str | None = None) -> str | None:
     if os.path.normcase(os.path.dirname(os.path.abspath(found))) != cwd:
         return found
     # The working directory shadowed the real search path. `shutil.which` cannot
-    # be told to skip it, so look through the remaining entries ourselves.
+    # be told to skip it, so look through the entries ourselves. Relative entries
+    # (".", "bin") resolve against the working directory, so they are skipped too;
+    # an absolute entry is kept even when it is the working directory, e.g. a
+    # user running from `.venv\Scripts`.
     extensions = [
         ext for ext in os.environ.get("PATHEXT", ".EXE;.CMD;.BAT").split(";") if ext
     ]
@@ -99,7 +102,7 @@ def _which(cmd: str, path: str | None = None) -> str | None:
     )
     search = path if path is not None else os.environ.get("PATH", "")
     for entry in search.split(os.pathsep):
-        if not entry or os.path.normcase(os.path.abspath(entry)) == cwd:
+        if not os.path.isabs(entry):
             continue
         for name in names:
             candidate = os.path.join(entry, name)
