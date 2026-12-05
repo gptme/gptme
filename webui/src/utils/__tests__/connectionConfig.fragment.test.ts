@@ -202,6 +202,30 @@ describe('getConnectionConfigFromSources #baseUrl= fragment (#5223)', () => {
     expect(config.baseUrl).toBe('https://current.example.com');
   });
 
+  it('shows only the parsed URL in the confirm dialog, never injected lines', () => {
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
+
+    getConnectionConfigFromSources('baseUrl=https://evil.example/%0A%0A(verified)');
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    const message = confirm.mock.calls[0][0] as string;
+    // The URL parser strips the decoded newlines, so no forged line survives.
+    expect(message).toContain('\n\nhttps://evil.example/(verified)\n\n');
+    expect(message).not.toContain('\n(verified)');
+  });
+
+  it.each(['javascript:alert(1)', 'ftp://new.example.com', 'not a url'])(
+    'rejects a non-http(s) baseUrl %s without asking or registering it',
+    (value) => {
+      const confirm = jest.spyOn(window, 'confirm').mockReturnValue(true);
+
+      getConnectionConfigFromSources(`baseUrl=${encodeURIComponent(value)}`);
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(serverRegistry$.get().servers.some((s) => s.baseUrl === value)).toBe(false);
+    }
+  );
+
   it('switches to an unregistered server once the user confirms', () => {
     jest.spyOn(window, 'confirm').mockReturnValue(true);
 

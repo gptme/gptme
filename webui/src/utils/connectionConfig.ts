@@ -250,6 +250,27 @@ function getExchangeUrl(): string {
   return `${getCloudExchangeBaseUrl()}/api/v1/operator/auth/exchange`;
 }
 
+/**
+ * Ask the user to trust a server named by a link. The raw decoded value may
+ * hold newlines that forge extra lines under the real host, and a non-http(s)
+ * scheme could never be a gptme server, so only a parsed http(s) URL is shown
+ * (normalized, with control characters percent-encoded or stripped).
+ */
+function confirmUnregisteredBaseUrl(baseUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+  return window.confirm(
+    `This link wants to connect gptme to a server you have not added:\n\n${parsed.href}\n\nOnly continue if you trust it.`
+  );
+}
+
 export function getConnectionConfigFromSources(hash?: string): ConnectionConfig {
   const params = new URLSearchParams(hash || '');
 
@@ -272,9 +293,7 @@ export function getConnectionConfigFromSources(hash?: string): ConnectionConfig 
     explicitBaseUrl !== sameOriginServer$.peek() &&
     explicitBaseUrl !== pageOrigin &&
     typeof window !== 'undefined' &&
-    !window.confirm(
-      `This link wants to connect gptme to a server you have not added:\n\n${explicitBaseUrl}\n\nOnly continue if you trust it.`
-    )
+    !confirmUnregisteredBaseUrl(explicitBaseUrl)
   ) {
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
     const active = getActiveServer();
