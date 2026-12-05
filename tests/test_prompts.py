@@ -868,13 +868,7 @@ def test_get_prompt_with_legacy_encoded_agent_file(
         return
     assert instructions[0].files == [legacy_agent, valid_agent]
     assert {str(legacy_agent.resolve()), str(valid_agent.resolve())} <= loaded
-    # Server mode rebuilds the loaded set from this metadata (gptme#5657); the
-    # undecodable file has no hash to record, so only its path is in `loaded`.
-    assert instructions[0].metadata is not None
-    assert instructions[0].metadata.get("startup_agent_instructions") == {
-        str(valid_agent.resolve()): _content_hash(valid_rules)
-    }
-
+    expected_sources = {str(valid_agent.resolve()): _content_hash(valid_rules)}
     embedded = enrich_messages_with_context(instructions, workspace)[0]
     expected_hashes = {f"ch:{_content_hash(valid_rules)}"}
     assert valid_rules in embedded.content
@@ -887,6 +881,13 @@ def test_get_prompt_with_legacy_encoded_agent_file(
         assert embedded.files == []
         assert legacy_rules in embedded.content
         expected_hashes.add(f"ch:{_content_hash(legacy_rules)}")
+        expected_sources[str(legacy_agent.resolve())] = _content_hash(legacy_rules)
+    # Server mode rebuilds the loaded set from this metadata (gptme#5657);
+    # only files decodable in the current locale have a hash to record.
+    assert instructions[0].metadata is not None
+    assert (
+        instructions[0].metadata.get("startup_agent_instructions") == expected_sources
+    )
     assert {key for key in loaded if key.startswith("ch:")} == expected_hashes
 
 
