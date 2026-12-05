@@ -23,7 +23,7 @@ def remaining_subagent_timeout() -> float | None:
     return remaining
 
 
-def subagent_request_timeout(configured_timeout: Any) -> float | None:
+def subagent_request_timeout(configured_timeout: Any) -> Any:
     """Cap a provider request by both its configured timeout and the deadline.
 
     ``None`` means no subagent deadline is active, so callers retain their
@@ -32,10 +32,28 @@ def subagent_request_timeout(configured_timeout: Any) -> float | None:
     remaining = remaining_subagent_timeout()
     if remaining is None:
         return None
+    if configured_timeout is None or isinstance(configured_timeout, (int, float)):
+        return (
+            min(remaining, configured_timeout)
+            if configured_timeout is not None
+            else remaining
+        )
+
+    phases = ("connect", "read", "write", "pool")
+    if all(hasattr(configured_timeout, phase) for phase in phases):
+        capped = type(configured_timeout)(
+            **{
+                phase: min(value, remaining) if value is not None else remaining
+                for phase in phases
+                for value in (getattr(configured_timeout, phase),)
+            }
+        )
+        values = [getattr(capped, phase) for phase in phases]
+        if all(value == values[0] for value in values):
+            return values[0]
+        return capped
+
     if hasattr(configured_timeout, "read"):
-        configured_timeout = configured_timeout.read
-    return (
-        min(remaining, configured_timeout)
-        if configured_timeout is not None
-        else remaining
-    )
+        read_timeout = configured_timeout.read
+        return min(remaining, read_timeout) if read_timeout is not None else remaining
+    return min(remaining, configured_timeout)
