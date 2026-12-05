@@ -193,6 +193,31 @@ def test_template_does_not_personalize_supplied_symlinks(
     assert (target / filename).is_symlink()
 
 
+@pytest.mark.parametrize("linked_source", [False, True])
+def test_template_refuses_to_replace_existing_directory(
+    tmp_path: Path, linked_source: bool
+) -> None:
+    src, dst = tmp_path / "template", tmp_path / "proj"
+    src.mkdir()
+    docs = dst / "docs"
+    docs.mkdir(parents=True)
+    (docs / "notes.txt").write_text("preserve user work\n")
+    if linked_source:
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        try:
+            (src / "docs").symlink_to(shared, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"Symlinks unavailable: {exc}")
+    else:
+        (src / "docs").write_text("template file\n")
+
+    with pytest.raises(cmd_init.click.ClickException, match="existing directory"):
+        cmd_init._copy_template_tree(src, dst)
+    assert not docs.is_symlink()
+    assert (docs / "notes.txt").read_text() == "preserve user work\n"
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO")
 def test_template_replaces_fifo_before_copying(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -278,6 +303,9 @@ def test_cli_resume_workspace_flag(
     monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", fake_chat)
     monkeypatch.setattr("gptme.tools.init_tools", lambda *args, **kwargs: [])
     monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
+    # Logging setup replaces process-wide handlers; workspace selection does
+    # not need it, and leaving a stdout handler breaks later JSON CLI tests.
+    monkeypatch.setattr("gptme.init.init_logging", lambda *args, **kwargs: None)
     result = CliRunner().invoke(
         main, ["--resume", "--name", "conv", *(["-w", "."] if explicit else [])]
     )

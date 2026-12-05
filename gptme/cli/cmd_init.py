@@ -378,8 +378,9 @@ typecheck:
 def _copy_template_tree(src: Path, dst: Path) -> None:
     """Copy a cloned template into ``dst``, skipping ``.git``.
 
-    Existing destination entries are replaced rather than written through,
-    so a symlink in the target is never followed. Junctions are rejected.
+    Existing destination files are replaced rather than written through,
+    so a symlink in the target is never followed. Junctions and replacing
+    existing directories with non-directory template entries are rejected.
     """
     _create_directory(dst, target=dst.parent)
     for entry in src.iterdir():
@@ -403,9 +404,10 @@ def _copy_template_tree(src: Path, dst: Path) -> None:
             continue
         if out_stat is not None:
             if stat.S_ISDIR(out_stat.st_mode):
-                shutil.rmtree(out)
-            else:
-                out.unlink()
+                raise click.ClickException(
+                    f"Refusing to replace existing directory with template file: {out}"
+                )
+            out.unlink()
         shutil.copy2(entry, out, follow_symlinks=False)
 
 
