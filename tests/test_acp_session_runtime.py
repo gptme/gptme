@@ -4524,3 +4524,51 @@ def test_revoked_reply_dropped_after_explicit_delete_in_compacted_main(
     )
     assert "unwanted" not in [m.content for m in manager.log]
     assert "unwanted" not in [m.content for m in manager.full_log]
+
+
+@pytest.mark.parametrize("compacted", [False, True])
+def test_restored_acp_prompt_clears_deletion_marker(tmp_path, monkeypatch, compacted):
+    """Deleting a prompt and restoring it with the same ACP ID must clear the
+    deletion marker, so the revoked reply is kept instead of dropped (#5657)."""
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log, LogManager
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager
+
+    monkeypatch.setattr(SessionManager, "add_event", lambda *a, **k: None)
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    manager.append(Message("user", "early"))
+    prompt = Message("user", "restore me")
+    manager.append(prompt)
+    if compacted:
+        manager.create_view(
+            "compacted-001", Log([Message("system", "summary"), prompt])
+        )
+        manager.switch_view("compacted-001")
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (prompt_id,) = _ids(manager.log.messages, "restore me")
+    before = list(manager.log.messages)
+
+    manager.edit([m for m in before if m.content != "restore me"])
+    # Only a lossless archive keeps (and marks) the deleted prompt.
+    assert compacted == any(
+        (m.metadata or {}).get("acp_prompt_deleted") for m in manager.full_log
+    )
+    # Restore from a copy that still carries the marker: the flag must not
+    # come back with the message.
+    restored = [
+        m.replace(metadata={**(m.metadata or {}), "acp_prompt_deleted": True})
+        if m.content == "restore me"
+        else m
+        for m in before
+    ]
+    manager.edit(restored)
+
+    for log in (manager.log, manager.full_log):
+        assert not any((m.metadata or {}).get("acp_prompt_deleted") for m in log)
+    manager = LogManager.load(manager.logdir.name, lock=False)
+    reply = Message("assistant", "kept", metadata={"acp_answered_user_id": prompt_id})
+    sessions_mod._save_revoked_acp_reply(
+        manager, cast(Any, SimpleNamespace(conversation_id="conv")), prompt_id, reply
+    )
+    assert "kept" in [m.content for m in manager.log]

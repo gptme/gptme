@@ -1141,18 +1141,39 @@ class LogManager:
         self._save_backup_branch(type="edit")
         previous = self.log
         self._reconcile_branch_history(previous, new_log)
-        self._mark_deleted_acp_prompts(previous, new_log)
-        self.log = new_log
+        self.log = self._mark_deleted_acp_prompts(previous, new_log)
         self.write()
         self._write_event_log(eventlog.EVENT_MESSAGE_EDIT)
 
-    def _mark_deleted_acp_prompts(self, previous: Log, updated: Log) -> None:
+    def _mark_deleted_acp_prompts(self, previous: Log, updated: Log) -> Log:
         # Main's lossless archive intentionally retains deleted messages. Mark
         # removed ACP prompts there so an in-flight reply cannot mistake edit
         # deletion for compaction. Backup branches retain the pre-edit state.
+        # A prompt in the updated view is not deleted, even when an earlier
+        # edit removed it: clear its marker in every copy, including
+        # ``updated`` itself, and return ``updated``.
         retained_ids = {
-            (m.metadata or {}).get("acp_prompt_id") for m in updated if m.role == "user"
+            pid
+            for m in updated
+            if m.role == "user"
+            and isinstance(pid := (m.metadata or {}).get("acp_prompt_id"), str)
         }
+
+        def unmark(m: Message) -> Message:
+            metadata = m.metadata or {}
+            if not (
+                m.role == "user"
+                and metadata.get("acp_prompt_deleted")
+                and metadata.get("acp_prompt_id") in retained_ids
+            ):
+                return m
+            new_metadata = metadata.copy()
+            new_metadata.pop("acp_prompt_deleted", None)
+            return m.replace(metadata=new_metadata)
+
+        unmarked = [unmark(m) for m in updated]
+        if any(new is not old for new, old in zip(unmarked, updated.messages)):
+            updated = updated.replace(messages=unmarked)
         # Track every removed ID, separately from the key fallback: duplicate
         # prompts share a key, so a dict keyed on it would drop all but one ID.
         removed_ids: set[str] = set()
@@ -1165,8 +1186,6 @@ class LogManager:
             key = (m.timestamp, m.content)
             # A key shared by several removed IDs cannot name one of them.
             removed[key] = pid if removed.get(key, pid) == pid else None
-        if not removed_ids:
-            return
 
         def mark_copy(messages: list[Message]) -> list[Message]:
             counts = Counter(
@@ -1176,6 +1195,7 @@ class LogManager:
             def mark(m: Message) -> Message:
                 if m.role != "user":
                     return m
+                m = unmark(m)
                 metadata = m.metadata or {}
                 stored = metadata.get("acp_prompt_id")
                 key = (m.timestamp, m.content)
@@ -1195,6 +1215,7 @@ class LogManager:
             return [mark(m) for m in messages]
 
         self.map_logs(mark_copy, write=False)
+        return updated
 
     def insert_after(
         self,
@@ -1503,8 +1524,7 @@ class LogManager:
                 )
             peek = updated[-1] if updated else None
         self._reconcile_branch_history(previous, updated)
-        self._mark_deleted_acp_prompts(previous, updated)
-        self.log = updated
+        self.log = self._mark_deleted_acp_prompts(previous, updated)
         self.write()
         self._write_event_log(eventlog.EVENT_UNDO, n=n)
 
