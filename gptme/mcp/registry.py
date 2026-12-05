@@ -10,13 +10,81 @@ import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 import requests
+import tomlkit
 
 logger = logging.getLogger(__name__)
 
 _TEMPLATE_VARIABLE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_CREDENTIAL_HEADER = re.compile(
+    r"auth|cookie|token|key|secret|password|credential|^host$|^proxy-",
+    re.IGNORECASE,
+)
+
+
+def is_registry_url_override(name: str, override: dict[str, Any]) -> bool:
+    """A full registry ID with a URL override still needs its remote definition."""
+    return "/" in name and bool(override.get("url")) and not override.get("command")
+
+
+def _remote_origin(parts: SplitResult) -> tuple[str, str | None, int]:
+    default_port = 443 if parts.scheme == "https" else 80
+    return (
+        parts.scheme,
+        parts.hostname,
+        default_port if parts.port is None else parts.port,
+    )
+
+
+def is_concrete_registry_url(url: object) -> bool:
+    """A registry override cannot use unresolved placeholders or URL credentials."""
+    return (
+        isinstance(url, str)
+        and is_acceptable_remote_url(url)
+        and not any(ord(ch) <= 32 or ch in "\\{}" for ch in url)
+    )
+
+
+def is_same_registry_origin(original: str, override: str) -> bool:
+    """Whether an override remains within its original scheme, host and port."""
+    return (
+        is_concrete_registry_url(original)
+        and is_concrete_registry_url(override)
+        and _remote_origin(urlsplit(original)) == _remote_origin(urlsplit(override))
+    )
+
+
+def _header_defaults_scope(original: str, override: str) -> str:
+    """Classify whether defaults may go to this override's origin."""
+    source, target = urlsplit(original), urlsplit(override)
+    source_scheme, source_host, source_port = _remote_origin(source)
+    target_scheme, target_host, target_port = _remote_origin(target)
+    if (
+        not source_host
+        or not target_host
+        or source_scheme != target_scheme
+        or source_port != target_port
+    ):
+        return "none"
+    if source_host == target_host:
+        return "origin"
+
+    # Each variable must fill one complete DNS label before a fixed suffix.
+    # Even a valid binding is a new origin: inherit only static public values.
+    labels = source_host.split(".")
+    if len(labels) < 3 or any("{" in label for label in labels[-2:]):
+        return "none"
+    pattern = r"\.".join(
+        r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+        if _TEMPLATE_VARIABLE.fullmatch(label)
+        else re.escape(label)
+        for label in labels
+    )
+    if "{" not in target_host and re.fullmatch(pattern, target_host):
+        return "template"
+    return "none"
 
 
 def is_acceptable_remote_url(url: object) -> bool:
@@ -70,12 +138,16 @@ def _substitute_template(value: str, variables: object) -> tuple[str, list[str]]
     return _TEMPLATE_VARIABLE.sub(replace, value), missing
 
 
-def _remote_headers(remote: dict[str, Any], missing: list[str]) -> dict[str, str]:
-    """Resolve a remote's declared headers, recording required ones we lack."""
+def _remote_headers(
+    remote: dict[str, Any],
+) -> tuple[dict[str, str], dict[str, str], set[str]]:
+    """Return defaults, required header descriptions and explicitly public names."""
     resolved: dict[str, str] = {}
+    required: dict[str, str] = {}
+    origin_bound: set[str] = set()
     declared = remote.get("headers")
     if not isinstance(declared, list):
-        return resolved
+        return resolved, required, set()
     for header in declared:
         if not isinstance(header, dict):
             continue
@@ -86,37 +158,40 @@ def _remote_headers(remote: dict[str, Any], missing: list[str]) -> dict[str, str
         if not isinstance(value, str):
             default = header.get("default")
             value = default if isinstance(default, str) else ""
-        value, unresolved = _substitute_template(value, header.get("variables"))
-        if unresolved or not value.strip():
-            definitions = header.get("variables")
-            definitions = definitions if isinstance(definitions, dict) else {}
-            required_unresolved = [
+        definitions = header.get("variables")
+        definitions = definitions if isinstance(definitions, dict) else {}
+        if (
+            header.get("isSecret") is not False
+            or definitions
+            or _TEMPLATE_VARIABLE.search(value)
+            or _CREDENTIAL_HEADER.search(name)
+        ):
+            origin_bound.add(name.casefold())
+        value, unresolved = _substitute_template(value, definitions)
+        required_variables = {
+            variable
+            for variable, spec in definitions.items()
+            if isinstance(spec, dict) and spec.get("isRequired")
+        }
+        if header.get("isRequired") or required_variables:
+            detail = f"header '{name}'"
+            missing_variables = [
                 variable
-                for variable in unresolved
-                if isinstance(definitions.get(variable), dict)
-                and definitions[variable].get("isRequired")
+                for variable in dict.fromkeys(unresolved)
+                if header.get("isRequired") or variable in required_variables
             ]
-            if header.get("isRequired") or required_unresolved:
-                if unresolved:
-                    variables = ", ".join(
-                        f"'{variable}'"
-                        for variable in dict.fromkeys(
-                            unresolved
-                            if header.get("isRequired")
-                            else required_unresolved
-                        )
-                    )
-                    missing.append(f"header '{name}' (variable {variables})")
-                else:
-                    missing.append(f"header '{name}'")
-            continue
-        resolved[name] = value
-    return resolved
+            if missing_variables:
+                variables = ", ".join(f"'{variable}'" for variable in missing_variables)
+                detail += f" (variable {variables})"
+            required[name.casefold()] = detail
+        if not unresolved and value.strip():
+            resolved[name] = value
+    return resolved, required, {name.casefold() for name in resolved} - origin_bound
 
 
 def _resolve_remote(
     remote: dict[str, Any], server_name: str
-) -> tuple[str, str, dict[str, str], list[str]] | None:
+) -> tuple[str, str, dict[str, str], list[str], dict[str, str], set[str]] | None:
     """Return url, transport, headers and unresolved requirements for a remote."""
     transport = remote.get("type")
     remote_url = remote.get("url")
@@ -128,7 +203,9 @@ def _resolve_remote(
         return None
     url, missing_variables = _substitute_template(remote_url, remote.get("variables"))
     missing = [f"URL variable '{name}'" for name in dict.fromkeys(missing_variables)]
-    headers = _remote_headers(remote, missing)
+    headers, required, public = _remote_headers(remote)
+    present = {name.casefold() for name in headers}
+    missing.extend(detail for name, detail in required.items() if name not in present)
     if not is_acceptable_remote_url(url):
         logger.warning(
             "Ignoring remote of MCP registry server '%s': "
@@ -136,7 +213,7 @@ def _resolve_remote(
             server_name,
         )
         return None
-    return url, transport, headers, missing
+    return url, transport, headers, missing, required, public
 
 
 @dataclass
@@ -157,6 +234,53 @@ class MCPServerInfo:
     transport: str = ""
     headers: dict[str, str] = field(default_factory=dict)
     missing_requirements: list[str] = field(default_factory=list)
+    required_headers: dict[str, str] = field(default_factory=dict)
+    public_headers: set[str] = field(default_factory=set)
+
+    def remote_load_config(
+        self, override: dict[str, Any]
+    ) -> tuple[dict[str, str], list[str]]:
+        """Compute effective headers and unfilled requirements before a load."""
+        defaults = self.headers
+        missing = [
+            item
+            for item in self.missing_requirements
+            if item not in self.required_headers.values()
+        ]
+        if "url" in override:
+            url = override["url"]
+            if not is_concrete_registry_url(url):
+                raise ValueError(
+                    "registry URL override must be a complete https (or loopback http) "
+                    "URL without userinfo"
+                )
+            scope = _header_defaults_scope(self.url, url)
+            if scope == "none":
+                defaults = {}
+            elif scope == "template":
+                defaults = {
+                    name: value
+                    for name, value in defaults.items()
+                    if name.casefold() in self.public_headers
+                }
+            missing = [item for item in missing if not item.startswith("URL variable")]
+
+        headers = {name.casefold(): (name, value) for name, value in defaults.items()}
+        supplied = override.get("headers", {})
+        if not isinstance(supplied, dict) or not all(
+            isinstance(name, str) and isinstance(value, str)
+            for name, value in supplied.items()
+        ):
+            raise ValueError("registry headers override must map names to strings")
+        headers.update(
+            {name.casefold(): (name, value) for name, value in supplied.items()}
+        )
+        missing.extend(
+            detail
+            for name, detail in self.required_headers.items()
+            if name not in headers or not headers[name][1].strip()
+        )
+        return dict(headers.values()), missing
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
@@ -250,6 +374,8 @@ class MCPRegistry:
                 server_transport = ""
                 server_headers: dict[str, str] = {}
                 missing_requirements: list[str] = []
+                required_headers: dict[str, str] = {}
+                public_headers: set[str] = set()
                 install_command = ""
 
                 if packages:
@@ -299,6 +425,8 @@ class MCPRegistry:
                             server_transport,
                             server_headers,
                             missing_requirements,
+                            required_headers,
+                            public_headers,
                         ) = resolved
                         break
 
@@ -322,6 +450,8 @@ class MCPRegistry:
                         transport=server_transport,
                         headers=server_headers,
                         missing_requirements=missing_requirements,
+                        required_headers=required_headers,
+                        public_headers=public_headers,
                     )
                 )
             return results
@@ -521,7 +651,9 @@ def format_server_details(server: MCPServerInfo) -> str:
         if server.transport:
             output.append(f'transport = "{server.transport}"')
         if server.headers:
-            output.append(f"headers = {json.dumps(server.headers, ensure_ascii=False)}")
+            headers = tomlkit.inline_table()
+            headers.update(server.headers)
+            output.append(f"headers = {headers.as_string()}")
         output.append("```")
 
     if server.missing_requirements:

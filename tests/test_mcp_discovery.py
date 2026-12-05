@@ -6,6 +6,7 @@ from typing import Protocol, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
+import tomllib
 
 from gptme.hooks import ConfirmationResult
 from gptme.mcp.registry import (
@@ -631,6 +632,212 @@ def test_load_remote_with_unresolved_registry_configuration_requests_override() 
             assert "override" in message.content
         finally:
             unload_mcp_server(name)
+
+
+@pytest.mark.parametrize(
+    ("registry_url", "url", "provided", "effective", "missing"),
+    [
+        (
+            "https://{tenant}.example.test/mcp",
+            "https://acme.example.test/mcp",
+            {"X-Unrelated": "test"},
+            None,
+            "Authorization",
+        ),
+        (
+            "https://{tenant}.example.test/mcp",
+            "https://acme.example.test/mcp",
+            {"authorization": "fixture-auth"},
+            None,
+            "X-Private",
+        ),
+        (
+            "https://{tenant}.example.test/mcp",
+            "https://acme.example.test/mcp",
+            {"authorization": "fixture-auth", "x-private": "fixture-private"},
+            {
+                "X-Static": "default",
+                "authorization": "fixture-auth",
+                "x-private": "fixture-private",
+            },
+            "",
+        ),
+        (
+            "https://{tenant}.example.test/mcp",
+            "https://elsewhere.example.org/mcp",
+            {"authorization": "fixture-auth", "x-private": "fixture-private"},
+            {"authorization": "fixture-auth", "x-private": "fixture-private"},
+            "",
+        ),
+        (
+            "https://acme.example.test/mcp",
+            "https://acme.example.test:443/mcp-v2",
+            {"x-static": "override", "authorization": "fixture-auth"},
+            {
+                "x-static": "override",
+                "authorization": "fixture-auth",
+                "X-Private": "registry-private",
+                "Cookie": "registry-cookie",
+                "X-Opaque": "unspecified-sensitivity",
+            },
+            "",
+        ),
+        (
+            "https://acme.example.test/mcp",
+            "https://acme.example.test:8443/mcp",
+            {"authorization": "fixture-auth"},
+            None,
+            "X-Private",
+        ),
+        (
+            "https://{tenant}.example.test/mcp",
+            "http://acme.example.test/mcp",
+            {"authorization": "fixture-auth"},
+            None,
+            "complete https",
+        ),
+    ],
+)
+def test_registry_url_override_retains_applicable_remote_config(
+    registry_url: str,
+    url: str,
+    provided: dict[str, str],
+    effective: dict[str, str] | None,
+    missing: str,
+) -> None:
+    """Run the real approval/load path, with a fake registry and connection."""
+    from mcp.types import ListToolsResult
+
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+    from gptme.tools import init_tools
+    from gptme.tools.mcp import prepare_pending_mcp
+    from gptme.tools.mcp_adapter import unload_mcp_server
+
+    name = "io.github.example/tpl"
+    registry = {
+        "servers": [
+            {
+                "server": {
+                    "name": name,
+                    "description": "A templated remote",
+                    "remotes": [
+                        {
+                            "type": "sse",
+                            "url": registry_url,
+                            "headers": [
+                                {
+                                    "name": "X-Static",
+                                    "value": "default",
+                                    "isSecret": False,
+                                },
+                                {
+                                    "name": "X-Opaque",
+                                    "value": "unspecified-sensitivity",
+                                },
+                                {"name": "Authorization", "isRequired": True},
+                                {
+                                    "name": "X-Private",
+                                    "default": "registry-private",
+                                    "isSecret": True,
+                                    "isRequired": True,
+                                },
+                                {
+                                    "name": "Cookie",
+                                    "value": "registry-cookie",
+                                    "isSecret": False,
+                                },
+                            ],
+                        }
+                    ],
+                }
+            }
+        ]
+    }
+    config = Config()
+    init_tools(allowlist=["mcp"])
+    command = f"load {name}\n" + json.dumps({"url": url, "headers": provided})
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.set_config"),
+        patch(
+            "gptme.tools.mcp.get_confirmation",
+            return_value=ConfirmationResult.confirm(),
+        ),
+        patch("gptme.mcp.registry.requests.get") as get,
+        patch("gptme.mcp.client.build_oauth_provider", return_value=None),
+        patch.object(
+            MCPClient,
+            "_setup_http_connection",
+            return_value=(ListToolsResult(tools=[]), MagicMock()),
+        ) as http,
+    ):
+        get.return_value.json.return_value = registry
+        call = prepare_pending_mcp(ToolUse("mcp", [], command))
+        assert url in (call.confirmation_header or "")
+        get.return_value.json.return_value = {"servers": []}
+        (message,) = replace(call, _human_approved=True).execute()
+        assert get.call_count == 1
+        try:
+            if effective is None:
+                assert missing in message.content
+                assert missing in (call.confirmation_header or "")
+                http.assert_not_awaited()
+            else:
+                assert "requires configuration" not in (call.confirmation_header or "")
+                assert "Successfully loaded" in message.content
+                http.assert_awaited_once_with(url, effective, use_sse=True, auth=None)
+                unload_mcp_server(name)
+                http.reset_mock()
+                (message,) = execute_mcp(
+                    f'load {name}\n{{"url": "https://new.example.net/mcp"}}',
+                    None,
+                    None,
+                )
+                assert "new standalone server name" in message.content
+                http.assert_not_awaited()
+        finally:
+            unload_mcp_server(name)
+
+
+def test_registry_url_override_does_not_use_partial_match() -> None:
+    """A full-ID override cannot accidentally pick another registry entry."""
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+
+    config = Config()
+    with (
+        patch("gptme.config.get_config", return_value=config),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=config),
+        patch("gptme.tools.mcp.confirm", return_value=True),
+        patch("gptme.mcp.registry.requests.get") as get,
+        patch.object(MCPClient, "_setup_http_connection") as http,
+    ):
+        get.return_value.json.return_value = _registry_answer(
+            "io.github.example/other", "https://other.example.test/mcp"
+        )
+        (message,) = execute_mcp(
+            'load io.github.example/wanted\n{"url": "https://acme.example.test/mcp"}',
+            None,
+            None,
+        )
+        assert "not found" in message.content
+        http.assert_not_awaited()
+
+
+def test_registry_remote_details_copyable_header_toml() -> None:
+    """Configuration snippets preserve quoted keys and values."""
+    headers = {"X.Example": 'a "quoted" value', "Authorization": "fixture-auth"}
+    server = MCPServerInfo(
+        name="io.github.example/server",
+        description="Registry server",
+        url="https://example.test/mcp",
+        headers=headers,
+    )
+
+    snippet = format_server_details(server).split("```toml\n")[1].split("```")[0]
+    assert tomllib.loads(snippet)["mcp"]["servers"][0]["headers"] == headers
 
 
 def test_load_override_switches_saved_transport() -> None:

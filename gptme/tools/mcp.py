@@ -272,14 +272,19 @@ def _load_confirm_preview(
             f"\nRegistry server '{sanitize_for_prompt(info.name)}'"
             f" runs: {shlex.join(argv)}"
         )
-    if resolution and resolution.info and resolution.info.missing_requirements:
-        needed = ", ".join(
-            sanitize_for_prompt(item) for item in resolution.info.missing_requirements
-        )
-        preview += (
-            f"\nThis registry entry requires configuration it does not provide: "
-            f"{needed}. Load it with an explicit `url`/`headers` override."
-        )
+    if resolution and resolution.info and resolution.info.url:
+        override = config_override if isinstance(config_override, dict) else {}
+        try:
+            _, missing = resolution.info.remote_load_config(override)
+        except ValueError as exc:
+            preview += f"\nInvalid registry override: {exc}."
+        else:
+            if missing:
+                needed = ", ".join(sanitize_for_prompt(item) for item in missing)
+                preview += (
+                    f"\nThis registry entry requires configuration it does not provide: "
+                    f"{needed}. Load it with an explicit `url`/`headers` override."
+                )
     return sanitize_for_prompt(preview, allow_newlines=True)
 
 
@@ -289,17 +294,19 @@ def _resolve_registry_load(
     """Ask the registry what loading ``name`` would start, if the load needs it.
 
     None when the definition comes from elsewhere: gptme's config, another MCP
-    client, or an override that carries its own command or url.
+    client, a command override, or a URL with a standalone name. An explicit
+    URL with a full registry ID can still use that remote's settings.
 
     Call this once per approval, and give the result to both the preview and the
     load: a second lookup could answer differently from what was approved.
     """
     from ..config import get_config
     from ..mcp.imports import find_imported_server
-    from ..mcp.registry import RegistryResolution
+    from ..mcp.registry import RegistryResolution, is_registry_url_override
 
     override = config_override if isinstance(config_override, dict) else {}
-    if override.get("command") or override.get("url"):
+    remote_override = is_registry_url_override(name, override)
+    if override.get("command") or (override.get("url") and not remote_override):
         return None
     config = get_config()
     if any(s.name == name for s in config.mcp.servers):
@@ -308,6 +315,8 @@ def _resolve_registry_load(
         return None
     try:
         info = _get_registry().get_server_details(name)
+        if remote_override and info and info.name.casefold() != name.casefold():
+            info = None
     except Exception:
         logger.warning("MCP registry lookup for '%s' failed", name, exc_info=True)
         info = None

@@ -92,6 +92,7 @@ _registry_instance: MCPRegistry | None = None
 
 # Cache of dynamically loaded servers
 _dynamic_servers: dict[str, MCPClient] = {}
+_REGISTRY_SOURCE = "a registry entry"
 
 # Tracks the ToolSpec names each dynamically-loaded server registered, so
 # unload removes exactly that server's tools (server names may share prefixes).
@@ -898,11 +899,6 @@ def load_mcp_server(
     ):
         return f"Server '{name}' was not loaded: definition changed; review it again."
 
-    # A fully-specified override (command or url) is enough to invent a
-    # session-local server. Do that before a registry lookup so the documented
-    # ``load my-server\n{"command": "uvx", "args": [...]}`` path works for a
-    # name that is in neither config nor a registry, and so we do not spend a
-    # network round-trip on a local command.
     if config_override and not isinstance(config_override, dict):
         return f"Failed to load server '{name}': config override must be a JSON object, got {type(config_override).__name__}"
     if config_override:
@@ -920,10 +916,44 @@ def load_mcp_server(
             if _val is not None and not isinstance(_val, _etype):
                 return f"Failed to load server '{name}': '{_field}' override must be {_tname}, got {type(_val).__name__}"
 
+    # A standalone override needs no registry lookup. Only a full registry ID
+    # plus URL can inherit remote defaults; never use a registry partial match.
+    from ..mcp.display import session_changes
+    from ..mcp.registry import (
+        RegistryResolution,
+        is_registry_url_override,
+        is_same_registry_origin,
+    )
+
+    if (
+        server_config is not None
+        and server_config.url
+        and config_override
+        and "url" in config_override
+        and session_changes(server_config)[0] == _REGISTRY_SOURCE
+        and not is_same_registry_origin(server_config.url, config_override["url"])
+    ):
+        # An unloaded registry server retains its session-local config. Do not
+        # silently reuse its resolved headers at an independently chosen URL.
+        return (
+            f"Server '{name}' was loaded from a registry. To load a different "
+            "origin, use a new standalone server name with explicit configuration."
+        )
+
     if not server_config and config_override:
+        remote_override = is_registry_url_override(name, config_override)
+        if remote_override and registry_resolution is None:
+            info = _get_registry().get_server_details(name)
+            if info and info.name.casefold() != name.casefold():
+                info = None
+            registry_resolution = RegistryResolution(name, info)
+        registry_info = registry_resolution.info if registry_resolution else None
         has_command = bool(config_override.get("command"))
-        has_url = bool(config_override.get("url"))
-        if has_command or has_url:
+        # An explicit URL must not start a registry package.
+        standalone_url = config_override.get("url") and (
+            not remote_override or (registry_info is not None and registry_info.command)
+        )
+        if has_command or standalone_url:
             try:
                 server_config = MCPServerConfig(
                     name=name,
@@ -939,7 +969,7 @@ def load_mcp_server(
                 return f"Failed to load server '{name}': invalid config override: {e}"
             invented_from = "a load override"
 
-    # If not in config and not fully specified by override, try the registry
+    # If not configured or defined by a standalone override, use the registry.
     if not server_config:
         server_info = (
             _get_registry().get_server_details(name)
@@ -968,22 +998,25 @@ def load_mcp_server(
         if name in _dynamic_servers or name in _mcp_clients:
             return f"Server '{name}' is already loaded."
 
-        missing = server_info.missing_requirements
-        if missing:
-            override = config_override if isinstance(config_override, dict) else {}
-            needs_url = any(item.startswith("URL variable") for item in missing)
-            needs_headers = any(item.startswith("header") for item in missing)
-            if (needs_url and not override.get("url")) or (
-                needs_headers and not override.get("headers")
-            ):
+        headers = server_info.headers
+        if server_info.url:
+            try:
+                headers, missing = server_info.remote_load_config(config_override or {})
+            except ValueError as exc:
+                return f"Failed to load server '{name}': {exc}."
+            if missing:
                 return (
                     f"Server '{name}' needs configuration the registry entry does "
                     f"not provide: {', '.join(missing)}. Load it with an explicit "
                     "`url`/`headers` override."
                 )
+            if config_override is not None and (
+                "headers" in config_override or headers != server_info.headers
+            ):
+                config_override = {**config_override, "headers": headers}
 
         # Create config from registry info
-        invented_from = "a registry entry"
+        invented_from = _REGISTRY_SOURCE
         server_config = MCPServerConfig(
             name=name,
             enabled=True,
