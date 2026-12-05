@@ -272,6 +272,14 @@ def _load_confirm_preview(
             f"\nRegistry server '{sanitize_for_prompt(info.name)}'"
             f" runs: {shlex.join(argv)}"
         )
+    if resolution and resolution.info and resolution.info.missing_requirements:
+        needed = ", ".join(
+            sanitize_for_prompt(item) for item in resolution.info.missing_requirements
+        )
+        preview += (
+            f"\nThis registry entry requires configuration it does not provide: "
+            f"{needed}. Load it with an explicit `url`/`headers` override."
+        )
     return sanitize_for_prompt(preview, allow_newlines=True)
 
 

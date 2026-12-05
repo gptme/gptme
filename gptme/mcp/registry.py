@@ -7,6 +7,7 @@ This module provides functionality to search and discover MCP servers from vario
 import ipaddress
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
@@ -14,6 +15,8 @@ from urllib.parse import urlsplit
 import requests
 
 logger = logging.getLogger(__name__)
+
+_TEMPLATE_VARIABLE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
 def is_acceptable_remote_url(url: object) -> bool:
@@ -46,6 +49,96 @@ def is_acceptable_remote_url(url: object) -> bool:
         return False
 
 
+def _substitute_template(value: str, variables: object) -> tuple[str, list[str]]:
+    """Fill ``{name}`` placeholders from registry variable defaults.
+
+    Returns the partially substituted text and the names whose variables have
+    no default. Unknown placeholders are left untouched so an override can
+    supply them; ``missing`` tells the caller which ones are still required.
+    """
+    definitions = variables if isinstance(variables, dict) else {}
+    missing: list[str] = []
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        spec = definitions.get(name)
+        if isinstance(spec, dict) and spec.get("default") is not None:
+            return str(spec["default"])
+        missing.append(name)
+        return match.group(0)
+
+    return _TEMPLATE_VARIABLE.sub(replace, value), missing
+
+
+def _remote_headers(remote: dict[str, Any], missing: list[str]) -> dict[str, str]:
+    """Resolve a remote's declared headers, recording required ones we lack."""
+    resolved: dict[str, str] = {}
+    declared = remote.get("headers")
+    if not isinstance(declared, list):
+        return resolved
+    for header in declared:
+        if not isinstance(header, dict):
+            continue
+        name = header.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        value = header.get("value")
+        if not isinstance(value, str):
+            default = header.get("default")
+            value = default if isinstance(default, str) else ""
+        value, unresolved = _substitute_template(value, header.get("variables"))
+        if unresolved or not value.strip():
+            definitions = header.get("variables")
+            definitions = definitions if isinstance(definitions, dict) else {}
+            required_unresolved = [
+                variable
+                for variable in unresolved
+                if isinstance(definitions.get(variable), dict)
+                and definitions[variable].get("isRequired")
+            ]
+            if header.get("isRequired") or required_unresolved:
+                if unresolved:
+                    variables = ", ".join(
+                        f"'{variable}'"
+                        for variable in dict.fromkeys(
+                            unresolved
+                            if header.get("isRequired")
+                            else required_unresolved
+                        )
+                    )
+                    missing.append(f"header '{name}' (variable {variables})")
+                else:
+                    missing.append(f"header '{name}'")
+            continue
+        resolved[name] = value
+    return resolved
+
+
+def _resolve_remote(
+    remote: dict[str, Any], server_name: str
+) -> tuple[str, str, dict[str, str], list[str]] | None:
+    """Return url, transport, headers and unresolved requirements for a remote."""
+    transport = remote.get("type")
+    remote_url = remote.get("url")
+    if (
+        transport not in ("streamable-http", "sse")
+        or not isinstance(remote_url, str)
+        or not remote_url
+    ):
+        return None
+    url, missing_variables = _substitute_template(remote_url, remote.get("variables"))
+    missing = [f"URL variable '{name}'" for name in dict.fromkeys(missing_variables)]
+    headers = _remote_headers(remote, missing)
+    if not is_acceptable_remote_url(url):
+        logger.warning(
+            "Ignoring remote of MCP registry server '%s': "
+            "its URL is not https (or loopback http) without userinfo",
+            server_name,
+        )
+        return None
+    return url, transport, headers, missing
+
+
 @dataclass
 class MCPServerInfo:
     """Information about an MCP server from a registry."""
@@ -62,6 +155,8 @@ class MCPServerInfo:
     version: str = ""
     install_command: str = ""
     transport: str = ""
+    headers: dict[str, str] = field(default_factory=dict)
+    missing_requirements: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
@@ -78,6 +173,8 @@ class MCPServerInfo:
             "version": self.version,
             "install_command": self.install_command,
             "transport": self.transport,
+            "headers": self.headers,
+            "missing_requirements": self.missing_requirements,
         }
 
 
@@ -151,6 +248,8 @@ class MCPRegistry:
                 args = []
                 server_url = ""
                 server_transport = ""
+                server_headers: dict[str, str] = {}
+                missing_requirements: list[str] = []
                 install_command = ""
 
                 if packages:
@@ -189,23 +288,18 @@ class MCPRegistry:
 
                 # Keep the package command when both installation options exist.
                 if not command:
-                    for remote in server_data.get("remotes", []):
-                        transport = remote.get("type")
-                        remote_url = remote.get("url")
-                        if (
-                            transport not in ("streamable-http", "sse")
-                            or not remote_url
-                        ):
+                    for remote in server_data.get("remotes", []) or []:
+                        if not isinstance(remote, dict):
                             continue
-                        if not is_acceptable_remote_url(remote_url):
-                            logger.warning(
-                                "Ignoring remote of MCP registry server '%s': "
-                                "its URL is not https (or loopback http) without userinfo",
-                                name,
-                            )
+                        resolved = _resolve_remote(remote, name)
+                        if resolved is None:
                             continue
-                        server_url = remote_url
-                        server_transport = transport
+                        (
+                            server_url,
+                            server_transport,
+                            server_headers,
+                            missing_requirements,
+                        ) = resolved
                         break
 
                 # Extract tags (not in current API response, but might be added)
@@ -226,6 +320,8 @@ class MCPRegistry:
                         version=version,
                         install_command=install_command,
                         transport=server_transport,
+                        headers=server_headers,
+                        missing_requirements=missing_requirements,
                     )
                 )
             return results
@@ -424,6 +520,18 @@ def format_server_details(server: MCPServerInfo) -> str:
         output.append(f"url = {json.dumps(server.url, ensure_ascii=False)}")
         if server.transport:
             output.append(f'transport = "{server.transport}"')
+        if server.headers:
+            output.append(f"headers = {json.dumps(server.headers, ensure_ascii=False)}")
         output.append("```")
+
+    if server.missing_requirements:
+        output.append("")
+        output.append("## Required configuration")
+        output.append("")
+        output.append(
+            "The registry entry does not provide: "
+            + ", ".join(server.missing_requirements)
+            + ". Load this server with an explicit `url`/`headers` override."
+        )
 
     return "\n".join(output)

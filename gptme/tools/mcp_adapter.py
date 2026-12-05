@@ -968,6 +968,20 @@ def load_mcp_server(
         if name in _dynamic_servers or name in _mcp_clients:
             return f"Server '{name}' is already loaded."
 
+        missing = server_info.missing_requirements
+        if missing:
+            override = config_override if isinstance(config_override, dict) else {}
+            needs_url = any(item.startswith("URL variable") for item in missing)
+            needs_headers = any(item.startswith("header") for item in missing)
+            if (needs_url and not override.get("url")) or (
+                needs_headers and not override.get("headers")
+            ):
+                return (
+                    f"Server '{name}' needs configuration the registry entry does "
+                    f"not provide: {', '.join(missing)}. Load it with an explicit "
+                    "`url`/`headers` override."
+                )
+
         # Create config from registry info
         invented_from = "a registry entry"
         server_config = MCPServerConfig(
@@ -976,6 +990,7 @@ def load_mcp_server(
             command=server_info.command,
             args=list(server_info.args),
             url=server_info.url,
+            headers=dict(server_info.headers),
             transport=server_info.transport,
         )
 
