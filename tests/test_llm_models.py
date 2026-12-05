@@ -269,7 +269,7 @@ def test_get_model_openrouter_subprovider_suffix_not_in_static():
     [
         ("openai", "gpt-5.6-sol"),
         ("anthropic", "claude-sonnet-5-5"),
-        ("gemini", "gemini-3.8-flash"),
+        ("gemini", "gemini-4-hydrogen"),
         ("openrouter", "deepseek/deepseek-v4.1-flash"),
         ("xai", "grok-4.6"),
         ("deepseek", "deepseek-v4-flash"),
