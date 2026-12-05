@@ -514,6 +514,66 @@ def test_config_edit_handles_bind_mount(
     )
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0,
+    reason="POSIX directory permissions; root bypasses them",
+)
+@pytest.mark.parametrize("symlink", [False, True])
+@pytest.mark.parametrize("verb", ["install", "uninstall"])
+def test_config_edit_in_read_only_directory(
+    isolated_home: Path, verb: str, symlink: bool
+):
+    """A writable config in a directory we cannot write is updated in place."""
+    config_dir = isolated_home / ("dotfiles" if symlink else ".cursor")
+    target = _write(
+        config_dir / "mcp.json",
+        json.dumps({"mcpServers": {"gptme": {**AGENT_ENTRY, "args": []}}}),
+    )
+    target.chmod(0o640)
+    path = _path(isolated_home, "cursor")
+    if symlink:
+        path.parent.mkdir()
+        path.symlink_to(target)
+    before = target.stat()
+    config_dir.chmod(0o555)
+    try:
+        options = ["--tools", "shell"] if verb == "install" else []
+        result = _run(verb, "--client", "cursor", *options)
+        assert result.exit_code == 0, result.output
+        after = target.stat()
+        assert (after.st_ino, after.st_mode) == (before.st_ino, before.st_mode)
+        assert path.is_symlink() == symlink
+        servers = json.loads(target.read_text())["mcpServers"]
+        assert servers == (
+            {"gptme": {**AGENT_ENTRY, "args": ["--tools", "shell"]}}
+            if verb == "install"
+            else {}
+        )
+        assert sorted(p.name for p in config_dir.iterdir()) == ["mcp.json"]
+    finally:
+        config_dir.chmod(0o755)
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0,
+    reason="POSIX file permissions; root bypasses them",
+)
+@pytest.mark.parametrize("dir_mode", [0o755, 0o555])
+def test_config_edit_refuses_read_only_file(isolated_home: Path, dir_mode: int):
+    """The in-place fallback must not make a read-only config writable."""
+    path = _write(_path(isolated_home, "cursor"), '{"mcpServers": {}}')
+    path.chmod(0o444)
+    path.parent.chmod(dir_mode)
+    try:
+        result = _run("install", "--client", "cursor")
+        assert result.exit_code == 1
+        assert "Could not write" in result.output
+        assert stat.S_IMODE(path.stat().st_mode) == 0o444
+        assert path.read_text() == '{"mcpServers": {}}'
+    finally:
+        path.parent.chmod(0o755)
+
+
 CODEX_CONFIG = """\
 # my settings
 model = "x"  # keep

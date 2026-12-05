@@ -15,7 +15,6 @@ on the other servers' entries.
 
 from __future__ import annotations
 
-import errno
 import json
 import os
 import shutil
@@ -30,6 +29,7 @@ import tomlkit.items
 import tomllib
 
 from ..util.file_write import (
+    _NO_REPLACE_ERRNOS,
     _rewrite_in_place,
     write_private_text,
     write_text_preserving_original,
@@ -285,10 +285,12 @@ def _write_text(path: Path, text: str, original: str) -> None:
             try:
                 write_text_preserving_original(path, text, newline="")
             except OSError as e:
-                if e.errno != errno.EBUSY:
+                if e.errno not in _NO_REPLACE_ERRNOS:
                     raise
-                # A writable single-file bind mount cannot be replaced. Keep
-                # its inode and access rules rather than creating a new file.
+                # The file cannot be replaced (a single-file bind mount, or a
+                # directory we may not write), but it may still be writable.
+                # Keep its inode and access rules rather than creating a new
+                # file; an unwritable file still fails when opened.
                 target = path.resolve()
                 _rewrite_in_place(target, target.stat(), text.encode("utf-8"))
         else:
