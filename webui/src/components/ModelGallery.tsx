@@ -136,7 +136,7 @@ export function ModelGallery({
   onCloseAutoFocus,
 }: {
   catalog: ReturnType<typeof useModels>;
-  value: string;
+  value?: string;
   onSelect: (id: string) => void;
   onSetDefault: (id: string) => void;
   defaultSaving: boolean;
