@@ -326,6 +326,9 @@ class MessageMetadata(TypedDict, total=False):
     # before the reply is saved, so a command the agent may already have
     # executed is not sent again.
     acp_prompt_sent: bool
+    # Set in a lossless archive on an ACP prompt an edit or undo removed from
+    # the view, so a late reply to it is dropped. Cleared if it is restored.
+    acp_prompt_deleted: bool
     # Set on an ACP reply saved by a step that was interrupted while the agent
     # was answering: the turn happened, but its step no longer owned the session.
     acp_interrupted: bool
