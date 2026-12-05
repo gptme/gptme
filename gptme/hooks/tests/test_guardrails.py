@@ -15,6 +15,7 @@ import pytest
 
 from ..confirm import ConfirmAction, ConfirmationResult
 from ..guardrails import (
+    _brace_expand,
     _find_secret_path_in_cmd,
     _get_mode,
     _is_secret_path,
@@ -254,6 +255,33 @@ class TestFindSecretPathInCmd:
 
     def test_option_equals_safe_path(self):
         assert _find_secret_path_in_cmd("python myscript.py --file=README.md") is None
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "cat ~/.{aws,x}/config",
+            "cat ~/.config/{gptme,x}/config.toml",
+            "cat ~/.ss{h,x}/id_rsa",
+            "cat ${HOME}/.{ssh,x}/id_rsa",
+            "cat {${HOME},/nonexistent}/.aws/credentials",
+            "python s.py --key=~/.{aws,x}/credentials",
+        ],
+    )
+    def test_brace_expansion_reaching_a_secret(self, cmd):
+        assert _find_secret_path_in_cmd(cmd) is not None
+
+    @pytest.mark.parametrize("cmd", ["ls {src,tests}", "echo {a..c}", "touch x{"])
+    def test_brace_expansion_without_a_secret(self, cmd):
+        assert _find_secret_path_in_cmd(cmd) is None
+
+
+def test_brace_expand():
+    assert _brace_expand("~/.{aws,x}/c") == ["~/.aws/c", "~/.x/c"]
+    assert _brace_expand("a{1..3}") == ["a1", "a2", "a3"]
+    assert _brace_expand("{a,{b,c}}") == ["a", "b", "c"]
+    assert _brace_expand("${HOME}/x") == ["${HOME}/x"]
+    assert _brace_expand("{a}") == ["{a}"]
+    assert len(_brace_expand("{1..9}{1..9}{1..9}")) == 64
 
 
 # ---------------------------------------------------------------------------
