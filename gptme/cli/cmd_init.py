@@ -379,13 +379,23 @@ def _copy_template_tree(src: Path, dst: Path) -> None:
     """Copy a cloned template into ``dst``, skipping ``.git``.
 
     Existing destination entries are replaced rather than written through,
-    so a symlink in the target is never followed.
+    so a symlink in the target is never followed. Junctions are rejected.
     """
-    dst.mkdir(parents=True, exist_ok=True)
+    _create_directory(dst, target=dst.parent)
     for entry in src.iterdir():
         if entry.name == ".git":
             continue
         out = dst / entry.name
+        try:
+            out_stat = out.lstat()
+        except FileNotFoundError:
+            out_stat = None
+        if out_stat is not None and getattr(out_stat, "st_reparse_tag", 0) == getattr(
+            stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003
+        ):
+            raise click.ClickException(
+                f"Refusing to write through junction directory: {out}"
+            )
         if entry.is_dir() and not entry.is_symlink():
             if out.is_symlink() or (out.exists() and not out.is_dir()):
                 out.unlink()
@@ -436,12 +446,20 @@ def _scaffold_from_template(
                 f"Failed to clone template: {result.stderr.strip()}"
             )
 
+        # Only regular files supplied by the template may be personalized.
+        # Existing user files and template symlinks must never be written through.
+        personalize = {
+            filename
+            for filename in ("gptme.toml", "README.md", "AGENTS.md")
+            if (clone_dir / filename).is_file()
+            and not (clone_dir / filename).is_symlink()
+        }
         # Copy without the template's git history to start fresh
         _copy_template_tree(clone_dir, target)
 
     # Apply user-supplied name/description to standard template files
     toml_path = target / "gptme.toml"
-    if toml_path.exists():
+    if "gptme.toml" in personalize and not toml_path.is_symlink():
         content = toml_path.read_text()
         content = re.sub(
             r'^(name\s*=\s*)"[^"]*"',
@@ -453,7 +471,7 @@ def _scaffold_from_template(
         toml_path.write_text(content)
 
     for md_path in (target / "README.md", target / "AGENTS.md"):
-        if md_path.exists():
+        if md_path.name in personalize and not md_path.is_symlink():
             content = md_path.read_text()
             lines = content.split("\n")
             if lines and lines[0].startswith("# "):

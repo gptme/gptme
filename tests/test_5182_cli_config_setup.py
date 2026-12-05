@@ -9,9 +9,11 @@
    ``tool`` for the same model.
 """
 
+import importlib
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -122,6 +124,128 @@ def test_init_template_replaces_symlink_instead_of_writing_through(
     assert r.exit_code == 0, r.output
     assert outside.read_text() == "keep me\n"
     assert not (target / "README.md").is_symlink()
+
+
+@pytest.mark.parametrize("filename", ["README.md", "AGENTS.md", "gptme.toml"])
+@pytest.mark.parametrize("linked", [False, True])
+def test_template_does_not_rewrite_files_it_did_not_supply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filename: str, linked: bool
+) -> None:
+    target = tmp_path / "proj"
+    target.mkdir()
+    content = (
+        '[agent]\nname = "original"\n' if filename.endswith("toml") else "# original\n"
+    )
+    outside = tmp_path / filename
+    outside.write_text(content)
+    if linked:
+        try:
+            (target / filename).symlink_to(outside)
+        except OSError as exc:
+            pytest.skip(f"Symlinks unavailable: {exc}")
+    else:
+        (target / filename).write_text(content)
+
+    def fake_clone(cmd, **kwargs):
+        clone = Path(cmd[-1])
+        clone.mkdir()
+        (clone / "notes.txt").write_text("template content\n")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(cmd_init.subprocess, "run", fake_clone)
+    result = CliRunner().invoke(
+        cmd_init.main, [str(target), "--template", "org/tmpl", "--force"]
+    )
+    assert result.exit_code == 0, result.output
+    assert outside.read_text() == content
+    assert (target / filename).read_text() == content
+
+
+@pytest.mark.parametrize("filename", ["README.md", "AGENTS.md", "gptme.toml"])
+def test_template_does_not_personalize_supplied_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filename: str
+) -> None:
+    outside = tmp_path / filename
+    content = (
+        '[agent]\nname = "original"\n' if filename.endswith("toml") else "# original\n"
+    )
+    outside.write_text(content)
+
+    def fake_clone(cmd, **kwargs):
+        clone = Path(cmd[-1])
+        clone.mkdir()
+        try:
+            (clone / filename).symlink_to(outside)
+        except OSError as exc:
+            pytest.skip(f"Symlinks unavailable: {exc}")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(cmd_init.subprocess, "run", fake_clone)
+    target = tmp_path / "proj"
+    result = CliRunner().invoke(cmd_init.main, [str(target), "--template", "org/tmpl"])
+    assert result.exit_code == 0, result.output
+    assert outside.read_text() == content
+    assert (target / filename).is_symlink()
+
+
+@pytest.mark.parametrize("directory_source", [False, True])
+def test_template_rejects_destination_junction_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directory_source: bool
+) -> None:
+    src = tmp_path / "template"
+    src.mkdir()
+    if directory_source:
+        (src / "tasks").mkdir()
+        (src / "tasks/README.md").write_text("template\n")
+    else:
+        (src / "tasks").write_text("template\n")
+    dst = tmp_path / "proj"
+    tasks = dst / "tasks"
+    tasks.mkdir(parents=True)
+    (tasks / "README.md").write_text("preserve me\n")
+    original_lstat = Path.lstat
+
+    def junction_lstat(path, *args, **kwargs):
+        result = original_lstat(path, *args, **kwargs)
+        if path == tasks:
+            return SimpleNamespace(st_mode=result.st_mode, st_reparse_tag=0xA0000003)
+        return result
+
+    monkeypatch.setattr(Path, "lstat", junction_lstat)
+    assert not tasks.is_symlink()
+    with pytest.raises(cmd_init.click.ClickException, match="junction directory"):
+        cmd_init._copy_template_tree(src, dst)
+    assert (tasks / "README.md").read_text() == "preserve me\n"
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_cli_resume_workspace_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool
+) -> None:
+    from gptme.cli.main import main
+
+    ws_a, ws_b = tmp_path / "a", tmp_path / "b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    os.chdir(ws_a)
+    setup_config_from_cli(workspace=ws_a, logdir=logs / "conv", model="openai/gpt-4o")
+    (logs / "conv/conversation.jsonl").write_text('{"role":"user","content":"hello"}\n')
+    os.chdir(ws_b)
+    seen = []
+
+    def fake_chat(*args, **kwargs):
+        seen.append(args[3])
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", fake_chat)
+    monkeypatch.setattr("gptme.tools.init_tools", lambda *args, **kwargs: [])
+    monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
+    result = CliRunner().invoke(
+        main, ["--resume", "--name", "conv", *(["-w", "."] if explicit else [])]
+    )
+    assert result.exit_code == 0, result.output
+    assert [Path(p).resolve() for p in seen] == [(ws_b if explicit else ws_a).resolve()]
 
 
 def test_resume_honours_explicit_workspace_equal_to_cwd(tmp_path):
