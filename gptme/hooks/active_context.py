@@ -1,6 +1,7 @@
 import logging
 from collections.abc import Generator
 
+from ..context.selector.file_config import FileSelectorConfig
 from ..context.selector.file_selector import select_relevant_files
 from ..message import Message
 from ..util.context import (
@@ -42,6 +43,21 @@ _SKIP_SUFFIXES: set[str] = {
 _TOKEN_BUDGET_CHARS = 120_000
 
 
+def _max_selected(workspace) -> int:
+    """Resolve ``[context.selector] max_selected`` for the workspace.
+
+    Falls back to the default if the project config cannot be resolved.
+    """
+    try:
+        from ..config import get_project_config
+
+        if pc := get_project_config(workspace):
+            return pc.context.selector.max_selected
+    except Exception as e:
+        logger.warning(f"Failed to resolve [context.selector] max_selected: {e}")
+    return FileSelectorConfig().max_selected
+
+
 def context_hook(
     messages: list[Message],
     **kwargs,
@@ -65,14 +81,18 @@ def context_hook(
     if not workspace:
         return
 
+    # Resolve the selection size once so the fallback honours it too.
+    max_selected = _max_selected(workspace)
+
     # Run active discovery
     try:
-        # The selection size comes from [context.selector] max_selected.
-        files = select_relevant_files(messages, workspace, use_selector=True)
+        files = select_relevant_files(
+            messages, workspace, max_files=max_selected, use_selector=True
+        )
     except Exception as e:
         logger.error(f"Failed to select files with context selector: {e}")
         # Fallback to simple mention counting if selector fails
-        files = list(get_mentioned_files(messages, workspace).keys())[:10]
+        files = list(get_mentioned_files(messages, workspace).keys())[:max_selected]
 
     if not files:
         return
