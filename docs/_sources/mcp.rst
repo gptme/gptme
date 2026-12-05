@@ -265,6 +265,16 @@ The ``mcp`` tool provides the following slash-commands:
 - ``/mcp unload <server-name>``: Unload a previously loaded MCP server
 - ``/mcp list``: List all currently configured and loaded MCP servers
 
+When a registry remote needs a manual URL or HTTP headers, use its full
+registry ID (for example, ``io.github.example/server``) with the JSON load
+override. Provide each required header that has no applicable default. Header
+names are matched case-insensitively, with explicit entries taking precedence.
+A URL that fills a registry hostname template may inherit static headers
+explicitly marked non-secret. Credential and variable-derived headers are not
+carried to a new origin. A URL outside the registered origin or hostname template
+inherits no headers. Use a standalone name for an independent URL, including
+when repointing an already loaded registry entry to another origin.
+
 It also exposes ``/mcp resources list|read``, ``/mcp templates list``,
 ``/mcp prompts list|get``, and ``/mcp roots list|add|remove``.
 

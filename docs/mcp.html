@@ -921,6 +921,15 @@ gptme’s own servers: a disabled server does not connect at startup, and
 <li><p><code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">unload</span> <span class="pre">&lt;server-name&gt;</span></code>: Unload a previously loaded MCP server</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">list</span></code>: List all currently configured and loaded MCP servers</p></li>
 </ul>
+<p>When a registry remote needs a manual URL or HTTP headers, use its full
+registry ID (for example, <code class="docutils literal notranslate"><span class="pre">io.github.example/server</span></code>) with the JSON load
+override. Provide each required header that has no applicable default. Header
+names are matched case-insensitively, with explicit entries taking precedence.
+A URL that fills a registry hostname template may inherit static headers
+explicitly marked non-secret. Credential and variable-derived headers are not
+carried to a new origin. A URL outside the registered origin or hostname template
+inherits no headers. Use a standalone name for an independent URL, including
+when repointing an already loaded registry entry to another origin.</p>
 <p>It also exposes <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">resources</span> <span class="pre">list|read</span></code>, <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">templates</span> <span class="pre">list</span></code>,
 <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">prompts</span> <span class="pre">list|get</span></code>, and <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">roots</span> <span class="pre">list|add|remove</span></code>.</p>
 <p>Once loaded, the server’s tools will be available as <code class="docutils literal notranslate"><span class="pre">&lt;server-name&gt;.&lt;tool-name&gt;</span></code> in the conversation.</p>
