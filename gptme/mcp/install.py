@@ -75,20 +75,27 @@ class InstallError(Exception):
 
 
 def _which(cmd: str, path: str | None = None) -> str | None:
-    """``shutil.which`` that never resolves a binary from the working directory.
+    """``shutil.which`` without implicit cwd or relative PATH lookup on Windows.
 
     On Windows ``shutil.which`` searches the current directory first, so a
     ``gptme-mcp-server.exe`` or ``claude.exe`` planted in a repository would be
-    recorded in a client's config and later run by it.
+    recorded in a client's config and later run by it. Explicit absolute search
+    entries are still honoured, even when they name the working directory.
     """
     found = shutil.which(cmd, path=path)
     if not (found and _WINDOWS):
         return found
     cwd = os.path.normcase(os.path.abspath(os.getcwd()))
-    if os.path.normcase(os.path.dirname(os.path.abspath(found))) != cwd:
+    if (
+        os.path.isabs(found)
+        and os.path.normcase(os.path.dirname(os.path.abspath(found))) != cwd
+    ):
         return found
-    # The working directory shadowed the real search path. `shutil.which` cannot
-    # be told to skip it, so look through the remaining entries ourselves.
+    # The hit came from the cwd or a relative entry (possibly a subdirectory).
+    # `shutil.which` cannot skip the cwd, so search the entries ourselves.
+    # Relative entries (".", "bin") resolve against the cwd, so they are skipped;
+    # an absolute entry is kept even when it is the working directory, e.g. a
+    # user running from `.venv\Scripts`.
     extensions = [
         ext for ext in os.environ.get("PATHEXT", ".EXE;.CMD;.BAT").split(";") if ext
     ]
@@ -99,7 +106,7 @@ def _which(cmd: str, path: str | None = None) -> str | None:
     )
     search = path if path is not None else os.environ.get("PATH", "")
     for entry in search.split(os.pathsep):
-        if not entry or os.path.normcase(os.path.abspath(entry)) == cwd:
+        if not os.path.isabs(entry):
             continue
         for name in names:
             candidate = os.path.join(entry, name)

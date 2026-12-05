@@ -410,13 +410,17 @@ def test_install_refuses_hard_linked_config(isolated_home: Path):
     assert os.path.samefile(path, alias)
 
 
+@pytest.mark.parametrize(
+    "initial_hit", ["claude.EXE", os.path.join("bin", "claude.EXE")]
+)
 def test_which_ignores_binaries_in_the_working_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, initial_hit: str
 ):
-    """Windows `shutil.which` searches the cwd first; a planted file must lose."""
+    """Neither a cwd hit nor a relative subdirectory hit may bypass the guard."""
     cwd = tmp_path / "repo"
     trusted = tmp_path / "trusted"
     _executable(cwd / "claude.EXE")
+    _executable(cwd / "bin" / "claude.EXE")
     _executable(trusted / "claude")  # Unix shell script from the same package
     _executable(trusted / "claude.CMD")
     monkeypatch.chdir(cwd)
@@ -424,14 +428,42 @@ def test_which_ignores_binaries_in_the_working_directory(
     monkeypatch.setenv("PATHEXT", ".EXE;.CMD;.BAT")
 
     def windows_which(cmd: str, path: str | None = None) -> str | None:
-        return str(cwd / "claude.EXE")
+        return initial_hit
 
     monkeypatch.setattr(install.shutil, "which", windows_which)
     assert install._which("claude", path=str(trusted)) == str(trusted / "claude.CMD")
     assert install._which("claude.CMD", path=str(trusted)) == str(
         trusted / "claude.CMD"
     )
-    assert install._which("claude", path=str(cwd)) is None
+    # Relative entries resolve against the working directory: still refused.
+    assert install._which("claude", path=".") is None
+    assert install._which("claude", path=os.pathsep.join(["", "bin"])) is None
+    # An absolute entry the caller asked for is honoured even when it is the cwd,
+    # e.g. `gptme-util mcp install` run from inside `.venv\Scripts`.
+    assert install._which("claude", path=str(cwd)) == str(cwd / "claude.EXE")
+    # Cover the environment PATH as well as an explicit search path.
+    monkeypatch.setenv("PATH", os.pathsep.join(["bin", str(trusted)]))
+    assert install._which("claude") == str(trusted / "claude.CMD")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="exercises real Windows shutil.which")
+def test_which_rejects_relative_subdirectory_with_real_windows_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cwd = tmp_path / "repo"
+    trusted = tmp_path / "trusted"
+    _executable(cwd / "bin" / "claude.EXE")
+    _executable(trusted / "claude.EXE")
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("PATHEXT", ".EXE;.CMD;.BAT")
+    # No binary directly in cwd: the real initial hit comes from relative bin.
+    assert install.shutil.which("claude", path="bin") == os.path.join(
+        "bin", "claude.EXE"
+    )
+    assert install._which("claude", path="bin") is None
+    assert install._which("claude", path=os.pathsep.join(["bin", str(trusted)])) == str(
+        trusted / "claude.EXE"
+    )
 
 
 @pytest.mark.parametrize("verb", ["install", "uninstall"])
