@@ -8,10 +8,12 @@ import sys
 from pathlib import Path
 from unittest.mock import ANY, patch
 
+import click
 import pytest
 from click.testing import CliRunner
 
 from gptme.cli.main import main
+from gptme.tui.main import main as tui
 
 
 @pytest.fixture(autouse=True)
@@ -488,6 +490,61 @@ def test_unknown_leading_option_never_starts_session(
 def test_option_like_prompt_text_is_preserved(args: list[str]) -> None:
     with main.make_context("gptme", args) as ctx:
         assert ctx.params["prompts"][-1] == "--modle"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["hello", "-", "- item"],
+        ["- item"],
+        ["-  item", "-m", "mock/echo"],
+        ["hello", "-", "- item", "--model", "mock/echo"],
+    ],
+)
+@pytest.mark.parametrize("command", [main, tui], ids=["gptme", "gptme-tui"])
+def test_markdown_list_item_prompt_is_not_an_option(
+    command: click.Command, args: list[str]
+) -> None:
+    # Click used to split "- item" as a short-option cluster: "-t em".
+    with command.make_context("gptme", args[:]) as ctx:
+        item = next(a for a in args if a[:1] == "-" and a[1:2].isspace())
+        assert item in ctx.params["prompts"]
+        assert not ctx.params.get("tool_allowlist")
+        assert "\ue000" not in "".join(ctx.params["prompts"])
+        if "mock/echo" in args:
+            assert ctx.params["model"] == "mock/echo"
+
+
+@pytest.mark.parametrize("command", [main, tui], ids=["gptme", "gptme-tui"])
+@pytest.mark.parametrize("option", ["-w", "-vw", "-vvw", "-vw- workspace"])
+def test_dash_text_workspace_option_value_is_kept(
+    command: click.Command,
+    option: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    workspace = tmp_path / "- workspace"
+    workspace.mkdir()
+    args = [option]
+    if option != "-vw- workspace":
+        args.append("- workspace")
+    with command.make_context("gptme", [*args, "- item"]) as ctx:
+        assert Path(ctx.params["workspace"]).resolve() == workspace
+        assert ctx.params["prompts"] == ("- item",)
+
+
+def test_option_value_that_names_an_option_does_not_consume_prompt() -> None:
+    with main.make_context("gptme", ["--system", "--model", "- item"]) as ctx:
+        assert ctx.params["prompt_system"] == "--model"
+        assert ctx.params["prompts"] == ("- item",)
+        assert not ctx.params["tool_allowlist"]
+
+
+def test_markdown_list_item_as_option_value_is_kept() -> None:
+    with main.make_context("gptme", ["--system", "- be terse", "hello"]) as ctx:
+        assert ctx.params["prompt_system"] == "- be terse"
+        assert ctx.params["prompts"] == ("hello",)
 
 
 @pytest.mark.parametrize(
