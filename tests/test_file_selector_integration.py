@@ -258,6 +258,38 @@ class TestSelectRelevantFiles:
         reply.assert_called_once()
         assert selected == (expected if falls_back else [])
 
+    def test_llm_strategy_uses_llm_selector(self, tmp_path: Path) -> None:
+        """strategy="llm" asks the model even when the candidates already fit,
+        bounded by max_candidates (#5192 item 12)."""
+        files = []
+        for i in range(4):
+            f = tmp_path / f"mod{i}.py"
+            f.write_text(f"x = {i}\n")
+            files.append(f)
+        msgs = [Message("user", "Review the modules", files=[*files])]
+        picked: list[Path] = []
+
+        def fake_reply(messages, **kwargs):
+            # The model picks one file it was actually shown.
+            prompt = "\n".join(m.content for m in messages)
+            shown = [f for f in files if str(f) in prompt]
+            assert len(shown) == 3  # bounded by max_candidates
+            picked.append(shown[-1])
+            return Message("assistant", f"<selected>\n{shown[-1]}\n</selected>")
+
+        with patch("gptme.llm.reply", side_effect=fake_reply) as reply:
+            selected = select_relevant_files(
+                msgs,
+                workspace=None,
+                max_files=5,
+                use_selector=True,
+                config=FileSelectorConfig(strategy="llm", max_candidates=3),
+            )
+
+        # Hybrid would skip the model here, since 4 candidates fit in max_files=5.
+        reply.assert_called_once()
+        assert selected == picked
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
