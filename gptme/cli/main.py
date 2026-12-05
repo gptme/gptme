@@ -28,6 +28,7 @@ import gptme
 from ..constants import MULTIPROMPT_SEPARATOR
 from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
+from ..util.multiprompt import parse_args_keeping_dash_text
 from .completion import complete_model, complete_prompt, complete_tools
 from .fatal_error import (
     EXIT_AUTH_ERROR as EXIT_AUTH_ERROR,
@@ -133,6 +134,9 @@ class _DynamicHelpCommand(click.Command):
         return super().shell_complete(ctx, incomplete)
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        return parse_args_keeping_dash_text(self, ctx, args, self._parse_args)
+
+    def _parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         """Reject unknown leading options; keep utility arguments opaque to Click."""
         # Build the set of option names that consume a following value token
         # (non-flag options).  These must be skipped over when scanning for

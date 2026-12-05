@@ -26,7 +26,7 @@ from ..message import set_output_format
 from ..prompts import get_prompt
 from ..tools import get_tools
 from ..util.auto_naming import generate_conversation_id
-from ..util.multiprompt import group_prompt_args
+from ..util.multiprompt import group_prompt_args, parse_args_keeping_dash_text
 
 logger = logging.getLogger(__name__)
 
@@ -315,6 +315,9 @@ def _current_dir() -> Path:
 
 class _TuiCommand(click.Command):
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        return parse_args_keeping_dash_text(self, ctx, args, self._parse_args)
+
+    def _parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         """Reject unknown options before the first prompt, like ``gptme`` does.
 
         Option-like text after the first prompt (or ``--``) stays prompt text.
