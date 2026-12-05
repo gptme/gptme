@@ -748,11 +748,13 @@ def prompt_workspace(
                     seen_paths.add(resolved)
                     loaded_agent_files.add(resolved)
                     try:
-                        loaded_agent_files.add(
-                            f"{_HASH_PREFIX}{_content_hash(user_file.read_text())}"
-                        )
+                        user_hash = _content_hash(user_file.read_text())
                     except (OSError, UnicodeDecodeError):
-                        pass
+                        continue
+                    loaded_agent_files.add(f"{_HASH_PREFIX}{user_hash}")
+                    # Server mode rebuilds the loaded set from this metadata;
+                    # without it a same-content file in the tree is re-injected.
+                    captured_sources[resolved] = user_hash
                     logger.debug(f"Loaded user-level agent file: {user_file}")
 
     # 2. Walk from home down to workspace, loading any AGENT_FILES found
