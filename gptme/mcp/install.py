@@ -28,7 +28,7 @@ import tomlkit.exceptions
 import tomlkit.items
 import tomllib
 
-from ..util.file_write import write_private_text
+from ..util.file_write import write_private_text, write_text_preserving_original
 from .imports import (
     _GPTME_SERVER_RE,
     _claude_code_config_path,
@@ -84,14 +84,21 @@ def _which(cmd: str, path: str | None = None) -> str | None:
         return found
     # The working directory shadowed the real search path. `shutil.which` cannot
     # be told to skip it, so look through the remaining entries ourselves.
-    extensions = ["", *os.environ.get("PATHEXT", ".EXE;.CMD;.BAT").split(";")]
+    extensions = [
+        ext for ext in os.environ.get("PATHEXT", ".EXE;.CMD;.BAT").split(";") if ext
+    ]
+    names = (
+        [cmd]
+        if any(cmd.lower().endswith(ext.lower()) for ext in extensions)
+        else [cmd + ext for ext in extensions]
+    )
     search = path if path is not None else os.environ.get("PATH", "")
     for entry in search.split(os.pathsep):
         if not entry or os.path.normcase(os.path.abspath(entry)) == cwd:
             continue
-        for extension in extensions:
-            candidate = os.path.join(entry, cmd + extension)
-            if os.path.isfile(candidate):
+        for name in names:
+            candidate = os.path.join(entry, name)
+            if os.path.isfile(candidate) and os.access(candidate, os.F_OK | os.X_OK):
                 return candidate
     return None
 
@@ -266,8 +273,14 @@ def _write_text(path: Path, text: str, original: str) -> None:
                 f"{_tilde(path)} is hard-linked; replacing it would split the "
                 "link. Make it a regular file or a symlink, then try again."
             )
-        write_private_text(path, text)
-    except OSError as e:
+        if path.exists():
+            # Keep explicit ACLs/security descriptors on Windows and macOS;
+            # refuse metadata we cannot retain on other platforms. New configs
+            # still use the private writer's 0600 creation policy.
+            write_text_preserving_original(path, text, newline="")
+        else:
+            write_private_text(path, text)
+    except (OSError, ValueError) as e:
         raise InstallError(f"Could not write {_tilde(path)}: {e}") from e
 
 

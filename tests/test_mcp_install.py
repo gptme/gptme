@@ -416,22 +416,72 @@ def test_which_ignores_binaries_in_the_working_directory(
     """Windows `shutil.which` searches the cwd first; a planted file must lose."""
     cwd = tmp_path / "repo"
     trusted = tmp_path / "trusted"
-    for directory in (cwd, trusted):
-        _executable(directory / "claude")
+    _executable(cwd / "claude.EXE")
+    _executable(trusted / "claude")  # Unix shell script from the same package
+    _executable(trusted / "claude.CMD")
     monkeypatch.chdir(cwd)
     monkeypatch.setattr(install, "_WINDOWS", True)
+    monkeypatch.setenv("PATHEXT", ".EXE;.CMD;.BAT")
 
     def windows_which(cmd: str, path: str | None = None) -> str | None:
-        entries = [str(cwd), *(path or str(trusted)).split(os.pathsep)]
-        for entry in entries:
-            candidate = Path(entry) / cmd
-            if candidate.exists():
-                return str(candidate)
-        return None
+        return str(cwd / "claude.EXE")
 
     monkeypatch.setattr(install.shutil, "which", windows_which)
-    assert install._which("claude", path=str(trusted)) == str(trusted / "claude")
+    assert install._which("claude", path=str(trusted)) == str(trusted / "claude.CMD")
+    assert install._which("claude.CMD", path=str(trusted)) == str(
+        trusted / "claude.CMD"
+    )
     assert install._which("claude", path=str(cwd)) is None
+
+
+@pytest.mark.parametrize("verb", ["install", "uninstall"])
+def test_config_edit_preserves_security_metadata_inode(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, verb: str
+):
+    """The Windows/macOS writer must keep the inode that holds explicit ACLs."""
+    from gptme.util import file_write
+
+    # macOS takes the same in-place branch as Windows, without changing os.name
+    # (which would break pathlib on the Linux test runner).
+    monkeypatch.setattr(file_write.sys, "platform", "darwin")
+    path = _write(
+        _path(isolated_home, "cursor"),
+        json.dumps({"mcpServers": {"gptme": {**AGENT_ENTRY, "args": []}}}),
+    )
+    before = path.stat()
+    options = ["--tools", "shell"] if verb == "install" else []
+    result = _run(verb, "--client", "cursor", *options)
+    assert result.exit_code == 0, result.output
+    after = path.stat()
+    assert (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
+    servers = json.loads(path.read_text())["mcpServers"]
+    assert servers == (
+        {"gptme": {**AGENT_ENTRY, "args": ["--tools", "shell"]}}
+        if verb == "install"
+        else {}
+    )
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux xattrs")
+@pytest.mark.parametrize("verb", ["install", "uninstall"])
+def test_config_edit_refuses_unpreservable_metadata(isolated_home: Path, verb: str):
+    path = _write(
+        _path(isolated_home, "cursor"),
+        json.dumps({"mcpServers": {"gptme": {**AGENT_ENTRY, "args": []}}}),
+    )
+    try:
+        os.setxattr(path, "user.gptme-test", b"retain")
+    except OSError:
+        pytest.skip("filesystem does not support user xattrs")
+    original = path.read_bytes()
+    before = path.stat()
+    options = ["--tools", "shell"] if verb == "install" else []
+    result = _run(verb, "--client", "cursor", *options)
+    assert result.exit_code == 1
+    assert "extended metadata" in result.output
+    assert path.read_bytes() == original
+    assert path.stat().st_ino == before.st_ino
+    assert os.getxattr(path, "user.gptme-test") == b"retain"
 
 
 CODEX_CONFIG = """\
