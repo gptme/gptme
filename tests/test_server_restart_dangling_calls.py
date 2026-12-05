@@ -612,3 +612,85 @@ def test_older_call_is_closed_in_compacted_view_and_full_history(client):
         _assert_adjacent(list(messages), request)
         closed.append(next(m for m in messages if m.call_id == "call_b"))
     assert closed[0].timestamp == closed[1].timestamp
+
+
+@pytest.mark.parametrize("endpoint", ["step", "rerun"])
+def test_discarded_approval_is_closed_before_the_new_user_turn(client, endpoint):
+    """A new turn that discards an unanswered approval keeps its call answered.
+
+    The user message is saved before /step runs, so the result has to be
+    inserted ahead of it rather than appended (gptme#5565).
+    """
+    conversation_id, owner, manager, request = _conversation(client)
+    LogManager.load(conversation_id, lock=False).append(Message("user", "new turn"))
+    owner.pending_tools["b"] = ToolExecution(
+        tool_id="b",
+        tooluse=list(ToolUse.iter_from_content(CALLS, "tool"))[1],
+        assistant_msg_timestamp=request.timestamp,
+    )
+    with patch("gptme.server.api_v2_sessions._start_step_thread"):
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/{endpoint}",
+            json={"session_id": owner.id, "model": "anthropic/claude-sonnet-4-5"},
+        )
+    assert response.status_code == 200
+    if endpoint == "rerun":
+        # A rerun re-registers the reply's calls, so none is left unanswered.
+        assert all(t.tooluse.call_id for t in owner.pending_tools.values())
+        return
+    assert not owner.pending_tools
+
+    sent = _step(conversation_id, owner, manager.workspace)
+    assert owner.last_error is None
+    assert len(sent) == 1
+    _assert_adjacent(sent[0], request)
+    _assert_provider_payloads(sent[0])
+    saved = LogManager.load(conversation_id, lock=False).log.messages
+    _assert_adjacent(saved, request)
+    assert [m.content for m in saved[-2:]] == ["new turn", "done"]
+
+
+def test_a2a_turn_closes_the_approval_it_supersedes(client):
+    """A new user turn started directly (A2A) closes the discarded call too."""
+    import time
+
+    from gptme.server.session_step import _start_step_thread
+
+    conversation_id, owner, manager, request = _conversation(client)
+    LogManager.load(conversation_id, lock=False).append(Message("user", "new turn"))
+    owner.pending_tools["b"] = ToolExecution(
+        tool_id="b",
+        tooluse=list(ToolUse.iter_from_content(CALLS, "tool"))[1],
+        assistant_msg_timestamp=request.timestamp,
+    )
+    sent: list[list[Message]] = []
+
+    def complete(messages, *args, **kwargs):
+        sent.append(list(messages))
+        return "done", None
+
+    with (
+        patch("gptme.server.session_step.prepare_execution_environment"),
+        patch("gptme.server.session_step._chat_complete", side_effect=complete),
+        patch("gptme.server.session_step._try_auto_name_and_notify"),
+    ):
+        assert _start_step_thread(
+            conversation_id,
+            owner,
+            "anthropic/claude-sonnet-4-5",
+            manager.workspace,
+            stream=False,
+            new_user_turn=True,
+        )
+        deadline = time.monotonic() + 30
+        while owner.generating and time.monotonic() < deadline:
+            time.sleep(0.05)
+    assert not owner.generating
+    assert owner.last_error is None
+    assert not owner.pending_tools
+    assert len(sent) == 1
+    _assert_adjacent(sent[0], request)
+    _assert_provider_payloads(sent[0])
+    saved = LogManager.load(conversation_id, lock=False).log.messages
+    _assert_adjacent(saved, request)
+    assert [m.content for m in saved[-2:]] == ["new turn", "done"]
