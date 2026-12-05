@@ -1,5 +1,8 @@
 import logging
+import threading
+import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock, Mock, patch
@@ -94,6 +97,73 @@ def test_openai_request_timeout_keeps_shorter_client_timeout(monkeypatch) -> Non
         assert llm_openai._subagent_timeout_kwargs(client) == {"timeout": 5.0}
     finally:
         set_subagent_request_deadline(None)
+
+
+def test_openai_request_timeout_caps_each_httpx_phase(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    client = SimpleNamespace(
+        timeout=httpx.Timeout(connect=2.0, read=15.0, write=5.0, pool=12.0)
+    )
+    set_subagent_request_deadline(now + 10.0)
+    try:
+        timeout = llm_openai._subagent_timeout_kwargs(client)["timeout"]
+    finally:
+        set_subagent_request_deadline(None)
+
+    assert isinstance(timeout, httpx.Timeout)
+    assert timeout.connect == 2.0
+    assert timeout.read == 10.0
+    assert timeout.write == 5.0
+    assert timeout.pool == 10.0
+
+
+def test_stalled_openai_subagent_request_releases_worker(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    max_time = 0.2
+    request_started = threading.Event()
+    request_calls = 0
+
+    def stalled_response(**kwargs):
+        nonlocal request_calls
+        request_calls += 1
+        timeout = kwargs["timeout"]
+        assert 0 < timeout <= max_time
+        request_started.set()
+        threading.Event().wait(timeout)
+        raise httpx.ReadTimeout("fake provider stalled")
+
+    mock_client = SimpleNamespace(
+        responses=SimpleNamespace(create=stalled_response),
+        timeout=60.0,
+    )
+    monkeypatch.setattr(llm_openai, "get_client", lambda _provider: mock_client)
+    monkeypatch.setattr(llm_openai, "_is_proxy", lambda _client: False)
+
+    def subagent_request():
+        set_subagent_request_deadline(time.time() + max_time)
+        try:
+            return llm_openai.chat(
+                [Message(role="user", content="Say hello.")],
+                "openai/gpt-5",
+                None,
+            )
+        finally:
+            set_subagent_request_deadline(None)
+
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(subagent_request)
+        assert request_started.wait(timeout=1.0)
+        with pytest.raises(httpx.ReadTimeout, match="fake provider stalled"):
+            future.result(timeout=1.0)
+
+    assert future.done()
+    assert request_calls == 1
+    assert time.monotonic() - started < 1.0
 
 
 def test_openai_request_timeout_rejects_expired_deadline(monkeypatch) -> None:
