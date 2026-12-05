@@ -10,8 +10,9 @@ import click
 
 from ..constants import MULTIPROMPT_SEPARATOR
 
-# Private-use prefix: cannot start with '-' and will not occur in real input.
-_DASH_TEXT_PLACEHOLDER = "\ue000gptme-dash-text-{}"
+# Private-use prefix: cannot start with '-'. It is lengthened per call until no
+# argument contains it, so a placeholder can never equal a literal argument.
+_DASH_TEXT_PLACEHOLDER_PREFIX = "\ue000gptme-dash-text-"
 
 
 def group_prompt_args(prompts: list[str] | tuple[str, ...]) -> list[str]:
@@ -40,6 +41,14 @@ def _is_dash_text(arg: str) -> bool:
     return len(arg) > 1 and arg[0] == "-" and arg[1].isspace()
 
 
+def _unused_placeholder_prefix(args: list[str]) -> str:
+    """Return a placeholder prefix that no argument contains."""
+    prefix = _DASH_TEXT_PLACEHOLDER_PREFIX
+    while any(prefix in arg for arg in args):
+        prefix += "\ue000"
+    return prefix
+
+
 def parse_args_keeping_dash_text(
     command: click.Command,
     ctx: click.Context,
@@ -53,18 +62,54 @@ def parse_args_keeping_dash_text(
     changed tool allowlist in ``gptme-tui``. Those tokens are swapped for
     placeholders before parsing and restored in the parsed prompts. A token
     that is the value of a preceding option is left alone.
+
+    An option whose value is optional (``-r/--resume``) does not consume an
+    option-looking next token, and Click counts ``- item`` as one. Such an
+    option is given its flag value explicitly so ``- item`` stays a prompt.
     """
-    value_opts = {
-        opt: param.nargs
-        for param in command.get_params(ctx)
-        if isinstance(param, click.Option) and not param.is_flag and param.nargs != 0
-        for opt in param.opts + param.secondary_opts
-    }
+    value_opts: dict[str, tuple[int, str | None]] = {}
+    for param in command.get_params(ctx):
+        if not isinstance(param, click.Option) or param.is_flag or param.nargs == 0:
+            continue
+        # Value is optional only for nargs=1; Click's own flag, not public API.
+        optional_value: str | None = None
+        if (
+            param.nargs == 1
+            and getattr(param, "_flag_needs_value", False)
+            and isinstance(param.flag_value, str)
+            and not param.flag_value.startswith("-")
+        ):
+            optional_value = param.flag_value
+        for opt in param.opts + param.secondary_opts:
+            value_opts[opt] = (param.nargs, optional_value)
+
+    prefix = _unused_placeholder_prefix(args)
     restore: dict[str, str] = {}
     protected: list[str] = []
     pending_values = 0
+    pending_default: str | None = None  # flag value of a pending optional option
     end_options = False
+
+    def _arm(opt: str, *, attached: bool) -> None:
+        nonlocal pending_values, pending_default
+        nargs, default = value_opts.get(opt, (0, None))
+        if attached:
+            pending_values = max(0, nargs - 1)
+        elif default is None:
+            pending_values = nargs
+        else:
+            pending_default = default
+
     for arg in args:
+        if pending_default is not None:
+            default, pending_default = pending_default, None
+            if _is_dash_text(arg):
+                # Click would skip the option-looking value: supply it.
+                protected.append(default)
+            elif not arg.startswith("-") or len(arg) == 1:
+                # Consumed as the value, however it is spelled.
+                protected.append(arg)
+                continue
         if pending_values:
             # Values are opaque, even when they spell another option name.
             pending_values -= 1
@@ -73,18 +118,18 @@ def parse_args_keeping_dash_text(
         elif arg == "--":
             end_options = True
         elif _is_dash_text(arg):
-            placeholder = _DASH_TEXT_PLACEHOLDER.format(len(restore))
+            placeholder = f"{prefix}{len(restore)}"
             restore[placeholder] = arg
             arg = placeholder
         elif arg.startswith("--"):
             name, sep, _ = arg.partition("=")
-            pending_values = max(0, value_opts.get(name, 0) - bool(sep))
+            _arm(name, attached=bool(sep))
         elif arg.startswith("-"):
             # Click consumes a short-option cluster left to right. The first
             # value-taking option uses the remainder, or the following token.
             for index, char in enumerate(arg[1:], start=1):
-                if nargs := value_opts.get(f"-{char}"):
-                    pending_values = nargs - (index < len(arg) - 1)
+                if f"-{char}" in value_opts:
+                    _arm(f"-{char}", attached=index < len(arg) - 1)
                     break
         protected.append(arg)
     if not restore:
