@@ -116,7 +116,10 @@ def test_init_template_replaces_symlink_instead_of_writing_through(
     outside.write_text("keep me\n")
     target = tmp_path / "proj"
     target.mkdir()
-    (target / "README.md").symlink_to(outside)
+    try:
+        (target / "README.md").symlink_to(outside)
+    except OSError as exc:
+        pytest.skip(f"Symlinks unavailable: {exc}")
 
     r = CliRunner().invoke(
         cmd_init.main, [str(target), "--template", "org/tmpl", "--force"]
