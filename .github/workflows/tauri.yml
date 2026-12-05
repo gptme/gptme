@@ -39,6 +39,7 @@ jobs:
   validate-macos-recovery:
     if: inputs.macos_only
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     env:
       TAG: ${{ inputs.tag }}
     steps:
