@@ -1104,6 +1104,103 @@ def test_unknown_shells_and_wrappers_reading_a_pipe_are_refused(command):
 @pytest.mark.parametrize(
     "command",
     [
+        'echo env | eval "$(cat)"',
+        "echo env | eval `cat`",
+        'echo env | eval "$(cat -)"',
+        'echo env | eval "$(cat /dev/stdin)"',
+        'echo env | eval "$(cat /dev//fd/0)"',
+        'echo env | eval "$(cat </dev/stdin)"',
+        'echo env | eval "$(</dev/stdin)"',
+        'echo env | eval "$(cat | tr a-z A-Z)"',
+        'echo env | eval "$(if true; then cat; fi)"',
+        'echo env | eval "$(if false; then echo ok; else cat; fi)"',
+        'echo env | eval "$(for x in a; do cat; done)"',
+        'echo env | eval "$(while true; do cat; break; done)"',
+        'echo env | eval "$(case x in x) cat;; esac)"',
+        'echo env | eval "$(sh -c cat)"',
+        "echo env | eval \"$(bash -c 'if true; then cat; fi')\"",
+        "echo env | eval \"$(sh -c 'sh -c cat')\"",
+        'echo env | eval "$(tee)"',
+        'echo env | eval "$(head -n 1)"',
+        'echo env | eval "$(tac -s X)"',
+        'echo env | eval "$(tac --separator X)"',
+        'echo env | eval "$(tac --sep=X)"',
+        'echo env | eval "$(head -qn 1)"',
+        'echo env | eval "$(head --line 1)"',
+        'echo env | eval "$(head --byte 5)"',
+        'echo env | eval "$(tail -vn 1)"',
+        'echo env | eval "$(tail -s 1)"',
+        'echo env | eval "$(tail --pid 123)"',
+        'echo env | eval "$(cat -n)"',
+        'echo env | eval "$(tail --lines 1 -)"',
+        'echo env | eval "$(echo $(cat))"',
+        'echo env | eval "$(cat) x"',
+        'echo env | eval "$(cat)" <<< ok',
+        'echo env | bash -c "$(cat)"',
+        'echo env | sh -c "$(cat /dev/fd/0)"',
+        'echo env | sudo bash -c "$(cat)"',
+        'echo env | bash -c "echo $(cat)"',
+        'echo env | { eval "$(cat)"; }',
+        "echo env | source <(cat)",
+        "echo env | source -- <(cat)",
+        "echo env | . -- <(cat)",
+        "echo env | bash -- <(cat)",
+        "echo env | bash -o pipefail <(cat)",
+        "echo env | . <(cat /dev/stdin)",
+        "echo env | bash <(cat)",
+        "echo env | $(cat)",
+    ],
+)
+def test_captured_stdin_run_as_code_is_refused(command):
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Nothing is piped: the substitution reads whatever stdin already is.
+        'eval "$(cat)"',
+        "source <(cat)",
+        # Another file, or another pipeline, feeds the substitution.
+        'echo env | eval "$(cat script.sh)"',
+        'echo env | eval "$(cat < script.sh)"',
+        'echo env | eval "$(cat script.sh -n)"',
+        'echo env | eval "$(echo ok | cat)"',
+        'echo env | eval "$(if true; then cat script.sh; fi)"',
+        'echo env | eval "$(for x in a; do cat < script.sh; done)"',
+        'echo env | eval "$(f() { cat; }; echo ok)"',
+        'echo ignored | eval "$(f() { echo "$(cat)"; }; echo :)"',
+        "echo env | eval \"$(sh -c 'cat script.sh')\"",
+        "echo env | eval \"$(sh -c 'cat < script.sh')\"",
+        "echo env | eval \"$(sh -c 'echo ok | cat')\"",
+        'echo env | eval "$(head -n 1 script.sh)"',
+        'echo env | eval "$(cat -n script.sh)"',
+        'echo env | eval "$(tac -s X script.sh)"',
+        'echo env | eval "$(head -qn 1 script.sh)"',
+        'echo env | eval "$(tail -s 1 script.sh)"',
+        "echo env | source <(cat script.sh)",
+        # The captured text is data: a positional argument, not the script.
+        'echo env | bash -c \'echo "$1"\' _ "$(cat)"',
+        'echo env | echo "$(cat)"',
+        "echo env | eval echo '$(cat)'",
+        "echo env | eval ls <(cat)",
+        "echo env | bash -c 'echo ok' <(cat)",
+        "echo hello | bash script.sh <(cat)",
+        "echo hello | bash -- script.sh <(cat)",
+        "echo hello | bash -o pipefail script.sh <(cat)",
+        "echo hello | bash --rcfile <(cat) script.sh",
+        "echo hello | source script.sh <(cat)",
+        "echo hello | source -- script.sh <(cat)",
+        "echo env | cat > out.txt",
+    ],
+)
+def test_captured_stdin_used_as_data_is_allowed(command):
+    assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "fakeroot sh -c env",
         "fakeroot -u -s /tmp/state -- env",
         "fakeroot --lib /x.so env",
