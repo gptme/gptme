@@ -19,7 +19,23 @@ REASON = (
 )
 # Utilities that copy their standard input to their output. `tee` always does.
 _COPIERS = frozenset({"cat", "tac", "head", "tail", "tee"})
-_COPIER_VALUE_OPTIONS = frozenset({"-n", "-c", "--lines", "--bytes"})
+# Per-reader getopt tables: cat -n is a flag, but head/tail -n take a value.
+_COPIER_OPTIONS = {
+    "cat": (
+        "AbBenstTuvET",
+        "",
+        "show-all number-nonblank show-ends number squeeze-blank show-tabs show-nonprinting",
+        "",
+    ),
+    "tac": ("br", "s", "before regex", "separator"),
+    "head": ("qvz", "cn", "quiet silent verbose zero-terminated", "bytes lines"),
+    "tail": (
+        "Ffqvz",
+        "cns",
+        "retry quiet silent verbose zero-terminated",
+        "bytes lines pid sleep-interval max-unchanged-stats",
+    ),
+}
 # A command substitution is replaced by text; `<(cat)` by the name of a file
 # whose content is the piped text.
 _TEXT = b"GPTME_RUNNER_INPUT"
@@ -28,24 +44,32 @@ _FILE = b"GPTME_STDIN_FILE"
 
 def _copies_stdin(words: list[str]) -> bool:
     """True for `cat`, `head -n1`, `tail -`... that print the stdin they were given."""
-    from ._credential_output import _is_stdin_operand, _unwrap
+    from ._credential_output import _is_stdin_operand, _parse_options, _unwrap
 
     words = _unwrap(words)
     if not words or PurePosixPath(words[0]).name not in _COPIERS:
         return False
-    if PurePosixPath(words[0]).name == "tee":
+    name = PurePosixPath(words[0]).name
+    if name == "tee":
         return True  # file operands only add copies
-    operands: list[str] = []
-    skip_value = options_ended = False
-    for arg in words[1:]:
-        if skip_value:
-            skip_value = False
-        elif options_ended or arg == "-" or not arg.startswith("-"):
-            operands.append(arg)
-        elif arg == "--":
-            options_ended = True
-        else:
-            skip_value = arg in _COPIER_VALUE_OPTIONS
+    flags, values, long_flags, long_values = _COPIER_OPTIONS[name]
+    parsed = _parse_options(
+        words[1:],
+        short_flags=flags,
+        short_values=values,
+        long_flags=frozenset(f"--{flag}" for flag in long_flags.split())
+        | {"--help", "--version"},
+        long_values=frozenset(f"--{value}" for value in long_values.split()),
+        short_optional="f" if name == "tail" else "",
+        long_optional=frozenset({"--follow"}) if name == "tail" else frozenset(),
+        abbreviate=True,
+        permute=True,
+    )
+    if parsed is None:
+        return True  # Unknown options may consume a word: do not guess a file.
+    options, operands = parsed
+    if any(option in {"--help", "--version"} for option, _ in options):
+        return False
     return not operands or any(a == "-" or _is_stdin_operand(a) for a in operands)
 
 
@@ -148,10 +172,20 @@ def _is_code(words: list[str]) -> bool:
     name, args = PurePosixPath(words[0]).name, words[1:]
     file_marker = _FILE.decode()
     if words[0] in {"source", "."}:
+        if args[:1] == ["--"]:
+            args = args[1:]
         return bool(args) and args[0] == file_marker
-    if name in _SHELLS:
-        # A script file holding the piped text; `-c` takes it as a positional.
-        return file_marker in args and not _shell_options(name, args)[1]
+    if name in _SHELLS and file_marker in args:
+        # Reuse the shell's operand parser: only replacing the actual script
+        # operand with /dev/stdin changes it to a stdin-code invocation. A
+        # positional argument or option value must not be mistaken for code.
+        _, scripts, stdin_code = _shell_options(name, args)
+        replaced = ["/dev/stdin" if arg == file_marker else arg for arg in args]
+        return (
+            not scripts
+            and stdin_code is False
+            and _shell_options(name, replaced)[2] is True
+        )
     return False
 
 
