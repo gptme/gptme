@@ -153,6 +153,23 @@ move a lesson into memory, copy its body into an entry (typically
 memory into a curated lesson, do the reverse. Remove the original either way,
 so the rule has one home.
 
+Retired memory plugins
+----------------------
+
+Two experimental memory add-ons in gptme-contrib were removed in favour of the
+built-in memory described below:
+
+- ``gptme-cc-memory``: hook-injected typed memory for Claude Code. Use the
+  Claude Code hook under :ref:`memory-triggered-matching` and
+  ``gptme-util memory recall`` instead; the entry format is the same.
+- ``gptme-user-memories``: a ``SESSION_END`` plugin that wrote facts about the
+  user to ``~/.config/gptme/user-memories/facts.md``. Save such facts with
+  ``gptme-util memory save NAME DESCRIPTION --type user --scope user`` to keep
+  them user-wide. The ``memory`` tool with ``scope="user"`` also saves user-wide
+  entries, but with type ``general`` rather than ``user``. An existing
+  ``facts.md`` still works as a plain ``[prompt] files`` entry; remove the plugin
+  from ``[plugins]``.
+
 Cross-harness memory
 --------------------
 

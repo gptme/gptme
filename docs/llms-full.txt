@@ -12843,6 +12843,23 @@ move a lesson into memory, copy its body into an entry (typically
 memory into a curated lesson, do the reverse. Remove the original either way,
 so the rule has one home.
 
+Retired memory plugins
+----------------------
+
+Two experimental memory add-ons in gptme-contrib were removed in favour of the
+built-in memory described below:
+
+- ``gptme-cc-memory``: hook-injected typed memory for Claude Code. Use the
+  Claude Code hook under :ref:`memory-triggered-matching` and
+  ``gptme-util memory recall`` instead; the entry format is the same.
+- ``gptme-user-memories``: a ``SESSION_END`` plugin that wrote facts about the
+  user to ``~/.config/gptme/user-memories/facts.md``. Save such facts with
+  ``gptme-util memory save NAME DESCRIPTION --type user --scope user`` to keep
+  them user-wide. The ``memory`` tool with ``scope="user"`` also saves user-wide
+  entries, but with type ``general`` rather than ``user``. An existing
+  ``facts.md`` still works as a plain ``[prompt] files`` entry; remove the plugin
+  from ``[plugins]``.
+
 Cross-harness memory
 --------------------
 
@@ -21685,7 +21702,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 320,681 source lines · 458,452 test lines · generated 2026-12-06T03:42:02+00:00
+Profile: **monorepo** · 320,681 source lines · 458,452 test lines · generated 2026-12-06T13:26:26+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21704,9 +21721,9 @@ Counts exclude prose and configuration files.
 | 2,602 | `gptme/tools/shell_background.py` | Tools | 26 |
 | 2,435 | `gptme/acp/agent.py` | Core | 12 |
 | 2,409 | `gptme/cli/doctor.py` | Core | 12 |
-| 2,356 | `gptme/logmanager/manager.py` | Core | 32 |
+| 2,356 | `gptme/logmanager/manager.py` | Core | 31 |
 | 2,254 | `gptme/tools/subagent/execution.py` | Tools | 31 |
-| 2,224 | `gptme/cli/util.py` | Core | 21 |
+| 2,224 | `gptme/cli/util.py` | Core | 20 |
 | 2,223 | `gptme/llm/llm_anthropic.py` | LLM | 28 |
 
 # Over threshold
@@ -21725,14 +21742,14 @@ Counts exclude prose and configuration files.
 | 23718 | 3,497 | 45 | `gptme/llm/llm_openai.py` |
 | 17772 | 2,962 | 35 | `gptme/tools/subagent/api.py` |
 | 15069 | 3,142 | 22 | `webui/src/utils/api.ts` |
-| 13534 | 2,356 | 32 | `gptme/logmanager/manager.py` |
 | 13520 | 2,602 | 26 | `gptme/tools/shell_background.py` |
+| 13328 | 2,356 | 31 | `gptme/logmanager/manager.py` |
 | 12751 | 2,254 | 31 | `gptme/tools/subagent/execution.py` |
 | 12224 | 1,909 | 40 | `gptme/chat.py` |
 | 11971 | 2,223 | 28 | `gptme/llm/llm_anthropic.py` |
 | 11322 | 1,813 | 38 | `gptme/server/api_v2_sessions.py` |
 | 11114 | 1,906 | 33 | `gptme/cli/main.py` |
-| 10431 | 2,224 | 21 | `gptme/cli/util.py` |
+| 10345 | 1,921 | 28 | `gptme/tools/mcp_adapter.py` |
 
 # By group
 
@@ -21747,7 +21764,7 @@ Counts exclude prose and configuration files.
 | scripts | 9,166 | 0 | 0% | 2026-12-02 |
 | site | 3,238 | 130 | 4% | 2026-12-01 |
 | Desktop | 3,232 | 267 | 8% | 2026-12-01 |
-| docs | 475 | 0 | 0% | 2026-12-05 |
+| docs | 475 | 0 | 0% | 2026-12-06 |
 | .github | 88 | 0 | 0% | 2026-12-05 |
 | Tests | 0 | 400,768 | 100% | 2026-12-06 |
 
@@ -21762,7 +21779,7 @@ Counts exclude prose and configuration files.
 | 2026-W46 | b4420fea79 | 284,215 | 365,853 | `gptme/tui/app.py` (5,447) |
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
-| 2026-W49 | 890ede5bf6 | 320,681 | 458,452 | `gptme/tui/app.py` (5,905) |
+| 2026-W49 | e051a204fc | 320,681 | 458,452 | `gptme/tui/app.py` (5,905) |
 
 
    :parser: myst_parser.parsers.docutils_

@@ -649,6 +649,7 @@
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#memory-lessons-or-skills">Memory, lessons, or skills?</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#migrating-from-the-knowledge-base">Migrating from the knowledge base</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#retired-memory-plugins">Retired memory plugins</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#cross-harness-memory">Cross-harness memory</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#inspect-and-write-memory">Inspect and write memory</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#choosing-scope-in-the-memory-tool">Choosing scope in the memory tool</a></li>
@@ -824,6 +825,23 @@ move a lesson into memory, copy its body into an entry (typically
 <code class="docutils literal notranslate"><span class="pre">type:</span> <span class="pre">feedback</span></code>) and turn <code class="docutils literal notranslate"><span class="pre">match.keywords</span></code> into <code class="docutils literal notranslate"><span class="pre">keywords</span></code>; to promote a
 memory into a curated lesson, do the reverse. Remove the original either way,
 so the rule has one home.</p>
+</section>
+<section id="retired-memory-plugins">
+<h2>Retired memory plugins<a class="headerlink" href="#retired-memory-plugins" title="Link to this heading">#</a></h2>
+<p>Two experimental memory add-ons in gptme-contrib were removed in favour of the
+built-in memory described below:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">gptme-cc-memory</span></code>: hook-injected typed memory for Claude Code. Use the
+Claude Code hook under <a class="reference internal" href="#memory-triggered-matching"><span class="std std-ref">Triggered matching</span></a> and
+<code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">memory</span> <span class="pre">recall</span></code> instead; the entry format is the same.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">gptme-user-memories</span></code>: a <code class="docutils literal notranslate"><span class="pre">SESSION_END</span></code> plugin that wrote facts about the
+user to <code class="docutils literal notranslate"><span class="pre">~/.config/gptme/user-memories/facts.md</span></code>. Save such facts with
+<code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">memory</span> <span class="pre">save</span> <span class="pre">NAME</span> <span class="pre">DESCRIPTION</span> <span class="pre">--type</span> <span class="pre">user</span> <span class="pre">--scope</span> <span class="pre">user</span></code> to keep
+them user-wide. The <code class="docutils literal notranslate"><span class="pre">memory</span></code> tool with <code class="docutils literal notranslate"><span class="pre">scope=&quot;user&quot;</span></code> also saves user-wide
+entries, but with type <code class="docutils literal notranslate"><span class="pre">general</span></code> rather than <code class="docutils literal notranslate"><span class="pre">user</span></code>. An existing
+<code class="docutils literal notranslate"><span class="pre">facts.md</span></code> still works as a plain <code class="docutils literal notranslate"><span class="pre">[prompt]</span> <span class="pre">files</span></code> entry; remove the plugin
+from <code class="docutils literal notranslate"><span class="pre">[plugins]</span></code>.</p></li>
+</ul>
 </section>
 <section id="cross-harness-memory">
 <h2>Cross-harness memory<a class="headerlink" href="#cross-harness-memory" title="Link to this heading">#</a></h2>
@@ -1252,6 +1270,7 @@ instead. Invalid JSON, a non-object, or a reserved key fails before writing.</p>
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#memory-lessons-or-skills">Memory, lessons, or skills?</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#migrating-from-the-knowledge-base">Migrating from the knowledge base</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#retired-memory-plugins">Retired memory plugins</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#cross-harness-memory">Cross-harness memory</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#inspect-and-write-memory">Inspect and write memory</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#choosing-scope-in-the-memory-tool">Choosing scope in the memory tool</a></li>
