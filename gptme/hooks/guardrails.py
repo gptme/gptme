@@ -372,8 +372,14 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
         split = re.findall(r"[;&|<>()]+|[^\s;&|<>()]+", cmd)
         tokens = [*cmd.split(), ";", *split]
 
+    previous = ""
     for operand, is_operand in _shell_words(tokens):
         token = operand.strip("'\"")
+        # An option word without `=` may take the next word as its value.
+        after_option, previous = (
+            previous.startswith("-") and "=" not in previous and previous != "--",
+            token,
+        )
         # Option flags: check a value carried after '='
         # (`python script.py --aws_key=~/.aws/credentials`).
         if token.startswith("-"):
@@ -386,6 +392,11 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
                     return linked
             # After `--` or a redirect, a leading dash is part of a file name.
             if not is_operand:
+                # A separate option value can name a file
+                # (`openssl base64 -in -notes`). `ls -notes` is a flag
+                # cluster, so only a word after an option is checked.
+                if after_option and _links_to_secret(operand, workspace):
+                    return operand
                 continue
         # A bare name can be a link too (`cat notes.txt`), so check links
         # before the path-shape heuristic below.

@@ -190,6 +190,33 @@ def test_dash_named_operands_after_separator(secret_tree: Path, command: str) ->
 @pytest.mark.parametrize(
     "command",
     [
+        "openssl base64 -in -notes",
+        "xargs -a -notes",
+        "ssh -F -notes host",
+    ],
+)
+def test_dash_named_link_as_option_value(secret_tree: Path, command: str) -> None:
+    """A dash-named link passed as a separate option value is still a file."""
+    (secret_tree / "-notes").symlink_to(".env")
+    assert _find_secret_path_in_cmd(command) == "-notes"
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["ls -la", "grep -r foo .", "cat -n README.md", "openssl base64 -in README.md"],
+)
+def test_flags_stay_allowed_beside_a_dash_named_link(
+    secret_tree: Path, command: str
+) -> None:
+    """Ordinary flags are not links, so a dash-named link elsewhere is not hit."""
+    (secret_tree / "-notes").symlink_to(".env")
+    (secret_tree / "README.md").write_text("synthetic readme\n")
+    assert _find_secret_path_in_cmd(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "cat --",
         "cat -- README.md",
         "head -n 1 -- pyproject.toml",
