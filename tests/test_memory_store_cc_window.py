@@ -24,6 +24,39 @@ class TestLegacyIndexClaudeCodeWindow:
         MemoryStore([MemoryRoot("explicit", root)]).save("late-fact", "Late")
         assert "late-fact.md" in index.read_text().splitlines()[-1]
 
+    @pytest.mark.parametrize("trailing_newline", [True, False])
+    @pytest.mark.parametrize(
+        ("existing", "expected_position"),
+        [
+            # 199 existing lines: appending makes the new pointer line 200, the
+            # last line Claude Code loads.
+            (199, 199),
+            # 200 existing lines: appending would be line 201, so it is inserted
+            # at the top of the pointer list (index 2 after title + blank).
+            (200, 2),
+        ],
+    )
+    def test_200_line_cutoff(
+        self, tmp_path, existing, expected_position, trailing_newline
+    ):
+        root = tmp_path / "mem"
+        old = [f"- [old-{i}](old-{i}.md) — old {i}" for i in range(existing - 2)]
+        lines = ["# Persistent Memory", "", *old]
+        assert len(lines) == existing
+        root.mkdir(parents=True)
+        index = root / "MEMORY.md"
+        index.write_text(
+            "\n".join(lines) + ("\n" if trailing_newline else ""), encoding="utf-8"
+        )
+
+        MemoryStore([MemoryRoot("explicit", root)]).save("late-fact", "Late")
+
+        saved = index.read_text().splitlines()
+        position = next(i for i, line in enumerate(saved) if "late-fact.md" in line)
+        assert position == expected_position
+        assert position < 200  # inside Claude Code's always-on window
+        assert [line for line in saved if "late-fact.md" not in line] == lines
+
     def test_long_index_inserts_at_top_of_pointer_list(self, tmp_path):
         root = tmp_path / "mem"
         old = [f"- [old-{i}](old-{i}.md) — old {i}" for i in range(250)]
