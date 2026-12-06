@@ -3,6 +3,8 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from gptme.prompts import get_prompt
 
 
@@ -157,6 +159,64 @@ exclude = ["notes.md"]
         _loaded_agent_files_var.reset(token)
 
     assert _message_mentions(msgs, str(notes.resolve())) == 1
+
+
+@pytest.mark.parametrize("context_source", ["user", "agent"])
+def test_get_prompt_project_instruction_precedes_earlier_context_attachment(
+    tmp_path, monkeypatch, requires_symlinks, context_source
+):
+    """A context attachment must not consume a later project's instruction target."""
+    from gptme.prompts import _loaded_agent_files_var
+    from gptme.prompts.workspace import _HASH_PREFIX, _content_hash
+
+    home = tmp_path / "home"
+    agent = home / "agent"
+    project = home / "project"
+    agent.mkdir(parents=True)
+    project.mkdir()
+    rules = agent / "rules.md"
+    rules.write_text("# project directive, not selected context\n")
+    (project / "AGENTS.md").symlink_to(rules)
+    if context_source == "agent":
+        (agent / "gptme.toml").write_text('[prompt]\nfiles = ["rules.md"]\n')
+    # Explicit user consent makes this external instruction symlink loadable.
+    monkeypatch.setattr("gptme.prompts.workspace.Path.home", lambda: home)
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.config_path",
+        str(home / ".config" / "gptme" / "config.toml"),
+    )
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.get_config",
+        lambda: SimpleNamespace(
+            user=SimpleNamespace(prompt=SimpleNamespace(files=[str(rules)]))
+        ),
+    )
+
+    token = _loaded_agent_files_var.set(set())
+    try:
+        msgs = get_prompt(
+            [],
+            prompt="full",
+            workspace=project,
+            agent_path=agent,
+            include_user_context=True,
+            include_examples=False,
+        )
+        loaded = _loaded_agent_files_var.get()
+        assert loaded is not None
+        assert str(rules.resolve()) in loaded
+        assert f"{_HASH_PREFIX}{_content_hash(rules.read_text())}" in loaded
+    finally:
+        _loaded_agent_files_var.reset(token)
+
+    instructions = [msg for msg in msgs if "## Agent Instructions" in msg.content]
+    assert sum(rules.read_text() in msg.content for msg in instructions) == 1
+    assert not any(rules in msg.files for msg in msgs)
+    assert any(
+        msg.metadata
+        and str(rules.resolve()) in msg.metadata.get("startup_agent_instructions", {})
+        for msg in instructions
+    )
 
 
 def test_get_prompt_dot_agent_path_is_same_workspace(tmp_path, monkeypatch):

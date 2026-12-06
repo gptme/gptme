@@ -351,6 +351,25 @@ def _build_prompt_sections(
         and workspace
         and not _same_resolved_path(workspace, agent_path)
     )
+    # A project's instruction target may also be selected as ordinary context
+    # by the agent config or user prompt files. Reserve it for the project walk
+    # so the earlier attachment cannot strip its directive framing and metadata.
+    project_instruction_paths: set[str] = set()
+    if (
+        include_agent_config
+        and distinct_workspace
+        and include_user_context
+        and workspace is not None
+    ):
+        project_instruction_paths = {
+            str(path.resolve())
+            for path in find_agent_files_in_tree(
+                workspace,
+                checkout=_checkout_for_workspace(checkout_trust, workspace)
+                if checkout_trust is not None
+                else _trusted_checkout(workspace),
+            )
+        }
     if include_agent_config:
         cacheable_sections.append(
             (
@@ -365,6 +384,7 @@ def _build_prompt_sections(
                         include_runtime_context=False,
                         checkout_trust=checkout_trust,
                         seen_paths=loaded_paths,
+                        reserved_instruction_paths=project_instruction_paths,
                     )
                 ),
             )
@@ -588,7 +608,9 @@ from .templates import (
 )
 from .workspace import (
     _capture_checkout_trust,
+    _checkout_for_workspace,
     _recorded_checkout_trust,
+    _trusted_checkout,
     find_agent_files_in_tree,
     prompt_workspace,
     prompt_workspace_runtime,

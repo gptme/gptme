@@ -696,6 +696,7 @@ def prompt_workspace(
     *,
     checkout_trust: dict[str, CheckoutTrustMetadata] | None = None,
     seen_paths: set[str] | None = None,
+    reserved_instruction_paths: set[str] | None = None,
 ) -> Generator[Message, None, None]:
     """Generate the workspace context prompt.
 
@@ -705,6 +706,8 @@ def prompt_workspace(
 
     Pass a shared ``seen_paths`` set when assembling agent and project
     workspaces in one prompt so user-level files are attached once.
+    ``reserved_instruction_paths`` defers context attachments that a later
+    workspace will load as instructions; it never suppresses instruction loading.
     """
     # TODO: update this prompt if the files change
     sections = []
@@ -733,6 +736,7 @@ def prompt_workspace(
     context_files: list[Path] = []  # Regular context files (README, etc.)
     if seen_paths is None:
         seen_paths = set()
+    context_exclude = reserved_instruction_paths or set()
     configured_paths: dict[Path, list[Path]] = {}
     workspace_resolved = workspace.resolve()
     config_dir = Path(config_path).expanduser().resolve().parent
@@ -833,7 +837,7 @@ def prompt_workspace(
                         _configured_locations(f)
                     )
                     # Skip if already loaded (e.g., from agent files)
-                    if resolved not in seen_paths:
+                    if resolved not in seen_paths and resolved not in context_exclude:
                         context_files.append(f)
                         seen_paths.add(resolved)
                 except ValueError:
@@ -863,7 +867,7 @@ def prompt_workspace(
             # the same content as an earlier entry are still tracked — their
             # configured paths matter for the foreign-workspace exemption.
             configured_paths.setdefault(p, []).extend(_configured_locations(configured))
-            if rp not in seen_paths:
+            if rp not in seen_paths and rp not in context_exclude:
                 context_files.append(p)
                 seen_paths.add(rp)
 
