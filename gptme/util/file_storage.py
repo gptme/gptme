@@ -123,6 +123,10 @@ def read_stored_content(logdir: Path, file_hash: str, suffix: str = "") -> str |
         return None
 
     try:
-        return stored_path.read_text()
+        # Stored attachments are UTF-8 because that is how conversation text
+        # reaches this module. Path.read_text() without an encoding would use
+        # the machine locale (cp936 on a Chinese Windows box), which mangles
+        # that content instead of failing, so the caller sees a silent mess.
+        return stored_path.read_text(encoding="utf-8")
     except (UnicodeDecodeError, OSError):
         return None
