@@ -3239,6 +3239,37 @@ def test_select_logdir(tmp_path, monkeypatch):
         select("random", "")
 
 
+def test_select_logdir_validates_name(tmp_path, monkeypatch):
+    """--name can't create a directory outside the logs dir; existing chats open."""
+    import click
+
+    from gptme.tui import main as tui_main
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    monkeypatch.setattr(tui_main, "get_logs_dir", lambda: logs)
+    select = tui_main._select_logdir
+
+    for bad in ("../escaped", "a/b", "..", "."):
+        with pytest.raises(click.UsageError, match="Invalid --name"):
+            select(bad, None)
+        with pytest.raises(click.UsageError, match="Invalid conversation name"):
+            select("random", bad)
+    assert not (tmp_path / "escaped").exists()
+    assert sorted(p.name for p in logs.iterdir()) == []
+
+    # a new chat still gets created under the naming rule
+    assert select("my-chat", None) == logs / "my-chat"
+    assert (logs / "my-chat").is_dir()
+    # names older TUI versions created stay openable, but aren't created anew
+    for legacy in ("\U0001f469\u200d\U0001f4bb", "draft..notes"):
+        with pytest.raises(click.UsageError, match="Invalid --name"):
+            select(legacy, None)
+        _make_conv(logs, legacy)
+        assert select(legacy, None) == logs / legacy
+        assert select("random", legacy) == logs / legacy
+
+
 @pytest.mark.asyncio
 async def test_paste_placeholder_normalizes_line_endings(tmp_path):
     """Collapsed pastes submit LF line breaks, like TextArea's own insert."""
