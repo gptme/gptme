@@ -104,7 +104,20 @@ def _statement_copies_stdin(node: "Node") -> bool:
         return bool(node.named_children) and _statement_copies_stdin(
             node.named_children[0]
         )
-    if node.type in {"list", "subshell", "compound_statement"}:
+    if node.type in {
+        "list",
+        "subshell",
+        "compound_statement",
+        "if_statement",
+        "elif_clause",
+        "else_clause",
+        "for_statement",
+        "c_style_for_statement",
+        "while_statement",
+        "do_group",
+        "case_statement",
+        "case_item",
+    }:
         return any(_statement_copies_stdin(c) for c in node.named_children)
     return False
 
