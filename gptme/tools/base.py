@@ -1689,7 +1689,8 @@ class ToolUse:
                 or (
                     len(self.args) == 1
                     and any(
-                        tok in ("--scope", "--type") for tok in self.args[0].split()
+                        tok.lstrip("\"'") in ("--scope", "--type")
+                        for tok in self.args[0].split()
                     )
                 )
             )

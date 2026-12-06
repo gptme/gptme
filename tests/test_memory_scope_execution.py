@@ -171,6 +171,8 @@ def test_native_confirmation_hook_sees_frozen_destination_on_edit(
         "deployment --type user",
         "--type user",
         "--scope user",
+        "guide '--scope user' usage",
+        'guide "--type user" usage',
         "release --dry-run checklist",
         "release --no-verify",
         "fix -- don't use pip",
