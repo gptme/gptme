@@ -163,7 +163,20 @@ def test_native_confirmation_hook_sees_frozen_destination_on_edit(
 
 
 @pytest.mark.parametrize(
-    "name", ["My Cool Fact", "Erik's preference", "deployment --scope user"]
+    "name",
+    [
+        "My Cool Fact",
+        "Erik's preference",
+        "deployment --scope user",
+        "deployment --type user",
+        "--type user",
+        "--scope user",
+        "guide '--scope user' usage",
+        'guide "--type user" usage',
+        "release --dry-run checklist",
+        "release --no-verify",
+        "fix -- don't use pip",
+    ],
 )
 def test_legacy_xml_name_round_trip(tmp_path, monkeypatch, name):
     from gptme.memory import slugify
@@ -171,11 +184,37 @@ def test_legacy_xml_name_round_trip(tmp_path, monkeypatch, name):
     monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path))
     xml = ToolUse("memory", [name], "Summary.").to_output("xml")
     call = list(ToolUse._iter_from_xml_etree(xml))[0]
+    assert call._to_params() == {"name": name, "content": "Summary."}
     with patch(
         "gptme.hooks.get_confirmation", return_value=ConfirmationResult.confirm()
     ):
         messages = list(call.execute())
     assert (tmp_path / f"{slugify(name)}.md").is_file(), [m.content for m in messages]
+
+
+@pytest.mark.parametrize("parser", ["_iter_from_xml_lxml", "_iter_from_xml_etree"])
+@pytest.mark.parametrize(
+    "name",
+    ["release --dry-run checklist", "release --no-verify", "fix -- don't use pip"],
+)
+def test_xml_unrelated_flags_remain_literal_names(tmp_path, monkeypatch, parser, name):
+    from xml.sax.saxutils import quoteattr
+
+    from gptme.memory import slugify
+
+    if parser.endswith("_lxml"):
+        pytest.importorskip("lxml")
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path))
+    xml = f"<tool-use><memory args={quoteattr(name)}>Summary.</memory></tool-use>"
+    call = list(getattr(ToolUse, parser)(xml))[0]
+    assert call._to_params() == {"name": name, "content": "Summary."}
+    with patch(
+        "gptme.hooks.get_confirmation", return_value=ConfirmationResult.confirm()
+    ):
+        messages = list(call.execute())
+    target = tmp_path / f"{slugify(name)}.md"
+    assert target.is_file(), [m.content for m in messages]
+    assert parse_entry(target).description == "Summary."
 
 
 @pytest.mark.parametrize("name", ["fact", "My Cool Fact", "Erik's preference"])

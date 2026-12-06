@@ -1683,9 +1683,16 @@ class ToolUse:
         if (
             self.tool == "memory"
             and self._format != "xml"
+            and self.args
             and (
-                (len(self.args) == 3 and self.args[1] == "--scope")
-                or (len(self.args) == 1 and "--scope" in self.args[0].split())
+                any(a in ("--scope", "--type") for a in self.args)
+                or (
+                    len(self.args) == 1
+                    and any(
+                        tok.lstrip("\"'") in ("--scope", "--type")
+                        for tok in self.args[0].split()
+                    )
+                )
             )
         ):
             # Parsed XML already contains the complete quoted attribute. Quote
@@ -1717,12 +1724,14 @@ class ToolUse:
                 if self.tool == "memory":
                     from .memory import _parse_memory_call
 
-                    name, content, scope, _ = _parse_memory_call(
+                    name, content, scope, type_, _ = _parse_memory_call(
                         self.content, args, None, self._format == "xml"
                     )
                     params = {"name": name, "content": content}
                     if scope is not None:
                         params["scope"] = scope
+                    if type_ is not None:
+                        params["type"] = type_
                     return params
                 # Only append content as a positional parameter if the next
                 # parameter slot is *required*. This prevents display-only

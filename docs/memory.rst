@@ -165,8 +165,10 @@ built-in memory described below:
 - ``gptme-user-memories``: a ``SESSION_END`` plugin that wrote facts about the
   user to ``~/.config/gptme/user-memories/facts.md``. Save such facts with
   ``gptme-util memory save NAME DESCRIPTION --type user --scope user`` to keep
-  them user-wide. The ``memory`` tool with ``scope="user"`` also saves user-wide
-  entries, but with type ``general`` rather than ``user``. An existing
+  them user-wide. The ``memory`` tool with ``scope="user"`` and ``type="user"``
+  saves the same kind of user-wide entry (``--scope user --type user`` in
+  Markdown/XML). Omitting the type preserves an existing entry's type or
+  defaults to ``general`` for a new entry. An existing
   ``facts.md`` still works as a plain ``[prompt] files`` entry; remove the plugin
   from ``[plugins]``.
 
@@ -200,12 +202,14 @@ Choosing scope in the memory tool
 The conversational ``memory`` tool uses the same root selector as the CLI.
 Choose ``scope="user"`` for preferences or feedback that should follow you
 across projects; choose ``project`` for local facts or ``cc`` for the current
-workspace's Claude Code memory directory. The native tool accepts ``name``,
-``content``, and optional ``scope``. In Markdown format:
+workspace's Claude Code memory directory. Pass ``type`` (or ``--type``) so the
+entry is stored as ``user``, ``feedback``, ``project``, ``reference``, or
+``general``. The native tool accepts ``name``, ``content``, optional ``scope``,
+and optional ``type``. In Markdown format:
 
 .. code-block:: text
 
-   ```memory review-in-parallel --scope user
+   ```memory review-in-parallel --scope user --type user
    Check review feedback concurrently with CI rather than blocking on CI alone.
    This preference applies across projects.
    ```
@@ -215,16 +219,16 @@ XML format carries the same shell-quoted arguments in its ``args`` attribute:
 .. code-block:: xml
 
    <tool-use>
-   <memory args="review-in-parallel --scope user">
+   <memory args="review-in-parallel --scope user --type user">
    Check review feedback concurrently with CI rather than blocking on CI alone.
    This preference applies across projects.
    </memory>
    </tool-use>
 
-In XML, ``--scope`` is reserved for scope selection. To save a literal name
-containing that token, quote the entire name inside the attribute, for example
+In XML, ``--scope`` and ``--type`` are reserved. To save a literal name
+containing those tokens, quote the entire name inside the attribute, for example
 ``args="'deployment --scope user'"``. Other unscoped XML names retain their
-whole-attribute behavior; serialized literal names with ``--scope`` are quoted.
+whole-attribute behavior; serialized literal names with flags are quoted.
 
 Available scopes are ``project``, ``cc``, ``agent``, ``user``, and ``explicit``.
 ``project`` requires an existing workspace ``memory/`` directory; ``agent``
