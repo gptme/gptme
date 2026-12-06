@@ -1,0 +1,163 @@
+"""Piped stdin captured by a substitution and then run as shell code.
+
+``echo env | eval "$(cat)"`` is ``echo env | sh`` with extra steps. The
+substitutions that copy the stdin a command inherited are swapped for a marker,
+then the usual runner-input check decides whether the marker became code.
+"""
+
+import shlex
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
+
+REASON = (
+    "Credential output blocked: piped input captured with a substitution "
+    "(`$(cat)`, `<(cat)`) would run as shell code that cannot be checked. "
+    "Pass the command with -c or use a script file."
+)
+# Utilities that copy their standard input to their output. `tee` always does.
+_COPIERS = frozenset({"cat", "tac", "head", "tail", "tee"})
+_COPIER_VALUE_OPTIONS = frozenset({"-n", "-c", "--lines", "--bytes"})
+# A command substitution is replaced by text; `<(cat)` by the name of a file
+# whose content is the piped text.
+_TEXT = b"GPTME_RUNNER_INPUT"
+_FILE = b"GPTME_STDIN_FILE"
+
+
+def _copies_stdin(words: list[str]) -> bool:
+    """True for `cat`, `head -n1`, `tail -`... that print the stdin they were given."""
+    from ._credential_output import _is_stdin_operand, _unwrap
+
+    words = _unwrap(words)
+    if not words or PurePosixPath(words[0]).name not in _COPIERS:
+        return False
+    if PurePosixPath(words[0]).name == "tee":
+        return True  # file operands only add copies
+    operands: list[str] = []
+    skip_value = options_ended = False
+    for arg in words[1:]:
+        if skip_value:
+            skip_value = False
+        elif options_ended or arg == "-" or not arg.startswith("-"):
+            operands.append(arg)
+        elif arg == "--":
+            options_ended = True
+        else:
+            skip_value = arg in _COPIER_VALUE_OPTIONS
+    return not operands or any(a == "-" or _is_stdin_operand(a) for a in operands)
+
+
+def _statement_copies_stdin(node: "Node") -> bool:
+    """Whether a statement in a substitution prints the stdin it inherited."""
+    from ._credential_output import (
+        _command_words_only,
+        _is_stdin_operand,
+        _stdin_after,
+        _unquoted,
+        _words,
+    )
+
+    if node.type == "command":
+        return _copies_stdin(_command_words_only(_words(node)))
+    if node.type == "file_redirect":  # `$(</dev/stdin)`
+        targets = [c for c in node.named_children if c.type != "file_descriptor"]
+        return (
+            any(c.type == "<" for c in node.children)
+            and bool(targets)
+            and _is_stdin_operand(_unquoted(targets[0]))
+        )
+    if node.type == "redirected_statement":
+        body = node.child_by_field_name("body")
+        redirects = [c for c in node.named_children if c.type.endswith("_redirect")]
+        return (
+            body is not None
+            and _stdin_after(redirects, True)
+            and _statement_copies_stdin(body)
+        )
+    if node.type == "pipeline":  # later stages read the earlier ones
+        return bool(node.named_children) and _statement_copies_stdin(
+            node.named_children[0]
+        )
+    if node.type in {"list", "subshell", "compound_statement"}:
+        return any(_statement_copies_stdin(c) for c in node.named_children)
+    return False
+
+
+def _captured(node: "Node") -> list[tuple[int, int, bytes]]:
+    """Substitutions in a command that capture the stdin the command inherited."""
+    found: list[tuple[int, int, bytes]] = []
+    pending = list(node.named_children)
+    while pending:
+        child = pending.pop()
+        is_text = child.type == "command_substitution"
+        if (
+            is_text
+            or (child.type == "process_substitution" and child.children[0].type == "<(")
+        ) and any(_statement_copies_stdin(c) for c in child.named_children):
+            found.append(
+                (child.start_byte, child.end_byte, _TEXT if is_text else _FILE)
+            )
+            continue
+        pending.extend(child.named_children)
+    return found
+
+
+def _words_with_markers(
+    node: "Node", captured: list[tuple[int, int, bytes]]
+) -> list[str]:
+    """`_words` with the captured substitutions replaced by their markers."""
+    from ._credential_output import _command_words_only, _glued_descriptors
+
+    name = node.child_by_field_name("name")
+    name_start = name.start_byte if name is not None else node.start_byte
+    edits = [(start, end, b"") for start, end in _glued_descriptors(node)]
+    edits += [edit for edit in captured if edit[0] >= name_start]
+    text = node.text or b""
+    # Last first, so earlier offsets stay valid.
+    for start, end, replacement in sorted(edits, reverse=True):
+        text = (
+            text[: start - node.start_byte]
+            + replacement
+            + text[end - node.start_byte :]
+        )
+    if name is not None:
+        text = text[name.start_byte - node.start_byte :]
+    try:
+        return _command_words_only(shlex.split(text.decode()))
+    except ValueError:
+        return []
+
+
+def _is_code(words: list[str]) -> bool:
+    """Whether words built from a captured stdin run it as shell code."""
+    from ._credential_output import (
+        _RUNNER_INPUT_PATTERN,
+        _SHELLS,
+        _runner_input_is_code,
+        _shell_options,
+        _unwrap,
+    )
+
+    if _runner_input_is_code(words, _RUNNER_INPUT_PATTERN):
+        return True
+    words = _unwrap(words)
+    if not words:
+        return False
+    name, args = PurePosixPath(words[0]).name, words[1:]
+    file_marker = _FILE.decode()
+    if words[0] in {"source", "."}:
+        return bool(args) and args[0] == file_marker
+    if name in _SHELLS:
+        # A script file holding the piped text; `-c` takes it as a positional.
+        return file_marker in args and not _shell_options(name, args)[1]
+    return False
+
+
+def captured_stdin_reason(node: "Node") -> str | None:
+    """Refuse `eval "$(cat)"`, `sh -c "$(cat)"` and `source <(cat)` on a pipe."""
+    captured = _captured(node)
+    if captured and _is_code(_words_with_markers(node, captured)):
+        return REASON
+    return None
