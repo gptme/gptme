@@ -190,6 +190,95 @@ def test_dash_named_operands_after_separator(secret_tree: Path, command: str) ->
 @pytest.mark.parametrize(
     "command",
     [
+        "openssl base64 -in -notes",
+        "openssl base64 '-in' -notes # it's",
+        'openssl base64 "-in" -notes # it\'s',
+        "openssl base64 '-in' 2>/dev/null -notes # it's",
+        "openssl base64 -in 2>/dev/null -notes",
+        "openssl base64 -in >output.txt -notes",
+        "openssl base64 -in 2>/dev/null 3>output.txt -notes",
+        "openssl base64 -in 2>&1 -notes",
+        "openssl base64 -in </dev/null -notes",
+        "xargs -a -notes",
+        "xargs -a 2>/dev/null -notes",
+        "ssh -F -notes host",
+        "ssh -F 2>/dev/null -notes host",
+        "ssh -F-notes host",
+        "ssh '-F-notes' host # it's",
+        "xargs -a-notes",
+    ],
+)
+def test_dash_named_link_as_option_value(secret_tree: Path, command: str) -> None:
+    """Redirects and attached short options must not hide a file value."""
+    (secret_tree / "-notes").symlink_to(".env")
+    assert _find_secret_path_in_cmd(command) == "-notes"
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_attached_option_preserves_literal_quote(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch, quote: str, fallback: bool
+) -> None:
+    import shlex
+
+    filename = f"-notes{quote}"
+    (secret_tree / filename).symlink_to(".env")
+    command = f"xargs {shlex.quote('-a' + filename)}"
+    if fallback:
+        command += " # it's"
+    assert _find_secret_path_in_cmd(command) == filename
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat -- -F-notes", "cat < -F-notes"],
+)
+def test_attached_option_check_uses_actual_file(
+    secret_tree: Path, command: str
+) -> None:
+    (secret_tree / "-notes").symlink_to(".env")
+    (secret_tree / "-F-notes").write_text("ordinary file\n")
+    assert _find_secret_path_in_cmd(command) is None
+
+
+def test_quoted_attached_option_does_not_shift_filename(secret_tree: Path) -> None:
+    (secret_tree / "F-notes").symlink_to(".env")
+    (secret_tree / "-notes").write_text("ordinary file\n")
+    assert _find_secret_path_in_cmd("ssh '-F-notes' host # it's") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls -la",
+        "grep -r foo .",
+        "cat -n README.md",
+        "openssl base64 -in README.md",
+        "openssl base64 -in 2>/dev/null README.md",
+        "ssh -FREADME.md host",
+        "xargs -aREADME.md",
+        "openssl base64 -in README.md 2>/dev/null; ls -notes",
+        "openssl base64 -in README.md 2>/dev/null | ls -notes",
+        "openssl base64 -in README.md 2>/dev/null && ls -notes",
+    ],
+)
+def test_flags_stay_allowed_beside_a_dash_named_link(
+    secret_tree: Path, command: str
+) -> None:
+    """Ordinary flags are not links, so a dash-named link elsewhere is not hit."""
+    (secret_tree / "-notes").symlink_to(".env")
+    # Flag-cluster suffixes must not be interpreted as unrelated file names.
+    (secret_tree / "a").symlink_to(".env")
+    (secret_tree / "otes").symlink_to(".env")
+    (secret_tree / "README.md").write_text("synthetic readme\n")
+    assert _find_secret_path_in_cmd(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "cat --",
         "cat -- README.md",
         "head -n 1 -- pyproject.toml",
