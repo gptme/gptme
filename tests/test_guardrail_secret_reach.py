@@ -204,6 +204,7 @@ def test_dash_named_operands_after_separator(secret_tree: Path, command: str) ->
         "ssh -F -notes host",
         "ssh -F 2>/dev/null -notes host",
         "ssh -F-notes host",
+        "ssh '-F-notes' host # it's",
         "xargs -a-notes",
     ],
 )
@@ -211,6 +212,24 @@ def test_dash_named_link_as_option_value(secret_tree: Path, command: str) -> Non
     """Redirects and attached short options must not hide a file value."""
     (secret_tree / "-notes").symlink_to(".env")
     assert _find_secret_path_in_cmd(command) == "-notes"
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat -- -F-notes", "cat < -F-notes"],
+)
+def test_attached_option_check_uses_actual_file(
+    secret_tree: Path, command: str
+) -> None:
+    (secret_tree / "-notes").symlink_to(".env")
+    (secret_tree / "-F-notes").write_text("ordinary file\n")
+    assert _find_secret_path_in_cmd(command) is None
+
+
+def test_quoted_attached_option_does_not_shift_filename(secret_tree: Path) -> None:
+    (secret_tree / "F-notes").symlink_to(".env")
+    (secret_tree / "-notes").write_text("ordinary file\n")
+    assert _find_secret_path_in_cmd("ssh '-F-notes' host # it's") is None
 
 
 @pytest.mark.parametrize(

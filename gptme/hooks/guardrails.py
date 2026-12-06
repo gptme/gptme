@@ -404,8 +404,13 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
             # A short option can carry a dash-named value without a separator
             # (`ssh -F-notes`, `xargs -a-notes`). Do not split ordinary flag
             # clusters such as `-la` into an unrelated file name `a`.
-            elif len(token) > 3 and token[1].isalpha() and token[2] == "-":
-                linked = operand[2:]
+            elif (
+                not is_operand
+                and len(token) > 3
+                and token[1].isalpha()
+                and token[2] == "-"
+            ):
+                linked = token[2:]
                 if _links_to_secret(linked, workspace):
                     return linked
             # After `--` or a redirect, a leading dash is part of a file name.
