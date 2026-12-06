@@ -125,6 +125,15 @@ class Patch:
             # matches everywhere and would splice the update in at offset 0.
             chunk = chunk[:-1]
             updated = updated.removesuffix("\r")
+            if chunk.count("\n") == chunk.count("\r\n"):
+                # Dropping that one CR is enough for a single line, but a
+                # multi-line chunk keeps every other CRLF: the file itself
+                # has none (read_text_lf), so the hunk would still miss. Once
+                # ORIGINAL is read as CRLF throughout, UPDATED came from the
+                # same paste and is normalized with it, or the replacement
+                # would write a stray CRLF into an LF file.
+                chunk = chunk.replace("\r\n", "\n")
+                updated = updated.replace("\r\n", "\n")
             first_match = content.find(chunk)
         if first_match != -1:
             # Start one character later, not after the chunk: matches can overlap.

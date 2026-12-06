@@ -9,7 +9,7 @@ no way to act on the error.
 
 import pytest
 
-from gptme.tools.patch import apply
+from gptme.tools.patch import apply, execute_patch
 
 FILE = 'def hello():\n    print("Hello world")\n'
 
@@ -133,3 +133,31 @@ def test_a_chunk_that_is_only_a_carriage_return_does_not_splice_at_the_start():
 
     with pytest.raises(ValueError, match="original chunk not found"):
         apply(patch, "alpha\nbeta\n")
+
+
+def test_a_two_line_replacement_keeps_a_crlf_file_crlf(tmp_path):
+    # The CR on ORIGINAL is the divider's, not content, so only the retry sees
+    # this patch. Stripping that one CR is enough to find the line, but it left
+    # the CRLF inside a two-line UPDATED intact; writing the result to a CRLF
+    # file then turned each of those \n into \r\n again, and the first new line
+    # landed on disk as \r\r\n.
+    target = tmp_path / "target.txt"
+    target.write_bytes(b"a\r\nold\r\nz\r\n")
+    patch = "<<<<<<< ORIGINAL\nold\r\n=======\nnew1\r\nnew2\r\n>>>>>>> UPDATED\n"
+
+    next(execute_patch(patch, [str(target)], None))
+
+    assert target.read_bytes() == b"a\r\nnew1\r\nnew2\r\nz\r\n"
+
+
+def test_a_multi_line_original_written_in_crlf_matches_an_lf_file(tmp_path):
+    # Dropping the divider's CR left "a\r\nold" behind: one CRLF still in the
+    # chunk, and the file has none at all (read_text_lf removes them), so this
+    # reported "original chunk not found" for text the reader could see.
+    target = tmp_path / "target.txt"
+    target.write_bytes(b"a\nold\nz\n")
+    patch = "<<<<<<< ORIGINAL\na\r\nold\r\n=======\na\r\nnew\r\n>>>>>>> UPDATED\n"
+
+    next(execute_patch(patch, [str(target)], None))
+
+    assert target.read_bytes() == b"a\nnew\nz\n"
