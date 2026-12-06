@@ -634,8 +634,10 @@ def find_agent_files_in_tree(
     .windsurfrules) for cross-tool compatibility.
 
     Walks from home -> directory (most general first, most specific last), checking
-    each directory for agent instruction files. Returns files whose resolved paths
-    are not in the ``exclude`` set.
+    each directory for agent instruction files. Returns one discovery path per
+    resolved target. Names already in ``exclude``, and later aliases of a target
+    already returned in this scan (for example ``CLAUDE.md -> AGENTS.md``), are
+    skipped.
 
     Used by both :func:`~gptme.prompts.prompt_workspace` at session start and the
     ``agents_md_inject`` hook mid-session when the CWD changes.
@@ -647,7 +649,7 @@ def find_agent_files_in_tree(
     result: list[Path] = []
     home_dir = Path.home().resolve()
     target = directory.resolve()
-    _exclude = exclude or set()
+    _exclude = set(exclude or ())
     if vouching_workspace is not None:
         checkout = _trusted_checkout(vouching_workspace)
 
@@ -679,6 +681,7 @@ def find_agent_files_in_tree(
                             agent_file,
                         )
                     result.append(agent_file)
+                    _exclude.add(resolved)
 
     return result
 
@@ -692,12 +695,16 @@ def prompt_workspace(
     include_runtime_context: bool = True,
     *,
     checkout_trust: dict[str, CheckoutTrustMetadata] | None = None,
+    seen_paths: set[str] | None = None,
 ) -> Generator[Message, None, None]:
     """Generate the workspace context prompt.
 
     ``include_context_cmd`` defaults to False. Production prompt construction
     runs ``context_cmd`` separately after a trust check. Passing True still
     requires an existing approval; this helper does not prompt.
+
+    Pass a shared ``seen_paths`` set when assembling agent and project
+    workspaces in one prompt so user-level files are attached once.
     """
     # TODO: update this prompt if the files change
     sections = []
@@ -724,7 +731,8 @@ def prompt_workspace(
     captured_instructions: dict[Path, str] = {}
     captured_sources: dict[str, str] = {}
     context_files: list[Path] = []  # Regular context files (README, etc.)
-    seen_paths: set[str] = set()
+    if seen_paths is None:
+        seen_paths = set()
     configured_paths: dict[Path, list[Path]] = {}
     workspace_resolved = workspace.resolve()
     config_dir = Path(config_path).expanduser().resolve().parent
@@ -778,6 +786,8 @@ def prompt_workspace(
                 logger.warning("Could not read agent file %s: %s", agent_file, exc)
                 continue
             resolved = str(agent_file.resolve())
+            if resolved in seen_paths:
+                continue
             content_hash = _content_hash(content)
             agent_files.append(agent_file)
             captured_instructions[agent_file] = content
