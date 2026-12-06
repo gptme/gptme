@@ -191,19 +191,39 @@ def test_dash_named_operands_after_separator(secret_tree: Path, command: str) ->
     "command",
     [
         "openssl base64 -in -notes",
+        "openssl base64 -in 2>/dev/null -notes",
+        "openssl base64 -in >output.txt -notes",
+        "openssl base64 -in 2>/dev/null 3>output.txt -notes",
+        "openssl base64 -in 2>&1 -notes",
+        "openssl base64 -in </dev/null -notes",
         "xargs -a -notes",
+        "xargs -a 2>/dev/null -notes",
         "ssh -F -notes host",
+        "ssh -F 2>/dev/null -notes host",
+        "ssh -F-notes host",
+        "xargs -a-notes",
     ],
 )
 def test_dash_named_link_as_option_value(secret_tree: Path, command: str) -> None:
-    """A dash-named link passed as a separate option value is still a file."""
+    """Redirects and attached short options must not hide a file value."""
     (secret_tree / "-notes").symlink_to(".env")
     assert _find_secret_path_in_cmd(command) == "-notes"
 
 
 @pytest.mark.parametrize(
     "command",
-    ["ls -la", "grep -r foo .", "cat -n README.md", "openssl base64 -in README.md"],
+    [
+        "ls -la",
+        "grep -r foo .",
+        "cat -n README.md",
+        "openssl base64 -in README.md",
+        "openssl base64 -in 2>/dev/null README.md",
+        "ssh -FREADME.md host",
+        "xargs -aREADME.md",
+        "openssl base64 -in README.md 2>/dev/null; ls -notes",
+        "openssl base64 -in README.md 2>/dev/null | ls -notes",
+        "openssl base64 -in README.md 2>/dev/null && ls -notes",
+    ],
 )
 def test_flags_stay_allowed_beside_a_dash_named_link(
     secret_tree: Path, command: str

@@ -307,25 +307,37 @@ def _spelling_links_to_secret(spelling: str, workspace: Path | None) -> bool:
     return _is_secret_spelling(resolved, exempt_under=str(Path.home()))
 
 
-def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool]]:
-    """Yield each word to check, and whether it can only be an operand.
+def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool, bool]]:
+    """Yield each word, whether it is an operand, and whether it follows an option.
 
     A word following ``--`` or a redirect is a file name even if it starts with a
-    dash. Words still wrapped in backticks are also yielded without them.
+    dash. Redirects (including their fd and target) do not consume an option's
+    value. Words still wrapped in backticks are also yielded without them.
     """
-    options_ended = redirected = False
-    for word in tokens:
+    options_ended = redirected = after_option = False
+    for index, word in enumerate(tokens):
         is_operand = options_ended or redirected
+        follows_option = after_option
         if word and set(word) <= set(";&|()<>"):
             # Still yielded below: a quoted file name looks like this too.
             redirected = "<" in word or ">" in word
             options_ended = options_ended and redirected
+            if not redirected:
+                after_option = False
         else:
+            # shlex splits `2>/dev/null` into `2`, `>`, `/dev/null`.
+            is_fd = (
+                word.isdecimal()
+                and index + 1 < len(tokens)
+                and bool(re.fullmatch(r"[<>][<>&|]*", tokens[index + 1]))
+            )
+            if not redirected and not is_fd:
+                after_option = word.startswith("-") and "=" not in word and word != "--"
             redirected = False
             options_ended = options_ended or word == "--"
         for spelling in dict.fromkeys((word, word.strip("`"))):
             if spelling:
-                yield spelling, is_operand
+                yield spelling, is_operand, follows_option
 
 
 # `$(< file)` and `` `< file` `` read a file without a command word. Inside a
@@ -372,14 +384,8 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
         split = re.findall(r"[;&|<>()]+|[^\s;&|<>()]+", cmd)
         tokens = [*cmd.split(), ";", *split]
 
-    previous = ""
-    for operand, is_operand in _shell_words(tokens):
+    for operand, is_operand, after_option in _shell_words(tokens):
         token = operand.strip("'\"")
-        # An option word without `=` may take the next word as its value.
-        after_option, previous = (
-            previous.startswith("-") and "=" not in previous and previous != "--",
-            token,
-        )
         # Option flags: check a value carried after '='
         # (`python script.py --aws_key=~/.aws/credentials`).
         if token.startswith("-"):
@@ -388,6 +394,12 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
                 if value and _is_secret_path(value, workspace):
                     return value
                 linked = operand.split("=", 1)[1]
+                if _links_to_secret(linked, workspace):
+                    return linked
+            # A short option can carry its value without a separator
+            # (`ssh -F-notes`, `xargs -a-notes`). Check the value, not the flag.
+            elif len(token) > 2 and token[1].isalpha():
+                linked = operand[2:]
                 if _links_to_secret(linked, workspace):
                     return linked
             # After `--` or a redirect, a leading dash is part of a file name.
