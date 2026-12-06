@@ -145,6 +145,19 @@ def test_subagent_timeout_caps_none_httpx_phases(monkeypatch) -> None:
     )
 
 
+def test_subagent_request_timeout_without_deadline() -> None:
+    from gptme.llm.subagent_deadline import (
+        set_subagent_request_deadline,
+        subagent_request_timeout,
+    )
+
+    set_subagent_request_deadline(None)
+    try:
+        assert subagent_request_timeout(60.0) is None
+    finally:
+        set_subagent_request_deadline(None)
+
+
 def test_stalled_openai_subagent_request_releases_worker(monkeypatch) -> None:
     from gptme.llm.subagent_deadline import set_subagent_request_deadline
 
