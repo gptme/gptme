@@ -858,6 +858,50 @@ prose
     ]
 
 
+def test_extract_codeblocks_multiline_expansion_shift_is_not_a_heredoc():
+    """``<<`` inside a ``${...}`` that spans lines is literal, not a heredoc.
+
+    Bash prints ``<<MARK`` for ``value=${v:-<<MARK`` / ``}``. Reading it as a
+    heredoc opener let a later bare ``MARK`` line confirm it, so the closing
+    fence and the prose after it were swallowed (gptme/gptme#5435 review).
+    """
+    markdown = """```shell
+value=${v:-<<MARK
+}
+echo "$value"
+```
+
+Some prose here.
+
+MARK
+
+```python
+print(1)
+```
+"""
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [
+        Codeblock("shell", 'value=${v:-<<MARK\n}\necho "$value"'),
+        Codeblock("python", "print(1)"),
+    ]
+
+
+def test_extract_codeblocks_multiline_expansion_then_real_heredoc():
+    """After a multiline ``${...}`` closes, a real heredoc still opens."""
+    markdown = """```shell
+value=${v:-a
+b}; cat <<EOF
+```
+EOF
+```
+prose
+"""
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [
+        Codeblock("shell", "value=${v:-a\nb}; cat <<EOF\n```\nEOF"),
+    ]
+
+
 def test_extract_codeblocks_concatenated_adjacent_fences():
     """Recover when a closing fence and the next opening fence are concatenated."""
     markdown = """```shell

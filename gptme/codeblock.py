@@ -186,28 +186,31 @@ def _decode_ansi_c_quote(value: str) -> str:
     return raw.partition(b"\0")[0].decode(errors="surrogateescape")
 
 
-def _skip_expansion_on_line(line: str, opener_index: int) -> int | None:
-    """Return the index just past a ``${...}``/``$[...]`` expansion's closer.
+def _scan_expansion(
+    line: str, start: int, opener: str, nesting: int
+) -> tuple[int | None, int]:
+    """Scan a ``${...}``/``$[...]`` expansion from ``start`` at depth ``nesting``.
 
-    ``opener_index`` points at the opening ``{`` or ``[`` (the character after
-    ``$``).  Returns ``None`` when the expansion does not close on this line or
-    contains a command substitution (``$(`` or a backtick), signalling the
-    caller to fall back to its normal character scan.
+    ``start`` points at the opening ``{``/``[`` (depth 0), or at the start of a
+    continuation line of a multiline expansion (its open depth). Returns
+    ``(end, depth)``: ``end`` is the index just past the closer, or ``None``
+    when the expansion does not close on this line. Then ``depth`` is the
+    nesting still open at end of line, or ``0`` when the scan bailed out and
+    the caller should scan the rest as ordinary shell.
 
     Quotes are honoured, so ``${v:-"}"}`` and ``${v:-'}'}`` find the *real*
     closer instead of stopping at the first ``}`` inside the quoted default.
     Nested ``${...}`` is counted, so ``${a/${b}/c}`` skips correctly.
 
     Command substitution inside the expansion can legitimately contain a
-    heredoc (``${v:-$(cat <<'EOF' ...)}``), so it is deliberately *not* skipped
-    here: the caller scans it as shell and picks up the heredoc opener.
+    heredoc (``${v:-$(cat <<'EOF' ...)}``), so it bails out: the caller scans
+    it as shell and picks up the heredoc opener. A quote left open at end of
+    line bails out too, since the ordinary scan tracks quotes across lines.
     """
     n = len(line)
-    opener = line[opener_index]
     closer = "}" if opener == "{" else "]"
-    nesting = 0
     in_single = in_double = in_ansi_c = False
-    j = opener_index
+    j = start
     while j < n:
         ch = line[j]
         if in_ansi_c:
@@ -230,10 +233,10 @@ def _skip_expansion_on_line(line: str, opener_index: int) -> int | None:
                 continue
             if nxt == "(":
                 # Command substitution: may contain a real heredoc.
-                return None
+                return None, 0
         if ch == "`" and not in_single:
             # Backtick command substitution: same reasoning as ``$(``.
-            return None
+            return None, 0
         if in_single:
             if ch == "'":
                 in_single = False
@@ -249,9 +252,11 @@ def _skip_expansion_on_line(line: str, opener_index: int) -> int | None:
         elif ch == closer:
             nesting -= 1
             if nesting == 0:
-                return j + 1
+                return j + 1, 0
         j += 1
-    return None
+    if in_single or in_double or in_ansi_c:
+        return None, 0
+    return None, nesting
 
 
 @dataclass(frozen=True)
@@ -271,6 +276,9 @@ class _ShellFenceState:
     continued: bool = False
     heredocs: deque[_Heredoc] = field(default_factory=deque)
     heredoc_fragments: list[str] = field(default_factory=list)
+    # An unclosed multiline ``${...}``/``$[...]``: (opener, depth). Its ``<<``
+    # is a pattern or a shift, never a heredoc operator.
+    expansion: tuple[str, int] | None = None
 
     def consume_heredoc_line(self, line: str) -> bool:
         """Consume one body line, including the terminator itself."""
@@ -293,6 +301,16 @@ class _ShellFenceState:
             self.in_word = False
         self.continued = False
         i = 0
+        if self.expansion is not None:
+            opener, depth = self.expansion
+            self.expansion = None
+            end, depth = _scan_expansion(line, 0, opener, depth)
+            if end is None and depth:
+                self.expansion = (opener, depth)
+                return
+            if end is not None:
+                self.in_word = True
+                i = end
         while i < len(line):
             char = line[i]
             if char == "\\" and self.quote != "'":
@@ -310,11 +328,16 @@ class _ShellFenceState:
                 # `<<` inside `${...}` or `$[...]` is a pattern or a bit-shift,
                 # never a heredoc operator. When the helper declines (multiline
                 # expansion or command substitution), scan it as ordinary shell.
-                end = _skip_expansion_on_line(line, i + 1)
+                end, depth = _scan_expansion(line, i + 1, line[i + 1], 0)
                 if end is not None:
                     self.in_word = True
                     i = end
                     continue
+                if depth:
+                    # Multiline expansion: its later lines are literal too.
+                    self.expansion = (line[i + 1], depth)
+                    self.in_word = True
+                    return
             if self.quote:
                 if char == self.quote[-1]:
                     self.quote = ""
