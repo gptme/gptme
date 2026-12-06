@@ -258,8 +258,10 @@ def test_get_prompt_dot_agent_path_is_same_workspace(tmp_path, monkeypatch):
     assert len(readmes) == 1
 
 
+@pytest.mark.parametrize("separate_agent", [False, True])
+@pytest.mark.parametrize("exclude_instructions", [False, True])
 def test_prompt_workspace_dedup_preserves_discovered_agent_roots(
-    tmp_path, monkeypatch, requires_symlinks
+    tmp_path, monkeypatch, requires_symlinks, separate_agent, exclude_instructions
 ):
     """Deduped instruction aliases still identify each selected agent root."""
     from gptme.prompts import _loaded_agent_files_var, prompt_workspace
@@ -274,6 +276,9 @@ def test_prompt_workspace_dedup_preserves_discovered_agent_roots(
         (root / "gptme.toml").write_text(f'[agent]\nname = "{root.name}"\n')
     (parent / "AGENTS.md").write_text("# shared agent rules\n")
     (child / "AGENTS.md").symlink_to(parent / "AGENTS.md")
+    if exclude_instructions:
+        with (child / "gptme.toml").open("a") as config:
+            config.write('[prompt]\nexclude = ["AGENTS.md"]\n')
     monkeypatch.setattr("gptme.prompts.workspace.Path.home", lambda: home)
     monkeypatch.setattr(
         "gptme.prompts.workspace.config_path",
@@ -286,7 +291,16 @@ def test_prompt_workspace_dedup_preserves_discovered_agent_roots(
 
     token = _loaded_agent_files_var.set(set())
     try:
-        msgs = list(prompt_workspace(child, include_runtime_context=False))
+        if separate_agent:
+            msgs = get_prompt(
+                [],
+                prompt="full",
+                workspace=child,
+                agent_path=parent,
+                include_examples=False,
+            )
+        else:
+            msgs = list(prompt_workspace(child, include_runtime_context=False))
     finally:
         _loaded_agent_files_var.reset(token)
 

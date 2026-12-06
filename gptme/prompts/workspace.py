@@ -746,6 +746,7 @@ def prompt_workspace(
         seen_paths = set()
     context_exclude = reserved_instruction_paths or set()
     configured_paths: dict[Path, list[Path]] = {}
+    instruction_aliases: dict[Path, list[Path]] = {}
     workspace_resolved = workspace.resolve()
     config_dir = Path(config_path).expanduser().resolve().parent
 
@@ -791,7 +792,7 @@ def prompt_workspace(
             workspace_resolved,
             exclude=seen_paths,
             checkout=checkout,
-            discovery_aliases=configured_paths,
+            discovery_aliases=instruction_aliases,
         ):
             try:
                 content = read_agent_file(agent_file, checkout=checkout)
@@ -955,6 +956,7 @@ def prompt_workspace(
                 *_configured_locations(f),
                 target,
                 *configured_paths.get(target, []),
+                *instruction_aliases.get(target, []),
             ):
                 if not _is_agent_instruction_file(location):
                     continue
@@ -977,9 +979,15 @@ def prompt_workspace(
 
     # Yield agent instruction files first with explicit framing
     valid_agent_files: list[FilePath] = [f for f in agent_files if f.exists()]
+    # A separate agent section may have embedded every target already. Retain
+    # this workspace's discovery identity without attaching the content twice.
+    instruction_metadata_files: list[FilePath] = [
+        *valid_agent_files,
+        *(p for p in instruction_aliases if str(p) in loaded_agent_files),
+    ]
+    metadata: MessageMetadata = _startup_metadata(instruction_metadata_files) or {}
     if valid_agent_files:
         agent_file_list = "\n".join(f"- {file}" for file in valid_agent_files)
-        metadata: MessageMetadata = _startup_metadata(valid_agent_files) or {}
         if captured_sources:
             metadata["startup_agent_instructions"] = captured_sources
         yield Message(
@@ -994,6 +1002,13 @@ def prompt_workspace(
             ),
             files=[f for f in valid_agent_files if f not in captured_instructions],
             metadata=metadata or None,
+        )
+    elif metadata:
+        yield Message(
+            "system",
+            "## Agent Instructions\n\n"
+            "This workspace's instruction targets were already loaded above.",
+            metadata=metadata,
         )
 
     # Yield context files separately (informational, not directives)
