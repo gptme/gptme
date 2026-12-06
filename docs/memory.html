@@ -912,11 +912,31 @@ text; editing the memory does not add that metadata to the saved entry. The
 selected root is made absolute before confirmation and retained throughout
 confirmation and saving, even if the process directory changes. The shared writer updates the
 index under its existing policy and budget.</p>
-<p>Temporary Git worktrees retain their own project/CC identity under the existing
-workspace resolver. A project fact stays local to that worktree unless you
-explicitly configure a shared root; use <code class="docutils literal notranslate"><span class="pre">user</span></code> for cross-project feedback or
-a configured <code class="docutils literal notranslate"><span class="pre">agent</span></code> root for agent-wide knowledge. This tool does not remap
-a worktree to the primary checkout, migrate memories, or delete old entries.</p>
+<p>Project <code class="docutils literal notranslate"><span class="pre">memory/</span></code> stays local to the selected workspace, including a temporary
+Git worktree. The <code class="docutils literal notranslate"><span class="pre">cc</span></code> scope at a registered linked worktree root instead uses
+the main checkout’s CC memory directory, shared across worktrees of that
+repository. Ordinary subdirectory workspaces keep their own CC path. Use
+<code class="docutils literal notranslate"><span class="pre">project</span></code> for worktree-local facts, <code class="docutils literal notranslate"><span class="pre">user</span></code> for cross-project feedback, or a
+configured <code class="docutils literal notranslate"><span class="pre">agent</span></code> root for agent-wide knowledge.</p>
+<p>If Claude Code’s <code class="docutils literal notranslate"><span class="pre">autoMemoryDirectory</span></code> is set in user settings, the <code class="docutils literal notranslate"><span class="pre">cc</span></code>
+scope uses that directory instead. gptme reads <code class="docutils literal notranslate"><span class="pre">settings.json</span></code> under
+<code class="docutils literal notranslate"><span class="pre">CLAUDE_CONFIG_DIR</span></code> when set, otherwise under <code class="docutils literal notranslate"><span class="pre">~/.claude</span></code>. The default
+<code class="docutils literal notranslate"><span class="pre">projects/&lt;workspace-hash&gt;/memory/</span></code> directory also follows that config root.
+<code class="docutils literal notranslate"><span class="pre">~/</span></code> expands; relative memory paths are ignored. Both project settings files
+(<code class="docutils literal notranslate"><span class="pre">settings.json</span></code> and <code class="docutils literal notranslate"><span class="pre">settings.local.json</span></code>) are deliberately ignored:
+either can arrive in a clone or archive, and gptme does not have a separate
+approval flow for their memory redirects. Managed policy settings are not read.
+Existing entries in the default directory are not moved.</p>
+<p>Older gptme versions used the linked worktree’s own path to select its CC
+memory directory. Existing entries there are not moved or deleted, but that
+old directory is no longer searched automatically from the worktree root.
+To inspect those entries, set <code class="docutils literal notranslate"><span class="pre">GPTME_MEMORY_DIRS</span></code> to the old
+<code class="docutils literal notranslate"><span class="pre">~/.claude/projects/&lt;worktree-path-hash&gt;/memory/</span></code> directory when running
+<code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">memory</span> <span class="pre">list</span></code> or <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">memory</span> <span class="pre">recall</span></code>. This override
+replaces the usual layered roots for that invocation. Before sharing an old
+entry, review whether it is worktree-specific; re-save shared facts with
+<code class="docutils literal notranslate"><span class="pre">--scope</span> <span class="pre">cc</span></code> after removing the override, or retain local facts in the
+worktree’s project <code class="docutils literal notranslate"><span class="pre">memory/</span></code>. No automatic migration or merging is performed.</p>
 <p>Saving is not the same as startup delivery: gptme loads the layered indexes
 within its shared prompt budget, not every full entry. Claude Code’s native
 auto-load covers its project CC index, not an arbitrary user root; configure
@@ -1199,9 +1219,12 @@ sessions.</p>
 <p>Valid <code class="docutils literal notranslate"><span class="pre">--type</span></code> values match Claude Code’s memory taxonomy: <code class="docutils literal notranslate"><span class="pre">user</span></code>,
 <code class="docutils literal notranslate"><span class="pre">feedback</span></code>, <code class="docutils literal notranslate"><span class="pre">project</span></code>, <code class="docutils literal notranslate"><span class="pre">reference</span></code>.</p>
 <p>The entry is written to project <code class="docutils literal notranslate"><span class="pre">memory/</span></code> when that directory exists,
-otherwise to <code class="docutils literal notranslate"><span class="pre">~/.claude/projects/&lt;workspace-hash&gt;/memory/</span></code>. The selector
-checks existence, not writability: an unwritable project directory makes
-<code class="docutils literal notranslate"><span class="pre">save</span></code> fail rather than falling back.</p>
+otherwise to <code class="docutils literal notranslate"><span class="pre">~/.claude/projects/&lt;workspace-hash&gt;/memory/</span></code>. A registered
+linked git worktree uses the main checkout’s hash, so gptme and Claude Code
+share one CC memory directory across worktrees of the same repository.
+Nested workspaces that are not linked worktrees still hash their own path.
+The selector checks existence, not writability: an unwritable project
+directory makes <code class="docutils literal notranslate"><span class="pre">save</span></code> fail rather than falling back.</p>
 <p><code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">memory</span> <span class="pre">recall</span></code> (and the Claude Code hook) search every
 layered root, so other harnesses see the entry on their next recall.
 gptme’s session-start workspace prompt also loads the indexes of every
