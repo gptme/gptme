@@ -120,6 +120,31 @@ def test_openai_request_timeout_caps_each_httpx_phase(monkeypatch) -> None:
     assert timeout.pool == 10.0
 
 
+def test_subagent_timeout_caps_none_httpx_phases(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import (
+        set_subagent_request_deadline,
+        subagent_request_timeout,
+    )
+
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    set_subagent_request_deadline(now + 10.0)
+    try:
+        timeout = subagent_request_timeout(
+            httpx.Timeout(connect=2.0, read=None, write=5.0, pool=12.0)
+        )
+    finally:
+        set_subagent_request_deadline(None)
+
+    assert isinstance(timeout, httpx.Timeout)
+    assert (timeout.connect, timeout.read, timeout.write, timeout.pool) == (
+        2.0,
+        10.0,
+        5.0,
+        10.0,
+    )
+
+
 def test_stalled_openai_subagent_request_releases_worker(monkeypatch) -> None:
     from gptme.llm.subagent_deadline import set_subagent_request_deadline
 
