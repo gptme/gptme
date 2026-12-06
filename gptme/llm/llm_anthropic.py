@@ -1096,7 +1096,12 @@ def chat(
         # requirement; do not let it override bounded_client's deadline cap.
         timeout = _call_timeout
         if (remaining := recovery_remaining_seconds()) is not None:
-            timeout = cap_timeout(send_client.timeout, min(_call_timeout, remaining))
+            if isinstance(_call_timeout, (int, float)):
+                timeout = cap_timeout(
+                    send_client.timeout, min(_call_timeout, remaining)
+                )
+            else:
+                timeout = cap_timeout(_call_timeout, remaining)
         optional_params: _ChatOptionalParams = {}
         if tools_dict:
             optional_params["tools"] = tools_dict
