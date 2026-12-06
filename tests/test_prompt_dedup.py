@@ -311,3 +311,44 @@ def test_prompt_workspace_dedup_preserves_discovered_agent_roots(
         for root in (msg.metadata or {}).get("startup_agent_roots", [])
     }
     assert roots == {str(parent.resolve()), str(child.resolve())}
+
+
+def test_get_prompt_dedup_preserves_explicit_context_roots(
+    tmp_path, monkeypatch, requires_symlinks
+):
+    """Explicit context aliases retain identity even without automatic discovery."""
+    from gptme.prompts import _loaded_agent_files_var
+
+    home = tmp_path / "home"
+    parent = home / "parent"
+    child = parent / "child"
+    child.mkdir(parents=True)
+    rules = child / "rules.md"
+    rules.write_text("# explicitly selected shared rules\n")
+    for root in (parent, child):
+        (root / "gptme.toml").write_text(
+            f'[agent]\nname = "{root.name}"\n[prompt]\nfiles = ["AGENTS.md"]\n'
+        )
+        (root / "AGENTS.md").symlink_to(rules)
+    monkeypatch.setattr("gptme.prompts.workspace.Path.home", lambda: home)
+
+    token = _loaded_agent_files_var.set(set())
+    try:
+        msgs = get_prompt(
+            [],
+            prompt="full",
+            workspace=child,
+            agent_path=parent,
+            include_user_context=False,
+            include_examples=False,
+        )
+    finally:
+        _loaded_agent_files_var.reset(token)
+
+    assert sum(len(msg.files) for msg in msgs) == 1
+    roots = {
+        root
+        for msg in msgs
+        for root in (msg.metadata or {}).get("startup_agent_roots", [])
+    }
+    assert roots == {str(parent.resolve()), str(child.resolve())}

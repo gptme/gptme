@@ -1013,13 +1013,25 @@ def prompt_workspace(
 
     # Yield context files separately (informational, not directives)
     valid_context_files: list[FilePath] = [f for f in context_files if f.exists()]
+    context_metadata_files: list[FilePath] = [
+        *valid_context_files,
+        *(p for p in configured_paths if str(p) in seen_paths),
+    ]
+    context_metadata = _startup_metadata(context_metadata_files)
     if valid_context_files:
         context_file_list = "\n".join(f"- {file}" for file in valid_context_files)
         yield Message(
             "system",
             f"## Selected files\n\nRead more with `cat`.\n\n{context_file_list}",
             files=valid_context_files,
-            metadata=_startup_metadata(valid_context_files),
+            metadata=context_metadata,
+        )
+    elif context_metadata:
+        yield Message(
+            "system",
+            "## Selected files\n\n"
+            "This workspace's selected file targets were already loaded above.",
+            metadata=context_metadata,
         )
 
     # Load persistent memories from all layered roots (project, CC, agent, user).
