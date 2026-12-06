@@ -729,6 +729,76 @@ def test_codex_refuses_edit_that_changes_other_settings(
     assert path.read_text() == CODEX_CONFIG
 
 
+CODEX_NAN_CONFIG = """\
+# my settings
+model = "x"  # keep
+custom_value = nan
+plus_nan = +nan
+minus_nan = -nan
+inf_value = inf
+neg_inf = -inf
+finite = 1.5
+
+[nested]
+inner_nan = nan
+arr = [nan, +nan, -nan, inf, -inf, 1]
+
+[mcp_servers.other]
+command = "foo"  # why
+
+[features]
+a = true
+"""
+
+
+def test_codex_install_uninstall_preserves_nan_values(isolated_home: Path):
+    path = _write(_path(isolated_home, "codex"), CODEX_NAN_CONFIG)
+
+    assert "Registered" in _install("codex").output
+    data = tomllib.loads(path.read_text())
+    assert data["mcp_servers"]["gptme"] == AGENT_ENTRY
+    for comment in ("# my settings", "# keep", "# why"):
+        assert comment in path.read_text()
+
+    assert _run("uninstall", "--client", "codex").exit_code == 0
+    assert path.read_text() == CODEX_NAN_CONFIG
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        ('model = "x"', 'model = "y"'),
+        ("custom_value = nan", "custom_value = 1.5"),
+        ("finite = 1.5", "finite = nan"),
+        ("inf_value = inf", "inf_value = -inf"),
+        ("inner_nan = nan", "inner_nan = 1.5"),
+        (
+            "arr = [nan, +nan, -nan, inf, -inf, 1]",
+            "arr = [nan, +nan, -nan, inf, -inf, 2]",
+        ),
+        ("arr = [nan, +nan, -nan, inf, -inf, 1]", "arr = [nan]"),
+        ("a = true", "b = true"),
+    ],
+)
+def test_codex_still_refuses_unrelated_change_when_nan_present(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    original: str,
+    replacement: str,
+) -> None:
+    path = _write(_path(isolated_home, "codex"), CODEX_NAN_CONFIG)
+    real_dumps = install.tomlkit.dumps
+    monkeypatch.setattr(
+        install.tomlkit,
+        "dumps",
+        lambda doc: real_dumps(doc).replace(original, replacement, 1),
+    )
+    result = _run("install", "--client", "codex")
+    assert result.exit_code == 1
+    assert "by hand" in result.output
+    assert path.read_text() == CODEX_NAN_CONFIG
+
+
 def test_codex_home(isolated_home: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("CODEX_HOME", str(isolated_home / "elsewhere"))
     _install("codex")
