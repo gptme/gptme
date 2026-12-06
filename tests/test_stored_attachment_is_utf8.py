@@ -36,3 +36,43 @@ def test_unreadable_stored_bytes_still_return_none(tmp_path):
     (tmp_path / "files").mkdir()
     (tmp_path / "files" / ("0" * 6)).write_bytes(b"\xff" * 8)
     assert read_stored_content(tmp_path, "0" * 6) is None
+
+
+def test_stored_attachment_reaches_the_model_as_utf8(tmp_path, monkeypatch):
+    """The production path is embed_attached_file_content(), which uses the capped reader."""
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from gptme.message import Message
+    from gptme.util.context import embed_attached_file_content
+    from gptme.util.file_storage import store_file
+
+    logdir = tmp_path / "log"
+    source = tmp_path / "note.txt"
+    source.write_bytes("你好 café 🚀".encode())
+    file_hash, _ = store_file(logdir, source)
+    # Make a fallback read observably wrong, so the test proves the stored
+    # snapshot is the one that reached the message.
+    source.write_bytes(b"fallback")
+
+    monkeypatch.setattr(
+        "gptme.logmanager.LogManager.get_current_log",
+        staticmethod(lambda: SimpleNamespace(logdir=logdir)),
+    )
+    real_open = Path.open
+
+    def locale_open(self, *args, **kwargs):
+        # A non-UTF-8 locale is what Path.open() without an encoding would use.
+        if "encoding" not in kwargs:
+            raise UnicodeDecodeError("cp936", b"\xe4\xbd\xa0", 0, 1, "simulated locale")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", locale_open)
+
+    msg = embed_attached_file_content(
+        Message(
+            "user", "see file", files=[source], file_hashes={str(source): file_hash}
+        )
+    )
+    assert "你好 café 🚀" in msg.content
+    assert "fallback" not in msg.content

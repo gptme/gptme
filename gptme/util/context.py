@@ -206,7 +206,10 @@ def _read_text_capped(f: Path) -> str:
     if mime in ("application/octet-stream", "application/pdf"):
         raise UnicodeDecodeError("utf-8", b"", 0, 1, f"binary MIME type: {mime}")
 
-    with f.open() as fh:
+    # This reader feeds attachment text to the model, so it must decode the
+    # same UTF-8 the storage layer writes regardless of the machine locale
+    # (cp936 on a Chinese Windows box silently produced mojibake here).
+    with f.open(encoding="utf-8") as fh:
         head = fh.read(CONTENT_SIZE_WARN_THRESHOLD + 1)
         # fstat the open handle: the path may be rotated/deleted after the read
         size = os.fstat(fh.fileno()).st_size
