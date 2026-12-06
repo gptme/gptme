@@ -332,7 +332,12 @@ def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool, bool]]:
                 and bool(re.fullmatch(r"[<>][<>&|]*", tokens[index + 1]))
             )
             if not redirected and not is_fd:
-                after_option = word.startswith("-") and "=" not in word and word != "--"
+                # The unmatched-quote fallback retains surrounding quotes.
+                # Track options using the same spelling as the path scan below.
+                token = word.strip("'\"")
+                after_option = (
+                    token.startswith("-") and "=" not in token and token != "--"
+                )
             redirected = False
             options_ended = options_ended or word == "--"
         for spelling in dict.fromkeys((word, word.strip("`"))):

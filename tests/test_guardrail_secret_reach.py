@@ -191,6 +191,9 @@ def test_dash_named_operands_after_separator(secret_tree: Path, command: str) ->
     "command",
     [
         "openssl base64 -in -notes",
+        "openssl base64 '-in' -notes # it's",
+        'openssl base64 "-in" -notes # it\'s',
+        "openssl base64 '-in' 2>/dev/null -notes # it's",
         "openssl base64 -in 2>/dev/null -notes",
         "openssl base64 -in >output.txt -notes",
         "openssl base64 -in 2>/dev/null 3>output.txt -notes",
