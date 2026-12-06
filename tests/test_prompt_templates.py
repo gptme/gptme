@@ -975,6 +975,21 @@ class TestFindAgentFilesInTree:
         assert "AGENTS.md" in names
         assert "CLAUDE.md" in names
 
+    def test_same_target_symlink_is_one_entry(self, tmp_path, requires_symlinks):
+        """CLAUDE.md -> AGENTS.md in one directory is one resolved target."""
+        from gptme.prompts.workspace import find_agent_files_in_tree
+
+        agents = tmp_path / "AGENTS.md"
+        agents.write_text("# Shared rules")
+        (tmp_path / "CLAUDE.md").symlink_to("AGENTS.md")
+
+        with patch("gptme.prompts.workspace.Path.home", return_value=tmp_path.parent):
+            result = find_agent_files_in_tree(tmp_path)
+
+        resolved = [p.resolve() for p in result]
+        assert agents.resolve() in resolved
+        assert len(resolved) == len(set(resolved))
+
     def test_walks_from_home_to_target(self, tmp_path):
         """Finds agent files in parent directories between home and target."""
         from gptme.prompts.workspace import find_agent_files_in_tree

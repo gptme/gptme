@@ -626,6 +626,7 @@ def find_agent_files_in_tree(
     *,
     vouching_workspace: Path | None = None,
     checkout: CheckoutTrust | None = None,
+    discovery_aliases: dict[Path, list[Path]] | None = None,
 ) -> list[Path]:
     """Find agent instruction files from home down to the given directory.
 
@@ -634,8 +635,12 @@ def find_agent_files_in_tree(
     .windsurfrules) for cross-tool compatibility.
 
     Walks from home -> directory (most general first, most specific last), checking
-    each directory for agent instruction files. Returns files whose resolved paths
-    are not in the ``exclude`` set.
+    each directory for agent instruction files. Returns one discovery path per
+    resolved target. Names already in ``exclude``, and later aliases of a target
+    already returned in this scan (for example ``CLAUDE.md -> AGENTS.md``), are
+    skipped. When supplied, ``discovery_aliases`` records all loadable discovery
+    locations by resolved target, retaining aliases for startup metadata without
+    embedding their content again.
 
     Used by both :func:`~gptme.prompts.prompt_workspace` at session start and the
     ``agents_md_inject`` hook mid-session when the CWD changes.
@@ -647,7 +652,7 @@ def find_agent_files_in_tree(
     result: list[Path] = []
     home_dir = Path.home().resolve()
     target = directory.resolve()
-    _exclude = exclude or set()
+    _exclude = set(exclude or ())
     if vouching_workspace is not None:
         checkout = _trusted_checkout(vouching_workspace)
 
@@ -670,7 +675,12 @@ def find_agent_files_in_tree(
         for filename in AGENT_FILES:
             agent_file = dir_path / filename
             if agent_file.exists() and _is_loadable_agent_file(agent_file, checkout):
-                resolved = str(agent_file.resolve())
+                target_path = agent_file.resolve()
+                if discovery_aliases is not None:
+                    discovery_aliases.setdefault(target_path, []).extend(
+                        _configured_locations(agent_file)
+                    )
+                resolved = str(target_path)
                 if resolved not in _exclude:
                     if filename in _cross_tool_files:
                         logger.debug(
@@ -679,6 +689,7 @@ def find_agent_files_in_tree(
                             agent_file,
                         )
                     result.append(agent_file)
+                    _exclude.add(resolved)
 
     return result
 
@@ -692,12 +703,19 @@ def prompt_workspace(
     include_runtime_context: bool = True,
     *,
     checkout_trust: dict[str, CheckoutTrustMetadata] | None = None,
+    seen_paths: set[str] | None = None,
+    reserved_instruction_paths: set[str] | None = None,
 ) -> Generator[Message, None, None]:
     """Generate the workspace context prompt.
 
     ``include_context_cmd`` defaults to False. Production prompt construction
     runs ``context_cmd`` separately after a trust check. Passing True still
     requires an existing approval; this helper does not prompt.
+
+    Pass a shared ``seen_paths`` set when assembling agent and project
+    workspaces in one prompt so user-level files are attached once.
+    ``reserved_instruction_paths`` defers context attachments that a later
+    workspace will load as instructions; it never suppresses instruction loading.
     """
     # TODO: update this prompt if the files change
     sections = []
@@ -724,8 +742,11 @@ def prompt_workspace(
     captured_instructions: dict[Path, str] = {}
     captured_sources: dict[str, str] = {}
     context_files: list[Path] = []  # Regular context files (README, etc.)
-    seen_paths: set[str] = set()
+    if seen_paths is None:
+        seen_paths = set()
+    context_exclude = reserved_instruction_paths or set()
     configured_paths: dict[Path, list[Path]] = {}
+    instruction_aliases: dict[Path, list[Path]] = {}
     workspace_resolved = workspace.resolve()
     config_dir = Path(config_path).expanduser().resolve().parent
 
@@ -771,6 +792,7 @@ def prompt_workspace(
             workspace_resolved,
             exclude=seen_paths,
             checkout=checkout,
+            discovery_aliases=instruction_aliases,
         ):
             try:
                 content = read_agent_file(agent_file, checkout=checkout)
@@ -778,6 +800,8 @@ def prompt_workspace(
                 logger.warning("Could not read agent file %s: %s", agent_file, exc)
                 continue
             resolved = str(agent_file.resolve())
+            if resolved in seen_paths:
+                continue
             content_hash = _content_hash(content)
             agent_files.append(agent_file)
             captured_instructions[agent_file] = content
@@ -823,7 +847,7 @@ def prompt_workspace(
                         _configured_locations(f)
                     )
                     # Skip if already loaded (e.g., from agent files)
-                    if resolved not in seen_paths:
+                    if resolved not in seen_paths and resolved not in context_exclude:
                         context_files.append(f)
                         seen_paths.add(resolved)
                 except ValueError:
@@ -853,7 +877,7 @@ def prompt_workspace(
             # the same content as an earlier entry are still tracked — their
             # configured paths matter for the foreign-workspace exemption.
             configured_paths.setdefault(p, []).extend(_configured_locations(configured))
-            if rp not in seen_paths:
+            if rp not in seen_paths and rp not in context_exclude:
                 context_files.append(p)
                 seen_paths.add(rp)
 
@@ -879,9 +903,18 @@ def prompt_workspace(
                     return True
             return False
 
-        context_files = [
-            f for f in context_files if not _is_excluded(f, project.exclude)
-        ]
+        kept_files = [f for f in context_files if not _is_excluded(f, project.exclude)]
+        # Shared seen_paths is "attached in this prompt", not "considered here".
+        # Drop excluded context files so a later workspace can still attach them
+        # (agent exclude of a user [prompt].files entry must not hide it from
+        # the project). Keep paths also loaded as agent instruction files.
+        agent_resolved = {str(f.resolve()) for f in agent_files}
+        seen_paths.difference_update(
+            {str(f.resolve()) for f in context_files}
+            - {str(f.resolve()) for f in kept_files}
+            - agent_resolved
+        )
+        context_files = kept_files
         # Recorded aliases are evidence of what startup loaded, so an excluded
         # alias of a file loaded through another path must not count either.
         configured_paths = {
@@ -923,6 +956,7 @@ def prompt_workspace(
                 *_configured_locations(f),
                 target,
                 *configured_paths.get(target, []),
+                *instruction_aliases.get(target, []),
             ):
                 if not _is_agent_instruction_file(location):
                     continue
@@ -945,9 +979,15 @@ def prompt_workspace(
 
     # Yield agent instruction files first with explicit framing
     valid_agent_files: list[FilePath] = [f for f in agent_files if f.exists()]
+    # A separate agent section may have embedded every target already. Retain
+    # this workspace's discovery identity without attaching the content twice.
+    instruction_metadata_files: list[FilePath] = [
+        *valid_agent_files,
+        *(p for p in instruction_aliases if str(p) in loaded_agent_files),
+    ]
+    metadata: MessageMetadata = _startup_metadata(instruction_metadata_files) or {}
     if valid_agent_files:
         agent_file_list = "\n".join(f"- {file}" for file in valid_agent_files)
-        metadata: MessageMetadata = _startup_metadata(valid_agent_files) or {}
         if captured_sources:
             metadata["startup_agent_instructions"] = captured_sources
         yield Message(
@@ -963,16 +1003,35 @@ def prompt_workspace(
             files=[f for f in valid_agent_files if f not in captured_instructions],
             metadata=metadata or None,
         )
+    elif metadata:
+        yield Message(
+            "system",
+            "## Agent Instructions\n\n"
+            "This workspace's instruction targets were already loaded above.",
+            metadata=metadata,
+        )
 
     # Yield context files separately (informational, not directives)
     valid_context_files: list[FilePath] = [f for f in context_files if f.exists()]
+    context_metadata_files: list[FilePath] = [
+        *valid_context_files,
+        *(p for p in configured_paths if str(p) in seen_paths),
+    ]
+    context_metadata = _startup_metadata(context_metadata_files)
     if valid_context_files:
         context_file_list = "\n".join(f"- {file}" for file in valid_context_files)
         yield Message(
             "system",
             f"## Selected files\n\nRead more with `cat`.\n\n{context_file_list}",
             files=valid_context_files,
-            metadata=_startup_metadata(valid_context_files),
+            metadata=context_metadata,
+        )
+    elif context_metadata:
+        yield Message(
+            "system",
+            "## Selected files\n\n"
+            "This workspace's selected file targets were already loaded above.",
+            metadata=context_metadata,
         )
 
     # Load persistent memories from all layered roots (project, CC, agent, user).
