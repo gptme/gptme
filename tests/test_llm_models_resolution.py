@@ -123,7 +123,7 @@ class TestGetSummaryModel:
     @pytest.mark.parametrize(
         ("provider", "expected_substr"),
         [
-            ("openai", "mini"),
+            ("openai", "luna"),
             ("anthropic", "haiku"),
             ("gemini", "flash"),
             ("deepseek", "deepseek-v4-flash"),

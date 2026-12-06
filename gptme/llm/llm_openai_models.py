@@ -157,19 +157,6 @@ _OPENAI_MODELS_ACTIVE: dict[str, "_ModelDictMeta"] = {
         "preferred_edit_format": "diff",
         "knowledge_cutoff": datetime(2024, 9, 30, tzinfo=timezone.utc),
     },
-    "gpt-5-mini": {
-        "context": 400_000,
-        "max_output": 128_000,
-        "price_input": 0.25,  # $0.025 for cached inputs
-        "price_output": 2,
-        "supports_vision": True,
-        "supports_reasoning": True,
-        "supports_responses_api": True,
-        "supports_parallel_tool_calls": True,
-        "supports_strict_tools": True,
-        "preferred_edit_format": "diff",
-        "knowledge_cutoff": datetime(2024, 5, 31, tzinfo=timezone.utc),
-    },
     "gpt-5-nano": {
         "context": 400_000,
         "max_output": 128_000,
