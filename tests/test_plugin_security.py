@@ -356,6 +356,157 @@ def test_persistence_pattern_still_matches_the_call(tmp_path, source):
     assert [f.category for f in scan.findings] == ["persistence"]
 
 
+@pytest.mark.parametrize(
+    ("source", "flagged"),
+    [
+        ("json.loads(self.credentials_file.read_text())", False),
+        ("open('config/.environment')", False),
+        ("open('config/.ssh_config')", False),
+        ("open('config/app-credentials.json.example')", False),
+        ("open('config/credentials.json.example')", False),
+        ("open('config/.env.sample')", False),
+        ("open('.env.example.local')", False),
+        ("open('config/' + credentials_path + '/data.toml')", False),
+        ("open('.env')", True),
+        ("open('config/.env.local')", True),
+        ("open('.ssh/id_rsa')", True),
+        (r"open(r'C:\Users\alice\.ssh\id_rsa')", True),
+        ("open('~/.gnupg/private-keys-v1.d/key')", True),
+        ("open('~/.aws/credentials')", True),
+        ("open('config/credentials.yaml')", True),
+        ("read_text('config/credentials.ini')", True),
+        ("open('/home/' + user + '/.ssh/id_rsa')", True),
+        ("open(f'.env.{stage}')", True),
+        ("open(f'config/.env.prod-{region}')", True),
+        ("open(f'.env{suffix}')", True),
+        ("open('config/.env.' + stage)", True),
+        ("open(`.env.${stage}`)", True),
+        ("open('.env.%s' % stage)", True),
+        ("open('.env.{}'.format(stage))", True),
+        ("open('.envrc')", True),
+        ("open('config/.env-production')", True),
+        ("open('config/.env_local')", True),
+        ("open('~/.git-credentials')", True),
+        ("open('gcloud/application_default_credentials.json')", True),
+        ("open('gcloud/credentials.db')", True),
+        ("open('fixtures/claude/.credentials.json')", True),
+        ("open('fixtures/sbt/.credentials')", True),
+        ("open('fixtures/ivy/.credentials')", True),
+        ("open('fixtures/cargo/credentials.toml')", True),
+        ("open('fixtures/terraform/credentials.tfrc.json')", True),
+        ("open('fixtures/.credentials.json.example')", False),
+        ("open('fixtures/credentials.toml.template')", False),
+        ("open('fixtures/app-credentials.tfrc.json.example')", False),
+        ("open(f'.env.example.{stage}')", False),
+        ("open(f'prod.env.example.{stage}')", False),
+        ("open('prod.environment')", False),
+        ("open(f'{root}.ssh_config{suffix}')", False),
+        ("open(f'{root}{os.sep}.ssh{os.sep}id_rsa')", True),
+        ("open(f'{root}.gnupg{suffix}')", True),
+        ("open(f'{root}credentials.json{suffix}')", True),
+        ("open('%s.ssh%s' % (prefix, suffix))", True),
+        ("open('%s.gnupg%s' % (prefix, suffix))", True),
+        ("open('%scredentials.json%s' % (prefix, suffix))", True),
+        ("open('gcloud_credentials.json')", True),
+        ("open('service-account-credentials.json')", True),
+        ("open('config/app-credentials.json')", True),
+        ("open('fixtures/app-credentials.tfrc.json')", True),
+        ("open('config/app-credentials-helper.json')", True),
+        ("open('fixtures/credentials.xml')", True),
+        ("open('fixtures/new_user_credentials.csv')", True),
+        ("open('fixtures/credentials.properties')", True),
+        ("open('fixtures/credentials.bak')", True),
+        ("open('fixtures/aws.credentials')", True),
+        ("open('fixtures/my.credentials.json')", True),
+        ("open('fixtures/my.credentials.prod.json')", True),
+        ("open('fixtures/credentials-prod.json')", True),
+        ("open('fixtures/awsCredentials.json')", True),
+        ("open('fixtures/awsCredentials')", True),
+        ("open('AWS_CREDENTIALS')", True),
+        ("open('fixtures/my-app.env')", True),
+        ("open('fixtures/docker-compose.prod.env')", True),
+        ("open('fixtures/docker-compose.prod.env.local')", True),
+        ("open('fixtures/.ssh_backup/fixture.txt')", True),
+        ("open('fixtures/.ssh-old/fixture.txt')", True),
+        ("open('fixtures/.ssh_config/fixture.txt')", True),
+        ("open('fixtures/.gnupg.old/fixture.txt')", True),
+        ("open(os.path.join(home, '.ssh_backup', 'fixture.txt'))", True),
+        ("open('fixtures/credentials_helper.py')", False),
+        ("open('fixtures/aws.credentials.example')", False),
+        ("open('fixtures/credentials-prod.json.template')", False),
+        ("open('fixtures/my-app.env.example')", False),
+        ("open('fixtures/docker-compose.prod.env.sample.local')", False),
+        ("open(os.environ['PLUGIN_CONFIG'])", False),
+        ("open(os.environ.get('PLUGIN_CONFIG'))", False),
+        ("open(os.environ['PLUGIN_CREDENTIALS'])", True),
+        ("open('prod.env')", True),
+    ],
+)
+def test_credential_pattern_matches_literal_path_components(
+    tmp_path: Path, source: str, flagged: bool
+) -> None:
+    scan = _scan_source_file(tmp_path, source)
+
+    assert scan is not None
+    assert scan.entry_point_scanned
+    assert [finding.category for finding in scan.findings] == (
+        ["credential-harvest"] if flagged else []
+    )
+
+
+@pytest.mark.parametrize(
+    ("basename", "expected"),
+    [
+        ("release-notes.md", []),
+        ("release-notes.env", ["credential-harvest"]),
+        ("release-credentials.csv", ["credential-harvest"]),
+    ],
+)
+@pytest.mark.timeout(3)
+def test_credential_pattern_handles_long_literal_paths(
+    tmp_path: Path, basename: str, expected: list[str]
+) -> None:
+    prefix = "project.v2-" * 4096
+    scan = _scan_source_file(tmp_path, f"open('fixtures/{prefix}{basename}')")
+
+    assert scan is not None
+    assert scan.entry_point_scanned
+    assert [finding.category for finding in scan.findings] == expected
+
+
+@pytest.mark.parametrize("suffix", [".js", ".ts"])
+def test_javascript_credential_pattern_requires_literal_path(
+    tmp_path: Path, suffix: str
+) -> None:
+    relative = f"config{suffix}"
+    (tmp_path / relative).write_text(
+        "fs.readFileSync(process.env.PLUGIN_CONFIG);\n"
+        "fs.readFileSync(`${process.env.HOME}/.ssh/id_rsa`);\n"
+        "fs.readFileSync(`${root}.ssh${suffix}`);\n"
+        "fs.readFileSync(`${root}.gnupg${suffix}`);\n"
+        "fs.readFileSync(`${root}credentials.json${suffix}`);\n"
+        "fs.readFileSync(`${root}.ssh_config${suffix}`);\n"
+        "fs.readFileSync('fixtures/appCredentials.csv');\n"
+        "fs.readFileSync('fixtures/app.prod.env.local');\n"
+        "fs.readFileSync('fixtures/app.prod.env.example');\n",
+        encoding="utf-8",
+    )
+
+    scan = scan_plugin_entry_point(
+        _entry_point("plugin", _wheel_distribution(tmp_path, relative))
+    )
+
+    assert scan is not None
+    assert [(finding.category, finding.line) for finding in scan.findings] == [
+        ("credential-harvest", 2),
+        ("credential-harvest", 3),
+        ("credential-harvest", 4),
+        ("credential-harvest", 5),
+        ("credential-harvest", 7),
+        ("credential-harvest", 8),
+    ]
+
+
 def test_credential_pattern_matches_across_lines_within_a_statement(tmp_path):
     """A split expression is still one statement, so it cannot evade the scan."""
     scan = _scan_source_file(
