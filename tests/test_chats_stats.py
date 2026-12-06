@@ -187,6 +187,26 @@ def test_stats_since_empty(mock_get_convs, capsys):
     assert "No conversations found since 1d." in output
 
 
+@pytest.mark.parametrize("since", [None, "1d"])
+def test_stats_empty_json(since: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    # An existing conversation outside the requested window is also an empty result.
+    conversations = [_make_conv("old", days_ago=30)] if since else []
+    monkeypatch.setattr(
+        "gptme.logmanager.get_user_conversations", lambda: iter(conversations)
+    )
+    args = ["chats", "stats", "--json"]
+    if since:
+        args.extend(["--since", since])
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    stats = json.loads(result.output)
+    assert stats["total_conversations"] == stats["total_messages"] == 0
+    assert stats["oldest"] is None and stats["newest"] is None
+    assert stats["by_agent"] == stats["by_model"] == {}
+    assert len(stats["by_day"]) == (1 if since else 14)
+    assert set(stats["by_day"].values()) == {0}
+
+
 @patch("gptme.logmanager.get_user_conversations")
 def test_stats_median(mock_get_convs, capsys):
     """Test median calculation."""
@@ -293,8 +313,6 @@ def test_stats_json_by_day_includes_zeros(mock_get_convs):
 def test_stats_hist_days_capped_at_365(mock_get_convs):
     """hist_days should be capped at 365 even for very old --since dates."""
     # --since 2020-01-01 would be ~2200 days — must be capped at 365.
-    # Use a non-empty mock so conversation_stats doesn't exit early before
-    # computing hist_days (empty mock hits "No conversations found" branch).
     mock_get_convs.return_value = iter([_make_conv("a", messages=5, days_ago=0)])
 
     import io
