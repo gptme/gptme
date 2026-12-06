@@ -889,9 +889,18 @@ def prompt_workspace(
                     return True
             return False
 
-        context_files = [
-            f for f in context_files if not _is_excluded(f, project.exclude)
-        ]
+        kept_files = [f for f in context_files if not _is_excluded(f, project.exclude)]
+        # Shared seen_paths is "attached in this prompt", not "considered here".
+        # Drop excluded context files so a later workspace can still attach them
+        # (agent exclude of a user [prompt].files entry must not hide it from
+        # the project). Keep paths also loaded as agent instruction files.
+        agent_resolved = {str(f.resolve()) for f in agent_files}
+        seen_paths.difference_update(
+            {str(f.resolve()) for f in context_files}
+            - {str(f.resolve()) for f in kept_files}
+            - agent_resolved
+        )
+        context_files = kept_files
         # Recorded aliases are evidence of what startup loaded, so an excluded
         # alias of a file loaded through another path must not count either.
         configured_paths = {

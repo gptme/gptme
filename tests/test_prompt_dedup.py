@@ -108,6 +108,57 @@ def test_get_prompt_user_context_loaded_once_with_separate_agent_path(
     assert _message_mentions(msgs, str(home_agents.resolve())) == 1
 
 
+def test_get_prompt_agent_exclude_does_not_drop_project_user_file(
+    tmp_path, monkeypatch
+):
+    """An agent-config exclude must not hide a user file from the project."""
+    from gptme.prompts import _loaded_agent_files_var
+
+    home = tmp_path / "home"
+    config_dir = home / ".config" / "gptme"
+    agent = home / "agent"
+    project = home / "project"
+    config_dir.mkdir(parents=True)
+    agent.mkdir()
+    project.mkdir()
+    notes = home / "notes.md"
+    notes.write_text("# user-notes\n")
+    (agent / "AGENTS.md").write_text("# agent-agents\n")
+    (project / "AGENTS.md").write_text("# project-agents\n")
+    (agent / "gptme.toml").write_text(
+        """
+[prompt]
+exclude = ["notes.md"]
+"""
+    )
+
+    monkeypatch.setattr("gptme.prompts.workspace.Path.home", lambda: home)
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.config_path", str(config_dir / "config.toml")
+    )
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.get_config",
+        lambda: SimpleNamespace(
+            user=SimpleNamespace(prompt=SimpleNamespace(files=[str(notes)]))
+        ),
+    )
+
+    token = _loaded_agent_files_var.set(set())
+    try:
+        msgs = get_prompt(
+            [],
+            prompt="full",
+            workspace=project,
+            agent_path=agent,
+            include_user_context=True,
+            include_examples=False,
+        )
+    finally:
+        _loaded_agent_files_var.reset(token)
+
+    assert _message_mentions(msgs, str(notes.resolve())) == 1
+
+
 def test_get_prompt_dot_agent_path_is_same_workspace(tmp_path, monkeypatch):
     """``--agent-path .`` is the cwd workspace, not a second copy."""
     from gptme.prompts import _loaded_agent_files_var
