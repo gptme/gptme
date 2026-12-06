@@ -236,3 +236,15 @@ def test_same_model_summary_preserves_active_metadata(monkeypatch) -> None:
             assert get_default_model_summary() is meta
     finally:
         _default_model_var.reset(token)
+
+
+def test_summary_models_are_active() -> None:
+    from gptme.llm.models.data import MODELS
+    from gptme.llm.models.recommended import SUMMARY_MODELS
+    from gptme.llm.models.types import MODEL_ALIASES
+
+    for provider, model in SUMMARY_MODELS.items():
+        model = MODEL_ALIASES.get(provider, {}).get(model, model)
+        meta = MODELS[provider].get(model)  # type: ignore[index]
+        assert meta is not None, f"{provider}/{model} not in MODELS"
+        assert not meta.get("deprecated"), f"{provider}/{model} is deprecated"
