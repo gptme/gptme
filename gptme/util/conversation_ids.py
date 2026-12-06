@@ -4,6 +4,10 @@ import unicodedata
 
 _MAX_CONVERSATION_ID_BYTES = 255  # Linux NAME_MAX for a single path component
 
+# Zero-width joiner and non-joiner: format characters, but part of ordinary text
+# (emoji sequences like U+1F469 U+200D U+1F4BB, Persian and Indic scripts).
+_JOINERS = str.maketrans("", "", "\u200c\u200d")
+
 
 def _contains_control_character(value: str) -> bool:
     """Return True when ``value`` has a control character or invisible formatting.
@@ -53,7 +57,17 @@ def conversation_id_lookup_error(value: str) -> str | None:
     """
     if not value:
         return "conversation id cannot be empty."
-    if _contains_control_character(value):
+    try:
+        too_long = len(value.encode()) > _MAX_CONVERSATION_ID_BYTES
+    except UnicodeEncodeError:
+        return "conversation id must be valid UTF-8."
+    if too_long:
+        # Longer than a filename can be, so no such directory; checking would
+        # raise ``OSError: [Errno 36] File name too long`` in ``Path.exists()``.
+        return "conversation id too long."
+    # The TUI creates `--name` directories without the naming rule, so a joined
+    # emoji chat exists on disk and must stay readable.
+    if _contains_control_character(value.translate(_JOINERS)):
         return "conversation id cannot contain control characters."
     if value in (".", "..") or "/" in value or "\\" in value:
         return "conversation id must be a single path component."

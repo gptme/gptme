@@ -19,18 +19,20 @@ from ..tools.chats import (
     search_chats,
     search_external_chats,
 )
-from ..util.conversation_ids import is_valid_conversation_id
+from ..util.conversation_ids import is_valid_conversation_lookup
 
 
 def _is_valid_id(id: str) -> bool:
-    """Return True if id is a plausible conversation identifier.
+    """Return True if id can name an existing conversation directory.
 
-    Rejects IDs that are too long for the filesystem (Linux NAME_MAX is 255
-    UTF-8 bytes per path component) or contain path-traversal sequences.
-    These would otherwise raise ``OSError: [Errno 36] File name too long``
-    deep inside ``Path.exists()`` or ``os.stat()``.
+    Uses the lookup rule, not the naming rule: chats named ``draft..notes`` or
+    with a joined emoji exist on disk (the TUI creates ``--name`` directories
+    as given) and must stay readable. Rejects IDs too long for the filesystem
+    (Linux NAME_MAX is 255 UTF-8 bytes per path component), which would raise
+    ``OSError: [Errno 36] File name too long`` inside ``Path.exists()``, and
+    anything that is not a single path component.
     """
-    return is_valid_conversation_id(id)
+    return is_valid_conversation_lookup(id)
 
 
 def _ensure_tools():

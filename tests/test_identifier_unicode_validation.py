@@ -67,3 +67,21 @@ def test_control_and_invisible_format_characters_still_rejected(name: str) -> No
 
     assert conversation_id_error(name) is not None
     assert conversation_id_lookup_error(name) is not None
+
+
+@pytest.mark.parametrize("name", ["\U0001f469\u200d\U0001f4bb", "mi\u200cxed"])
+def test_joiners_are_legal_in_lookup(name: str) -> None:
+    """A TUI-created chat named with a joined emoji must stay readable."""
+    from gptme.util.conversation_ids import conversation_id_lookup_error
+
+    assert conversation_id_lookup_error(name) is None
+    # Other invisible format characters are still refused alongside a joiner.
+    assert conversation_id_lookup_error(name + "\u200b") is not None
+    assert conversation_id_lookup_error(name + "\u202e") is not None
+
+
+def test_lookup_rejects_names_longer_than_a_filename() -> None:
+    from gptme.util.conversation_ids import conversation_id_lookup_error
+
+    assert conversation_id_lookup_error("a" * 255) is None
+    assert conversation_id_lookup_error("a" * 256) == "conversation id too long."
