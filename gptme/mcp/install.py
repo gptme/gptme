@@ -16,6 +16,7 @@ on the other servers' entries.
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -403,9 +404,26 @@ def _edit_codex(
     expected = {k: v for k, v in before.items() if k != "mcp_servers"}
     if servers or keep_empty:
         expected["mcp_servers"] = servers
-    if after != expected:
+    if not _toml_equiv(after, expected):
         raise InstallError(by_hand)
     _write_text(path, new_text, text)
+
+
+def _toml_equiv(left: Any, right: Any) -> bool:
+    """Like ``==`` for parsed TOML, except corresponding NaN values match.
+
+    ``tomllib`` turns ``nan``, ``+nan`` and ``-nan`` into IEEE NaN, which is not
+    equal to itself. The installer still has to reject a real unrelated change.
+    """
+    if isinstance(left, float) and isinstance(right, float):
+        return (math.isnan(left) and math.isnan(right)) or left == right
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            _toml_equiv(left[key], right[key]) for key in left
+        )
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(map(_toml_equiv, left, right))
+    return left == right
 
 
 def _codex_servers(text: str, path: Path) -> dict[str, Any]:
