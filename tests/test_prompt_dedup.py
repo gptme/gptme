@@ -256,3 +256,44 @@ def test_get_prompt_dot_agent_path_is_same_workspace(tmp_path, monkeypatch):
         if Path(str(path)).name == "README.md"
     ]
     assert len(readmes) == 1
+
+
+def test_prompt_workspace_dedup_preserves_discovered_agent_roots(
+    tmp_path, monkeypatch, requires_symlinks
+):
+    """Deduped instruction aliases still identify each selected agent root."""
+    from gptme.prompts import _loaded_agent_files_var, prompt_workspace
+
+    home = tmp_path / "home"
+    parent = home / "parent"
+    child = parent / "child"
+    child.mkdir(parents=True)
+    # Both instruction locations are trusted inside the same checkout.
+    (parent / ".git").mkdir()
+    for root in (parent, child):
+        (root / "gptme.toml").write_text(f'[agent]\nname = "{root.name}"\n')
+    (parent / "AGENTS.md").write_text("# shared agent rules\n")
+    (child / "AGENTS.md").symlink_to(parent / "AGENTS.md")
+    monkeypatch.setattr("gptme.prompts.workspace.Path.home", lambda: home)
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.config_path",
+        str(home / ".config" / "gptme" / "config.toml"),
+    )
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.get_config",
+        lambda: SimpleNamespace(user=SimpleNamespace(prompt=SimpleNamespace(files=[]))),
+    )
+
+    token = _loaded_agent_files_var.set(set())
+    try:
+        msgs = list(prompt_workspace(child, include_runtime_context=False))
+    finally:
+        _loaded_agent_files_var.reset(token)
+
+    assert sum("# shared agent rules" in msg.content for msg in msgs) == 1
+    roots = {
+        root
+        for msg in msgs
+        for root in (msg.metadata or {}).get("startup_agent_roots", [])
+    }
+    assert roots == {str(parent.resolve()), str(child.resolve())}

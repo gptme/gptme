@@ -626,6 +626,7 @@ def find_agent_files_in_tree(
     *,
     vouching_workspace: Path | None = None,
     checkout: CheckoutTrust | None = None,
+    discovery_aliases: dict[Path, list[Path]] | None = None,
 ) -> list[Path]:
     """Find agent instruction files from home down to the given directory.
 
@@ -637,7 +638,9 @@ def find_agent_files_in_tree(
     each directory for agent instruction files. Returns one discovery path per
     resolved target. Names already in ``exclude``, and later aliases of a target
     already returned in this scan (for example ``CLAUDE.md -> AGENTS.md``), are
-    skipped.
+    skipped. When supplied, ``discovery_aliases`` records all loadable discovery
+    locations by resolved target, retaining aliases for startup metadata without
+    embedding their content again.
 
     Used by both :func:`~gptme.prompts.prompt_workspace` at session start and the
     ``agents_md_inject`` hook mid-session when the CWD changes.
@@ -672,7 +675,12 @@ def find_agent_files_in_tree(
         for filename in AGENT_FILES:
             agent_file = dir_path / filename
             if agent_file.exists() and _is_loadable_agent_file(agent_file, checkout):
-                resolved = str(agent_file.resolve())
+                target_path = agent_file.resolve()
+                if discovery_aliases is not None:
+                    discovery_aliases.setdefault(target_path, []).extend(
+                        _configured_locations(agent_file)
+                    )
+                resolved = str(target_path)
                 if resolved not in _exclude:
                     if filename in _cross_tool_files:
                         logger.debug(
@@ -783,6 +791,7 @@ def prompt_workspace(
             workspace_resolved,
             exclude=seen_paths,
             checkout=checkout,
+            discovery_aliases=configured_paths,
         ):
             try:
                 content = read_agent_file(agent_file, checkout=checkout)
