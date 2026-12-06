@@ -1,12 +1,21 @@
 """Tests for Claude Code memory integration in gptme workspace context."""
 
+import json
 import re
 import textwrap
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from gptme.dirs import _claude_project_dirname, get_cc_memory_dir, get_cc_memory_file
 from gptme.memory import MemoryRoot
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(tmp_path, monkeypatch):
+    """A developer's own ~/.claude/settings.json must not steer these tests."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
 
 
 class TestClaudeProjectDirname:
@@ -769,3 +778,78 @@ class TestCcMemoryInWorkspacePrompt:
         injected_bytes = len(memory_msgs[0].content.encode("utf-8"))
         assert "omitted" in memory_msgs[0].content.lower()
         assert injected_bytes <= _MEMORY_BUDGET_BYTES + 512  # header overhead allowed
+
+
+class TestAutoMemoryDirectory:
+    """``autoMemoryDirectory``: CC's user-set memory location (gptme/gptme#5675).
+
+    CC reads it from user and local settings and ignores it in the checked-in
+    project settings, since a cloned repo must not redirect where memory is
+    written.
+    """
+
+    def _workspace(self, tmp_path):
+        ws = tmp_path / "proj"
+        (ws / ".git").mkdir(parents=True)
+        return ws
+
+    def _write(self, path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_user_setting_replaces_the_default_path(self, tmp_path):
+        ws = self._workspace(tmp_path)
+        custom = tmp_path / "elsewhere"
+        self._write(
+            Path.home() / ".claude" / "settings.json",
+            {"autoMemoryDirectory": str(custom)},
+        )
+        assert get_cc_memory_dir(ws) == custom
+        assert get_cc_memory_file(ws) == custom / "MEMORY.md"
+
+    def test_tilde_expands(self, tmp_path):
+        ws = self._workspace(tmp_path)
+        self._write(
+            Path.home() / ".claude" / "settings.json",
+            {"autoMemoryDirectory": "~/notes/cc"},
+        )
+        assert get_cc_memory_dir(ws) == Path.home() / "notes" / "cc"
+
+    def test_local_settings_win_over_user_settings(self, tmp_path):
+        ws = self._workspace(tmp_path)
+        self._write(
+            Path.home() / ".claude" / "settings.json",
+            {"autoMemoryDirectory": str(tmp_path / "user")},
+        )
+        self._write(
+            ws / ".claude" / "settings.local.json",
+            {"autoMemoryDirectory": str(tmp_path / "local")},
+        )
+        assert get_cc_memory_dir(ws) == tmp_path / "local"
+
+    def test_checked_in_project_settings_are_ignored(self, tmp_path):
+        ws = self._workspace(tmp_path)
+        self._write(
+            ws / ".claude" / "settings.json",
+            {"autoMemoryDirectory": str(tmp_path / "hijack")},
+        )
+        assert get_cc_memory_dir(ws).parent.parent == Path.home() / ".claude" / (
+            "projects"
+        )
+
+    @pytest.mark.parametrize(
+        "value", ["relative/dir", "", "   ", 7, None, ["/abs"]], ids=repr
+    )
+    def test_unusable_values_fall_back_to_the_default(self, tmp_path, value):
+        ws = self._workspace(tmp_path)
+        self._write(
+            Path.home() / ".claude" / "settings.json", {"autoMemoryDirectory": value}
+        )
+        assert get_cc_memory_dir(ws).parts[-4:-2] == (".claude", "projects")
+
+    def test_malformed_settings_fall_back_to_the_default(self, tmp_path):
+        ws = self._workspace(tmp_path)
+        settings = Path.home() / ".claude" / "settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text("{not json", encoding="utf-8")
+        assert get_cc_memory_dir(ws).parts[-4:-2] == (".claude", "projects")

@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import shutil
@@ -323,6 +324,31 @@ def _claude_code_project_root(directory: Path) -> Path:
     return common.parent
 
 
+def _cc_auto_memory_directory(project_root: Path) -> Path | None:
+    """Claude Code's ``autoMemoryDirectory`` setting, if one applies.
+
+    Read from the project's ``.claude/settings.local.json`` first, then
+    ``~/.claude/settings.json``. Claude Code ignores the setting in the
+    checked-in ``.claude/settings.json`` (a cloned repo must not redirect where
+    memory is written), and so do we. Managed policy settings are not read.
+    ``~/`` expands; a relative path is ignored rather than guessed at.
+    """
+    for settings in (
+        project_root / ".claude" / "settings.local.json",
+        Path.home() / ".claude" / "settings.json",
+    ):
+        try:
+            data = json.loads(settings.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        value = data.get("autoMemoryDirectory") if isinstance(data, dict) else None
+        if isinstance(value, str) and value.strip():
+            custom = Path(value.strip()).expanduser()
+            if custom.is_absolute():
+                return custom
+    return None
+
+
 def get_cc_memory_dir(workspace: Path) -> Path:
     """Get the Claude Code memory directory for a given workspace.
 
@@ -341,6 +367,9 @@ def get_cc_memory_dir(workspace: Path) -> Path:
     Claude Code's "worktrees of one repository share auto-memory" contract.
     Ordinary subdirectory workspaces still encode their own path so existing
     memories are not silently migrated.
+
+    A user-set ``autoMemoryDirectory`` (see ``_cc_auto_memory_directory``)
+    replaces the whole path; existing memories are not migrated into it.
 
     Args:
         workspace: Absolute path to the workspace root
@@ -361,6 +390,9 @@ def get_cc_memory_dir(workspace: Path) -> Path:
     # Tests patch Path.resolve to a non-Path stand-in; keep hashing str() only.
     if isinstance(resolved, Path):
         project_root = _claude_code_project_root(resolved)
+        custom = _cc_auto_memory_directory(project_root)
+        if custom is not None:
+            return custom
         git_root = _up_to_git_root(resolved)[-1]
         if project_root != git_root and resolved == git_root:
             encoded = project_root

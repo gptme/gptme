@@ -254,6 +254,13 @@ repository. Ordinary subdirectory workspaces keep their own CC path. Use
 ``project`` for worktree-local facts, ``user`` for cross-project feedback, or a
 configured ``agent`` root for agent-wide knowledge.
 
+If Claude Code's ``autoMemoryDirectory`` is set, the ``cc`` scope uses that
+directory instead, as Claude Code does. gptme reads it from
+``.claude/settings.local.json`` in the project root, then from
+``~/.claude/settings.json``; it ignores the checked-in ``.claude/settings.json``
+(as Claude Code does), managed policy settings, and relative paths. ``~/``
+expands. Existing entries in the default directory are not moved.
+
 Older gptme versions used the linked worktree's own path to select its CC
 memory directory. Existing entries there are not moved or deleted, but that
 old directory is no longer searched automatically from the worktree root.
