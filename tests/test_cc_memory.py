@@ -877,7 +877,17 @@ class TestAutoMemoryDirectory:
         )
 
     @pytest.mark.parametrize(
-        "value", ["relative/dir", "", "   ", 7, None, ["/abs"]], ids=repr
+        "value",
+        [
+            "relative/dir",
+            "~nonexistent-gptme-user/memory",
+            "",
+            "   ",
+            7,
+            None,
+            ["/abs"],
+        ],
+        ids=repr,
     )
     def test_unusable_values_fall_back_to_the_default(self, tmp_path, value):
         ws = self._workspace(tmp_path)

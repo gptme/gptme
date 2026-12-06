@@ -338,7 +338,10 @@ def _cc_auto_memory_directory(config_dir: Path) -> Path | None:
         return None
     value = data.get("autoMemoryDirectory") if isinstance(data, dict) else None
     if isinstance(value, str) and value.strip():
-        custom = Path(value.strip()).expanduser()
+        try:
+            custom = Path(value.strip()).expanduser()
+        except RuntimeError:  # e.g. ~user when the account does not exist
+            return None
         if custom.is_absolute():
             return custom
     return None
