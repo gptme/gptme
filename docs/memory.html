@@ -837,8 +837,10 @@ Claude Code hook under <a class="reference internal" href="#memory-triggered-mat
 <li><p><code class="docutils literal notranslate"><span class="pre">gptme-user-memories</span></code>: a <code class="docutils literal notranslate"><span class="pre">SESSION_END</span></code> plugin that wrote facts about the
 user to <code class="docutils literal notranslate"><span class="pre">~/.config/gptme/user-memories/facts.md</span></code>. Save such facts with
 <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">memory</span> <span class="pre">save</span> <span class="pre">NAME</span> <span class="pre">DESCRIPTION</span> <span class="pre">--type</span> <span class="pre">user</span> <span class="pre">--scope</span> <span class="pre">user</span></code> to keep
-them user-wide. The <code class="docutils literal notranslate"><span class="pre">memory</span></code> tool with <code class="docutils literal notranslate"><span class="pre">scope=&quot;user&quot;</span></code> also saves user-wide
-entries, but with type <code class="docutils literal notranslate"><span class="pre">general</span></code> rather than <code class="docutils literal notranslate"><span class="pre">user</span></code>. An existing
+them user-wide. The <code class="docutils literal notranslate"><span class="pre">memory</span></code> tool with <code class="docutils literal notranslate"><span class="pre">scope=&quot;user&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">type=&quot;user&quot;</span></code>
+saves the same kind of user-wide entry (<code class="docutils literal notranslate"><span class="pre">--scope</span> <span class="pre">user</span> <span class="pre">--type</span> <span class="pre">user</span></code> in
+Markdown/XML). Omitting the type preserves an existing entry’s type or
+defaults to <code class="docutils literal notranslate"><span class="pre">general</span></code> for a new entry. An existing
 <code class="docutils literal notranslate"><span class="pre">facts.md</span></code> still works as a plain <code class="docutils literal notranslate"><span class="pre">[prompt]</span> <span class="pre">files</span></code> entry; remove the plugin
 from <code class="docutils literal notranslate"><span class="pre">[plugins]</span></code>.</p></li>
 </ul>
@@ -868,9 +870,11 @@ selected root’s <code class="docutils literal notranslate"><span class="pre">M
 <p>The conversational <code class="docutils literal notranslate"><span class="pre">memory</span></code> tool uses the same root selector as the CLI.
 Choose <code class="docutils literal notranslate"><span class="pre">scope=&quot;user&quot;</span></code> for preferences or feedback that should follow you
 across projects; choose <code class="docutils literal notranslate"><span class="pre">project</span></code> for local facts or <code class="docutils literal notranslate"><span class="pre">cc</span></code> for the current
-workspace’s Claude Code memory directory. The native tool accepts <code class="docutils literal notranslate"><span class="pre">name</span></code>,
-<code class="docutils literal notranslate"><span class="pre">content</span></code>, and optional <code class="docutils literal notranslate"><span class="pre">scope</span></code>. In Markdown format:</p>
-<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>```memory review-in-parallel --scope user
+workspace’s Claude Code memory directory. Pass <code class="docutils literal notranslate"><span class="pre">type</span></code> (or <code class="docutils literal notranslate"><span class="pre">--type</span></code>) so the
+entry is stored as <code class="docutils literal notranslate"><span class="pre">user</span></code>, <code class="docutils literal notranslate"><span class="pre">feedback</span></code>, <code class="docutils literal notranslate"><span class="pre">project</span></code>, <code class="docutils literal notranslate"><span class="pre">reference</span></code>, or
+<code class="docutils literal notranslate"><span class="pre">general</span></code>. The native tool accepts <code class="docutils literal notranslate"><span class="pre">name</span></code>, <code class="docutils literal notranslate"><span class="pre">content</span></code>, optional <code class="docutils literal notranslate"><span class="pre">scope</span></code>,
+and optional <code class="docutils literal notranslate"><span class="pre">type</span></code>. In Markdown format:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>```memory review-in-parallel --scope user --type user
 Check review feedback concurrently with CI rather than blocking on CI alone.
 This preference applies across projects.
 ```
@@ -878,17 +882,17 @@ This preference applies across projects.
 </div>
 <p>XML format carries the same shell-quoted arguments in its <code class="docutils literal notranslate"><span class="pre">args</span></code> attribute:</p>
 <div class="highlight-xml notranslate"><div class="highlight"><pre><span></span><span class="nt">&lt;tool-use&gt;</span>
-<span class="nt">&lt;memory</span><span class="w"> </span><span class="na">args=</span><span class="s">"review-in-parallel --scope user"</span><span class="nt">&gt;</span>
+<span class="nt">&lt;memory</span><span class="w"> </span><span class="na">args=</span><span class="s">"review-in-parallel --scope user --type user"</span><span class="nt">&gt;</span>
 Check<span class="w"> </span>review<span class="w"> </span>feedback<span class="w"> </span>concurrently<span class="w"> </span>with<span class="w"> </span>CI<span class="w"> </span>rather<span class="w"> </span>than<span class="w"> </span>blocking<span class="w"> </span>on<span class="w"> </span>CI<span class="w"> </span>alone.
 This<span class="w"> </span>preference<span class="w"> </span>applies<span class="w"> </span>across<span class="w"> </span>projects.
 <span class="nt">&lt;/memory&gt;</span>
 <span class="nt">&lt;/tool-use&gt;</span>
 </pre></div>
 </div>
-<p>In XML, <code class="docutils literal notranslate"><span class="pre">--scope</span></code> is reserved for scope selection. To save a literal name
-containing that token, quote the entire name inside the attribute, for example
+<p>In XML, <code class="docutils literal notranslate"><span class="pre">--scope</span></code> and <code class="docutils literal notranslate"><span class="pre">--type</span></code> are reserved. To save a literal name
+containing those tokens, quote the entire name inside the attribute, for example
 <code class="docutils literal notranslate"><span class="pre">args=&quot;'deployment</span> <span class="pre">--scope</span> <span class="pre">user'&quot;</span></code>. Other unscoped XML names retain their
-whole-attribute behavior; serialized literal names with <code class="docutils literal notranslate"><span class="pre">--scope</span></code> are quoted.</p>
+whole-attribute behavior; serialized literal names with flags are quoted.</p>
 <p>Available scopes are <code class="docutils literal notranslate"><span class="pre">project</span></code>, <code class="docutils literal notranslate"><span class="pre">cc</span></code>, <code class="docutils literal notranslate"><span class="pre">agent</span></code>, <code class="docutils literal notranslate"><span class="pre">user</span></code>, and <code class="docutils literal notranslate"><span class="pre">explicit</span></code>.
 <code class="docutils literal notranslate"><span class="pre">project</span></code> requires an existing workspace <code class="docutils literal notranslate"><span class="pre">memory/</span></code> directory; <code class="docutils literal notranslate"><span class="pre">agent</span></code>
 requires an existing configured agent memory directory. <code class="docutils literal notranslate"><span class="pre">user</span></code> writes under
