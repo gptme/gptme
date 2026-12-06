@@ -881,6 +881,7 @@ class TestAutoMemoryDirectory:
         [
             "relative/dir",
             "~nonexistent-gptme-user/memory",
+            "/tmp/cc\0memory",
             "",
             "   ",
             7,

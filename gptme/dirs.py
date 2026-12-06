@@ -342,7 +342,7 @@ def _cc_auto_memory_directory(config_dir: Path) -> Path | None:
             custom = Path(value.strip()).expanduser()
         except RuntimeError:  # e.g. ~user when the account does not exist
             return None
-        if custom.is_absolute():
+        if custom.is_absolute() and "\0" not in str(custom):
             return custom
     return None
 
