@@ -472,6 +472,7 @@ def test_subagent_deadline_prevents_retry_after_retry_after(monkeypatch):
     wait.assert_not_called()
     assert time.monotonic() - started < 1.0
 
+
 def test_actual_sends_share_budget_even_with_fallback(monkeypatch):
     requests_sent = []
 
