@@ -761,21 +761,37 @@ def test_codex_install_uninstall_preserves_nan_values(isolated_home: Path):
         assert comment in path.read_text()
 
     assert _run("uninstall", "--client", "codex").exit_code == 0
-    assert install._toml_equiv(
-        tomllib.loads(path.read_text()), tomllib.loads(CODEX_NAN_CONFIG)
-    )
-    for comment in ("# my settings", "# keep", "# why"):
-        assert comment in path.read_text()
+    assert path.read_text() == CODEX_NAN_CONFIG
 
 
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        ('model = "x"', 'model = "y"'),
+        ("custom_value = nan", "custom_value = 1.5"),
+        ("finite = 1.5", "finite = nan"),
+        ("inf_value = inf", "inf_value = -inf"),
+        ("inner_nan = nan", "inner_nan = 1.5"),
+        (
+            "arr = [nan, +nan, -nan, inf, -inf, 1]",
+            "arr = [nan, +nan, -nan, inf, -inf, 2]",
+        ),
+        ("arr = [nan, +nan, -nan, inf, -inf, 1]", "arr = [nan]"),
+        ("a = true", "b = true"),
+    ],
+)
 def test_codex_still_refuses_unrelated_change_when_nan_present(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-):
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    original: str,
+    replacement: str,
+) -> None:
     path = _write(_path(isolated_home, "codex"), CODEX_NAN_CONFIG)
+    real_dumps = install.tomlkit.dumps
     monkeypatch.setattr(
         install.tomlkit,
         "dumps",
-        lambda doc: CODEX_NAN_CONFIG.replace('model = "x"', 'model = "y"', 1),
+        lambda doc: real_dumps(doc).replace(original, replacement, 1),
     )
     result = _run("install", "--client", "codex")
     assert result.exit_code == 1
