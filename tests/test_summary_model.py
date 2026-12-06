@@ -130,7 +130,7 @@ def test_provider_only_main_is_not_retried(monkeypatch) -> None:
 
     monkeypatch.setattr("gptme.llm._chat_complete", complete)
     with pytest.raises(NotFoundError):
-        complete_summary([], "gemini")
+        complete_summary([], "deepseek")
     assert len(calls) == 1
 
 
