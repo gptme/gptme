@@ -60,6 +60,7 @@ import tomllib
 
 from ..config.models import MCPServerConfig
 from ..config.trust import sanitize_for_prompt
+from ..dirs import _claude_code_project_root, _up_to_git_root
 from .display import redact_url, server_sources, session_changes
 from .launch_code import is_code_env, is_package_source_env
 
@@ -290,51 +291,6 @@ def _wrap(
 
 
 # --- per-client readers -----------------------------------------------------
-
-
-def _up_to_git_root(directory: Path) -> list[Path]:
-    """``directory`` and its parents up to the nearest git root, inclusive.
-
-    Without a git root, only ``directory`` itself.
-    """
-    chain = []
-    for d in (directory, *directory.parents):
-        chain.append(d)
-        if (d / ".git").exists():
-            return chain
-    return [directory]
-
-
-def _claude_code_project_root(directory: Path) -> Path:
-    """Directory Claude Code stores ``directory``'s local scope under.
-
-    The repository root, and for a linked worktree that of the main checkout.
-
-    A ``.git`` file can arrive in an unpacked archive and name any local path,
-    so it counts as a linked worktree only if the main repository registers
-    this tree: its git directory is ``<commondir>/worktrees/<name>`` and that
-    directory's ``gitdir`` file points back here.
-    """
-    root = _up_to_git_root(directory)[-1]
-    if not (root / ".git").exists():
-        return directory
-    try:
-        # only a linked worktree's git directory has a commondir file
-        pointer = (root / ".git").read_text(encoding="utf-8").strip()
-        git_dir = (root / pointer.removeprefix("gitdir:").strip()).resolve()
-        common = (
-            git_dir / (git_dir / "commondir").read_text(encoding="utf-8").strip()
-        ).resolve()
-        if common.name != ".git" or git_dir.parent != common / "worktrees":
-            return root
-        back_link = git_dir / (git_dir / "gitdir").read_text(encoding="utf-8").strip()
-        # compare the containing directory: following a symlinked ``.git``
-        # would let this tree borrow another worktree's registration
-        if back_link.name != ".git" or not back_link.parent.samefile(root):
-            return root
-    except (OSError, ValueError, RuntimeError):  # RuntimeError: symlink loop
-        return root
-    return common.parent
 
 
 def _claude_code_config_path(env: dict[str, str]) -> Path:

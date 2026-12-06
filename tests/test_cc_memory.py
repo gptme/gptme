@@ -161,6 +161,26 @@ class TestGetCcMemoryDir:
         assert get_cc_memory_dir(ws_slash) == get_cc_memory_dir(ws_dash)
         assert get_cc_memory_dir(ws_slash) == get_cc_memory_dir(ws_underscore)
 
+    def test_linked_worktree_shares_main_checkout_dir(self, tmp_path):
+        """Registered linked worktrees encode the main checkout, matching CC."""
+        main = tmp_path / "main"
+        linked = tmp_path / "linked"
+        git_dir = main / ".git" / "worktrees" / "linked"
+        git_dir.mkdir(parents=True)
+        (git_dir / "commondir").write_text("../..\n")
+        (git_dir / "gitdir").write_text("../../../../linked/.git\n")
+        linked.mkdir()
+        (linked / ".git").write_text("gitdir: ../main/.git/worktrees/linked\n")
+        assert get_cc_memory_dir(linked) == get_cc_memory_dir(main)
+
+    def test_ordinary_subdirectory_keeps_its_own_hash(self, tmp_path):
+        """Do not silently migrate memories saved from a nested workspace."""
+        repo = tmp_path / "repo"
+        (repo / ".git").mkdir(parents=True)
+        nested = repo / "pkg"
+        nested.mkdir()
+        assert get_cc_memory_dir(nested) != get_cc_memory_dir(repo)
+
 
 class TestGetCcMemoryFile:
     """Tests for get_cc_memory_file."""

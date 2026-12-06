@@ -583,9 +583,12 @@ Valid ``--type`` values match Claude Code's memory taxonomy: ``user``,
 ``feedback``, ``project``, ``reference``.
 
 The entry is written to project ``memory/`` when that directory exists,
-otherwise to ``~/.claude/projects/<workspace-hash>/memory/``. The selector
-checks existence, not writability: an unwritable project directory makes
-``save`` fail rather than falling back.
+otherwise to ``~/.claude/projects/<workspace-hash>/memory/``. A registered
+linked git worktree uses the main checkout's hash, so gptme and Claude Code
+share one CC memory directory across worktrees of the same repository.
+Nested workspaces that are not linked worktrees still hash their own path.
+The selector checks existence, not writability: an unwritable project
+directory makes ``save`` fail rather than falling back.
 
 ``gptme-util memory recall`` (and the Claude Code hook) search every
 layered root, so other harnesses see the entry on their next recall.
