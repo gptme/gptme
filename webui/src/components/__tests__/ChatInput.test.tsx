@@ -2,9 +2,12 @@ import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import { serverRegistry$ } from '@/stores/servers';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { ChatInput } from '../ChatInput';
 import { AttachmentUploadError } from '@/utils/api';
+import type { ModelInfo } from '@/hooks/useModels';
 import type { PendingElicitation } from '@/stores/conversations';
+import { composerDraftKey } from '@/utils/composerDraft';
 
 const mockUploadFiles = jest.fn();
 
@@ -92,15 +95,17 @@ jest.mock('@/stores/conversations', () => {
 const mockSaveDefaultModel = jest.fn();
 let mockDefaultModel = '';
 let mockModelsLoading = false;
+let mockModels: ModelInfo[] = [];
 
 beforeEach(() => {
   mockDefaultModel = '';
   mockModelsLoading = false;
+  mockModels = [];
 });
 
 jest.mock('@/hooks/useModels', () => ({
   useModels: () => ({
-    models: [],
+    models: mockModels,
     defaultModel: mockDefaultModel,
     availableModels: [],
     recommendedModels: [],
@@ -724,7 +729,7 @@ describe('Model selector (gptme#3440)', () => {
     });
   });
 
-  it('shows the fallback pill on the home page while models are loading (gptme#4112)', () => {
+  it('keeps the home model picker enabled until the server default is known', () => {
     mockModelsLoading = true;
     const autoFocus$ = observable(false);
     const onSend = jest.fn();
@@ -732,10 +737,13 @@ describe('Model selector (gptme#3440)', () => {
 
     const badge = screen.getByTestId('model-selector');
     expect(badge).not.toHaveAttribute('aria-label', 'Loading model...');
-    expect(badge).toHaveTextContent('claude-sonnet-4-6');
+    expect(badge).toHaveTextContent('Server default');
     expect(badge).toBeEnabled();
 
     mockModelsLoading = false;
+    rerender(<ChatInput onSend={onSend} autoFocus$={autoFocus$} />);
+    expect(badge).toHaveTextContent('Server default');
+
     mockDefaultModel = 'openai/gpt-4o';
     rerender(<ChatInput onSend={onSend} autoFocus$={autoFocus$} />);
 
@@ -744,6 +752,77 @@ describe('Model selector (gptme#3440)', () => {
       'aria-label',
       'Loading model...'
     );
+  });
+
+  it('does not offer effort levels from the fallback when a new chat inherits an unknown model', () => {
+    const fallbackModel = 'anthropic/claude-sonnet-4-6';
+    mockModels = [
+      {
+        id: fallbackModel,
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        context: 200_000,
+        supports_streaming: true,
+        supports_vision: true,
+        supports_reasoning: true,
+        reasoning_effort_levels: ['low', 'high'],
+      },
+    ];
+    const props = { onSend: jest.fn(), autoFocus$: observable(false) };
+    const { rerender } = render(<ChatInput {...props} />, { wrapper: TooltipProvider });
+
+    expect(screen.getByTestId('model-selector')).toHaveTextContent('Server default');
+    expect(screen.getByRole('combobox', { name: /^Reasoning effort/ })).toBeDisabled();
+
+    mockDefaultModel = fallbackModel;
+    rerender(<ChatInput {...props} />);
+    expect(screen.getByRole('combobox', { name: /^Reasoning effort/ })).toBeEnabled();
+  });
+
+  it.each([true, false])(
+    'does not submit a saved effort with an unknown home model (loading=%s)',
+    async (loading) => {
+      mockModelsLoading = loading;
+      const key =
+        composerDraftKey({
+          baseUrl: 'http://localhost:5700',
+          authToken: null,
+          useAuthToken: false,
+        }) + '-effort';
+      localStorage.setItem(key, 'high');
+      const onSend = jest.fn();
+      try {
+        render(<ChatInput onSend={onSend} autoFocus$={observable(false)} />, {
+          wrapper: TooltipProvider,
+        });
+
+        expect(screen.getByRole('combobox', { name: 'Reasoning effort: default' })).toBeDisabled();
+        fireEvent.change(screen.getByRole('textbox', { name: 'Chat message' }), {
+          target: { value: 'Use the server default' },
+        });
+        fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+        await waitFor(() =>
+          expect(onSend).toHaveBeenCalledWith(
+            'Use the server default',
+            expect.objectContaining({ model: undefined, reasoningEffort: undefined })
+          )
+        );
+        expect(localStorage.getItem(key)).toBe('high');
+      } finally {
+        localStorage.removeItem(key);
+      }
+    }
+  );
+
+  it('shows a configured home model while the catalog is loading', () => {
+    mockModelsLoading = true;
+    render(
+      <ChatInput defaultModel="openai/gpt-4o" onSend={jest.fn()} autoFocus$={observable(false)} />
+    );
+
+    const badge = screen.getByTestId('model-selector');
+    expect(badge).toHaveTextContent('gpt-4o');
+    expect(badge).toBeEnabled();
   });
 
   it('keeps the skeleton for an active conversation until models resolve', () => {
