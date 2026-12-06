@@ -26,6 +26,10 @@ from ..message import set_output_format
 from ..prompts import get_prompt
 from ..tools import get_tools
 from ..util.auto_naming import generate_conversation_id
+from ..util.conversation_ids import (
+    conversation_id_error,
+    conversation_id_lookup_error,
+)
 from ..util.multiprompt import group_prompt_args, parse_args_keeping_dash_text
 
 logger = logging.getLogger(__name__)
@@ -35,6 +39,15 @@ def _get_logdir(name: str) -> Path:
     logs_dir = get_logs_dir()
     if name == "random":
         name = generate_conversation_id(name="random", logs_dir=logs_dir)
+    elif conversation_id_lookup_error(name) is None and (logs_dir / name).is_dir():
+        # An existing chat opens under the looser lookup rule: older TUI
+        # versions created names (joined emoji, ``draft..notes``) that the
+        # naming rule below rejects.
+        return logs_dir / name
+    elif error := conversation_id_error(name):
+        # Same rule as ``gptme --name``; without it ``--name ../x`` created a
+        # directory outside the logs dir.
+        raise click.UsageError(f"Invalid --name {name!r}: {error}")
     logdir = logs_dir / name
     logdir.mkdir(parents=True, exist_ok=True)
     return logdir
@@ -42,6 +55,8 @@ def _get_logdir(name: str) -> Path:
 
 def _get_logdir_resume(name: str) -> Path:
     """Get the named conversation, which must exist."""
+    if error := conversation_id_lookup_error(name):
+        raise click.UsageError(f"Invalid conversation name {name!r}: {error}")
     logdir = get_logs_dir() / name
     if not (logdir / "conversation.jsonl").exists():
         raise click.UsageError(f"No conversation named '{name}' to resume.")
