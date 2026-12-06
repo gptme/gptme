@@ -388,6 +388,15 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
         # off, as the lexer above does.
         split = re.findall(r"[;&|<>()]+|[^\s;&|<>()]+", cmd)
         tokens = [*cmd.split(), ";", *split]
+        # Recover shell quoting on each complete fallback word. Unlike strip,
+        # shlex preserves literal quote characters inside a quoted filename.
+        for index, word in enumerate(tokens):
+            try:
+                words = shlex.split(word)
+            except ValueError:
+                continue
+            if len(words) == 1:
+                tokens[index] = words[0]
 
     for operand, is_operand, after_option in _shell_words(tokens):
         token = operand.strip("'\"")
@@ -410,7 +419,7 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
                 and token[1].isalpha()
                 and token[2] == "-"
             ):
-                linked = token[2:]
+                linked = operand[2:]
                 if _links_to_secret(linked, workspace):
                     return linked
             # After `--` or a redirect, a leading dash is part of a file name.

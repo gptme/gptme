@@ -214,6 +214,23 @@ def test_dash_named_link_as_option_value(secret_tree: Path, command: str) -> Non
     assert _find_secret_path_in_cmd(command) == "-notes"
 
 
+@pytest.mark.parametrize("quote", ["'", '"'])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_attached_option_preserves_literal_quote(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch, quote: str, fallback: bool
+) -> None:
+    import shlex
+
+    filename = f"-notes{quote}"
+    (secret_tree / filename).symlink_to(".env")
+    command = f"xargs {shlex.quote('-a' + filename)}"
+    if fallback:
+        command += " # it's"
+    assert _find_secret_path_in_cmd(command) == filename
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
+
+
 @pytest.mark.parametrize(
     "command",
     ["cat -- -F-notes", "cat < -F-notes"],
