@@ -230,6 +230,9 @@ def test_flags_stay_allowed_beside_a_dash_named_link(
 ) -> None:
     """Ordinary flags are not links, so a dash-named link elsewhere is not hit."""
     (secret_tree / "-notes").symlink_to(".env")
+    # Flag-cluster suffixes must not be interpreted as unrelated file names.
+    (secret_tree / "a").symlink_to(".env")
+    (secret_tree / "otes").symlink_to(".env")
     (secret_tree / "README.md").write_text("synthetic readme\n")
     assert _find_secret_path_in_cmd(command) is None
 

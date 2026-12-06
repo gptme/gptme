@@ -396,9 +396,10 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
                 linked = operand.split("=", 1)[1]
                 if _links_to_secret(linked, workspace):
                     return linked
-            # A short option can carry its value without a separator
-            # (`ssh -F-notes`, `xargs -a-notes`). Check the value, not the flag.
-            elif len(token) > 2 and token[1].isalpha():
+            # A short option can carry a dash-named value without a separator
+            # (`ssh -F-notes`, `xargs -a-notes`). Do not split ordinary flag
+            # clusters such as `-la` into an unrelated file name `a`.
+            elif len(token) > 3 and token[1].isalpha() and token[2] == "-":
                 linked = operand[2:]
                 if _links_to_secret(linked, workspace):
                     return linked
