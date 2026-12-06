@@ -215,7 +215,7 @@ def _parse_memory_call(
         code = code or kwargs.get("content", "")
     if xml and args and len(args) == 1:
         tokens = args[0].split()
-        if any(tok in ("--scope", "--type") for tok in tokens):
+        if any(tok.lstrip("\"'") in ("--scope", "--type") for tok in tokens):
             try:
                 args = shlex.split(args[0])
             except ValueError as e:

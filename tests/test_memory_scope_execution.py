@@ -169,6 +169,8 @@ def test_native_confirmation_hook_sees_frozen_destination_on_edit(
         "Erik's preference",
         "deployment --scope user",
         "deployment --type user",
+        "--type user",
+        "--scope user",
         "release --dry-run checklist",
         "release --no-verify",
         "fix -- don't use pip",
@@ -180,6 +182,7 @@ def test_legacy_xml_name_round_trip(tmp_path, monkeypatch, name):
     monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path))
     xml = ToolUse("memory", [name], "Summary.").to_output("xml")
     call = list(ToolUse._iter_from_xml_etree(xml))[0]
+    assert call._to_params() == {"name": name, "content": "Summary."}
     with patch(
         "gptme.hooks.get_confirmation", return_value=ConfirmationResult.confirm()
     ):
