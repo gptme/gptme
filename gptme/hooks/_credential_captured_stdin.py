@@ -76,15 +76,30 @@ def _copies_stdin(words: list[str]) -> bool:
 def _statement_copies_stdin(node: "Node") -> bool:
     """Whether a statement in a substitution prints the stdin it inherited."""
     from ._credential_output import (
+        _SHELLS,
         _command_words_only,
         _is_stdin_operand,
+        _shell_options,
         _stdin_after,
         _unquoted,
+        _unwrap,
         _words,
     )
 
     if node.type == "command":
-        return _copies_stdin(_command_words_only(_words(node)))
+        words = _unwrap(_command_words_only(_words(node)))
+        if _copies_stdin(words):
+            return True
+        if words and PurePosixPath(words[0]).name in _SHELLS:
+            from ..tools.shell import _parse_bash
+
+            _, scripts, _ = _shell_options(PurePosixPath(words[0]).name, words[1:])
+            return any(
+                _statement_copies_stdin(child)
+                for script in scripts
+                for child in _parse_bash(script.encode()).named_children
+            )
+        return False
     if node.type == "file_redirect":  # `$(</dev/stdin)`
         targets = [c for c in node.named_children if c.type != "file_descriptor"]
         return (
@@ -128,6 +143,8 @@ def _captured(node: "Node") -> list[tuple[int, int, bytes]]:
     pending = list(node.named_children)
     while pending:
         child = pending.pop()
+        if child.type == "function_definition":
+            continue  # Defining a function does not execute its substitutions.
         is_text = child.type == "command_substitution"
         if (
             is_text
