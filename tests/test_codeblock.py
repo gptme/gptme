@@ -886,6 +886,36 @@ print(1)
     ]
 
 
+@pytest.mark.parametrize(
+    "default",
+    ['<<MARK "a\nb"', "<<MARK $(printf x)\n", "<<MARK `printf x`\n", '\n<<MARK "a\nb"'],
+)
+def test_extract_codeblocks_expansion_bailout_keeps_literal_prefix(default: str):
+    """Falling back at a quote/substitution must not rescan literal ``<<``."""
+    shell = f'value=${{v:-{default}}}\necho "$value"'
+    markdown = f"```shell\n{shell}\n```\nprose\n\nMARK\n\n```python\nprint(1)\n```\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", shell),
+        Codeblock("python", "print(1)"),
+    ]
+
+
+@pytest.mark.parametrize("default", ["{", "${other:-{"])
+def test_extract_codeblocks_literal_brace_in_expansion_then_heredoc(default: str):
+    """Only nested ``${`` opens another parameter expansion, not literal ``{``."""
+    close = "}}" if default.startswith("${") else "}"
+    shell = f"value=${{v:-{default}\n{close}\ncat <<'EOF'\n```\nafter fence\nEOF"
+    markdown = f"```shell\n{shell}\n```\nprose\n"
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", shell)]
+
+
+def test_extract_codeblocks_pending_heredoc_waits_for_expansion():
+    """A pending heredoc body starts after the multiline expansion closes."""
+    shell = ": <<FIRST ${v:-a\nb}\nfirst body\nFIRST\ncat <<'SECOND'\n```\nafter fence\nSECOND"
+    markdown = f"```shell\n{shell}\n```\nprose\n"
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", shell)]
+
+
 def test_extract_codeblocks_multiline_expansion_then_real_heredoc():
     """After a multiline ``${...}`` closes, a real heredoc still opens."""
     markdown = """```shell

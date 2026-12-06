@@ -194,9 +194,10 @@ def _scan_expansion(
     ``start`` points at the opening ``{``/``[`` (depth 0), or at the start of a
     continuation line of a multiline expansion (its open depth). Returns
     ``(end, depth)``: ``end`` is the index just past the closer, or ``None``
-    when the expansion does not close on this line. Then ``depth`` is the
-    nesting still open at end of line, or ``0`` when the scan bailed out and
-    the caller should scan the rest as ordinary shell.
+    with the nesting still open at end of line. If scanning bails out at a
+    command substitution or unclosed quote, ``end`` instead points at that
+    construct so the caller scans it as shell without rescanning the literal
+    prefix of the expansion.
 
     Quotes are honoured, so ``${v:-"}"}`` and ``${v:-'}'}`` find the *real*
     closer instead of stopping at the first ``}`` inside the quoted default.
@@ -210,7 +211,9 @@ def _scan_expansion(
     n = len(line)
     closer = "}" if opener == "{" else "]"
     in_single = in_double = in_ansi_c = False
-    j = start
+    quote_start = start
+    j = start if nesting else start + 1
+    nesting = nesting or 1
     while j < n:
         ch = line[j]
         if in_ansi_c:
@@ -229,14 +232,15 @@ def _scan_expansion(
             nxt = line[j + 1]
             if nxt == "'":
                 in_ansi_c = True
+                quote_start = j
                 j += 2
                 continue
             if nxt == "(":
-                # Command substitution: may contain a real heredoc.
-                return None, 0
+                # Resume at the substitution, not at the expansion's start.
+                return j, 0
         if ch == "`" and not in_single:
             # Backtick command substitution: same reasoning as ``$(``.
-            return None, 0
+            return j, 0
         if in_single:
             if ch == "'":
                 in_single = False
@@ -245,9 +249,13 @@ def _scan_expansion(
                 in_double = False
         elif ch == "'":
             in_single = True
+            quote_start = j
         elif ch == '"':
             in_double = True
-        elif ch == opener:
+            quote_start = j
+        elif ch == opener and (opener == "[" or line[j - 1 : j] == "$"):
+            # Bare ``{`` is literal in a parameter expansion. Only ``${``
+            # starts another expansion; arithmetic brackets still balance.
             nesting += 1
         elif ch == closer:
             nesting -= 1
@@ -255,7 +263,7 @@ def _scan_expansion(
                 return j + 1, 0
         j += 1
     if in_single or in_double or in_ansi_c:
-        return None, 0
+        return quote_start, 0
     return None, nesting
 
 
@@ -282,7 +290,13 @@ class _ShellFenceState:
 
     def consume_heredoc_line(self, line: str) -> bool:
         """Consume one body line, including the terminator itself."""
-        if not self.heredocs or self.quote or self.arithmetic_depth or self.continued:
+        if (
+            not self.heredocs
+            or self.quote
+            or self.arithmetic_depth
+            or self.continued
+            or self.expansion is not None
+        ):
             return False
         heredoc = self.heredocs[0]
         if not heredoc.quoted and _line_ends_with_continuation(line):
@@ -326,8 +340,8 @@ class _ShellFenceState:
                 and line[i + 1 : i + 2] in ("{", "[")
             ):
                 # `<<` inside `${...}` or `$[...]` is a pattern or a bit-shift,
-                # never a heredoc operator. When the helper declines (multiline
-                # expansion or command substitution), scan it as ordinary shell.
+                # never a heredoc operator. Resume at a command substitution
+                # or open quote when the helper cannot skip the whole expansion.
                 end, depth = _scan_expansion(line, i + 1, line[i + 1], 0)
                 if end is not None:
                     self.in_word = True
