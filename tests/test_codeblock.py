@@ -888,7 +888,13 @@ print(1)
 
 @pytest.mark.parametrize(
     "default",
-    ['<<MARK "a\nb"', "<<MARK $(printf x)\n", "<<MARK `printf x`\n", '\n<<MARK "a\nb"'],
+    [
+        '<<MARK "a\nb"',
+        "<<MARK $(printf x)\n",
+        "<<MARK `printf x`\n",
+        '\n<<MARK "a\nb"',
+        '"hello `printf x`"',
+    ],
 )
 def test_extract_codeblocks_expansion_bailout_keeps_literal_prefix(default: str):
     """Falling back at a quote/substitution must not rescan literal ``<<``."""
@@ -900,7 +906,7 @@ def test_extract_codeblocks_expansion_bailout_keeps_literal_prefix(default: str)
     ]
 
 
-@pytest.mark.parametrize("default", ["{", "${other:-{"])
+@pytest.mark.parametrize("default", ["{", "${other:-{", r"\${literal"])
 def test_extract_codeblocks_literal_brace_in_expansion_then_heredoc(default: str):
     """Only nested ``${`` opens another parameter expansion, not literal ``{``."""
     close = "}}" if default.startswith("${") else "}"

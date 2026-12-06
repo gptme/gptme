@@ -238,9 +238,13 @@ def _scan_expansion(
             if nxt == "(":
                 # Resume at the substitution, not at the expansion's start.
                 return j, 0
+            if nxt == "{" and opener == "{":
+                nesting += 1
+                j += 2
+                continue
         if ch == "`" and not in_single:
-            # Backtick command substitution: same reasoning as ``$(``.
-            return j, 0
+            # Replay the enclosing quote too, so its closer cannot open one.
+            return quote_start if in_double else j, 0
         if in_single:
             if ch == "'":
                 in_single = False
@@ -253,9 +257,8 @@ def _scan_expansion(
         elif ch == '"':
             in_double = True
             quote_start = j
-        elif ch == opener and (opener == "[" or line[j - 1 : j] == "$"):
-            # Bare ``{`` is literal in a parameter expansion. Only ``${``
-            # starts another expansion; arithmetic brackets still balance.
+        elif ch == "[" and opener == "[":
+            # Bare braces are literal; legacy arithmetic brackets balance.
             nesting += 1
         elif ch == closer:
             nesting -= 1
