@@ -80,8 +80,13 @@ def test_gptme_save_is_read_by_next_cc_session(tmp_path: Path) -> None:
     assert "Body from gptme." in path.read_text(encoding="utf-8")
 
 
+class _OutsideCCIndexWindow(AssertionError):
+    """Only the known CC index visibility gap may count as expected failure."""
+
+
 @pytest.mark.xfail(
     strict=True,
+    raises=_OutsideCCIndexWindow,
     reason=(
         "gptme/gptme#5675: on a root without .memory-index.json, save appends "
         "the pointer, so past 200 index lines a new memory is outside what a "
@@ -100,4 +105,5 @@ def test_gptme_save_on_large_index_stays_visible_to_cc(tmp_path: Path) -> None:
 
     # gptme still finds it either way; the gap is CC's always-on index.
     assert _fresh_store(memory_dir).get("late-fact") is not None
-    assert any("late-fact.md" in line for line in _cc_next_session_index(memory_dir))
+    if not any("late-fact.md" in line for line in _cc_next_session_index(memory_dir)):
+        raise _OutsideCCIndexWindow("late-fact is outside CC's first 200 index lines")
