@@ -19,15 +19,13 @@ from ..util.ask_execute import execute_with_confirmation
 from .base import Parameter, ToolSpec, ToolUse, get_current_tool_use
 
 instructions = """
-Save preferences, feedback, decisions or project facts for future sessions.
+Save durable knowledge for future sessions.
 
-Remember durable corrections, preferences, and project facts that are not
-already in the code or instructions. Honor an explicit "remember this".
-Skip secrets, one-off task state, and trivia already available from files.
+Remember durable corrections, preferences and facts absent from code/instructions;
+honor "remember this". Skip secrets, one-off task state and file-derived trivia.
 
-Types: user (cross-project preference), feedback (how-to-behave correction),
-project (workspace fact), reference (pointer), general (default).
-Pass --type so Claude Code and gptme retrieve the same kind of entry.
+Types: user (preference), feedback (correction), project (local fact),
+reference (pointer), general (default); omit type to preserve an existing type.
 
 Scopes: user = cross-project; project = existing workspace memory/;
 cc = workspace Claude Code directory; agent = configured agent workspace;
@@ -217,7 +215,7 @@ def _parse_memory_call(
         code = code or kwargs.get("content", "")
     if xml and args and len(args) == 1:
         tokens = args[0].split()
-        if any(tok.startswith("--") for tok in tokens):
+        if any(tok in ("--scope", "--type") for tok in tokens):
             try:
                 args = shlex.split(args[0])
             except ValueError as e:

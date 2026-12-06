@@ -1685,10 +1685,12 @@ class ToolUse:
             and self._format != "xml"
             and self.args
             and (
-                any(a.startswith("--") for a in self.args)
+                any(a in ("--scope", "--type") for a in self.args)
                 or (
                     len(self.args) == 1
-                    and any(tok.startswith("--") for tok in self.args[0].split())
+                    and any(
+                        tok in ("--scope", "--type") for tok in self.args[0].split()
+                    )
                 )
             )
         ):

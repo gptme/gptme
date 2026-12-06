@@ -165,8 +165,10 @@ built-in memory described below:
 - ``gptme-user-memories``: a ``SESSION_END`` plugin that wrote facts about the
   user to ``~/.config/gptme/user-memories/facts.md``. Save such facts with
   ``gptme-util memory save NAME DESCRIPTION --type user --scope user`` to keep
-  them user-wide. The ``memory`` tool with ``scope="user"`` also saves user-wide
-  entries, but with type ``general`` rather than ``user``. An existing
+  them user-wide. The ``memory`` tool with ``scope="user"`` and ``type="user"``
+  saves the same kind of user-wide entry (``--scope user --type user`` in
+  Markdown/XML). Omitting the type preserves an existing entry's type or
+  defaults to ``general`` for a new entry. An existing
   ``facts.md`` still works as a plain ``[prompt] files`` entry; remove the plugin
   from ``[plugins]``.
 
