@@ -324,28 +324,23 @@ def _claude_code_project_root(directory: Path) -> Path:
     return common.parent
 
 
-def _cc_auto_memory_directory(project_root: Path) -> Path | None:
-    """Claude Code's ``autoMemoryDirectory`` setting, if one applies.
+def _cc_auto_memory_directory(config_dir: Path) -> Path | None:
+    """Read ``autoMemoryDirectory`` from Claude Code's user settings only.
 
-    Read from the project's ``.claude/settings.local.json`` first, then
-    ``~/.claude/settings.json``. Claude Code ignores the setting in the
-    checked-in ``.claude/settings.json`` (a cloned repo must not redirect where
-    memory is written), and so do we. Managed policy settings are not read.
+    Both project settings files (including ``settings.local.json``) can arrive
+    in a clone or archive. Without a separate approval they must not redirect
+    memory reads or writes. Managed policy settings are not read either.
     ``~/`` expands; a relative path is ignored rather than guessed at.
     """
-    for settings in (
-        project_root / ".claude" / "settings.local.json",
-        Path.home() / ".claude" / "settings.json",
-    ):
-        try:
-            data = json.loads(settings.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        value = data.get("autoMemoryDirectory") if isinstance(data, dict) else None
-        if isinstance(value, str) and value.strip():
-            custom = Path(value.strip()).expanduser()
-            if custom.is_absolute():
-                return custom
+    try:
+        data = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    value = data.get("autoMemoryDirectory") if isinstance(data, dict) else None
+    if isinstance(value, str) and value.strip():
+        custom = Path(value.strip()).expanduser()
+        if custom.is_absolute():
+            return custom
     return None
 
 
@@ -385,19 +380,25 @@ def get_cc_memory_dir(workspace: Path) -> Path:
         The collision risk is inherited from CC's design and cannot be resolved
         without diverging from CC's path formula.
     """
+    config_override = os.environ.get("CLAUDE_CONFIG_DIR")
+    config_dir = (
+        Path(config_override).expanduser()
+        if config_override
+        else Path.home() / ".claude"
+    )
     resolved = workspace.resolve()
     encoded = resolved
     # Tests patch Path.resolve to a non-Path stand-in; keep hashing str() only.
     if isinstance(resolved, Path):
         project_root = _claude_code_project_root(resolved)
-        custom = _cc_auto_memory_directory(project_root)
+        custom = _cc_auto_memory_directory(config_dir)
         if custom is not None:
             return custom
         git_root = _up_to_git_root(resolved)[-1]
         if project_root != git_root and resolved == git_root:
             encoded = project_root
     workspace_hash = _claude_project_dirname(str(encoded))
-    return Path.home() / ".claude" / "projects" / workspace_hash / "memory"
+    return config_dir / "projects" / workspace_hash / "memory"
 
 
 def get_cc_memory_file(workspace: Path) -> Path:

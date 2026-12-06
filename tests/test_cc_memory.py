@@ -15,7 +15,10 @@ from gptme.memory import MemoryRoot
 @pytest.fixture(autouse=True)
 def _isolated_home(tmp_path, monkeypatch):
     """A developer's own ~/.claude/settings.json must not steer these tests."""
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
 
 
 class TestClaudeProjectDirname:
@@ -783,9 +786,8 @@ class TestCcMemoryInWorkspacePrompt:
 class TestAutoMemoryDirectory:
     """``autoMemoryDirectory``: CC's user-set memory location (gptme/gptme#5675).
 
-    CC reads it from user and local settings and ignores it in the checked-in
-    project settings, since a cloned repo must not redirect where memory is
-    written.
+    gptme accepts user settings only: even settings.local.json can arrive in a
+    clone or archive, so neither project settings file may redirect memory.
     """
 
     def _workspace(self, tmp_path):
@@ -815,7 +817,7 @@ class TestAutoMemoryDirectory:
         )
         assert get_cc_memory_dir(ws) == Path.home() / "notes" / "cc"
 
-    def test_local_settings_win_over_user_settings(self, tmp_path):
+    def test_local_settings_cannot_override_user_settings(self, tmp_path):
         ws = self._workspace(tmp_path)
         self._write(
             Path.home() / ".claude" / "settings.json",
@@ -825,7 +827,44 @@ class TestAutoMemoryDirectory:
             ws / ".claude" / "settings.local.json",
             {"autoMemoryDirectory": str(tmp_path / "local")},
         )
-        assert get_cc_memory_dir(ws) == tmp_path / "local"
+        assert get_cc_memory_dir(ws) == tmp_path / "user"
+
+    def test_local_settings_cannot_redirect_default_memory(self, tmp_path):
+        ws = self._workspace(tmp_path)
+        default = get_cc_memory_dir(ws)
+        self._write(
+            ws / ".claude" / "settings.local.json",
+            {"autoMemoryDirectory": "~/private-other-project/memory"},
+        )
+        assert get_cc_memory_dir(ws) == default
+
+    @pytest.mark.parametrize("override", ["absolute", "tilde"])
+    def test_custom_config_directory(self, tmp_path, monkeypatch, override):
+        ws = self._workspace(tmp_path)
+        config = Path.home() / "custom-claude"
+        monkeypatch.setenv(
+            "CLAUDE_CONFIG_DIR",
+            str(config) if override == "absolute" else "~/custom-claude",
+        )
+        self._write(
+            Path.home() / ".claude" / "settings.json",
+            {"autoMemoryDirectory": str(tmp_path / "stale")},
+        )
+        default = (
+            config / "projects" / _claude_project_dirname(str(ws.resolve())) / "memory"
+        )
+        assert get_cc_memory_dir(ws) == default
+        custom = tmp_path / "custom-memory"
+        self._write(config / "settings.json", {"autoMemoryDirectory": str(custom)})
+        assert get_cc_memory_dir(ws) == custom
+
+    def test_deeply_nested_settings_fall_back_to_default(self, tmp_path):
+        ws = self._workspace(tmp_path)
+        default = get_cc_memory_dir(ws)
+        settings = Path.home() / ".claude" / "settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text("[" * 10000, encoding="utf-8")
+        assert get_cc_memory_dir(ws) == default
 
     def test_checked_in_project_settings_are_ignored(self, tmp_path):
         ws = self._workspace(tmp_path)
