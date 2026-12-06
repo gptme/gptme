@@ -163,10 +163,12 @@ built-in memory described below:
   Claude Code hook under :ref:`memory-triggered-matching` and
   ``gptme-util memory recall`` instead; the entry format is the same.
 - ``gptme-user-memories``: a ``SESSION_END`` plugin that wrote facts about the
-  user to ``~/.config/gptme/user-memories/facts.md``. Save such facts as
-  ``type: user`` entries with the ``memory`` tool or
-  ``gptme-util memory save NAME DESCRIPTION --type user`` instead. An existing ``facts.md`` still works
-  as a plain ``[prompt] files`` entry; remove the plugin from ``[plugins]``.
+  user to ``~/.config/gptme/user-memories/facts.md``. Save such facts with
+  ``gptme-util memory save NAME DESCRIPTION --type user --scope user`` to keep
+  them user-wide. The ``memory`` tool with ``scope="user"`` also saves user-wide
+  entries, but with type ``general`` rather than ``user``. An existing
+  ``facts.md`` still works as a plain ``[prompt] files`` entry; remove the plugin
+  from ``[plugins]``.
 
 Cross-harness memory
 --------------------
