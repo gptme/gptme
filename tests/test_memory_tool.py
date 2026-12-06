@@ -235,6 +235,87 @@ class TestExecuteMemory:
         assert len(messages) == 1
         assert "empty" in messages[0].content.lower()
 
+    def test_positional_type_writes_frontmatter(self, tmp_path, monkeypatch):
+        import gptme.tools.memory as mem_module
+        from gptme.memory import parse_entry
+
+        monkeypatch.setattr(mem_module, "get_workspace", lambda: tmp_path)
+        messages = list(
+            execute_memory("User prefers short answers.", ["pref", "--type", "user"])
+        )
+        assert "saved" in messages[-1].content.lower()
+        path = messages[-1].content.split("`")[1]
+        entry = parse_entry(Path(path))
+        assert entry.type == "user"
+        assert entry.description == "User prefers short answers."
+
+    def test_kwargs_type_writes_frontmatter(self, tmp_path, monkeypatch):
+        import gptme.tools.memory as mem_module
+        from gptme.memory import parse_entry
+
+        monkeypatch.setattr(mem_module, "get_workspace", lambda: tmp_path)
+        messages = list(
+            execute_memory(
+                None,
+                None,
+                {
+                    "name": "stage-explicit-paths",
+                    "content": "Stage explicit paths, not git add -A.",
+                    "type": "feedback",
+                },
+            )
+        )
+        path = messages[-1].content.split("`")[1]
+        assert parse_entry(Path(path)).type == "feedback"
+
+    def test_type_and_scope_flags_in_either_order(self, tmp_path, monkeypatch):
+        import gptme.tools.memory as mem_module
+        from gptme.memory import parse_entry
+
+        monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path))
+        monkeypatch.setattr(mem_module, "get_workspace", lambda: tmp_path)
+        messages = list(
+            execute_memory(
+                "Project uses uv, not pip.",
+                ["build", "--type", "project", "--scope", "explicit"],
+            )
+        )
+        path = messages[-1].content.split("`")[1]
+        entry = parse_entry(Path(path))
+        assert entry.type == "project"
+        assert Path(path).parent == tmp_path
+
+    def test_invalid_type_errors_without_writing(self, tmp_path, monkeypatch):
+        import gptme.tools.memory as mem_module
+
+        monkeypatch.setattr(mem_module, "get_workspace", lambda: tmp_path)
+        messages = list(execute_memory("Nope.", ["pref", "--type", "secret"]))
+        assert len(messages) == 1
+        assert "error" in messages[0].content.lower()
+        assert "secret" in messages[0].content
+        assert list(tmp_path.rglob("*.md")) == []
+
+
+class TestMemoryTypeGuidance:
+    def test_tool_exposes_type_parameter(self):
+        names = [p.name for p in tool.parameters]
+        assert "type" in names
+        type_param = next(p for p in tool.parameters if p.name == "type")
+        assert type_param.enum == [
+            "user",
+            "feedback",
+            "project",
+            "reference",
+            "general",
+        ]
+
+    def test_instructions_cover_remember_skip_and_types(self):
+        text = tool.instructions.lower()
+        assert "remember" in text
+        assert "skip" in text or "do not save" in text
+        for kind in ("user", "feedback", "project", "reference"):
+            assert kind in text
+
 
 class TestConfirmationText:
     @pytest.mark.parametrize(

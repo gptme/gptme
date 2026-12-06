@@ -13,13 +13,21 @@ from pathlib import Path
 from ..dirs import get_workspace
 from ..memory import MemoryEntry, MemoryRoot, MemoryStore, slugify, update_index_line
 from ..memory.roots import SCOPES
-from ..memory.schema import MemoryParseError
+from ..memory.schema import TYPE_ORDER, MemoryParseError
 from ..message import Message
 from ..util.ask_execute import execute_with_confirmation
 from .base import Parameter, ToolSpec, ToolUse, get_current_tool_use
 
 instructions = """
 Save preferences, feedback, decisions or project facts for future sessions.
+
+Remember durable corrections, preferences, and project facts that are not
+already in the code or instructions. Honor an explicit "remember this".
+Skip secrets, one-off task state, and trivia already available from files.
+
+Types: user (cross-project preference), feedback (how-to-behave correction),
+project (workspace fact), reference (pointer), general (default).
+Pass --type so Claude Code and gptme retrieve the same kind of entry.
 
 Scopes: user = cross-project; project = existing workspace memory/;
 cc = workspace Claude Code directory; agent = configured agent workspace;
@@ -35,8 +43,8 @@ or an exported AGENTS.md index. Saving does not configure other harnesses.
 """.strip()
 
 instructions_format = {
-    "markdown": "Use a code block tagged `memory <name> [--scope <scope>]`. The first line is the description; the rest is the body.",
-    "xml": 'Use <tool-use><memory args="name --scope user">Summary and body</memory></tool-use>. The args attribute uses shell quoting.',
+    "markdown": "Use a code block tagged `memory <name> [--scope <scope>] [--type <type>]`. The first line is the description; the rest is the body.",
+    "xml": 'Use <tool-use><memory args="name --scope user --type user">Summary and body</memory></tool-use>. The args attribute uses shell quoting.',
 }
 
 
@@ -44,9 +52,14 @@ def examples(tool_format):
     content = "User prefers short, direct answers without preamble."
     call = ToolUse(
         "memory",
-        ["prefer-short-answers", "--scope", "user"],
+        ["prefer-short-answers", "--scope", "user", "--type", "user"],
         content,
-        kwargs={"name": "prefer-short-answers", "content": content, "scope": "user"},
+        kwargs={
+            "name": "prefer-short-answers",
+            "content": content,
+            "scope": "user",
+            "type": "user",
+        },
     )
     return f"""
 > User: remember that I prefer short answers across projects
@@ -90,11 +103,15 @@ def _update_memory_index(
     )
 
 
-def _save_to_root(name: str, content: str, root: MemoryRoot) -> str:
+def _save_to_root(
+    name: str, content: str, root: MemoryRoot, *, type: str | None = None
+) -> str:
     lines = content.strip().splitlines()
     description = lines[0].strip() if lines else name
     body = "\n".join(lines[1:]).strip() if len(lines) > 1 else content.strip()
-    return str(MemoryStore([root]).save(name, description, body, scope=root.scope))
+    return str(
+        MemoryStore([root]).save(name, description, body, scope=root.scope, type=type)
+    )
 
 
 def save_memory(
@@ -103,14 +120,16 @@ def save_memory(
     workspace: Path | None = None,
     *,
     scope: str | None = None,
+    type: str | None = None,
 ) -> str:
     """Save through the layered store, returning the selected file path.
 
     Omitted scope follows the CLI's default (explicit, project, else CC).
     Explicit scopes must be available in the resolved roots; no fallback occurs.
+    Omitted type preserves an existing entry's type, else defaults to general.
     """
     store = MemoryStore.from_workspace(workspace or get_workspace())
-    return _save_to_root(name, content, store.root(scope))
+    return _save_to_root(name, content, store.root(scope), type=type)
 
 
 def prepare_pending_memory(call: ToolUse, workspace: Path | None = None) -> ToolUse:
@@ -120,7 +139,7 @@ def prepare_pending_memory(call: ToolUse, workspace: Path | None = None) -> Tool
     calls. Invalid calls keep their normal execution-time error reporting.
     """
     try:
-        name, _content, scope, _args = _parse_memory_call(
+        name, _content, scope, _type, _args = _parse_memory_call(
             call.content, call.args, call.kwargs, call._format == "xml"
         )
         workspace = (workspace or get_workspace()).resolve()
@@ -136,44 +155,89 @@ def prepare_pending_memory(call: ToolUse, workspace: Path | None = None) -> Tool
     )
 
 
+def _parse_memory_flags(
+    args: list[str],
+    *,
+    scope: str | None,
+    type: str | None,
+) -> tuple[str, str | None, str | None]:
+    """Parse `name [--scope <scope>] [--type <type>]` in either flag order."""
+    if not args:
+        raise ValueError(
+            "Error: memory tool requires a name argument, e.g. `memory my-memory-name`"
+        )
+    name, rest = args[0], args[1:]
+    i = 0
+    while i < len(rest):
+        token = rest[i]
+        if token == "--scope":
+            if scope is not None:
+                raise ValueError(
+                    "Error: expected `memory <name> [--scope <scope>] [--type <type>]`."
+                )
+            if i + 1 >= len(rest):
+                raise ValueError("Error: --scope requires a value.")
+            scope = rest[i + 1]
+            i += 2
+            continue
+        if token == "--type":
+            if type is not None:
+                raise ValueError(
+                    "Error: expected `memory <name> [--scope <scope>] [--type <type>]`."
+                )
+            if i + 1 >= len(rest):
+                raise ValueError("Error: --type requires a value.")
+            type = rest[i + 1]
+            i += 2
+            continue
+        raise ValueError(
+            "Error: expected `memory <name> [--scope <scope>] [--type <type>]`."
+        )
+    return name, scope, type
+
+
 def _parse_memory_call(
     code: str | None,
     args: list[str] | None,
     kwargs: dict[str, str] | None,
     xml: bool,
-) -> tuple[str, str, str | None, list[str]]:
+) -> tuple[str, str, str | None, str | None, list[str]]:
     if kwargs and any(
         not isinstance(value, str)
         for key, value in kwargs.items()
-        if key in ("name", "content", "scope")
+        if key in ("name", "content", "scope", "type")
     ):
-        raise ValueError("Error: memory name, content and scope must be strings.")
+        raise ValueError("Error: memory name, content, scope and type must be strings.")
     scope = kwargs.get("scope") if kwargs else None
+    type_ = kwargs.get("type") if kwargs else None
     if not args and kwargs:
         name = kwargs.get("name", "").strip()
         if name:
             args = [name]
         code = code or kwargs.get("content", "")
-    if xml and args and len(args) == 1 and "--scope" in args[0].split():
-        try:
-            args = shlex.split(args[0])
-        except ValueError as e:
-            raise ValueError(f"Error parsing memory arguments: {e}") from e
+    if xml and args and len(args) == 1:
+        tokens = args[0].split()
+        if any(tok.startswith("--") for tok in tokens):
+            try:
+                args = shlex.split(args[0])
+            except ValueError as e:
+                raise ValueError(f"Error parsing memory arguments: {e}") from e
     if not args:
         raise ValueError(
             "Error: memory tool requires a name argument, e.g. `memory my-memory-name`"
         )
-    if len(args) != 1:
-        if len(args) == 3 and args[1] == "--scope" and scope is None:
-            scope = args[2]
-        else:
-            raise ValueError("Error: expected `memory <name> [--scope <scope>]`.")
+    name, scope, type_ = _parse_memory_flags(args, scope=scope, type=type_)
+    if type_ is not None and type_ not in TYPE_ORDER:
+        raise ValueError(
+            "Error: unknown memory type "
+            f"{type_!r}. Expected one of: {', '.join(TYPE_ORDER)}."
+        )
     content = (code or "").strip()
     if not content:
         raise ValueError(
             "Error: memory content is empty. Provide the memory text in the code block body."
         )
-    return args[0], content, scope, args
+    return name, content, scope, type_, args
 
 
 def execute_memory(
@@ -184,7 +248,7 @@ def execute_memory(
     """Save a memory after confirming its exact scope, path and content."""
     current_call = get_current_tool_use()
     try:
-        name, code, scope, args = _parse_memory_call(
+        name, code, scope, type_, args = _parse_memory_call(
             code, args, kwargs, bool(current_call and current_call._format == "xml")
         )
     except ValueError as e:
@@ -220,7 +284,7 @@ def execute_memory(
         save_content: str, path: Path | None
     ) -> Generator[Message, None, None]:
         try:
-            file_path = _save_to_root(name, save_content, root)
+            file_path = _save_to_root(name, save_content, root, type=type_)
             yield Message(
                 "system",
                 _printable(
@@ -267,6 +331,12 @@ tool = ToolSpec(
             type="string",
             description="Write scope: user for cross-project feedback; project/cc for workspace facts. Omit for the layered store default (not user-wide).",
             enum=list(SCOPES),
+        ),
+        Parameter(
+            name="type",
+            type="string",
+            description="Entry type: user, feedback, project, reference, or general. Omit to keep an existing type or default to general.",
+            enum=list(TYPE_ORDER),
         ),
     ],
 )

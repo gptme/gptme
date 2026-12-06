@@ -197,7 +197,7 @@ def test_markdown_scope_round_trip(tmp_path, monkeypatch):
 def test_markdown_bad_arguments_rejected(memory_workspace, extra):
     with patch("gptme.hooks.get_confirmation") as confirm:
         messages = list(execute_memory("A fact.", ["fact", *extra], None))
-    assert "Error: expected" in messages[0].content
+    assert messages[0].content.startswith("Error:")
     confirm.assert_not_called()
     assert not (memory_workspace / "fact.md").exists()
 
@@ -273,8 +273,10 @@ def test_examples_preserve_scope_in_native_and_markdown_formats():
         "name": "prefer-short-answers",
         "content": "User prefers short, direct answers without preamble.",
         "scope": "user",
+        "type": "user",
     }
-    assert "memory prefer-short-answers --scope user" in memory_mod.examples("markdown")
+    markdown = memory_mod.examples("markdown")
+    assert "memory prefer-short-answers --scope user --type user" in markdown
 
 
 def test_edited_content_keeps_scope_and_path(tmp_path, monkeypatch):
