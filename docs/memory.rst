@@ -247,11 +247,33 @@ selected root is made absolute before confirmation and retained throughout
 confirmation and saving, even if the process directory changes. The shared writer updates the
 index under its existing policy and budget.
 
-Temporary Git worktrees retain their own project/CC identity under the existing
-workspace resolver. A project fact stays local to that worktree unless you
-explicitly configure a shared root; use ``user`` for cross-project feedback or
-a configured ``agent`` root for agent-wide knowledge. This tool does not remap
-a worktree to the primary checkout, migrate memories, or delete old entries.
+Project ``memory/`` stays local to the selected workspace, including a temporary
+Git worktree. The ``cc`` scope at a registered linked worktree root instead uses
+the main checkout's CC memory directory, shared across worktrees of that
+repository. Ordinary subdirectory workspaces keep their own CC path. Use
+``project`` for worktree-local facts, ``user`` for cross-project feedback, or a
+configured ``agent`` root for agent-wide knowledge.
+
+If Claude Code's ``autoMemoryDirectory`` is set in user settings, the ``cc``
+scope uses that directory instead. gptme reads ``settings.json`` under
+``CLAUDE_CONFIG_DIR`` when set, otherwise under ``~/.claude``. The default
+``projects/<workspace-hash>/memory/`` directory also follows that config root.
+``~/`` expands; relative memory paths are ignored. Both project settings files
+(``settings.json`` and ``settings.local.json``) are deliberately ignored:
+either can arrive in a clone or archive, and gptme does not have a separate
+approval flow for their memory redirects. Managed policy settings are not read.
+Existing entries in the default directory are not moved.
+
+Older gptme versions used the linked worktree's own path to select its CC
+memory directory. Existing entries there are not moved or deleted, but that
+old directory is no longer searched automatically from the worktree root.
+To inspect those entries, set ``GPTME_MEMORY_DIRS`` to the old
+``~/.claude/projects/<worktree-path-hash>/memory/`` directory when running
+``gptme-util memory list`` or ``gptme-util memory recall``. This override
+replaces the usual layered roots for that invocation. Before sharing an old
+entry, review whether it is worktree-specific; re-save shared facts with
+``--scope cc`` after removing the override, or retain local facts in the
+worktree's project ``memory/``. No automatic migration or merging is performed.
 
 Saving is not the same as startup delivery: gptme loads the layered indexes
 within its shared prompt budget, not every full entry. Claude Code's native
@@ -583,9 +605,12 @@ Valid ``--type`` values match Claude Code's memory taxonomy: ``user``,
 ``feedback``, ``project``, ``reference``.
 
 The entry is written to project ``memory/`` when that directory exists,
-otherwise to ``~/.claude/projects/<workspace-hash>/memory/``. The selector
-checks existence, not writability: an unwritable project directory makes
-``save`` fail rather than falling back.
+otherwise to ``~/.claude/projects/<workspace-hash>/memory/``. A registered
+linked git worktree uses the main checkout's hash, so gptme and Claude Code
+share one CC memory directory across worktrees of the same repository.
+Nested workspaces that are not linked worktrees still hash their own path.
+The selector checks existence, not writability: an unwritable project
+directory makes ``save`` fail rather than falling back.
 
 ``gptme-util memory recall`` (and the Claude Code hook) search every
 layered root, so other harnesses see the entry on their next recall.

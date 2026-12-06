@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import shutil
@@ -278,6 +279,74 @@ def _claude_project_dirname(path: str) -> str:
     return sanitized[:200] + "-" + suffix
 
 
+def _up_to_git_root(directory: Path) -> list[Path]:
+    """``directory`` and its parents up to the nearest git root, inclusive.
+
+    Without a git root, only ``directory`` itself.
+    """
+    chain = []
+    for d in (directory, *directory.parents):
+        chain.append(d)
+        if (d / ".git").exists():
+            return chain
+    return [directory]
+
+
+def _claude_code_project_root(directory: Path) -> Path:
+    """Directory Claude Code stores ``directory``'s local scope under.
+
+    The repository root, and for a linked worktree that of the main checkout.
+
+    A ``.git`` file can arrive in an unpacked archive and name any local path,
+    so it counts as a linked worktree only if the main repository registers
+    this tree: its git directory is ``<commondir>/worktrees/<name>`` and that
+    directory's ``gitdir`` file points back here.
+    """
+    root = _up_to_git_root(directory)[-1]
+    if not (root / ".git").exists():
+        return directory
+    try:
+        # only a linked worktree's git directory has a commondir file
+        pointer = (root / ".git").read_text(encoding="utf-8").strip()
+        git_dir = (root / pointer.removeprefix("gitdir:").strip()).resolve()
+        common = (
+            git_dir / (git_dir / "commondir").read_text(encoding="utf-8").strip()
+        ).resolve()
+        if common.name != ".git" or git_dir.parent != common / "worktrees":
+            return root
+        back_link = git_dir / (git_dir / "gitdir").read_text(encoding="utf-8").strip()
+        # compare the containing directory: following a symlinked ``.git``
+        # would let this tree borrow another worktree's registration
+        if back_link.name != ".git" or not back_link.parent.samefile(root):
+            return root
+    except (OSError, ValueError, RuntimeError):  # RuntimeError: symlink loop
+        return root
+    return common.parent
+
+
+def _cc_auto_memory_directory(config_dir: Path) -> Path | None:
+    """Read ``autoMemoryDirectory`` from Claude Code's user settings only.
+
+    Both project settings files (including ``settings.local.json``) can arrive
+    in a clone or archive. Without a separate approval they must not redirect
+    memory reads or writes. Managed policy settings are not read either.
+    ``~/`` expands; a relative path is ignored rather than guessed at.
+    """
+    try:
+        data = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    value = data.get("autoMemoryDirectory") if isinstance(data, dict) else None
+    if isinstance(value, str) and value.strip():
+        try:
+            custom = Path(value.strip()).expanduser()
+        except RuntimeError:  # e.g. ~user when the account does not exist
+            return None
+        if custom.is_absolute() and "\0" not in str(custom):
+            return custom
+    return None
+
+
 def get_cc_memory_dir(workspace: Path) -> Path:
     """Get the Claude Code memory directory for a given workspace.
 
@@ -291,6 +360,14 @@ def get_cc_memory_dir(workspace: Path) -> Path:
 
     This allows gptme sessions to read memories written by CC sessions (and vice
     versa when the memory tool writes to this location).
+
+    A registered linked git worktree encodes the main checkout's path, matching
+    Claude Code's "worktrees of one repository share auto-memory" contract.
+    Ordinary subdirectory workspaces still encode their own path so existing
+    memories are not silently migrated.
+
+    A user-set ``autoMemoryDirectory`` (see ``_cc_auto_memory_directory``)
+    replaces the whole path; existing memories are not migrated into it.
 
     Args:
         workspace: Absolute path to the workspace root
@@ -306,8 +383,25 @@ def get_cc_memory_dir(workspace: Path) -> Path:
         The collision risk is inherited from CC's design and cannot be resolved
         without diverging from CC's path formula.
     """
-    workspace_hash = _claude_project_dirname(str(workspace.resolve()))
-    return Path.home() / ".claude" / "projects" / workspace_hash / "memory"
+    config_override = os.environ.get("CLAUDE_CONFIG_DIR")
+    config_dir = (
+        Path(config_override).expanduser()
+        if config_override
+        else Path.home() / ".claude"
+    )
+    resolved = workspace.resolve()
+    encoded = resolved
+    # Tests patch Path.resolve to a non-Path stand-in; keep hashing str() only.
+    if isinstance(resolved, Path):
+        project_root = _claude_code_project_root(resolved)
+        custom = _cc_auto_memory_directory(config_dir)
+        if custom is not None:
+            return custom
+        git_root = _up_to_git_root(resolved)[-1]
+        if project_root != git_root and resolved == git_root:
+            encoded = project_root
+    workspace_hash = _claude_project_dirname(str(encoded))
+    return config_dir / "projects" / workspace_hash / "memory"
 
 
 def get_cc_memory_file(workspace: Path) -> Path:
