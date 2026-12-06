@@ -295,7 +295,18 @@ def test_cli_reads_existing_chats_the_naming_rule_rejects(
 
 @pytest.mark.parametrize("conv_id", ["../escape", "a" * 300, "bad\u200bname"])
 def test_cli_read_still_refuses_unsafe_ids(tmp_path, monkeypatch, conv_id):
-    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs_dir))
+    if len(conv_id.encode()) <= 255:
+        # An existing target makes bypassing validation observable: traversal
+        # must not read the sibling chat, nor may format characters be accepted.
+        target = logs_dir / conv_id
+        target.mkdir()
+        (target / "conversation.jsonl").write_text(
+            json.dumps({"role": "user", "content": "UNSAFE_TARGET_CONTENT"}) + "\n"
+        )
     result = CliRunner().invoke(main, ["chats", "read", conv_id])
     assert result.exit_code == 1
     assert "not found" in result.output
+    assert "UNSAFE_TARGET_CONTENT" not in result.output

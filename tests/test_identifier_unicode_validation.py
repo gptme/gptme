@@ -19,6 +19,13 @@ def test_surrogate_conversation_name(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", ["bad\ud800name", "bad\udc80name"])
+def test_surrogate_conversation_lookup(name: str) -> None:
+    from gptme.util.conversation_ids import conversation_id_lookup_error
+
+    assert conversation_id_lookup_error(name) == "conversation id must be valid UTF-8."
+
+
+@pytest.mark.parametrize("name", ["bad\ud800name", "bad\udc80name"])
 def test_surrogate_branch_request(client: FlaskClient, name: str) -> None:
     # JSON permits escaped lone surrogates; validation must handle them before
     # computing the encoded filename length or accessing a conversation.
