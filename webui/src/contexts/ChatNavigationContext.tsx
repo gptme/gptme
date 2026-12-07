@@ -67,13 +67,18 @@ export const ChatNavigationProvider: FC<{ children: ReactNode }> = ({ children }
       const value = params.get(key);
       if (value) safeParams.set(key, value);
     }
-    safeParams.set('server', owner.id);
+    // A bare conversation URL has no resolved owner yet. MainLayout may pin
+    // it later, but incomplete discovery must not invent a primary owner here.
+    if (params.get('server') || !location.pathname.startsWith('/chat/')) {
+      safeParams.set('server', owner.id);
+    }
     // Deliberately omit step, external, split and list-search state.
     const pathname = location.pathname === '/' ? '/chat' : location.pathname;
+    const search = safeParams.size ? `?${safeParams}` : '';
     setLastChats((previous) => ({
       ...previous,
       [primary.id]: {
-        path: `${pathname}?${safeParams}`,
+        path: `${pathname}${search}`,
         primary: { ...primary },
         owner: { ...owner },
       },
