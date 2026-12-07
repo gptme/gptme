@@ -1834,6 +1834,7 @@ export const ChatInput: FC<Props> = ({
                         isConnected ||
                         !!conversationModel ||
                         !!defaultModel ||
+                        !!apiDefaultModel ||
                         hasExplicitModelSelection) && (
                         <ModelBadge
                           model={effectiveModel}

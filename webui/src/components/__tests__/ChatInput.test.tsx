@@ -799,6 +799,17 @@ describe('Model selector (gptme#3440)', () => {
     expect(screen.getByTestId('model-selector')).toBeInTheDocument();
   });
 
+  it('preserves a resolved server default on disconnect', () => {
+    mockConnected$.set(false);
+    mockDefaultModel = 'openai/gpt-4o';
+    render(
+      <EmbeddedContextProvider hideLocalConnectionHelp>
+        <ChatInput onSend={jest.fn()} autoFocus$={observable(false)} />
+      </EmbeddedContextProvider>
+    );
+    expect(screen.getByTestId('model-selector')).toHaveTextContent('gpt-4o');
+  });
+
   it('keeps the skeleton for an active conversation until models resolve', () => {
     // Config has resolved without a model, so only the models-loading condition
     // can show the skeleton (not the separate chatConfig-loading condition).
