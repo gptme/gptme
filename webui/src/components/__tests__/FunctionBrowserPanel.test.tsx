@@ -157,6 +157,15 @@ it('shows disabled reasons, distinguishes function-only enabled tools and unknow
   expect(screen.getAllByText('disabled')).toHaveLength(1);
 });
 
+it.each(['markdown', 'xml'])('does not call %s tools unexposed to the model', async (format) => {
+  mockFetch.mockResolvedValue(
+    response(snapshot({ tool_format: format, tools: [{ ...tool, model_exposed: false }] }))
+  );
+  render(<FunctionBrowserPanel conversationId="conv-1" />);
+  expect(await screen.findByText('no native schema')).toBeInTheDocument();
+  expect(screen.queryByText('not model exposed')).not.toBeInTheDocument();
+});
+
 it('explains no verified palette before initialization and never falls back to the global catalog', async () => {
   mockFetch.mockResolvedValue(
     response(

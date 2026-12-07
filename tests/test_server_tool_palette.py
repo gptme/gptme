@@ -313,11 +313,12 @@ def test_mcp_defaults_respect_explicit_server_selection(
         assert _default_conversation_tools() == expected
 
 
+@pytest.mark.parametrize("capture_error", [False, True])
 @pytest.mark.parametrize("fingerprint_error", [False, True])
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("stream", [False, True])
 def test_generation_publishes_actual_selected_tools(
-    client, tmp_path, monkeypatch, enabled, stream, fingerprint_error
+    client, tmp_path, monkeypatch, enabled, stream, fingerprint_error, capture_error
 ):
     """The real step must capture the same native list it passes to the provider."""
     from unittest.mock import patch
@@ -352,6 +353,14 @@ def test_generation_publishes_actual_selected_tools(
     clear_tools()
     _set_available_tools_cache([mcp])
     passed: list[str] = []
+    if capture_error:
+        # A snapshot from an earlier generation must not outlive a failed one.
+        session.tool_palette = {"observed_at": "earlier"}
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("Tool could not be serialized")
+
+        monkeypatch.setattr("gptme.server.tool_palette._serialize_tool", broken)
 
     def auto_name(*args, **kwargs):
         saved = ChatConfig.load_or_create(logdir, ChatConfig())
@@ -360,6 +369,9 @@ def test_generation_publishes_actual_selected_tools(
 
     def provider(messages, model, tools, **kwargs):
         passed.extend(tool.name for tool in tools)
+        if capture_error:
+            assert session.tool_palette is None
+            return iter(["Done."]) if stream else ("Done.", None)
         assert session.tool_palette is not None
         exposed = [
             tool["name"]
@@ -392,6 +404,9 @@ def test_generation_publishes_actual_selected_tools(
         )
     assert passed == ([mcp.name] if enabled else [])
     palette = client.get(f"/api/v2/conversations/{conv_id}/tools").get_json()
+    if capture_error:
+        assert palette["state"] == "not_initialized"
+        return
     assert palette["state"] == ("stale" if fingerprint_error else "last_generation")
     assert palette["model"] == "mock/model"
     assert palette["tools"][0]["enabled"] is enabled
