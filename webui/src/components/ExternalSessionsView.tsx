@@ -258,11 +258,11 @@ export const ExternalSessionsView: FC = () => {
     refetch,
   } = useInfiniteQuery({
     queryKey: ['session-catalog', scope, filters],
-    queryFn: ({ pageParam }) => {
+    queryFn: async ({ pageParam }) => {
       // "Check again" re-probes the provider once, on the first page only.
+      // Retain the intent across failed requests so query retries still re-probe.
       const refresh = recheckProviderRef.current && pageParam === 0;
-      if (refresh) recheckProviderRef.current = false;
-      return api.getSessionCatalog({
+      const result = await api.getSessionCatalog({
         workspace: filters.workspace || undefined,
         agent: filters.agent || undefined,
         harness: filters.harness || undefined,
@@ -272,6 +272,8 @@ export const ExternalSessionsView: FC = () => {
         offset: pageParam,
         refresh,
       });
+      if (refresh) recheckProviderRef.current = false;
+      return result;
     },
     initialPageParam: 0,
     getNextPageParam: (last) => {

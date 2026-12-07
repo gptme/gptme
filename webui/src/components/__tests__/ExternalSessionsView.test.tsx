@@ -583,10 +583,19 @@ describe('ExternalSessionsView', () => {
     await user.click(screen.getByRole('button', { name: 'Check again' }));
     expect(mockRefetch).toHaveBeenCalledTimes(1);
 
-    // The refetch re-runs the query function: only the first page asks for a re-probe.
+    // Paging must not consume the intent, and a failed first-page request must
+    // retain it for TanStack Query's retry. Only a successful re-probe clears it.
+    await lastCatalogOptions().queryFn({ pageParam: 50 });
+    mockGetSessionCatalog.mockRejectedValueOnce(new Error('network offline'));
+    await expect(lastCatalogOptions().queryFn({ pageParam: 0 })).rejects.toThrow('network offline');
     await lastCatalogOptions().queryFn({ pageParam: 0 });
     await lastCatalogOptions().queryFn({ pageParam: 0 });
-    expect(mockGetSessionCatalog.mock.calls.map(([q]) => q.refresh)).toEqual([true, false]);
+    expect(mockGetSessionCatalog.mock.calls.map(([q]) => q.refresh)).toEqual([
+      false,
+      true,
+      true,
+      false,
+    ]);
   });
 
   it('offers no re-probe for an available provider', () => {
