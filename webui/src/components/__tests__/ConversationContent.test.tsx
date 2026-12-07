@@ -1488,6 +1488,64 @@ describe('floating composer clearance (gptme-cloud#1474)', () => {
     expect(scrollTop).toBe(50);
   });
 
+  it('keeps auto-scroll on when sending a long draft shrinks the composer mid-scroll', () => {
+    jest.useFakeTimers();
+    mockConversation$.data.log.set([message('user', 'hello'), message('assistant', 'world')]);
+    const { getByTestId } = renderComponent();
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+
+    const viewport = getByTestId('message-scroll-viewport');
+    const composer = getByTestId('floating-composer');
+    const pane = viewport.closest<HTMLElement>('[data-conversation-pane]')!;
+    // A tall draft: composer 368px, spacer 368px, reader at the bottom.
+    let scrollHeight = 900;
+    let scrollTop = 500;
+    Object.defineProperty(viewport, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 400 });
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      // The browser clamps scrollTop when the content gets shorter.
+      get: () => Math.min(scrollTop, scrollHeight - 400),
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    });
+    const setProperty = pane.style.setProperty.bind(pane.style);
+    jest.spyOn(pane.style, 'setProperty').mockImplementation((name, value, priority) => {
+      setProperty(name, value, priority);
+      // The spacer falls from 368px to its 160px floor.
+      if (name === '--composer-height' && value === '120px') scrollHeight = 692;
+    });
+
+    // Sending clears the textarea. The composer shrinks after scrollToBottom
+    // took its snapshot and before its next frame checks for a user scroll.
+    mockScrollToIndex.mockImplementationOnce(() => resizeComposer(composer, 120));
+    act(() => {
+      mockConversation$.data.log.push(message('user', 'a very long draft'));
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(mockScrollToIndex).toHaveBeenCalled();
+
+    // The reply streams in: auto-scroll must still follow it.
+    mockScrollToIndex.mockClear();
+    act(() => {
+      mockConversation$.data.log.push(message('assistant', 'streamed reply'));
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(mockScrollToIndex).toHaveBeenCalled();
+
+    jest.useRealTimers();
+  });
+
   it('stops observing the composer when the pane unmounts', () => {
     const { getByTestId, unmount } = renderComponent();
     const composer = getByTestId('floating-composer');

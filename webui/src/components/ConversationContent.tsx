@@ -461,6 +461,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // messages with no way to scroll them into view (gptme-cloud#1474).
   // Written straight to the DOM, so typing does not re-render the message list.
   const composerObserverRef = useRef<ResizeObserver | null>(null);
+  // Running total of scrollTop moves caused by composer resizes. Sending a long
+  // draft shrinks the composer and spacer, which lowers scrollTop; scrollToBottom
+  // subtracts this so it does not read that move as the user scrolling up.
+  const composerScrollShiftRef = useRef(0);
   const composerRef = useCallback(
     (el: HTMLDivElement | null) => {
       composerObserverRef.current?.disconnect();
@@ -472,11 +476,17 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         const container = scrollContainerRef.current;
         // Measure before the spacer changes: a reader at the bottom stays at
         // the bottom, so the newest message rises above the grown composer.
+        const scrollTopBefore = container?.scrollTop ?? 0;
         const wasAtBottom =
-          !!container && container.scrollHeight - container.scrollTop - container.clientHeight <= 1;
+          !!container && container.scrollHeight - scrollTopBefore - container.clientHeight <= 1;
         pane.style.setProperty('--composer-height', `${el.offsetHeight}px`);
-        if (container && wasAtBottom) {
-          container.scrollTop = container.scrollHeight - container.clientHeight;
+        if (container) {
+          if (wasAtBottom) {
+            container.scrollTop = container.scrollHeight - container.clientHeight;
+          }
+          // Reading scrollTop here also catches the browser clamping it when
+          // a shrinking spacer pulls the bottom up past the viewport.
+          composerScrollShiftRef.current += container.scrollTop - scrollTopBefore;
         }
       });
       observer.observe(el);
@@ -506,6 +516,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // in the first rAF, the user dragged the viewport up while isAutoScrolling$
     // blocked onScroll — honour their position instead of snapping to the bottom.
     const scrollTopSnapshot = scrollContainerRef.current?.scrollTop ?? 0;
+    // Composer resizes move scrollTop without the user (gptme-cloud#1474);
+    // discount those moves when comparing against the snapshot.
+    const composerShiftAtSnapshot = composerScrollShiftRef.current;
     // scrollToIndex ensures the last virtual item is rendered before measuring.
     virtualizerRef.current.scrollToIndex(count - 1, { align: 'end' });
     // A second rAF scrolls the container to its true bottom so elements below
@@ -518,7 +531,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       if (container) {
         // If scrollTop regressed below where we started, the user scrolled up
         // during the isAutoScrolling$ lock window.  Abort without snapping.
-        if (container.scrollTop < scrollTopSnapshot) {
+        const composerShift = composerScrollShiftRef.current - composerShiftAtSnapshot;
+        if (container.scrollTop - composerShift < scrollTopSnapshot) {
           autoScrollAborted$.set(true);
           if (scrollGenRef.current === gen) isAutoScrolling$.set(false);
           return;
