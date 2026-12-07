@@ -1551,7 +1551,7 @@ class TestOpenPageSessionReuse:
         close.assert_not_called()
         ctx.close.assert_not_called()
         ctx.new_page.assert_called_once_with()
-        new_page.set_extra_http_headers.assert_called_once_with(bp._OPEN_PAGE_HEADERS)
+        new_page.set_extra_http_headers.assert_not_called()
         new_page.goto.assert_called_once_with(
             "https://example.com/account",
             wait_until="commit",
