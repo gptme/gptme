@@ -277,6 +277,36 @@ class TestMacOSComputerPermissions:
         assert data["screenshot_available"] is True
         assert data["backends"]["cliclick"] is False
 
+    @pytest.mark.parametrize(
+        ("permission", "framework_name", "symbol"),
+        [
+            ("screen_recording", "CoreGraphics", "CGPreflightScreenCaptureAccess"),
+            ("accessibility", "ApplicationServices", "AXIsProcessTrusted"),
+        ],
+    )
+    @pytest.mark.parametrize("allowed", [True, False])
+    def test_native_permission_preflight(
+        self, monkeypatch, permission, framework_name, symbol, allowed
+    ) -> None:
+        check = Mock(return_value=int(allowed))
+        framework = Mock(**{symbol: check})
+        load = Mock(return_value=framework)
+        monkeypatch.setattr(_macos_permissions.ctypes, "CDLL", load)
+
+        assert _macos_permissions.permission_state(permission) == (
+            "allowed" if allowed else "denied"
+        )
+        load.assert_called_once_with(
+            f"/System/Library/Frameworks/{framework_name}.framework/{framework_name}"
+        )
+        check.assert_called_once_with()
+        assert check.argtypes == []
+        assert check.restype is (
+            _macos_permissions.ctypes.c_bool
+            if permission == "screen_recording"
+            else _macos_permissions.ctypes.c_ubyte
+        )
+
     def test_unknown_when_native_api_unavailable(self, monkeypatch) -> None:
         framework = Mock(side_effect=OSError("Framework unavailable"))
         monkeypatch.setattr(_macos_permissions, "_framework", framework)
@@ -304,6 +334,21 @@ class TestMacOSComputerPermissions:
             str(contents / "MacOS" / "gptme-server"),
         )
         assert _macos_permissions.bundled_app_name() == "gptme"
+
+    @pytest.mark.parametrize("plist", [None, b"invalid plist", plistlib.dumps({})])
+    def test_bundled_sidecar_falls_back_to_bundle_name(
+        self, monkeypatch, tmp_path, plist
+    ) -> None:
+        contents = tmp_path / "Renamed.app" / "Contents"
+        contents.mkdir(parents=True)
+        if plist is not None:
+            (contents / "Info.plist").write_bytes(plist)
+        monkeypatch.setattr(
+            _macos_permissions.sys,
+            "executable",
+            str(contents / "MacOS" / "gptme-server"),
+        )
+        assert _macos_permissions.bundled_app_name() == "Renamed"
 
     @pytest.mark.skipif(
         platform.system() != "Darwin", reason="requires macOS frameworks"
