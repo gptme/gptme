@@ -939,6 +939,8 @@ def test_scan_reports_exhausted_path_budget(mode, monkeypatch):
 
     def transcript(path):
         reads.append(str(path))
+        if str(path) != "/synthetic/0":
+            raise OSError("unreadable")
         return {
             "trajectory_path": str(path),
             "session_id": str(path),
@@ -967,7 +969,7 @@ def test_scan_reports_exhausted_path_budget(mode, monkeypatch):
         monkeypatch.setattr(provider, "_cli_mtime", lambda p: 0)
         monkeypatch.setattr(provider, "_read_transcript_cli", transcript)
     items = provider.list_sessions(limit=1000)
-    assert len(items) == 1000
+    assert len(items) == 1
     assert items.truncated is True
     assert len(reads) == 3000
     assert "/synthetic/3000" not in reads
