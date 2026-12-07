@@ -234,4 +234,23 @@ describe('SplitConversationView', () => {
     fireEvent.click(items[2]);
     expect(onNavigateRight).toHaveBeenCalledWith('conv-x', 'server-1');
   });
+
+  it('reports pointer and keyboard focus per pane so only one session is attributed', () => {
+    const onFocusPane = jest.fn();
+    render(
+      <SplitConversationView
+        leftId="conv-a"
+        rightId="conv-b"
+        onClose={jest.fn()}
+        onFocusPane={onFocusPane}
+      />
+    );
+
+    fireEvent.pointerDown(screen.getByTestId('conversation-conv-b'));
+    expect(onFocusPane).toHaveBeenLastCalledWith(1);
+
+    fireEvent.focus(screen.getByTestId('split-pane-left'));
+    expect(onFocusPane).toHaveBeenLastCalledWith(0);
+    expect(onFocusPane).toHaveBeenCalledTimes(2);
+  });
 });
