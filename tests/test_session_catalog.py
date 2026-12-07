@@ -287,6 +287,24 @@ def test_endpoint_distinguishes_missing_provider_from_empty_history(
     assert data["providers"][0]["status"] == "available"
 
 
+def test_endpoint_refresh_reprobes_a_cached_failed_detection(
+    client: FlaskClient, monkeypatch
+):
+    """refresh=1 drops the cached failed detection, as the external-sessions route does."""
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "gptme.server.api_v2.reset_external_session_provider_cache",
+        lambda: calls.append("reset"),
+    )
+    _use_provider(monkeypatch, _FakeProvider())
+
+    client.get("/api/v2/session-catalog?kind=external")
+    assert calls == []
+    data = client.get("/api/v2/session-catalog?kind=external&refresh=1").get_json()
+    assert calls == ["reset"]
+    assert data["providers"][0]["status"] == "available"
+
+
 @pytest.mark.parametrize(
     "query", ["limit=0", "offset=-1", "days=0", "limit=abc", "days=1.5"]
 )
