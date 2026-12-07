@@ -454,6 +454,47 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // (used to show the scroll-to-bottom button)
   const isScrolledUp$ = useObservable(false);
 
+  // The composer floats over the bottom of the message list and grows with a
+  // long draft (the textarea alone reaches 400px). Publish its measured height
+  // on the pane as --composer-height so the bottom spacer and scroll-to-bottom
+  // button clear it; a fixed spacer let a tall composer cover the last
+  // messages with no way to scroll them into view (gptme-cloud#1474).
+  // Written straight to the DOM, so typing does not re-render the message list.
+  const composerObserverRef = useRef<ResizeObserver | null>(null);
+  // Running total of scrollTop moves caused by composer resizes. Sending a long
+  // draft shrinks the composer and spacer, which lowers scrollTop; scrollToBottom
+  // subtracts this so it does not read that move as the user scrolling up.
+  const composerScrollShiftRef = useRef(0);
+  const composerRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      composerObserverRef.current?.disconnect();
+      composerObserverRef.current = null;
+      if (!el || typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(() => {
+        const pane = paneRef.current;
+        if (!pane) return;
+        const container = scrollContainerRef.current;
+        // Measure before the spacer changes: a reader at the bottom stays at
+        // the bottom, so the newest message rises above the grown composer.
+        const scrollTopBefore = container?.scrollTop ?? 0;
+        const wasAtBottom =
+          !!container && container.scrollHeight - scrollTopBefore - container.clientHeight <= 1;
+        pane.style.setProperty('--composer-height', `${el.offsetHeight}px`);
+        if (container) {
+          if (wasAtBottom) {
+            container.scrollTop = container.scrollHeight - container.clientHeight;
+          }
+          // Reading scrollTop here also catches the browser clamping it when
+          // a shrinking spacer pulls the bottom up past the viewport.
+          composerScrollShiftRef.current += container.scrollTop - scrollTopBefore;
+        }
+      });
+      observer.observe(el);
+      composerObserverRef.current = observer;
+    },
+    [paneRef, scrollContainerRef]
+  );
+
   // Reset the autoScrollAborted flag when generation is complete or starts again
   useObserveEffect(conversation$?.isGenerating, () => {
     autoScrollAborted$.set(false);
@@ -475,6 +516,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // in the first rAF, the user dragged the viewport up while isAutoScrolling$
     // blocked onScroll — honour their position instead of snapping to the bottom.
     const scrollTopSnapshot = scrollContainerRef.current?.scrollTop ?? 0;
+    // Composer resizes move scrollTop without the user (gptme-cloud#1474);
+    // discount those moves when comparing against the snapshot.
+    const composerShiftAtSnapshot = composerScrollShiftRef.current;
     // scrollToIndex ensures the last virtual item is rendered before measuring.
     virtualizerRef.current.scrollToIndex(count - 1, { align: 'end' });
     // A second rAF scrolls the container to its true bottom so elements below
@@ -487,7 +531,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       if (container) {
         // If scrollTop regressed below where we started, the user scrolled up
         // during the isAutoScrolling$ lock window.  Abort without snapping.
-        if (container.scrollTop < scrollTopSnapshot) {
+        const composerShift = composerScrollShiftRef.current - composerShiftAtSnapshot;
+        if (container.scrollTop - composerShift < scrollTopSnapshot) {
           autoScrollAborted$.set(true);
           if (scrollGenRef.current === gen) isAutoScrolling$.set(false);
           return;
@@ -1280,22 +1325,32 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         {/* Tool completion badge — briefly shows after tool finishes */}
         <ToolCompletionBadge lastCompletedTool$={conversation$?.lastCompletedTool} />
 
-        {/* Add padding at the bottom to account for the floating input */}
-        <div className="mb-40" />
+        {/* Reserve room for the floating composer: never less than the old
+            fixed 10rem, and as tall as the composer once a long draft grows it. */}
+        <div
+          data-testid="composer-spacer"
+          aria-hidden="true"
+          style={{ height: 'max(10rem, var(--composer-height, 0px))' }}
+        />
       </div>
 
       {/* Scroll-to-bottom button — appears when user scrolls up from bottom */}
       {isScrolledUp && (
         <button
           onClick={handleScrollToBottom}
-          className="absolute bottom-44 right-6 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/50 bg-background/90 text-muted-foreground shadow-md transition-colors hover:bg-accent hover:text-accent-foreground"
+          style={{ bottom: 'calc(max(10rem, var(--composer-height, 0px)) + 1rem)' }}
+          className="absolute right-6 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/50 bg-background/90 text-muted-foreground shadow-md transition-colors hover:bg-accent hover:text-accent-foreground"
           aria-label="Scroll to bottom"
         >
           <ArrowDown className="h-4 w-4" />
         </button>
       )}
 
-      <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-background via-background/80 to-transparent">
+      <div
+        ref={composerRef}
+        data-testid="floating-composer"
+        className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-background via-background/80 to-transparent"
+      >
         <div className="mx-auto max-w-2xl p-4">
           {/* In flow, not absolute: an overlay covered the queued-message badge and
               its inline editor and swallowed clicks on Save while reconnecting. */}

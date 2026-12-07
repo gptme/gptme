@@ -1380,3 +1380,177 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
     jest.useRealTimers();
   });
 });
+
+describe('floating composer clearance (gptme-cloud#1474)', () => {
+  // jsdom has no ResizeObserver; capture each observer so a test can fire it
+  // the way the browser does after the composer's height changes.
+  let observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
+  const originalResizeObserver = globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    mockConversation$.set(makeConversationState().peek());
+    observers = [];
+    globalThis.ResizeObserver = class {
+      private entry: { callback: ResizeObserverCallback; targets: Element[] };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, targets: [] };
+        observers.push(this.entry);
+      }
+      observe(target: Element) {
+        this.entry.targets.push(target);
+      }
+      unobserve() {}
+      disconnect() {
+        this.entry.targets = [];
+      }
+    } as unknown as typeof ResizeObserver;
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = originalResizeObserver;
+  });
+
+  function resizeComposer(composer: HTMLElement, height: number) {
+    Object.defineProperty(composer, 'offsetHeight', { configurable: true, get: () => height });
+    act(() => {
+      for (const o of observers) {
+        if (o.targets.includes(composer)) o.callback([], {} as ResizeObserver);
+      }
+    });
+  }
+
+  it('reserves room for the composer by its measured height, not a fixed 10rem', () => {
+    const { container, getByTestId } = renderComponent();
+    const pane = container.querySelector<HTMLElement>('[data-conversation-pane]')!;
+    const spacer = getByTestId('composer-spacer');
+
+    // The spacer and the composer both read the pane's measured height.
+    expect(spacer.getAttribute('style')).toContain('var(--composer-height');
+
+    resizeComposer(getByTestId('floating-composer'), 480);
+    expect(pane.style.getPropertyValue('--composer-height')).toBe('480px');
+
+    resizeComposer(getByTestId('floating-composer'), 120);
+    expect(pane.style.getPropertyValue('--composer-height')).toBe('120px');
+  });
+
+  it('keeps a reader at the bottom pinned to the bottom when the composer grows', () => {
+    mockConversation$.data.log.set([message('user', 'hello'), message('assistant', 'world')]);
+    const { getByTestId } = renderComponent();
+    const viewport = getByTestId('message-scroll-viewport');
+
+    let scrollHeight = 600;
+    let scrollTop = 200; // 600 - 400: at the bottom
+    Object.defineProperty(viewport, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 400 });
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    });
+
+    const composer = getByTestId('floating-composer');
+    // The grown spacer adds 320px of scrollable height.
+    Object.defineProperty(composer, 'offsetHeight', { configurable: true, get: () => 480 });
+    const pane = viewport.closest<HTMLElement>('[data-conversation-pane]')!;
+    const setProperty = pane.style.setProperty.bind(pane.style);
+    jest.spyOn(pane.style, 'setProperty').mockImplementation((name, value, priority) => {
+      setProperty(name, value, priority);
+      if (name === '--composer-height') scrollHeight = 920;
+    });
+
+    resizeComposer(composer, 480);
+    expect(scrollTop).toBe(520);
+  });
+
+  it('leaves a reader who scrolled up where they are', () => {
+    mockConversation$.data.log.set([message('user', 'hello'), message('assistant', 'world')]);
+    const { getByTestId } = renderComponent();
+    const viewport = getByTestId('message-scroll-viewport');
+
+    let scrollTop = 50; // well above the bottom (200)
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, get: () => 600 });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 400 });
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    });
+
+    resizeComposer(getByTestId('floating-composer'), 480);
+    expect(scrollTop).toBe(50);
+  });
+
+  it('keeps auto-scroll on when sending a long draft shrinks the composer mid-scroll', () => {
+    jest.useFakeTimers();
+    mockConversation$.data.log.set([message('user', 'hello'), message('assistant', 'world')]);
+    const { getByTestId } = renderComponent();
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+
+    const viewport = getByTestId('message-scroll-viewport');
+    const composer = getByTestId('floating-composer');
+    const pane = viewport.closest<HTMLElement>('[data-conversation-pane]')!;
+    // A tall draft: composer 368px, spacer 368px, reader at the bottom.
+    let scrollHeight = 900;
+    let scrollTop = 500;
+    Object.defineProperty(viewport, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 400 });
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      // The browser clamps scrollTop when the content gets shorter.
+      get: () => Math.min(scrollTop, scrollHeight - 400),
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    });
+    const setProperty = pane.style.setProperty.bind(pane.style);
+    jest.spyOn(pane.style, 'setProperty').mockImplementation((name, value, priority) => {
+      setProperty(name, value, priority);
+      // The spacer falls from 368px to its 160px floor.
+      if (name === '--composer-height' && value === '120px') scrollHeight = 692;
+    });
+
+    // Sending clears the textarea. The composer shrinks after scrollToBottom
+    // took its snapshot and before its next frame checks for a user scroll.
+    mockScrollToIndex.mockImplementationOnce(() => resizeComposer(composer, 120));
+    act(() => {
+      mockConversation$.data.log.push(message('user', 'a very long draft'));
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(mockScrollToIndex).toHaveBeenCalled();
+
+    // The reply streams in: auto-scroll must still follow it.
+    mockScrollToIndex.mockClear();
+    act(() => {
+      mockConversation$.data.log.push(message('assistant', 'streamed reply'));
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(mockScrollToIndex).toHaveBeenCalled();
+
+    jest.useRealTimers();
+  });
+
+  it('stops observing the composer when the pane unmounts', () => {
+    const { getByTestId, unmount } = renderComponent();
+    const composer = getByTestId('floating-composer');
+    expect(observers.some((o) => o.targets.includes(composer))).toBe(true);
+    unmount();
+    expect(observers.some((o) => o.targets.includes(composer))).toBe(false);
+  });
+});
