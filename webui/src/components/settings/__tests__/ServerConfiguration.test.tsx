@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { ServerConfiguration } from '../ServerConfiguration';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { addServer, disconnectServer } from '@/stores/servers';
+import { addServer, disconnectServer, removeServer } from '@/stores/servers';
 import { toast } from 'sonner';
 
 const mockRegistry = {
@@ -93,6 +93,10 @@ describe('ServerConfiguration', () => {
     });
     afterEach(() => {
       mockIsEmbedded = false;
+      mockRegistry.servers.splice(1);
+      mockRegistry.connectedServerIds.splice(1);
+      mockRegistry.activeServerId = 'local';
+      jest.mocked(removeServer).mockReset();
     });
 
     it('does not offer the implicit Local preset as a primary server', () => {
@@ -127,8 +131,41 @@ describe('ServerConfiguration', () => {
 
       expect(disconnectServer).not.toHaveBeenCalled();
       expect(toast.error).toHaveBeenCalledWith('At least one server must be connected');
-      mockRegistry.servers.pop();
-      mockRegistry.connectedServerIds.pop();
+    });
+
+    it('keeps the active connection when removal of the last listed server is refused', async () => {
+      mockRegistry.servers.push({
+        ...mockRegistry.servers[0],
+        id: 'cloud',
+        name: 'Cloud',
+        baseUrl: 'https://fleet.example.com',
+        isPreset: false,
+      });
+      mockRegistry.connectedServerIds.push('cloud');
+      mockRegistry.activeServerId = 'cloud';
+      jest.mocked(removeServer).mockImplementation(() => {
+        throw new Error('Cannot remove the last server');
+      });
+      const user = userEvent.setup();
+      render(
+        <TooltipProvider>
+          <ServerConfiguration />
+        </TooltipProvider>
+      );
+
+      const row = screen.getByRole('button', { name: 'Set Cloud as primary server' });
+      await user.click(within(row).getAllByRole('button')[2]);
+      await user.click(within(row).getByRole('button', { name: 'Confirm' }));
+
+      expect(removeServer).toHaveBeenCalledWith('cloud');
+      expect(toast.error).toHaveBeenCalledWith('Cannot remove the last server');
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(mockConnect).not.toHaveBeenCalled();
+      expect(mockSwitchServer).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Set Cloud as primary server' })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
     });
 
     it('connects when adding the Local URL returns the already-primary server', async () => {

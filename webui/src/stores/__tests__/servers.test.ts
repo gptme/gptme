@@ -431,6 +431,34 @@ describe('implicit Local preset', () => {
     expect(serverRegistry$.get().activeServerId).toBe(other.id);
   });
 
+  it('refuses to remove the last listed server in an embed', () => {
+    mockIsEmbeddedMode = true;
+    const cloud = addServer({ ...explicit, name: 'Cloud', baseUrl: 'https://a.example.com' });
+    serverRegistry$.activeServerId.set(cloud.id);
+    serverRegistry$.connectedServerIds.set(['local', cloud.id]);
+    const before = structuredClone(serverRegistry$.get());
+
+    expect(() => removeServer(cloud.id)).toThrow('Cannot remove the last server');
+    expect(serverRegistry$.get()).toEqual(before);
+  });
+
+  it.each([false, true])(
+    'allows removing a server with a listed Local fallback (embedded=%s)',
+    (embedded) => {
+      mockIsEmbeddedMode = embedded;
+      if (embedded) addServer(explicit);
+      const cloud = addServer({ ...explicit, name: 'Cloud', baseUrl: 'https://a.example.com' });
+      serverRegistry$.activeServerId.set(cloud.id);
+      serverRegistry$.connectedServerIds.set(['local', cloud.id]);
+
+      removeServer(cloud.id);
+
+      expect(serverRegistry$.get().activeServerId).toBe('local');
+      expect(serverRegistry$.get().connectedServerIds).toEqual(['local']);
+      expect(serverRegistry$.get().servers).toHaveLength(1);
+    }
+  );
+
   it('stays a duplicate outside embedded mode', () => {
     expect(getConnectedServers()).toHaveLength(1);
     expect(() => addServer(explicit)).toThrow('already exists');

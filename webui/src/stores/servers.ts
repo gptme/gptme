@@ -479,7 +479,8 @@ export function removeServer(id: string): void {
     throw new Error('Cannot remove a pre-configured server');
   }
 
-  if (registry.servers.length <= 1) {
+  // The implicit Local preset is not a usable fallback in a hosted embed.
+  if (registry.servers.filter((s) => !isImplicitLocalServer(s)).length <= 1) {
     throw new Error('Cannot remove the last server');
   }
 
