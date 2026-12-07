@@ -3,10 +3,12 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { observable } from '@legendapp/state';
 import { serverRegistry$ } from '@/stores/servers';
 import { ChatInput } from '../ChatInput';
+import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { AttachmentUploadError } from '@/utils/api';
 import type { PendingElicitation } from '@/stores/conversations';
 
 const mockUploadFiles = jest.fn();
+const mockConnected$ = observable(true);
 
 // Three-value sentinel for chatConfig:
 //   undefined = fetch not yet attempted (show loading skeleton)
@@ -56,13 +58,12 @@ jest.mock('@/contexts/SettingsContext', () => ({
 }));
 
 jest.mock('@/contexts/ApiContext', () => {
-  const { observable } = jest.requireActual('@legendapp/state');
   return {
     useApi: () => ({
       api: {
         uploadFiles: mockUploadFiles,
       },
-      isConnected$: observable(true),
+      isConnected$: mockConnected$,
       connectionConfig: { baseUrl: 'http://localhost:5700', authToken: null, useAuthToken: false },
     }),
   };
@@ -744,6 +745,25 @@ describe('Model selector (gptme#3440)', () => {
       'aria-label',
       'Loading model...'
     );
+  });
+
+  it('shows the model after an embedded host reconnects', () => {
+    mockConnected$.set(false);
+    const autoFocus$ = observable(false);
+    const onSend = jest.fn();
+    try {
+      render(
+        <EmbeddedContextProvider hideLocalConnectionHelp>
+          <ChatInput onSend={onSend} autoFocus$={autoFocus$} />
+        </EmbeddedContextProvider>
+      );
+      expect(screen.queryByTestId('model-selector')).not.toBeInTheDocument();
+
+      act(() => mockConnected$.set(true));
+      expect(screen.getByTestId('model-selector')).toBeInTheDocument();
+    } finally {
+      mockConnected$.set(true);
+    }
   });
 
   it('keeps the skeleton for an active conversation until models resolve', () => {
