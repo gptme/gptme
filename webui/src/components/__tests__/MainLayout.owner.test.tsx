@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { observable } from '@legendapp/state';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
@@ -6,9 +6,13 @@ import { ChatNavigationProvider, useChatReturnPath } from '@/contexts/ChatNaviga
 import MainLayout from '../MainLayout';
 import { serverRegistry$ } from '@/stores/servers';
 import { rightSidebarActiveTab$, rightSidebarVisible$ } from '@/stores/sidebar';
+import { conversations$, initConversation } from '@/stores/conversations';
 
+const mockStep = jest.fn().mockResolvedValue(undefined);
+const mockApi = { step: mockStep };
+const mockConnected$ = observable(true);
 jest.mock('@/contexts/ApiContext', () => ({
-  useApi: () => ({ api: {}, isConnected$: observable(true) }),
+  useApi: () => ({ api: mockApi, isConnected$: mockConnected$ }),
 }));
 
 jest.mock('@/hooks/useConnectionStatus', () => ({
@@ -245,6 +249,18 @@ describe('MainLayout right sidebar owner threading', () => {
     expect(screen.getByTestId('location')).toHaveTextContent(
       `/chat/remote-only?demo=1&server=${SECONDARY_SERVER_ID}`
     );
+  });
+
+  it('starts auto-generation only once when owner pinning changes a pending step URL', () => {
+    jest.useFakeTimers();
+    mockStep.mockClear();
+    initConversation('conv-1');
+    const view = renderLayout('/chat/conv-1?step=true');
+    act(() => conversations$.get('conv-1')!.isConnected.set(true));
+    act(() => jest.advanceTimersByTime(200));
+    expect(mockStep).toHaveBeenCalledTimes(1);
+    view.unmount();
+    jest.useRealTimers();
   });
 
   it('lets the explicit server URL parameter override the summary owner', async () => {

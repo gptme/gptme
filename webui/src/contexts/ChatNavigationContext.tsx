@@ -45,6 +45,7 @@ export const ChatNavigationProvider: FC<{ children: ReactNode }> = ({ children }
     // External transcripts and agent-history landings are not native chat destinations.
     if (
       params.has('external') ||
+      (params.has('split') && !params.get('server')) ||
       (params.has('agentPath') && !location.pathname.startsWith('/chat/'))
     )
       return;

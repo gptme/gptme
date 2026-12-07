@@ -181,6 +181,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     if (stepParam === 'true' && conversationId && isConnected) {
       console.log(`[MainLayout] Step parameter detected for ${conversationId}`);
 
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const checkAndStart = () => {
         const conversation = conversations$.get(conversationId);
         if (conversation?.isConnected.get()) {
@@ -199,11 +200,12 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           const url = chatRoute(conversationId, queryString);
           navigate(url, { replace: true });
         } else {
-          setTimeout(checkAndStart, 100);
+          timer = setTimeout(checkAndStart, 100);
         }
       };
 
       checkAndStart();
+      return () => clearTimeout(timer);
     }
   }, [stepParam, conversationId, isConnected, api, navigate, searchParams, toast]);
 
