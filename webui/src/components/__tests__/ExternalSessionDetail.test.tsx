@@ -6,6 +6,7 @@ import { ExternalSessionDetail, externalSessionSource } from '../ExternalSession
 const mockUseQuery = jest.fn();
 const mockMutate = jest.fn();
 const mockUseMutation = jest.fn();
+let mockAuthHeader: string | null = null;
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
@@ -20,6 +21,8 @@ jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
     api: {
       isConnected$: {},
+      baseUrl: 'http://server',
+      authHeader: mockAuthHeader,
       getExternalSession: jest.fn(),
       steerExternalSession: jest.fn(),
     },
@@ -56,6 +59,17 @@ function setupQueryAndMutation(
 describe('ExternalSessionDetail', () => {
   beforeEach(() => {
     mockMutate.mockReset();
+  });
+
+  it('clears inline steering drafts when credentials change for the same opaque ID', async () => {
+    setupQueryAndMutation({ capabilities: ['steer_inject'] });
+    const user = userEvent.setup();
+    const view = render(<ExternalSessionDetail sessionId="same-opaque-id" />);
+    await user.type(screen.getByLabelText('Steer message'), 'private account A draft');
+    mockAuthHeader = 'Bearer account-b';
+    view.rerender(<ExternalSessionDetail sessionId="same-opaque-id" />);
+    expect(screen.getByLabelText('Steer message')).toHaveValue('');
+    mockAuthHeader = null;
   });
 
   it('renders transcript messages', () => {
@@ -204,7 +218,7 @@ describe('useExternalSessionDetail cache key', () => {
       'server-a',
       'opaque-1',
       undefined,
-      undefined,
+      'http://server',
       'anon',
     ]);
     serverId = 'server-b';
@@ -214,7 +228,7 @@ describe('useExternalSessionDetail cache key', () => {
       'server-b',
       'opaque-1',
       undefined,
-      undefined,
+      'http://server',
       'anon',
     ]);
     use$.mockReturnValue(true);

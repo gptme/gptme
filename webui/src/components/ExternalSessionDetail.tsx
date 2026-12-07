@@ -90,7 +90,23 @@ interface Props {
   days?: number;
 }
 
-export const ExternalSessionDetail: FC<Props> = ({ sessionId, days }) => {
+// Isolate local steering drafts and mutation results as well as fetched data.
+// This also covers the inline /chat?external= viewer, not only Sessions.
+export const ExternalSessionDetail: FC<Props> = (props) => {
+  const { api } = useApi();
+  const credentials = conversationsCredentialsScope({
+    useAuthToken: !!api.authHeader,
+    authToken: api.authHeader?.replace(/^Bearer /, '') ?? null,
+  });
+  return (
+    <ExternalSessionDetailContent
+      key={`${api.baseUrl}:${credentials}:${props.sessionId}`}
+      {...props}
+    />
+  );
+};
+
+const ExternalSessionDetailContent: FC<Props> = ({ sessionId, days }) => {
   const { api } = useApi();
   const [steerMessage, setSteerMessage] = useState('');
 

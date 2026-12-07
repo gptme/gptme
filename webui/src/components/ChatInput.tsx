@@ -1287,7 +1287,11 @@ export const ChatInput: FC<Props> = ({
   useEffect(() => {
     if (conversationId) return; // only for new conversations
 
-    if (sidebarSelectedWorkspace) {
+    if (sidebarSelectedWorkspace === 'unknown') {
+      // Catalog filter sentinel is not a filesystem path or a workspace request.
+      setSelectedWorkspace('.');
+      setWorkspaceExplicitlySelected(false);
+    } else if (sidebarSelectedWorkspace) {
       setSelectedWorkspace(sidebarSelectedWorkspace);
       setWorkspaceExplicitlySelected(true);
     } else if (sidebarSelectedAgent?.path && !workspaceExplicitlySelected) {

@@ -260,7 +260,9 @@ export const UnifiedSidebar: FC<Props> = ({
       );
     }
     if (selectedWorkspace) {
-      filtered = filtered.filter((conv) => conv.workspace === selectedWorkspace);
+      filtered = filtered.filter((conv) =>
+        selectedWorkspace === 'unknown' ? !conv.workspace : conv.workspace === selectedWorkspace
+      );
     }
 
     if (selectedAgent) {
