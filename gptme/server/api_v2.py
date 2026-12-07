@@ -1663,7 +1663,11 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
         conv_id = session.conversation_id
         if not conv_id:
             continue
-        if session.generating or session._executing_tools:
+        if (
+            session.generating
+            or session._executing_tools
+            or SessionManager.command_is_active(conv_id)
+        ):
             live_states[conv_id] = "running"
         else:
             live_states.setdefault(conv_id, "idle")

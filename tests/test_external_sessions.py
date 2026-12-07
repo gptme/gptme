@@ -785,3 +785,42 @@ def test_scan_reports_exhausted_path_budget(mode, monkeypatch):
     items = provider.list_sessions(limit=1000)
     assert items == []
     assert items.truncated is True
+
+
+@pytest.mark.parametrize("mode", ["python", "cli"])
+def test_provider_selects_newest_instant_before_item_cap(mode, monkeypatch):
+    from types import SimpleNamespace
+
+    from gptme.server.external_sessions import ExternalSessionProvider
+
+    paths = [Path("/synthetic/older"), Path("/synthetic/newer")]
+
+    def transcript(path):
+        newer = str(path).endswith("newer")
+        return {
+            "trajectory_path": str(path),
+            "session_id": "newer" if newer else "older",
+            "harness": "codex",
+            "last_activity": (
+                "2026-12-07T00:30:00-10:00" if newer else "2026-12-07T09:00:00+00:00"
+            ),
+        }
+
+    provider: ExternalSessionProvider | CLIExternalSessionProvider
+    if mode == "python":
+        provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
+        monkeypatch.setattr(provider, "_discover_paths", lambda days: paths.copy())
+        monkeypatch.setattr(provider, "_mtime", lambda p: 0)
+        provider._read_transcript = lambda p: SimpleNamespace(
+            to_dict=lambda: transcript(p)
+        )
+    else:
+        provider = CLIExternalSessionProvider()
+        monkeypatch.setattr(
+            provider, "_discover_paths", lambda days: [{"path": str(p)} for p in paths]
+        )
+        monkeypatch.setattr(provider, "_cli_mtime", lambda p: 0)
+        monkeypatch.setattr(provider, "_read_transcript_cli", transcript)
+    items = provider.list_sessions(limit=1)
+    assert [item.session_id for item in items] == ["newer"]
+    assert items.truncated is True

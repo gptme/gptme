@@ -530,7 +530,10 @@ def test_endpoint_reports_cli_discovery_failure_without_dropping_native(
     assert [s["source"]["key"] for s in data["sessions"]] == ["gptme:active"]
 
 
-def test_endpoint_counts_executing_tools_as_running(client: FlaskClient, monkeypatch):
+@pytest.mark.parametrize("activity", ["tools", "command"])
+def test_endpoint_counts_executing_tools_as_running(
+    client: FlaskClient, monkeypatch, activity
+):
     from datetime import datetime, timezone
     from types import SimpleNamespace
 
@@ -543,8 +546,14 @@ def test_endpoint_counts_executing_tools_as_running(client: FlaskClient, monkeyp
             _native("active", None, modified=datetime.now(timezone.utc).timestamp())
         ],
     )
+    command_active = activity == "command"
+    monkeypatch.setattr(
+        SessionManager, "command_is_active", lambda conv_id: command_active
+    )
     working = SimpleNamespace(
-        conversation_id="active", generating=False, _executing_tools={"tool"}
+        conversation_id="active",
+        generating=False,
+        _executing_tools={"tool"} if activity == "tools" else set(),
     )
     idle = SimpleNamespace(
         conversation_id="active", generating=False, _executing_tools=set()
@@ -557,6 +566,7 @@ def test_endpoint_counts_executing_tools_as_running(client: FlaskClient, monkeyp
     data = client.get("/api/v2/session-catalog").get_json()
     assert data["sessions"][0]["runtime_state"] == "running"
     working._executing_tools.clear()
+    command_active = False
     assert (
         client.get("/api/v2/session-catalog").get_json()["sessions"][0]["runtime_state"]
         == "idle"

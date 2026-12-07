@@ -48,6 +48,20 @@ class ExternalSessionCatalogItem:
             trajectory_path=path,
         )
 
+    @property
+    def activity_timestamp(self) -> float:
+        """Activity instant for selecting the newest rows before capping."""
+        for value in (self.last_activity, self.started_at):
+            if value:
+                try:
+                    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    return (
+                        parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+                    ).timestamp()
+                except (ValueError, OverflowError, OSError):
+                    continue
+        return float("-inf")
+
     def to_dict(self) -> dict:
         return {
             "id": self.id,
@@ -240,9 +254,7 @@ class ExternalSessionProvider:
                     path,
                 )
 
-        items.sort(
-            key=lambda item: item.last_activity or item.started_at or "", reverse=True
-        )
+        items.sort(key=lambda item: item.activity_timestamp, reverse=True)
         items.truncated |= len(items) > limit
         del items[limit:]
         return items
@@ -452,9 +464,7 @@ class CLIExternalSessionProvider:
                     path,
                 )
 
-        items.sort(
-            key=lambda item: item.last_activity or item.started_at or "", reverse=True
-        )
+        items.sort(key=lambda item: item.activity_timestamp, reverse=True)
         items.truncated |= len(items) > limit
         del items[limit:]
         return items
