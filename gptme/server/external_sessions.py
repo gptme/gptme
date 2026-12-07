@@ -112,6 +112,17 @@ class ExternalSessionProvider:
         self._discover_codex_sessions = discover_codex_sessions
         self._discover_copilot_sessions = discover_copilot_sessions
         self._read_transcript = read_transcript
+        # Newer harnesses: optional so an older gptme-sessions still works.
+        from gptme_sessions import discovery  # type: ignore[import-not-found]
+
+        self._optional_discoverers = [
+            fn
+            for fn in (
+                getattr(discovery, "discover_agy_sessions", None),
+                getattr(discovery, "discover_pi_sessions", None),
+            )
+            if fn is not None
+        ]
 
     @property
     def capabilities(self) -> dict[str, bool]:
@@ -170,6 +181,15 @@ class ExternalSessionProvider:
         paths.extend(p.resolve() for p in self._discover_cc_sessions(start, end))
         paths.extend(p.resolve() for p in self._discover_codex_sessions(start, end))
         paths.extend(p.resolve() for p in self._discover_copilot_sessions(start, end))
+        for discover in self._optional_discoverers:
+            try:
+                paths.extend(p.resolve() for p in discover(start, end))
+            except Exception:
+                logger.warning(
+                    "External session discovery failed for %s",
+                    getattr(discover, "__name__", discover),
+                    exc_info=True,
+                )
         return paths
 
     def list_sessions(
@@ -485,10 +505,64 @@ def _cli_has_steer_command() -> bool:
         return False
 
 
+ProviderType = ExternalSessionProvider | CLIExternalSessionProvider
+
+
+@dataclass(frozen=True)
+class ProviderStatus:
+    """Why the external session provider is (un)available.
+
+    Lets clients tell "no provider" apart from "no sessions". ``reason`` is
+    a short diagnostic (e.g. the import error message), never env values.
+    """
+
+    status: str  # "available" | "unavailable"
+    mode: str | None  # "python" | "cli" | None
+    reason: str | None = None
+
+    def to_dict(self) -> dict:
+        return {
+            "name": "gptme-sessions",
+            "status": self.status,
+            "mode": self.mode,
+            "reason": self.reason,
+        }
+
+
+_provider_status: ProviderStatus | None = None
+
+
+def _detect_external_session_provider() -> tuple[ProviderType | None, ProviderStatus]:
+    # Preferred: direct Python import
+    try:
+        return ExternalSessionProvider(), ProviderStatus("available", "python")
+    except ImportError as e:
+        import_error = f"python import failed: {e}"
+
+    # Fallback: CLI-based provider
+    if shutil.which("gptme-sessions") and _cli_has_transcript_command():
+        logger.info(
+            "gptme_sessions Python package not importable, but gptme-sessions CLI found "
+            "in PATH with transcript support — using CLI-based external session provider. "
+            "For better performance, install gptme-sessions into gptme's Python environment."
+        )
+        return CLIExternalSessionProvider(), ProviderStatus("available", "cli")
+
+    # Neither available
+    if shutil.which("gptme-sessions"):
+        logger.warning(
+            "gptme-sessions CLI found in PATH but it lacks the 'transcript' subcommand. "
+            "Upgrade gptme-sessions to get external session catalog support: "
+            "uv tool upgrade gptme-sessions"
+        )
+        reason = f"{import_error}; gptme-sessions CLI lacks the 'transcript' subcommand"
+    else:
+        reason = f"{import_error}; gptme-sessions CLI not found in PATH"
+    return None, ProviderStatus("unavailable", None, reason)
+
+
 @functools.lru_cache(maxsize=1)
-def get_external_session_provider() -> (
-    ExternalSessionProvider | CLIExternalSessionProvider | None
-):
+def get_external_session_provider() -> ProviderType | None:
     """Return the external session provider, preferring Python import over CLI fallback.
 
     Detection order:
@@ -498,26 +572,13 @@ def get_external_session_provider() -> (
 
     Cached so detection happens at most once per process.
     """
-    # Preferred: direct Python import
-    try:
-        return ExternalSessionProvider()
-    except ImportError:
-        pass
+    global _provider_status
+    provider, _provider_status = _detect_external_session_provider()
+    return provider
 
-    # Fallback: CLI-based provider
-    if shutil.which("gptme-sessions") and _cli_has_transcript_command():
-        logger.info(
-            "gptme_sessions Python package not importable, but gptme-sessions CLI found "
-            "in PATH with transcript support — using CLI-based external session provider. "
-            "For better performance, install gptme-sessions into gptme's Python environment."
-        )
-        return CLIExternalSessionProvider()
 
-    # Neither available
-    if shutil.which("gptme-sessions"):
-        logger.warning(
-            "gptme-sessions CLI found in PATH but it lacks the 'transcript' subcommand. "
-            "Upgrade gptme-sessions to get external session catalog support: "
-            "uv tool upgrade gptme-sessions"
-        )
-    return None
+def get_external_session_provider_status() -> ProviderStatus:
+    """Return the cached detection outcome, including the unavailability reason."""
+    get_external_session_provider()
+    assert _provider_status is not None
+    return _provider_status

@@ -119,7 +119,11 @@ from .api_v2_common import (
 )
 from .api_v2_sessions import SessionManager, sessions_api
 from .auth import require_auth
-from .external_sessions import get_external_session_provider
+from .external_sessions import (
+    CLIExternalSessionProvider,
+    get_external_session_provider,
+    get_external_session_provider_status,
+)
 from .metrics import record_cache_result, update_conversation_metrics
 from .openapi_docs import (
     API_VERSION,
@@ -1556,6 +1560,145 @@ def api_external_sessions():
         item.to_dict() for item in provider.list_sessions(limit=limit, days=days)
     ]
     return flask.jsonify({"sessions": sessions})
+
+
+_SESSION_CATALOG_EXTERNAL_CAP = 1000
+
+
+@v2_api.route("/api/v2/session-catalog")
+@require_auth
+@api_doc_simple(
+    tags=["external-sessions"],
+    parameters=[
+        {"name": n, "in": "query", "schema": {"type": "string"}, "description": d}
+        for n, d in [
+            ("workspace", "Canonical workspace path, or 'unknown'"),
+            ("agent", "Agent name or path, or 'unknown'"),
+            ("harness", "Harness id (gptme, claude-code, codex, agy, ...)"),
+            ("kind", "'native' or 'external'"),
+        ]
+    ]
+    + [
+        {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 50}},
+        {"name": "offset", "in": "query", "schema": {"type": "integer", "default": 0}},
+        {"name": "days", "in": "query", "schema": {"type": "integer", "default": 30}},
+    ],
+)
+def api_session_catalog():
+    """Unified catalog of native and external sessions.
+
+    One row per session across harnesses, with independent agent and workspace
+    attribution (each with provenance), server-side filters, pagination and
+    inventory counts (``total``/``facets``) that do not depend on loaded pages.
+    ``providers`` distinguishes an unavailable or failing external provider
+    from a genuinely empty history. Contract: ``gptme/server/session_catalog.py``.
+    """
+    from .session_catalog import (
+        AttributionConfig,
+        CatalogFilters,
+        ExternalSessionInput,
+        NativeSessionInput,
+        RuntimeState,
+        build_catalog,
+        query_catalog,
+    )
+
+    try:
+        limit = int(request.args.get("limit", 50))
+        offset = int(request.args.get("offset", 0))
+        days = int(request.args.get("days", 30))
+    except (ValueError, TypeError):
+        return flask.jsonify({"error": "limit, offset and days must be integers"}), 400
+    if limit <= 0 or offset < 0 or days <= 0:
+        return flask.jsonify(
+            {"error": "limit and days must be positive; offset non-negative"}
+        ), 400
+    limit = min(limit, 500)
+    days = min(days, 365)
+    cutoff = datetime.now(tz=timezone.utc).timestamp() - days * 86400
+
+    native: list[NativeSessionInput] = []
+    # Newest first, so stop at the first conversation older than the window.
+    for conv in get_user_conversations(detail=False):
+        if conv.modified < cutoff:
+            break
+        native.append(
+            NativeSessionInput(
+                id=conv.id,
+                name=conv.name,
+                workspace=conv.workspace,
+                agent_name=conv.agent_name,
+                agent_path=conv.agent_path,
+                model=conv.model,
+                created=conv.created,
+                modified=conv.modified,
+            )
+        )
+
+    live_states: dict[str, RuntimeState] = {}
+    for _sid, session in SessionManager.get_all_sessions():
+        conv_id = session.conversation_id
+        if not conv_id:
+            continue
+        if session.generating:
+            live_states[conv_id] = "running"
+        else:
+            live_states.setdefault(conv_id, "idle")
+
+    external: list[ExternalSessionInput] = []
+    provider = get_external_session_provider()
+    if provider is None:
+        provider_info = get_external_session_provider_status().to_dict()
+    else:
+        mode = "cli" if isinstance(provider, CLIExternalSessionProvider) else "python"
+        provider_info = {
+            "name": "gptme-sessions",
+            "status": "available",
+            "mode": mode,
+            "reason": None,
+            "truncated": False,
+        }
+        try:
+            external.extend(
+                ExternalSessionInput(
+                    id=item.id,
+                    session_id=item.session_id,
+                    harness=item.harness,
+                    session_name=item.session_name,
+                    project=item.project,
+                    model=item.model,
+                    started_at=item.started_at,
+                    last_activity=item.last_activity,
+                )
+                for item in provider.list_sessions(
+                    limit=_SESSION_CATALOG_EXTERNAL_CAP, days=days
+                )
+            )
+            # At the cap, external counts are lower bounds; say so explicitly.
+            provider_info["truncated"] = len(external) >= _SESSION_CATALOG_EXTERNAL_CAP
+        except Exception as e:
+            logger.warning("External session discovery failed", exc_info=True)
+            provider_info = {
+                **provider_info,
+                "status": "error",
+                "reason": type(e).__name__,
+            }
+
+    rows = build_catalog(
+        native,
+        external,
+        attribution=AttributionConfig.from_config(),
+        live_states=live_states,
+    )
+    filters = CatalogFilters(
+        workspace=request.args.get("workspace") or None,
+        agent=request.args.get("agent") or None,
+        harness=request.args.get("harness") or None,
+        kind=request.args.get("kind") or None,
+    )
+    result = query_catalog(rows, filters, offset=offset, limit=limit)
+    result["providers"] = [provider_info]
+    return flask.jsonify(result)
 
 
 @v2_api.route("/api/v2/external-sessions/<string:external_session_id>")

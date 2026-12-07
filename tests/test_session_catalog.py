@@ -1,0 +1,291 @@
+"""Tests for the unified native + external session catalog (gptme/gptme#5693)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+if TYPE_CHECKING:
+    from flask.testing import FlaskClient
+
+pytest.importorskip(
+    "flask", reason="flask not installed, install server extras (-E server)"
+)
+
+from gptme.server.external_sessions import ProviderStatus
+from gptme.server.session_catalog import (
+    UNKNOWN,
+    AttributionConfig,
+    CatalogFilters,
+    ExternalSessionInput,
+    NativeSessionInput,
+    build_catalog,
+    query_catalog,
+)
+
+
+def _native(conv_id: str, workspace: str | None, *, agent=None, modified=100.0):
+    return NativeSessionInput(
+        id=conv_id,
+        name=conv_id,
+        workspace=workspace,
+        agent_name=agent,
+        agent_path=f"/agents/{agent}" if agent else None,
+        model=None,
+        created=modified - 10,
+        modified=modified,
+    )
+
+
+def _external(ext_id: str, harness: str, session_id: str, project: str | None, ts):
+    return ExternalSessionInput(
+        id=ext_id,
+        session_id=session_id,
+        harness=harness,
+        session_name=None,
+        project=project,
+        model=None,
+        started_at=ts,
+        last_activity=ts,
+    )
+
+
+# One persona across two workspaces and three harnesses, plus unattributed rows.
+NATIVE = [
+    _native("conv-a", "/work/alpha", agent="bob", modified=1_000.0),
+    _native("conv-b", "/work/beta", agent="bob", modified=2_000.0),
+    _native("conv-c", None, modified=3_000.0),
+]
+EXTERNAL = [
+    _external("e1", "claude-code", "cc-1", "/work/alpha", "1970-01-01T01:00:00+00:00"),
+    _external("e2", "codex", "cx-1", "/work/beta/sub", "1970-01-01T02:00:00+00:00"),
+    _external("e3", "agy", "agy-1", None, "1970-01-01T00:10:00+00:00"),
+    # Same gptme conversation discovered externally: must be deduplicated.
+    _external("e4", "gptme", "conv-a", "/work/alpha", "1970-01-01T00:20:00+00:00"),
+]
+
+
+def test_source_identity_and_routes_are_separate():
+    rows = build_catalog(NATIVE, EXTERNAL)
+    by_key = {r.source_key: r for r in rows}
+    assert set(by_key) == {
+        "gptme:conv-a",
+        "gptme:conv-b",
+        "gptme:conv-c",
+        "claude-code:cc-1",
+        "codex:cx-1",
+        "agy:agy-1",
+    }
+    cc = by_key["claude-code:cc-1"].to_dict()
+    assert cc["source"] == {
+        "key": "claude-code:cc-1",
+        "harness": "claude-code",
+        "session_id": "cc-1",
+    }
+    assert cc["route"] == {"kind": "external", "id": "e1"}
+    assert by_key["gptme:conv-a"].to_dict()["route"] == {
+        "kind": "native",
+        "id": "conv-a",
+    }
+
+
+def test_native_gptme_sessions_are_not_duplicated():
+    rows = build_catalog(NATIVE, EXTERNAL)
+    assert [r.kind for r in rows if r.source_session_id == "conv-a"] == ["native"]
+
+
+def test_attribution_keeps_unknown_explicit_without_defaults():
+    rows = {r.source_key: r for r in build_catalog(NATIVE, EXTERNAL)}
+    assert rows["gptme:conv-a"].agent_source == "metadata"
+    assert rows["gptme:conv-c"].agent_source == "unknown"
+    assert rows["gptme:conv-c"].agent_key == UNKNOWN
+    assert rows["claude-code:cc-1"].agent_source == "unknown"
+    assert rows["agy:agy-1"].workspace is None
+    assert rows["agy:agy-1"].workspace_source == "unknown"
+
+
+def test_default_agent_fills_gaps_but_never_relabels_metadata():
+    attribution = AttributionConfig(default_agent="alice")
+    rows = {
+        r.source_key: r
+        for r in build_catalog(NATIVE, EXTERNAL, attribution=attribution)
+    }
+    assert rows["gptme:conv-a"].agent_name == "bob"
+    assert rows["gptme:conv-a"].agent_source == "metadata"
+    assert rows["gptme:conv-c"].agent_name == "alice"
+    assert rows["gptme:conv-c"].agent_source == "default"
+    assert rows["codex:cx-1"].agent_name == "alice"
+    assert rows["codex:cx-1"].agent_source == "default"
+
+
+def test_workspace_override_maps_subdirectories_to_project(tmp_path: Path):
+    attribution = AttributionConfig(workspace_overrides={"/work/beta": "/work/beta"})
+    rows = {
+        r.source_key: r
+        for r in build_catalog(NATIVE, EXTERNAL, attribution=attribution)
+    }
+    assert rows["codex:cx-1"].workspace == str(Path("/work/beta").resolve())
+    assert rows["codex:cx-1"].workspace_source == "override"
+    # Longest prefix wins; non-matching rows keep recorded metadata.
+    attribution = AttributionConfig(
+        workspace_overrides={"/work": "/elsewhere", "/work/beta/sub": "/work/beta"}
+    )
+    rows = {
+        r.source_key: r
+        for r in build_catalog(NATIVE, EXTERNAL, attribution=attribution)
+    }
+    assert rows["codex:cx-1"].workspace == str(Path("/work/beta").resolve())
+    assert rows["claude-code:cc-1"].workspace == str(Path("/elsewhere").resolve())
+
+
+def test_runtime_state_requires_live_evidence():
+    rows = {
+        r.source_key: r
+        for r in build_catalog(
+            NATIVE, EXTERNAL, live_states={"conv-b": "running", "conv-a": "idle"}
+        )
+    }
+    assert rows["gptme:conv-b"].runtime_state == "running"
+    assert rows["gptme:conv-a"].runtime_state == "idle"
+    assert rows["gptme:conv-c"].runtime_state == "unknown"
+    # Recent external transcripts are never presumed running.
+    assert {rows[k].runtime_state for k in ("claude-code:cc-1", "codex:cx-1")} == {
+        "unknown"
+    }
+
+
+def test_filters_counts_and_pagination_cover_inventory_not_page():
+    attribution = AttributionConfig(workspace_overrides={"/work/beta": "/work/beta"})
+    rows = build_catalog(NATIVE, EXTERNAL, attribution=attribution)
+    beta = str(Path("/work/beta").resolve())
+
+    page1 = query_catalog(rows, CatalogFilters(workspace=beta), offset=0, limit=1)
+    page2 = query_catalog(rows, CatalogFilters(workspace=beta), offset=1, limit=1)
+    assert page1["total"] == page2["total"] == 2
+    keys = [s["source"]["key"] for s in page1["sessions"] + page2["sessions"]]
+    assert sorted(keys) == ["codex:cx-1", "gptme:conv-b"]
+    # Workspace facet ignores its own filter so sibling workspaces stay visible.
+    assert page1["facets"]["workspace"][beta] == 2
+    assert page1["facets"]["workspace"][UNKNOWN] == 2
+    assert page1["facets"]["harness"] == {"gptme": 1, "codex": 1}
+
+    unknown_ws = query_catalog(rows, CatalogFilters(workspace=UNKNOWN))
+    assert {s["source"]["key"] for s in unknown_ws["sessions"]} == {
+        "gptme:conv-c",
+        "agy:agy-1",
+    }
+
+    bob = query_catalog(rows, CatalogFilters(agent="bob"))
+    assert bob["total"] == 2
+    assert len(bob["facets"]["workspace"]) == 2
+    assert query_catalog(rows, CatalogFilters(agent="/agents/bob"))["total"] == 2
+    assert query_catalog(rows, CatalogFilters(agent=UNKNOWN))["total"] == 4
+    assert query_catalog(rows, CatalogFilters(harness="agy"))["total"] == 1
+    assert query_catalog(rows, CatalogFilters(kind="external"))["total"] == 3
+
+
+# ---------------------------------------------------------------------------
+# HTTP endpoint
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _FakeItem:
+    id: str
+    session_id: str
+    harness: str
+    project: str | None
+    last_activity: str
+    session_name: str | None = None
+    model: str | None = None
+    started_at: str | None = None
+
+
+@dataclass
+class _FakeProvider:
+    items: list = field(default_factory=list)
+    fail: bool = False
+
+    def list_sessions(self, limit: int = 100, days: int = 30):
+        if self.fail:
+            raise RuntimeError("scan exploded")
+        return self.items[:limit]
+
+
+def _use_provider(monkeypatch, provider):
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_external_session_provider", lambda: provider
+    )
+
+
+def test_endpoint_lists_external_sessions_with_provider_status(
+    client: FlaskClient, monkeypatch
+):
+    from datetime import datetime, timezone
+
+    now = datetime.now(tz=timezone.utc).isoformat()
+    provider = _FakeProvider(
+        [
+            _FakeItem("e1", "cc-1", "claude-code", "/work/alpha", now),
+            _FakeItem("e2", "agy-1", "agy", None, now),
+        ]
+    )
+    _use_provider(monkeypatch, provider)
+    resp = client.get("/api/v2/session-catalog?kind=external&limit=1")
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["total"] == 2
+    assert len(data["sessions"]) == 1
+    assert data["facets"]["harness"] == {"claude-code": 1, "agy": 1}
+    assert data["providers"][0]["status"] == "available"
+
+    resp = client.get("/api/v2/session-catalog?harness=agy")
+    data = resp.get_json()
+    assert [s["source"]["key"] for s in data["sessions"]] == ["agy:agy-1"]
+    assert data["sessions"][0]["workspace"] == {"path": None, "source": "unknown"}
+
+
+def test_endpoint_distinguishes_missing_provider_from_empty_history(
+    client: FlaskClient, monkeypatch
+):
+    _use_provider(monkeypatch, None)
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_external_session_provider_status",
+        lambda: ProviderStatus("unavailable", None, "python import failed: yaml"),
+    )
+    data = client.get("/api/v2/session-catalog?kind=external").get_json()
+    assert data["total"] == 0
+    assert data["providers"][0]["status"] == "unavailable"
+    assert "yaml" in data["providers"][0]["reason"]
+
+    _use_provider(monkeypatch, _FakeProvider(fail=True))
+    data = client.get("/api/v2/session-catalog?kind=external").get_json()
+    assert data["providers"][0]["status"] == "error"
+
+    _use_provider(monkeypatch, _FakeProvider())
+    data = client.get("/api/v2/session-catalog?kind=external").get_json()
+    assert data["total"] == 0
+    assert data["providers"][0]["status"] == "available"
+
+
+@pytest.mark.parametrize(
+    "query", ["limit=0", "offset=-1", "days=0", "limit=abc", "days=1.5"]
+)
+def test_endpoint_rejects_invalid_paging(client: FlaskClient, monkeypatch, query):
+    _use_provider(monkeypatch, None)
+    assert client.get(f"/api/v2/session-catalog?{query}").status_code == 400
+
+
+def test_endpoint_flags_truncated_external_scan(client: FlaskClient, monkeypatch):
+    from datetime import datetime, timezone
+
+    now = datetime.now(tz=timezone.utc).isoformat()
+    monkeypatch.setattr("gptme.server.api_v2._SESSION_CATALOG_EXTERNAL_CAP", 2)
+    items = [_FakeItem(f"e{i}", f"cc-{i}", "claude-code", None, now) for i in range(3)]
+    _use_provider(monkeypatch, _FakeProvider(items))
+    data = client.get("/api/v2/session-catalog?kind=external").get_json()
+    assert data["total"] == 2
+    assert data["providers"][0]["truncated"] is True

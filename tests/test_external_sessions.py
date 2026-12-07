@@ -558,6 +558,7 @@ class TestPythonProviderIdConsistency:
         provider._discover_cc_sessions = lambda start, end: [jsonl]
         provider._discover_codex_sessions = lambda start, end: []
         provider._discover_copilot_sessions = lambda start, end: []
+        provider._optional_discoverers = []
         provider._read_transcript = lambda path: _Transcript(transcript)
         return provider
 
@@ -596,9 +597,76 @@ class TestPythonProviderIdConsistency:
         provider._discover_cc_sessions = lambda start, end: []
         provider._discover_codex_sessions = lambda start, end: []
         provider._discover_copilot_sessions = lambda start, end: []
+        provider._optional_discoverers = []
         monkeypatch.setattr(
             "gptme.server.external_sessions._own_logs_dir",
             lambda: own_logs.resolve(),
         )
 
         assert provider._discover_paths(days=30) == []
+
+
+class TestPythonProviderOptionalHarnesses:
+    """agy/Pi discovery is included when the installed gptme-sessions has it."""
+
+    def test_agy_paths_included_and_failures_isolated(
+        self, monkeypatch, tmp_path: Path
+    ):
+        from gptme.server.external_sessions import ExternalSessionProvider
+
+        agy = tmp_path / "brain" / "uuid" / "transcript.jsonl"
+        agy.parent.mkdir(parents=True)
+        agy.write_text("{}\n")
+
+        def discover_agy_sessions(start, end):
+            return [agy]
+
+        def discover_pi_sessions(start, end):
+            raise OSError("pi settings unreadable")
+
+        provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
+        provider._discover_gptme_sessions = lambda start, end: []
+        provider._discover_cc_sessions = lambda start, end: []
+        provider._discover_codex_sessions = lambda start, end: []
+        provider._discover_copilot_sessions = lambda start, end: []
+        provider._optional_discoverers = [discover_agy_sessions, discover_pi_sessions]
+        monkeypatch.setattr(
+            "gptme.server.external_sessions._own_logs_dir", lambda: None
+        )
+
+        assert provider._discover_paths(days=30) == [agy.resolve()]
+
+    def test_real_constructor_wires_agy_when_available(self):
+        discovery = pytest.importorskip("gptme_sessions.discovery")
+        from gptme.server.external_sessions import ExternalSessionProvider
+
+        provider = ExternalSessionProvider()
+        names = {fn.__name__ for fn in provider._optional_discoverers}
+        if hasattr(discovery, "discover_agy_sessions"):
+            assert "discover_agy_sessions" in names
+
+
+class TestProviderStatus:
+    def test_unavailable_reason_reported(self, monkeypatch):
+        import builtins
+
+        from gptme.server import external_sessions as mod
+
+        real_import = builtins.__import__
+
+        def fake_import(name, *args, **kwargs):
+            if name.startswith("gptme_sessions"):
+                raise ImportError("No module named 'yaml'")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", fake_import)
+        monkeypatch.setattr(mod.shutil, "which", lambda _name: None)
+        mod.get_external_session_provider.cache_clear()
+        try:
+            assert mod.get_external_session_provider() is None
+            status = mod.get_external_session_provider_status()
+            assert status.status == "unavailable"
+            assert "yaml" in (status.reason or "")
+            assert "not found in PATH" in (status.reason or "")
+        finally:
+            mod.get_external_session_provider.cache_clear()
