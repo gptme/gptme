@@ -16,6 +16,22 @@ const mockUseInfiniteQuery = jest.fn();
 const mockFetchNextPage = jest.fn();
 const mockRefetch = jest.fn();
 const mockNavigate = jest.fn();
+let mockWorkspace = '';
+jest.mock('@/hooks/useWorkspaceSelection', () => ({
+  useWorkspaceSelection: () => {
+    const React = jest.requireActual('react');
+    const [workspace, update] = React.useState(mockWorkspace);
+    return {
+      workspace,
+      setWorkspace: (path: string) => {
+        mockWorkspace = path;
+        update(path);
+      },
+      scope: 'http://localhost:5700\nanon',
+    };
+  },
+}));
+jest.mock('@/utils/gptodoApi', () => ({ getGptodoStatus: jest.fn() }));
 
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
@@ -126,6 +142,7 @@ describe('ExternalSessionsView', () => {
     mockFetchNextPage.mockReset();
     mockRefetch.mockReset();
     mockNavigate.mockReset();
+    mockWorkspace = '';
     mockUseInfiniteQuery.mockReturnValue(infinite(catalogResponse()));
     mockUseQuery.mockImplementation(() => {
       return {
@@ -358,7 +375,7 @@ describe('ExternalSessionsView', () => {
     const options = lastCatalogOptions();
     expect(options.queryKey).toEqual([
       'session-catalog',
-      'http://localhost:5700',
+      'http://localhost:5700\nanon',
       { workspace: '', agent: '', harness: '' },
     ]);
     // Next page starts after what was loaded, and stops when everything is loaded.
@@ -458,7 +475,9 @@ describe('ExternalSessionsView', () => {
     const { placeholderData } = lastCatalogOptions();
     const previous = { pages: [catalogResponse()] };
     expect(
-      placeholderData(previous, { queryKey: ['session-catalog', 'http://localhost:5700', {}] })
+      placeholderData(previous, {
+        queryKey: ['session-catalog', 'http://localhost:5700\nanon', {}],
+      })
     ).toBe(previous);
     expect(
       placeholderData(previous, { queryKey: ['session-catalog', 'http://other:5700', {}] })

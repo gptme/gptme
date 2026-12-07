@@ -24,6 +24,8 @@ import {
   useExternalSessionWindowTitle,
 } from '@/components/ExternalSessionDetail';
 import { appRoutes } from '@/appRoutes';
+import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
+import { CatalogWorkspaceSelector } from '@/components/CatalogWorkspaceSelector';
 
 const HARNESS_LABELS: Record<string, string> = {
   'claude-code': 'Claude Code',
@@ -204,7 +206,9 @@ export const ExternalSessionsView: FC = () => {
   const navigate = useNavigate();
   const isConnected = use$(api.isConnected$);
   const [search, setSearch] = useState('');
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const { workspace, setWorkspace, scope } = useWorkspaceSelection();
+  const [localFilters, setFilters] = useState<Filters>(NO_FILTERS);
+  const filters = { ...localFilters, workspace };
   const [searchParams] = useSearchParams();
   const [selectedId, setSelectedId] = useState<string | null>(searchParams.get('selected'));
 
@@ -218,7 +222,7 @@ export const ExternalSessionsView: FC = () => {
   // inventory rather than the loaded page. Pages are fetched by offset (the
   // server clamps limit), and the key carries the server identity so another
   // server's rows are never served from cache or shown as placeholder.
-  const baseUrl = api.baseUrl;
+
   const {
     data: pages,
     isLoading,
@@ -231,7 +235,7 @@ export const ExternalSessionsView: FC = () => {
     isRefetching,
     refetch,
   } = useInfiniteQuery({
-    queryKey: ['session-catalog', baseUrl, filters],
+    queryKey: ['session-catalog', scope, filters],
     queryFn: ({ pageParam }) =>
       api.getSessionCatalog({
         workspace: filters.workspace || undefined,
@@ -250,7 +254,7 @@ export const ExternalSessionsView: FC = () => {
     staleTime: 30 * 1000,
     // Keep rows while a filter change loads, but only within the same server.
     placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[1] === baseUrl ? previous : undefined,
+      previousQuery?.queryKey[1] === scope ? previous : undefined,
   });
 
   const catalog = pages?.pages.at(-1);
@@ -333,13 +337,10 @@ export const ExternalSessionsView: FC = () => {
         {/* Filters */}
         {isConnected && (
           <div className="flex gap-1.5 border-b px-3 py-2">
-            <FilterSelect
-              label="workspace"
-              allLabel="All workspaces"
-              value={filters.workspace}
-              counts={facets?.workspace ?? {}}
-              format={workspaceName}
-              onChange={setFilter('workspace')}
+            <CatalogWorkspaceSelector
+              value={workspace}
+              workspaces={facets?.workspace ?? {}}
+              onChange={setWorkspace}
             />
             <FilterSelect
               label="agent"
@@ -482,7 +483,7 @@ export const ExternalSessionsView: FC = () => {
       {selectedId && (
         <div className="flex-1 overflow-hidden" hidden={!isConnected}>
           <SessionDetail
-            key={selectedId}
+            key={`${scope}:${selectedId}`}
             sessionId={selectedId}
             days={selectedSession?.route.days ?? CATALOG_DAYS}
             onClose={() => setSelectedId(null)}

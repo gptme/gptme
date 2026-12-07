@@ -203,6 +203,9 @@ describe('useExternalSessionDetail cache key', () => {
       'external-session-detail',
       'server-a',
       'opaque-1',
+      undefined,
+      undefined,
+      'anon',
     ]);
     serverId = 'server-b';
     rerender(<ExternalSessionDetail sessionId="opaque-1" />);
@@ -210,6 +213,9 @@ describe('useExternalSessionDetail cache key', () => {
       'external-session-detail',
       'server-b',
       'opaque-1',
+      undefined,
+      undefined,
+      'anon',
     ]);
     use$.mockReturnValue(true);
   });

@@ -21,6 +21,7 @@ import { serverRegistry$ } from '@/stores/servers';
 import type { ExternalSessionDetail as ExternalSessionDetailData } from '@/types/api';
 import { useSettings } from '@/contexts/SettingsContext';
 import { APP_TITLE, applyWindowTitle, formatWindowTitle } from '@/utils/title';
+import { conversationsCredentialsScope } from '@/hooks/useConversationsInfiniteQuery';
 
 /**
  * Detail query for one external session on the active server. Shared by the
@@ -32,8 +33,12 @@ export function useExternalSessionDetail(sessionId: string | null | undefined, d
   const { api } = useApi();
   const isConnected = use$(api.isConnected$);
   const serverId = use$(serverRegistry$.activeServerId);
+  const credentials = conversationsCredentialsScope({
+    useAuthToken: !!api.authHeader,
+    authToken: api.authHeader?.replace(/^Bearer /, '') ?? null,
+  });
   return useQuery({
-    queryKey: ['external-session-detail', serverId, sessionId, days],
+    queryKey: ['external-session-detail', serverId, sessionId, days, api.baseUrl, credentials],
     queryFn: () => api.getExternalSession(sessionId as string, days),
     enabled: isConnected && !!sessionId,
   });

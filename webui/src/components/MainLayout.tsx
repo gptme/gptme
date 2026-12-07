@@ -11,6 +11,7 @@ import {
 } from '@/components/ExternalSessionDetail';
 import { SplitConversationView } from '@/components/SplitConversationView';
 import { TaskDetails } from '@/components/TaskDetails';
+import { GptodoTasksView } from '@/components/GptodoTasksView';
 import { RightSidebar } from '@/components/RightSidebar';
 import { RightSidebarContent } from '@/components/RightSidebarContent';
 import { TaskCreationDialog } from '@/components/TaskCreationDialog';
@@ -42,7 +43,7 @@ import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversati
 import { shouldShowDemoContent } from '@/utils/connectionConfig';
 import { Link, useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import { Memo, use$, useObservable, useObserveEffect } from '@legendapp/state/react';
-import { Loader2, GitBranch, Columns2 } from 'lucide-react';
+import { Loader2, Columns2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { ConversationSummary } from '@/types/conversation';
 import type { Task, CreateTaskRequest } from '@/types/task';
@@ -673,15 +674,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           </div>
         );
       }
-      return (
-        <div className="flex h-full flex-1 items-center justify-center text-muted-foreground">
-          <div className="text-center">
-            <GitBranch className="mx-auto mb-4 h-12 w-12 opacity-50" />
-            <p className="mb-2 text-lg">No task selected</p>
-            <p className="text-sm">Select a task from the sidebar to view details</p>
-          </div>
-        </div>
-      );
+      return <GptodoTasksView />;
     }
 
     // Chat section — split view
