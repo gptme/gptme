@@ -174,7 +174,7 @@ it.each(['markdown', 'xml'])('does not call %s tools unexposed to the model', as
     response(snapshot({ tool_format: format, tools: [{ ...tool, model_exposed: false }] }))
   );
   render(<FunctionBrowserPanel conversationId="conv-1" />);
-  expect(await screen.findByText('no native schema')).toBeInTheDocument();
+  await waitFor(() => expect(screen.getAllByText('no native schema')).toHaveLength(2));
   expect(screen.queryByText('not model exposed')).not.toBeInTheDocument();
 });
 
