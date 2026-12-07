@@ -1,7 +1,8 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { observable } from '@legendapp/state';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
+import { ChatNavigationProvider, useChatReturnPath } from '@/contexts/ChatNavigationContext';
 import MainLayout from '../MainLayout';
 import { serverRegistry$ } from '@/stores/servers';
 import { rightSidebarActiveTab$, rightSidebarVisible$ } from '@/stores/sidebar';
@@ -35,9 +36,10 @@ jest.mock('@/hooks/useConversationsInfiniteQuery', () => ({
   }),
 }));
 
+let mockSecondaryConversations: { id: string; name: string; serverId: string }[] = [];
 jest.mock('@/hooks/useMultiServerConversations', () => ({
   useSecondaryServerConversations: () => ({
-    secondaryConversations: [],
+    secondaryConversations: mockSecondaryConversations,
     connectedServerCount: 1,
   }),
 }));
@@ -131,11 +133,30 @@ jest.mock('../ConversationSettings', () => ({
 const SERVER_ID = 'server-1';
 const SECONDARY_SERVER_ID = 'server-2';
 
+function Location() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const returnPath = useChatReturnPath();
+  return (
+    <>
+      <output data-testid="location">
+        {location.pathname}
+        {location.search}
+      </output>
+      <button onClick={() => navigate('/external-sessions')}>External</button>
+      <button onClick={() => navigate(returnPath)}>Chat</button>
+    </>
+  );
+}
+
 function renderLayout(path: string, conversationId: string | undefined = 'conv-1') {
   return render(
     <SettingsProvider>
       <MemoryRouter initialEntries={[path]}>
-        <MainLayout conversationId={conversationId || undefined} />
+        <ChatNavigationProvider>
+          <MainLayout conversationId={conversationId || undefined} />
+          <Location />
+        </ChatNavigationProvider>
       </MemoryRouter>
     </SettingsProvider>
   );
@@ -143,6 +164,7 @@ function renderLayout(path: string, conversationId: string | undefined = 'conv-1
 
 describe('MainLayout right sidebar owner threading', () => {
   beforeEach(() => {
+    mockSecondaryConversations = [];
     rightSidebarVisible$.set(true);
     rightSidebarActiveTab$.set('settings');
     serverRegistry$.set({
@@ -204,6 +226,27 @@ describe('MainLayout right sidebar owner threading', () => {
 
     await waitFor(() =>
       expect(screen.getByTestId('settings-panel')).toHaveTextContent(`conv-1:${SERVER_ID}`)
+    );
+  });
+
+  it('pins a bare secondary conversation URL to its resolved owner for Chat return navigation', async () => {
+    mockSecondaryConversations = [
+      { id: 'remote-only', name: 'Remote chat', serverId: SECONDARY_SERVER_ID },
+    ];
+    renderLayout('/chat/remote-only?demo=1&step=false', 'remote-only');
+
+    await waitFor(() =>
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        `/chat/remote-only?demo=1&step=false&server=${SECONDARY_SERVER_ID}`
+      )
+    );
+    expect(screen.getByTestId('settings-panel')).toHaveTextContent(
+      `remote-only:${SECONDARY_SERVER_ID}`
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'External' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
+    expect(screen.getByTestId('location')).toHaveTextContent(
+      `/chat/remote-only?demo=1&server=${SECONDARY_SERVER_ID}`
     );
   });
 

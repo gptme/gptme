@@ -155,6 +155,33 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   // practice the next conversation-list refetch, seconds later).
   const currentConversation = use$(conversation$);
 
+  // Bare deep links can resolve to a secondary server once its list loads.
+  // Pin that resolved owner in the URL so router-lifetime Chat memory (and
+  // subsequent reloads) use the same server as ConversationContent.
+  useEffect(() => {
+    if (
+      !conversationId ||
+      currentConversation?.id !== conversationId ||
+      !currentConversation.serverId ||
+      serverParam ||
+      externalParam ||
+      splitParam
+    )
+      return;
+    const params = new URLSearchParams(location.search);
+    params.set('server', currentConversation.serverId);
+    navigate(`${location.pathname}?${params}`, { replace: true });
+  }, [
+    conversationId,
+    currentConversation,
+    serverParam,
+    externalParam,
+    splitParam,
+    location.pathname,
+    location.search,
+    navigate,
+  ]);
+
   // Handle step parameter for auto-generation
   useEffect(() => {
     if (stepParam === 'true' && conversationId && isConnected) {
