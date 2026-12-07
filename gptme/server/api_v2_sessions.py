@@ -20,6 +20,7 @@ import flask
 from flask import request
 
 from ..config import ChatConfig, Config, set_config
+from ..config.chat import chat_config_lock
 from ..dirs import get_logs_dir
 from ..hooks.server_elicit import cancel_pending as cancel_pending_elicitations
 from ..hooks.server_elicit import list_pending_events as list_pending_elicitations
@@ -948,9 +949,11 @@ def api_conversation_approval_policy(conversation_id: str):
                 flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
                 404,
             )
-        chat_config = ChatConfig.from_logdir(logdir, create_workspace=False)
-        chat_config = dataclasses.replace(chat_config, approval_policy=policy)
-        chat_config.save()
+        # chat_config_lock serializes with auto-naming's read-modify-write.
+        with chat_config_lock(logdir):
+            chat_config = ChatConfig.from_logdir(logdir, create_workspace=False)
+            chat_config = dataclasses.replace(chat_config, approval_policy=policy)
+            chat_config.save()
         revoked = (
             revoke_policy_approvals(conversation_id) if policy == POLICY_ASK else []
         )

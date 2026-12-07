@@ -763,14 +763,14 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const [policyUpdating, setPolicyUpdating] = useState(false);
 
   const handleAcceptSession = async () => {
-    await api.setApprovalPolicy(conversationId, 'session');
+    await serverClient.setApprovalPolicy(conversationId, 'session');
     await confirmTool('confirm');
   };
 
   const handleRevokeSession = async () => {
     setPolicyUpdating(true);
     try {
-      await api.setApprovalPolicy(conversationId, 'ask');
+      await serverClient.setApprovalPolicy(conversationId, 'ask');
     } catch (error) {
       console.error('Error revoking session tool approval:', error);
     } finally {

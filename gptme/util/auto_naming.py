@@ -328,6 +328,9 @@ def try_auto_name(
                         logger.debug("Conversation was named concurrently; keeping it")
                         return None
                     config.name = display_name
+                    # The caller's config may predate an approval grant or
+                    # revocation saved during generation; keep the saved one.
+                    config.approval_policy = current.approval_policy
                     config.save()
             else:
                 config.name = display_name

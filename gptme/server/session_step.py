@@ -2377,15 +2377,16 @@ def step(
         # With break_on_tooluse=False, a single assistant message may contain
         # multiple tool uses that must execute serially.
         first_auto_id: str | None = None
-        # Read the saved policy once per batch, outside the step lock (file IO).
-        policy_auto = bool(tooluses) and session_policy_allows(conversation_id)
         # An interrupt can land after the reply commits (auto-naming above makes
         # an LLM call). It revokes this epoch and clears pending_tools, so check
         # and register under one lock hold: approvals registered afterwards would
-        # block every later /step and rerun.
-        with session.step_lock:
+        # block every later /step and rerun. The approval-policy endpoint writes
+        # under conversation_lock, so reading the policy and registering under it
+        # means a revocation either precedes this read or sees these tools.
+        with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq != my_step_seq or session.interrupted:
                 return
+            policy_auto = bool(tooluses) and session_policy_allows(conversation_id)
             for tooluse in tooluses:
                 # Create a tool execution record
                 tool_id = str(uuid.uuid4())
@@ -2441,6 +2442,12 @@ def step(
 
         # Start execution for only the first auto-confirm tool.
         # execute_tool_thread will chain remaining auto-confirm tools serially.
+        if first_auto_id is not None:
+            with SessionManager.conversation_lock(conversation_id):
+                first = session.pending_tools.get(first_auto_id)
+                if first is not None and not first.auto_confirm:
+                    # Revoked after registration: it now waits for a human.
+                    first_auto_id = None
         if first_auto_id is not None:
             start_tool_execution(
                 conversation_id,
@@ -3023,8 +3030,10 @@ def start_tool_execution(
                     # Re-read the saved policy before claiming the next tool:
                     # a revocation must stop queued policy approvals, and a
                     # grant made at a confirmation prompt covers the batch.
-                    policy_live = session_policy_allows(conversation_id)
                     with SessionManager.conversation_lock(conversation_id):
+                        # Under the lock the endpoint writes with, so a
+                        # revocation cannot land between this read and claim.
+                        policy_live = session_policy_allows(conversation_id)
                         for tid, texec in list(session.pending_tools.items()):
                             if tid in session._executing_tools or (
                                 texec.step_seq is not None and texec.step_seq > my_seq
