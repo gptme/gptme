@@ -98,6 +98,14 @@ beforeEach(() => {
   global.fetch = fetchMock;
 });
 
+it('does not fetch task stores from the offline demo client', () => {
+  mockApi.baseUrl = 'demo://offline';
+  mount();
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(mockApi.getSessionCatalog).not.toHaveBeenCalled();
+  expect(screen.getByRole('status')).toHaveTextContent('Connect to a server');
+});
+
 it('discovers session and task-only workspaces and loads store-qualified read-only details', async () => {
   mount();
   expect(await screen.findByRole('option', { name: /\/sessions/ })).toBeInTheDocument();

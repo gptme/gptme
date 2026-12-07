@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ComponentProps } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { UnifiedSidebar } from '../UnifiedSidebar';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { selectedAgent$ } from '@/stores/sidebar';
@@ -42,6 +42,15 @@ jest.mock('@/contexts/ApiContext', () => {
 });
 
 const selectedConversationId$ = observable<string | null>(null);
+const LocationProbe = () => {
+  const location = useLocation();
+  return (
+    <output aria-label="Current route">
+      {location.pathname}
+      {location.search}
+    </output>
+  );
+};
 
 const renderTaskSidebar = (
   initialEntry = '/tasks',
@@ -54,6 +63,7 @@ const renderTaskSidebar = (
   const result = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[initialEntry]}>
+        <LocationProbe />
         <TooltipProvider>
           <UnifiedSidebar
             conversations={[]}
@@ -278,7 +288,7 @@ describe('UnifiedSidebar external sessions capability gate', () => {
 
     await waitForServerInfo(queryClient);
     expect(mockGetServerInfo).toHaveBeenCalledTimes(1);
-    expect(mockGetExternalSessions).not.toHaveBeenCalled();
+    expect(mockGetSessionCatalog).not.toHaveBeenCalled();
   });
 
   it('does not request the catalog when the server reports no capabilities', async () => {
@@ -287,7 +297,46 @@ describe('UnifiedSidebar external sessions capability gate', () => {
 
     await waitForServerInfo(queryClient);
     expect(mockGetServerInfo).toHaveBeenCalledTimes(1);
-    expect(mockGetExternalSessions).not.toHaveBeenCalled();
+    expect(mockGetSessionCatalog).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'workspace=%2Fwork%2Fbob&agent=bob&harness=codex&kind=external&agentPath=bob',
+    'workspace=&agent=bob',
+    'workspace=&harness=codex',
+    'workspace=&kind=external',
+  ])(
+    'clears URL-backed Sessions filters without closing its selected transcript (%s)',
+    async (filters) => {
+      mockGetServerInfo.mockResolvedValue({});
+      renderTaskSidebar(`/external-sessions?${filters}&selected=session-1`);
+      await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+      const destination = new URL(
+        screen.getByLabelText('Current route').textContent!,
+        'http://local'
+      );
+      for (const key of ['workspace', 'agent', 'harness', 'kind', 'agentPath']) {
+        expect(destination.searchParams.has(key)).toBe(false);
+      }
+      expect(destination.searchParams.get('selected')).toBe('session-1');
+    }
+  );
+
+  it('preserves the advertised external inventory scope in View all navigation', async () => {
+    mockGetServerInfo.mockResolvedValue({ capabilities: { external_session_catalog: true } });
+    mockGetSessionCatalog.mockResolvedValueOnce({ sessions: [], total: 80 } as never);
+    renderTaskSidebar('/chat?agentPath=%2Fagents%2Fbob');
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'View all 80 external sessions' })
+    );
+    const destination = new URL(
+      screen.getByLabelText('Current route').textContent!,
+      'http://local'
+    );
+    expect(destination.pathname).toBe('/external-sessions');
+    expect(destination.searchParams.get('kind')).toBe('external');
+    expect(destination.searchParams.get('agent')).toBe('/agents/bob');
+    expect(destination.searchParams.get('workspace')).toBe('');
   });
 
   it('requests the catalog once the server advertises the capability', async () => {

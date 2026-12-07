@@ -162,6 +162,34 @@ describe('ExternalSessionsView', () => {
     );
   });
 
+  it.each(['agent', 'harness'])(
+    'preserves a row-opened draft when the %s filter changes',
+    async (filter) => {
+      mockUseQuery.mockReturnValue({
+        data: { transcript: { messages: [], capabilities: ['steer_inject'] } },
+        isLoading: false,
+        error: null,
+      });
+      const user = userEvent.setup();
+      renderInRouter();
+      await user.click(screen.getByRole('button', { name: /Imported session/i }));
+      await user.type(screen.getByRole('textbox', { name: 'Steer message' }), 'Keep my draft');
+      await user.selectOptions(
+        screen.getByRole('combobox', { name: `Filter by ${filter}` }),
+        filter === 'agent' ? 'bob' : 'codex'
+      );
+      expect(screen.getByRole('textbox', { name: 'Steer message' })).toHaveValue('Keep my draft');
+    }
+  );
+
+  it('uses explicit inventory-link scope instead of a previously selected workspace', () => {
+    mockWorkspace = '/work/other';
+    renderInRouter('/external-sessions?workspace=&agent=bob&kind=external');
+    const options = mockUseInfiniteQuery.mock.calls.at(-1)?.[0];
+    expect(options.queryKey[2]).toMatchObject({ workspace: '', agent: 'bob', kind: 'external' });
+    expect(mockWorkspace).toBe('');
+  });
+
   it('asks for a server connection instead of reporting no sessions while disconnected', () => {
     const { use$ } = jest.requireMock('@legendapp/state/react') as { use$: jest.Mock };
     use$.mockReturnValueOnce(false);
@@ -385,7 +413,7 @@ describe('ExternalSessionsView', () => {
     expect(options.queryKey).toEqual([
       'session-catalog',
       'http://localhost:5700\nanon',
-      { workspace: '', agent: '', harness: '' },
+      { workspace: '', agent: '', harness: '', kind: '' },
     ]);
     // Next page starts after what was loaded, and stops when everything is loaded.
     expect(options.getNextPageParam({ offset: 0, total: 120, sessions: [externalRow] })).toBe(1);
@@ -503,6 +531,7 @@ describe('ExternalSessionsView', () => {
       workspace: '/work/bob',
       agent: '',
       harness: '',
+      kind: '',
     });
   });
 

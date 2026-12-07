@@ -151,6 +151,9 @@ export const UnifiedSidebar: FC<Props> = ({
   const [searchParams, setSearchParams] = useSearchParams();
   const routeAgentPath = searchParams.get('agentPath');
   const routeAgentServer = searchParams.get('server') || undefined;
+  const hasSessionFilters =
+    location.pathname.startsWith('/external-sessions') &&
+    ['workspace', 'agent', 'harness', 'kind'].some((key) => !!searchParams.get(key));
 
   const { api, connectionConfig, isConnected$ } = useApi();
   const isConnected = use$(isConnected$);
@@ -383,7 +386,7 @@ export const UnifiedSidebar: FC<Props> = ({
       {currentSection === 'chat' && (
         <div className="flex items-center gap-2 bg-background p-2">
           <span className="ml-1 font-medium">Chats</span>
-          {(selectedWorkspace || selectedAgent || routeAgentPath) && (
+          {(selectedWorkspace || selectedAgent || routeAgentPath || hasSessionFilters) && (
             <TooltipProvider>
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -396,6 +399,11 @@ export const UnifiedSidebar: FC<Props> = ({
                       selectedAgent$.set(null);
                       const params = new URLSearchParams(searchParams);
                       params.delete('agentPath');
+                      if (location.pathname.startsWith('/external-sessions')) {
+                        for (const key of ['workspace', 'agent', 'harness', 'kind']) {
+                          params.delete(key);
+                        }
+                      }
                       setSearchParams(params);
                     }}
                     aria-label="Clear filters"
@@ -590,7 +598,15 @@ export const UnifiedSidebar: FC<Props> = ({
               variant="link"
               size="sm"
               className="w-full"
-              onClick={() => navigate('/external-sessions')}
+              onClick={() => {
+                const params = new URLSearchParams({
+                  kind: 'external',
+                  workspace: routeAgentPath ? '' : selectedWorkspace,
+                });
+                const agent = routeAgentPath || selectedAgent?.path;
+                if (agent) params.set('agent', agent);
+                navigate(`/external-sessions?${params}`);
+              }}
             >
               View all {sidebarCatalog.total} external sessions
             </Button>

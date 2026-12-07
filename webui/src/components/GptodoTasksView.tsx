@@ -227,7 +227,7 @@ function WorkspaceTasks({ workspace, scope }: { workspace: string; scope: string
 
 export function GptodoTasksView() {
   const { api } = useApi();
-  const connected = use$(api.isConnected$);
+  const connected = use$(api.isConnected$) && api.baseUrl !== 'demo://offline';
   const { workspace, setWorkspace, scope } = useWorkspaceSelection();
   const status = useQuery({
     queryKey: ['gptodo-status', scope],
