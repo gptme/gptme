@@ -1,5 +1,6 @@
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { ConversationList } from '../ConversationList';
+import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import '@testing-library/jest-dom';
 import { observable } from '@legendapp/state';
 import type { ConversationSummary } from '@/types/conversation';
@@ -34,6 +35,11 @@ jest.mock('@/contexts/ApiContext', () => ({
     connectionConfig: { baseUrl: 'http://localhost:5700', apiKey: '' },
     isConnected$: observable(true),
   }),
+}));
+
+const mockConnectionStatus = jest.fn(() => 'connected');
+jest.mock('@/hooks/useConnectionStatus', () => ({
+  useConnectionStatus: () => mockConnectionStatus(),
 }));
 
 // Mock sonner toast
@@ -135,6 +141,24 @@ describe('ConversationList', () => {
     const item = screen.getByTestId('conversation-title');
     fireEvent.click(item);
     expect(defaultProps.onSelect).toHaveBeenCalledWith('test-conv-1', undefined);
+  });
+
+  it('leaves disconnected guidance to the embedded host when configured', () => {
+    mockConnectionStatus.mockReturnValue('disconnected');
+    try {
+      const view = renderWithProviders(<ConversationList {...defaultProps} conversations={[]} />);
+      expect(screen.getByText(/pick a server from the selector/i)).toBeInTheDocument();
+      view.unmount();
+
+      renderWithProviders(
+        <EmbeddedContextProvider hideLocalConnectionHelp>
+          <ConversationList {...defaultProps} conversations={[]} />
+        </EmbeddedContextProvider>
+      );
+      expect(screen.queryByText(/pick a server from the selector/i)).not.toBeInTheDocument();
+    } finally {
+      mockConnectionStatus.mockReturnValue('connected');
+    }
   });
 
   it('strips date prefix from conversation id', () => {
