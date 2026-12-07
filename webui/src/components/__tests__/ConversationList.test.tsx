@@ -318,9 +318,40 @@ describe('ConversationList', () => {
     document.body.removeChild(messageInput);
   });
 
-  it('shows end-of-list message when no more pages', () => {
+  const END_MESSAGE = "You've reached the end of your conversations.";
+  const manyConversations = (n: number) =>
+    Array.from({ length: n }, (_, i) =>
+      createConversation({ id: `conv-${i}`, name: `Conversation ${i}` })
+    );
+
+  it('shows end-of-list message for a long list with no more pages', () => {
+    renderWithProviders(
+      <ConversationList
+        {...defaultProps}
+        conversations={manyConversations(51)}
+        hasNextPage={false}
+      />
+    );
+    expect(screen.getByText(END_MESSAGE)).toBeInTheDocument();
+  });
+
+  it('hides end-of-list message when the list fits on one page', () => {
     renderWithProviders(<ConversationList {...defaultProps} hasNextPage={false} />);
-    expect(screen.getByText("You've reached the end of your conversations.")).toBeInTheDocument();
+    expect(screen.queryByText(END_MESSAGE)).not.toBeInTheDocument();
+  });
+
+  it('hides end-of-list message while more pages exist', () => {
+    const originalObserver = globalThis.IntersectionObserver;
+    globalThis.IntersectionObserver = class {
+      observe = jest.fn();
+      unobserve = jest.fn();
+      disconnect = jest.fn();
+    } as unknown as typeof IntersectionObserver;
+    renderWithProviders(
+      <ConversationList {...defaultProps} conversations={manyConversations(51)} hasNextPage />
+    );
+    expect(screen.queryByText(END_MESSAGE)).not.toBeInTheDocument();
+    globalThis.IntersectionObserver = originalObserver;
   });
 
   it('shows fetching indicator for infinite scroll', () => {

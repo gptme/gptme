@@ -68,6 +68,10 @@ function writeSortPreference(value: SortBy): void {
 
 const SHOW_EXTERNAL_KEY = 'gptme:show-external-sessions';
 
+// The end-of-list message only helps when the list was long enough to paginate
+// (first page is 50). Short lists and filtered views are trivially "all there is".
+const END_MESSAGE_MIN_CONVERSATIONS = 50;
+
 function readShowExternal(): boolean {
   try {
     return localStorage.getItem(SHOW_EXTERNAL_KEY) === 'true';
@@ -845,11 +849,14 @@ export const ConversationList: FC<Props> = ({
       {useInfiniteScroll && <div ref={loadMoreSentinelRef} style={{ height: '1px' }} />}
 
       {/* End message */}
-      {!hasFilter && !hasNextPage && realConversations.length > 0 && (
-        <div className="py-4 text-center text-sm text-muted-foreground">
-          You've reached the end of your conversations.
-        </div>
-      )}
+      {!hasFilter &&
+        !showStarredOnly &&
+        !hasNextPage &&
+        realConversations.length > END_MESSAGE_MIN_CONVERSATIONS && (
+          <div className="py-4 text-center text-sm text-muted-foreground">
+            You've reached the end of your conversations.
+          </div>
+        )}
 
       {/* Demo conversations pinned at bottom */}
       {!isLoading && !isError && filteredDemos.length > 0 && (
