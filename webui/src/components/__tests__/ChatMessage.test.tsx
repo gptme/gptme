@@ -6,6 +6,7 @@ import {
   persistedPromptError,
 } from '../ChatMessage';
 import { MessageAvatar } from '../MessageAvatar';
+import { MergedUserMessage } from '../MergedUserMessage';
 import '@testing-library/jest-dom';
 import type { Message, MessageRole, StreamingMessage } from '@/types/conversation';
 import { observable } from '@legendapp/state';
@@ -67,6 +68,36 @@ describe('ChatMessage', () => {
   const renderWithProviders = (component: React.ReactElement) => {
     return render(<SettingsProvider>{component}</SettingsProvider>);
   };
+
+  it('renders nothing once its row leaves the log (gptme#5743)', () => {
+    const log$ = observable<Message[]>([{ role: 'user', content: 'queued', timestamp: 'a' }]);
+    const view = renderWithProviders(
+      <ChatMessage message$={log$[0]} conversationId={testConversationId} />
+    );
+    act(() => {
+      log$.splice(0, 1);
+    });
+    expect(view.container).not.toHaveTextContent('queued');
+  });
+
+  it('survives losing the tail of a merged run of user messages (gptme#5743)', () => {
+    // A 409 on send removes the optimistic row while the run is still mounted.
+    const log$ = observable<Message[]>([
+      { role: 'user', content: 'first prompt', timestamp: 'a' },
+      { role: 'user', content: 'rejected prompt', timestamp: 'b' },
+    ]);
+    const view = renderWithProviders(
+      <MergedUserMessage
+        messages$={[log$[0], log$[1]]}
+        runKey="0,1"
+        conversationId={testConversationId}
+      />
+    );
+    act(() => {
+      log$.splice(1, 1);
+    });
+    expect(view.container).not.toHaveTextContent('rejected prompt');
+  });
 
   it('continues rendering tokens when mounted with an already-streaming prefix', async () => {
     const message$ = observable<StreamingMessage>({

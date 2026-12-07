@@ -674,6 +674,8 @@ const ChatMessageComponent: FC<Props> = ({
   return (
     <Computed>
       {() => {
+        // The row can leave the log before the parent unmounts this component.
+        if (message$.role.get() === undefined) return null;
         return (
           <div className={`role-${message$.role.get()} ${wrapperClasses$.get()}`}>
             <div className="mx-auto max-w-3xl px-4">
@@ -891,7 +893,8 @@ const ChatMessageComponent: FC<Props> = ({
                         appended rows), and `Memo` ignores prop changes. */}
                     <Computed>
                       {() => {
-                        const msg = message$.get() as Message;
+                        const msg = message$.get() as Message | undefined;
+                        if (!msg) return null;
                         const failed = msg._status === 'failed';
                         // After a reload only the persisted step error remains.
                         const persistedError = failed
