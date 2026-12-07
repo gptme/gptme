@@ -17,6 +17,43 @@ import { Textarea } from '@/components/ui/textarea';
 import { useApi } from '@/contexts/ApiContext';
 import { use$ } from '@legendapp/state/react';
 import { SessionReplayMessages } from '@/components/SessionReplayMessages';
+import { serverRegistry$ } from '@/stores/servers';
+import type { ExternalSessionDetail as ExternalSessionDetailData } from '@/types/api';
+
+/**
+ * Detail query for one external session on the active server. Shared by the
+ * transcript panel and the window-title owner, so both read one cache entry.
+ * The key is scoped by server: catalog IDs are opaque per server, and a
+ * transcript cached from one server must never be attributed to another.
+ */
+export function useExternalSessionDetail(sessionId: string | null | undefined) {
+  const { api } = useApi();
+  const isConnected = use$(api.isConnected$);
+  const serverId = use$(serverRegistry$.activeServerId);
+  return useQuery({
+    queryKey: ['external-session-detail', serverId, sessionId],
+    queryFn: () => api.getExternalSession(sessionId as string),
+    enabled: isConnected && !!sessionId,
+  });
+}
+
+/**
+ * The source identity of an external transcript: the harness that produced it
+ * and its full source session ID, never the viewer's opaque catalog ID.
+ * Null when the transcript lacks either field.
+ */
+export function externalSessionSource(
+  detail: ExternalSessionDetailData | undefined
+): { harness: string; sessionId: string; title?: string } | null {
+  const transcript = detail?.transcript;
+  const harness = transcript?.harness;
+  const sessionId = transcript?.session_id;
+  if (typeof harness !== 'string' || !harness || typeof sessionId !== 'string' || !sessionId) {
+    return null;
+  }
+  const name = transcript?.session_name;
+  return { harness, sessionId, ...(typeof name === 'string' && name ? { title: name } : {}) };
+}
 
 interface Props {
   sessionId: string;
@@ -24,14 +61,9 @@ interface Props {
 
 export const ExternalSessionDetail: FC<Props> = ({ sessionId }) => {
   const { api } = useApi();
-  const isConnected = use$(api.isConnected$);
   const [steerMessage, setSteerMessage] = useState('');
 
-  const { data, isLoading, error } = useQuery({
-    queryKey: ['external-session-detail', sessionId],
-    queryFn: () => api.getExternalSession(sessionId),
-    enabled: isConnected && !!sessionId,
-  });
+  const { data, isLoading, error } = useExternalSessionDetail(sessionId);
 
   const steerMutation = useMutation({
     mutationFn: (message: string) => api.steerExternalSession(sessionId, message),

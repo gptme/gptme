@@ -4,7 +4,11 @@ import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from '@/componen
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { WelcomeView } from '@/components/WelcomeView';
 import { ConversationContent } from '@/components/ConversationContent';
-import { ExternalSessionDetail } from '@/components/ExternalSessionDetail';
+import {
+  ExternalSessionDetail,
+  externalSessionSource,
+  useExternalSessionDetail,
+} from '@/components/ExternalSessionDetail';
 import { SplitConversationView } from '@/components/SplitConversationView';
 import { TaskDetails } from '@/components/TaskDetails';
 import { RightSidebar } from '@/components/RightSidebar';
@@ -414,12 +418,24 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   }, [allConversations, getSelectedConversationSummary]); // conversation$ is an observable we're setting, not reading
 
   // Window title (document + native desktop window). Only the viewed — in
-  // split view, the focused — gptme session is attributed; non-chat views,
-  // external transcripts (until source identity is wired) and unresolved
-  // navigation (no serverId yet) carry no session marker.
+  // split view, the focused — session is attributed; non-chat views and
+  // unresolved navigation (no serverId or transcript yet) carry no marker.
+  // External transcripts are attributed to their *source* harness and full
+  // source session ID, scoped to the active server they are loaded from.
   const { settings } = useSettings();
   const [focusedSplitPane, setFocusedSplitPane] = useState<0 | 1>(0);
   const activeServerId = use$(serverRegistry$.activeServerId);
+  // Mirrors the chat render precedence below: the inline external transcript
+  // is shown only when no split, conversation or pending conversation wins.
+  const viewedExternalId =
+    currentSection === 'chat' && !splitIds && !currentConversation && !conversationId
+      ? externalParam
+      : null;
+  const { data: externalDetail } = useExternalSessionDetail(viewedExternalId);
+  const externalSource = useMemo(
+    () => (viewedExternalId ? externalSessionSource(externalDetail) : null),
+    [viewedExternalId, externalDetail]
+  );
   useEffect(() => {
     // A new split always starts attributed to the left pane.
     if (!splitIds) setFocusedSplitPane(0);
@@ -431,7 +447,12 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     // summary owner and load from the URL server or the active server).
     let titleServerId: string | undefined;
     let fallbackTitle: string | undefined;
-    if (currentSection === 'chat' && !externalParam) {
+    let session: WindowSessionDescriptor | null = null;
+    if (viewedExternalId) {
+      if (externalSource && activeServerId) {
+        session = { ...externalSource, serverId: activeServerId };
+      }
+    } else if (currentSection === 'chat') {
       if (splitIds) {
         titleConversation = getSelectedConversationSummary(splitIds[focusedSplitPane]);
         titleServerId = titleConversation.serverId
@@ -444,7 +465,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     } else if (currentSection === 'tasks' && selectedTask) {
       fallbackTitle = `Task: ${selectedTask.content.substring(0, 50)}...`;
     }
-    let session: WindowSessionDescriptor | null = null;
     if (titleConversation?.serverId && titleServerId) {
       session = {
         harness: 'gptme',
@@ -459,7 +479,8 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     return formatWindowTitle(settings.windowTitleMode ?? 'title', session, fallbackTitle);
   }, [
     currentSection,
-    externalParam,
+    viewedExternalId,
+    externalSource,
     serverParam,
     activeServerId,
     splitIds,
