@@ -359,6 +359,14 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
       nextCursor: undefined,
     }),
     getExternalSessions: async () => [],
+    getSessionCatalog: async () => ({
+      sessions: [],
+      total: 0,
+      offset: 0,
+      limit: 50,
+      facets: { workspace: {}, agent: {}, harness: {}, kind: {} },
+      providers: [],
+    }),
     getSkills: async (): Promise<SkillListResponse> => ({ skills: [] }),
     getSessions: async () => [],
 

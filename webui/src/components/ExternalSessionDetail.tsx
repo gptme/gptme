@@ -28,13 +28,13 @@ import { APP_TITLE, applyWindowTitle, formatWindowTitle } from '@/utils/title';
  * The key is scoped by server: catalog IDs are opaque per server, and a
  * transcript cached from one server must never be attributed to another.
  */
-export function useExternalSessionDetail(sessionId: string | null | undefined) {
+export function useExternalSessionDetail(sessionId: string | null | undefined, days?: number) {
   const { api } = useApi();
   const isConnected = use$(api.isConnected$);
   const serverId = use$(serverRegistry$.activeServerId);
   return useQuery({
-    queryKey: ['external-session-detail', serverId, sessionId],
-    queryFn: () => api.getExternalSession(sessionId as string),
+    queryKey: ['external-session-detail', serverId, sessionId, days],
+    queryFn: () => api.getExternalSession(sessionId as string, days),
     enabled: isConnected && !!sessionId,
   });
 }
@@ -64,10 +64,10 @@ export function externalSessionSource(
  * transcript or an incomplete identity gives no marker. The caller passes no
  * session when the panel is hidden or replaced by a catalog error. Resets on unmount.
  */
-export function useExternalSessionWindowTitle(sessionId: string | null) {
+export function useExternalSessionWindowTitle(sessionId: string | null, days?: number) {
   const { settings } = useSettings();
   const serverId = use$(serverRegistry$.activeServerId);
-  const { data, isLoading, error } = useExternalSessionDetail(sessionId);
+  const { data, isLoading, error } = useExternalSessionDetail(sessionId, days);
   const source = sessionId && !isLoading && !error ? externalSessionSource(data) : null;
   const title = formatWindowTitle(
     settings.windowTitleMode ?? 'title',
@@ -81,13 +81,15 @@ export function useExternalSessionWindowTitle(sessionId: string | null) {
 
 interface Props {
   sessionId: string;
+  /** Discovery window shared with the catalog and title lookup. */
+  days?: number;
 }
 
-export const ExternalSessionDetail: FC<Props> = ({ sessionId }) => {
+export const ExternalSessionDetail: FC<Props> = ({ sessionId, days }) => {
   const { api } = useApi();
   const [steerMessage, setSteerMessage] = useState('');
 
-  const { data, isLoading, error } = useExternalSessionDetail(sessionId);
+  const { data, isLoading, error } = useExternalSessionDetail(sessionId, days);
 
   const steerMutation = useMutation({
     mutationFn: (message: string) => api.steerExternalSession(sessionId, message),

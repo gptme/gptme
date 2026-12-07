@@ -1,45 +1,64 @@
-import { type FC, useState, useEffect } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { Bot, Clock, Cpu, FolderOpen, AlertCircle, Search, ChevronRight, X } from 'lucide-react';
+import { type FC, useState, useEffect, useMemo } from 'react';
+import { useInfiniteQuery } from '@tanstack/react-query';
+import {
+  Bot,
+  Clock,
+  Cpu,
+  FolderOpen,
+  AlertCircle,
+  Search,
+  ChevronRight,
+  X,
+  User,
+} from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useApi } from '@/contexts/ApiContext';
 import { use$ } from '@legendapp/state/react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getRelativeTimeString } from '@/utils/time';
-import type { ExternalSessionCatalogItem } from '@/types/api';
-import { ApiClientError } from '@/utils/api';
+import type { SessionCatalogItem, SessionCatalogProvider } from '@/types/api';
 import {
   ExternalSessionDetail,
   useExternalSessionWindowTitle,
 } from '@/components/ExternalSessionDetail';
+import { appRoutes } from '@/appRoutes';
 
 const HARNESS_LABELS: Record<string, string> = {
   'claude-code': 'Claude Code',
   gptme: 'gptme',
   codex: 'Codex',
   copilot: 'Copilot',
+  agy: 'agy',
+  pi: 'Pi',
 };
 
-const HarnessIcon: FC<{ className?: string }> = ({ className }) => {
-  return <Bot className={className} />;
+const UNKNOWN = 'unknown';
+const PAGE_SIZE = 50;
+// One window for listing and for the transcript lookup, so a deep link opened
+// before the catalog resolves uses the same discovery window as the list.
+const CATALOG_DAYS = 30;
+
+const workspaceName = (path: string | null | undefined): string => {
+  if (!path || path === UNKNOWN) return 'Unknown workspace';
+  return path;
 };
+
+const agentLabel = (session: SessionCatalogItem): string =>
+  session.agent.name ?? session.agent.path?.split('/').filter(Boolean).pop() ?? 'unknown agent';
 
 interface SessionCardProps {
-  session: ExternalSessionCatalogItem;
+  session: SessionCatalogItem;
   onClick: () => void;
   selected: boolean;
 }
 
 const SessionCard: FC<SessionCardProps> = ({ session, onClick, selected }) => {
-  const displayName = session.session_name ?? session.session_id.slice(0, 8);
+  const displayName = session.name ?? session.source.session_id.slice(0, 8);
   const harness = HARNESS_LABELS[session.harness] ?? session.harness;
-  const timeStr = session.last_activity
-    ? getRelativeTimeString(new Date(session.last_activity))
-    : session.started_at
-      ? getRelativeTimeString(new Date(session.started_at))
-      : null;
+  const lastSeen = session.last_activity ?? session.started_at;
+  const timeStr = lastSeen ? getRelativeTimeString(new Date(lastSeen)) : null;
 
   return (
     <button
@@ -51,24 +70,29 @@ const SessionCard: FC<SessionCardProps> = ({ session, onClick, selected }) => {
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <HarnessIcon className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
+            <Bot className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
             <span className="truncate text-sm font-medium">{displayName}</span>
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-            <span className="flex items-center gap-0.5">
-              <Bot className="h-3 w-3" />
+            <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
               {harness}
+            </Badge>
+            {session.runtime_state !== 'unknown' && (
+              <Badge
+                variant={session.runtime_state === 'running' ? 'default' : 'secondary'}
+                className="h-4 px-1.5 text-[10px]"
+              >
+                {session.runtime_state}
+              </Badge>
+            )}
+            <span className="flex items-center gap-0.5" title={`agent (${session.agent.source})`}>
+              <User className="h-3 w-3" />
+              {agentLabel(session)}
             </span>
             {session.model && (
               <span className="flex items-center gap-0.5">
                 <Cpu className="h-3 w-3" />
                 {session.model}
-              </span>
-            )}
-            {session.project && (
-              <span className="flex items-center gap-0.5">
-                <FolderOpen className="h-3 w-3" />
-                <span className="max-w-[120px] truncate">{session.project}</span>
               </span>
             )}
           </div>
@@ -83,30 +107,69 @@ const SessionCard: FC<SessionCardProps> = ({ session, onClick, selected }) => {
           <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
         </div>
       </div>
-      {session.capabilities.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-1">
-          {session.capabilities.slice(0, 3).map((cap) => (
-            <Badge key={cap} variant="secondary" className="h-4 px-1.5 text-[10px]">
-              {cap}
-            </Badge>
-          ))}
-          {session.capabilities.length > 3 && (
-            <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
-              +{session.capabilities.length - 3}
-            </Badge>
-          )}
-        </div>
-      )}
     </button>
+  );
+};
+
+interface FilterSelectProps {
+  label: string;
+  allLabel: string;
+  value: string;
+  counts: Record<string, number>;
+  format: (key: string) => string;
+  onChange: (value: string) => void;
+}
+
+const FilterSelect: FC<FilterSelectProps> = ({
+  label,
+  allLabel,
+  value,
+  counts,
+  format,
+  onChange,
+}) => {
+  const keys = Object.keys(counts).sort((a, b) => counts[b] - counts[a] || a.localeCompare(b));
+  // A selected value that no longer has rows must stay selectable so it can be cleared.
+  if (value && !(value in counts)) keys.unshift(value);
+  return (
+    <select
+      className="h-7 min-w-0 flex-1 rounded-md border bg-background px-1.5 text-xs"
+      aria-label={`Filter by ${label}`}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+    >
+      <option value="">{allLabel}</option>
+      {keys.map((key) => (
+        <option key={key} value={key}>
+          {format(key)} ({counts[key] ?? 0})
+        </option>
+      ))}
+    </select>
+  );
+};
+
+const ProviderNotice: FC<{ provider: SessionCatalogProvider }> = ({ provider }) => {
+  if (provider.status === 'available' && !provider.truncated) return null;
+  const text =
+    provider.status === 'unavailable'
+      ? `External sessions unavailable: ${provider.reason ?? 'no provider configured'}.`
+      : provider.status === 'error'
+        ? `External session discovery reported errors: ${provider.reason ?? 'unknown error'}. Results may be incomplete.`
+        : 'External discovery hit its scan budget: external counts are lower bounds.';
+  return (
+    <div role="status" className="border-b bg-muted/40 px-4 py-2 text-xs text-muted-foreground">
+      {text}
+    </div>
   );
 };
 
 interface SessionDetailProps {
   sessionId: string;
+  days?: number;
   onClose: () => void;
 }
 
-const SessionDetail: FC<SessionDetailProps> = ({ sessionId, onClose }) => {
+const SessionDetail: FC<SessionDetailProps> = ({ sessionId, days, onClose }) => {
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center justify-between border-b px-4 py-2">
@@ -122,16 +185,26 @@ const SessionDetail: FC<SessionDetailProps> = ({ sessionId, onClose }) => {
         </Button>
       </div>
       <div className="min-h-0 flex-1 overflow-hidden">
-        <ExternalSessionDetail sessionId={sessionId} />
+        <ExternalSessionDetail sessionId={sessionId} days={days} />
       </div>
     </div>
   );
 };
 
+interface Filters {
+  workspace: string;
+  agent: string;
+  harness: string;
+}
+
+const NO_FILTERS: Filters = { workspace: '', agent: '', harness: '' };
+
 export const ExternalSessionsView: FC = () => {
   const { api } = useApi();
+  const navigate = useNavigate();
   const isConnected = use$(api.isConnected$);
   const [search, setSearch] = useState('');
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [searchParams] = useSearchParams();
   const [selectedId, setSelectedId] = useState<string | null>(searchParams.get('selected'));
 
@@ -141,87 +214,151 @@ export const ExternalSessionsView: FC = () => {
     setSelectedId(paramId);
   }, [searchParams]);
 
+  // Filters, counts and pagination are server-side so they cover the whole
+  // inventory rather than the loaded page. Pages are fetched by offset (the
+  // server clamps limit), and the key carries the server identity so another
+  // server's rows are never served from cache or shown as placeholder.
+  const baseUrl = api.baseUrl;
   const {
-    data: sessions = [],
+    data: pages,
     isLoading,
     error,
-  } = useQuery({
-    queryKey: ['external-sessions'],
-    queryFn: () => api.getExternalSessions(),
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    isRefetchError,
+    isRefetching,
+    refetch,
+  } = useInfiniteQuery({
+    queryKey: ['session-catalog', baseUrl, filters],
+    queryFn: ({ pageParam }) =>
+      api.getSessionCatalog({
+        workspace: filters.workspace || undefined,
+        agent: filters.agent || undefined,
+        harness: filters.harness || undefined,
+        days: CATALOG_DAYS,
+        limit: PAGE_SIZE,
+        offset: pageParam,
+      }),
+    initialPageParam: 0,
+    getNextPageParam: (last) => {
+      const next = last.offset + last.sessions.length;
+      return last.sessions.length > 0 && next < last.total ? next : undefined;
+    },
     enabled: isConnected,
     staleTime: 30 * 1000,
+    // Keep rows while a filter change loads, but only within the same server.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[1] === baseUrl ? previous : undefined,
   });
 
-  // Attribute only a visible detail panel, not cached data behind a connect
-  // prompt or a catalog error page.
-  useExternalSessionWindowTitle(isConnected && !error ? selectedId : null);
+  const catalog = pages?.pages.at(-1);
+  const sessions = useMemo(() => {
+    const seen = new Set<string>();
+    // Offsets can shift between page fetches; keep each source session once.
+    return (pages?.pages ?? [])
+      .flatMap((page) => page.sessions)
+      .filter((s) => !seen.has(s.source.key) && seen.add(s.source.key));
+  }, [pages]);
+  const total = catalog?.total ?? 0;
+  const facets = catalog?.facets;
+  const providers = catalog?.providers ?? [];
+
+  const setFilter = (key: keyof Filters) => (value: string) => {
+    setFilters((prev) => ({ ...prev, [key]: value }));
+  };
 
   const filtered = sessions.filter((s) => {
     if (!search) return true;
     const q = search.toLowerCase();
     return (
-      (s.session_name ?? '').toLowerCase().includes(q) ||
-      s.session_id.toLowerCase().includes(q) ||
-      (s.harness ?? '').toLowerCase().includes(q) ||
+      (s.name ?? '').toLowerCase().includes(q) ||
+      s.source.session_id.toLowerCase().includes(q) ||
+      s.harness.toLowerCase().includes(q) ||
       (s.model ?? '').toLowerCase().includes(q) ||
-      (s.project ?? '').toLowerCase().includes(q)
+      (s.workspace.path ?? '').toLowerCase().includes(q) ||
+      agentLabel(s).toLowerCase().includes(q)
     );
   });
 
-  const harnessGroups: Record<string, ExternalSessionCatalogItem[]> = {};
+  // Group by canonical workspace; unknown stays an explicit group, listed last.
+  const workspaceGroups = new Map<string, SessionCatalogItem[]>();
   for (const s of filtered) {
-    const h = s.harness || 'unknown';
-    if (!harnessGroups[h]) harnessGroups[h] = [];
-    harnessGroups[h].push(s);
+    const key = s.workspace.path ?? UNKNOWN;
+    const group = workspaceGroups.get(key);
+    if (group) group.push(s);
+    else workspaceGroups.set(key, [s]);
   }
+  const orderedGroups = [...workspaceGroups.entries()].sort(([a], [b]) => {
+    if (a === UNKNOWN) return 1;
+    if (b === UNKNOWN) return -1;
+    return a.localeCompare(b);
+  });
 
-  const isProviderUnavailable = ApiClientError.isApiError(error) && error.status === 503;
+  const selectedSession = sessions.find(
+    (s) => s.route.kind === 'external' && s.route.id === selectedId
+  );
 
-  if (isConnected && isProviderUnavailable) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-4 p-8 text-center">
-        <AlertCircle className="h-12 w-12 text-muted-foreground" />
-        <div>
-          <h2 className="text-lg font-medium">External sessions unavailable</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            The server does not have an external session provider configured. Install{' '}
-            <code className="rounded bg-muted px-1 text-xs">gptme-sessions</code> into{' '}
-            <strong>gptme&apos;s Python environment</strong> (not via{' '}
-            <code className="rounded bg-muted px-1 text-xs">uv tool install</code>, which creates an
-            isolated venv) and restart the server to enable this feature.
-          </p>
-        </div>
-      </div>
-    );
-  }
+  const openSession = (session: SessionCatalogItem) => {
+    if (session.route.kind === 'native') {
+      navigate(`${appRoutes.chat}/${encodeURIComponent(session.route.id)}`);
+    } else {
+      setSelectedId(selectedId === session.route.id ? null : session.route.id);
+    }
+  };
 
-  if (isConnected && error) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-4 p-8 text-center">
-        <AlertCircle className="h-12 w-12 text-destructive" />
-        <div>
-          <h2 className="text-lg font-medium">Failed to load sessions</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {error instanceof Error ? error.message : 'An unexpected error occurred.'}
-          </p>
-        </div>
-      </div>
-    );
-  }
+  // The detail panel stays mounted through catalog errors to preserve drafts.
+  // Attribute its visible transcript, not the catalog request's status.
+  useExternalSessionWindowTitle(isConnected ? selectedId : null, CATALOG_DAYS);
+
+  const hasActiveFilter = Object.values(filters).some(Boolean);
 
   return (
     <div className="flex h-full">
       {/* List panel */}
       <div
-        className={`flex flex-col border-r ${isConnected && selectedId ? 'w-80 flex-shrink-0' : 'flex-1'}`}
+        className={`flex flex-col border-r ${isConnected && selectedId ? 'w-96 flex-shrink-0' : 'flex-1'}`}
       >
         {/* Header */}
         <div className="border-b px-4 py-3">
-          <h1 className="text-base font-semibold">External Sessions</h1>
+          <h1 className="text-base font-semibold">Sessions</h1>
           <p className="text-xs text-muted-foreground">
-            Read-only view of sessions from other harnesses (Claude Code, Codex, etc.)
+            Native and external sessions (Claude Code, Codex, agy, ...) grouped by workspace
           </p>
         </div>
+
+        {isConnected && providers.map((p) => <ProviderNotice key={p.name} provider={p} />)}
+
+        {/* Filters */}
+        {isConnected && (
+          <div className="flex gap-1.5 border-b px-3 py-2">
+            <FilterSelect
+              label="workspace"
+              allLabel="All workspaces"
+              value={filters.workspace}
+              counts={facets?.workspace ?? {}}
+              format={workspaceName}
+              onChange={setFilter('workspace')}
+            />
+            <FilterSelect
+              label="agent"
+              allLabel="All agents"
+              value={filters.agent}
+              counts={facets?.agent ?? {}}
+              format={(k) => (k === UNKNOWN ? 'unknown agent' : k)}
+              onChange={setFilter('agent')}
+            />
+            <FilterSelect
+              label="harness"
+              allLabel="All harnesses"
+              value={filters.harness}
+              counts={facets?.harness ?? {}}
+              format={(k) => HARNESS_LABELS[k] ?? k}
+              onChange={setFilter('harness')}
+            />
+          </div>
+        )}
 
         {/* Search */}
         <div className="border-b px-3 py-2">
@@ -229,10 +366,10 @@ export const ExternalSessionsView: FC = () => {
             <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
               className="h-8 pl-8 text-sm"
-              placeholder="Search sessions…"
+              placeholder="Search loaded sessions…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              aria-label="Search external sessions"
+              aria-label="Search sessions"
             />
           </div>
         </div>
@@ -243,6 +380,15 @@ export const ExternalSessionsView: FC = () => {
             <div className="flex items-center justify-center py-12 text-sm text-muted-foreground">
               Loading sessions…
             </div>
+          ) : isConnected && error && !pages ? (
+            <div role="alert" className="flex flex-col items-center gap-2 py-12 text-sm">
+              <AlertCircle className="h-8 w-8 text-destructive" />
+              <h2>Failed to load sessions</h2>
+              <p>{error instanceof Error ? error.message : 'An unexpected error occurred.'}</p>
+              <Button variant="outline" size="sm" onClick={() => void refetch()}>
+                Retry loading sessions
+              </Button>
+            </div>
           ) : !isConnected || filtered.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-12 text-center text-sm text-muted-foreground">
               <Bot className="h-8 w-8" />
@@ -250,44 +396,84 @@ export const ExternalSessionsView: FC = () => {
                 <p>Connect to a gptme server to view external sessions.</p>
               ) : search ? (
                 <p>No sessions match &ldquo;{search}&rdquo;</p>
+              ) : hasActiveFilter ? (
+                <p>No sessions match the selected filters</p>
               ) : (
                 <>
-                  <p>No external sessions found</p>
+                  <p>No sessions found</p>
                   <p className="text-xs">Sessions from the last 30 days will appear here</p>
                 </>
               )}
             </div>
           ) : (
             <div className="space-y-4">
-              {Object.entries(harnessGroups)
-                .sort(([a], [b]) => a.localeCompare(b))
-                .map(([harness, items]) => (
-                  <div key={harness}>
-                    <div className="mb-1 px-1 text-xs font-medium text-muted-foreground">
-                      {HARNESS_LABELS[harness] ?? harness} ({items.length})
-                    </div>
-                    <div className="space-y-1">
-                      {items.map((session) => (
-                        <SessionCard
-                          key={session.id}
-                          session={session}
-                          selected={selectedId === session.id}
-                          onClick={() =>
-                            setSelectedId(selectedId === session.id ? null : session.id)
-                          }
-                        />
-                      ))}
-                    </div>
+              {orderedGroups.map(([workspace, items]) => (
+                <div key={workspace}>
+                  <div
+                    className="mb-1 flex items-center gap-1 px-1 text-xs font-medium text-muted-foreground"
+                    title={workspace === UNKNOWN ? undefined : workspace}
+                  >
+                    <FolderOpen className="h-3 w-3" />
+                    <span className="min-w-0 break-all">{workspaceName(workspace)}</span>
+                    <span>
+                      ({search ? items.length : (facets?.workspace[workspace] ?? items.length)})
+                    </span>
                   </div>
-                ))}
+                  <div className="space-y-1">
+                    {items.map((session) => (
+                      <SessionCard
+                        key={session.source.key}
+                        session={session}
+                        selected={
+                          session.route.kind === 'external' && selectedId === session.route.id
+                        }
+                        onClick={() => openSession(session)}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ))}
             </div>
+          )}
+          {isConnected && error && pages && (
+            <div role="alert" className="mt-2 text-sm text-destructive">
+              {isFetchNextPageError
+                ? 'Failed to load more sessions.'
+                : 'Failed to refresh sessions.'}{' '}
+              {error instanceof Error ? error.message : 'An unexpected error occurred.'}
+              {isRefetchError && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={isRefetching}
+                  onClick={() => void refetch()}
+                >
+                  Retry refreshing sessions
+                </Button>
+              )}
+            </div>
+          )}
+          {/* Outside the empty/results branches: a search can match nothing in the
+              loaded rows while more pages remain. */}
+          {isConnected && hasNextPage && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="mt-2 w-full"
+              disabled={isFetchingNextPage || isRefetching}
+              onClick={() => void fetchNextPage()}
+            >
+              {isFetchNextPageError ? 'Retry loading more' : 'Load more'} (
+              {Math.max(total - sessions.length, 0)} remaining)
+            </Button>
           )}
         </div>
 
         {/* Footer stats */}
-        {isConnected && sessions.length > 0 && (
+        {isConnected && catalog && (
           <div className="border-t px-4 py-2 text-xs text-muted-foreground">
-            {sessions.length} session{sessions.length !== 1 ? 's' : ''} · last 30 days
+            {total} session{total !== 1 ? 's' : ''}
+            {hasActiveFilter ? ' (filtered)' : ''} · last {CATALOG_DAYS} days
           </div>
         )}
       </div>
@@ -298,6 +484,7 @@ export const ExternalSessionsView: FC = () => {
           <SessionDetail
             key={selectedId}
             sessionId={selectedId}
+            days={selectedSession?.route.days ?? CATALOG_DAYS}
             onClose={() => setSelectedId(null)}
           />
         </div>
