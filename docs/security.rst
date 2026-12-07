@@ -66,6 +66,14 @@ container; gptme does not do that by default, so normal CLI and unsandboxed
 server behavior keeps the server user's access to logs, config, server state,
 and installed code.
 
+``GPTME_SANDBOX`` does not close this either. The ``bwrap`` and ``firejail``
+backends confine only shell commands, which then cannot see the nonce or the
+saved record. File tools such as ``save``, ``append``, ``patch``, and ``read``
+still run inside the gptme process with the server user's access and accept
+absolute paths by default; so does the Python tool under those backends. Any
+of them can forge the record. The ``docker`` and ``wasmtime`` backends
+confine only Python and leave shell commands on the host.
+
 What actually keeps you safe
 ----------------------------
 

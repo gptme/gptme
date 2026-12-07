@@ -214,6 +214,9 @@ def test_same_user_self_grant_residual_is_documented() -> None:
         assert "nonce" in lowered, name
         assert "forge" in lowered, name
         assert "sandbox" in lowered, name
+        # The opt-in GPTME_SANDBOX wraps only shell or Python, never the
+        # in-process file tools, so it must not read as closing the residual.
+        assert "``gptme_sandbox`` does not close" in lowered, name
 
 
 def test_delete_and_recreate_drops_grant(client: FlaskClient):
