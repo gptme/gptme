@@ -1006,15 +1006,35 @@ export function parser_write(p, chunk) {
           strong = STRONG_UND;
         }
 
-        if (
-          symbol === '_' &&
-          p.pending === '_' &&
-          char !== '_' &&
-          !underscore_flanking(before_pending, char).close
-        ) {
-          p.text += p.pending;
-          p.pending = char;
-          continue;
+        if (symbol === '_' && /^_+$/.test(p.pending)) {
+          if (char === '_' && p.pending.length < 3) {
+            p.pending = pending_with_char;
+            continue;
+          }
+          const flanking = underscore_flanking(before_pending, char);
+          if (!flanking.open && !flanking.close) {
+            p.text += p.pending;
+            p.pending = char;
+            continue;
+          }
+          if (p.pending === '__' && p.tokens[p.len - 1] !== strong && flanking.open) {
+            add_text(p);
+            add_token(p, strong);
+            p.pending = char;
+            continue;
+          }
+          if (p.pending === '_' && !flanking.close) {
+            p.text += p.pending;
+            p.pending = char;
+            continue;
+          }
+          if (p.pending === '___' && flanking.close && p.tokens[p.len - 1] === strong) {
+            add_text(p);
+            end_token(p);
+            end_token(p);
+            p.pending = char;
+            continue;
+          }
         }
 
         switch (p.pending) {

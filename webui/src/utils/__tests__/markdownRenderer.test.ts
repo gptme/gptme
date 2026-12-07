@@ -40,6 +40,7 @@ describe('underscore delimiters', () => {
     ['foo_bar_ and _real_', 'foo_bar_ and real'],
     ['one _two_ three_', 'one two three_'],
     ['_foo_bar_ tail', 'foo_bar tail'],
+    ['_foo__bar__baz_ tail', 'foo__bar__baz tail'],
     ['__foo__bar__', 'foo__bar'],
     ['__bold___ tail', 'bold_ tail'],
     ['💡_emphasis_', '💡emphasis'],
