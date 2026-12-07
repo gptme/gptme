@@ -451,10 +451,13 @@ export function parser_write(p, chunk) {
     // pending holds the lookahead character. Keep its left context even when
     // add_text flushes at a chunk boundary (p.text may then be empty).
     const before_pending = /^_+$/.test(p.pending) ? p.underscore_left : p.previous_char;
+    // Include previous_char so a surrogate pair split across writes remains a
+    // Unicode symbol, rather than misclassifying its low surrogate as a letter.
+    const last_char = (p.previous_char + p.pending).match(/[\s\S]$/u)?.[0] || '';
     if (char === '_' && !p.pending.endsWith('_')) {
-      p.underscore_left = p.pending.slice(-1) || p.previous_char;
+      p.underscore_left = last_char;
     }
-    p.previous_char = p.pending.slice(-1) || p.previous_char;
+    p.previous_char = last_char;
 
     /*
 		Token specific checks
@@ -962,13 +965,14 @@ export function parser_write(p, chunk) {
           p.pending = char;
           continue;
         }
-        if (symbol === '_' && p.pending === '_' && char === '_') {
+        if (symbol === '_' && /^_{1,2}$/.test(p.pending) && char === '_') {
           p.pending = pending_with_char;
           continue;
         }
-        if (symbol === '_' && p.pending === '__' && char !== '_') {
+        if (symbol === '_' && /^_{2,3}$/.test(p.pending) && char !== '_') {
           add_text(p);
           end_token(p);
+          p.text += p.pending.slice(2);
           p.pending = char;
           continue;
         }

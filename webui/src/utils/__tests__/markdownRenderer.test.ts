@@ -41,6 +41,8 @@ describe('underscore delimiters', () => {
     ['one _two_ three_', 'one two three_'],
     ['_foo_bar_ tail', 'foo_bar tail'],
     ['__foo__bar__', 'foo__bar'],
+    ['__bold___ tail', 'bold_ tail'],
+    ['💡_emphasis_', '💡emphasis'],
     ['__bold _italic_ bold__', 'bold italic bold'],
     ['_italic __bold__ italic_', 'italic bold italic'],
     ['`goldfish.search_memory`', 'goldfish.search_memory'],
