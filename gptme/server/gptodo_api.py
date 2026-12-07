@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -77,7 +78,12 @@ def gptodo_availability() -> tuple[bool, str | None]:
 
 def canonical_workspace(path: str | Path) -> str:
     """Canonical workspace key: expanded, absolute, symlinks resolved."""
-    return str(Path(path).expanduser().resolve())
+    expanded = Path(path).expanduser()
+    try:
+        return str(expanded.resolve())
+    except OSError:
+        # Keep inaccessible paths addressable so store probing reports the error.
+        return str(expanded.absolute())
 
 
 def _plugin_config() -> dict[str, Any]:
@@ -100,7 +106,11 @@ def configured_workspaces() -> dict[str, list[tuple[str, Path]]]:
                 workspace,
             )
             continue
-        key = canonical_workspace(workspace)
+        try:
+            key = canonical_workspace(workspace)
+        except (RuntimeError, ValueError) as e:
+            logger.warning("Invalid gptodo workspace %r: %s; skipping", workspace, e)
+            continue
         parsed: list[tuple[str, Path]] = []
         for name, directory in stores.items():
             if not isinstance(name, str) or not name or ":" in name:
@@ -109,10 +119,15 @@ def configured_workspaces() -> dict[str, list[tuple[str, Path]]]:
             if not isinstance(directory, str) or not directory:
                 logger.warning("gptodo store %r needs a directory path", name)
                 continue
-            path = Path(directory).expanduser()
-            if not path.is_absolute():
-                path = Path(key) / path
-            parsed.append((name, path.resolve()))
+            try:
+                path = Path(directory).expanduser()
+                if not path.is_absolute():
+                    path = Path(key) / path
+                parsed.append((name, Path(canonical_workspace(path))))
+            except (RuntimeError, ValueError) as e:
+                logger.warning(
+                    "Invalid gptodo store path %r: %s; skipping", directory, e
+                )
         if key in result:
             logger.warning(
                 "Duplicate canonical gptodo workspace %r from %r; "
@@ -138,7 +153,14 @@ def resolve_workspace_stores(workspace: str) -> WorkspaceStores:
     if key in configured:
         return WorkspaceStores(key, configured[key], "config")
     local = Path(key) / "tasks"
-    if local.is_dir():
+    try:
+        exists = stat.S_ISDIR(local.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        exists = False
+    except OSError:
+        # Preserve the candidate for the loader's explicit per-store error.
+        exists = True
+    if exists:
         name = (Path(key).name or "tasks").replace(":", "_")
         return WorkspaceStores(key, [(name, local)], "workspace")
     return WorkspaceStores(key, [], "none")
@@ -165,6 +187,23 @@ class StoreResult:
             "load_errors": self.load_errors or [],
             "count": self.count,
         }
+
+
+def _probe_store(name: str, directory: Path) -> StoreResult:
+    """Stat explicitly: Path.is_dir suppresses different errors by Python version."""
+    try:
+        if stat.S_ISDIR(directory.stat().st_mode):
+            return StoreResult(name, directory, "ok")
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError as e:
+        return StoreResult(name, directory, "error", error=str(e))
+    return StoreResult(name, directory, "missing", error="directory not found")
+
+
+def _store_discovery(name: str, directory: Path) -> dict[str, Any]:
+    probe = _probe_store(name, directory)
+    return {**probe.to_dict(), "exists": probe.status == "ok"}
 
 
 def _load_with_universes(stores: list[tuple[str, Path]]) -> list[tuple[Any, Any]]:
@@ -259,10 +298,9 @@ def load_workspace_tasks(workspace: str, only_key: str | None = None) -> Workspa
     results: list[StoreResult] = []
     readable: list[tuple[str, Path]] = []
     for name, directory in ws.stores:
-        if not directory.is_dir():
-            results.append(
-                StoreResult(name, directory, "missing", error="directory not found")
-            )
+        probe = _probe_store(name, directory)
+        if probe.status != "ok":
+            results.append(probe)
             continue
         # Probe each store separately so one broken store does not hide the
         # rest, and collect per-file parse errors instead of only logging them.
@@ -347,7 +385,10 @@ def _workspace_arg() -> str | None:
     workspace = flask.request.args.get("workspace", "").strip()
     if not workspace:
         return None
-    if not Path(workspace).expanduser().is_absolute():
+    try:
+        if not Path(workspace).expanduser().is_absolute():
+            return None
+    except (RuntimeError, ValueError):
         return None
     return workspace
 
@@ -366,10 +407,7 @@ def api_gptodo_status() -> flask.Response:
         {
             "workspace": workspace,
             "source": "config",
-            "stores": [
-                {"name": name, "path": str(path), "exists": path.is_dir()}
-                for name, path in stores
-            ],
+            "stores": [_store_discovery(name, path) for name, path in stores],
         }
         for workspace, stores in sorted(configured_workspaces().items())
     ]

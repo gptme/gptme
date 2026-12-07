@@ -304,6 +304,86 @@ def test_unparseable_task_is_reported(client, tmp_path):
     assert len(errors) == 1 and errors[0]["path"].endswith("broken.md")
 
 
+@pytest.mark.parametrize("configured", [False, True])
+def test_inaccessible_store_path_is_isolated(
+    client, project, tmp_path, plugin_config, configured
+):
+    parent = tmp_path / "private"
+    store = parent / "tasks"
+    _task(store, "secret", "todo")
+    if configured:
+        plugin_config["workspaces"] = {
+            str(project): {"healthy": str(project / "tasks"), "private": str(store)}
+        }
+        workspace = project
+    else:
+        workspace = parent
+    parent.chmod(0)
+    try:
+        try:
+            store.stat()
+        except PermissionError:
+            pass
+        else:
+            pytest.skip("Process can traverse inaccessible directories")
+        code, status = _get(client, "/api/v2/gptodo/status")
+        assert code == 200
+        if configured:
+            private = next(
+                s for s in status["workspaces"][0]["stores"] if s["name"] == "private"
+            )
+            assert private["status"] == "error"
+            assert private["error"]
+        code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(workspace))
+        assert code == 200
+        assert data["state"] == ("ok" if configured else "error")
+        failed = next(s for s in data["stores"] if s["status"] == "error")
+        assert failed["error"]
+        if configured:
+            assert len(data["tasks"]) == 6
+            code, detail = _get(
+                client,
+                "/api/v2/gptodo/task",
+                workspace=str(project),
+                key="healthy:ship-it",
+            )
+            assert code == 200
+            assert detail["body"]
+    finally:
+        parent.chmod(0o700)
+
+
+@pytest.mark.parametrize("route", ["tasks", "task"])
+def test_unknown_home_user_is_bad_request(client, route):
+    code, data = _get(
+        client,
+        f"/api/v2/gptodo/{route}",
+        workspace="~gptme_nonexistent_user_5711/project",
+        key="project:ship-it",
+    )
+    assert code == 400
+    assert "absolute" in data["error"]
+
+
+@pytest.mark.parametrize("invalid", ["workspace", "store"])
+def test_unknown_home_user_in_config_is_isolated(
+    client, project, plugin_config, invalid, caplog
+):
+    mappings = {str(project): {"healthy": str(project / "tasks")}}
+    bad = "~gptme_nonexistent_user_5711/project"
+    if invalid == "workspace":
+        mappings[bad] = {"bad": "tasks"}
+    else:
+        mappings[str(project)]["bad"] = bad
+    plugin_config["workspaces"] = mappings
+    code, _ = _get(client, "/api/v2/gptodo/status")
+    assert code == 200
+    code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(project))
+    assert code == 200
+    assert len(data["tasks"]) == 6
+    assert "Invalid gptodo" in caplog.text
+
+
 @pytest.mark.parametrize("workspace", ["", "relative/path"])
 def test_workspace_must_be_absolute(client, workspace):
     code, data = _get(client, "/api/v2/gptodo/tasks", workspace=workspace)
