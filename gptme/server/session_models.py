@@ -95,6 +95,10 @@ class ToolExecution:
     # newer turn must not block that turn's reply, and a stale tool must not
     # start one.
     step_seq: int | None = None
+    # Why this tool needs no manual confirmation: "turn" (request flag or
+    # count grant) or "session_policy" (the saved conversation policy, which
+    # an explicit revocation withdraws while the tool has not started).
+    approval_source: str | None = None
 
     def __post_init__(self) -> None:
         if self.tooluse.tool == "memory":
@@ -122,6 +126,7 @@ class ToolExecution:
             "tool_id": self.tool_id,
             "tooluse": tooluse,
             "auto_confirm": self.auto_confirm,
+            "approval_source": self.approval_source,
         }
 
 

@@ -211,6 +211,8 @@ export interface InheritedMcpConfig {
   servers: Pick<McpServerConfig, 'name' | 'enabled'>[];
 }
 
+export type ApprovalPolicy = 'ask' | 'session';
+
 export interface ChatConfig {
   chat: {
     name: string | null;
@@ -227,6 +229,8 @@ export interface ChatConfig {
     top_p?: number | null;
     max_tokens?: number | null;
     context_budget?: number | null;
+    // Read-only here: saved tool approval policy, set via setApprovalPolicy.
+    approval_policy?: ApprovalPolicy | null;
   };
   env: Record<string, string>;
   mcp: McpConfig;

@@ -790,6 +790,20 @@ class ChatConfig(BaseModel):
     interactive: bool | None = Field(None, description="Interactive mode")
     agent: str | None = Field(None, description="Agent path")
     system_prompt: str | None = Field(None, description="System prompt override")
+    approval_policy: str | None = Field(
+        None,
+        description=(
+            "Saved tool approval policy: 'session' or 'ask' (unset means ask). "
+            "Read-only here; ignored by config PATCH and conversation creation. "
+            "Set it with PUT /api/v2/conversations/{id}/approval-policy."
+        ),
+    )
+
+
+class ApprovalPolicyRequest(BaseModel):
+    """Save or revoke a conversation's session-wide tool approval."""
+
+    policy: str = Field(..., description="'session' to grant, 'ask' to revoke")
 
 
 class ConversationConfigResponse(BaseModel):

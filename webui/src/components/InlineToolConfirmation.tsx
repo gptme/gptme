@@ -10,6 +10,7 @@ import {
   Settings,
   ChevronDown,
   ChevronsRight,
+  ShieldCheck,
 } from 'lucide-react';
 import { type Observable, observable } from '@legendapp/state';
 import { use$ } from '@legendapp/state/react';
@@ -31,6 +32,8 @@ interface InlineToolConfirmationProps {
   onEdit: (content: string) => Promise<void>;
   onSkip: () => Promise<void>;
   onAuto: (count: number) => Promise<void>;
+  /** Save session-wide approval for this conversation, then run this tool. */
+  onAcceptSession?: () => Promise<void>;
 }
 
 export function InlineToolConfirmation({
@@ -39,6 +42,7 @@ export function InlineToolConfirmation({
   onEdit,
   onSkip,
   onAuto,
+  onAcceptSession,
 }: InlineToolConfirmationProps) {
   const [editedContent, setEditedContent] = useState('');
   const [isEditing, setIsEditing] = useState(false);
@@ -203,6 +207,22 @@ export function InlineToolConfirmation({
     }
   };
 
+  const handleAcceptSession = async () => {
+    if (!onAcceptSession) return;
+    if (isConfirmingRef.current) return;
+    if (confirmedToolId.current !== null && confirmedToolId.current === pendingTool?.id) return;
+    isConfirmingRef.current = true;
+    confirmedToolId.current = pendingTool?.id ?? null;
+    setConfirmLoading(true);
+    try {
+      await onAcceptSession();
+      lockTimeoutRef.current = setTimeout(releaseOnTimeout, 15_000);
+    } catch (error) {
+      console.error('Error accepting tools for this session:', error);
+      releaseLock();
+    }
+  };
+
   const handleAuto = React.useCallback(
     async (count: number) => {
       // Check synchronously before any async work (prevents render-time race)
@@ -329,7 +349,7 @@ export function InlineToolConfirmation({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {/* Accept All — direct one-click action */}
+                        {/* Accept this turn — ephemeral, resets on the next message */}
                         {!isEditing && (
                           <Button
                             variant="outline"
@@ -337,10 +357,25 @@ export function InlineToolConfirmation({
                             onClick={handleAcceptAll}
                             disabled={confirmLoading}
                             className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/30"
-                            title="Auto-accept all remaining tool confirmations"
+                            title="Auto-accept the remaining tool confirmations until you send the next message"
                           >
                             <ChevronsRight className="mr-1 h-3.5 w-3.5" />
-                            Accept All
+                            Accept this turn
+                          </Button>
+                        )}
+
+                        {/* Accept for this session — saved on the conversation until revoked */}
+                        {!isEditing && onAcceptSession && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={handleAcceptSession}
+                            disabled={confirmLoading}
+                            className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/30"
+                            title="Auto-accept tool confirmations in this conversation on every turn until you choose Ask again"
+                          >
+                            <ShieldCheck className="mr-1 h-3.5 w-3.5" />
+                            Accept for this session
                           </Button>
                         )}
 

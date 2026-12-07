@@ -66,6 +66,7 @@ from gptme.prompts import get_prompt
 
 from ..commands import handle_cmd
 from ..config import get_project_config
+from ..config.chat import chat_config_lock
 from ..config.models import (
     MCPConfig,
     MCPServerConfig,
@@ -118,6 +119,7 @@ from .api_v2_common import (
     msg2dict,
 )
 from .api_v2_sessions import SessionManager, sessions_api
+from .approval_policy import clear_approval_policy
 from .auth import require_auth
 from .external_sessions import (
     CLIExternalSessionProvider,
@@ -2221,8 +2223,17 @@ def api_conversation(conversation_id: str):
             {"error": f"Conversation not found: {conversation_id}"}
         ), 404
 
-    # Create and set config
-    chat_config = ChatConfig.load_or_create(logdir, ChatConfig()).save()
+    # Serialize the read-modify-write with approval changes and auto-naming;
+    # a polling GET must never save an older grant over a revocation.
+    with SessionManager.conversation_lock(conversation_id):
+        # DELETE may have won after the log load. Check before chat_config_lock,
+        # which creates its parent directory, or save could resurrect the chat.
+        if not (logdir / "conversation.jsonl").exists():
+            return flask.jsonify(
+                {"error": f"Conversation not found: {conversation_id}"}
+            ), 404
+        with chat_config_lock(logdir):
+            chat_config = ChatConfig.load_or_create(logdir, ChatConfig()).save()
     log_dict = manager.to_dict(branches=True)
     log_dict["logdir"] = str(logdir)
 
@@ -2412,6 +2423,9 @@ def api_conversation_put(conversation_id: str):
     if not isinstance(config_dict["chat"], dict):
         return flask.jsonify({"error": "'config.chat' must be an object"}), 400
     config_dict["chat"].setdefault("workspace", "@log")
+    # A new conversation starts at Ask: session approval is granted per
+    # conversation through the approval-policy endpoint, never copied in.
+    config_dict["chat"].pop("approval_policy", None)
     try:
         request_config = ChatConfig.from_dict(config_dict, create_workspace=False)
         if isinstance(request_config.model, str):
@@ -2446,6 +2460,8 @@ def api_conversation_put(conversation_id: str):
             flask.jsonify({"error": f"Conversation already exists: {conversation_id}"}),
             409,
         )
+    # A reused id (e.g. a logdir removed outside the server) starts at Ask.
+    clear_approval_policy(conversation_id)
 
     normalized_tools, forbidden = _resolve_requested_tools(request_config.tools)
     if forbidden:
@@ -3167,7 +3183,13 @@ def api_conversation_fork(conversation_id: str):
 
         source_config = ChatConfig.from_logdir(manager.logdir)
         fork_name = f"Fork of {manager.name} @ msg {after_message + 1}"
-        replace(source_config, _logdir=new_logdir, name=fork_name).save()
+        # A fork is a new conversation: it asks again until granted there.
+        replace(
+            source_config,
+            _logdir=new_logdir,
+            name=fork_name,
+            approval_policy=None,
+        ).save()
 
         session = SessionManager.create_session(new_conversation_id)
         _invalidate_conversations_cache()
@@ -3271,6 +3293,7 @@ def api_conversation_delete(conversation_id: str):
         except OSError as e:
             logger.error(f"Error deleting conversation {conversation_id}: {e}")
             return flask.jsonify({"error": f"Could not delete conversation: {e}"}), 500
+        clear_approval_policy(conversation_id)
 
         # Evict before releasing the lock. If this runs after the lock
         # drops, a recreate of the same id can bind a new window that this
@@ -3696,7 +3719,9 @@ def api_conversation_config(conversation_id: str):
     chat_config_path = logdir / "config.toml"
     if chat_config_path.exists():
         chat_config = ChatConfig.from_logdir(logdir)
-        return flask.jsonify(_conversation_config_response(chat_config))
+        return flask.jsonify(
+            _conversation_config_response(chat_config, conversation_id)
+        )
     return (
         flask.jsonify({"error": f"Chat config not found: {conversation_id}"}),
         404,
@@ -3743,6 +3768,9 @@ def api_conversation_config_patch(conversation_id: str):
     patch_model: str | None = None
     chat_patch = req_json.get("chat")
     if isinstance(chat_patch, dict):
+        # Approval policy has its own endpoint, usable during generation. A
+        # settings form echoing a stale value must not re-grant or revoke it.
+        chat_patch.pop("approval_policy", None)
         if "tools" in chat_patch:
             raw_allowlist = _get_optional_string_list_field(chat_patch, "tools")
             if isinstance(raw_allowlist, tuple):
@@ -3989,7 +4017,7 @@ def api_conversation_config_patch(conversation_id: str):
             {
                 "status": "ok",
                 "message": "Chat config updated",
-                "config": _conversation_config_response(chat_config),
+                "config": _conversation_config_response(chat_config, conversation_id),
                 "tools": [t.name for t in tools],
             }
         )

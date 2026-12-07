@@ -755,17 +755,28 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     await confirmTool('auto', { count });
   };
 
-  // When no-confirm mode is on, silently auto-confirm any pending tool without showing the dialog.
-  const AUTO_CONFIRM_ALL = 999999;
-  const pendingToolId = use$(() => conversation$?.pendingTool.get()?.id ?? null);
-  useEffect(() => {
-    if (pendingToolId && settings.noConfirmMode) {
-      void handleAutoConfirmTool(AUTO_CONFIRM_ALL);
+  // Session-wide approval is saved server-side per conversation (gptme/gptme#5695),
+  // so it survives turns, reconnects and restarts and never leaks to another chat.
+  const approvalPolicy = use$(
+    () => conversation$?.chatConfig.get()?.chat?.approval_policy ?? 'ask'
+  );
+  const [policyUpdating, setPolicyUpdating] = useState(false);
+
+  const handleAcceptSession = async () => {
+    await serverClient.setApprovalPolicy(conversationId, 'session');
+    await confirmTool('confirm');
+  };
+
+  const handleRevokeSession = async () => {
+    setPolicyUpdating(true);
+    try {
+      await serverClient.setApprovalPolicy(conversationId, 'ask');
+    } catch (error) {
+      console.error('Error revoking session tool approval:', error);
+    } finally {
+      setPolicyUpdating(false);
     }
-    // Safe to omit handleAutoConfirmTool: confirmTool reads pendingTool fresh from the
-    // observable store on each call, so a stale closure does not cause incorrect behaviour.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingToolId, settings.noConfirmMode]);
+  };
 
   const handleScrollToBottom = () => {
     const count = visibleMessageIndicesRef.current.length;
@@ -1222,16 +1233,36 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           })}
         </div>
 
-        {/* Inline Tool Confirmation — hidden when no-confirm mode is active */}
-        {!settings.noConfirmMode && (
-          <InlineToolConfirmation
-            pendingTool$={conversation$?.pendingTool}
-            onConfirm={handleConfirmTool}
-            onEdit={handleEditTool}
-            onSkip={handleSkipTool}
-            onAuto={handleAutoConfirmTool}
-          />
+        {/* Effective approval policy, revocable at any time (also mid-generation) */}
+        {approvalPolicy === 'session' && !isReadOnly && (
+          <div className="mx-auto max-w-3xl px-4 md:px-12">
+            <div
+              className="flex items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
+              data-testid="approval-policy-indicator"
+            >
+              <span>Tools are auto-approved for this conversation.</span>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-6 px-2 text-xs"
+                onClick={handleRevokeSession}
+                disabled={policyUpdating}
+              >
+                Ask again
+              </Button>
+            </div>
+          </div>
         )}
+
+        {/* Inline Tool Confirmation */}
+        <InlineToolConfirmation
+          pendingTool$={conversation$?.pendingTool}
+          onConfirm={handleConfirmTool}
+          onEdit={handleEditTool}
+          onSkip={handleSkipTool}
+          onAuto={handleAutoConfirmTool}
+          onAcceptSession={isReadOnly ? undefined : handleAcceptSession}
+        />
 
         {/* Agent question (elicit tool): text, choice, form, ... */}
         {!isReadOnly && (

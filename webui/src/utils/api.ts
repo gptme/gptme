@@ -3,6 +3,7 @@ import type {
   ActiveSession,
   ApiError,
   ApiErrorDetails,
+  ApprovalPolicy,
   ChatConfig,
   ConversationResponse,
   CreateConversationRequest,
@@ -2921,6 +2922,22 @@ export class ApiClient {
       {
         method: 'PATCH',
         body: JSON.stringify(config),
+        signal: this.controller?.signal,
+      }
+    );
+  }
+
+  /** Save ('session') or revoke ('ask') the conversation's tool approval. Works mid-generation. */
+  async setApprovalPolicy(conversationId: string, policy: ApprovalPolicy): Promise<void> {
+    if (!this.isConnected) {
+      throw new ApiClientError('Not connected to API');
+    }
+
+    await this.fetchJson<{ status: string }>(
+      `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/approval-policy`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ policy }),
         signal: this.controller?.signal,
       }
     );

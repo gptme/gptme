@@ -1,7 +1,7 @@
 /**
  * Tests for InlineToolConfirmation — gptme/gptme#3440
  *
- * Verifies that the "Accept All" button is directly visible (one click, not buried
+ * Verifies that the "Accept this turn" button is directly visible (one click, not buried
  * in a dropdown), and that action callbacks fire correctly.
  */
 import '@testing-library/jest-dom';
@@ -28,12 +28,14 @@ function renderConfirmation({
   onEdit = jest.fn().mockResolvedValue(undefined),
   onSkip = jest.fn().mockResolvedValue(undefined),
   onAuto = jest.fn().mockResolvedValue(undefined),
+  onAcceptSession,
 }: {
   pendingTool?: PendingTool | null;
   onConfirm?: jest.Mock;
   onEdit?: jest.Mock;
   onSkip?: jest.Mock;
   onAuto?: jest.Mock;
+  onAcceptSession?: jest.Mock;
 } = {}) {
   const pendingTool$ = observable<PendingTool | null>(pendingTool);
   render(
@@ -43,6 +45,7 @@ function renderConfirmation({
       onEdit={onEdit}
       onSkip={onSkip}
       onAuto={onAuto}
+      onAcceptSession={onAcceptSession}
     />
   );
   return { pendingTool$, onConfirm, onEdit, onSkip, onAuto };
@@ -51,7 +54,7 @@ function renderConfirmation({
 describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
   it('renders nothing when pendingTool$ is null', () => {
     renderConfirmation({ pendingTool: null });
-    expect(screen.queryByText(/accept all/i)).toBeNull();
+    expect(screen.queryByText(/accept this turn/i)).toBeNull();
     expect(screen.queryByText(/execute/i)).toBeNull();
   });
 
@@ -101,21 +104,21 @@ describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
     expect(screen.getByText(/shell/i)).toBeInTheDocument();
   });
 
-  it('shows "Accept All" as a directly visible button (not buried in dropdown)', () => {
+  it('shows "Accept this turn" as a directly visible button (not buried in dropdown)', () => {
     // The regression: "accept all" was hidden behind a ChevronDown dropdown,
     // requiring 2 clicks. It must now be a first-class visible button.
     renderConfirmation();
-    const acceptAllBtn = screen.getByRole('button', { name: /accept all/i });
+    const acceptAllBtn = screen.getByRole('button', { name: /accept this turn/i });
     expect(acceptAllBtn).toBeInTheDocument();
     // It must be visible — not inside a collapsed dropdown
     expect(acceptAllBtn).toBeVisible();
   });
 
-  it('calls onAuto(999999) when "Accept All" is clicked', async () => {
+  it('calls onAuto(999999) when "Accept this turn" is clicked', async () => {
     const onAuto = jest.fn().mockResolvedValue(undefined);
     renderConfirmation({ onAuto });
 
-    fireEvent.click(screen.getByRole('button', { name: /accept all/i }));
+    fireEvent.click(screen.getByRole('button', { name: /accept this turn/i }));
 
     await waitFor(() => {
       expect(onAuto).toHaveBeenCalledWith(999999);
@@ -144,15 +147,15 @@ describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
     });
   });
 
-  it('"Accept All" button is absent in edit mode (while editing tool content)', () => {
+  it('"Accept this turn" button is absent in edit mode (while editing tool content)', () => {
     renderConfirmation();
 
     // Switch to edit mode
     fireEvent.click(screen.getByRole('button', { name: /edit/i }));
 
-    // In edit mode the Accept All button should disappear (saving & executing has
+    // In edit mode the Accept this turn button should disappear (saving & executing has
     // different semantics — accepting all after an edit would be confusing)
-    expect(screen.queryByRole('button', { name: /accept all/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /accept this turn/i })).toBeNull();
     // The primary button changes to "Save & Execute"
     expect(screen.getByRole('button', { name: /save & execute/i })).toBeInTheDocument();
   });
@@ -187,7 +190,7 @@ describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
     const onAuto = jest.fn().mockResolvedValue(undefined);
     renderConfirmation({ onAuto });
 
-    const acceptAllBtn = screen.getByRole('button', { name: /accept all/i });
+    const acceptAllBtn = screen.getByRole('button', { name: /accept this turn/i });
     fireEvent.click(acceptAllBtn);
     await waitFor(() => expect(onAuto).toHaveBeenCalledTimes(1));
 
@@ -312,6 +315,21 @@ describe('InlineToolConfirmation — native kwargs preview', () => {
     expect(document.querySelector('pre')?.textContent).toBe('regression-content');
     // The previewed content is what Edit edits, so the action stays available
     expect(screen.getByRole('button', { name: /^edit$/i })).toBeInTheDocument();
+  });
+
+  it('offers "Accept for this session" only when the host can save the policy', async () => {
+    renderConfirmation();
+    expect(screen.queryByRole('button', { name: /accept for this session/i })).toBeNull();
+  });
+
+  it('calls onAcceptSession (not the transient counter) for "Accept for this session"', async () => {
+    const onAcceptSession = jest.fn().mockResolvedValue(undefined);
+    const { onAuto } = renderConfirmation({ onAcceptSession });
+
+    fireEvent.click(screen.getByRole('button', { name: /accept for this session/i }));
+
+    await waitFor(() => expect(onAcceptSession).toHaveBeenCalledTimes(1));
+    expect(onAuto).not.toHaveBeenCalled();
   });
 });
 

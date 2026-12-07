@@ -137,6 +137,12 @@ class ChatConfig:
     # server conversation. None means omitted/default-on so PATCH can
     # re-enable a stored false. False is notification-only at idle.
     watch_autowake: bool | None = None
+    # Display-only mirror of the server's saved tool approval policy ("ask" or
+    # "session"). The grant itself lives in a server-owned record outside the
+    # logdir (gptme/server/approval_policy.py), because a tool in the default
+    # @log workspace can write this file. A value found here is never honoured;
+    # the key stays accepted so a stray write cannot make the chat unreadable.
+    approval_policy: str | None = None
     # Max tokens for the model's response. None = provider/model default.
     max_tokens: int | None = None
     # One-chat compaction budget override from ``--context-budget``.
@@ -274,6 +280,13 @@ class ChatConfig:
                 f"got {type(watch_autowake_val).__name__}"
             )
 
+        approval_policy_val = chat_data.get("approval_policy")
+        if approval_policy_val is not None and approval_policy_val not in (
+            "ask",
+            "session",
+        ):
+            raise ValueError("chat.approval_policy must be 'ask' or 'session'")
+
         max_tokens_val = chat_data.get("max_tokens")
         if max_tokens_val is not None and (
             not isinstance(max_tokens_val, int) or isinstance(max_tokens_val, bool)
@@ -346,6 +359,17 @@ class ChatConfig:
             else:
                 config_data = tomlkit.loads(text).unwrap()
             config_data["_logdir"] = path
+            # Saved consent with an unknown value must fail closed without
+            # making the conversation unreadable. Keep from_dict strict for
+            # API inputs, but normalize unrecognized on-disk policy values.
+            chat = config_data.get("chat")
+            if isinstance(chat, dict) and chat.get("approval_policy") not in (
+                None,
+                "ask",
+                "session",
+            ):
+                logger.warning("Unknown saved approval policy in %s; asking", path)
+                chat["approval_policy"] = "ask"
             return cls.from_dict(
                 config_data,
                 create_workspace=create_workspace,

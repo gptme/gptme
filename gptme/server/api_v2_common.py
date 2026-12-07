@@ -77,13 +77,23 @@ def _inherited_mcp(workspace: Path | None) -> dict | None:
     }
 
 
-def _conversation_config_response(chat_config: ChatConfig) -> dict:
+def _conversation_config_response(
+    chat_config: ChatConfig, conversation_id: str | None = None
+) -> dict:
     """Serialize a conversation config for API responses and events.
 
     Secrets are redacted. A conversation without a stored ``[mcp]`` follows the
     user/project config, so ``inherited_mcp`` reports what that resolves to.
     """
     config = _redact_conversation_config(chat_config.to_dict())
+    if conversation_id is None and chat_config._logdir is not None:
+        conversation_id = Path(chat_config._logdir).name
+    if conversation_id is not None and isinstance(config.get("chat"), dict):
+        # Recovery configs deliberately lack _logdir to prevent destructive
+        # saves. The grant must still be visible, including the Ask again UI.
+        from .approval_policy import saved_approval_policy  # fmt: skip
+
+        config["chat"]["approval_policy"] = saved_approval_policy(conversation_id)
     if chat_config.mcp is None:
         inherited = _inherited_mcp(chat_config.workspace)
         if inherited is not None:
