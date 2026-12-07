@@ -59,7 +59,8 @@ export function emitHostAnalytics(event: string, properties: HostAnalyticsProper
     const detail: HostAnalyticsDetail = { event, properties };
     window.dispatchEvent(new CustomEvent(HOST_ANALYTICS_EVENT, { detail }));
   } catch (error) {
-    // Analytics must never break the UI, including a throwing host listener.
+    // Analytics must never break the UI. (Exceptions thrown by a listener are
+    // reported by the browser, not rethrown here; this guards the dispatch.)
     console.warn('[hostAnalytics] Failed to emit', event, error);
   }
 }
