@@ -13,6 +13,12 @@ attribution, see gptme/gptme#5693 and gptme/gptme#5694):
 - ``route`` is the *viewer* identity (``native`` conversation id or opaque
   ``external`` id). It is not the source identity and must not be shortened
   into one.
+- Window-title attribution (gptme/gptme#5694) encodes this same identity as
+  ``[gptme-session:v1 harness=<h> id=<full-id> server=<server-id>]``:
+  ``harness`` is ``source.harness``, ``id`` is the full ``source.session_id``
+  (never ``route.id``, never shortened) and ``server`` is the client's own
+  server identity. For native rows ``source.session_id`` equals the
+  conversation id, so the existing native marker already matches.
 - ``agent`` and ``workspace`` are independent. Each carries a ``source``:
   ``metadata`` (recorded by the session), ``override``/``default``
   (configured, fills gaps only), or ``unknown``. Unknown stays explicit.
