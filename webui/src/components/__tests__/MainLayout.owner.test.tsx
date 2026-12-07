@@ -277,6 +277,27 @@ describe('MainLayout right sidebar owner threading', () => {
     jest.useRealTimers();
   });
 
+  it('consumes step before pinning an already-connected conversation owner', () => {
+    mockStep.mockClear();
+    mockConnected$.set(false);
+    mockPrimaryLoading = true;
+    initConversation('conv-1');
+    conversations$.get('conv-1')!.isConnected.set(true);
+    const view = renderLayout('/chat/conv-1?step=true&demo=1');
+    expect(mockStep).not.toHaveBeenCalled();
+
+    // Both URL-writing effects become eligible in the same render, after
+    // the summary has resolved and the conversation stream is connected.
+    mockPrimaryLoading = false;
+    act(() => mockConnected$.set(true));
+
+    expect(mockStep).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('location').textContent).toBe(
+      `/chat/conv-1?demo=1&server=${SERVER_ID}`
+    );
+    view.unmount();
+  });
+
   it('lets the explicit server URL parameter override the summary owner', async () => {
     renderLayout(`/chat/conv-1?server=${SECONDARY_SERVER_ID}`);
 

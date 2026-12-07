@@ -199,6 +199,8 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   // Bare deep links can resolve to a secondary server once its list loads.
   // Wait for the primary list before making a provisional secondary match
   // authoritative, then pin the same owner used by ConversationContent.
+  // Let auto-generation consume step=true first: two replace navigations from
+  // the same render would otherwise restore the already-consumed step flag.
   useEffect(() => {
     if (
       !conversationId ||
@@ -209,6 +211,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         data.pages.some((page) => page.conversations.some((conv) => conv.id === conversationId))) ||
       currentConversation?.id !== conversationId ||
       !currentConversation.serverId ||
+      stepParam === 'true' ||
       serverParam ||
       externalParam ||
       splitParam
@@ -224,6 +227,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     data,
     registry.activeServerId,
     currentConversation,
+    stepParam,
     serverParam,
     externalParam,
     splitParam,
