@@ -1646,6 +1646,13 @@ def _get_session_catalog_scan_cache() -> "ExternalScanCache[ExternalSessionInput
         {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 50}},
         {"name": "offset", "in": "query", "schema": {"type": "integer", "default": 0}},
         {"name": "days", "in": "query", "schema": {"type": "integer", "default": 30}},
+        {
+            "name": "refresh",
+            "in": "query",
+            "schema": {"type": "boolean", "default": False},
+            "description": "Re-probe external provider availability instead of "
+            "reusing a cached failed detection.",
+        },
     ],
 )
 def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
@@ -1717,6 +1724,8 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
             live_states[native_session.id] = "running"
 
     external: list[ExternalSessionInput] = []
+    if request.args.get("refresh", "").lower() in ("1", "true", "yes"):
+        reset_external_session_provider_cache()
     provider = get_external_session_provider()
     if provider is None:
         provider_info = {

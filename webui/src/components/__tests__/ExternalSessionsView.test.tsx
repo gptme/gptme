@@ -64,6 +64,8 @@ const nativeRow = {
   runtime_state: 'running',
 };
 
+const mockGetSessionCatalog = jest.fn();
+
 const infinite = (page: unknown, extra: Record<string, unknown> = {}) => ({
   data: { pages: [page] },
   isLoading: false,
@@ -116,7 +118,7 @@ jest.mock('@/contexts/ApiContext', () => ({
     api: {
       isConnected$: {},
       baseUrl: 'http://localhost:5700',
-      getSessionCatalog: jest.fn(),
+      getSessionCatalog: mockGetSessionCatalog,
       getExternalSession: jest.fn(),
     },
   }),
@@ -141,6 +143,7 @@ describe('ExternalSessionsView', () => {
     mockUseInfiniteQuery.mockReset();
     mockFetchNextPage.mockReset();
     mockRefetch.mockReset();
+    mockGetSessionCatalog.mockReset();
     mockNavigate.mockReset();
     mockWorkspace = '';
     mockUseInfiniteQuery.mockReturnValue(infinite(catalogResponse()));
@@ -554,7 +557,52 @@ describe('ExternalSessionsView', () => {
 
     expect(screen.getByRole('status')).toHaveTextContent(/discovery reported errors: boom/);
     expect(screen.getByRole('button', { name: /Native chat/i })).toBeInTheDocument();
+    // Re-detecting an installed provider is not a scan-cache refresh.
+    expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument();
   });
+  it('re-probes an unavailable provider once when Check again is pressed', async () => {
+    useCatalog(
+      catalogResponse({
+        sessions: [],
+        total: 0,
+        providers: [
+          {
+            name: 'gptme-sessions',
+            status: 'unavailable',
+            reason: 'not_installed',
+            truncated: false,
+            scan: null,
+          },
+        ],
+      })
+    );
+    mockGetSessionCatalog.mockResolvedValue(catalogResponse());
+    const user = userEvent.setup();
+    renderInRouter();
+
+    await user.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+
+    // Paging must not consume the intent, and a failed first-page request must
+    // retain it for TanStack Query's retry. Only a successful re-probe clears it.
+    await lastCatalogOptions().queryFn({ pageParam: 50 });
+    mockGetSessionCatalog.mockRejectedValueOnce(new Error('network offline'));
+    await expect(lastCatalogOptions().queryFn({ pageParam: 0 })).rejects.toThrow('network offline');
+    await lastCatalogOptions().queryFn({ pageParam: 0 });
+    await lastCatalogOptions().queryFn({ pageParam: 0 });
+    expect(mockGetSessionCatalog.mock.calls.map(([q]) => q.refresh)).toEqual([
+      false,
+      true,
+      true,
+      false,
+    ]);
+  });
+
+  it('offers no re-probe for an available provider', () => {
+    renderInRouter();
+    expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument();
+  });
+
   describe('window title', () => {
     afterEach(() => {
       delete mockSettings.windowTitleMode;

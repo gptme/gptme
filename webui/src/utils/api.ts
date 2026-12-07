@@ -3028,7 +3028,7 @@ export class ApiClient {
   async getSessionCatalog(query: SessionCatalogQuery = {}): Promise<SessionCatalogResponse> {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) {
-      if (value !== undefined && value !== '') params.set(key, String(value));
+      if (value !== undefined && value !== '' && value !== false) params.set(key, String(value));
     }
     const qs = params.toString();
     return await this.fetchJson<SessionCatalogResponse>(

@@ -1,4 +1,4 @@
-import { type FC, useState, useEffect, useMemo } from 'react';
+import { type FC, useState, useEffect, useMemo, useRef } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import {
   Bot,
@@ -150,7 +150,11 @@ const FilterSelect: FC<FilterSelectProps> = ({
   );
 };
 
-const ProviderNotice: FC<{ provider: SessionCatalogProvider }> = ({ provider }) => {
+const ProviderNotice: FC<{
+  provider: SessionCatalogProvider;
+  onRecheck: () => void;
+  rechecking: boolean;
+}> = ({ provider, onRecheck, rechecking }) => {
   if (provider.status === 'available' && !provider.truncated) return null;
   const text =
     provider.status === 'unavailable'
@@ -159,8 +163,16 @@ const ProviderNotice: FC<{ provider: SessionCatalogProvider }> = ({ provider }) 
         ? `External session discovery reported errors: ${provider.reason ?? 'unknown error'}. Results may be incomplete.`
         : 'External discovery hit its scan budget: external counts are lower bounds.';
   return (
-    <div role="status" className="border-b bg-muted/40 px-4 py-2 text-xs text-muted-foreground">
-      {text}
+    <div
+      role="status"
+      className="flex items-center gap-2 border-b bg-muted/40 px-4 py-2 text-xs text-muted-foreground"
+    >
+      <span>{text}</span>
+      {provider.status === 'unavailable' && (
+        <Button variant="outline" size="sm" disabled={rechecking} onClick={onRecheck}>
+          Check again
+        </Button>
+      )}
     </div>
   );
 };
@@ -232,6 +244,7 @@ export const ExternalSessionsView: FC = () => {
   // server clamps limit), and the key carries the server identity so another
   // server's rows are never served from cache or shown as placeholder.
 
+  const recheckProviderRef = useRef(false);
   const {
     data: pages,
     isLoading,
@@ -245,8 +258,11 @@ export const ExternalSessionsView: FC = () => {
     refetch,
   } = useInfiniteQuery({
     queryKey: ['session-catalog', scope, filters],
-    queryFn: ({ pageParam }) =>
-      api.getSessionCatalog({
+    queryFn: async ({ pageParam }) => {
+      // "Check again" re-probes the provider once, on the first page only.
+      // Retain the intent across failed requests so query retries still re-probe.
+      const refresh = recheckProviderRef.current && pageParam === 0;
+      const result = await api.getSessionCatalog({
         workspace: filters.workspace || undefined,
         agent: filters.agent || undefined,
         harness: filters.harness || undefined,
@@ -254,7 +270,11 @@ export const ExternalSessionsView: FC = () => {
         days: CATALOG_DAYS,
         limit: PAGE_SIZE,
         offset: pageParam,
-      }),
+        refresh,
+      });
+      if (refresh) recheckProviderRef.current = false;
+      return result;
+    },
     initialPageParam: 0,
     getNextPageParam: (last) => {
       const next = last.offset + last.sessions.length;
@@ -345,7 +365,18 @@ export const ExternalSessionsView: FC = () => {
           </p>
         </div>
 
-        {isConnected && providers.map((p) => <ProviderNotice key={p.name} provider={p} />)}
+        {isConnected &&
+          providers.map((p) => (
+            <ProviderNotice
+              key={p.name}
+              provider={p}
+              rechecking={isRefetching}
+              onRecheck={() => {
+                recheckProviderRef.current = true;
+                void refetch();
+              }}
+            />
+          ))}
 
         {/* Filters */}
         {isConnected && (

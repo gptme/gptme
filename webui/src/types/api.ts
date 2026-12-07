@@ -131,6 +131,9 @@ export interface SessionCatalogQuery {
   limit?: number;
   offset?: number;
   days?: number;
+  // Ask the server to re-probe external provider availability (recovery after
+  // an install) instead of serving a cached failed detection.
+  refresh?: boolean;
 }
 
 // Normalized transcript message (see gptme_sessions.transcript.NormalizedMessage)
