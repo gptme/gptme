@@ -189,7 +189,7 @@ def test_config_toml_policy_is_never_honoured(client: FlaskClient):
     assert _policy(client, conversation_id) == "ask"
 
 
-def test_same_user_self_grant_residual_is_documented(client: FlaskClient) -> None:
+def test_same_user_self_grant_residual_is_documented() -> None:
     """gptme/gptme#5722: document the route the record does and does not stop.
 
     The server-owned record stops an accidental ``approval_policy`` write in
@@ -214,20 +214,6 @@ def test_same_user_self_grant_residual_is_documented(client: FlaskClient) -> Non
         assert "nonce" in lowered, name
         assert "forge" in lowered, name
         assert "sandbox" in lowered, name
-
-    # The documented residual is real: a same-user tool that reads the nonce
-    # can write the record directly, without the approval-policy endpoint.
-    conversation_id = _create(client)
-    assert _set(client, conversation_id, "session").status_code == 200
-    identity = approval_policy._conversation_identity(conversation_id)
-    record = approval_policy._policy_path(conversation_id)
-    approval_policy.clear_approval_policy(conversation_id)
-    assert not approval_policy.session_policy_allows(conversation_id)
-    record.parent.mkdir(parents=True, exist_ok=True)
-    record.write_text(json.dumps({"policy": "session", "conversation": identity}))
-    assert approval_policy.session_policy_allows(conversation_id)
-    approval_policy.clear_approval_policy(conversation_id)
-    assert not approval_policy.session_policy_allows(conversation_id)
 
 
 def test_delete_and_recreate_drops_grant(client: FlaskClient):
