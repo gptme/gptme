@@ -170,6 +170,34 @@
   background-color: transparent;
 }
 
+/* CodeDisplay imports a dark syntax palette, but tool previews follow the
+   app's muted surface. Keep light-mode tokens readable, including raw JSON.
+   Unlisted token types use the normal foreground; markdown keeps its theme. */
+:root:not(.dark) [data-tool-preview] [class*='hljs-'] {
+  color: hsl(var(--foreground));
+  background-color: transparent;
+}
+
+:root:not(.dark) [data-tool-preview] :is(.hljs-keyword, .hljs-title, .hljs-type, .hljs-literal) {
+  @apply text-purple-800;
+}
+
+:root:not(.dark) [data-tool-preview] :is(.hljs-string, .hljs-regexp, .hljs-addition) {
+  @apply text-green-800;
+}
+
+:root:not(.dark) [data-tool-preview] :is(.hljs-built_in, .hljs-symbol, .hljs-deletion) {
+  @apply text-orange-800;
+}
+
+:root:not(.dark) [data-tool-preview] :is(.hljs-attr, .hljs-number, .hljs-variable, .hljs-meta) {
+  @apply text-blue-800;
+}
+
+:root:not(.dark) [data-tool-preview] :is(.hljs-comment, .hljs-code, .hljs-formula) {
+  @apply text-gray-600;
+}
+
 /* Short code blocks (≤2 lines) rendered inline instead of collapsible <details> */
 .chat-message .inline-codeblock {
   @apply my-2 flex overflow-hidden rounded-md border border-border font-sans text-sm dark:border-stone-950;

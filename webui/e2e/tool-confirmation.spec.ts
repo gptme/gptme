@@ -553,3 +553,82 @@ test('running and historical native shell cards share the command preview', asyn
     fullPage: true,
   });
 });
+
+for (const theme of ['light', 'dark']) {
+  for (const executing of [false, true]) {
+    test(`shell preview token contrast: ${theme}, ${executing ? 'running/history' : 'approval'}`, async ({
+      page,
+    }) => {
+      await page.addInitScript((theme) => localStorage.setItem('theme', theme), theme);
+      const command = '# Preserve exact shell text\nfor n in 1 2; do\n  printf "%s\\n" "$n"\ndone';
+      const tooluse: ToolUse = {
+        tool: 'shell',
+        args: null,
+        content: null,
+        kwargs: { command, background: false },
+      };
+      await setupMocks(page, CONV_ID, tooluse, {
+        executing,
+        history: executing ? `@shell(call_history): ${JSON.stringify(tooluse.kwargs)}` : undefined,
+      });
+      await page.goto(`/chat/${CONV_ID}`);
+      const previews = page.locator('[data-tool-preview="shell"]');
+      await expect(previews).toHaveCount(executing ? 2 : 1);
+      if (executing) {
+        await page
+          .locator('details')
+          .filter({ has: previews.first() })
+          .first()
+          .locator('summary')
+          .click();
+      }
+      for (const preview of await previews.all()) {
+        await preview.hover();
+        await preview.getByRole('button', { name: 'Raw arguments', exact: true }).click();
+        await expect(preview.locator('code .hljs-string').first()).toBeVisible();
+        const samples = await preview.locator('code, code span').evaluateAll((nodes) => {
+          const luminance = (color: string) => {
+            const channels = color
+              .match(/[\d.]+/g)!
+              .slice(0, 3)
+              .map(Number)
+              .map((n) => {
+                const s = n / 255;
+                return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+              });
+            return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+          };
+          return nodes
+            .filter((node) => node.textContent?.trim())
+            .map((node) => {
+              let surface: Element | null = node;
+              let background = 'rgba(0, 0, 0, 0)';
+              while (surface && background === 'rgba(0, 0, 0, 0)') {
+                background = getComputedStyle(surface).backgroundColor;
+                surface = surface.parentElement;
+              }
+              const foreground = getComputedStyle(node).color;
+              const a = luminance(foreground);
+              const b = luminance(background);
+              return {
+                token: node.className || 'plain',
+                foreground,
+                background,
+                contrast: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05),
+              };
+            });
+        });
+        if (process.env.TOOL_CONTRAST_SCREENSHOT) {
+          await page.screenshot({
+            path: `${process.env.TOOL_CONTRAST_SCREENSHOT}-${theme}-${executing}.png`,
+            fullPage: true,
+          });
+        }
+        expect(samples.length).toBeGreaterThan(5);
+        for (const sample of samples) {
+          expect(sample.contrast, JSON.stringify(sample)).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    });
+  }
+}
