@@ -221,6 +221,55 @@ def test_revision_detects_tool_affecting_changes(palette_logdir, change):
     assert config_revision(palette_logdir) != before
 
 
+def test_revision_reads_utf8_independently_of_default_encoding(
+    palette_logdir, monkeypatch
+):
+    from gptme.server.tool_palette import config_revision
+
+    path = palette_logdir / "config.toml"
+    path.write_text('[chat]\nworkspace = "/工作"\n', encoding="utf-8")
+    expected = config_revision(palette_logdir)
+    read_text = Path.read_text
+
+    def legacy_read_text(self, encoding=None, errors=None):
+        return read_text(self, encoding=encoding or "ascii", errors=errors)
+
+    monkeypatch.setattr(Path, "read_text", legacy_read_text)
+    assert config_revision(palette_logdir) == expected
+
+
+@pytest.mark.parametrize("failure", ["invalid_toml", "unreadable"])
+def test_revision_failure_is_unavailable_and_snapshot_stale(
+    client, palette_logdir, monkeypatch, failure
+):
+    from gptme.server import tool_palette
+
+    if failure == "invalid_toml":
+        (palette_logdir / "config.toml").write_text("[chat", encoding="utf-8")
+    else:
+
+        def unreadable(*args, **kwargs):
+            raise PermissionError("Config temporarily unreadable")
+
+        monkeypatch.setattr(Path, "read_bytes", unreadable)
+
+    assert tool_palette.config_revision(palette_logdir) is None
+    session = ConversationSession(id="palette-session", conversation_id="palette-chat")
+    session.tool_palette = {
+        "tools": [],
+        "observed_at": "2026-12-07T00:00:00+00:00",
+        "model": "model",
+        "tool_format": "tool",
+        "config_revision": None,
+    }
+    monkeypatch.setattr(
+        SessionManager, "get_sessions_for_conversation", lambda cid: [session]
+    )
+    response = client.get("/api/v2/conversations/palette-chat/tools")
+    assert response.status_code == 200
+    assert response.get_json()["state"] == "stale"
+
+
 @pytest.mark.parametrize(("path", "status"), [("missing", 404), ("..", 400)])
 def test_palette_validates_conversation(client, palette_logdir, path, status):
     assert client.get(f"/api/v2/conversations/{path}/tools").status_code == status
@@ -264,10 +313,11 @@ def test_mcp_defaults_respect_explicit_server_selection(
         assert _default_conversation_tools() == expected
 
 
+@pytest.mark.parametrize("fingerprint_error", [False, True])
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("stream", [False, True])
 def test_generation_publishes_actual_selected_tools(
-    client, tmp_path, monkeypatch, enabled, stream
+    client, tmp_path, monkeypatch, enabled, stream, fingerprint_error
 ):
     """The real step must capture the same native list it passes to the provider."""
     from unittest.mock import patch
@@ -290,6 +340,12 @@ def test_generation_publishes_actual_selected_tools(
     config.tools = ["goldfish.search_memory"] if enabled else []
     config.tool_format = "tool"
     config.save()
+    if fingerprint_error:
+
+        def unreadable(*args, **kwargs):
+            raise PermissionError("Config temporarily unreadable for observation")
+
+        monkeypatch.setattr("gptme.server.tool_palette._read_config_text", unreadable)
     mcp = ToolSpec(
         name="goldfish.search_memory", desc="Search", execute=execute, is_mcp=True
     )
@@ -336,7 +392,7 @@ def test_generation_publishes_actual_selected_tools(
         )
     assert passed == ([mcp.name] if enabled else [])
     palette = client.get(f"/api/v2/conversations/{conv_id}/tools").get_json()
-    assert palette["state"] == "last_generation"
+    assert palette["state"] == ("stale" if fingerprint_error else "last_generation")
     assert palette["model"] == "mock/model"
     assert palette["tools"][0]["enabled"] is enabled
     assert palette["tools"][0]["model_exposed"] is enabled

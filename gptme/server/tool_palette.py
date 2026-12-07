@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Any
 
 import tomlkit
+from tomlkit.exceptions import TOMLKitError
 
+from ..config.user import _read_config_text
 from ..dirs import get_logs_dir
 from ..tools import (
     ToolSpec,
@@ -26,7 +28,7 @@ from ..tools.native_names import native_tool_name
 from .tools_api import _serialize_tool
 
 
-def config_revision(logdir: Path) -> str:
+def config_revision(logdir: Path) -> str | None:
     """Fingerprint tool-affecting saved config, ignoring naming and sampling.
 
     Read only the saved TOML: loading ChatConfig here could create a workspace
@@ -34,9 +36,13 @@ def config_revision(logdir: Path) -> str:
     never in the response. Model changes can change native tool support.
     """
     try:
-        config = tomlkit.loads((logdir / "config.toml").read_text()).unwrap()
+        config = tomlkit.loads(_read_config_text(logdir / "config.toml")).unwrap()
     except FileNotFoundError:
         config = {}
+    except (OSError, UnicodeError, TOMLKitError):
+        # Observational metadata must not block generation on a racing edit or
+        # unreadable config. An unknown revision never verifies a snapshot.
+        return None
     chat = config.get("chat", {})
     selection = {
         "chat": {
@@ -54,7 +60,7 @@ def config_revision(logdir: Path) -> str:
 def capture_tool_palette(
     model: str,
     tool_format: str,
-    revision: str,
+    revision: str | None,
     native_tools: list[ToolSpec] | None = None,
 ) -> dict[str, Any]:
     """Serialize the worker's registry, loaded tools and native-call selection.
@@ -172,7 +178,8 @@ def conversation_tool_palette(conversation_id: str) -> dict[str, Any] | None:
         **{key: value for key, value in latest.items() if key != "config_revision"},
         "state": (
             "last_generation"
-            if latest["config_revision"] == config_revision(logdir)
+            if latest["config_revision"] is not None
+            and latest["config_revision"] == config_revision(logdir)
             else "stale"
         ),
     }
