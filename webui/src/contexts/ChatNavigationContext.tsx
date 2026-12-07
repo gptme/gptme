@@ -9,6 +9,7 @@ interface ChatLocation {
   path: string;
   primary: ServerConfig;
   owner: ServerConfig;
+  unresolvedAccountScope?: string;
 }
 
 const ChatNavigationContext = createContext<string | null>(null);
@@ -23,6 +24,17 @@ function sameAccount(saved: ServerConfig, current: ServerConfig | undefined): bo
   );
 }
 
+function accountScopeFor(servers: ServerConfig[]): string {
+  return JSON.stringify(
+    servers.map(({ id, baseUrl, useAuthToken, authToken }) => [
+      id,
+      baseUrl,
+      useAuthToken,
+      authToken,
+    ])
+  );
+}
+
 /** Remember only a location, never mounted chat/approval state or transcript data. */
 export const ChatNavigationProvider: FC<{ children: ReactNode }> = ({ children }) => {
   const location = useLocation();
@@ -30,14 +42,7 @@ export const ChatNavigationProvider: FC<{ children: ReactNode }> = ({ children }
   const [lastChats, setLastChats] = useState<Record<string, ChatLocation>>({});
   // Legend mutates registry objects in place, so an effect on [registry] alone
   // misses nested credential changes (and could resurrect a logged-out entry).
-  const accountScope = JSON.stringify(
-    registry.servers.map(({ id, baseUrl, useAuthToken, authToken }) => [
-      id,
-      baseUrl,
-      useAuthToken,
-      authToken,
-    ])
-  );
+  const accountScope = accountScopeFor(registry.servers);
 
   useEffect(() => {
     if (location.pathname !== '/' && !/^\/chat(?:\/[^/]+)?\/?$/.test(location.pathname)) return;
@@ -81,6 +86,11 @@ export const ChatNavigationProvider: FC<{ children: ReactNode }> = ({ children }
         path: `${pathname}${search}`,
         primary: { ...primary },
         owner: { ...owner },
+        // Until discovery resolves the owner, any server may own this URL.
+        unresolvedAccountScope:
+          location.pathname.startsWith('/chat/') && !params.get('server')
+            ? accountScopeFor(current.servers)
+            : undefined,
       },
     }));
     // Registry/account changes invalidate remembered destinations, but must not
@@ -91,6 +101,8 @@ export const ChatNavigationProvider: FC<{ children: ReactNode }> = ({ children }
     setLastChats((previous) => {
       const entries = Object.entries(previous).filter(
         ([, saved]) =>
+          (saved.unresolvedAccountScope === undefined ||
+            saved.unresolvedAccountScope === accountScope) &&
           sameAccount(
             saved.primary,
             registry.servers.find((server) => server.id === saved.primary.id)
@@ -110,7 +122,10 @@ export const ChatNavigationProvider: FC<{ children: ReactNode }> = ({ children }
   const primary = registry.servers.find((server) => server.id === registry.activeServerId);
   const owner = saved && registry.servers.find((server) => server.id === saved.owner.id);
   const returnPath =
-    saved && sameAccount(saved.primary, primary) && sameAccount(saved.owner, owner)
+    saved &&
+    (saved.unresolvedAccountScope === undefined || saved.unresolvedAccountScope === accountScope) &&
+    sameAccount(saved.primary, primary) &&
+    sameAccount(saved.owner, owner)
       ? saved.path
       : null;
 

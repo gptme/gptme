@@ -156,12 +156,19 @@ function Location() {
   );
 }
 
+function RoutedLayout({ conversationId }: { conversationId?: string }) {
+  const location = useLocation();
+  return location.pathname === '/external-sessions' ? null : (
+    <MainLayout conversationId={conversationId} />
+  );
+}
+
 function renderLayout(path: string, conversationId: string | undefined = 'conv-1') {
   return render(
     <SettingsProvider>
       <MemoryRouter initialEntries={[path]}>
         <ChatNavigationProvider>
-          <MainLayout conversationId={conversationId || undefined} />
+          <RoutedLayout conversationId={conversationId || undefined} />
           <Location />
         </ChatNavigationProvider>
       </MemoryRouter>

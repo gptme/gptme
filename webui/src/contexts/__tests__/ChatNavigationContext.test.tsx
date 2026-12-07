@@ -154,6 +154,22 @@ it('falls back to new chat if the remembered server was removed', () => {
   expect(path()).toBe('/chat');
 });
 
+it.each(['authToken', 'baseUrl', 'remove'] as const)(
+  'invalidates unresolved multi-server history when a possible owner changes %s',
+  (change) => {
+    setup('/chat/remote-only');
+    click('External');
+    expect(target()).toBe('/chat/remote-only');
+    act(() => {
+      if (change === 'remove') serverRegistry$.servers.set([{ ...one }]);
+      else serverRegistry$.servers[1][change].set('different-account');
+    });
+    expect(target()).toBe('/chat');
+    click('Chat');
+    expect(path()).toBe('/chat');
+  }
+);
+
 it('keeps separate return locations for each active server', async () => {
   setup('/chat/first?server=one');
   click('External');
