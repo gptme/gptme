@@ -3515,7 +3515,9 @@ def api_conversation_config(conversation_id: str):
     chat_config_path = logdir / "config.toml"
     if chat_config_path.exists():
         chat_config = ChatConfig.from_logdir(logdir)
-        return flask.jsonify(_conversation_config_response(chat_config))
+        return flask.jsonify(
+            _conversation_config_response(chat_config, conversation_id)
+        )
     return (
         flask.jsonify({"error": f"Chat config not found: {conversation_id}"}),
         404,
@@ -3811,7 +3813,7 @@ def api_conversation_config_patch(conversation_id: str):
             {
                 "status": "ok",
                 "message": "Chat config updated",
-                "config": _conversation_config_response(chat_config),
+                "config": _conversation_config_response(chat_config, conversation_id),
                 "tools": [t.name for t in tools],
             }
         )

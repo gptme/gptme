@@ -739,7 +739,9 @@ def api_conversation_step(conversation_id: str):
                 conversation_id,
                 {
                     "type": "config_changed",
-                    "config": _conversation_config_response(chat_config),
+                    "config": _conversation_config_response(
+                        chat_config, conversation_id
+                    ),
                     "changed_fields": changed_fields,
                 },
             )
@@ -966,7 +968,7 @@ def api_conversation_approval_policy(conversation_id: str):
             conversation_id,
             {
                 "type": "config_changed",
-                "config": _conversation_config_response(chat_config),
+                "config": _conversation_config_response(chat_config, conversation_id),
                 "changed_fields": ["approval_policy"],
             },
         )

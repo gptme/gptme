@@ -139,11 +139,43 @@ def test_saved_policy_fails_closed(tmp_path: Path, monkeypatch):
     assert approval_policy.saved_approval_policy("odd") == "ask"
     (tmp_path / "records" / "dir").mkdir()
     assert approval_policy.saved_approval_policy("dir") == "ask"
+    logdir = tmp_path / "logs" / "ok"
+    logdir.mkdir(parents=True)
+    (logdir / "conversation.jsonl").write_text('{"timestamp": "original"}\n')
+    monkeypatch.setattr(approval_policy, "get_logs_dir", lambda **kwargs: logdir.parent)
     approval_policy.save_approval_policy("ok", "session")
+    assert approval_policy.saved_approval_policy("ok") == "session"
+    # Normal appends and atomic history/config rewrites retain consent.
+    replacement = logdir / "replacement.jsonl"
+    replacement.write_text('{"timestamp": "rewritten"}\n')
+    replacement.replace(logdir / "conversation.jsonl")
     assert approval_policy.saved_approval_policy("ok") == "session"
     approval_policy.save_approval_policy("ok", "ask")
     assert approval_policy.saved_approval_policy("ok") == "ask"
     assert not (tmp_path / "records" / "ok").exists()
+
+
+def test_grant_write_failure_preserves_record_and_removes_staging(
+    client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.server import approval_policy
+
+    conversation_id = _create(client)
+    record = approval_policy._policy_path(conversation_id)
+    assert _set(client, conversation_id, "session").status_code == 200
+    before = record.read_bytes()
+
+    def fail_replace(*args) -> None:
+        raise PermissionError("read-only policy directory")
+
+    monkeypatch.setattr(approval_policy.os, "replace", fail_replace)
+    with pytest.raises(PermissionError):
+        approval_policy.save_approval_policy(conversation_id, "session")
+    assert record.read_bytes() == before
+    assert list(record.parent.iterdir()) == [record]
+    # Even a surviving grant cannot approve a missing conversation log.
+    (get_logs_dir() / conversation_id / "conversation.jsonl").unlink()
+    assert not approval_policy.session_policy_allows(conversation_id)
 
 
 def test_config_toml_policy_is_never_honoured(client: FlaskClient):
@@ -165,6 +197,61 @@ def test_delete_and_recreate_drops_grant(client: FlaskClient):
     )
     assert resp.status_code == 200
     assert _policy(client, conversation_id) == "ask"
+
+
+@pytest.mark.parametrize("server_recreate", [False, True])
+def test_recreated_conversation_cannot_inherit_uncleared_grant(
+    client: FlaskClient, monkeypatch: pytest.MonkeyPatch, server_recreate: bool
+) -> None:
+    from gptme.server import approval_policy
+
+    conversation_id = _create(client)
+    assert _set(client, conversation_id, "session").status_code == 200
+    record = approval_policy._policy_path(conversation_id)
+    original_unlink = Path.unlink
+
+    def deny_record_removal(path: Path, *args, **kwargs) -> None:
+        if path == record:
+            raise PermissionError("read-only policy directory")
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", deny_record_removal)
+    logdir = get_logs_dir() / conversation_id
+    old_log = (logdir / "conversation.jsonl").read_bytes()
+    if server_recreate:
+        assert (
+            client.delete(f"/api/v2/conversations/{conversation_id}").status_code == 200
+        )
+        response = client.put(
+            f"/api/v2/conversations/{conversation_id}", json={"prompt": "new chat"}
+        )
+        assert response.status_code == 200
+    else:
+        # External removal/restore bypasses both server cleanup paths.
+        logdir.rename(logdir.with_name(conversation_id + "-old"))
+        logdir.mkdir()
+        (logdir / "conversation.jsonl").write_bytes(old_log)
+        ChatConfig(_logdir=logdir).save()
+    assert record.exists(), "exercise a surviving grant, not successful cleanup"
+    assert not approval_policy.session_policy_allows(conversation_id)
+    assert _policy(client, conversation_id) == "ask"
+
+
+def test_recovered_config_still_reports_active_grant(client: FlaskClient) -> None:
+    from gptme.server.session_models import SessionManager
+
+    conversation_id = _create(client)
+    assert _set(client, conversation_id, "session").status_code == 200
+    config_path = get_logs_dir() / conversation_id / "config.toml"
+    config_path.write_text("[invalid TOML")
+    config = ChatConfig.from_logdir(config_path.parent, create_workspace=False)
+    assert config._logdir is None
+    assert _policy(client, conversation_id) == "session"
+    with unittest.mock.patch.object(SessionManager, "add_event") as add_event:
+        assert _set(client, conversation_id, "session").status_code == 200
+    event = add_event.call_args.args[1]
+    assert event["config"]["chat"]["approval_policy"] == "session"
+    assert config_path.read_text() == "[invalid TOML"
 
 
 def _write_policy_to_config(logdir: Path, policy: str) -> None:

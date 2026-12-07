@@ -901,7 +901,7 @@ def _try_auto_name_and_notify(
     if name:
         config_event: ConfigChangedEvent = {
             "type": "config_changed",
-            "config": _conversation_config_response(config),
+            "config": _conversation_config_response(config, conversation_id),
             "changed_fields": ["name"],
         }
         SessionManager.add_event(conversation_id, config_event)

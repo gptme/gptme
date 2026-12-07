@@ -21,6 +21,7 @@ started yet.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import tempfile
@@ -52,13 +53,32 @@ def _policy_path(conversation_id: str) -> Path:
     return get_state_dir() / "server" / "approval-policies" / logs_key / conversation_id
 
 
+def _conversation_identity(conversation_id: str) -> dict:
+    """Bind consent to this logdir, not a reusable conversation id.
+
+    Log/config writes replace files and can regenerate the initial prompt;
+    the directory inode survives those ordinary operations. A restored or
+    recreated directory must receive fresh consent.
+    """
+    logdir = get_logs_dir(create=False) / conversation_id
+    stat = logdir.stat()
+    if not (logdir / "conversation.jsonl").is_file():
+        raise ValueError("Conversation has no log")
+    return {"device": stat.st_dev, "inode": stat.st_ino}
+
+
 def saved_approval_policy(conversation_id: str) -> str:
     """Return the conversation's saved policy, failing closed to ``"ask"``."""
     try:
-        policy = _policy_path(conversation_id).read_text(encoding="utf-8").strip()
+        record = json.loads(_policy_path(conversation_id).read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or record.get(
+            "conversation"
+        ) != _conversation_identity(conversation_id):
+            return POLICY_ASK
+        policy = record.get("policy")
     except FileNotFoundError:
         return POLICY_ASK
-    except (OSError, UnicodeDecodeError):
+    except (OSError, ValueError):
         logger.warning("Unreadable approval policy for %s; asking", conversation_id)
         return POLICY_ASK
     return POLICY_SESSION if policy == POLICY_SESSION else POLICY_ASK
@@ -73,11 +93,12 @@ def save_approval_policy(conversation_id: str, policy: str) -> None:
     if policy != POLICY_SESSION:
         path.unlink(missing_ok=True)
         return
+    identity = _conversation_identity(conversation_id)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(POLICY_SESSION)
+            json.dump({"policy": POLICY_SESSION, "conversation": identity}, f)
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
