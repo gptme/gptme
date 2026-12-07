@@ -396,6 +396,11 @@ export const UnifiedSidebar: FC<Props> = ({
                       selectedAgent$.set(null);
                       const params = new URLSearchParams(searchParams);
                       params.delete('agentPath');
+                      if (location.pathname.startsWith('/external-sessions')) {
+                        for (const key of ['workspace', 'agent', 'harness', 'kind']) {
+                          params.delete(key);
+                        }
+                      }
                       setSearchParams(params);
                     }}
                     aria-label="Clear filters"
