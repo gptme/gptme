@@ -1119,6 +1119,31 @@ def test_tool_spec_to_responses_tool_warns_on_truncated_description(caplog):
     assert "Description for tool `save` is too long" in caplog.text
 
 
+def test_tool_spec_to_responses_tool_preserves_optional_shell_background() -> None:
+    from gptme.tools.shell import tool as shell_tool
+
+    result = _tool_spec_to_responses_tool(shell_tool)
+
+    assert result["parameters"]["required"] == ["command"]
+    assert result["parameters"]["properties"]["background"]["type"] == "boolean"
+    assert result["strict"] is False
+
+
+def test_tool_spec_to_responses_tool_preserves_all_required_behavior() -> None:
+    from gptme.tools.base import Parameter
+
+    spec = ToolSpec(
+        name="test",
+        desc="A test tool",
+        parameters=[Parameter(name="command", type="string", required=True)],
+    )
+
+    result = _tool_spec_to_responses_tool(spec)
+
+    assert result["parameters"]["required"] == ["command"]
+    assert "strict" not in result
+
+
 def test_llm_openai_all_excludes_private_responses_helpers():
     assert "_content_to_responses_input" not in llm_openai.__all__
     assert "_messages_dicts_to_responses_input" not in llm_openai.__all__

@@ -18,6 +18,7 @@
  */
 
 import { test, expect, type Page } from '@playwright/test';
+import type { ToolUse } from '../src/types/conversation';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants
@@ -60,7 +61,8 @@ function buildSseBody(events: Record<string, unknown>[]): string {
 async function setupMocks(
   page: Page,
   conversationId: string,
-  tooluse = PENDING_TOOLUSE
+  tooluse: ToolUse = PENDING_TOOLUSE,
+  state: { executing?: boolean; history?: string } = {}
 ): Promise<void> {
   let sseCallCount = 0;
 
@@ -162,7 +164,9 @@ async function setupMocks(
           json: {
             id: conversationId,
             name: conversationId,
-            log: [],
+            log: state.history
+              ? [{ role: 'assistant', content: state.history, timestamp: '2026-12-07T00:00:00Z' }]
+              : [],
             logfile: conversationId,
             branches: {},
             workspace: '.',
@@ -193,6 +197,16 @@ async function setupMocks(
               tooluse,
               auto_confirm: false,
             },
+            ...(state.executing
+              ? [
+                  { type: 'tool_executing', tool_id: TOOL_ID },
+                  {
+                    type: 'tool_output',
+                    tool_id: TOOL_ID,
+                    output: 'partial output still streaming',
+                  },
+                ]
+              : []),
           ]
         : [{ type: 'connected', session_id: SESSION_ID }];
 
@@ -365,5 +379,86 @@ test.describe('Tool Confirmation Flow (InlineToolConfirmation)', () => {
       tool_id: TOOL_ID,
       session_id: SESSION_ID,
     });
+  });
+});
+
+test('native shell preview preserves heredocs, wraps long lines, and exposes raw arguments', async ({
+  page,
+}) => {
+  const command = "cat <<'EOF'\n" + 'long single line; '.repeat(60) + '\nEOF\nprintf done';
+  await setupMocks(page, CONV_ID, {
+    tool: 'shell',
+    args: null,
+    content: null,
+    kwargs: { command, background: true },
+  });
+  await page.goto(`/chat/${CONV_ID}`);
+  const preview = page.locator('[data-tool-preview="shell"]');
+  await expect(preview).toBeVisible();
+  await expect(preview.locator('pre').first()).toHaveText(command);
+  await expect(preview.getByText('Background', { exact: true })).toBeVisible();
+  await expect(preview.getByRole('button', { name: 'Copy command', exact: true })).toBeVisible();
+  await preview.getByRole('button', { name: 'Expand', exact: true }).click();
+  await expect(preview.getByRole('button', { name: 'Collapse', exact: true })).toHaveAttribute(
+    'aria-expanded',
+    'true'
+  );
+  await preview.getByRole('checkbox', { name: 'Wrap lines' }).uncheck();
+  await expect(preview.locator('pre').first()).toHaveCSS('white-space', 'pre');
+  await preview.getByRole('checkbox', { name: 'Wrap lines' }).check();
+  await expect(preview.locator('pre').first()).toHaveCSS('white-space', 'pre-wrap');
+  await preview.getByRole('button', { name: 'Raw arguments', exact: true }).click();
+  await expect(preview.locator('[data-raw-arguments] pre')).toBeVisible();
+  let approvals = 0;
+  await page.route(`**/api/v2/conversations/${CONV_ID}/tool/confirm`, (route) => {
+    approvals += 1;
+    return route.fulfill({ json: { status: 'ok' } });
+  });
+  // Chromium makes overflowing scroll regions keyboard-focusable. Inspecting
+  // the command there must not trigger the global Enter-to-execute shortcut.
+  const viewport = preview.locator('pre').first().locator('../..');
+  await viewport.evaluate((element) => {
+    element.setAttribute('tabindex', '0');
+  });
+  await viewport.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: /Run shell/ })).toBeVisible();
+  expect(approvals).toBe(0);
+  await page.screenshot({
+    path: process.env.TOOL_PREVIEW_SCREENSHOT || 'test-results/native-tool-preview.png',
+    fullPage: true,
+  });
+});
+
+test('running and historical native shell cards share the command preview', async ({ page }) => {
+  const command = "printf '%s\\n' first\nprintf '%s\\n' second; echo done";
+  const tooluse: ToolUse = {
+    tool: 'shell',
+    args: null,
+    content: null,
+    kwargs: { command, background: false },
+  };
+  await setupMocks(page, CONV_ID, tooluse, {
+    executing: true,
+    history: `Previously ran:\n@shell(call_history): ${JSON.stringify(tooluse.kwargs)}`,
+  });
+  await page.goto(`/chat/${CONV_ID}`);
+  await expect(
+    page.getByText('Running', { exact: false }).filter({ hasText: 'shell' }).first()
+  ).toBeVisible();
+  const previews = page.locator('[data-tool-preview="shell"]');
+  await expect(previews).toHaveCount(2);
+  // History retains the standard collapsed card until explicitly inspected.
+  const historical = page.locator('details').filter({ has: previews.first() }).first();
+  await historical.locator('summary').first().click();
+  for (const preview of await previews.all()) {
+    await expect(preview.locator('pre').first()).toHaveText(command);
+    await expect(preview.getByRole('button', { name: 'Copy command', exact: true })).toBeVisible();
+    await expect(preview.getByText('Background', { exact: true })).toHaveCount(0);
+  }
+  await expect(page.getByText('partial output still streaming', { exact: false })).toBeVisible();
+  await page.screenshot({
+    path: process.env.TOOL_HISTORY_SCREENSHOT || 'test-results/native-tool-history.png',
+    fullPage: true,
   });
 });

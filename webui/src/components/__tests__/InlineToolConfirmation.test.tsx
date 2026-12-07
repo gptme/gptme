@@ -292,14 +292,13 @@ describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
 describe('InlineToolConfirmation — native kwargs preview', () => {
   const kwargs = { command: 'sleep 8; printf packaged-null-args-ac2e' };
 
-  it('shows JSON kwargs when args and content are null', () => {
+  it('shows the command when args and content are null', () => {
     renderConfirmation({
       pendingTool: makePendingTool({ args: null, content: null, kwargs }),
     });
 
-    expect(document.body.textContent).toContain(
-      '"command": "sleep 8; printf packaged-null-args-ac2e"'
-    );
+    expect(document.querySelector('pre')?.textContent).toBe(kwargs.command);
+    expect(screen.getByRole('button', { name: 'Copy command' })).toBeVisible();
     expect(screen.getByRole('button', { name: /execute/i })).toBeEnabled();
     expect(screen.queryByRole('button', { name: /^edit$/i })).not.toBeInTheDocument();
   });
@@ -310,8 +309,21 @@ describe('InlineToolConfirmation — native kwargs preview', () => {
     });
 
     expect(screen.getByText('regression-content')).toBeVisible();
-    expect(document.body.textContent).not.toContain('"command"');
+    expect(document.querySelector('pre')?.textContent).toBe('regression-content');
     // The previewed content is what Edit edits, so the action stays available
     expect(screen.getByRole('button', { name: /^edit$/i })).toBeInTheDocument();
   });
+});
+
+it('does not execute when Enter activates a preview control', () => {
+  const { onConfirm } = renderConfirmation();
+  fireEvent.keyPress(screen.getByRole('checkbox', { name: 'Wrap lines' }), {
+    key: 'Enter',
+    charCode: 13,
+  });
+  fireEvent.keyPress(screen.getByRole('button', { name: 'Copy command' }), {
+    key: 'Enter',
+    charCode: 13,
+  });
+  expect(onConfirm).not.toHaveBeenCalled();
 });

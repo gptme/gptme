@@ -261,12 +261,16 @@ def _tool_spec_to_responses_tool(spec: ToolSpec) -> dict[str, Any]:
         or ""
     )
     description = truncate_tool_description(description, spec.name)
-    return {
+    tool: dict[str, Any] = {
         "type": "function",
         "name": name,
         "description": description,
         "parameters": parameters2dict(spec.parameters),
     }
+    # Responses defaults to strict schemas, which make every property required.
+    if any(not param.required for param in spec.parameters):
+        tool["strict"] = False
+    return tool
 
 
 def _pair_missing_tool_results(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
