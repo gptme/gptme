@@ -1636,11 +1636,10 @@ def _check_mcp_http_server(
 
     name = f"MCP: {server_config.name}"
     try:
-        req = urllib.request.Request(
-            server_config.url,
-            method="HEAD",
-            headers=server_config.headers or {},
-        )
+        req = urllib.request.Request(server_config.url, method="HEAD")
+        # Headers hold credentials: urllib must not copy them to a redirect.
+        for key, value in (server_config.headers or {}).items():
+            req.add_unredirected_header(key, value)
         with urllib.request.urlopen(req, timeout=5):
             pass
     except urllib.error.HTTPError as e:

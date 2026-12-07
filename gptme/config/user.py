@@ -1553,7 +1553,8 @@ def add_mcp_server(server: dict[str, Any], *, enable: bool) -> Path:
     With ``enable``, also set ``[mcp] enabled = true``. Secrets do not belong in
     ``server``; see `gptme.credentials.set_stored_mcp_secrets`.
     """
-    with _config_write_lock(config_path):
+    _, local_path = get_user_config_paths()
+    with _config_write_lock(config_path), _config_write_lock(local_path):
         doc = _load_config_doc()
         if "mcp" not in doc:
             doc["mcp"] = tomlkit.table()
@@ -1583,14 +1584,23 @@ def add_mcp_server(server: dict[str, Any], *, enable: bool) -> Path:
             else:
                 cast("list", servers).append(inline)
         _back_up_before_reencoding(config_path)
-        _write_config_doc(config_path, doc)
-
-    # config.local.toml wins over config.toml, so an `enabled` there must change.
-    _, local_path = get_user_config_paths()
-    if enable and local_path.exists():
-        local_mcp = _load_config_doc(str(local_path)).get("mcp")
-        if isinstance(local_mcp, MutableMapping) and "enabled" in local_mcp:
-            set_config_value("mcp.enabled", True, reload=False, local=True)
+        # Save the controlling override first. If that fails there is no server
+        # entry; if the main save fails, restore the override while still locked.
+        local_before = None
+        if enable and local_path.exists():
+            local_doc = _load_config_doc(str(local_path))
+            local_mcp = local_doc.get("mcp")
+            if isinstance(local_mcp, MutableMapping) and "enabled" in local_mcp:
+                local_before = _read_config_text(str(local_path))
+                local_mcp["enabled"] = True
+                _back_up_before_reencoding(local_path)
+                _write_config_doc(local_path, local_doc)
+        try:
+            _write_config_doc(config_path, doc)
+        except BaseException:
+            if local_before is not None:
+                _write_config_text(local_path, local_before)
+            raise
 
     from .core import reload_config
 

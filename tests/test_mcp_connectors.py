@@ -2,6 +2,8 @@
 
 import copy
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -281,7 +283,9 @@ def test_stored_secrets_stay_with_their_server(home, connections):
     # `doctor` probes with the stored header too
     with patch("urllib.request.urlopen") as urlopen:
         _check_mcp_http_server(with_stored_secrets(config, server))
-    assert urlopen.call_args.args[0].headers == {"Authorization": "Bearer tok"}
+    request = urlopen.call_args.args[0]
+    assert request.unredirected_hdrs["Authorization"] == "Bearer tok"
+    assert not request.headers  # urllib copies these to a redirect target
 
     # an identical definition coming from a repository gets nothing either
     project = SimpleNamespace(
@@ -333,6 +337,96 @@ def test_add_enables_mcp_disabled_in_config_local(home, connections):
     assert result.exit_code == 0, result.output
     assert tomlkit.loads(local.read_text())["mcp"]["enabled"] is True
     assert connections
+
+
+def test_unwritable_config_local_leaves_nothing_behind(home, connections):
+    local = home.parent / "config.local.toml"
+    local.write_text("[mcp]\nenabled = false\n")
+    local.chmod(0o400)
+    reload_config()
+    before = home.read_text()
+
+    with pytest.raises(PermissionError):
+        run(
+            "add",
+            "--from-url",
+            "https://example.com/mcp",
+            "--header",
+            "Authorization=Bearer tok",
+            input="y\n",
+        )
+
+    assert home.read_text() == before
+    assert get_stored_mcp_secrets("example") is None
+
+
+@pytest.mark.parametrize("failed_layer", ["config.toml", "config.local.toml"])
+def test_failed_add_preserves_both_config_layers(
+    home, connections, monkeypatch, failed_layer
+):
+    from gptme.config import user
+
+    local = home.parent / "config.local.toml"
+    local.write_text("[mcp]\nenabled = false\n")
+    before = home.read_text(), local.read_text()
+    reload_config()
+    write = user._write_config_doc
+
+    def fail_write(path, doc):
+        if str(path).endswith("/" + failed_layer):
+            raise PermissionError("read-only config layer")
+        return write(path, doc)
+
+    monkeypatch.setattr(user, "_write_config_doc", fail_write)
+    with pytest.raises(PermissionError, match="read-only config layer"):
+        run(
+            "add",
+            "--from-url",
+            "https://example.com/mcp",
+            "--header",
+            "Authorization=Bearer tok",
+            input="y\n",
+        )
+
+    assert (home.read_text(), local.read_text()) == before
+    assert get_stored_mcp_secrets("example") is None
+    assert not connections
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_doctor_does_not_forward_headers_on_redirect(code):
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            seen.append((self.path, self.headers.get("Authorization")))
+            if self.path == "/mcp":
+                self.send_response(code)
+                self.send_header("Location", "/redirected")
+            else:
+                self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        _check_mcp_http_server(
+            MCPServerConfig(
+                name="redirect",
+                url=f"http://127.0.0.1:{server.server_port}/mcp",
+                headers={"Authorization": "Bearer test-token"},
+            )
+        )
+        assert seen == [("/mcp", "Bearer test-token"), ("/redirected", None)]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
 
 
 def test_malformed_url_is_an_error_not_a_traceback(home):
