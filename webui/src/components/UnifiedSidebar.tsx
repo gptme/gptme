@@ -590,7 +590,15 @@ export const UnifiedSidebar: FC<Props> = ({
               variant="link"
               size="sm"
               className="w-full"
-              onClick={() => navigate('/external-sessions')}
+              onClick={() => {
+                const params = new URLSearchParams({
+                  kind: 'external',
+                  workspace: routeAgentPath ? '' : selectedWorkspace,
+                });
+                const agent = routeAgentPath || selectedAgent?.path;
+                if (agent) params.set('agent', agent);
+                navigate(`/external-sessions?${params}`);
+              }}
             >
               View all {sidebarCatalog.total} external sessions
             </Button>

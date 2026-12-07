@@ -59,7 +59,7 @@ export function CatalogAgentsInventory() {
           <Link
             key={agent}
             className="rounded-md border px-3 py-2 text-sm hover:bg-accent"
-            to={`/external-sessions?agent=${encodeURIComponent(agent)}`}
+            to={`/external-sessions?workspace=&agent=${encodeURIComponent(agent)}`}
           >
             {agent === 'unknown' ? 'Unknown agent' : agent} ({count} session{count === 1 ? '' : 's'}
             )

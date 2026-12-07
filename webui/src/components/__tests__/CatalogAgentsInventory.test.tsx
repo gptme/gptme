@@ -23,7 +23,7 @@ it('shows inventory agent counts independently of loaded native conversations', 
   );
   expect(screen.getByRole('link', { name: '/agents/builder (140 sessions)' })).toHaveAttribute(
     'href',
-    '/external-sessions?agent=%2Fagents%2Fbuilder'
+    '/external-sessions?workspace=&agent=%2Fagents%2Fbuilder'
   );
   expect(screen.getByRole('link', { name: 'Unknown agent (3 sessions)' })).toBeVisible();
   expect(mockQuery.mock.calls.at(-1)[0].queryKey).toEqual(['catalog-agents', 'server-account']);

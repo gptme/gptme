@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ComponentProps } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { UnifiedSidebar } from '../UnifiedSidebar';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { selectedAgent$ } from '@/stores/sidebar';
@@ -42,6 +42,15 @@ jest.mock('@/contexts/ApiContext', () => {
 });
 
 const selectedConversationId$ = observable<string | null>(null);
+const LocationProbe = () => {
+  const location = useLocation();
+  return (
+    <output aria-label="Current route">
+      {location.pathname}
+      {location.search}
+    </output>
+  );
+};
 
 const renderTaskSidebar = (
   initialEntry = '/tasks',
@@ -54,6 +63,7 @@ const renderTaskSidebar = (
   const result = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[initialEntry]}>
+        <LocationProbe />
         <TooltipProvider>
           <UnifiedSidebar
             conversations={[]}
@@ -288,6 +298,23 @@ describe('UnifiedSidebar external sessions capability gate', () => {
     await waitForServerInfo(queryClient);
     expect(mockGetServerInfo).toHaveBeenCalledTimes(1);
     expect(mockGetExternalSessions).not.toHaveBeenCalled();
+  });
+
+  it('preserves the advertised external inventory scope in View all navigation', async () => {
+    mockGetServerInfo.mockResolvedValue({ capabilities: { external_session_catalog: true } });
+    mockGetSessionCatalog.mockResolvedValueOnce({ sessions: [], total: 80 } as never);
+    renderTaskSidebar('/chat?agentPath=%2Fagents%2Fbob');
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'View all 80 external sessions' })
+    );
+    const destination = new URL(
+      screen.getByLabelText('Current route').textContent!,
+      'http://local'
+    );
+    expect(destination.pathname).toBe('/external-sessions');
+    expect(destination.searchParams.get('kind')).toBe('external');
+    expect(destination.searchParams.get('agent')).toBe('/agents/bob');
+    expect(destination.searchParams.get('workspace')).toBe('');
   });
 
   it('requests the catalog once the server advertises the capability', async () => {

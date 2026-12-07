@@ -197,6 +197,7 @@ interface Filters {
   workspace: string;
   agent: string;
   harness: string;
+  kind: string;
 }
 
 export const ExternalSessionsView: FC = () => {
@@ -206,18 +207,25 @@ export const ExternalSessionsView: FC = () => {
   const [search, setSearch] = useState('');
   const { workspace, setWorkspace, scope } = useWorkspaceSelection();
   const [searchParams, setSearchParams] = useSearchParams();
+  const urlWorkspace = searchParams.get('workspace');
   const filters: Filters = {
-    workspace,
+    workspace: urlWorkspace ?? workspace,
     agent: searchParams.get('agent') ?? '',
     harness: searchParams.get('harness') ?? '',
+    kind: searchParams.get('kind') === 'external' ? 'external' : '',
   };
-  const [selectedId, setSelectedId] = useState<string | null>(searchParams.get('selected'));
+  const selectedParam = searchParams.get('selected');
+  const [selectedId, setSelectedId] = useState<string | null>(selectedParam);
 
-  // Sync ?selected param whenever it changes (handles sidebar navigation while component is mounted)
+  // Only selection navigation changes the open transcript, not unrelated filters.
   useEffect(() => {
-    const paramId = searchParams.get('selected');
-    setSelectedId(paramId);
-  }, [searchParams]);
+    setSelectedId(selectedParam);
+  }, [selectedParam]);
+
+  // Inventory links carry explicit scope, including an empty All workspaces value.
+  useEffect(() => {
+    if (urlWorkspace !== null && workspace !== urlWorkspace) setWorkspace(urlWorkspace);
+  }, [urlWorkspace, workspace, setWorkspace]);
 
   // Filters, counts and pagination are server-side so they cover the whole
   // inventory rather than the loaded page. Pages are fetched by offset (the
@@ -242,6 +250,7 @@ export const ExternalSessionsView: FC = () => {
         workspace: filters.workspace || undefined,
         agent: filters.agent || undefined,
         harness: filters.harness || undefined,
+        kind: filters.kind === 'external' ? 'external' : undefined,
         days: CATALOG_DAYS,
         limit: PAGE_SIZE,
         offset: pageParam,
@@ -272,7 +281,7 @@ export const ExternalSessionsView: FC = () => {
 
   const setFilter = (key: keyof Filters) => (value: string) => {
     const next = new URLSearchParams(searchParams);
-    if (value) next.set(key, value);
+    if (value || key === 'workspace') next.set(key, value);
     else next.delete(key);
     setSearchParams(next);
   };
@@ -342,9 +351,12 @@ export const ExternalSessionsView: FC = () => {
         {isConnected && (
           <div className="flex gap-1.5 border-b px-3 py-2">
             <CatalogWorkspaceSelector
-              value={workspace}
+              value={filters.workspace}
               workspaces={facets?.workspace ?? {}}
-              onChange={setWorkspace}
+              onChange={(value) => {
+                setWorkspace(value);
+                setFilter('workspace')(value);
+              }}
             />
             <FilterSelect
               label="agent"
@@ -361,6 +373,14 @@ export const ExternalSessionsView: FC = () => {
               counts={facets?.harness ?? {}}
               format={(k) => HARNESS_LABELS[k] ?? k}
               onChange={setFilter('harness')}
+            />
+            <FilterSelect
+              label="kind"
+              allLabel="All session kinds"
+              value={filters.kind}
+              counts={{ external: facets?.kind.external ?? 0 }}
+              format={() => 'External'}
+              onChange={setFilter('kind')}
             />
           </div>
         )}
