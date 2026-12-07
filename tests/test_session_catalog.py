@@ -215,7 +215,12 @@ class _FakeProvider:
     def list_sessions(self, limit: int = 100, days: int = 30):
         if self.fail:
             raise RuntimeError("scan exploded")
-        return self.items[:limit]
+        from gptme.server.external_sessions import SessionScan
+
+        result: SessionScan[_FakeItem] = SessionScan()
+        result.extend(self.items[:limit])
+        result.truncated = len(self.items) > limit
+        return result
 
 
 @pytest.fixture(autouse=True)
@@ -288,16 +293,43 @@ def test_endpoint_rejects_invalid_paging(client: FlaskClient, monkeypatch, query
     assert client.get(f"/api/v2/session-catalog?{query}").status_code == 400
 
 
-def test_endpoint_flags_truncated_external_scan(client: FlaskClient, monkeypatch):
+@pytest.mark.parametrize(("count", "truncated"), [(1, False), (2, False), (3, True)])
+def test_endpoint_flags_truncated_external_scan(
+    client: FlaskClient, monkeypatch, count, truncated
+):
     from datetime import datetime, timezone
 
     now = datetime.now(tz=timezone.utc).isoformat()
     monkeypatch.setattr("gptme.server.api_v2._SESSION_CATALOG_EXTERNAL_CAP", 2)
-    items = [_FakeItem(f"e{i}", f"cc-{i}", "claude-code", None, now) for i in range(3)]
+    items = [
+        _FakeItem(f"e{i}", f"cc-{i}", "claude-code", None, now) for i in range(count)
+    ]
     _use_provider(monkeypatch, _FakeProvider(items))
     data = client.get("/api/v2/session-catalog?kind=external").get_json()
-    assert data["total"] == 2
-    assert data["providers"][0]["truncated"] is True
+    assert data["total"] == min(count, 2)
+    assert data["providers"][0]["truncated"] is truncated
+
+
+@pytest.mark.parametrize("output", [None, "not json", '{"sessions": null}'])
+@pytest.mark.parametrize("route", ["list", "transcript", "steer"])
+def test_existing_external_routes_handle_cli_discovery_failure(
+    client: FlaskClient, monkeypatch, route, output
+):
+    from gptme.server.external_sessions import CLIExternalSessionProvider
+
+    provider = CLIExternalSessionProvider()
+    monkeypatch.setattr(provider, "_run_cli", lambda *a, **kw: output)
+    _use_provider(monkeypatch, provider)
+    if route == "list":
+        response = client.get("/api/v2/external-sessions")
+    elif route == "transcript":
+        response = client.get("/api/v2/external-sessions/test-id")
+    else:
+        response = client.post(
+            "/api/v2/external-sessions/test-id/steer", json={"message": "hello"}
+        )
+    assert response.status_code == 503
+    assert response.get_json() == {"error": "external session discovery failed"}
 
 
 class _Clock:

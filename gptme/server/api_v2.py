@@ -1560,9 +1560,12 @@ def api_external_sessions():
         return flask.jsonify({"error": "days must be a positive integer"}), 400
     days = min(days, 365)
 
-    sessions = [
-        item.to_dict() for item in provider.list_sessions(limit=limit, days=days)
-    ]
+    try:
+        sessions = [
+            item.to_dict() for item in provider.list_sessions(limit=limit, days=days)
+        ]
+    except RuntimeError:
+        return flask.jsonify({"error": "external session discovery failed"}), 503
     return flask.jsonify({"sessions": sessions})
 
 
@@ -1720,7 +1723,7 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
                 provider_info["status"] = "error"
                 provider_info["reason"] = "; ".join(errors)
             # Either item or path budgets make counts lower bounds.
-            provider_info["truncated"] = freshness["truncated"] or len(external) >= cap
+            provider_info["truncated"] = freshness["truncated"]
         except Exception as e:
             logger.warning("External session discovery failed", exc_info=True)
             provider_info = {
@@ -1784,7 +1787,10 @@ def api_external_session(external_session_id: str):
     if provider is None:
         return flask.jsonify({"error": "external session provider unavailable"}), 503
 
-    session = provider.get_session(external_session_id, days=days)
+    try:
+        session = provider.get_session(external_session_id, days=days)
+    except RuntimeError:
+        return flask.jsonify({"error": "external session discovery failed"}), 503
     if session is None:
         return flask.jsonify(
             {"error": f"External session not found: {external_session_id}"}
@@ -1855,7 +1861,10 @@ def api_steer_external_session(external_session_id: str):
     if provider is None:
         return flask.jsonify({"error": "external session provider unavailable"}), 503
 
-    session = provider.get_session(external_session_id, days=days)
+    try:
+        session = provider.get_session(external_session_id, days=days)
+    except RuntimeError:
+        return flask.jsonify({"error": "external session discovery failed"}), 503
     if session is None:
         return flask.jsonify(
             {"error": f"External session not found: {external_session_id}"}
