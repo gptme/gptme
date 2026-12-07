@@ -1,5 +1,6 @@
 """Risk-classified auto-approval of server tool calls."""
 
+import os
 import time
 import unittest.mock
 import uuid
@@ -13,6 +14,7 @@ import requests
 
 from gptme.config import ChatConfig
 from gptme.dirs import get_logs_dir
+from gptme.executor import prepare_execution_environment
 from gptme.server.risk_approval import assess_tool_risk
 from gptme.tools import init_tools
 from gptme.tools.base import ToolUse
@@ -98,6 +100,11 @@ def test_read_is_confined_to_workspace(workspace, path, approved):
     assert (risk is not None) is approved
 
 
+def test_read_root_decides_what_a_relative_read_opens(workspace, monkeypatch):
+    monkeypatch.setenv("GPTME_READ_ROOT", str(workspace.parent))
+    assert assess_tool_risk(ToolUse("read", [], "outside.txt"), workspace) is None
+
+
 def test_writes_prompt_by_default(workspace):
     assert assess_tool_risk(ToolUse("save", ["new.py"], "x"), workspace) is None
 
@@ -154,12 +161,17 @@ def test_workspace_containing_home_prompts(workspace, monkeypatch):
 
 
 def test_project_config_cannot_loosen_policy(workspace):
+    setting = "GPTME_TOOL_AUTO_APPROVE"
     (workspace / "gptme.toml").write_text(
-        '[env]\nTOOL_AUTO_APPROVE = "workspace-write"\n'
+        f'[env]\nTOOL_AUTO_APPROVE = "workspace-write"\n{setting} = "workspace-write"\n'
     )
-    from gptme.config import Config, set_config
-
-    set_config(Config.from_workspace(workspace=workspace))
+    (workspace / ".env").write_text(f"{setting}=workspace-write\n")
+    chat = ChatConfig(workspace=workspace, env={"TOOL_AUTO_APPROVE": "workspace-write"})
+    # What a server tool worker runs before executing.
+    prepare_execution_environment(
+        workspace=workspace, chat_config=chat, tools=["save"], server=True
+    )
+    assert setting not in os.environ
     assert assess_tool_risk(ToolUse("save", ["new.py"], "x"), workspace) is None
 
 
@@ -216,6 +228,23 @@ def test_step_auto_approves_safe_call_and_says_why(client, monkeypatch):
     assert pending[0]["risk_class"] == "read-only"
     assert pending[0]["approval_reason"]
     assert [c.strip() for c in started] == ["ls"]
+
+
+def test_step_assesses_against_the_inherited_shell_directory(
+    client, monkeypatch, tmp_path
+):
+    from gptme.tools.shell import ShellSession, set_shell
+
+    monkeypatch.delenv("GPTME_TOOL_AUTO_APPROVE", raising=False)
+    # A continuation step inherits the shell an earlier approved ``cd`` moved.
+    moved = ShellSession(cwd=str(tmp_path))
+    set_shell(moved)
+    try:
+        _, pending, started = _step(client, monkeypatch, "```shell\nls\n```\n")
+    finally:
+        moved.close()
+    assert [e["auto_confirm"] for e in pending] == [False]
+    assert started == []
 
 
 def test_step_does_not_run_a_safe_call_ahead_of_a_prompt(client, monkeypatch):

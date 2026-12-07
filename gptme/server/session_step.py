@@ -2434,7 +2434,9 @@ def step(
 
                 turn_auto = session.auto_confirm_count > 0 or auto_confirm
                 risk = (
-                    assess_tool_risk(tooluse, workspace)
+                    # Continuations inherit the shell, so an earlier reply's
+                    # ``cd`` still applies.
+                    assess_tool_risk(tooluse, workspace, cwd=current_workspace())
                     if batch_auto and not (turn_auto or policy_auto)
                     else None
                 )

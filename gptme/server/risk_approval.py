@@ -136,13 +136,15 @@ def _may_hold_credentials(path: Path, root: Path) -> bool:
 
 
 def _assess_read(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | None:
-    from ..tools.read import _get_read_paths
+    from ..tools.read import _configured_read_root, _get_read_paths
 
     paths = _get_read_paths(tool_use.content, tool_use.args, tool_use.kwargs)
-    if not paths:
+    # GPTME_READ_ROOT, not the cwd, anchors relative reads when it is set.
+    read_root, error = _configured_read_root()
+    if not paths or error:
         return None
     for path in paths:
-        resolved = _resolve_in_root(path, root, cwd)
+        resolved = _resolve_in_root(path, root, read_root or cwd)
         if resolved is None or _may_hold_credentials(resolved, root):
             return None
     return RiskAssessment(RISK_READ_ONLY, "reads files in the workspace")
