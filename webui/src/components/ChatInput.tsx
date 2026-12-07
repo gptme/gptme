@@ -874,12 +874,10 @@ export const ChatInput: FC<Props> = ({
   const [hasExplicitModelSelection, setHasExplicitModelSelection] = useState(false);
   const [selectedModel, setSelectedModel] = useState('');
 
-  // Fallback model when no other default is available
   const fallbackModel = 'anthropic/claude-sonnet-4-6';
 
   const configuredModel = conversationModel || defaultModel || apiDefaultModel;
-  // A new chat inherits the server default. Leave it unknown until the server
-  // resolves it so neither the badge nor the effort picker guesses a model.
+  // Leave a new chat's server default unknown until it resolves.
   const effectiveModel = hasExplicitModelSelection
     ? selectedModel
     : configuredModel || (conversationId ? fallbackModel : undefined);
@@ -892,8 +890,7 @@ export const ChatInput: FC<Props> = ({
     (m) => m.id === effectiveModel
   )?.reasoning_effort_levels;
   const effortLevels = modelEffortLevels || [];
-  // Keep the draft for a known model, but do not show or submit an override
-  // for a new chat whose inherited model is unknown.
+  // Keep the draft, but omit overrides while a new chat's model is unknown.
   const requestedEffort =
     !conversationId && !effectiveModel
       ? undefined
@@ -904,8 +901,7 @@ export const ChatInput: FC<Props> = ({
         : chatConfig
           ? chatConfig.chat?.reasoning_effort || ''
           : undefined;
-  // An unresolved/failed config is not an explicit Default selection. Omit the
-  // override so admission retains the saved effort rather than resetting it.
+  // An unresolved config must not reset the saved effort.
   const effortIncompatible =
     modelEffortLevels !== undefined && !!requestedEffort && !effortLevels.includes(requestedEffort);
   const reasoningEffort = effortIncompatible ? '' : requestedEffort;
