@@ -139,7 +139,8 @@ def resolve_workspace_stores(workspace: str) -> WorkspaceStores:
         return WorkspaceStores(key, configured[key], "config")
     local = Path(key) / "tasks"
     if local.is_dir():
-        return WorkspaceStores(key, [(Path(key).name or "tasks", local)], "workspace")
+        name = (Path(key).name or "tasks").replace(":", "_")
+        return WorkspaceStores(key, [(name, local)], "workspace")
     return WorkspaceStores(key, [], "none")
 
 
@@ -298,7 +299,17 @@ def load_workspace_tasks(workspace: str, only_key: str | None = None) -> Workspa
             counts[store] = counts.get(store, 0) + 1
             if only_key is not None and f"{store}:{bare}" != only_key:
                 continue
-            data = _serialize(task, universe, store_names)
+            try:
+                data = _serialize(task, universe, store_names)
+            except Exception as e:
+                # Lazy archive dependencies can fail only during readiness.
+                # Report the affected task without hiding unrelated work.
+                result = next(r for r in results if r.name == store)
+                if result.load_errors is None:
+                    result.load_errors = []
+                result.load_errors.append({"path": str(task.path), "error": str(e)})
+                logger.warning("Failed to serialize gptodo task %s: %s", task.path, e)
+                continue
             tasks.append(data)
             raw[data["key"]] = task
         for r in results:

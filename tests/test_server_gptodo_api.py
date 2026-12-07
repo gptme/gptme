@@ -202,12 +202,44 @@ def test_malformed_dependency_does_not_hide_healthy_store(
     assert detail["body"]
 
 
+def test_malformed_archived_dependency_does_not_hide_other_tasks(client, project):
+    _task(project / "tasks", "bad", "todo", depends=["prep"])
+    _task(project / "tasks" / "archive", "prep", "done", depends=[7])
+    code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(project))
+    assert code == 200
+    assert data["state"] == "ok"
+    assert "project:ship-it" in {t["key"] for t in data["tasks"]}
+    assert "project:bad" not in {t["key"] for t in data["tasks"]}
+    assert data["stores"][0]["load_errors"][0]["path"].endswith("bad.md")
+    code, detail = _get(
+        client, "/api/v2/gptodo/task", workspace=str(project), key="project:ship-it"
+    )
+    assert code == 200
+    assert detail["body"]
+
+
+def test_colon_workspace_archived_dependency(client, tmp_path):
+    ws = tmp_path / "a:b"
+    _task(ws / "tasks", "ship", "todo", depends=["prep"])
+    _task(ws / "tasks" / "archive", "prep", "done")
+    code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(ws))
+    assert code == 200
+    assert data["tasks"][0]["key"] == "a_b:ship"
+    assert data["tasks"][0]["ready"] is True
+
+
 def test_unreadable_directory_is_not_empty(client, tmp_path):
     ws = tmp_path / "ws"
     store = ws / "tasks"
     store.mkdir(parents=True)
     store.chmod(0o111)
     try:
+        try:
+            list(store.iterdir())
+        except PermissionError:
+            pass
+        else:
+            pytest.skip("Process can enumerate execute-only directories")
         code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(ws))
         assert code == 200
         assert data["state"] == "error"
