@@ -113,6 +113,14 @@ jobs:
       with:
         ref: ${{ inputs.tag || github.ref }}
 
+    - name: Stamp development version
+      # Releases publish by tag only, so pyproject.toml on master keeps a stale
+      # version; give non-release builds the dev version of this commit.
+      # Release-tag checkouts are left as is. See scripts/stamp_dev_version.sh.
+      run: |
+        git fetch --force --tags --depth=1 origin
+        ./scripts/stamp_dev_version.sh
+
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@v4
       with:
@@ -315,6 +323,14 @@ jobs:
           sleep 5
         done
         sudo apt-get install -y python3-dev build-essential libffi-dev
+
+    - name: Stamp development version
+      # Releases publish by tag only, so pyproject.toml on master keeps a stale
+      # version; give non-release builds the dev version of this commit.
+      # Release-tag checkouts are left as is. See scripts/stamp_dev_version.sh.
+      run: |
+        git fetch --force --tags --depth=1 origin
+        ./scripts/stamp_dev_version.sh
 
     - name: Install dependencies
       run: uv sync --extra server --extra pyinstaller --frozen
