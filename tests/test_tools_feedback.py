@@ -186,6 +186,18 @@ class TestDraft:
         # Prose that only looks like a secret name stays readable.
         assert "max_tokens: 1024" in text
 
+    @pytest.mark.parametrize(
+        "home", ["/home/demo", "/home/demo.name", "C:\\Users\\demo"]
+    )
+    def test_home_redaction_preserves_similar_usernames(self, monkeypatch, home):
+        monkeypatch.setattr(Path, "home", lambda: home)
+        assert fb.redact(home) == "~"
+        assert fb.redact(f"{home}/project/x.py") == "~/project/x.py"
+        assert fb.redact(f"{home}\\project\\x.py") == "~\\project\\x.py"
+        for suffix in ("by", "2", ".backup"):
+            other = f"{home}{suffix}/project/x.py"
+            assert fb.redact(other) == other
+
     def test_version_after_submodule_import(self, monkeypatch):
         import gptme
         import gptme.__version__ as version_module
