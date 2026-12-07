@@ -111,6 +111,8 @@ function externalAvatarUrl(avatar: string | undefined): string | undefined {
 // Extract unique agents from conversation summaries
 export function extractAgentsFromConversations(conversations: ConversationSummary[]): Agent[] {
   const agentMap = new Map<string, Agent>();
+  // modified time of the conversation each agent's avatar came from: the most recent wins.
+  const avatarModified = new Map<string, number>();
 
   // Extract agent information from conversation summaries
   for (const conversation of conversations) {
@@ -135,9 +137,13 @@ export function extractAgentsFromConversations(conversations: ConversationSummar
       }
       if (conversation.agent_avatar) {
         existing.hasAvatar = true;
-        existing.avatarUrl ??= externalAvatarUrl(conversation.agent_avatar);
+        if (conversation.modified > (avatarModified.get(key) ?? -Infinity)) {
+          avatarModified.set(key, conversation.modified);
+          existing.avatarUrl = externalAvatarUrl(conversation.agent_avatar);
+        }
       }
     } else {
+      if (conversation.agent_avatar) avatarModified.set(key, conversation.modified);
       agentMap.set(key, {
         serverId: conversation.serverId,
         serverName: conversation.serverName,

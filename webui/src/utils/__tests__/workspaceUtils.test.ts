@@ -80,4 +80,34 @@ describe('agent avatars', () => {
       { path: '/agents/none', hasAvatar: false, avatarUrl: undefined },
     ]);
   });
+
+  it('takes the avatar from the most recent conversation, whichever order they arrive in', () => {
+    const older = {
+      id: 'old',
+      name: 'Old',
+      modified: 1,
+      agent_path: '/agents/bob',
+      agent_avatar: 'https://old.example.com/a.png',
+    };
+    const newer = {
+      id: 'new',
+      name: 'New',
+      modified: 2,
+      agent_path: '/agents/bob',
+      agent_avatar: 'avatar.png',
+    };
+    for (const order of [
+      [newer, older],
+      [older, newer],
+    ]) {
+      const [agent] = extractAgentsFromConversations(order);
+      expect(agent.hasAvatar).toBe(true);
+      expect(agent.avatarUrl).toBeUndefined();
+    }
+    const [agent] = extractAgentsFromConversations([
+      { ...newer, agent_avatar: 'https://new.example.com/b.png' },
+      older,
+    ]);
+    expect(agent.avatarUrl).toBe('https://new.example.com/b.png');
+  });
 });
