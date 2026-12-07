@@ -115,6 +115,8 @@ describe('underscore delimiters', () => {
     ['__see http://x.com/a_ now__ now', 'http://x.com/a_', '<strong>'],
     // The URL goes on after the underscores, and the opener is never closed.
     ['_see http://x.com/a__b now', 'http://x.com/a__b', '_'],
+    // Three underscores cannot close a lone italic token in this parser.
+    ['_see http://x.com/a___ now', 'http://x.com/a___', '_'],
     // Too long a run to be a closer.
     ['_see http://x.com/a____ now', 'http://x.com/a____', '_'],
   ])('handles underscores at the end of a raw URL: %j', (markdown, href, wrapper) => {

@@ -1253,7 +1253,13 @@ export function parser_write(p, chunk) {
           if (' ' === char || '\n' === char || '\\' === char) {
             const held = '_'.repeat(p.url_underscores);
             p.url_underscores = 0;
-            const closes = delimiter !== '' && held.length >= delimiter.length && held.length <= 3;
+            // A lone italic token cannot consume a triple closer; that path
+            // only closes italic nested inside strong underscore emphasis.
+            const closes =
+              delimiter !== '' &&
+              held.length >= delimiter.length &&
+              held.length <= 3 &&
+              (held.length !== 3 || delimiter === '__' || p.tokens[p.len - 2] === STRONG_UND);
             const url = closes ? p.pending.slice(0, -held.length) : p.pending;
             if (!closes) p.text += held;
             p.renderer.set_attr(p.renderer.data, HREF, url);
