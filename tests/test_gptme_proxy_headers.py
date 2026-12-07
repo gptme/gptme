@@ -126,6 +126,33 @@ def test_configured_proxy_messages_suffix_is_normalized(
     assert is_gptme_proxy_url(IN_CLUSTER_PROXY + "/", INSTANCE)
 
 
+def test_openai_init_preserves_proxy_identity_with_trailing_slash(
+    conversation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.config import get_config
+
+    monkeypatch.setenv("GPTME_INSTANCE_ID", INSTANCE)
+    monkeypatch.setenv("LLM_PROXY_URL", IN_CLUSTER_PROXY + "/")
+    monkeypatch.setenv("LLM_PROXY_API_KEY", "test-key")
+    monkeypatch.setitem(llm_openai.clients, "openai", MagicMock())
+    with patch.object(llm_openai, "_init_openai_client") as init_client:
+        llm_openai.init("openai", get_config())
+    base_url = init_client.call_args.kwargs["base_url"]
+    assert gptme_proxy_headers(base_url) == {
+        CONVERSATION_ID_HEADER: conversation,
+        INSTANCE_ID_HEADER: INSTANCE,
+    }
+    import openai
+
+    client = openai.OpenAI(api_key="test-key", base_url=base_url)
+    llm_openai._is_proxy.cache_clear()
+    try:
+        assert llm_openai._is_proxy(client)
+    finally:
+        llm_openai._is_proxy.cache_clear()
+        client.close()
+
+
 @pytest.mark.parametrize("proxy_url", ["", "http://[invalid", "http://localhost:4000"])
 def test_unconfigured_or_non_messages_proxy_does_not_match(
     proxy_url: str, monkeypatch: pytest.MonkeyPatch
