@@ -503,11 +503,12 @@ def execute_feedback(
     approved = ask_user_approval(preview)
     if approved is None:
         url = github_issue_url(report)
+        path = _write_local_copy(report, "github_url", "link_created")
         yield Message(
             "system",
             "feedback: there is no way to ask the user for approval here, so "
             "nothing was sent. The user can file it themselves on GitHub:\n"
-            f"{url}",
+            f"{url}\n(local copy: {path})",
         )
         return
     if not approved:

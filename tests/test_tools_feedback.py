@@ -324,7 +324,28 @@ class TestPostHogSink:
         assert "declined" not in out
         assert "github.com/gptme/gptme/issues/new" in out
 
-    @pytest.mark.parametrize("mode", ["github", "sent", "send_failed"])
+    @pytest.mark.parametrize("channel", ["none", "fallthrough", "server_unavailable"])
+    def test_unavailable_approval_keeps_local_copy(
+        self, channel, posts, posthog, monkeypatch, tmp_path
+    ):
+        monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+        if channel != "none":
+            response = (
+                ElicitationResponse(cancelled=True, unavailable=True)
+                if channel == "server_unavailable"
+                else None
+            )
+            register_hook("unavailable", HookType.ELICIT, lambda request: response)
+        out = run()
+        assert not posts
+        assert "declined" not in out
+        assert "github.com/gptme/gptme/issues/new" in out
+        (entry,) = local_copies(tmp_path)
+        assert (entry["sink"], entry["status"]) == ("github_url", "link_created")
+        assert entry["title"] == "patch fails on CRLF files"
+        assert "local copy:" in out
+
+    @pytest.mark.parametrize("mode", ["github", "sent", "send_failed", "unavailable"])
     def test_local_copy_failure_preserves_delivery_status(
         self, mode, posts, monkeypatch
     ):
@@ -336,7 +357,10 @@ class TestPostHogSink:
         monkeypatch.setattr(gptme.dirs, "get_data_dir", no_data_dir)
         if mode != "github":
             monkeypatch.setenv("GPTME_FEEDBACK_POSTHOG_KEY", PHC_KEY)
-            answer_elicitation("yes")
+            if mode == "unavailable":
+                monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+            else:
+                answer_elicitation("yes")
         if mode == "send_failed":
             monkeypatch.setattr("requests.post", lambda *a, **k: FakeResponse(500))
         out = run()
