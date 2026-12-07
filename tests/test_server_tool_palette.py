@@ -326,6 +326,7 @@ def test_generation_publishes_actual_selected_tools(
     from gptme.config import ChatConfig
     from gptme.dirs import get_logs_dir
     from gptme.server.session_step import step
+    from gptme.server.tool_palette import capture_tool_palette, config_revision
     from gptme.tools import _set_available_tools_cache, clear_tools
 
     monkeypatch.chdir(tmp_path)
@@ -354,8 +355,10 @@ def test_generation_publishes_actual_selected_tools(
     _set_available_tools_cache([mcp])
     passed: list[str] = []
     if capture_error:
-        # A snapshot from an earlier generation must not outlive a failed one.
-        session.tool_palette = {"observed_at": "earlier"}
+        sibling = SessionManager.create_session(conv_id)
+        earlier = capture_tool_palette("earlier", "tool", config_revision(logdir))
+        sibling.tool_palette = earlier
+        session.tool_palette = earlier
 
         def broken(*args, **kwargs):
             raise RuntimeError("Tool could not be serialized")
@@ -370,7 +373,6 @@ def test_generation_publishes_actual_selected_tools(
     def provider(messages, model, tools, **kwargs):
         passed.extend(tool.name for tool in tools)
         if capture_error:
-            assert session.tool_palette is None
             return iter(["Done."]) if stream else ("Done.", None)
         assert session.tool_palette is not None
         exposed = [
@@ -405,7 +407,13 @@ def test_generation_publishes_actual_selected_tools(
     assert passed == ([mcp.name] if enabled else [])
     palette = client.get(f"/api/v2/conversations/{conv_id}/tools").get_json()
     if capture_error:
-        assert palette["state"] == "not_initialized"
+        assert palette["state"] == "unavailable"
+        assert palette["reason"] == "Could not observe tools for the last generation."
+        assert palette["tools"] == []
+        SessionManager.remove_session(session.id)
+        after_removal = client.get(f"/api/v2/conversations/{conv_id}/tools").get_json()
+        assert after_removal["state"] == "not_initialized"
+        assert after_removal["tools"] == []
         return
     assert palette["state"] == ("stale" if fingerprint_error else "last_generation")
     assert palette["model"] == "mock/model"

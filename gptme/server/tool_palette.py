@@ -173,6 +173,8 @@ def conversation_tool_palette(conversation_id: str) -> dict[str, Any] | None:
             "tool_format": None,
         }
     latest = max(snapshots, key=lambda snapshot: snapshot["observed_at"])
+    if latest.get("state") == "unavailable":
+        return {**base, **latest}
     return {
         **base,
         **{key: value for key, value in latest.items() if key != "config_revision"},

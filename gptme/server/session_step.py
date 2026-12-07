@@ -2188,15 +2188,33 @@ def step(
                 palette = capture_tool_palette(
                     model, tool_format, palette_revision, tools
                 )
-            except Exception:
-                # Observational metadata must not fail a generation. Drop the
-                # old snapshot so it is not attributed to this one.
-                logger.warning("Could not capture tool palette", exc_info=True)
-                palette = None
-            with session.step_lock:
-                if not retry_allowed():
-                    raise InterruptedError("Step no longer owns generation")
-                session.tool_palette = palette
+            except Exception as exc:
+                # The last generation can proceed without an observation.
+                logger.warning(
+                    "Could not capture tool palette (%s)", type(exc).__name__
+                )
+                palette = {
+                    "state": "unavailable",
+                    "reason": "Could not observe tools for the last generation.",
+                    "tools": [],
+                    "observed_at": datetime.now(timezone.utc).isoformat(),
+                    "model": None,
+                    "tool_format": None,
+                }
+            with SessionManager.conversation_lock(conversation_id):
+                with session.step_lock:
+                    if not retry_allowed():
+                        raise InterruptedError("Step no longer owns generation")
+                    session.tool_palette = palette
+                if palette.get("state") == "unavailable":
+                    # Clearing sibling observations prevents an earlier palette
+                    # from reappearing if the failed session is later evicted.
+                    for sibling in SessionManager.get_sessions_for_conversation(
+                        conversation_id
+                    ):
+                        if sibling is not session:
+                            with sibling.step_lock:
+                                sibling.tool_palette = None
 
             try:
                 if stream:
