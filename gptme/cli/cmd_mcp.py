@@ -498,18 +498,21 @@ def mcp_remove(name: str) -> None:
     """Remove an MCP server from your user config, with its stored secrets."""
     from ..mcp.oauth import token_storage_path
 
-    config = Config.from_workspace(Path.cwd())
-    user_mcp = config.user.mcp
-    server = (
-        next((s for s in user_mcp.servers if s.name == name), None)
-        if user_mcp
-        else None
-    )
+    # Use add's outer lock through credential deletion, so a replacement cannot
+    # be added in the gap and then lose its newly saved secrets (or OAuth token).
+    with user_config._config_write_lock(user_config.config_path):
+        config = Config.from_workspace(Path.cwd())
+        user_mcp = config.user.mcp
+        server = (
+            next((s for s in user_mcp.servers if s.name == name), None)
+            if user_mcp
+            else None
+        )
 
-    changed = remove_mcp_server(name)
-    forgot = delete_stored_mcp_secrets(name)
-    if server is not None and server.url and changed:
-        token_storage_path(name, server.url).unlink(missing_ok=True)
+        changed = remove_mcp_server(name)
+        forgot = delete_stored_mcp_secrets(name)
+        if server is not None and server.url and changed:
+            token_storage_path(name, server.url).unlink(missing_ok=True)
     for path in changed:
         click.echo(f"✅ Removed {name!r} from {path_with_tilde(path)}")
     if forgot:

@@ -509,6 +509,9 @@ def test_doctor_does_not_forward_headers_on_redirect(code):
                 self.send_response(200)
             self.end_headers()
 
+        # Some supported Python versions turn a redirected HEAD into a GET.
+        do_GET = do_HEAD
+
         def log_message(self, *args):
             pass
 
@@ -604,3 +607,52 @@ def test_registry_argument_refusal_escapes_terminal_controls(home, monkeypatch):
     assert "\r" not in result.output
     assert "\u202e" not in result.output
     assert servers(home) == []
+
+
+def test_remove_cannot_delete_concurrent_replacement_credentials(
+    home, connections, monkeypatch
+):
+    from threading import Event
+
+    from gptme.config import user
+    from gptme.mcp.connectors import secret_destination
+
+    run("add", "--from-url", "https://example.com/mcp", input="y\n")
+    replacement = {"name": "example", "url": "https://new.example/mcp"}
+    started = Event()
+    remove = user.remove_mcp_server
+
+    def add_replacement():
+        started.set()
+        with user._config_write_lock(user.config_path):
+            set_stored_mcp_secrets(
+                "example", secret_destination(replacement), {"Authorization": "new"}, {}
+            )
+            user.add_mcp_server(replacement, enable=True)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        futures = []
+
+        def interleaved_remove(name):
+            changed = remove(name)
+            future = pool.submit(add_replacement)
+            futures.append(future)
+            assert started.wait(5)
+            # Without the outer remove lock, let add finish in the gap between
+            # removing config and deleting credentials. With it, add must wait.
+            from concurrent.futures import TimeoutError
+
+            try:
+                future.result(timeout=0.2)
+            except TimeoutError:
+                pass
+            return changed
+
+        monkeypatch.setattr("gptme.cli.cmd_mcp.remove_mcp_server", interleaved_remove)
+        CliRunner().invoke(mcp, ["remove", "example"])
+        futures[0].result(timeout=5)
+
+    stored = get_stored_mcp_secrets("example")
+    assert stored is not None
+    assert stored[1] == {"Authorization": "new"}
+    assert servers(home) == [replacement]
