@@ -410,15 +410,8 @@ def ask_user_approval(preview: str) -> bool | None:
     allowlists and saved session approval policies only answer tool
     confirmations, so they can never approve sending feedback.
     """
-    import sys
-
-    from ..hooks import get_hooks
     from ..hooks.elicitation import ElicitationRequest, elicit
 
-    if not sys.stdin.isatty() and not any(
-        h.enabled for h in get_hooks(HookType.ELICIT)
-    ):
-        return None
     response = elicit(
         ElicitationRequest(
             type="confirmation",
@@ -427,6 +420,8 @@ def ask_user_approval(preview: str) -> bool | None:
             default=False,
         )
     )
+    if response.unavailable:
+        return None
     if response.cancelled:
         # A person's Cancel/Ctrl+C is a refusal, never an invitation to re-offer.
         return False

@@ -119,12 +119,15 @@ class ElicitationResponse:
         values: For ``multi_choice``, list of selected options. None otherwise.
         cancelled: True if the user cancelled (e.g. Ctrl+C).
         sensitive: Whether the value should be kept out of LLM context.
+        unavailable: No backend handled the request and no terminal was available.
+                     Distinguishes lack of a channel from a person's cancellation.
     """
 
     value: str | None = None
     values: list[str] | None = None
     cancelled: bool = False
     sensitive: bool = False
+    unavailable: bool = False
 
     @classmethod
     def cancel(cls) -> "ElicitationResponse":
@@ -510,7 +513,7 @@ def elicit(request: ElicitationRequest) -> ElicitationResponse:
 
     # Non-interactive environment with no hook
     logger.warning("No elicitation hook and non-interactive stdin - cancelling")
-    return ElicitationResponse.cancel()
+    return ElicitationResponse(cancelled=True, unavailable=True)
 
 
 def register_cli_elicitation_hook() -> None:

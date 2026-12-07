@@ -304,6 +304,14 @@ class TestPostHogSink:
         assert "nothing was sent" in out
         assert "github.com/gptme/gptme/issues/new" in out
 
+    def test_fallthrough_hook_is_not_a_human_refusal(self, posts, posthog, monkeypatch):
+        monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+        register_hook("unavailable", HookType.ELICIT, lambda request: None)
+        out = run()
+        assert not posts
+        assert "declined" not in out
+        assert "github.com/gptme/gptme/issues/new" in out
+
     @pytest.mark.parametrize("mode", ["github", "sent", "send_failed"])
     def test_local_copy_failure_preserves_delivery_status(
         self, mode, posts, monkeypatch
