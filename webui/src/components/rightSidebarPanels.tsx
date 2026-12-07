@@ -71,7 +71,9 @@ export const rightSidebarPanels: RightSidebarPanelDefinition[] = [
     id: 'functions',
     label: 'Functions',
     icon: Cpu,
-    render: () => <FunctionBrowserPanel />,
+    render: ({ conversationId, serverId }) => (
+      <FunctionBrowserPanel conversationId={conversationId} serverId={serverId} />
+    ),
   },
   {
     id: 'tools',

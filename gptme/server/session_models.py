@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ..hooks import HookType, trigger_hook
 from ..lessons.skill_events import SkillPhase, record_skill_phase
@@ -164,6 +164,9 @@ class ConversationSession(BaseSession):
 
     # Server-specific fields (all have defaults, required for dataclass inheritance)
     generating: bool = False
+    # Plain serialized metadata from the generation worker, replaced atomically
+    # under step_lock. Request threads must not introspect their own toolchain.
+    tool_palette: dict[str, Any] | None = field(default=None, repr=False)
     generating_since: datetime | None = (
         None  # When generation started (for stuck detection)
     )

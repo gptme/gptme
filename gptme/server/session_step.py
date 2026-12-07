@@ -1840,8 +1840,11 @@ def step(
     """
 
     # Load chat config and prepare execution environment
+    from .tool_palette import capture_tool_palette, config_revision
+
     logdir = get_logs_dir() / conversation_id
     chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+    palette_revision = config_revision(logdir)
     effective_max_tokens = (
         max_tokens if max_tokens is not None else chat_config.max_tokens
     )
@@ -2173,6 +2176,14 @@ def step(
             # paid request if interrupt/replacement revoked us while they ran.
             if not retry_allowed():
                 raise InterruptedError("Step no longer owns generation")
+
+            # Capture only worker-local, already-initialized tools. In particular,
+            # never rediscover MCP servers from an HTTP introspection request.
+            palette = capture_tool_palette(model, tool_format, palette_revision, tools)
+            with session.step_lock:
+                if not retry_allowed():
+                    raise InterruptedError("Step no longer owns generation")
+                session.tool_palette = palette
 
             try:
                 if stream:
