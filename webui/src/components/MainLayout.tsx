@@ -419,26 +419,37 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   // navigation (no serverId yet) carry no session marker.
   const { settings } = useSettings();
   const [focusedSplitPane, setFocusedSplitPane] = useState<0 | 1>(0);
+  const activeServerId = use$(serverRegistry$.activeServerId);
   useEffect(() => {
     // A new split always starts attributed to the left pane.
     if (!splitIds) setFocusedSplitPane(0);
   }, [splitIds]);
   const windowTitle = useMemo(() => {
     let titleConversation: ConversationSummary | undefined;
+    // The server whose copy of the conversation is actually rendered: the same
+    // choice ConversationContent receives below (split panes ignore the
+    // summary owner and load from the URL server or the active server).
+    let titleServerId: string | undefined;
     let fallbackTitle: string | undefined;
     if (currentSection === 'chat' && !externalParam) {
-      titleConversation = splitIds
-        ? getSelectedConversationSummary(splitIds[focusedSplitPane])
-        : currentConversation;
+      if (splitIds) {
+        titleConversation = getSelectedConversationSummary(splitIds[focusedSplitPane]);
+        titleServerId = titleConversation.serverId
+          ? serverParam || activeServerId || undefined
+          : undefined;
+      } else {
+        titleConversation = currentConversation;
+        titleServerId = serverParam || currentConversation?.serverId;
+      }
     } else if (currentSection === 'tasks' && selectedTask) {
       fallbackTitle = `Task: ${selectedTask.content.substring(0, 50)}...`;
     }
     let session: WindowSessionDescriptor | null = null;
-    if (titleConversation?.serverId) {
+    if (titleConversation?.serverId && titleServerId) {
       session = {
         harness: 'gptme',
         sessionId: titleConversation.id,
-        serverId: titleConversation.serverId,
+        serverId: titleServerId,
         title: titleConversation.name,
       };
     } else if (titleConversation) {
@@ -449,6 +460,8 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   }, [
     currentSection,
     externalParam,
+    serverParam,
+    activeServerId,
     splitIds,
     focusedSplitPane,
     getSelectedConversationSummary,

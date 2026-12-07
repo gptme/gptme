@@ -90,7 +90,8 @@ function sanitizeTitle(title: string): string {
  *
  * `session` is the viewed session (null on Tasks, Agents and other non-session
  * views, and while navigation is unresolved). `fallbackTitle` is a non-session
- * label such as a task name; it never carries a marker.
+ * label such as a task name; it never carries a marker and is only shown in
+ * modes that allow human-readable titles ('title' and 'title-id').
  */
 export function formatWindowTitle(
   mode: WindowTitleMode,
@@ -99,6 +100,8 @@ export function formatWindowTitle(
 ): string {
   if (mode === 'app') return APP_TITLE;
   if (!session) {
+    // 'id' promises no human-readable text, so non-session labels are dropped too.
+    if (mode === 'id') return APP_TITLE;
     const fallback = fallbackTitle ? sanitizeTitle(fallbackTitle) : '';
     return fallback ? `${APP_TITLE} - ${fallback}` : APP_TITLE;
   }

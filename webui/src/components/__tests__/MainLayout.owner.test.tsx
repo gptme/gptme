@@ -235,6 +235,23 @@ describe('MainLayout right sidebar owner threading', () => {
       );
     });
 
+    it('names the server the conversation is loaded from, not the summary owner', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+      renderLayout(`/chat/conv-1?server=${SECONDARY_SERVER_ID}`);
+      await waitFor(() =>
+        expect(document.title).toBe(
+          `gptme [gptme-session:v1 harness=gptme id=conv-1 server=${SECONDARY_SERVER_ID}]`
+        )
+      );
+    });
+
+    it('never shows a human-readable label in id mode on non-session views', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+      document.title = 'stale';
+      renderLayout('/agents', '');
+      await waitFor(() => expect(document.title).toBe('gptme'));
+    });
+
     it('drops the session marker on non-session views and on unmount', async () => {
       localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'title-id' }));
       const { unmount } = renderLayout('/chat/conv-1');
@@ -242,6 +259,7 @@ describe('MainLayout right sidebar owner threading', () => {
       unmount();
       expect(document.title).toBe('gptme');
 
+      document.title = 'stale';
       renderLayout('/agents', '');
       await waitFor(() => expect(document.title).toBe('gptme'));
     });

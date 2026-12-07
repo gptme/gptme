@@ -89,6 +89,8 @@ describe('formatWindowTitle', () => {
 
   it('non-session views get no marker in any mode', () => {
     expect(formatWindowTitle('id', null)).toBe('gptme');
+    // 'id' mode never shows human-readable labels, even for non-session views.
+    expect(formatWindowTitle('id', null, 'Task: private prompt')).toBe('gptme');
     expect(formatWindowTitle('title-id', null, 'Task: deploy')).toBe('gptme - Task: deploy');
   });
 
