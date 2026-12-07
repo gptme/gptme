@@ -34,7 +34,7 @@ from ..hooks.confirm import ConfirmationResult
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..logmanager import LogManager, prepare_messages
 from ..message import Message, MessageMetadata
-from ..prompt_queue import drain_steer_prompts
+from ..prompt_queue import drain_steer_prompts, get_prompt_queue_path
 from ..telemetry import trace_function
 from ..tools import ToolUse, get_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
@@ -510,6 +510,8 @@ def _keep_steer_prompts(
     callers still have a reservation to release.
     """
     try:
+        if not get_prompt_queue_path(get_logs_dir() / conversation_id).exists():
+            return False
         manager = LogManager.load(conversation_id, branch=branch, lock=False)
         before = len(manager.log.messages)
         _append_steer_prompts(manager, session)
@@ -2759,6 +2761,7 @@ def _drain_pending_tool_continuations(conversation_id: str) -> bool:
                 target.step_seq += 1
                 continuation_seq = target.step_seq
                 target.generating = True
+                target.generating_branch = candidate.branch
                 target.generating_since = datetime.now(tz=timezone.utc)
                 selected = candidate
                 break
@@ -3287,6 +3290,7 @@ def start_tool_execution(
                         session.step_seq += 1
                         continuation_seq = session.step_seq
                         session.generating = True
+                        session.generating_branch = branch
                         session.generating_since = datetime.now(tz=timezone.utc)
                         # Any queued continuation for this same branch is
                         # superseded by the continuation starting now.
@@ -3504,6 +3508,7 @@ def _start_step_thread(
                 # Requires conversation_lock, which this block holds.
                 superseded = _discard_pending_approvals(conversation_id)
             session.generating = True
+            session.generating_branch = branch
             session.generating_since = datetime.now(tz=timezone.utc)
             SessionManager.clear_pending_continuations(conversation_id, branch=branch)
             # Claim a fresh epoch under the lock, like every other reservation

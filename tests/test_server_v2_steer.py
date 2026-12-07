@@ -15,7 +15,12 @@ def _url(port: int, conversation_id: str, suffix: str = "") -> str:
 
 
 def _run_turn(
-    setup_conversation, auth_headers, replies, during_first_reply, step_status=200
+    setup_conversation,
+    auth_headers,
+    replies,
+    during_first_reply,
+    step_status=200,
+    branch="main",
 ):
     """Run a turn, calling ``during_first_reply`` while the model streams.
 
@@ -51,14 +56,21 @@ def _run_turn(
                 "session_id": session_id,
                 "model": "openai/mock-model",
                 "auto_confirm": True,
+                "branch": branch,
             },
             headers=auth_headers,
         )
-        assert response.status_code == step_status
+        # /step returns 200 if setup outlasts its startup-error polling window;
+        # the failed-turn test below checks the eventual persisted failure.
+        assert response.status_code in (
+            {200, 500} if step_status == 500 else {step_status}
+        )
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             data = requests.get(
-                _url(port, conversation_id), headers=auth_headers
+                _url(port, conversation_id),
+                params={"branch": branch},
+                headers=auth_headers,
             ).json()
             replied = sum(m["role"] == "assistant" for m in data["log"])
             failed = any(m["content"].startswith("Error") for m in data["log"])
@@ -163,6 +175,29 @@ def test_interrupt_keeps_undelivered_steer_in_history(setup_conversation, auth_h
 
 @pytest.mark.slow
 @pytest.mark.timeout(30)
+def test_steer_rejected_for_non_main_turn(setup_conversation, auth_headers):
+    from gptme.logmanager import LogManager
+
+    _, conversation_id, _ = setup_conversation
+    manager = LogManager.load(conversation_id, lock=False)
+    manager.branch("other")
+    manager.write()
+    statuses = []
+    _run_turn(
+        setup_conversation,
+        auth_headers,
+        ["Other branch answer."],
+        lambda: statuses.append(
+            _steer(setup_conversation, auth_headers, "main only").status_code
+        ),
+        branch="other",
+    )
+    assert statuses == [409]
+    assert not drain_steer_prompts(manager.logdir)
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
 def test_steer_rejected_without_a_running_turn(setup_conversation, auth_headers):
     assert _steer(setup_conversation, auth_headers, "hello").status_code == 409
     assert _steer(setup_conversation, auth_headers, "  ").status_code == 400
@@ -182,7 +217,9 @@ def test_failed_turn_keeps_steer_without_replying(setup_conversation, auth_heade
     )
 
     assert len(calls) == 1
-    assert ("user", "also do this") in _log(setup_conversation, auth_headers)
+    log = _log(setup_conversation, auth_headers)
+    assert ("user", "also do this") in log
+    assert any(role == "system" and "provider down" in content for role, content in log)
 
 
 @pytest.mark.slow

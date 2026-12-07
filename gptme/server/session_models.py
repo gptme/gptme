@@ -169,6 +169,8 @@ class ConversationSession(BaseSession):
 
     # Server-specific fields (all have defaults, required for dataclass inheritance)
     generating: bool = False
+    # Branch of the current generation reservation; None until one is admitted.
+    generating_branch: str | None = None
     # Plain serialized metadata from the generation worker, replaced atomically
     # under step_lock. Request threads must not introspect their own toolchain.
     tool_palette: dict[str, Any] | None = field(default=None, repr=False)
@@ -832,6 +834,7 @@ class SessionManager:
                 session.step_seq += 1
                 step_seq = session.step_seq
                 session.generating = True
+                session.generating_branch = branch
                 session.generating_since = datetime.now(tz=timezone.utc)
                 session.interrupted = False
         return cls._dispatch_reserved_step(
@@ -985,6 +988,7 @@ class SessionManager:
                     session.step_seq += 1
                     step_seq = session.step_seq
                     session.generating = True
+                    session.generating_branch = branch
                     session.generating_since = datetime.now(tz=timezone.utc)
                     if session.writer_manager is None:
                         session.writer_manager = manager

@@ -1385,7 +1385,10 @@ export function useConversation(conversationId: string, serverId?: string) {
     } catch (error) {
       removePendingSteer(conversationId, message);
       // Rejected before queueing: no running turn, a command, or an older server.
-      if (ApiClientError.isApiError(error) && [400, 404, 405, 409].includes(error.status ?? 0)) {
+      if (
+        ApiClientError.isApiError(error) &&
+        [400, 401, 403, 404, 405, 409].includes(error.status ?? 0)
+      ) {
         return false;
       }
       throw error;

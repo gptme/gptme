@@ -3196,10 +3196,18 @@ def api_conversation_steer(conversation_id: str):
                 404,
             )
         sessions = SessionManager.get_sessions_for_conversation(conversation_id)
-        busy = (
-            SessionManager.conversation_generating(conversation_id)
-            or SessionManager.conversation_executing_current_tools(conversation_id)
-            or any(session.pending_tools for session in sessions)
+        # The WebUI steers main only. Conversation-wide busy state can belong
+        # to a different branch, which will never drain main's steer queue.
+        busy = any(
+            (session.generating and session.generating_branch == "main")
+            or any(tool.branch == "main" for tool in session.pending_tools.values())
+            or any(
+                session._executing_tool_branches.get(tool_id) == "main"
+                and session._executing_tool_epochs.get(tool_id, session.step_seq)
+                == session.step_seq
+                for tool_id in session._executing_tools
+            )
+            for session in sessions
         )
         # ACP sessions run their own loop, which never reads the steer queue.
         if not busy or any(session.use_acp for session in sessions):

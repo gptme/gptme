@@ -763,6 +763,7 @@ def api_conversation_step(conversation_id: str):
         # Only now that the request is valid: a rejected step keeps approvals.
         superseded = _discard_pending_approvals(conversation_id)
         session.generating = True
+        session.generating_branch = branch
         session.generating_since = datetime.now(tz=timezone.utc)
         # Claim a new generation epoch before dispatch. If later setup fails,
         # finally rolls it back so an existing worker retains its ownership.
@@ -1219,6 +1220,7 @@ def api_conversation_tool_confirm(conversation_id: str):
                 # generating until the stuck sweep.
                 session.interrupted = False
                 session.generating = True
+                session.generating_branch = current_tool.branch
                 session.generating_since = datetime.now(tz=timezone.utc)
                 # A peer wake may have promoted this session to the conversation
                 # writer. Pin it before unlocking, as request_peer_wake does, so a
@@ -1486,6 +1488,7 @@ def api_conversation_rerun(conversation_id: str):
         # _start_step_thread (reserved=True) when it starts the continuation, or
         # releases it itself if the continuation is not needed.
         if first_auto_id is not None:
+            session.generating_branch = "main"
             session.generating = True
             session.generating_since = datetime.now(tz=timezone.utc)
             start_tool_execution(
