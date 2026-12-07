@@ -5,6 +5,7 @@ import {
   type ServerConfig,
   type ServerRegistry,
 } from '@/types/servers';
+import { isImplicitLocalServer } from '@/utils/localServer';
 
 const STORAGE_KEY = 'gptme_servers';
 
@@ -372,7 +373,9 @@ export function setActiveServer(id: string): void {
 
 export function getConnectedServers(): ServerConfig[] {
   const registry = serverRegistry$.get();
-  return registry.servers.filter((s) => registry.connectedServerIds.includes(s.id));
+  return registry.servers.filter(
+    (s) => registry.connectedServerIds.includes(s.id) && !isImplicitLocalServer(s)
+  );
 }
 
 export function isServerConnected(id: string): boolean {
@@ -409,6 +412,17 @@ export function addServer(
   // Check for duplicate URL
   const normalized = normalizeUrl(config.baseUrl);
   const duplicate = registry.servers.find((s) => normalizeUrl(s.baseUrl) === normalized);
+  if (duplicate && isImplicitLocalServer(duplicate)) {
+    // The user cannot see this entry, so adding its URL claims it as their own.
+    const claimed: ServerConfig = {
+      ...duplicate,
+      ...config,
+      isPreset: false,
+      lastUsedAt: Date.now(),
+    };
+    serverRegistry$.servers[registry.servers.indexOf(duplicate)].set(claimed);
+    return claimed;
+  }
   if (duplicate) {
     throw new Error(`A server with URL "${config.baseUrl}" already exists: "${duplicate.name}"`);
   }

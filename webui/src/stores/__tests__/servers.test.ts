@@ -1,5 +1,5 @@
 import { describe, it, expect } from '@jest/globals';
-import type { ServerRegistry } from '@/types/servers';
+import { DEFAULT_SERVER_CONFIG, type ServerRegistry } from '@/types/servers';
 import {
   deriveServerName,
   probeSameOriginServer,
@@ -8,7 +8,18 @@ import {
   migrateCloudPreset,
   migrateTauriOriginPreset,
   retargetPresetLocalToBundledOrigin,
+  addServer,
+  getConnectedServers,
+  serverRegistry$,
 } from '../servers';
+
+let mockIsEmbeddedMode = false;
+jest.mock('@/utils/viteEnv', () => ({
+  isViteDev: false,
+  get isEmbeddedMode() {
+    return mockIsEmbeddedMode;
+  },
+}));
 
 describe('same-origin discovery', () => {
   const mockFetch = jest.fn();
@@ -370,5 +381,41 @@ describe('migrateTauriOriginPreset', () => {
     migrateTauriOriginPreset(registry);
     expect(registry.servers[0].baseUrl).toBe('http://127.0.0.1:5799');
     expect(registry.servers[1].baseUrl).toBe('tauri://localhost');
+  });
+});
+
+describe('implicit Local preset', () => {
+  const explicit = {
+    name: 'My laptop',
+    baseUrl: 'http://127.0.0.1:5700',
+    authToken: null,
+    useAuthToken: false,
+  };
+
+  beforeEach(() => {
+    serverRegistry$.set({
+      servers: [{ ...DEFAULT_SERVER_CONFIG, id: 'local', createdAt: 0, lastUsedAt: 0 }],
+      activeServerId: 'local',
+      connectedServerIds: ['local'],
+    });
+  });
+  afterEach(() => {
+    mockIsEmbeddedMode = false;
+  });
+
+  it('is claimed when a hosted user adds its URL explicitly', () => {
+    mockIsEmbeddedMode = true;
+    expect(getConnectedServers()).toEqual([]);
+
+    const server = addServer(explicit);
+
+    expect(server).toMatchObject({ id: 'local', name: 'My laptop', isPreset: false });
+    expect(serverRegistry$.get().servers).toEqual([server]);
+    expect(getConnectedServers()).toEqual([server]);
+  });
+
+  it('stays a duplicate outside embedded mode', () => {
+    expect(getConnectedServers()).toHaveLength(1);
+    expect(() => addServer(explicit)).toThrow('already exists');
   });
 });

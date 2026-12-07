@@ -25,24 +25,10 @@ import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { use$ } from '@legendapp/state/react';
 import { serverRegistry$, addServer, connectServer, disconnectServer } from '@/stores/servers';
 import { getClientForServer } from '@/stores/serverClients';
-import { PRESET_LOCAL } from '@/types/servers';
+import { isDefaultPreset, isImplicitLocalServer } from '@/utils/localServer';
 import { settingsModal$ } from './SettingsModal';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
-
-/** In embedded/hosted mode, a server is considered "user-configured" only if
- *  it is not the default preset (i.e. the user explicitly changed something).
- *  The auto-created Local preset at the default URL is invisible in hosted mode.
- *  Normalizes both `localhost` and `127.0.0.1` to treat them as equivalent. */
-export function isDefaultPreset(server: { isPreset?: boolean; baseUrl: string }): boolean {
-  if (server.isPreset !== true) return false;
-  const normalize = (url: string) =>
-    url
-      .toLowerCase()
-      .replace(/\/+$/, '')
-      .replace(/\blocalhost\b/g, '127.0.0.1');
-  return normalize(server.baseUrl) === normalize(PRESET_LOCAL.baseUrl);
-}
 
 /** Check actual connectivity for a server via its client in the pool. */
 function useServerConnected(serverId: string): boolean {
@@ -65,6 +51,8 @@ const ServerDot: FC<{ serverId: string; className?: string }> = ({ serverId, cla
   );
 };
 
+export { isDefaultPreset };
+
 export const ServerSelector: FC = () => {
   const { switchServer, isConnected$, isConnecting$, isAutoConnecting$, stopAutoConnect } =
     useApi();
@@ -86,10 +74,8 @@ export const ServerSelector: FC = () => {
 
   // In embedded/hosted mode, hide the auto-created Local preset so users
   // don't see a permanently-disconnected "Local" entry in the server list.
-  // User-configured presets (changed URL) and all non-preset servers remain visible.
-  const visibleServers = isEmbedded
-    ? registry.servers.filter((s) => !isDefaultPreset(s))
-    : registry.servers;
+  // User-configured presets (changed URL or token) and all non-preset servers remain visible.
+  const visibleServers = registry.servers.filter((s) => !isImplicitLocalServer(s, isEmbedded));
 
   // If the stored active server is hidden (filtered out in embedded mode), fall back
   // to the first visible server for trigger display so the button never shows a
