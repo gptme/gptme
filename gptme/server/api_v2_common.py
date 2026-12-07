@@ -77,13 +77,23 @@ def _inherited_mcp(workspace: Path | None) -> dict | None:
     }
 
 
-def _conversation_config_response(chat_config: ChatConfig) -> dict:
+def _conversation_config_response(
+    chat_config: ChatConfig, conversation_id: str | None = None
+) -> dict:
     """Serialize a conversation config for API responses and events.
 
     Secrets are redacted. A conversation without a stored ``[mcp]`` follows the
     user/project config, so ``inherited_mcp`` reports what that resolves to.
     """
     config = _redact_conversation_config(chat_config.to_dict())
+    if conversation_id is None and chat_config._logdir is not None:
+        conversation_id = Path(chat_config._logdir).name
+    if conversation_id is not None and isinstance(config.get("chat"), dict):
+        # Recovery configs deliberately lack _logdir to prevent destructive
+        # saves. The grant must still be visible, including the Ask again UI.
+        from .approval_policy import saved_approval_policy  # fmt: skip
+
+        config["chat"]["approval_policy"] = saved_approval_policy(conversation_id)
     if chat_config.mcp is None:
         inherited = _inherited_mcp(chat_config.workspace)
         if inherited is not None:
@@ -132,14 +142,19 @@ def _tools_unset(tools: list[str] | None) -> bool:
 def _default_conversation_tools() -> list[str]:
     """Tool names a new conversation gets when the client doesn't pick any.
 
-    Honors the server's ``--tools`` allowlist (``SERVER_TOOL_ALLOWLIST``);
-    without one, every available non-MCP tool. File-path entries from the
+    Honors the server's ``--tools`` selection, including MCP tools named
+    individually (not through presets/globs/hints); without one, every available
+    non-MCP tool. File-path entries from the
     allowlist are kept verbatim (get_toolchain() skips them).
     """
     from ..tools import get_toolchain
 
     allowlist = _server_tool_allowlist()
-    names = [t.name for t in get_toolchain(allowlist, strict=False) if not t.is_mcp]
+    names = [
+        t.name
+        for t in get_toolchain(allowlist, strict=False)
+        if not t.is_mcp or (allowlist is not None and t.name in allowlist)
+    ]
     if allowlist:
         names += [a for a in allowlist if _is_tool_file_entry(a) and a not in names]
     return names

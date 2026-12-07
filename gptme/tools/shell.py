@@ -4215,7 +4215,7 @@ tool = ToolSpec(
                 "Run the whole tool call in a separate shell with the Python "
                 "parent's cwd/environment. Do not rely on prior foreground "
                 "cd/export or shell-local variables; initialize paths and variables "
-                "in this call."
+                "in this call. Defaults to false (foreground execution)."
             ),
             required=False,
         ),

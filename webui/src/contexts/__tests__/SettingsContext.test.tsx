@@ -74,3 +74,13 @@ it('settles effect-driven token sync and handles refresh and logout', () => {
     sttProvider: 'browser',
   });
 });
+
+it('persists the window title mode and rejects unknown stored values', () => {
+  localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'bogus' }));
+  const { result, unmount } = renderHook(useSettings, { wrapper });
+  expect(result.current.settings.windowTitleMode).toBe('title');
+  act(() => result.current.updateSettings({ windowTitleMode: 'title-id' }));
+  unmount();
+  const { result: reloaded } = renderHook(useSettings, { wrapper });
+  expect(reloaded.current.settings.windowTitleMode).toBe('title-id');
+});

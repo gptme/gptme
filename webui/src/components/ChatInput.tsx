@@ -32,8 +32,10 @@ import {
   type SetStateAction,
 } from 'react';
 import { useApi } from '@/contexts/ApiContext';
+import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { serverRegistry$ } from '@/stores/servers';
 import { composerDraftKey } from '@/utils/composerDraft';
+import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
 import { useMessageQueue, type QueuedMessage } from '@/hooks/useMessageQueue';
 import { AttachmentUploadError } from '@/utils/api';
@@ -810,6 +812,7 @@ export const ChatInput: FC<Props> = ({
   onEditCancel,
 }) => {
   const { isConnected$, connectionConfig } = useApi();
+  const { hideLocalConnectionHelp } = useEmbeddedContext();
   const { toast } = useToast();
   const sidebarSelectedWorkspace = use$(selectedWorkspace$);
   const sidebarSelectedAgent = use$(selectedAgent$);
@@ -1826,16 +1829,24 @@ export const ChatInput: FC<Props> = ({
                   /* Normal mode: full toolbar */
                   <div className="absolute bottom-1 left-1.5 right-1 flex items-center gap-2">
                     <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden pr-1 sm:gap-2">
-                      <ModelBadge
-                        model={effectiveModel}
-                        catalog={catalog}
-                        onModelChange={(model: string) => {
-                          setSelectedModel(model);
-                          setHasExplicitModelSelection(true);
-                        }}
-                        isDisabled={isDisabled}
-                        isLoading={isChatConfigLoading}
-                      />
+                      {(!hideLocalConnectionHelp ||
+                        !isDefaultLocalServerUrl(draftOwner?.baseUrl || connectionConfig.baseUrl) ||
+                        isConnected ||
+                        !!conversationModel ||
+                        !!defaultModel ||
+                        !!apiDefaultModel ||
+                        hasExplicitModelSelection) && (
+                        <ModelBadge
+                          model={effectiveModel}
+                          catalog={catalog}
+                          onModelChange={(model: string) => {
+                            setSelectedModel(model);
+                            setHasExplicitModelSelection(true);
+                          }}
+                          isDisabled={isDisabled}
+                          isLoading={isChatConfigLoading}
+                        />
+                      )}
                       {/* Models that report no effort levels get no control; an
                           unknown catalog keeps it so a saved choice stays visible. */}
                       {!(modelEffortLevels !== undefined && effortLevels.length === 0) && (

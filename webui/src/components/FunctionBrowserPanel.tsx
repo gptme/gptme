@@ -3,48 +3,81 @@ import { Box, Cpu, Loader2, RefreshCw, Search } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import type { Tool } from '@/types/tool';
+import type { ConversationToolsResponse, Tool } from '@/types/tool';
 import { useToolsApi } from '@/utils/toolsApi';
 
-export function FunctionBrowserPanel() {
-  const [tools, setTools] = useState<Tool[]>([]);
+export function FunctionBrowserPanel({
+  conversationId,
+  serverId,
+}: {
+  conversationId: string;
+  serverId?: string;
+}) {
   const [selectedToolName, setSelectedToolName] = useState<string | null>(null);
   const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const { listTools } = useToolsApi();
-  const fetchControllerRef = useRef<AbortController | null>(null);
-
-  const loadTools = useCallback(
-    async (signal?: AbortSignal) => {
-      setLoading(true);
-      setError(null);
-      try {
-        const data = await listTools(signal);
-        if (!signal?.aborted) {
-          setTools(data);
-          setLoading(false);
-        }
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        setError(err instanceof Error ? err.message : 'Failed to load tools');
-        setLoading(false);
-      }
-    },
-    [listTools]
+  const { listTools } = useToolsApi(conversationId, serverId);
+  const [result, setResult] = useState<{
+    source: typeof listTools;
+    snapshot: ConversationToolsResponse | null;
+    loading: boolean;
+    error: string | null;
+  } | null>(null);
+  // Hide old details during render, not just after the identity-change effect.
+  const current = result?.source === listTools ? result : null;
+  const snapshot = current?.snapshot;
+  const tools = useMemo(
+    () => (snapshot && ['last_generation', 'stale'].includes(snapshot.state) ? snapshot.tools : []),
+    [snapshot]
   );
+  const loading = current?.loading ?? true;
+  const error = current?.error;
+  const fetchControllerRef = useRef<AbortController | null>(null);
 
   const startLoad = useCallback(() => {
     fetchControllerRef.current?.abort();
     const controller = new AbortController();
     fetchControllerRef.current = controller;
-    void loadTools(controller.signal);
-  }, [loadTools]);
+    setResult((previous) => ({
+      source: listTools,
+      snapshot: previous?.source === listTools ? previous.snapshot : null,
+      loading: true,
+      error: null,
+    }));
+    void listTools(controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setResult({ source: listTools, snapshot: data, loading: false, error: null });
+      })
+      .catch((err: unknown) => {
+        // Even non-AbortError rejections from superseded requests must be ignored.
+        if (controller.signal.aborted) return;
+        setResult({
+          source: listTools,
+          snapshot: null,
+          loading: false,
+          error: err instanceof Error ? err.message : 'Failed to load tools',
+        });
+      })
+      .finally(() => {
+        if (fetchControllerRef.current === controller) fetchControllerRef.current = null;
+      });
+  }, [listTools]);
 
   useEffect(() => {
+    setSelectedToolName(null);
+    setQuery('');
     startLoad();
-    return () => fetchControllerRef.current?.abort();
+    window.addEventListener('focus', startLoad);
+    window.addEventListener('online', startLoad);
+    const timer = window.setInterval(() => {
+      if (!fetchControllerRef.current) startLoad();
+    }, 10_000);
+    return () => {
+      fetchControllerRef.current?.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', startLoad);
+      window.removeEventListener('online', startLoad);
+    };
   }, [startLoad]);
 
   const lowerQuery = query.toLowerCase();
@@ -54,6 +87,7 @@ export function FunctionBrowserPanel() {
         (t) =>
           !lowerQuery ||
           t.name.toLowerCase().includes(lowerQuery) ||
+          t.native_name?.toLowerCase().includes(lowerQuery) ||
           t.desc.toLowerCase().includes(lowerQuery) ||
           t.block_types.some((bt) => bt.toLowerCase().includes(lowerQuery))
       ),
@@ -81,7 +115,9 @@ export function FunctionBrowserPanel() {
           <div>
             <h2 className="text-sm font-medium">Functions</h2>
             <p className="text-xs text-muted-foreground">
-              {tools.length} tool{tools.length === 1 ? '' : 's'}
+              {snapshot && ['last_generation', 'stale'].includes(snapshot.state)
+                ? `${tools.length} registered in last generation`
+                : 'No verified palette yet'}
             </p>
           </div>
         </div>
@@ -90,6 +126,27 @@ export function FunctionBrowserPanel() {
           Refresh
         </Button>
       </div>
+
+      {snapshot && (
+        <div className="space-y-1 border-b px-4 py-2 text-xs text-muted-foreground">
+          {snapshot.state === 'unavailable' ? (
+            <p>{snapshot.reason || 'Tool observations are unavailable for this conversation.'}</p>
+          ) : snapshot.state === 'not_initialized' ? (
+            <p>No verified palette yet. Run a generation to observe this conversation’s tools.</p>
+          ) : (
+            <>
+              <p>
+                {snapshot.state === 'stale'
+                  ? 'Stale snapshot: last generation predates saved configuration changes.'
+                  : 'Snapshot from the last generation; not a live availability check.'}
+              </p>
+              {snapshot.observed_at && <p>Observed: {snapshot.observed_at}</p>}
+              {snapshot.model && <p>Model: {snapshot.model}</p>}
+              {snapshot.tool_format && <p>Tool format: {snapshot.tool_format}</p>}
+            </>
+          )}
+        </div>
+      )}
 
       {/* Search */}
       <div className="border-b px-4 py-2">
@@ -108,7 +165,7 @@ export function FunctionBrowserPanel() {
       <div className="flex min-h-0 flex-1 flex-col">
         {/* Tool list */}
         <div className="max-h-[45%] w-full shrink-0 overflow-auto border-b">
-          {loading ? (
+          {loading && !snapshot ? (
             <div className="flex h-full items-center justify-center">
               <Loader2 className="h-6 w-6 animate-spin" />
             </div>
@@ -118,7 +175,13 @@ export function FunctionBrowserPanel() {
             </div>
           ) : filtered.length === 0 ? (
             <div className="flex h-full items-center justify-center p-4 text-center text-sm text-muted-foreground">
-              {query ? 'No matching tools.' : 'No tools available.'}
+              {snapshot?.state === 'unavailable'
+                ? snapshot.reason || 'Tool observations are unavailable for this conversation.'
+                : snapshot?.state === 'not_initialized'
+                  ? 'Availability is unknown until the first generation.'
+                  : query
+                    ? 'No matching tools.'
+                    : 'No tools registered in the last generation.'}
             </div>
           ) : (
             <div className="divide-y">
@@ -144,11 +207,9 @@ export function FunctionBrowserPanel() {
                           </span>
                         )}
                       </div>
-                      {!tool.is_available && (
-                        <Badge variant="outline" className="shrink-0 text-xs">
-                          unavail
-                        </Badge>
-                      )}
+                      <div className="flex shrink-0 flex-col items-end gap-1">
+                        <AvailabilityBadges tool={tool} />
+                      </div>
                     </div>
                   </button>
                 );
@@ -184,11 +245,7 @@ function ToolDetail({ tool }: { tool: Tool }) {
               MCP
             </Badge>
           )}
-          {!tool.is_available && (
-            <Badge variant="destructive" className="text-xs">
-              unavailable
-            </Badge>
-          )}
+          <AvailabilityBadges tool={tool} />
           {tool.disabled_by_default && (
             <Badge variant="outline" className="text-xs">
               opt-in
@@ -201,6 +258,15 @@ function ToolDetail({ tool }: { tool: Tool }) {
           ))}
         </div>
       </div>
+
+      {tool.native_name && (
+        <p>
+          Native name: <span className="font-mono">{tool.native_name}</span>
+        </p>
+      )}
+      {tool.unavailable_reason && (
+        <p className="text-muted-foreground">{tool.unavailable_reason}</p>
+      )}
 
       {/* Description */}
       {tool.desc && (
@@ -252,5 +318,26 @@ function ToolDetail({ tool }: { tool: Tool }) {
         </div>
       )}
     </div>
+  );
+}
+
+function AvailabilityBadges({ tool }: { tool: Tool }) {
+  return (
+    <>
+      <Badge variant={tool.enabled === true ? 'secondary' : 'outline'} className="text-xs">
+        {tool.enabled === true
+          ? 'enabled'
+          : tool.enabled === false
+            ? 'disabled'
+            : 'enabled unknown'}
+      </Badge>
+      <Badge variant={tool.model_exposed === true ? 'secondary' : 'outline'} className="text-xs">
+        {tool.model_exposed === true
+          ? 'model exposed'
+          : tool.model_exposed === false
+            ? 'not model exposed'
+            : 'model exposure unknown'}
+      </Badge>
+    </>
   );
 }

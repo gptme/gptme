@@ -38,6 +38,29 @@ Features
 - Conversation history, search, branching, and export
 - Mobile-friendly responsive design and dark mode
 
+Functions sidebar
+-----------------
+
+Functions shows a timestamped observation of this conversation's last generation:
+registered tools, which were loaded, and which were exposed as native callable
+schemas. A registered MCP tool is not necessarily enabled. Disabled entries show
+the known reason; dotted MCP names retain their canonical spelling alongside the
+provider-safe native alias. Markdown/XML tool formats can use loaded tools without
+sending native callable schemas.
+
+Before the first generation, or after a server restart, the palette is unknown.
+ACP-backed conversations report observations as unavailable: the subprocess owns
+its toolchain, so the server cannot verify it or reuse an earlier in-process palette.
+Tool-affecting saved configuration changes mark the previous snapshot stale until
+another generation runs; naming and sampling edits do not. Refresh, reconnect,
+and periodic updates pick up new observations; a snapshot
+is never a live connection or trust check. The panel does not enable tools, connect
+MCP servers, or change approval policy. On restricted servers, an explicit server
+``--tools`` selection supplies the defaults for new chats. MCP tools must be named
+individually in that list: presets, globs and hints do not opt MCP tools into
+new-chat defaults. Unrestricted defaults still exclude MCP tools unless selected
+for the chat.
+
 Running it
 ----------
 

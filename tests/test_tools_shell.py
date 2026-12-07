@@ -2158,6 +2158,26 @@ def test_list_background_jobs():
     reset_background_jobs()
 
 
+def test_shell_native_command_only_defaults_to_foreground() -> None:
+    """Omitting background in native kwargs dispatches to the foreground impl."""
+    from gptme.hooks.confirm import ConfirmationResult
+    from gptme.tools.shell import execute_shell
+
+    with (
+        patch(
+            "gptme.hooks.get_confirmation",
+            return_value=ConfirmationResult.confirm(),
+        ),
+        patch("gptme.tools.shell.execute_shell_impl", return_value=iter([])) as execute,
+        patch("gptme.tools.shell.start_background_job") as start,
+    ):
+        list(execute_shell(None, None, {"command": "printf ready"}))
+
+    execute.assert_called_once()
+    assert execute.call_args.args[0] == "printf ready"
+    start.assert_not_called()
+
+
 def test_shell_background_flag_starts_whole_command():
     """The structured flag backgrounds the complete tool-call script."""
     from unittest.mock import patch

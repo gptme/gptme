@@ -23,6 +23,7 @@ import { setupWizard$ } from '@/stores/setupWizard';
 import { getPrimaryClient } from '@/stores/serverClients';
 import { isSpeechSupported } from '@/utils/tts';
 import { isTauriEnvironment } from '@/utils/tauri';
+import type { WindowTitleMode } from '@/utils/title';
 
 export interface SettingsContentProps {
   activeCategory: SettingsCategory;
@@ -395,27 +396,31 @@ export function SettingsContent({
               />
             </div>
 
-            <Separator />
-
-            <div className="space-y-4">
-              <h4 className="text-sm font-medium">Tool Execution</h4>
-
-              <div className="flex items-center justify-between">
-                <div className="space-y-0.5">
-                  <Label htmlFor="no-confirm-toggle" className="text-sm">
-                    No-confirm mode
-                  </Label>
-                  <p className="text-xs text-muted-foreground">
-                    Auto-confirm all tool execution prompts without asking (equivalent to{' '}
-                    <code className="font-mono">--no-confirm</code> in the CLI)
-                  </p>
-                </div>
-                <Switch
-                  id="no-confirm-toggle"
-                  checked={settings.noConfirmMode}
-                  onCheckedChange={(checked) => updateSettings({ noConfirmMode: checked })}
-                />
-              </div>
+            <div className="space-y-2">
+              <Label htmlFor="window-title-mode" className="text-sm">
+                Window title
+              </Label>
+              <p className="text-xs text-muted-foreground">
+                What the window title shows about the open session. Activity trackers such as
+                ActivityWatch record window titles, so a session ID lets them attribute focused time
+                to a session; choose &quot;App name only&quot; to expose nothing.
+              </p>
+              <Select
+                value={settings.windowTitleMode ?? 'title'}
+                onValueChange={(value: WindowTitleMode) =>
+                  updateSettings({ windowTitleMode: value })
+                }
+              >
+                <SelectTrigger id="window-title-mode" className="w-full">
+                  <SelectValue placeholder="Select window title" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="app">App name only</SelectItem>
+                  <SelectItem value="title">Session title (default)</SelectItem>
+                  <SelectItem value="id">Session ID only (no title)</SelectItem>
+                  <SelectItem value="title-id">Session ID and title</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
 
             <Separator />

@@ -12,6 +12,7 @@ import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Generic, TypeVar
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,20 @@ class ExternalSessionCatalogItem:
             capabilities=list(transcript.get("capabilities") or []),
             trajectory_path=path,
         )
+
+    @property
+    def activity_timestamp(self) -> float:
+        """Activity instant for selecting the newest rows before capping."""
+        for value in (self.last_activity, self.started_at):
+            if value:
+                try:
+                    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    return (
+                        parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+                    ).timestamp()
+                except (ValueError, OverflowError, OSError):
+                    continue
+        return float("-inf")
 
     def to_dict(self) -> dict:
         return {
@@ -93,6 +108,18 @@ def _own_logs_dir() -> Path | None:
         return None
 
 
+T = TypeVar("T")
+
+
+class SessionScan(list[T], Generic[T]):
+    """Scan items with safe diagnostics bound to this specific scan."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.errors: list[str] = []
+        self.truncated = False
+
+
 class ExternalSessionProvider:
     """Optional provider backed by ``gptme-sessions`` discovery/transcript APIs."""
 
@@ -112,6 +139,17 @@ class ExternalSessionProvider:
         self._discover_codex_sessions = discover_codex_sessions
         self._discover_copilot_sessions = discover_copilot_sessions
         self._read_transcript = read_transcript
+        # Newer harnesses: optional so an older gptme-sessions still works.
+        from gptme_sessions import discovery  # type: ignore[import-not-found]
+
+        self._optional_discoverers = [
+            fn
+            for fn in (
+                getattr(discovery, "discover_agy_sessions", None),
+                getattr(discovery, "discover_pi_sessions", None),
+            )
+            if fn is not None
+        ]
 
     @property
     def capabilities(self) -> dict[str, bool]:
@@ -149,7 +187,7 @@ class ExternalSessionProvider:
         end = datetime.now(timezone.utc).date()
         start = end - timedelta(days=max(days - 1, 0))
 
-        paths: list[Path] = []
+        paths: SessionScan[Path] = SessionScan()
         # gptme discovery returns session *directories*; resolve to the
         # conversation.jsonl file inside so IDs are consistent everywhere.
         # Sessions under this server's own logs dir are excluded: they are
@@ -170,22 +208,34 @@ class ExternalSessionProvider:
         paths.extend(p.resolve() for p in self._discover_cc_sessions(start, end))
         paths.extend(p.resolve() for p in self._discover_codex_sessions(start, end))
         paths.extend(p.resolve() for p in self._discover_copilot_sessions(start, end))
+        for discover in self._optional_discoverers:
+            try:
+                paths.extend(p.resolve() for p in discover(start, end))
+            except Exception as e:
+                paths.errors.append(f"{discover.__name__}: {type(e).__name__}")
+                logger.warning(
+                    "External session discovery failed for %s",
+                    getattr(discover, "__name__", discover),
+                    exc_info=True,
+                )
         return paths
 
     def list_sessions(
         self, limit: int = 100, days: int = 30
-    ) -> list[ExternalSessionCatalogItem]:
-        items: list[ExternalSessionCatalogItem] = []
+    ) -> SessionScan[ExternalSessionCatalogItem]:
+        items: SessionScan[ExternalSessionCatalogItem] = SessionScan()
         # Cap discovery to avoid scanning thousands of sessions when we only
         # need `limit` results. Sort recently-active paths first so the most
         # relevant sessions appear even under the cap.
         paths = self._discover_paths(days)
+        items.errors = list(getattr(paths, "errors", []))
         paths.sort(key=self._mtime, reverse=True)
 
         # Process at most limit * 3 paths to allow for unreadable/failed
         # transcripts while still hitting the target count. This prevents
         # the endpoint from hanging when there are 30k+ sessions on disk.
         max_paths = max(limit * 3, 500)
+        items.truncated = len(paths) > max_paths
         for path in paths[:max_paths]:
             try:
                 transcript = self._read_transcript(path).to_dict()
@@ -204,10 +254,10 @@ class ExternalSessionProvider:
                     path,
                 )
 
-        items.sort(
-            key=lambda item: item.last_activity or item.started_at or "", reverse=True
-        )
-        return items[:limit]
+        items.sort(key=lambda item: item.activity_timestamp, reverse=True)
+        items.truncated |= len(items) > limit
+        del items[limit:]
+        return items
 
     @staticmethod
     def _mtime(path: Path) -> float:
@@ -226,8 +276,8 @@ class ExternalSessionProvider:
         # while appearing in list_sessions() results.
         paths.sort(key=self._mtime, reverse=True)
         # Cap the scan to avoid 30k+ transcript reads for a single ID
-        # lookup when the session doesn't exist.
-        max_scan = 2000
+        # lookup when the session doesn't exist. Cover the catalog's 3000-path cap.
+        max_scan = 3000
         for path in paths[:max_scan]:
             path_str = str(path)
             if _make_external_session_id(path_str) != external_id:
@@ -316,13 +366,16 @@ class CLIExternalSessionProvider:
         """Discover sessions via CLI, returning raw session dicts with path+harness."""
         output = self._run_cli(["discover", "--since", f"{days}d", "--json"])
         if not output:
-            return []
+            raise RuntimeError("gptme-sessions discovery failed or returned no output")
         try:
             data = json.loads(output)
-            sessions = data.get("sessions", [])
-        except (json.JSONDecodeError, KeyError):
-            logger.warning("Failed to parse gptme-sessions discover JSON output")
-            return []
+            if not isinstance(data, dict) or not isinstance(data.get("sessions"), list):
+                raise ValueError("expected a sessions list")
+            sessions = data["sessions"]
+            if not all(isinstance(s, dict) for s in sessions):
+                raise ValueError("expected session objects")
+        except ValueError as e:
+            raise RuntimeError("Invalid gptme-sessions discovery response") from e
         # Exclude sessions under this server's own logs dir — they are already
         # served as native conversations (see ExternalSessionProvider._discover_paths).
         own_logs_dir = _own_logs_dir()
@@ -374,8 +427,8 @@ class CLIExternalSessionProvider:
 
     def list_sessions(
         self, limit: int = 100, days: int = 30
-    ) -> list[ExternalSessionCatalogItem]:
-        items: list[ExternalSessionCatalogItem] = []
+    ) -> SessionScan[ExternalSessionCatalogItem]:
+        items: SessionScan[ExternalSessionCatalogItem] = SessionScan()
         sessions = self._discover_paths(days)
 
         # Sort by mtime descending (most recent first) so the most relevant
@@ -387,6 +440,7 @@ class CLIExternalSessionProvider:
         # Process at most limit * 3 paths to allow for unreadable transcripts
         # while still hitting the target count.
         max_paths = max(limit * 3, 500)
+        items.truncated = len(sessions) > max_paths
         for session in sessions[:max_paths]:
             path = session.get("path")
             if not path:
@@ -410,10 +464,10 @@ class CLIExternalSessionProvider:
                     path,
                 )
 
-        items.sort(
-            key=lambda item: item.last_activity or item.started_at or "", reverse=True
-        )
-        return items[:limit]
+        items.sort(key=lambda item: item.activity_timestamp, reverse=True)
+        items.truncated |= len(items) > limit
+        del items[limit:]
+        return items
 
     def get_session(self, external_id: str, days: int = 30) -> dict | None:
         sessions = self._discover_paths(days)
@@ -425,8 +479,8 @@ class CLIExternalSessionProvider:
         sessions.sort(key=self._cli_mtime, reverse=True)
 
         # Cap the scan to avoid 30k+ subprocess calls for a single ID
-        # lookup when the session doesn't exist (worst case: 30s timeout × N).
-        max_scan = 2000
+        # lookup when the session doesn't exist. Cover the catalog's 3000-path cap.
+        max_scan = 3000
         for session in sessions[:max_scan]:
             path = session.get("path")
             if not path:
@@ -485,10 +539,64 @@ def _cli_has_steer_command() -> bool:
         return False
 
 
+ProviderType = ExternalSessionProvider | CLIExternalSessionProvider
+
+
+@dataclass(frozen=True)
+class ProviderStatus:
+    """Why the external session provider is (un)available.
+
+    Lets clients tell "no provider" apart from "no sessions". ``reason`` is
+    a short diagnostic (e.g. the import error message), never env values.
+    """
+
+    status: str  # "available" | "unavailable"
+    mode: str | None  # "python" | "cli" | None
+    reason: str | None = None
+
+    def to_dict(self) -> dict:
+        return {
+            "name": "gptme-sessions",
+            "status": self.status,
+            "mode": self.mode,
+            "reason": self.reason,
+        }
+
+
+_provider_status: ProviderStatus | None = None
+
+
+def _detect_external_session_provider() -> tuple[ProviderType | None, ProviderStatus]:
+    # Preferred: direct Python import
+    try:
+        return ExternalSessionProvider(), ProviderStatus("available", "python")
+    except ImportError as e:
+        import_error = f"python import failed: {e}"
+
+    # Fallback: CLI-based provider
+    if shutil.which("gptme-sessions") and _cli_has_transcript_command():
+        logger.info(
+            "gptme_sessions Python package not importable, but gptme-sessions CLI found "
+            "in PATH with transcript support — using CLI-based external session provider. "
+            "For better performance, install gptme-sessions into gptme's Python environment."
+        )
+        return CLIExternalSessionProvider(), ProviderStatus("available", "cli")
+
+    # Neither available
+    if shutil.which("gptme-sessions"):
+        logger.warning(
+            "gptme-sessions CLI found in PATH but it lacks the 'transcript' subcommand. "
+            "Upgrade gptme-sessions to get external session catalog support: "
+            "uv tool upgrade gptme-sessions"
+        )
+        reason = f"{import_error}; gptme-sessions CLI lacks the 'transcript' subcommand"
+    else:
+        reason = f"{import_error}; gptme-sessions CLI not found in PATH"
+    return None, ProviderStatus("unavailable", None, reason)
+
+
 @functools.lru_cache(maxsize=1)
-def get_external_session_provider() -> (
-    ExternalSessionProvider | CLIExternalSessionProvider | None
-):
+def get_external_session_provider() -> ProviderType | None:
     """Return the external session provider, preferring Python import over CLI fallback.
 
     Detection order:
@@ -498,26 +606,13 @@ def get_external_session_provider() -> (
 
     Cached so detection happens at most once per process.
     """
-    # Preferred: direct Python import
-    try:
-        return ExternalSessionProvider()
-    except ImportError:
-        pass
+    global _provider_status
+    provider, _provider_status = _detect_external_session_provider()
+    return provider
 
-    # Fallback: CLI-based provider
-    if shutil.which("gptme-sessions") and _cli_has_transcript_command():
-        logger.info(
-            "gptme_sessions Python package not importable, but gptme-sessions CLI found "
-            "in PATH with transcript support — using CLI-based external session provider. "
-            "For better performance, install gptme-sessions into gptme's Python environment."
-        )
-        return CLIExternalSessionProvider()
 
-    # Neither available
-    if shutil.which("gptme-sessions"):
-        logger.warning(
-            "gptme-sessions CLI found in PATH but it lacks the 'transcript' subcommand. "
-            "Upgrade gptme-sessions to get external session catalog support: "
-            "uv tool upgrade gptme-sessions"
-        )
-    return None
+def get_external_session_provider_status() -> ProviderStatus:
+    """Return the cached detection outcome, including the unavailability reason."""
+    get_external_session_provider()
+    assert _provider_status is not None
+    return _provider_status

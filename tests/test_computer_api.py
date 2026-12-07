@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import platform
+import plistlib
 import tempfile
 from typing import TYPE_CHECKING
 from unittest.mock import Mock, patch
@@ -21,6 +22,7 @@ pytest.importorskip("flask")
 pytest.importorskip("flask_compress")
 pytest.importorskip("flask_cors")
 
+from gptme.server import _macos_permissions, computer_api
 from gptme.server.app import create_app
 
 
@@ -103,6 +105,7 @@ def _minimal_png_bytes() -> bytes:
 @pytest.fixture()
 def client(monkeypatch):
     monkeypatch.setenv("GPTME_DISABLE_AUTH", "true")
+    monkeypatch.setattr(computer_api, "permission_state", lambda permission: "unknown")
     app = create_app(cors_origin=None)
     app.config["TESTING"] = True
     with app.test_client() as c:
@@ -176,6 +179,189 @@ class TestComputerStatus:
         data = resp.get_json()
         assert data["screenshot_available"] is False
         assert data["screenshot_error"] == "cliclick not found"
+
+    @pytest.mark.parametrize("recording", ["allowed", "denied", "unknown"])
+    def test_macos_status_separates_installed_tools_and_permissions(
+        self, client, monkeypatch, recording
+    ) -> None:
+        monkeypatch.setattr(computer_api.platform, "system", lambda: "Darwin")
+        monkeypatch.setattr(computer_api.shutil, "which", lambda name: f"/bin/{name}")
+        monkeypatch.delenv("GPTME_COMPUTER_TRANSPORT", raising=False)
+        monkeypatch.setattr(computer_api, "bundled_app_name", lambda: "gptme")
+        preflight = Mock(side_effect=[recording, "denied"])
+        monkeypatch.setattr(computer_api, "permission_state", preflight)
+
+        resp = client.get("/api/v2/computer/status")
+        data = resp.get_json()
+
+        assert resp.headers["Cache-Control"] == "no-store"
+        assert data["backends"]["screencapture"] is True
+        assert data["backends"]["osascript"] is True
+        assert data["screenshot_available"] is (recording != "denied")
+        assert data["macos_permissions"] == {
+            "screen_recording": recording,
+            "accessibility": "denied",
+            "app": "gptme",
+        }
+        assert [call.args for call in preflight.call_args_list] == [
+            ("screen_recording",),
+            ("accessibility",),
+        ]
+        assert all(not call.kwargs for call in preflight.call_args_list)
+
+    def test_macos_remote_transport_does_not_read_tcc(
+        self, client, monkeypatch, png_file
+    ) -> None:
+        monkeypatch.setattr(computer_api.platform, "system", lambda: "Darwin")
+        transport = Mock()
+        transport.screenshot.return_value = png_file
+        monkeypatch.setattr(
+            computer_api.computer_transport, "get_transport", lambda: transport
+        )
+        preflight = Mock()
+        monkeypatch.setattr(computer_api, "permission_state", preflight)
+
+        data = client.get("/api/v2/computer/status").get_json()
+        assert data["macos_permissions"]["screen_recording"] == "not_applicable"
+        assert data["macos_permissions"]["accessibility"] == "not_applicable"
+        assert data["screenshot_available"] is True
+        assert client.get("/api/v2/computer/screenshot").status_code == 200
+        preflight.assert_not_called()
+
+
+class TestMacOSComputerPermissions:
+    def test_permission_change_is_read_before_each_capture(
+        self, client, monkeypatch, png_file
+    ) -> None:
+        monkeypatch.setattr(computer_api.platform, "system", lambda: "Darwin")
+        monkeypatch.setattr(
+            computer_api, "_screenshot_available", lambda transport: True
+        )
+        monkeypatch.delenv("GPTME_COMPUTER_TRANSPORT", raising=False)
+        preflight = Mock(side_effect=["denied", "allowed"])
+        capture = Mock(return_value=png_file)
+        monkeypatch.setattr(computer_api, "permission_state", preflight)
+        monkeypatch.setattr(computer_api, "_take_screenshot", capture)
+
+        assert client.get("/api/v2/computer/screenshot").status_code == 503
+        capture.assert_not_called()
+        assert client.get("/api/v2/computer/screenshot").status_code == 200
+        capture.assert_called_once_with(None)
+        assert [call.args for call in preflight.call_args_list] == [
+            ("screen_recording",),
+            ("screen_recording",),
+        ]
+
+    def test_native_screenshot_needs_no_click_backend(
+        self, client, monkeypatch
+    ) -> None:
+        from gptme.tools import computer
+
+        monkeypatch.setattr(computer_api.platform, "system", lambda: "Darwin")
+        monkeypatch.setattr(computer, "IS_MACOS", True)
+        monkeypatch.setattr(
+            computer_api.shutil,
+            "which",
+            lambda name: "/usr/sbin/screencapture" if name == "screencapture" else None,
+        )
+        monkeypatch.setenv("GPTME_COMPUTER_TRANSPORT", "native")
+        monkeypatch.setattr(
+            computer_api,
+            "permission_state",
+            lambda permission: (
+                "allowed" if permission == "screen_recording" else "denied"
+            ),
+        )
+
+        data = client.get("/api/v2/computer/status").get_json()
+        assert data["screenshot_available"] is True
+        assert data["backends"]["cliclick"] is False
+
+    @pytest.mark.parametrize(
+        ("permission", "framework_name", "symbol"),
+        [
+            ("screen_recording", "CoreGraphics", "CGPreflightScreenCaptureAccess"),
+            ("accessibility", "ApplicationServices", "AXIsProcessTrusted"),
+        ],
+    )
+    @pytest.mark.parametrize("allowed", [True, False])
+    def test_native_permission_preflight(
+        self, monkeypatch, permission, framework_name, symbol, allowed
+    ) -> None:
+        check = Mock(return_value=int(allowed))
+        framework = Mock(**{symbol: check})
+        load = Mock(return_value=framework)
+        monkeypatch.setattr(_macos_permissions.ctypes, "CDLL", load)
+
+        assert _macos_permissions.permission_state(permission) == (
+            "allowed" if allowed else "denied"
+        )
+        load.assert_called_once_with(
+            f"/System/Library/Frameworks/{framework_name}.framework/{framework_name}"
+        )
+        check.assert_called_once_with()
+        assert check.argtypes == []
+        assert check.restype is (
+            _macos_permissions.ctypes.c_bool
+            if permission == "screen_recording"
+            else _macos_permissions.ctypes.c_ubyte
+        )
+
+    def test_unknown_when_native_api_unavailable(self, monkeypatch) -> None:
+        framework = Mock(side_effect=OSError("Framework unavailable"))
+        monkeypatch.setattr(_macos_permissions, "_framework", framework)
+        assert _macos_permissions.permission_state("screen_recording") == "unknown"
+        assert _macos_permissions.permission_state("accessibility") == "unknown"
+
+    def test_permission_prompts_are_not_exposed_over_http(
+        self, client, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(computer_api.platform, "system", lambda: "Darwin")
+        response = client.post("/api/v2/computer/permissions/screen_recording", json={})
+        assert response.status_code == 404
+
+    def test_bundled_sidecar_reports_app_display_name(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        contents = tmp_path / "Renamed.app" / "Contents"
+        contents.mkdir(parents=True)
+        (contents / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleDisplayName": "gptme"})
+        )
+        monkeypatch.setattr(
+            _macos_permissions.sys,
+            "executable",
+            str(contents / "MacOS" / "gptme-server"),
+        )
+        assert _macos_permissions.bundled_app_name() == "gptme"
+
+    @pytest.mark.parametrize("plist", [None, b"invalid plist", plistlib.dumps({})])
+    def test_bundled_sidecar_falls_back_to_bundle_name(
+        self, monkeypatch, tmp_path, plist
+    ) -> None:
+        contents = tmp_path / "Renamed.app" / "Contents"
+        contents.mkdir(parents=True)
+        if plist is not None:
+            (contents / "Info.plist").write_bytes(plist)
+        monkeypatch.setattr(
+            _macos_permissions.sys,
+            "executable",
+            str(contents / "MacOS" / "gptme-server"),
+        )
+        assert _macos_permissions.bundled_app_name() == "Renamed"
+
+    @pytest.mark.skipif(
+        platform.system() != "Darwin", reason="requires macOS frameworks"
+    )
+    def test_real_framework_preflight_on_macos(self) -> None:
+        assert _macos_permissions.permission_state("screen_recording") in (
+            "allowed",
+            "denied",
+        )
+        assert _macos_permissions.permission_state("accessibility") in (
+            "allowed",
+            "denied",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -360,7 +546,7 @@ class TestScreenshotAvailable:
         with patch("shutil.which", return_value=None):
             from gptme.server.computer_api import _screenshot_available
 
-            assert _screenshot_available() is False
+            assert _screenshot_available(None) is False
 
     def test_linux_scrot_without_display_returns_false(self, monkeypatch):
         """scrot on PATH is not enough on a headless host (no $DISPLAY)."""
@@ -375,7 +561,7 @@ class TestScreenshotAvailable:
         ):
             from gptme.server.computer_api import _screenshot_available
 
-            assert _screenshot_available() is False
+            assert _screenshot_available(None) is False
 
     def test_status_scrot_without_display_reports_unavailable(
         self, client, monkeypatch
@@ -508,17 +694,14 @@ class TestScreenshotAvailable:
 
             importlib.reload(computer_api)
             # Re-import after reload
-            result = computer_api._screenshot_available()
+            result = computer_api._screenshot_available(None)
         # The function reads platform.system() and shutil.which — just check it returns bool
         assert isinstance(result, bool)
 
     def test_configured_non_native_transport_returns_true(self):
         from gptme.server.computer_api import _screenshot_available
 
-        with patch(
-            "gptme.tools.computer_transport.get_transport", return_value=object()
-        ):
-            assert _screenshot_available() is True
+        assert _screenshot_available(Mock()) is True
 
 
 class TestTakeScreenshot:
@@ -528,13 +711,7 @@ class TestTakeScreenshot:
         transport = Mock()
         transport.screenshot.return_value = png_file
 
-        with (
-            patch(
-                "gptme.tools.computer_transport.get_transport", return_value=transport
-            ),
-            patch("gptme.tools.computer_transport.NativeComputerTransport"),
-        ):
-            path = _take_screenshot()
+        path = _take_screenshot(transport)
 
         assert path == png_file
         transport.screenshot.assert_called_once_with()
@@ -543,14 +720,7 @@ class TestTakeScreenshot:
     def test_default_native_path_uses_screenshot_tool_directly(self, png_file):
         from gptme.server.computer_api import _take_screenshot
 
-        with (
-            patch("gptme.tools.computer_transport.get_transport", return_value=None),
-            patch(
-                "gptme.tools.computer_transport.NativeComputerTransport",
-            ) as native_transport,
-            patch("gptme.tools.screenshot.screenshot", return_value=png_file),
-        ):
-            path = _take_screenshot()
+        with patch("gptme.tools.screenshot.screenshot", return_value=png_file):
+            path = _take_screenshot(None)
 
         assert path == png_file
-        native_transport.assert_not_called()

@@ -2260,6 +2260,7 @@ tui = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "gptodo" },
     { name = "greenlet" },
     { name = "hypothesis" },
     { name = "jsonschema" },
@@ -2394,6 +2395,7 @@ provides-extras = ["server", "browser", "docs", "minimal", "datascience", "sandb
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "gptodo", specifier = ">=0.2.0" },
     { name = "greenlet" },
     { name = "hypothesis", specifier = ">=6.100,<7" },
     { name = "jsonschema", specifier = ">=4.26,<5" },
@@ -2430,6 +2432,21 @@ dev = [
     { name = "tomli", specifier = ">=2.4.1,<3" },
     { name = "types-lxml" },
     { name = "types-tabulate" },
+]
+
+[[package]]
+name = "gptodo"
+version = "0.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "click" },
+    { name = "python-frontmatter" },
+    { name = "rich" },
+    { name = "tabulate" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/6f/bb/c59ca602ee3d6bb35c8d6c233b01c02f0b4dfae262d1a8332bfb5a044d40/gptodo-0.2.0.tar.gz", hash = "sha256:f8568f2fa3b07988473e12955ef5745a595e71efc4f477e34a4a02acaabe341f", size = 337254, upload-time = "2026-12-03T16:23:13.722Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/02/1d/0b90f7eeb53694f156f0590f8d8c062b3f1ab138b6e6b5a80e0387102467/gptodo-0.2.0-py3-none-any.whl", hash = "sha256:2059117f500b12a52acd83c898e82ea68404d5d3882a2444ddad52d38d46f114", size = 209224, upload-time = "2026-12-03T16:23:12.375Z" },
 ]
 
 [[package]]
@@ -6215,6 +6232,18 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/74/26/2fbeedb218a787a5eea551c7532cac4e009f83d689dd2faa0d0353473f86/python_dotenv-1.2.4.tar.gz", hash = "sha256:f0d53e69935a851c0dcc78f3ab7aaccd8cabef0b92382b576b824212902873c0", size = 60824, upload-time = "2026-10-01T05:36:10Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/d1/38f3a3405989a89ac18390803e70c6ad7c7760da4f9b83cbeca0c44a0c72/python_dotenv-1.2.4-py3-none-any.whl", hash = "sha256:42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc", size = 23266, upload-time = "2026-10-01T05:36:08.633Z" },
+]
+
+[[package]]
+name = "python-frontmatter"
+version = "1.3.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyyaml" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/9d/e8/79cbe69864d44f3b48e70ebee0a872a7d5a4e7150c9f8577ed7a5beefff0/python_frontmatter-1.3.0.tar.gz", hash = "sha256:acc73e477a568dc2a25c9e130c6c68ae8daa8c204c8f7e813db47d6a7280dcf2", size = 8322, upload-time = "2026-05-20T19:21:44.164Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a6/a3/17c284b4f4d8ad50f0f9ba70ad8fcc35c777aeafcdbbffdd91bbdc5ab379/python_frontmatter-1.3.0-py3-none-any.whl", hash = "sha256:9f7dd9260bec99044219159a329f64f039087f9d1a2124c9442556f2fe6f82ec", size = 10562, upload-time = "2026-05-20T19:21:43.323Z" },
 ]
 
 [[package]]

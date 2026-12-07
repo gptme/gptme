@@ -3532,6 +3532,10 @@ def _normalize_config_for_comparison(config_dict: dict) -> dict:
     # workspace is now managed per-conversation by the server
     if "chat" in result and "workspace" in result["chat"]:
         del result["chat"]["workspace"]
+    # approval_policy is overlaid from the server-owned grant record
+    if "chat" in result:
+        result["chat"] = dict(result["chat"])
+        result["chat"].pop("approval_policy", None)
     return result
 
 

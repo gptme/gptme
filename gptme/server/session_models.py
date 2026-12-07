@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ..hooks import HookType, trigger_hook
 from ..lessons.skill_events import SkillPhase, record_skill_phase
@@ -95,6 +95,10 @@ class ToolExecution:
     # newer turn must not block that turn's reply, and a stale tool must not
     # start one.
     step_seq: int | None = None
+    # Why this tool needs no manual confirmation: "turn" (request flag or
+    # count grant) or "session_policy" (the saved conversation policy, which
+    # an explicit revocation withdraws while the tool has not started).
+    approval_source: str | None = None
 
     def __post_init__(self) -> None:
         if self.tooluse.tool == "memory":
@@ -122,6 +126,7 @@ class ToolExecution:
             "tool_id": self.tool_id,
             "tooluse": tooluse,
             "auto_confirm": self.auto_confirm,
+            "approval_source": self.approval_source,
         }
 
 
@@ -164,6 +169,9 @@ class ConversationSession(BaseSession):
 
     # Server-specific fields (all have defaults, required for dataclass inheritance)
     generating: bool = False
+    # Plain serialized metadata from the generation worker, replaced atomically
+    # under step_lock. Request threads must not introspect their own toolchain.
+    tool_palette: dict[str, Any] | None = field(default=None, repr=False)
     generating_since: datetime | None = (
         None  # When generation started (for stuck detection)
     )

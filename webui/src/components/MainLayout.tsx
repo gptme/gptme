@@ -4,7 +4,11 @@ import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from '@/componen
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { WelcomeView } from '@/components/WelcomeView';
 import { ConversationContent } from '@/components/ConversationContent';
-import { ExternalSessionDetail } from '@/components/ExternalSessionDetail';
+import {
+  ExternalSessionDetail,
+  externalSessionSource,
+  useExternalSessionDetail,
+} from '@/components/ExternalSessionDetail';
 import { SplitConversationView } from '@/components/SplitConversationView';
 import { TaskDetails } from '@/components/TaskDetails';
 import { RightSidebar } from '@/components/RightSidebar';
@@ -19,7 +23,13 @@ import { AgentOverview } from '@/components/AgentOverview';
 import { appRoutes } from '@/appRoutes';
 import { WorkspacesView } from '@/components/WorkspacesView';
 import { useToast } from '@/components/ui/use-toast';
-import { setDocumentTitle } from '@/utils/title';
+import {
+  APP_TITLE,
+  applyWindowTitle,
+  formatWindowTitle,
+  type WindowSessionDescriptor,
+} from '@/utils/title';
+import { useSettings } from '@/contexts/SettingsContext';
 import { toastStepStartError } from '@/utils/stepErrorHandling';
 import { agentRoute, chatRoute } from '@/utils/routes';
 import { useQueryClient } from '@tanstack/react-query';
@@ -154,6 +164,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     if (stepParam === 'true' && conversationId && isConnected) {
       console.log(`[MainLayout] Step parameter detected for ${conversationId}`);
 
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const checkAndStart = () => {
         const conversation = conversations$.get(conversationId);
         if (conversation?.isConnected.get()) {
@@ -172,11 +183,12 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           const url = chatRoute(conversationId, queryString);
           navigate(url, { replace: true });
         } else {
-          setTimeout(checkAndStart, 100);
+          timer = setTimeout(checkAndStart, 100);
         }
       };
 
       checkAndStart();
+      return () => clearTimeout(timer);
     }
   }, [stepParam, conversationId, isConnected, api, navigate, searchParams, toast]);
 
@@ -187,6 +199,50 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   // Fetch conversations from secondary connected servers
   const { secondaryConversations, connectedServerCount } = useSecondaryServerConversations();
   const registry = use$(serverRegistry$);
+
+  // Bare deep links can resolve to a secondary server once its list loads.
+  // Wait for the primary list before making a provisional secondary match
+  // authoritative, then pin the same owner used by ConversationContent.
+  // Let auto-generation consume step=true first: two replace navigations from
+  // the same render would otherwise restore the already-consumed step flag.
+  useEffect(() => {
+    if (
+      !conversationId ||
+      isLoading ||
+      isError ||
+      !data ||
+      (currentConversation?.serverId !== registry.activeServerId &&
+        (hasNextPage ||
+          data.pages.some((page) =>
+            page.conversations.some((conv) => conv.id === conversationId)
+          ))) ||
+      currentConversation?.id !== conversationId ||
+      !currentConversation.serverId ||
+      stepParam === 'true' ||
+      serverParam ||
+      externalParam ||
+      splitParam
+    )
+      return;
+    const params = new URLSearchParams(location.search);
+    params.set('server', currentConversation.serverId);
+    navigate(`${location.pathname}?${params}`, { replace: true });
+  }, [
+    conversationId,
+    isLoading,
+    isError,
+    data,
+    hasNextPage,
+    registry.activeServerId,
+    currentConversation,
+    stepParam,
+    serverParam,
+    externalParam,
+    splitParam,
+    location.pathname,
+    location.search,
+    navigate,
+  ]);
 
   const apiConversations = useMemo(() => {
     const primaryServer = registry.servers.find((s) => s.id === registry.activeServerId);
@@ -407,17 +463,90 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allConversations, getSelectedConversationSummary]); // conversation$ is an observable we're setting, not reading
 
-  // Update document title
-  useObserveEffect(conversation$, ({ value: conversation }) => {
-    if (conversation) {
-      setDocumentTitle(conversation.name);
-    } else if (selectedTask) {
-      setDocumentTitle(`Task: ${selectedTask.content.substring(0, 50)}...`);
-    } else {
-      setDocumentTitle();
+  // Window title (document + native desktop window). Only the viewed — in
+  // split view, the focused — session is attributed; non-chat views and
+  // unresolved navigation (no serverId or transcript yet) carry no marker.
+  // External transcripts are attributed to their *source* harness and full
+  // source session ID, scoped to the active server they are loaded from.
+  const { settings } = useSettings();
+  const [focusedSplitPane, setFocusedSplitPane] = useState<0 | 1>(0);
+  const activeServerId = use$(serverRegistry$.activeServerId);
+  // Mirrors the chat render precedence below: the inline external transcript
+  // is shown only when no split, conversation or pending conversation wins.
+  const viewedExternalId =
+    currentSection === 'chat' && !splitIds && !currentConversation && !conversationId
+      ? externalParam
+      : null;
+  const {
+    data: externalDetail,
+    isLoading: externalLoading,
+    error: externalError,
+  } = useExternalSessionDetail(viewedExternalId);
+  const externalSource = useMemo(
+    () =>
+      viewedExternalId && !externalLoading && !externalError
+        ? externalSessionSource(externalDetail)
+        : null,
+    [viewedExternalId, externalDetail, externalLoading, externalError]
+  );
+  useEffect(() => {
+    // A new split always starts attributed to the left pane.
+    if (!splitIds) setFocusedSplitPane(0);
+  }, [splitIds]);
+  const windowTitle = useMemo(() => {
+    let titleConversation: ConversationSummary | undefined;
+    // The server whose copy of the conversation is actually rendered: the same
+    // choice ConversationContent receives below (split panes ignore the
+    // summary owner and load from the URL server or the active server).
+    let titleServerId: string | undefined;
+    let fallbackTitle: string | undefined;
+    let session: WindowSessionDescriptor | null = null;
+    if (viewedExternalId) {
+      if (externalSource && activeServerId) {
+        session = { ...externalSource, serverId: activeServerId };
+      }
+    } else if (currentSection === 'chat') {
+      if (splitIds) {
+        titleConversation = getSelectedConversationSummary(splitIds[focusedSplitPane]);
+        titleServerId = titleConversation.serverId
+          ? serverParam || activeServerId || undefined
+          : undefined;
+      } else {
+        titleConversation = currentConversation;
+        titleServerId = serverParam || currentConversation?.serverId;
+      }
+    } else if (currentSection === 'tasks' && selectedTask) {
+      fallbackTitle = `Task: ${selectedTask.content.substring(0, 50)}...`;
     }
-    return () => setDocumentTitle();
-  });
+    if (titleConversation?.serverId && titleServerId) {
+      session = {
+        harness: 'gptme',
+        sessionId: titleConversation.id,
+        serverId: titleServerId,
+        title: titleConversation.name,
+      };
+    } else if (titleConversation) {
+      // Demo/loading entries are not server sessions: title only, no marker.
+      fallbackTitle = titleConversation.name;
+    }
+    return formatWindowTitle(settings.windowTitleMode ?? 'title', session, fallbackTitle);
+  }, [
+    currentSection,
+    viewedExternalId,
+    externalSource,
+    serverParam,
+    activeServerId,
+    splitIds,
+    focusedSplitPane,
+    getSelectedConversationSummary,
+    currentConversation,
+    selectedTask,
+    settings.windowTitleMode,
+  ]);
+  useEffect(() => {
+    void applyWindowTitle(windowTitle);
+  }, [windowTitle]);
+  useEffect(() => () => void applyWindowTitle(APP_TITLE), []);
 
   const leftPanelRef = useRef<ImperativePanelHandle>(null);
   const rightPanelRef = useRef<ImperativePanelHandle>(null);
@@ -571,6 +700,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           vertical={isMobile}
           onNavigateLeft={(id, serverId) => handleNavigatePane(0, id, serverId)}
           onNavigateRight={(id, serverId) => handleNavigatePane(1, id, serverId)}
+          onFocusPane={setFocusedSplitPane}
           onClose={() => {
             const params = new URLSearchParams(searchParams);
             params.delete('split');

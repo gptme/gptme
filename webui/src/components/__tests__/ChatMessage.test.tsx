@@ -10,6 +10,7 @@ import '@testing-library/jest-dom';
 import type { Message, MessageRole, StreamingMessage } from '@/types/conversation';
 import { observable } from '@legendapp/state';
 import { SettingsProvider } from '@/contexts/SettingsContext';
+import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 
 jest.mock('../ChatInput', () => ({
   ChatInput: ({ value, onChange, onEditSave, onEditCancel }: any) => (
@@ -170,6 +171,46 @@ describe('ChatMessage', () => {
     renderWithProviders(<ChatMessage message$={message$} conversationId={testConversationId} />);
     expect(screen.getByText('Hello!')).toBeInTheDocument();
   });
+
+  it('keeps the reported intraword underscore literal in completed and reloaded messages', () => {
+    const content =
+      'what can you read in it about the related concepts/issues? weird, isee goldfish.search_memory etc (10+ more) in the “Functions” right-side panel in gptme-webui';
+    const mount = () =>
+      renderWithProviders(
+        <ChatMessage
+          message$={observable<Message>({ role: 'user', content })}
+          conversationId={testConversationId}
+        />
+      );
+    const view = mount();
+    expect(view.container.querySelector('.prose')?.textContent).toBe(content);
+    expect(view.container.querySelector('i, em')).toBeNull();
+    view.unmount();
+    const reloaded = mount();
+    expect(reloaded.container.querySelector('.prose')?.textContent).toBe(content);
+    expect(reloaded.container.querySelector('i, em')).toBeNull();
+  });
+
+  it.each(['goldfish.search', 'goldfish.search_'])(
+    'preserves identifiers when streaming resumes after %s',
+    async (prefix) => {
+      const content = 'goldfish.search_memory and foo_bar_baz remain literal.';
+      const message$ = observable<StreamingMessage>({
+        role: 'assistant',
+        content: prefix,
+        isComplete: false,
+      });
+      const view = renderWithProviders(
+        <ChatMessage message$={message$} conversationId={testConversationId} />
+      );
+      act(() => message$.content.set(content));
+      act(() => message$.isComplete.set(true));
+      await waitFor(() =>
+        expect(view.container.querySelector('.prose')?.textContent).toBe(content)
+      );
+      expect(view.container.querySelector('i, em, strong')).toBeNull();
+    }
+  );
 
   it('renders a compact visible user avatar fallback', () => {
     const message$ = observable<Message>({
@@ -549,6 +590,38 @@ describe('isSystemSuccessContent', () => {
       // retryMessage only resends a prompt whose client-side status is failed
       expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
     });
+
+    it.each(['streamed', 'persisted'] as const)(
+      'offers host credits for a %s refusal',
+      (source) => {
+        const error = 'Insufficient credits. Please add more credits to your account.';
+        const getCreditPurchaseUrl = (message: string) =>
+          message === error ? '/account/credits' : undefined;
+        const live = source === 'streamed';
+        render(
+          <EmbeddedContextProvider getCreditPurchaseUrl={getCreditPurchaseUrl}>
+            <SettingsProvider>
+              <ChatMessage
+                message$={observable<Message>(
+                  live ? { ...prompt, _status: 'failed', _error: error } : prompt
+                )}
+                nextLogMessage$={observable<Message | undefined>(
+                  live ? undefined : { ...refusal, content: `Error: ${error}` }
+                )}
+                conversationId="test-conversation"
+                onRetry={jest.fn()}
+              />
+            </SettingsProvider>
+          </EmbeddedContextProvider>
+        );
+
+        expect(screen.getByRole('link', { name: 'Buy credits' })).toHaveAttribute(
+          'href',
+          '/account/credits'
+        );
+        expect(Boolean(screen.queryByRole('button', { name: 'Retry' }))).toBe(live);
+      }
+    );
 
     it('hides the saved error once an answer follows it', () => {
       const answer: Message = { role: 'assistant', content: 'hi', timestamp: '2026-11-29T07:48Z' };

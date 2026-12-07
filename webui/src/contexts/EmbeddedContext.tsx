@@ -19,7 +19,14 @@ import {
 } from '@/lib/embeddedContext';
 import { isEmbeddedMode } from '@/utils/viteEnv';
 
-interface EmbeddedContextValue {
+interface HostChatOptions {
+  /** The host renders its own guidance while the default local preset is disconnected. */
+  hideLocalConnectionHelp?: boolean;
+  /** Return the host's credits page for a message that ran out of host credits. */
+  getCreditPurchaseUrl?: (error: string, serverUrl: string) => string | undefined;
+}
+
+interface EmbeddedContextValue extends HostChatOptions {
   isEmbedded: boolean;
   menuItems: EmbeddedMenuItem[];
   parentOrigin: string | null;
@@ -36,7 +43,11 @@ const EmbeddedContext = createContext<EmbeddedContextValue>({
   consumeSeedPrompt: () => null,
 });
 
-export const EmbeddedContextProvider: FC<PropsWithChildren> = ({ children }) => {
+export const EmbeddedContextProvider: FC<PropsWithChildren<HostChatOptions>> = ({
+  children,
+  hideLocalConnectionHelp,
+  getCreditPurchaseUrl,
+}) => {
   const isEmbedded = isEmbeddedMode;
   const [menuItems, setMenuItems] = useState<EmbeddedMenuItem[]>([]);
   const [parentOrigin, setParentOrigin] = useState<string | null>(null);
@@ -157,12 +168,22 @@ export const EmbeddedContextProvider: FC<PropsWithChildren> = ({ children }) => 
   const value = useMemo(
     () => ({
       isEmbedded,
+      hideLocalConnectionHelp,
+      getCreditPurchaseUrl,
       menuItems,
       parentOrigin,
       sendAction,
       consumeSeedPrompt,
     }),
-    [isEmbedded, menuItems, parentOrigin, sendAction, consumeSeedPrompt]
+    [
+      isEmbedded,
+      hideLocalConnectionHelp,
+      getCreditPurchaseUrl,
+      menuItems,
+      parentOrigin,
+      sendAction,
+      consumeSeedPrompt,
+    ]
   );
 
   return <EmbeddedContext.Provider value={value}>{children}</EmbeddedContext.Provider>;

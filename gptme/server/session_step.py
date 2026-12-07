@@ -55,6 +55,11 @@ from .api_v2_common import (
     _conversation_config_response,
     msg2dict,
 )
+from .approval_policy import (
+    SOURCE_SESSION_POLICY,
+    SOURCE_TURN,
+    session_policy_allows,
+)
 from .session_models import (
     ConversationSession,
     PendingToolContinuation,
@@ -896,7 +901,7 @@ def _try_auto_name_and_notify(
     if name:
         config_event: ConfigChangedEvent = {
             "type": "config_changed",
-            "config": _conversation_config_response(config),
+            "config": _conversation_config_response(config, conversation_id),
             "changed_fields": ["name"],
         }
         SessionManager.add_event(conversation_id, config_event)
@@ -1840,8 +1845,11 @@ def step(
     """
 
     # Load chat config and prepare execution environment
+    from .tool_palette import capture_tool_palette, config_revision
+
     logdir = get_logs_dir() / conversation_id
     chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+    palette_revision = config_revision(logdir)
     effective_max_tokens = (
         max_tokens if max_tokens is not None else chat_config.max_tokens
     )
@@ -2174,6 +2182,14 @@ def step(
             if not retry_allowed():
                 raise InterruptedError("Step no longer owns generation")
 
+            # Capture only worker-local, already-initialized tools. In particular,
+            # never rediscover MCP servers from an HTTP introspection request.
+            palette = capture_tool_palette(model, tool_format, palette_revision, tools)
+            with session.step_lock:
+                if not retry_allowed():
+                    raise InterruptedError("Step no longer owns generation")
+                session.tool_palette = palette
+
             try:
                 if stream:
                     stream_wrapper = _stream(
@@ -2375,19 +2391,30 @@ def step(
         # An interrupt can land after the reply commits (auto-naming above makes
         # an LLM call). It revokes this epoch and clears pending_tools, so check
         # and register under one lock hold: approvals registered afterwards would
-        # block every later /step and rerun.
-        with session.step_lock:
+        # block every later /step and rerun. The approval-policy endpoint writes
+        # under conversation_lock, so reading the policy and registering under it
+        # means a revocation either precedes this read or sees these tools.
+        with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq != my_step_seq or session.interrupted:
                 return
+            policy_auto = bool(tooluses) and session_policy_allows(conversation_id)
             for tooluse in tooluses:
                 # Create a tool execution record
                 tool_id = str(uuid.uuid4())
 
+                turn_auto = session.auto_confirm_count > 0 or auto_confirm
                 tool_exec = ToolExecution(
                     tool_id=tool_id,
                     tooluse=tooluse,
                     workspace=workspace,
-                    auto_confirm=session.auto_confirm_count > 0 or auto_confirm,
+                    auto_confirm=turn_auto or policy_auto,
+                    approval_source=(
+                        SOURCE_TURN
+                        if turn_auto
+                        else SOURCE_SESSION_POLICY
+                        if policy_auto
+                        else None
+                    ),
                     branch=branch,
                     assistant_msg_timestamp=msg.timestamp,
                     max_tokens=max_tokens,
@@ -2406,9 +2433,13 @@ def step(
                     },
                 )
 
-                # Track the first auto-confirm tool; decrement counter for all
+                # Track the first auto-confirm tool; only a turn grant is
+                # consumed, the saved session policy is not a budget.
                 if tool_exec.auto_confirm:
-                    if session.auto_confirm_count > 0:
+                    if (
+                        tool_exec.approval_source == SOURCE_TURN
+                        and session.auto_confirm_count > 0
+                    ):
                         session.auto_confirm_count -= 1
                     if first_auto_id is None:
                         first_auto_id = tool_id
@@ -2423,19 +2454,27 @@ def step(
         # Start execution for only the first auto-confirm tool.
         # execute_tool_thread will chain remaining auto-confirm tools serially.
         if first_auto_id is not None:
-            start_tool_execution(
-                conversation_id,
-                session,
-                first_auto_id,
-                None,  # no edit for auto-confirm
-                model,
-                chat_config,
-                branch=branch,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                top_p=top_p,
-            )
-        elif not session.pending_tools:
+            with SessionManager.conversation_lock(conversation_id):
+                first = session.pending_tools.get(first_auto_id)
+                if first is None or not first.auto_confirm:
+                    # Revoked after registration: it now waits for a human.
+                    first_auto_id = None
+                else:
+                    # Keep the approval check and synchronous preclaim atomic
+                    # with revocation. The conversation lock is reentrant.
+                    start_tool_execution(
+                        conversation_id,
+                        session,
+                        first_auto_id,
+                        None,  # no edit for auto-confirm
+                        model,
+                        chat_config,
+                        branch=branch,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        top_p=top_p,
+                    )
+        if first_auto_id is None and not session.pending_tools:
             # A checkpoint request is a real follow-up turn, not a status
             # message. Transfer this step's reservation to a continuation so
             # the normal server model/tool loop handles it immediately. The
@@ -3001,13 +3040,33 @@ def start_tool_execution(
                     # pending_tools until claimed, so its own epoch tag keeps
                     # blocking the reply meanwhile.
                     next_auto_id: str | None = None
+                    # Re-read the saved policy before claiming the next tool:
+                    # a revocation must stop queued policy approvals, and a
+                    # grant made at a confirmation prompt covers the batch.
                     with SessionManager.conversation_lock(conversation_id):
+                        # Under the lock the endpoint writes with, so a
+                        # revocation cannot land between this read and claim.
+                        policy_live = session_policy_allows(conversation_id)
                         for tid, texec in list(session.pending_tools.items()):
-                            if (
-                                texec.auto_confirm
-                                and tid not in session._executing_tools
-                                and (texec.step_seq is None or texec.step_seq <= my_seq)
+                            if tid in session._executing_tools or (
+                                texec.step_seq is not None and texec.step_seq > my_seq
                             ):
+                                continue
+                            if (
+                                texec.approval_source == SOURCE_SESSION_POLICY
+                                and not policy_live
+                            ):
+                                texec.auto_confirm = False
+                                texec.approval_source = None
+                                continue
+                            if (
+                                not texec.auto_confirm
+                                and policy_live
+                                and tid not in session.handled_tools
+                            ):
+                                texec.auto_confirm = True
+                                texec.approval_source = SOURCE_SESSION_POLICY
+                            if texec.auto_confirm:
                                 next_auto_id = tid
                                 session._executing_tools.add(next_auto_id)
                                 preclaimed_tool_id = next_auto_id
