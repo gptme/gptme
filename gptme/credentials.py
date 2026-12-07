@@ -5,9 +5,13 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
+
+if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
 
 STORED_CREDENTIALS_SOURCE = "credentials.toml"
 
@@ -74,25 +78,35 @@ def list_stored_credentials() -> list[tuple[str, str]]:
 def set_stored_api_key(provider: str, api_key: str) -> Path:
     """Persist an API key for ``provider`` and return the storage path."""
     path = _get_credentials_path()
-    doc = _load_credentials_doc(path, strict=True)
-    providers = doc.get("providers")
-    if providers is None or not hasattr(providers, "__setitem__"):
-        providers = tomlkit.table()
-        doc["providers"] = providers
-    providers[provider] = api_key
-    _write_credentials_doc(path, doc)
+    with _credentials_lock(path):
+        doc = _load_credentials_doc(path, strict=True)
+        providers = doc.get("providers")
+        if providers is None or not hasattr(providers, "__setitem__"):
+            providers = tomlkit.table()
+            doc["providers"] = providers
+        providers[provider] = api_key
+        _write_credentials_doc(path, doc)
     return path
 
 
+def _credentials_lock(path: Path) -> AbstractContextManager[None]:
+    """Hold across a read-modify-write so writers cannot drop each other's keys."""
+    from .config.user import _config_write_lock
+
+    return _config_write_lock(path)
+
+
 def _write_credentials_doc(path: Path, doc: tomlkit.TOMLDocument) -> None:
-    # Create with 0o600, then tighten existing files before writing new secrets.
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    if hasattr(os, "fchmod"):
-        os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        tomlkit.dump(doc, f)
-    if not hasattr(os, "fchmod"):
-        path.chmod(0o600)
+    """Atomically replace the credential store, keeping it owner-only."""
+    from .config.user import _write_config_text
+
+    # The replacement inherits this file's mode, so fix that first. Only bits
+    # are removed from an existing file: a read-only store still refuses writes.
+    if path.exists():
+        path.chmod(path.stat().st_mode & 0o600)
+    else:
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600))
+    _write_config_text(path, tomlkit.dumps(doc))
 
 
 _MCP_SECTION = "mcp_servers"
@@ -127,17 +141,18 @@ def set_stored_mcp_secrets(
     for; they are only ever applied to a server that still matches it.
     """
     path = _get_credentials_path()
-    doc = _load_credentials_doc(path, strict=True)
-    section = doc.get(_MCP_SECTION)
-    if section is None or not hasattr(section, "__setitem__"):
-        section = tomlkit.table(is_super_table=True)
-        doc[_MCP_SECTION] = section
-    entry = tomlkit.table()
-    entry["destination"] = destination
-    entry["headers"] = headers
-    entry["env"] = env
-    section[name] = entry
-    _write_credentials_doc(path, doc)
+    with _credentials_lock(path):
+        doc = _load_credentials_doc(path, strict=True)
+        section = doc.get(_MCP_SECTION)
+        if section is None or not hasattr(section, "__setitem__"):
+            section = tomlkit.table(is_super_table=True)
+            doc[_MCP_SECTION] = section
+        entry = tomlkit.table()
+        entry["destination"] = destination
+        entry["headers"] = headers
+        entry["env"] = env
+        section[name] = entry
+        _write_credentials_doc(path, doc)
     return path
 
 
@@ -146,12 +161,13 @@ def delete_stored_mcp_secrets(name: str) -> bool:
     path = get_credentials_dir() / STORED_CREDENTIALS_SOURCE
     if not path.exists():
         return False
-    doc = _load_credentials_doc(path, strict=True)
-    section = doc.get(_MCP_SECTION)
-    if section is None or name not in section:
-        return False
-    del section[name]
-    _write_credentials_doc(path, doc)
+    with _credentials_lock(path):
+        doc = _load_credentials_doc(path, strict=True)
+        section = doc.get(_MCP_SECTION)
+        if section is None or name not in section:
+            return False
+        del section[name]
+        _write_credentials_doc(path, doc)
     return True
 
 

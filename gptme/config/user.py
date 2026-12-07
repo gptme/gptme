@@ -1585,6 +1585,13 @@ def add_mcp_server(server: dict[str, Any], *, enable: bool) -> Path:
         _back_up_before_reencoding(config_path)
         _write_config_doc(config_path, doc)
 
+    # config.local.toml wins over config.toml, so an `enabled` there must change.
+    _, local_path = get_user_config_paths()
+    if enable and local_path.exists():
+        local_mcp = _load_config_doc(str(local_path)).get("mcp")
+        if isinstance(local_mcp, MutableMapping) and "enabled" in local_mcp:
+            set_config_value("mcp.enabled", True, reload=False, local=True)
+
     from .core import reload_config
 
     reload_config()

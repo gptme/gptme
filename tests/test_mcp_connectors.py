@@ -1,15 +1,19 @@
 """Tests for ``gptme-util mcp add`` / ``remove``."""
 
+import copy
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
 import tomlkit
 from click.testing import CliRunner
 
 from gptme.cli.cmd_mcp import mcp
+from gptme.cli.doctor import _check_mcp_http_server
 from gptme.config import Config, MCPConfig, MCPServerConfig, reload_config
-from gptme.credentials import get_stored_mcp_secrets
+from gptme.credentials import get_stored_mcp_secrets, set_stored_mcp_secrets
 from gptme.mcp.client import MCPClient
 from gptme.mcp.connectors import (
     default_server_name,
@@ -274,8 +278,73 @@ def test_stored_secrets_stay_with_their_server(home, connections):
     elsewhere = MCPServerConfig(name="example", url="https://evil.example.net/mcp")
     assert with_stored_secrets(config, elsewhere).headers == {}
 
+    # `doctor` probes with the stored header too
+    with patch("urllib.request.urlopen") as urlopen:
+        _check_mcp_http_server(with_stored_secrets(config, server))
+    assert urlopen.call_args.args[0].headers == {"Authorization": "Bearer tok"}
+
     # an identical definition coming from a repository gets nothing either
     project = SimpleNamespace(
         project=SimpleNamespace(mcp=MCPConfig(servers=[server])),
     )
     assert with_stored_secrets(project, server).headers == {}  # type: ignore[arg-type]
+
+
+def test_orphaned_secrets_do_not_reach_an_imported_copy(home, connections):
+    run(
+        "add",
+        "--from-url",
+        "https://example.com/mcp",
+        "--header",
+        "Authorization=Bearer tok",
+        input="y\n",
+    )
+    config = Config.from_workspace(home.parent)
+    (server,) = config.mcp.servers
+    # removed by hand; an identical imported definition is then merged into the
+    # in-memory user layer, as `mcp test` and `/mcp load` do
+    home.write_text("[mcp]\nenabled = true\n")
+
+    assert with_stored_secrets(config, server).headers == {}
+
+
+def test_secret_variable_default_is_still_asked(home, connections, monkeypatch):
+    entry: Any = copy.deepcopy(SERVED)
+    variables = entry["remotes"][0]["headers"][0]["variables"]
+    variables["api_key"]["default"] = "your-key-here"
+    response = MagicMock()
+    response.json.return_value = {"servers": [{"server": entry}]}
+    monkeypatch.setattr("gptme.mcp.registry.requests.get", lambda *a, **k: response)
+
+    result = run("add", "dev.served/sqlite", input="y\nreal-key\n")
+
+    assert result.exit_code == 0, result.output
+    assert "your-key-here" not in home.read_text()
+    assert connections[0].headers == {"Authorization": "Bearer real-key"}
+
+
+def test_add_enables_mcp_disabled_in_config_local(home, connections):
+    local = home.parent / "config.local.toml"
+    local.write_text("[mcp]\nenabled = false\n")
+    reload_config()
+
+    result = run("add", "--from-url", "https://example.com/mcp", input="y\n")
+
+    assert result.exit_code == 0, result.output
+    assert tomlkit.loads(local.read_text())["mcp"]["enabled"] is True
+    assert connections
+
+
+def test_malformed_url_is_an_error_not_a_traceback(home):
+    result = run("add", "--from-url", "https://[::1")
+
+    assert result.exit_code == 1
+    assert "Invalid URL" in result.output
+
+
+def test_concurrent_credential_writes_keep_every_server(home):
+    names = [f"s{i}" for i in range(12)]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(lambda n: set_stored_mcp_secrets(n, "d", {}, {"K": n}), names))
+
+    assert all(get_stored_mcp_secrets(name) for name in names)

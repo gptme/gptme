@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from ..config.models import MCPServerConfig, mcp_server_destination
+from ..config.user import load_user_config
 from ..credentials import get_stored_mcp_secrets
 from .registry import (
     is_concrete_registry_url,
@@ -119,7 +120,10 @@ def default_server_name(registry_id: str) -> str:
 
 def name_from_url(url: str) -> str:
     """``https://api.served.dev/mcp`` -> ``served``."""
-    host = urlsplit(url).hostname or ""
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return "server"  # plan_from_url reports what is wrong with it
     try:
         ipaddress.ip_address(host)
     except ValueError:
@@ -188,7 +192,10 @@ def _input_for(kind: str, spec: dict[str, Any], plan: ConnectorPlan) -> None:
         return value if isinstance(value, dict) else {}
 
     def fill_default(match: re.Match[str]) -> str:
-        default = definition(match.group(1)).get("default")
+        variable = definition(match.group(1))
+        # a secret's default is a placeholder: leave it to be asked
+        secret_variable = variable.get("isSecret", spec.get("isSecret"))
+        default = None if secret_variable else variable.get("default")
         return match.group(0) if default is None else str(default)
 
     template = _PLACEHOLDER.sub(fill_default, template)
@@ -257,7 +264,7 @@ def _plan_package(info: MCPServerInfo, name: str) -> ConnectorPlan:
 def _plan_remote(
     info: MCPServerInfo, name: str, ask: Callable[[Prompt], str]
 ) -> ConnectorPlan:
-    # The remote `info.url` was resolved from (defaults already substituted).
+    # The remote `info.url` was resolved from (it has the defaults substituted).
     remote = next(
         r
         for r in info.raw.get("remotes") or []
@@ -269,7 +276,7 @@ def _plan_remote(
     definitions = remote.get("variables")
     definitions = definitions if isinstance(definitions, dict) else {}
     values: dict[str, str] = {}
-    url = info.url
+    url = remote["url"]
     for variable in dict.fromkeys(_PLACEHOLDER.findall(url)):
         spec = definitions.get(variable)
         spec = spec if isinstance(spec, dict) else {}
@@ -278,6 +285,9 @@ def _plan_remote(
                 f"{info.name} puts the secret '{variable}' in its URL, which would "
                 "be written to config.toml. Configure it by hand."
             )
+        if spec.get("default") is not None:
+            values[variable] = str(spec["default"])
+            continue
         values[variable] = ask(
             Prompt(
                 label=f"URL variable {variable}",
@@ -305,9 +315,10 @@ def secret_destination(server: MCPServerConfig | dict) -> str:
 def with_stored_secrets(config: Config, server: MCPServerConfig) -> MCPServerConfig:
     """``server`` with its secrets from the credentials file, for connecting.
 
-    Secrets apply only to the definition they were entered for, so a different
-    server that reuses the name never receives them. Nor does a repository's
-    gptme.toml: it could run other code under an identical command line.
+    Secrets apply only while the user's own config still defines the server they
+    were entered for. So a different server that reuses the name never receives
+    them, and neither does a repository's definition (gptme.toml, or an imported
+    .mcp.json): it could run other code under an identical command line.
     Values written in the config itself win.
     """
     stored = get_stored_mcp_secrets(server.name)
@@ -315,9 +326,18 @@ def with_stored_secrets(config: Config, server: MCPServerConfig) -> MCPServerCon
         return server
     destination, headers, env = stored
     project = config.project.mcp if config.project else None
+    # Read from disk: imported and session-loaded servers are merged into the
+    # in-memory user layer, where they look like the user's own.
+    user = load_user_config().mcp
+    own_servers = user.servers if user else []
+    own_entry = next((s for s in own_servers if s.name == server.name), None)
     if project and any(s.name == server.name for s in project.servers):
         reason = "the project config (gptme.toml) defines this server"
-    elif destination != secret_destination(server):
+    elif own_entry is None:
+        reason = "your user config does not define this server"
+    elif destination != secret_destination(server) or destination != (
+        secret_destination(own_entry)
+    ):
         reason = "the server definition changed since they were entered"
     else:
         own = {key.casefold() for key in server.headers}
