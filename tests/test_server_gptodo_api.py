@@ -190,6 +190,24 @@ def test_non_string_title_does_not_break_listing(client, project):
     assert isinstance(task["title"], str)
 
 
+def test_unserializable_metadata_is_isolated(client, project):
+    _task(project / "tasks", "bad-parent", "todo", parent="!!set {a: null}")
+    code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(project))
+    assert code == 200
+    assert len(data["tasks"]) == 6
+    assert data["stores"][0]["load_errors"][0]["path"].endswith("bad-parent.md")
+
+
+def test_failed_task_details_report_error_not_missing(client, project):
+    _task(project / "tasks", "bad", "todo", depends=["prep"])
+    _task(project / "tasks" / "archive", "prep", "done", depends=[7])
+    code, data = _get(
+        client, "/api/v2/gptodo/task", workspace=str(project), key="project:bad"
+    )
+    assert code == 500
+    assert data["error"]
+
+
 def test_released_machine_wait_is_ready(client, project):
     _task(
         project / "tasks", "released", "waiting", wait_kind="machine", wait="2000-01-01"

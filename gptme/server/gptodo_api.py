@@ -340,6 +340,8 @@ def load_workspace_tasks(workspace: str, only_key: str | None = None) -> Workspa
                 continue
             try:
                 data = _serialize(task, universe, store_names)
+                # Validate with the response encoder while failures are task-local.
+                flask.current_app.json.dumps(data)
             except Exception as e:
                 # Lazy archive dependencies can fail only during readiness.
                 # Report the affected task without hiding unrelated work.
@@ -348,6 +350,8 @@ def load_workspace_tasks(workspace: str, only_key: str | None = None) -> Workspa
                     result.load_errors = []
                 result.load_errors.append({"path": str(task.path), "error": str(e)})
                 logger.warning("Failed to serialize gptodo task %s: %s", task.path, e)
+                if only_key is not None:
+                    raise
                 continue
             counts[store] = counts.get(store, 0) + 1
             tasks.append(data)
