@@ -1255,6 +1255,15 @@ def api_conversation_rerun(conversation_id: str):
             }
         ), 403
 
+    # A fresh request thread needs its own tool registry to parse tool calls.
+    # Initializing it can wait on MCP discovery, so do it before either lock.
+    logdir = get_logs_dir() / conversation_id
+    chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+    config = Config.from_workspace(workspace=chat_config.workspace)
+    config.chat = chat_config
+    set_config(config)
+    init_tools(chat_config.tools)
+
     # Hold the conversation lock from the guard through pending-tool
     # registration and execution scheduling, so a concurrent /step (or another
     # reservation site) cannot reserve generation between the check and the
@@ -1300,17 +1309,6 @@ def api_conversation_rerun(conversation_id: str):
 
         if not last_assistant:
             return flask.jsonify({"error": "No assistant message found"}), 400
-
-        # Load the conversation config and initialize its tool allowlist in this
-        # request's context. Loaded tools live in ContextVars, and a live server
-        # handles each request on a fresh thread, so without this the parsing
-        # below recognizes no tool blocks. /step does the same in its worker.
-        logdir = get_logs_dir() / conversation_id
-        chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
-        config = Config.from_workspace(workspace=chat_config.workspace)
-        config.chat = chat_config
-        set_config(config)
-        init_tools(chat_config.tools)
 
         # Parse tool uses from the message content
         # Parse with the conversation's tool format, not the process default,

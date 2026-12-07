@@ -3140,6 +3140,51 @@ class TestRerunEndpoint:
         finally:
             session.pending_tools.clear()
 
+    def test_rerun_initializes_tools_before_taking_locks(
+        self, conv: dict[str, str], client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from gptme import tools
+
+        conversation_id = conv["conversation_id"]
+        url = f"/api/v2/conversations/{conversation_id}"
+        added = client.post(
+            url, json={"role": "assistant", "content": "```shell\necho hi\n```"}
+        )
+        assert added.status_code == 200
+
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        conversation_lock = SessionManager.conversation_lock(conversation_id)
+        init_tools = tools.init_tools
+        lock_states: list[tuple[bool, bool]] = []
+
+        def check_locks() -> None:
+            conversation_free = conversation_lock.acquire(blocking=False)
+            if conversation_free:
+                conversation_lock.release()
+            step_free = session.step_lock.acquire(blocking=False)
+            if step_free:
+                session.step_lock.release()
+            lock_states.append((conversation_free, step_free))
+
+        def verify_unlocked(tool_names: list[str] | None = None) -> None:
+            # The conversation lock is reentrant; probe it on another thread.
+            probe = threading.Thread(target=check_locks, daemon=True)
+            probe.start()
+            probe.join(timeout=2)
+            assert not probe.is_alive()
+            init_tools(tool_names)
+
+        monkeypatch.setattr(tools, "init_tools", verify_unlocked)
+        try:
+            response = client.post(
+                f"{url}/rerun", json={"session_id": conv["session_id"]}
+            )
+            assert response.status_code == 200
+            assert lock_states == [(True, True)]
+        finally:
+            session.pending_tools.clear()
+
     def test_rerun_previews_project_mcp_server(
         self, conv, client: FlaskClient, tmp_path: Path
     ):
