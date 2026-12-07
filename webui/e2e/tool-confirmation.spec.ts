@@ -532,6 +532,22 @@ test('running and historical native shell cards share the command preview', asyn
     await expect(preview.getByText('Background', { exact: true })).toHaveCount(0);
   }
   await expect(page.getByText('partial output still streaming', { exact: false })).toBeVisible();
+  // History mounts the preview inside `.chat-message`, whose markdown code
+  // theme must not repaint it (dark surface hid the copy button).
+  const surfaces = [];
+  for (const preview of await previews.all()) {
+    const code = preview.locator('pre code').first();
+    await expect(code).toBeAttached();
+    surfaces.push(
+      await code.evaluate((element) =>
+        [element, element.parentElement!].map((node) => {
+          const style = getComputedStyle(node);
+          return { color: style.color, background: style.backgroundColor };
+        })
+      )
+    );
+  }
+  expect(surfaces[0]).toEqual(surfaces[1]);
   await page.screenshot({
     path: process.env.TOOL_HISTORY_SCREENSHOT || 'test-results/native-tool-history.png',
     fullPage: true,

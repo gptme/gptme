@@ -162,6 +162,14 @@
   background-color: hsl(var(--codesnip-background));
 }
 
+/* ToolPreview paints its own surface (shared with the approval/running cards);
+   the markdown code theme above must not apply to it in history. */
+.chat-message [data-tool-preview] pre,
+.chat-message [data-tool-preview] pre code {
+  color: hsl(var(--foreground));
+  background-color: transparent;
+}
+
 /* Short code blocks (≤2 lines) rendered inline instead of collapsible <details> */
 .chat-message .inline-codeblock {
   @apply my-2 flex overflow-hidden rounded-md border border-border font-sans text-sm dark:border-stone-950;
