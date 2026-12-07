@@ -21,6 +21,7 @@ jest.mock('@/hooks/useConnectionStatus', () => ({
 }));
 
 let mockPrimaryLoading = false;
+let mockPrimaryHasNextPage = false;
 jest.mock('@/hooks/useConversationsInfiniteQuery', () => ({
   useConversationsInfiniteQuery: () => ({
     data: {
@@ -36,7 +37,7 @@ jest.mock('@/hooks/useConversationsInfiniteQuery', () => ({
     isLoading: mockPrimaryLoading,
     isFetching: false,
     fetchNextPage: jest.fn(),
-    hasNextPage: false,
+    hasNextPage: mockPrimaryHasNextPage,
     refetch: jest.fn(),
   }),
 }));
@@ -171,6 +172,7 @@ describe('MainLayout right sidebar owner threading', () => {
   beforeEach(() => {
     mockSecondaryConversations = [];
     mockPrimaryLoading = false;
+    mockPrimaryHasNextPage = false;
     rightSidebarVisible$.set(true);
     rightSidebarActiveTab$.set('settings');
     serverRegistry$.set({
@@ -263,6 +265,18 @@ describe('MainLayout right sidebar owner threading', () => {
     ];
     renderLayout('/chat/remote-only', 'remote-only');
     expect(screen.getByTestId('location').textContent).toBe('/chat/remote-only');
+  });
+
+  it('does not pin a secondary owner while unfetched primary pages may contain the same id', () => {
+    mockPrimaryHasNextPage = true;
+    mockSecondaryConversations = [
+      { id: 'remote-only', name: 'Remote chat', serverId: SECONDARY_SERVER_ID },
+    ];
+    renderLayout('/chat/remote-only', 'remote-only');
+    expect(screen.getByTestId('location').textContent).toBe('/chat/remote-only');
+    expect(screen.getByTestId('settings-panel')).toHaveTextContent(
+      `remote-only:${SECONDARY_SERVER_ID}`
+    );
   });
 
   it('starts auto-generation only once when owner pinning changes a pending step URL', () => {

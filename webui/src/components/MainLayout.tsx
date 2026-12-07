@@ -208,7 +208,10 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
       isError ||
       !data ||
       (currentConversation?.serverId !== registry.activeServerId &&
-        data.pages.some((page) => page.conversations.some((conv) => conv.id === conversationId))) ||
+        (hasNextPage ||
+          data.pages.some((page) =>
+            page.conversations.some((conv) => conv.id === conversationId)
+          ))) ||
       currentConversation?.id !== conversationId ||
       !currentConversation.serverId ||
       stepParam === 'true' ||
@@ -225,6 +228,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     isLoading,
     isError,
     data,
+    hasNextPage,
     registry.activeServerId,
     currentConversation,
     stepParam,
