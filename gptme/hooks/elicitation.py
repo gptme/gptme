@@ -183,6 +183,10 @@ def cli_elicit(request: ElicitationRequest) -> ElicitationResponse:
         ElicitationResponse with the user's input, or cancelled on interrupt.
     """
     try:
+        if request.description:
+            # The prompt alone is a one-line question; the description holds
+            # what is being asked about (e.g. the exact payload to approve).
+            print(f"\n{request.description}\n")
         if request.type == "secret":
             return _cli_secret(request)
         if request.type == "choice":
