@@ -21,7 +21,8 @@ attribution, see gptme/gptme#5693 and gptme/gptme#5694):
   conversation id, so the existing native marker already matches.
 - ``agent`` and ``workspace`` are independent. Each carries a ``source``:
   ``metadata`` (recorded by the session), ``override``/``default``
-  (configured, fills gaps only), or ``unknown``. Unknown stays explicit.
+  (configured), or ``unknown``. The default agent fills gaps only; workspace
+  overrides explicitly remap recorded path prefixes. Unknown stays explicit.
 - ``runtime_state`` needs evidence: ``running``/``idle`` only come from a live
   server session. Transcript recency alone yields ``unknown``.
 """
@@ -140,7 +141,11 @@ class SessionSummary:
 
 @dataclass(frozen=True)
 class AttributionConfig:
-    """Configured gap-fillers. Never override recorded metadata."""
+    """Default agent gap-filler and explicit workspace prefix remappings.
+
+    Recorded agent metadata always wins over the default. Workspace overrides
+    intentionally remap recorded paths and mark their provenance as override.
+    """
 
     default_agent: str | None = None
     workspace_overrides: Mapping[str, str] | None = None
@@ -210,8 +215,20 @@ def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
 
 
-def _sort_key(summary: SessionSummary) -> str:
-    return summary.last_activity or summary.started_at or ""
+def _sort_key(summary: SessionSummary) -> float:
+    # Compare instants, not ISO strings with potentially different offsets.
+    # Older transcripts may omit the offset; interpret those as UTC rather
+    # than letting the server's local timezone change pagination order.
+    for value in (summary.last_activity, summary.started_at):
+        if value:
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                return (
+                    parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+                ).timestamp()
+            except (ValueError, OverflowError, OSError):
+                continue
+    return float("-inf")
 
 
 def build_catalog(

@@ -202,22 +202,22 @@ class TestCLIDiscoverAndTranscript:
     def test_discover_paths_invalid_json(self, monkeypatch):
         provider = CLIExternalSessionProvider()
         monkeypatch.setattr(provider, "_run_cli", lambda args, timeout=60: "not json")
-        result = provider._discover_paths(days=7)
-        assert result == []
+        with pytest.raises(RuntimeError, match="Invalid.*discovery"):
+            provider._discover_paths(days=7)
 
     def test_discover_paths_missing_sessions_key(self, monkeypatch):
         provider = CLIExternalSessionProvider()
         monkeypatch.setattr(
             provider, "_run_cli", lambda args, timeout=60: '{"other": []}'
         )
-        result = provider._discover_paths(days=7)
-        assert result == []
+        with pytest.raises(RuntimeError, match="Invalid.*discovery"):
+            provider._discover_paths(days=7)
 
     def test_discover_paths_empty_output(self, monkeypatch):
         provider = CLIExternalSessionProvider()
         monkeypatch.setattr(provider, "_run_cli", lambda args, timeout=60: None)
-        result = provider._discover_paths(days=7)
-        assert result == []
+        with pytest.raises(RuntimeError, match="discovery failed"):
+            provider._discover_paths(days=7)
 
     def test_read_transcript_cli_invalid_json(self, monkeypatch):
         provider = CLIExternalSessionProvider()
@@ -636,14 +636,15 @@ class TestPythonProviderOptionalHarnesses:
 
         assert provider._discover_paths(days=30) == [agy.resolve()]
 
-    def test_real_constructor_wires_agy_when_available(self):
+    @pytest.mark.parametrize("name", ["discover_agy_sessions", "discover_pi_sessions"])
+    def test_real_constructor_wires_optional_harness_when_available(self, name):
         discovery = pytest.importorskip("gptme_sessions.discovery")
         from gptme.server.external_sessions import ExternalSessionProvider
 
+        if not hasattr(discovery, name):
+            pytest.skip(f"installed gptme-sessions lacks {name}")
         provider = ExternalSessionProvider()
-        names = {fn.__name__ for fn in provider._optional_discoverers}
-        if hasattr(discovery, "discover_agy_sessions"):
-            assert "discover_agy_sessions" in names
+        assert getattr(discovery, name) in provider._optional_discoverers
 
 
 class TestCLIProviderOptionalHarnesses:

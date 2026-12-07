@@ -336,13 +336,16 @@ class CLIExternalSessionProvider:
         """Discover sessions via CLI, returning raw session dicts with path+harness."""
         output = self._run_cli(["discover", "--since", f"{days}d", "--json"])
         if not output:
-            return []
+            raise RuntimeError("gptme-sessions discovery failed or returned no output")
         try:
             data = json.loads(output)
-            sessions = data.get("sessions", [])
-        except (json.JSONDecodeError, KeyError):
-            logger.warning("Failed to parse gptme-sessions discover JSON output")
-            return []
+            if not isinstance(data, dict) or not isinstance(data.get("sessions"), list):
+                raise ValueError("expected a sessions list")
+            sessions = data["sessions"]
+            if not all(isinstance(s, dict) for s in sessions):
+                raise ValueError("expected session objects")
+        except ValueError as e:
+            raise RuntimeError("Invalid gptme-sessions discovery response") from e
         # Exclude sessions under this server's own logs dir — they are already
         # served as native conversations (see ExternalSessionProvider._discover_paths).
         own_logs_dir = _own_logs_dir()

@@ -1567,16 +1567,18 @@ def api_external_sessions():
 
 _SESSION_CATALOG_EXTERNAL_CAP = 1000
 _session_catalog_scan_cache: "ExternalScanCache[ExternalSessionInput] | None" = None
+_session_catalog_scan_cache_lock = threading.Lock()
 
 
 def _get_session_catalog_scan_cache() -> "ExternalScanCache[ExternalSessionInput]":
     """Process-wide external scan cache for the session catalog (lazy)."""
     global _session_catalog_scan_cache
-    if _session_catalog_scan_cache is None:
-        from .session_catalog import ExternalScanCache as _Cache
+    with _session_catalog_scan_cache_lock:
+        if _session_catalog_scan_cache is None:
+            from .session_catalog import ExternalScanCache as _Cache
 
-        _session_catalog_scan_cache = _Cache()
-    return _session_catalog_scan_cache
+            _session_catalog_scan_cache = _Cache()
+        return _session_catalog_scan_cache
 
 
 @v2_api.route("/api/v2/session-catalog")
@@ -1598,7 +1600,7 @@ def _get_session_catalog_scan_cache() -> "ExternalScanCache[ExternalSessionInput
         {"name": "days", "in": "query", "schema": {"type": "integer", "default": 30}},
     ],
 )
-def api_session_catalog():
+def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
     """Unified catalog of native and external sessions.
 
     One row per session across harnesses, with independent agent and workspace
@@ -1657,7 +1659,7 @@ def api_session_catalog():
         conv_id = session.conversation_id
         if not conv_id:
             continue
-        if session.generating:
+        if session.generating or session._executing_tools:
             live_states[conv_id] = "running"
         else:
             live_states.setdefault(conv_id, "idle")
@@ -1665,7 +1667,11 @@ def api_session_catalog():
     external: list[ExternalSessionInput] = []
     provider = get_external_session_provider()
     if provider is None:
-        provider_info = get_external_session_provider_status().to_dict()
+        provider_info = {
+            **get_external_session_provider_status().to_dict(),
+            "truncated": False,
+            "scan": None,
+        }
     else:
         mode = "cli" if isinstance(provider, CLIExternalSessionProvider) else "python"
         provider_info = {
@@ -1674,6 +1680,7 @@ def api_session_catalog():
             "mode": mode,
             "reason": None,
             "truncated": False,
+            "scan": None,
         }
         cap = _SESSION_CATALOG_EXTERNAL_CAP
 

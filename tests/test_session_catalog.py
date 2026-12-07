@@ -467,3 +467,154 @@ def test_endpoint_reuses_external_scan_and_reports_freshness(
     assert first["providers"][0]["scan"]["cached"] is False
     assert second["providers"][0]["scan"]["cached"] is True
     assert second["total"] == 1
+
+
+@pytest.mark.parametrize(
+    "output", [None, "", "not json", "{}", "[]", '{"sessions": null}']
+)
+def test_endpoint_reports_cli_discovery_failure_without_dropping_native(
+    client: FlaskClient, monkeypatch, output
+):
+    from datetime import datetime, timezone
+
+    from gptme.server.external_sessions import CLIExternalSessionProvider
+
+    provider = CLIExternalSessionProvider()
+    monkeypatch.setattr(provider, "_run_cli", lambda *a, **kw: output)
+    _use_provider(monkeypatch, provider)
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_user_conversations",
+        lambda **kw: [
+            _native("active", None, modified=datetime.now(timezone.utc).timestamp())
+        ],
+    )
+    data = client.get("/api/v2/session-catalog").get_json()
+    assert data["providers"][0]["status"] == "error"
+    assert data["providers"][0]["reason"]
+    assert [s["source"]["key"] for s in data["sessions"]] == ["gptme:active"]
+
+
+def test_endpoint_counts_executing_tools_as_running(client: FlaskClient, monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from gptme.server.session_models import SessionManager
+
+    _use_provider(monkeypatch, _FakeProvider())
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_user_conversations",
+        lambda **kw: [
+            _native("active", None, modified=datetime.now(timezone.utc).timestamp())
+        ],
+    )
+    working = SimpleNamespace(
+        conversation_id="active", generating=False, _executing_tools={"tool"}
+    )
+    idle = SimpleNamespace(
+        conversation_id="active", generating=False, _executing_tools=set()
+    )
+    monkeypatch.setattr(
+        SessionManager,
+        "get_all_sessions",
+        lambda: [("worker", working), ("idle", idle)],
+    )
+    data = client.get("/api/v2/session-catalog").get_json()
+    assert data["sessions"][0]["runtime_state"] == "running"
+    working._executing_tools.clear()
+    assert (
+        client.get("/api/v2/session-catalog").get_json()["sessions"][0]["runtime_state"]
+        == "idle"
+    )
+
+
+def test_scan_cache_initialization_is_single_flight(monkeypatch):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from gptme.server.api_v2 import _get_session_catalog_scan_cache
+
+    calls = []
+    ready = threading.Barrier(4)
+
+    def construct():
+        calls.append(1)
+        time.sleep(0.05)
+        return ExternalScanCache()
+
+    monkeypatch.setattr("gptme.server.session_catalog.ExternalScanCache", construct)
+
+    def get_cache():
+        ready.wait(timeout=5)
+        return _get_session_catalog_scan_cache()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        caches = list(pool.map(lambda _: get_cache(), range(4)))
+    assert len(calls) == 1
+    assert all(cache is caches[0] for cache in caches)
+
+
+@pytest.mark.parametrize(
+    "timestamp",
+    ["1970-01-01T00:30:00-01:00", "1970-01-01T01:30:00Z", "1970-01-01T01:30:00"],
+)
+def test_catalog_sorts_instants_before_paginating(timestamp):
+    rows = build_catalog(
+        [_native("native", None, modified=3600)],
+        [_external("ext", "codex", "newer", None, timestamp)],
+    )
+    page = query_catalog(rows, CatalogFilters(), limit=1)
+    assert page["sessions"][0]["source"]["key"] == "codex:newer"
+
+
+@pytest.mark.parametrize("state", ["unavailable", "error", "available"])
+def test_endpoint_provider_shape_is_stable(client: FlaskClient, monkeypatch, state):
+    _use_provider(
+        monkeypatch,
+        None if state == "unavailable" else _FakeProvider(fail=state == "error"),
+    )
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_external_session_provider_status",
+        lambda: ProviderStatus("unavailable", None, "not installed"),
+    )
+    provider = client.get("/api/v2/session-catalog").get_json()["providers"][0]
+    assert provider["status"] == state
+    assert provider["truncated"] is False
+    assert "scan" in provider
+    if state != "available":
+        assert provider["scan"] is None
+
+
+@pytest.mark.parametrize("failure", ["timeout", "exit", "missing"])
+def test_endpoint_reports_real_cli_failure(client: FlaskClient, monkeypatch, failure):
+    import subprocess
+
+    from gptme.server.external_sessions import CLIExternalSessionProvider
+
+    def run(*args, **kwargs):
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired("gptme-sessions", 60)
+        if failure == "missing":
+            raise FileNotFoundError("gptme-sessions")
+        return subprocess.CompletedProcess(args[0], 1, "", "discovery failed")
+
+    monkeypatch.setattr("gptme.server.external_sessions.subprocess.run", run)
+    _use_provider(monkeypatch, CLIExternalSessionProvider())
+    data = client.get("/api/v2/session-catalog").get_json()
+    assert data["providers"][0]["status"] == "error"
+    assert data["providers"][0]["scan"] is None
+
+
+def test_catalog_invalid_time_falls_back_to_start_or_sorts_last():
+    from dataclasses import replace
+
+    newer = _external("new", "codex", "new", None, "1970-01-01T02:00:00Z")
+    rows = build_catalog(
+        [_native("native", None, modified=3600)],
+        [
+            replace(newer, last_activity="invalid"),
+            _external("bad", "codex", "bad", None, "invalid"),
+            _external("none", "codex", "none", None, None),
+        ],
+    )
+    assert [r.source_session_id for r in rows] == ["new", "native", "bad", "none"]
