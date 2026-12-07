@@ -167,6 +167,55 @@ def test_missing_configured_store_is_an_error_not_empty(
     assert data["stores"][0]["status"] == "missing"
 
 
+def test_released_machine_wait_is_ready(client, project):
+    _task(
+        project / "tasks", "released", "waiting", wait_kind="machine", wait="2000-01-01"
+    )
+    code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(project))
+    assert code == 200
+    released = next(t for t in data["tasks"] if t["id"] == "released")
+    assert released["ready"] is True
+    assert released["bucket"] == "ready"
+    assert data["overview"]["ready"] == 2
+
+
+def test_malformed_dependency_does_not_hide_healthy_store(
+    client, project, tmp_path, plugin_config
+):
+    broken = tmp_path / "broken"
+    _task(broken, "bad", "todo", depends=[7])
+    plugin_config["workspaces"] = {
+        str(project): {"healthy": str(project / "tasks"), "broken": str(broken)}
+    }
+    code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(project))
+    assert code == 200
+    assert data["state"] == "ok"
+    assert {s["name"]: s["status"] for s in data["stores"]} == {
+        "healthy": "ok",
+        "broken": "error",
+    }
+    assert len(data["tasks"]) == 6
+    code, detail = _get(
+        client, "/api/v2/gptodo/task", workspace=str(project), key="healthy:ship-it"
+    )
+    assert code == 200
+    assert detail["body"]
+
+
+def test_unreadable_directory_is_not_empty(client, tmp_path):
+    ws = tmp_path / "ws"
+    store = ws / "tasks"
+    store.mkdir(parents=True)
+    store.chmod(0o111)
+    try:
+        code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(ws))
+        assert code == 200
+        assert data["state"] == "error"
+        assert data["stores"][0]["status"] == "error"
+    finally:
+        store.chmod(0o700)
+
+
 def test_unparseable_task_is_reported(client, tmp_path):
     ws = tmp_path / "ws"
     tasks = ws / "tasks"

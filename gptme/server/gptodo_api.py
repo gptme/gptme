@@ -26,6 +26,7 @@ an empty task list.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -182,8 +183,10 @@ def classify(state: str | None, ready: bool, waiting: bool) -> Bucket:
     """Overview bucket for a task, using gptodo's readiness result."""
     if state in ("done", "cancelled"):
         return "closed"
-    if state == "waiting" or waiting:
+    if waiting:
         return "waiting"
+    if state == "waiting":
+        return "ready" if ready else "blocked"
     if state == "ready_for_review":
         return "review"
     if state == "active":
@@ -264,7 +267,13 @@ def load_workspace_tasks(workspace: str, only_key: str | None = None) -> Workspa
         # rest, and collect per-file parse errors instead of only logging them.
         errors: list[tuple[Path, str]] = []
         try:
+            # glob() can suppress directory permission errors and look empty.
+            with os.scandir(directory):
+                pass
             load_tasks(directory, errors_out=errors)
+            # Parsing can succeed but keyed dependency conversion can fail
+            # (for example depends: [7]). Isolate that store before merging.
+            _load_with_universes([(name, directory)])
         except Exception as e:  # pragma: no cover - defensive
             logger.warning("Failed to read gptodo store %s: %s", directory, e)
             results.append(StoreResult(name, directory, "error", error=str(e)))
