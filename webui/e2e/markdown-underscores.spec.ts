@@ -45,6 +45,25 @@ test('chat preserves intraword underscores on load, streaming completion and his
   await expect(reply.locator('code')).toHaveText('code_span');
   await page.screenshot({ path: testInfo.outputPath('completed-underscores.png') });
 
+  // An opener that never closes is shown literally once the message completes.
+  await page.evaluate(async () => {
+    const { addMessage } = await import('/src/stores/conversations.ts');
+    addMessage('introduction', { role: 'assistant', content: 'call _private', isComplete: false });
+  });
+  const unpaired = page.locator('[data-message-index="2"] .prose');
+  // Provisionally italic while streaming (the last character is parser lookahead).
+  await expect(unpaired.locator('em')).toHaveText(/^privat/);
+  await page.evaluate(async () => {
+    const { conversations$ } = await import('/src/stores/conversations.ts');
+    const message$ = conversations$.get('introduction').data.log[2];
+    message$.content.set('call _private and [_hidden](https://example.com) then _stop_');
+    message$.isComplete.set(true);
+  });
+  await expect(unpaired).toHaveText('call _private and _hidden then stop');
+  await expect(unpaired.locator('em')).toHaveText('stop');
+  await expect(unpaired.locator('a')).toHaveAttribute('href', 'https://example.com');
+  await page.screenshot({ path: testInfo.outputPath('unpaired-underscores.png') });
+
   // Replace from serialized history: this increments the log revision and
   // remounts ChatMessage with completed messages and a fresh parser.
   await page.evaluate(async () => {
@@ -55,4 +74,5 @@ test('chat preserves intraword underscores on load, streaming completion and his
   await expect(prompt).toHaveText(reported);
   await expect(prompt.locator('em, i, strong')).toHaveCount(0);
   await expect(reply.locator('em')).toHaveText('Real emphasis');
+  await expect(unpaired).toHaveText('call _private and _hidden then stop');
 });

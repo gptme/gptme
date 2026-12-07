@@ -201,6 +201,7 @@ export function attr_to_html_attr(type) {
  * @property {string      } previous_char   - Character before pending, retained across writes
  * @property {string      } underscore_left - Character before the current underscore run
  * @property {string      } high_surrogate  - Incomplete Unicode code point at a write boundary
+ * @property {number      } url_underscores - Trailing underscores of a raw URL not yet rendered
  * @property {Uint32Array } tokens          - Current token and it's parents (a slice of a tree)
  * @property {number      } len             - Number of tokens in types without root
  * @property {number      } token           - Last token in the tree
@@ -220,6 +221,9 @@ export function attr_to_html_attr(type) {
  */
 
 const TOKEN_ARRAY_CAP = 24;
+// Unmatched underscore openers stack up until their block ends. Stop nesting
+// them well before the token array is full.
+const UNDERSCORE_NEST_LIMIT = 16;
 
 /**
  * Makes a new Parser object.
@@ -235,6 +239,7 @@ export function parser(renderer) {
     previous_char: '',
     underscore_left: '',
     high_surrogate: '',
+    url_underscores: 0,
     tokens: tokens,
     len: 0,
     token: DOCUMENT,
@@ -261,6 +266,12 @@ export function parser(renderer) {
 export function parser_end(p) {
   if (p.pending.length > 0) {
     parser_write(p, '\n');
+  }
+  for (let i = 1; i <= p.len; i += 1) {
+    if (underscore_literal(p.tokens[i])) {
+      end_tokens_to_len(p, i - 1);
+      break;
+    }
   }
 }
 
@@ -327,13 +338,30 @@ function idx_of_token(p, token, start_idx) {
 }
 
 /**
- * End tokens until the parser has the given length.
+ * The source delimiter of an underscore emphasis token, or '' for other tokens.
+ * @param   {number} token
+ * @returns {string} */
+function underscore_literal(token) {
+  return token === ITALIC_UND ? '_' : token === STRONG_UND ? '__' : '';
+}
+
+/**
+ * End tokens until the parser has the given length. Only block boundaries and
+ * the end of input come through here (closers call end_token), so underscore
+ * emphasis ended this way was never closed and goes back to literal text.
  * @param   {Parser} p
  * @param   {number} len
  * @returns {void  } */
 function end_tokens_to_len(p, len) {
   while (p.len > len) {
-    end_token(p);
+    const literal = underscore_literal(p.tokens[p.len]);
+    if (literal && p.renderer.unwrap_token) {
+      p.len -= 1;
+      p.token = /** @type {Token} */ (p.tokens[p.len]);
+      p.renderer.unwrap_token(p.renderer.data, literal);
+    } else {
+      end_token(p);
+    }
   }
 }
 
@@ -402,6 +430,17 @@ function clear_root_pending(p) {
 }
 
 /**
+ * Drop the pending delimiter after `char` completed it, keeping `char` as the
+ * left context for underscore flanking.
+ * @param {Parser} p
+ * @param {string} char
+ * @returns {void  } */
+function consume(p, char) {
+  p.pending = '';
+  p.previous_char = char;
+}
+
+/**
  * @param {number} charcode
  * @returns {boolean} */
 function is_digit(charcode) {
@@ -459,14 +498,25 @@ export function parser_write(p, chunk) {
     const pending_with_char = p.pending + char;
     // pending holds the lookahead character. Keep its left context even when
     // add_text flushes at a chunk boundary (p.text may then be empty).
-    const before_pending = /^_+$/.test(p.pending) ? p.underscore_left : p.previous_char;
+    const before_pending = p.pending[0] === '_' ? p.underscore_left : p.previous_char;
     // Include previous_char so a surrogate pair split across writes remains a
     // Unicode symbol, rather than misclassifying its low surrogate as a letter.
-    const last_char = (p.previous_char + p.pending).match(/[\s\S]$/u)?.[0] || '';
+    // Only look at the tail: pending can hold a very long link or image URL.
+    const last_char =
+      (p.previous_char + p.pending.slice(-2)).slice(-2).match(/[\s\S]$/u)?.[0] || '';
     if (char === '_' && !p.pending.endsWith('_')) {
       p.underscore_left = last_char;
     }
     p.previous_char = last_char;
+
+    // Emphasis cannot cross the end of a table cell or of link text.
+    if ((p.pending === '|' || p.pending === ']') && underscore_literal(p.token)) {
+      const container = idx_of_token(p, p.pending === '|' ? TABLE_CELL : LINK, 1);
+      if (container !== -1) {
+        add_text(p);
+        end_tokens_to_len(p, container);
+      }
+    }
 
     /*
 		Token specific checks
@@ -901,7 +951,7 @@ export function parser_write(p, chunk) {
             ) {
               add_text(p);
               end_token(p);
-              p.pending = '';
+              consume(p, char);
               p.backticks_count = 0;
             } else {
               p.pending = pending_with_char;
@@ -986,14 +1036,19 @@ export function parser_write(p, chunk) {
           continue;
         }
 
-        if (symbol === p.pending) {
+        if (
+          symbol === p.pending &&
+          (symbol !== '_' ||
+            char === '_' ||
+            (p.len < UNDERSCORE_NEST_LIMIT && underscore_flanking(before_pending, char).open))
+        ) {
           add_text(p);
           /* **Bold**
 				          ^
 				*/
           if (symbol === char) {
             end_token(p);
-            p.pending = '';
+            consume(p, char);
             continue;
           }
           /* **Bold*Bold->Em*
@@ -1026,9 +1081,17 @@ export function parser_write(p, chunk) {
             p.pending = char;
             continue;
           }
-          if (p.pending === '__' && p.tokens[p.len - 1] !== strong && flanking.open) {
-            add_text(p);
-            add_token(p, strong);
+          if (
+            p.pending === '__' &&
+            flanking.open &&
+            (p.tokens[p.len - 1] !== strong || !flanking.close)
+          ) {
+            if (p.len < UNDERSCORE_NEST_LIMIT) {
+              add_text(p);
+              add_token(p, strong);
+            } else {
+              p.text += p.pending;
+            }
             p.pending = char;
             continue;
           }
@@ -1040,6 +1103,12 @@ export function parser_write(p, chunk) {
             continue;
           }
           if (p.pending === '_' && !flanking.close) {
+            if (flanking.open && p.len < UNDERSCORE_NEST_LIMIT) {
+              add_text(p);
+              add_token(p, ITALIC_UND);
+              p.pending = char;
+              continue;
+            }
             p.text += p.pending;
             p.pending = char;
             continue;
@@ -1068,7 +1137,7 @@ export function parser_write(p, chunk) {
 					*/
                 add_text(p);
                 add_token(p, strong);
-                p.pending = '';
+                consume(p, char);
               }
             } else {
               /* *em*foo
@@ -1091,7 +1160,7 @@ export function parser_write(p, chunk) {
               add_token(p, italic);
               p.pending = char;
             } else {
-              p.pending = '';
+              consume(p, char);
             }
             continue;
         }
@@ -1101,7 +1170,7 @@ export function parser_write(p, chunk) {
         if ('~~' === pending_with_char) {
           add_text(p);
           end_token(p);
-          p.pending = '';
+          consume(p, char);
           continue;
         }
         break;
@@ -1109,7 +1178,7 @@ export function parser_write(p, chunk) {
         if ('\\]' === pending_with_char || '$$' === pending_with_char) {
           add_text(p);
           end_token(p);
-          p.pending = '';
+          consume(p, char);
           continue;
         }
         break;
@@ -1119,7 +1188,7 @@ export function parser_write(p, chunk) {
           end_token(p);
 
           if (char === ')') {
-            p.pending = '';
+            consume(p, char);
           } else {
             p.pending = char;
           }
@@ -1166,7 +1235,7 @@ export function parser_write(p, chunk) {
             const url = p.pending.slice(2);
             p.renderer.set_attr(p.renderer.data, type, url);
             end_token(p);
-            p.pending = '';
+            consume(p, char);
           } else {
             p.pending += char;
           }
@@ -1177,14 +1246,42 @@ export function parser_write(p, chunk) {
         /* http://example.com?
 			                     ^
 			*/
-        if (' ' === char || '\n' === char || '\\' === char) {
-          p.renderer.set_attr(p.renderer.data, HREF, p.pending);
-          add_text(p);
-          end_token(p);
-          p.pending = char;
-        } else {
-          p.text += char;
-          p.pending = pending_with_char;
+        {
+          // Inside underscore emphasis, hold back trailing underscores until
+          // the URL ends: enough of them to close it are not part of the link.
+          const delimiter = underscore_literal(p.tokens[p.len - 1]);
+          if (' ' === char || '\n' === char || '\\' === char) {
+            const held = '_'.repeat(p.url_underscores);
+            p.url_underscores = 0;
+            // A lone italic token cannot consume a triple closer; that path
+            // only closes italic nested inside strong underscore emphasis.
+            const closes =
+              delimiter !== '' &&
+              held.length >= delimiter.length &&
+              held.length <= 3 &&
+              (held.length !== 3 || delimiter === '__' || p.tokens[p.len - 2] === STRONG_UND) &&
+              underscore_flanking(p.pending.slice(-held.length - 1, -held.length), char).close;
+            const url = closes ? p.pending.slice(0, -held.length) : p.pending;
+            if (!closes) p.text += held;
+            p.renderer.set_attr(p.renderer.data, HREF, url);
+            add_text(p);
+            end_token(p);
+            if (closes) {
+              p.pending = held;
+              p.underscore_left = url.slice(-1);
+              parser_write(p, char);
+            } else {
+              p.pending = char;
+            }
+          } else {
+            if (delimiter && '_' === char) {
+              p.url_underscores += 1;
+            } else {
+              p.text += '_'.repeat(p.url_underscores) + char;
+              p.url_underscores = 0;
+            }
+            p.pending = pending_with_char;
+          }
         }
         continue;
       case THINKING_BLOCK:
@@ -1316,7 +1413,7 @@ export function parser_write(p, chunk) {
           p.pending = char;
         } else {
           const char_code = char.charCodeAt(0);
-          p.pending = '';
+          consume(p, char);
           p.text +=
             is_digit(char_code) || // 0-9
             (char_code >= 65 && char_code <= 90) || // A-Z
@@ -1365,13 +1462,24 @@ export function parser_write(p, chunk) {
         if ('_' === symbol) {
           // Collect the run before classifying it; the left context must stay
           // the character before the FIRST underscore, not the previous one.
-          if (char === '_' && p.pending.length < 2) {
-            p.pending = pending_with_char;
+          if (char === '_') {
+            // Four already make the run literal; keep the rest out of pending.
+            if (p.pending.length < 4) p.pending = pending_with_char;
+            else p.text += char;
             continue;
           }
-          if (!underscore_flanking(before_pending, char).open) break;
+          // Longer runs (e.g. a `_____` blank to fill in) stay literal.
+          if (p.pending.length > 3 || !underscore_flanking(before_pending, char).open) break;
+          if (p.len >= UNDERSCORE_NEST_LIMIT) break;
           italic = ITALIC_UND;
           strong = STRONG_UND;
+          if (p.pending.length === 3) {
+            add_text(p);
+            add_token(p, strong);
+            add_token(p, italic);
+            p.pending = char;
+            continue;
+          }
         }
 
         if (p.pending.length === 1) {
@@ -1619,6 +1727,13 @@ export function parser_write(p, chunk) {
  * @returns {void  } */
 
 /**
+ * @template T
+ * @callback Renderer_Unwrap_Token
+ * @param   {T     } data
+ * @param   {string} literal
+ * @returns {void  } */
+
+/**
  * The renderer interface.
  * @template T
  * @typedef  {object               } Renderer
@@ -1627,6 +1742,7 @@ export function parser_write(p, chunk) {
  * @property {Renderer_End_Token<T>} end_token When the token ends.
  * @property {Renderer_Add_Text <T>} add_text  To append text to current token. Can be called multiple times or none.
  * @property {Renderer_Set_Attr <T>} set_attr  Set additional attributes of current token eg. the link url.
+ * @property {Renderer_Unwrap_Token<T>} [unwrap_token] End a token that was never closed, restoring its delimiter.
  */
 
 /** @typedef {Renderer<any>} Any_Renderer */
@@ -1652,6 +1768,7 @@ export function default_renderer(root) {
     end_token: default_end_token,
     add_text: default_add_text,
     set_attr: default_set_attr,
+    unwrap_token: default_unwrap_token,
     data: {
       nodes: /**@type {*}*/ ([root, , , , ,]),
       index: 0,
@@ -1785,6 +1902,20 @@ export function default_add_token(data, type) {
 
 /** @type {Default_Renderer_End_Token} */
 export function default_end_token(data) {
+  data.index -= 1;
+}
+
+/**
+ * Replace the current element with `literal` followed by its children.
+ * @type {Renderer_Unwrap_Token<Default_Renderer_Data>} */
+export function default_unwrap_token(data, literal) {
+  const node = data.nodes[data.index];
+  // Collect in a fragment: a long reply has too many children to spread as
+  // arguments.
+  const fragment = document.createDocumentFragment();
+  fragment.append(literal);
+  while (node.firstChild) fragment.appendChild(node.firstChild);
+  node.replaceWith(fragment);
   data.index -= 1;
 }
 
