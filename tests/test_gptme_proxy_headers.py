@@ -39,6 +39,7 @@ def conversation() -> Iterator[str]:
 @pytest.fixture(autouse=True)
 def _no_instance_id(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GPTME_INSTANCE_ID", raising=False)
+    monkeypatch.setenv("LLM_PROXY_URL", IN_CLUSTER_PROXY)
 
 
 INSTANCE = "inst-42"
@@ -65,7 +66,10 @@ def test_managed_hosts_always_match(url: str) -> None:
         "http://host.minikube.internal:54321/functions/v1/messages",
     ],
 )
-def test_messages_path_matches_only_on_a_managed_instance(url: str) -> None:
+def test_messages_path_matches_only_on_a_managed_instance(
+    url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LLM_PROXY_URL", url.rstrip("/"))
     assert is_gptme_proxy_url(url, INSTANCE)
     # Off an instance this shape may be someone else's Supabase-based gateway.
     assert not is_gptme_proxy_url(url)
@@ -89,6 +93,46 @@ def test_messages_path_matches_only_on_a_managed_instance(url: str) -> None:
 def test_other_urls_do_not_match(url: str) -> None:
     assert not is_gptme_proxy_url(url)
     assert not is_gptme_proxy_url(url, INSTANCE)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://someone-else.supabase.co/functions/v1/messages",
+        "http://kong.supabase.svc.cluster.local:8001/functions/v1/messages",
+        "https://kong.supabase.svc.cluster.local:8000/functions/v1/messages",
+        "http://kong.supabase.svc.cluster.local:8000/other/functions/v1/messages",
+    ],
+)
+def test_managed_instance_does_not_send_identity_to_unconfigured_gateway(
+    url: str, conversation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_INSTANCE_ID", INSTANCE)
+    assert gptme_proxy_headers(url) == {}
+
+
+@pytest.mark.parametrize(
+    "proxy_url",
+    [
+        IN_CLUSTER_PROXY,
+        IN_CLUSTER_PROXY + "/",
+        IN_CLUSTER_PROXY.removesuffix("/messages"),
+    ],
+)
+def test_configured_proxy_messages_suffix_is_normalized(
+    proxy_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LLM_PROXY_URL", proxy_url)
+    assert is_gptme_proxy_url(IN_CLUSTER_PROXY + "/", INSTANCE)
+
+
+@pytest.mark.parametrize("proxy_url", ["", "http://[invalid", "http://localhost:4000"])
+def test_unconfigured_or_non_messages_proxy_does_not_match(
+    proxy_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LLM_PROXY_URL", proxy_url)
+    assert not is_gptme_proxy_url(IN_CLUSTER_PROXY, INSTANCE)
+    assert is_gptme_proxy_url(MANAGED_PROXY, INSTANCE)
 
 
 def test_server_conversation_id_sent_to_proxy(conversation: str) -> None:
@@ -340,11 +384,15 @@ def test_chat_and_stream_send_identity_only_to_proxy(
         assert request.headers[CONVERSATION_ID_HEADER] == conversation
         assert request.headers[INSTANCE_ID_HEADER] == INSTANCE
 
-    upstream = wire(direct, monkeypatch)
-    assert len(upstream) == 2
-    for request in upstream:
-        assert CONVERSATION_ID_HEADER not in request.headers
-        assert INSTANCE_ID_HEADER not in request.headers
+    for destination in (
+        direct,
+        "https://someone-else.supabase.co/functions/v1/messages",
+    ):
+        upstream = wire(destination, monkeypatch)
+        assert len(upstream) == 2
+        for request in upstream:
+            assert CONVERSATION_ID_HEADER not in request.headers
+            assert INSTANCE_ID_HEADER not in request.headers
 
 
 def test_anthropic_headers_merge_with_compaction_beta(conversation: str) -> None:

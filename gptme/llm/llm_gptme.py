@@ -139,10 +139,10 @@ _HEADER_SAFE_CHARS = "".join(chr(c) for c in range(0x20, 0x7F) if chr(c) != "%")
 def is_gptme_proxy_url(url: str, instance_id: str | None = None) -> bool:
     """True if ``url`` is the gptme.ai LLM proxy (the cloud messages function).
 
-    Always matches the managed service hosts. Any other host matches only on a
-    managed instance (``instance_id`` set, from the fleet operator's
-    ``GPTME_INSTANCE_ID``) and only at the messages function path. Elsewhere a
-    URL of that shape may be someone else's Supabase-based gateway.
+    Always matches the managed service hosts. On a managed instance, also
+    matches the configured ``LLM_PROXY_URL`` at the messages function path.
+    A matching path alone is insufficient: custom providers on the same
+    instance may use someone else's Supabase-based gateway.
     """
     from urllib.parse import urlsplit  # fmt: skip
 
@@ -150,11 +150,27 @@ def is_gptme_proxy_url(url: str, instance_id: str | None = None) -> bool:
         return True
     if not instance_id:
         return False
+    from ..config import get_config  # fmt: skip
+
+    proxy_url = get_config().get_env("LLM_PROXY_URL")
+    if not proxy_url:
+        return False
+    # OpenAI init() appends /messages when the configured URL omits it.
+    proxy_url = proxy_url.rstrip("/")
+    if not proxy_url.endswith("/messages"):
+        proxy_url += "/messages"
     try:
-        path = urlsplit(url).path
+        target = urlsplit(url.rstrip("/"))
+        proxy = urlsplit(proxy_url)
     except ValueError:
         return False
-    return path.rstrip("/").endswith(_MESSAGES_FUNCTION_PATH)
+    return (
+        target.scheme in ("http", "https")
+        and bool(target.netloc)
+        and target.path.endswith(_MESSAGES_FUNCTION_PATH)
+        and (target.scheme, target.netloc, target.path)
+        == (proxy.scheme, proxy.netloc, proxy.path)
+    )
 
 
 def _header_value(value: str) -> str:
