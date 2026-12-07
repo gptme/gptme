@@ -5,6 +5,7 @@ restarts until revoked, while every other conversation keeps asking. Turn and
 count grants stay ephemeral.
 """
 
+import json
 import random
 import sys
 import time
@@ -235,6 +236,25 @@ def test_recreated_conversation_cannot_inherit_uncleared_grant(
     assert record.exists(), "exercise a surviving grant, not successful cleanup"
     assert not approval_policy.session_policy_allows(conversation_id)
     assert _policy(client, conversation_id) == "ask"
+
+
+def test_reused_inode_cannot_inherit_grant(client: FlaskClient) -> None:
+    """ext4 gives a new logdir the freed inode; do not depend on the host fs."""
+    from gptme.server import approval_policy
+
+    conversation_id = _create(client)
+    assert _set(client, conversation_id, "session").status_code == 200
+    record = approval_policy._policy_path(conversation_id)
+    logdir = get_logs_dir() / conversation_id
+    old_log = (logdir / "conversation.jsonl").read_bytes()
+    logdir.rename(logdir.with_name(conversation_id + "-old"))
+    logdir.mkdir()
+    (logdir / "conversation.jsonl").write_bytes(old_log)
+
+    data = json.loads(record.read_text())
+    data["conversation"].update(device=logdir.stat().st_dev, inode=logdir.stat().st_ino)
+    record.write_text(json.dumps(data))
+    assert not approval_policy.session_policy_allows(conversation_id)
 
 
 def test_recovered_config_still_reports_active_grant(client: FlaskClient) -> None:

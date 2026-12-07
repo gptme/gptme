@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import tempfile
 from pathlib import Path
 
@@ -35,6 +36,7 @@ logger = logging.getLogger(__name__)
 POLICY_ASK = "ask"
 POLICY_SESSION = "session"
 APPROVAL_POLICIES = (POLICY_ASK, POLICY_SESSION)
+NONCE_FILE = ".approval-nonce"
 
 # Provenance of an automatic approval on a pending tool.
 SOURCE_TURN = "turn"
@@ -53,18 +55,34 @@ def _policy_path(conversation_id: str) -> Path:
     return get_state_dir() / "server" / "approval-policies" / logs_key / conversation_id
 
 
-def _conversation_identity(conversation_id: str) -> dict:
+def _conversation_identity(conversation_id: str, *, create: bool = False) -> dict:
     """Bind consent to this logdir, not a reusable conversation id.
 
-    Log/config writes replace files and can regenerate the initial prompt;
-    the directory inode survives those ordinary operations. A restored or
-    recreated directory must receive fresh consent.
+    A random nonce in the logdir is removed with the conversation. The
+    directory inode alone is not enough: filesystems such as ext4 hand a freed
+    inode straight to the next directory. The inode still tells a copied or
+    restored logdir, which carries the nonce, from the original. Both survive
+    ordinary log and config writes.
     """
     logdir = get_logs_dir(create=False) / conversation_id
     stat = logdir.stat()
     if not (logdir / "conversation.jsonl").is_file():
         raise ValueError("Conversation has no log")
-    return {"device": stat.st_dev, "inode": stat.st_ino}
+    nonce_path = logdir / NONCE_FILE
+    if create:
+        try:
+            with open(nonce_path, "x", encoding="utf-8") as f:
+                f.write(secrets.token_hex(16))
+        except FileExistsError:
+            pass
+    # is_file() keeps a FIFO planted by a tool from blocking the read.
+    if not nonce_path.is_file():
+        raise FileNotFoundError(nonce_path)
+    return {
+        "device": stat.st_dev,
+        "inode": stat.st_ino,
+        "nonce": nonce_path.read_text(encoding="utf-8"),
+    }
 
 
 def saved_approval_policy(conversation_id: str) -> str:
@@ -78,7 +96,7 @@ def saved_approval_policy(conversation_id: str) -> str:
         policy = record.get("policy")
     except FileNotFoundError:
         return POLICY_ASK
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         logger.warning("Unreadable approval policy for %s; asking", conversation_id)
         return POLICY_ASK
     return POLICY_SESSION if policy == POLICY_SESSION else POLICY_ASK
@@ -93,7 +111,7 @@ def save_approval_policy(conversation_id: str, policy: str) -> None:
     if policy != POLICY_SESSION:
         path.unlink(missing_ok=True)
         return
-    identity = _conversation_identity(conversation_id)
+    identity = _conversation_identity(conversation_id, create=True)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
     try:
