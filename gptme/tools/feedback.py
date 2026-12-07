@@ -387,8 +387,9 @@ def _write_local_copy(report: FeedbackReport, sink: str, status: str) -> str:
 
 
 def _issue_key(title: str) -> str:
-    folded = title.casefold()
-    return " ".join(re.findall(r"[^\W_]+", folded)) or folded.strip()
+    folded = " ".join(title.casefold().split())
+    # Ignore sentence-ending punctuation, not symbols in languages or paths.
+    return folded.rstrip(".!?").rstrip() or folded
 
 
 def _already_offered(conversation_id: str | None, title: str) -> bool:

@@ -519,7 +519,13 @@ class TestRateLimit:
 
     @pytest.mark.parametrize(
         ("first", "second"),
-        [("输入失败", "页面空白"), ("ошибка", "зависание"), ("😀", "😢")],
+        [
+            ("输入失败", "页面空白"),
+            ("ошибка", "зависание"),
+            ("😀", "😢"),
+            ("C++ parsing fails", "C# parsing fails"),
+            ("a-b lookup fails", "a/b lookup fails"),
+        ],
     )
     def test_distinct_unicode_issues(self, first, second, posts, posthog):
         answer_elicitation("yes")
