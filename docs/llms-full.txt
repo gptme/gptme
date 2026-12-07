@@ -9647,6 +9647,14 @@ the title, so truncating a long title never cuts it off. Parse fields by key.
 Only the viewed session is marked: in split view, the focused pane. Task,
 agent and other non-session views carry no marker.
 
+An external session (Claude Code, Codex and other harnesses), viewed in the
+chat layout or selected on the External sessions page, is marked with its
+*source* identity: the harness that produced it
+and its full source session ID, with ``server`` naming the server it was loaded
+from. The viewer's own catalog ID is never used, so the same session gets the
+same marker whichever client shows it. Until the transcript loads, or if it
+lacks a harness or session ID, the title carries no marker.
+
 Since it's the same web UI, see :doc:`webui` for what it can do, :doc:`server` for
 running one yourself, and :doc:`providers` for setting up model access.
 
@@ -21801,7 +21809,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 324,342 source lines · 464,642 test lines · generated 2026-12-07T08:00:33+00:00
+Profile: **monorepo** · 324,433 source lines · 464,926 test lines · generated 2026-12-07T08:16:48+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21856,7 +21864,7 @@ Counts exclude prose and configuration files.
 |---|---:|---:|---:|---|
 | Core | 118,018 | 11,191 | 9% | 2026-12-07 |
 | Tools | 62,303 | 0 | 0% | 2026-12-07 |
-| Web UI | 52,492 | 47,797 | 48% | 2026-12-07 |
+| Web UI | 52,583 | 48,081 | 48% | 2026-12-07 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
 | Server | 25,619 | 0 | 0% | 2026-12-07 |
 | LLM | 16,867 | 0 | 0% | 2026-12-07 |
@@ -21878,7 +21886,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | 417d51f6a1 | 324,342 | 464,642 | `gptme/tui/app.py` (5,905) |
+| 2026-W50 | 98351dc8df | 324,433 | 464,926 | `gptme/tui/app.py` (5,905) |
 
 
    :parser: myst_parser.parsers.docutils_

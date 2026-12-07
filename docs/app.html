@@ -710,6 +710,13 @@ contain spaces, <code class="docutils literal notranslate"><span class="pre">=</
 the title, so truncating a long title never cuts it off. Parse fields by key.
 Only the viewed session is marked: in split view, the focused pane. Task,
 agent and other non-session views carry no marker.</p>
+<p>An external session (Claude Code, Codex and other harnesses), viewed in the
+chat layout or selected on the External sessions page, is marked with its
+<em>source</em> identity: the harness that produced it
+and its full source session ID, with <code class="docutils literal notranslate"><span class="pre">server</span></code> naming the server it was loaded
+from. The viewer’s own catalog ID is never used, so the same session gets the
+same marker whichever client shows it. Until the transcript loads, or if it
+lacks a harness or session ID, the title carries no marker.</p>
 <p>Since it’s the same web UI, see <a class="reference internal" href="webui.html"><span class="doc">Web</span></a> for what it can do, <a class="reference internal" href="server.html"><span class="doc">Server</span></a> for
 running one yourself, and <a class="reference internal" href="providers.html"><span class="doc">Providers</span></a> for setting up model access.</p>
 <p>To build the app yourself, see
