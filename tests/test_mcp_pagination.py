@@ -1,12 +1,13 @@
 """MCP client follows ``tools/list`` pagination when connecting."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from mcp import types
 
-from gptme.mcp.client import MCPClient
+from gptme.mcp.client import MCPClient, _list_all_tools
 
 
 @pytest.mark.parametrize("transport_kind", ["stdio", "http"])
@@ -53,3 +54,38 @@ def test_connect_follows_tools_list_pagination(transport_kind, cursors, expected
 
     assert [tool.name for tool in tools.tools] == expected
     assert session.list_tools.await_args.kwargs["params"].cursor == cursors[0]
+
+
+def _page(name, cursor):
+    return types.ListToolsResult(
+        tools=[types.Tool(name=name, inputSchema={"type": "object"})],
+        nextCursor=cursor,
+    )
+
+
+@pytest.mark.parametrize("cursor", ["again", ""])
+def test_server_ignoring_cursor_does_not_duplicate_tools(cursor):
+    session = AsyncMock()
+    session.list_tools.return_value = _page("tool0", cursor)
+
+    result = asyncio.run(_list_all_tools(session))
+
+    assert [tool.name for tool in result.tools] == ["tool0"]
+
+
+def test_tool_listing_has_an_overall_deadline(monkeypatch):
+    monkeypatch.setattr("gptme.mcp.client._TOOL_LIST_TIMEOUT_S", 0.2)
+    count = 0
+
+    async def list_tools(**_kwargs):
+        nonlocal count
+        count += 1
+        await asyncio.sleep(0.05)
+        return _page(f"tool{count}", f"page-{count}")
+
+    session = AsyncMock()
+    session.list_tools.side_effect = list_tools
+
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(_list_all_tools(session))
+    assert count < 10

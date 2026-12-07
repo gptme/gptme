@@ -75,6 +75,8 @@ _PRE_SEND_DRAIN_STEPS = 20
 _MAX_UNKNOWN_OUTCOME_DIAGNOSTIC_CHARS = 1_000
 # Upper bound for a server that keeps returning new tools/list cursors.
 _MAX_TOOL_LIST_PAGES = 1_000
+# Budget for the whole listing; each page is also capped at 10 s.
+_TOOL_LIST_TIMEOUT_S = 30.0
 
 
 def _initialize_timeout(auth: httpx.Auth | None) -> float:
@@ -84,6 +86,8 @@ def _initialize_timeout(auth: httpx.Auth | None) -> float:
 
 async def _list_all_tools(session: ClientSession) -> types.ListToolsResult:
     """Follow ``nextCursor`` so that tools beyond the first page are not lost."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _TOOL_LIST_TIMEOUT_S
     result = await asyncio.wait_for(session.list_tools(), timeout=10.0)
     tools = list(result.tools)
     cursor = result.nextCursor
@@ -95,9 +99,11 @@ async def _list_all_tools(session: ClientSession) -> types.ListToolsResult:
         seen.add(cursor)
         page = await asyncio.wait_for(
             session.list_tools(params=types.PaginatedRequestParams(cursor=cursor)),
-            timeout=10.0,
+            timeout=min(10.0, deadline - loop.time()),
         )
-        tools.extend(page.tools)
+        # A server that ignores the cursor sends the same tools again.
+        names = {tool.name for tool in tools}
+        tools.extend(tool for tool in page.tools if tool.name not in names)
         cursor = page.nextCursor
     return result.model_copy(update={"tools": tools, "nextCursor": None})
 
