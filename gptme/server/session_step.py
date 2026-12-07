@@ -55,6 +55,11 @@ from .api_v2_common import (
     _conversation_config_response,
     msg2dict,
 )
+from .approval_policy import (
+    SOURCE_SESSION_POLICY,
+    SOURCE_TURN,
+    session_policy_allows,
+)
 from .session_models import (
     ConversationSession,
     PendingToolContinuation,
@@ -2372,6 +2377,8 @@ def step(
         # With break_on_tooluse=False, a single assistant message may contain
         # multiple tool uses that must execute serially.
         first_auto_id: str | None = None
+        # Read the saved policy once per batch, outside the step lock (file IO).
+        policy_auto = bool(tooluses) and session_policy_allows(conversation_id)
         # An interrupt can land after the reply commits (auto-naming above makes
         # an LLM call). It revokes this epoch and clears pending_tools, so check
         # and register under one lock hold: approvals registered afterwards would
@@ -2383,11 +2390,19 @@ def step(
                 # Create a tool execution record
                 tool_id = str(uuid.uuid4())
 
+                turn_auto = session.auto_confirm_count > 0 or auto_confirm
                 tool_exec = ToolExecution(
                     tool_id=tool_id,
                     tooluse=tooluse,
                     workspace=workspace,
-                    auto_confirm=session.auto_confirm_count > 0 or auto_confirm,
+                    auto_confirm=turn_auto or policy_auto,
+                    approval_source=(
+                        SOURCE_TURN
+                        if turn_auto
+                        else SOURCE_SESSION_POLICY
+                        if policy_auto
+                        else None
+                    ),
                     branch=branch,
                     assistant_msg_timestamp=msg.timestamp,
                     max_tokens=max_tokens,
@@ -2406,9 +2421,13 @@ def step(
                     },
                 )
 
-                # Track the first auto-confirm tool; decrement counter for all
+                # Track the first auto-confirm tool; only a turn grant is
+                # consumed, the saved session policy is not a budget.
                 if tool_exec.auto_confirm:
-                    if session.auto_confirm_count > 0:
+                    if (
+                        tool_exec.approval_source == SOURCE_TURN
+                        and session.auto_confirm_count > 0
+                    ):
                         session.auto_confirm_count -= 1
                     if first_auto_id is None:
                         first_auto_id = tool_id
@@ -3001,13 +3020,31 @@ def start_tool_execution(
                     # pending_tools until claimed, so its own epoch tag keeps
                     # blocking the reply meanwhile.
                     next_auto_id: str | None = None
+                    # Re-read the saved policy before claiming the next tool:
+                    # a revocation must stop queued policy approvals, and a
+                    # grant made at a confirmation prompt covers the batch.
+                    policy_live = session_policy_allows(conversation_id)
                     with SessionManager.conversation_lock(conversation_id):
                         for tid, texec in list(session.pending_tools.items()):
-                            if (
-                                texec.auto_confirm
-                                and tid not in session._executing_tools
-                                and (texec.step_seq is None or texec.step_seq <= my_seq)
+                            if tid in session._executing_tools or (
+                                texec.step_seq is not None and texec.step_seq > my_seq
                             ):
+                                continue
+                            if (
+                                texec.approval_source == SOURCE_SESSION_POLICY
+                                and not policy_live
+                            ):
+                                texec.auto_confirm = False
+                                texec.approval_source = None
+                                continue
+                            if (
+                                not texec.auto_confirm
+                                and policy_live
+                                and tid not in session.handled_tools
+                            ):
+                                texec.auto_confirm = True
+                                texec.approval_source = SOURCE_SESSION_POLICY
+                            if texec.auto_confirm:
                                 next_auto_id = tid
                                 session._executing_tools.add(next_auto_id)
                                 preclaimed_tool_id = next_auto_id

@@ -137,6 +137,12 @@ class ChatConfig:
     # server conversation. None means omitted/default-on so PATCH can
     # re-enable a stored false. False is notification-only at idle.
     watch_autowake: bool | None = None
+    # Saved per-conversation tool approval policy for server sessions:
+    # "session" auto-approves ordinary tool confirmations on every later turn
+    # until revoked; "ask" or None requires confirmation. Turn/count grants are
+    # ephemeral and never stored here. Only the dedicated approval-policy
+    # endpoint writes it; forks and new conversations start without it.
+    approval_policy: str | None = None
     # Max tokens for the model's response. None = provider/model default.
     max_tokens: int | None = None
     # One-chat compaction budget override from ``--context-budget``.
@@ -273,6 +279,13 @@ class ChatConfig:
                 "chat.watch_autowake must be a boolean, "
                 f"got {type(watch_autowake_val).__name__}"
             )
+
+        approval_policy_val = chat_data.get("approval_policy")
+        if approval_policy_val is not None and approval_policy_val not in (
+            "ask",
+            "session",
+        ):
+            raise ValueError("chat.approval_policy must be 'ask' or 'session'")
 
         max_tokens_val = chat_data.get("max_tokens")
         if max_tokens_val is not None and (

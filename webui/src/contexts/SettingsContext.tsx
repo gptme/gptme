@@ -58,11 +58,6 @@ export interface Settings {
    */
   sttAuthToken: string;
   /**
-   * When true, tool execution prompts are skipped and all tools are auto-confirmed.
-   * Equivalent to --no-confirm in the CLI (also known as "YOLO mode").
-   */
-  noConfirmMode: boolean;
-  /**
    * When true (default), consecutive assistant steps and their tool results within
    * a turn are collapsed into a single expandable group — one block per turn.
    * Disable to fall back to one-block-per-message view for debugging.
@@ -89,7 +84,6 @@ const defaultSettings: Settings = {
   ttsServerUrl: '',
   ttsAuthToken: '',
   sttAuthToken: '',
-  noConfirmMode: false,
   groupTurns: true,
 };
 

@@ -422,6 +422,7 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
     // Config — return a minimal demo config.
     getChatConfig: async () => DEMO_CHAT_CONFIG,
     updateChatConfig: async () => {},
+    setApprovalPolicy: async () => {},
 
     // Conversation creation — store in-memory so the UI can navigate to them.
     createConversation: async (logfile, messages) => {

@@ -2208,6 +2208,9 @@ def api_conversation_put(conversation_id: str):
     if not isinstance(config_dict["chat"], dict):
         return flask.jsonify({"error": "'config.chat' must be an object"}), 400
     config_dict["chat"].setdefault("workspace", "@log")
+    # A new conversation starts at Ask: session approval is granted per
+    # conversation through the approval-policy endpoint, never copied in.
+    config_dict["chat"].pop("approval_policy", None)
     try:
         request_config = ChatConfig.from_dict(config_dict, create_workspace=False)
         if isinstance(request_config.model, str):
@@ -2963,7 +2966,13 @@ def api_conversation_fork(conversation_id: str):
 
         source_config = ChatConfig.from_logdir(manager.logdir)
         fork_name = f"Fork of {manager.name} @ msg {after_message + 1}"
-        replace(source_config, _logdir=new_logdir, name=fork_name).save()
+        # A fork is a new conversation: it asks again until granted there.
+        replace(
+            source_config,
+            _logdir=new_logdir,
+            name=fork_name,
+            approval_policy=None,
+        ).save()
 
         session = SessionManager.create_session(new_conversation_id)
         _invalidate_conversations_cache()
@@ -3539,6 +3548,9 @@ def api_conversation_config_patch(conversation_id: str):
     patch_model: str | None = None
     chat_patch = req_json.get("chat")
     if isinstance(chat_patch, dict):
+        # Approval policy has its own endpoint, usable during generation. A
+        # settings form echoing a stale value must not re-grant or revoke it.
+        chat_patch.pop("approval_policy", None)
         if "tools" in chat_patch:
             raw_allowlist = _get_optional_string_list_field(chat_patch, "tools")
             if isinstance(raw_allowlist, tuple):

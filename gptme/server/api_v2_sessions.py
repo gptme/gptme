@@ -44,11 +44,20 @@ def _safe_session_id_for_log(session_id: str, max_len: int = 80) -> str:
     return _LOG_UNSAFE_RE.sub("?", session_id)[:max_len]
 
 
+from .approval_policy import (
+    APPROVAL_POLICIES,
+    POLICY_ASK,
+    POLICY_SESSION,
+    SOURCE_SESSION_POLICY,
+    SOURCE_TURN,
+    revoke_policy_approvals,
+)
 from .auth import require_auth
 from .constants import DEFAULT_FALLBACK_MODEL
 from .metrics import sse_connection_close, sse_connection_open
 from .openapi_docs import (
     CONVERSATION_ID_PARAM,
+    ApprovalPolicyRequest,
     ElicitRespondRequest,
     ErrorResponse,
     InterruptRequest,
@@ -895,6 +904,77 @@ def api_conversation_step(conversation_id: str):
 
 
 @sessions_api.route(
+    "/api/v2/conversations/<string:conversation_id>/approval-policy",
+    methods=["PUT"],
+)
+@require_auth
+@api_doc(
+    summary="Set saved tool approval policy",
+    description=(
+        "Save the conversation's tool approval policy: `session` approves "
+        "ordinary tool confirmations on every later turn, across reconnects "
+        "and restarts, until revoked; `ask` revokes it. Allowed during "
+        "generation: a revocation returns queued policy-approved tools that "
+        "have not started to manual confirmation. A running tool is not "
+        "cancelled. Per-request `auto_confirm` and tool `auto` counts remain "
+        "ephemeral turn grants and never change this policy."
+    ),
+    request_body=ApprovalPolicyRequest,
+    responses={200: StatusResponse, 400: ErrorResponse, 404: ErrorResponse},
+    parameters=[CONVERSATION_ID_PARAM],
+    tags=["sessions"],
+)
+def api_conversation_approval_policy(conversation_id: str):
+    """Save or revoke the conversation's session-wide tool approval."""
+    if error := _validate_conversation_id(conversation_id):
+        return error
+    req_json = request.get_json(silent=True)
+    if not isinstance(req_json, dict):
+        return flask.jsonify({"error": "JSON body must be an object"}), 400
+    policy = req_json.get("policy")
+    if not isinstance(policy, str) or policy not in APPROVAL_POLICIES:
+        return (
+            flask.jsonify(
+                {"error": "policy must be one of: " + ", ".join(APPROVAL_POLICIES)}
+            ),
+            400,
+        )
+
+    logdir = get_logs_dir() / conversation_id
+    with SessionManager.conversation_lock(conversation_id):
+        # Check under the lock: a DELETE that wins it removes the folder.
+        if not (logdir / "conversation.jsonl").is_file():
+            return (
+                flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
+                404,
+            )
+        chat_config = ChatConfig.from_logdir(logdir, create_workspace=False)
+        chat_config = dataclasses.replace(chat_config, approval_policy=policy)
+        chat_config.save()
+        revoked = (
+            revoke_policy_approvals(conversation_id) if policy == POLICY_ASK else []
+        )
+        SessionManager.add_event(
+            conversation_id,
+            {
+                "type": "config_changed",
+                "config": _conversation_config_response(chat_config),
+                "changed_fields": ["approval_policy"],
+            },
+        )
+    if revoked:
+        # Revoked tools now need a human decision; show them to every viewer.
+        _publish_tool_state(conversation_id)
+    return flask.jsonify(
+        {
+            "status": "ok",
+            "approval_policy": policy,
+            "revoked_tools": [tool.tool_id for tool in revoked],
+        }
+    )
+
+
+@sessions_api.route(
     "/api/v2/conversations/<string:conversation_id>/tool/confirm", methods=["POST"]
 )
 @require_auth
@@ -1336,13 +1416,22 @@ def api_conversation_rerun(conversation_id: str):
         superseded = _discard_pending_approvals(conversation_id)
         session.interrupted = False
         session.step_seq += 1
+        policy_auto = chat_config.approval_policy == POLICY_SESSION
         for tooluse in tooluses:
             tool_id = str(uuid.uuid4())
+            turn_auto = session.auto_confirm_count > 0
             tool_exec = ToolExecution(
                 tool_id=tool_id,
                 tooluse=tooluse,
                 workspace=chat_config.workspace,
-                auto_confirm=session.auto_confirm_count > 0,
+                auto_confirm=turn_auto or policy_auto,
+                approval_source=(
+                    SOURCE_TURN
+                    if turn_auto
+                    else SOURCE_SESSION_POLICY
+                    if policy_auto
+                    else None
+                ),
                 assistant_msg_timestamp=last_assistant.timestamp,
                 step_seq=session.step_seq,
             )
@@ -1357,7 +1446,7 @@ def api_conversation_rerun(conversation_id: str):
             )
 
             if tool_exec.auto_confirm:
-                if session.auto_confirm_count > 0:
+                if tool_exec.approval_source == SOURCE_TURN:
                     session.auto_confirm_count -= 1
                 if first_auto_id is None:
                     first_auto_id = tool_id
