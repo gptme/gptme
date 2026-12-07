@@ -349,7 +349,7 @@ const StreamingToggle: FC<{
 );
 
 const ModelBadge: FC<{
-  model: string;
+  model?: string;
   catalog: ReturnType<typeof useModels>;
   onModelChange: (model: string) => void;
   isDisabled: boolean;
@@ -378,7 +378,7 @@ const ModelBadge: FC<{
     }
   };
   const modelInfo = catalog.models.find((m) => m.id === model);
-  const displayName = modelInfo?.model || model.split('/').pop() || model;
+  const displayName = modelInfo?.model || model?.split('/').pop() || model || 'Server default';
 
   // Show a skeleton pill while the conversation's chatConfig is still loading,
   // so we never display the wrong fallback model to the user.
@@ -444,11 +444,13 @@ const ModelBadge: FC<{
             >
               Browse all models
             </Button>
-            <SetDefaultModelFooter
-              isDefault={defaultModel === model}
-              saving={saving}
-              onSave={() => void handleSetDefault(model)}
-            />
+            {model && (
+              <SetDefaultModelFooter
+                isDefault={defaultModel === model}
+                saving={saving}
+                onSave={() => void handleSetDefault(model)}
+              />
+            )}
           </div>
         </PopoverContent>
       </Popover>
@@ -813,9 +815,8 @@ export const ChatInput: FC<Props> = ({
   //   (b) There IS an active conversation, no model source has resolved yet, and
   //       the /api/v2/models fetch is still in-flight — prevents briefly rendering
   //       the wrong hardcoded fallback string ('anthropic/claude-sonnet-4-6').
-  //       Gated on !!conversationId: the home page (no conversation) should show
-  //       whatever model is resolved or the fallback, never a skeleton pill.
-  //       Once isModelsLoading clears (success or failure) we show the real model.
+  //       The home picker stays visible with a "Server default" label until a
+  //       model is known.
   const isChatConfigLoading =
     (!!conversationId && !isReadOnly && chatConfig === undefined && !pendingModel) ||
     (!!conversationId &&
@@ -844,13 +845,13 @@ export const ChatInput: FC<Props> = ({
   const [hasExplicitModelSelection, setHasExplicitModelSelection] = useState(false);
   const [selectedModel, setSelectedModel] = useState('');
 
-  // Fallback model when no other default is available
   const fallbackModel = 'anthropic/claude-sonnet-4-6';
 
-  // Compute the effective model to use (explicit selection or conversation default)
+  const configuredModel = conversationModel || defaultModel || apiDefaultModel;
+  // Leave a new chat's server default unknown until it resolves.
   const effectiveModel = hasExplicitModelSelection
     ? selectedModel
-    : conversationModel || defaultModel || apiDefaultModel || fallbackModel;
+    : configuredModel || (conversationId ? fallbackModel : undefined);
 
   const [effortDraft, setEffortDraft] = useComposerDraft(
     storageKey ? `${storageKey}-effort` : null,
@@ -860,15 +861,18 @@ export const ChatInput: FC<Props> = ({
     (m) => m.id === effectiveModel
   )?.reasoning_effort_levels;
   const effortLevels = modelEffortLevels || [];
-  const requestedEffort = effortDraft
-    ? effortDraft === 'default'
-      ? ''
+  // Keep the draft, but omit overrides while a new chat's model is unknown.
+  const requestedEffort =
+    !conversationId && !effectiveModel
+      ? undefined
       : effortDraft
-    : chatConfig
-      ? chatConfig.chat?.reasoning_effort || ''
-      : undefined;
-  // An unresolved/failed config is not an explicit Default selection. Omit the
-  // override so admission retains the saved effort rather than resetting it.
+        ? effortDraft === 'default'
+          ? ''
+          : effortDraft
+        : chatConfig
+          ? chatConfig.chat?.reasoning_effort || ''
+          : undefined;
+  // An unresolved config must not reset the saved effort.
   const effortIncompatible =
     modelEffortLevels !== undefined && !!requestedEffort && !effortLevels.includes(requestedEffort);
   const reasoningEffort = effortIncompatible ? '' : requestedEffort;
