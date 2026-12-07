@@ -288,7 +288,7 @@ describe('UnifiedSidebar external sessions capability gate', () => {
 
     await waitForServerInfo(queryClient);
     expect(mockGetServerInfo).toHaveBeenCalledTimes(1);
-    expect(mockGetExternalSessions).not.toHaveBeenCalled();
+    expect(mockGetSessionCatalog).not.toHaveBeenCalled();
   });
 
   it('does not request the catalog when the server reports no capabilities', async () => {
@@ -297,7 +297,7 @@ describe('UnifiedSidebar external sessions capability gate', () => {
 
     await waitForServerInfo(queryClient);
     expect(mockGetServerInfo).toHaveBeenCalledTimes(1);
-    expect(mockGetExternalSessions).not.toHaveBeenCalled();
+    expect(mockGetSessionCatalog).not.toHaveBeenCalled();
   });
 
   it('preserves the advertised external inventory scope in View all navigation', async () => {
