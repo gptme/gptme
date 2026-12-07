@@ -153,6 +153,15 @@ describe('ExternalSessionsView', () => {
     });
   });
 
+  it('opens the catalog agent filter from an Agents inventory link', () => {
+    renderInRouter('/external-sessions?agent=%2Fagents%2Fbuilder');
+    const options = mockUseInfiniteQuery.mock.calls.at(-1)?.[0];
+    expect(options.queryKey[2].agent).toBe('/agents/builder');
+    expect(screen.getByRole('combobox', { name: 'Filter by agent' })).toHaveValue(
+      '/agents/builder'
+    );
+  });
+
   it('asks for a server connection instead of reporting no sessions while disconnected', () => {
     const { use$ } = jest.requireMock('@legendapp/state/react') as { use$: jest.Mock };
     use$.mockReturnValueOnce(false);

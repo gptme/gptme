@@ -199,17 +199,18 @@ interface Filters {
   harness: string;
 }
 
-const NO_FILTERS: Filters = { workspace: '', agent: '', harness: '' };
-
 export const ExternalSessionsView: FC = () => {
   const { api } = useApi();
   const navigate = useNavigate();
   const isConnected = use$(api.isConnected$);
   const [search, setSearch] = useState('');
   const { workspace, setWorkspace, scope } = useWorkspaceSelection();
-  const [localFilters, setFilters] = useState<Filters>(NO_FILTERS);
-  const filters = { ...localFilters, workspace };
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const filters: Filters = {
+    workspace,
+    agent: searchParams.get('agent') ?? '',
+    harness: searchParams.get('harness') ?? '',
+  };
   const [selectedId, setSelectedId] = useState<string | null>(searchParams.get('selected'));
 
   // Sync ?selected param whenever it changes (handles sidebar navigation while component is mounted)
@@ -270,7 +271,10 @@ export const ExternalSessionsView: FC = () => {
   const providers = catalog?.providers ?? [];
 
   const setFilter = (key: keyof Filters) => (value: string) => {
-    setFilters((prev) => ({ ...prev, [key]: value }));
+    const next = new URLSearchParams(searchParams);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setSearchParams(next);
   };
 
   const filtered = sessions.filter((s) => {
