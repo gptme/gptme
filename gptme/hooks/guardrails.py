@@ -307,25 +307,42 @@ def _spelling_links_to_secret(spelling: str, workspace: Path | None) -> bool:
     return _is_secret_spelling(resolved, exempt_under=str(Path.home()))
 
 
-def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool]]:
-    """Yield each word to check, and whether it can only be an operand.
+def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool, bool]]:
+    """Yield each word, whether it is an operand, and whether it follows an option.
 
     A word following ``--`` or a redirect is a file name even if it starts with a
-    dash. Words still wrapped in backticks are also yielded without them.
+    dash. Redirects (including their fd and target) do not consume an option's
+    value. Words still wrapped in backticks are also yielded without them.
     """
-    options_ended = redirected = False
-    for word in tokens:
+    options_ended = redirected = after_option = False
+    for index, word in enumerate(tokens):
         is_operand = options_ended or redirected
+        follows_option = after_option
         if word and set(word) <= set(";&|()<>"):
             # Still yielded below: a quoted file name looks like this too.
             redirected = "<" in word or ">" in word
             options_ended = options_ended and redirected
+            if not redirected:
+                after_option = False
         else:
+            # shlex splits `2>/dev/null` into `2`, `>`, `/dev/null`.
+            is_fd = (
+                word.isdecimal()
+                and index + 1 < len(tokens)
+                and bool(re.fullmatch(r"[<>][<>&|]*", tokens[index + 1]))
+            )
+            if not redirected and not is_fd:
+                # The unmatched-quote fallback retains surrounding quotes.
+                # Track options using the same spelling as the path scan below.
+                token = word.strip("'\"")
+                after_option = (
+                    token.startswith("-") and "=" not in token and token != "--"
+                )
             redirected = False
             options_ended = options_ended or word == "--"
         for spelling in dict.fromkeys((word, word.strip("`"))):
             if spelling:
-                yield spelling, is_operand
+                yield spelling, is_operand, follows_option
 
 
 # `$(< file)` and `` `< file` `` read a file without a command word. Inside a
@@ -371,8 +388,17 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
         # off, as the lexer above does.
         split = re.findall(r"[;&|<>()]+|[^\s;&|<>()]+", cmd)
         tokens = [*cmd.split(), ";", *split]
+        # Recover shell quoting on each complete fallback word. Unlike strip,
+        # shlex preserves literal quote characters inside a quoted filename.
+        for index, word in enumerate(tokens):
+            try:
+                words = shlex.split(word)
+            except ValueError:
+                continue
+            if len(words) == 1:
+                tokens[index] = words[0]
 
-    for operand, is_operand in _shell_words(tokens):
+    for operand, is_operand, after_option in _shell_words(tokens):
         token = operand.strip("'\"")
         # Option flags: check a value carried after '='
         # (`python script.py --aws_key=~/.aws/credentials`).
@@ -384,8 +410,25 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
                 linked = operand.split("=", 1)[1]
                 if _links_to_secret(linked, workspace):
                     return linked
+            # A short option can carry a dash-named value without a separator
+            # (`ssh -F-notes`, `xargs -a-notes`). Do not split ordinary flag
+            # clusters such as `-la` into an unrelated file name `a`.
+            elif (
+                not is_operand
+                and len(token) > 3
+                and token[1].isalpha()
+                and token[2] == "-"
+            ):
+                linked = operand[2:]
+                if _links_to_secret(linked, workspace):
+                    return linked
             # After `--` or a redirect, a leading dash is part of a file name.
             if not is_operand:
+                # A separate option value can name a file
+                # (`openssl base64 -in -notes`). `ls -notes` is a flag
+                # cluster, so only a word after an option is checked.
+                if after_option and _links_to_secret(operand, workspace):
+                    return operand
                 continue
         # A bare name can be a link too (`cat notes.txt`), so check links
         # before the path-shape heuristic below.
