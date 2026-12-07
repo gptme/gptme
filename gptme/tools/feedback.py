@@ -51,10 +51,10 @@ import platform
 import re
 import uuid
 from collections import OrderedDict
-from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode
 
@@ -92,8 +92,10 @@ GITHUB_NEW_ISSUE_URL = "https://github.com/gptme/gptme/issues/new"
 MAX_GITHUB_URL = 6000
 HTTP_TIMEOUT_S = 10
 
-# Per-turn rate limit, reset before each generation step (same pattern as vent).
-_feedback_this_turn: ContextVar[bool] = ContextVar("feedback_this_turn", default=False)
+# Shared across the separate request contexts used for web tool approvals.
+# STEP_PRE clears the conversation's slot before its next generation step.
+_turn_offered: OrderedDict[str, None] = OrderedDict()
+_limit_lock = Lock()
 
 # Issues already offered per conversation: conversation id -> normalized titles.
 # Bounded so a long-lived server does not grow it without limit.
@@ -459,18 +461,26 @@ def execute_feedback(
         yield Message("system", f"feedback: {report}; nothing sent.")
         return
 
-    if _feedback_this_turn.get():
-        yield Message(
-            "system",
-            "feedback: rate limit — one report per turn; nothing sent.",
-        )
-        return
-    if _already_offered(report.conversation_id, report.title):
-        yield Message(
-            "system",
-            "feedback: this issue was already offered in this conversation; "
-            "not asking again. Do not re-offer it unless the user asks.",
-        )
+    # Claim before asking (without holding the lock during human input/network I/O).
+    # All approvals for a generation share this conversation slot even when their
+    # worker threads inherit different Contexts from different HTTP requests.
+    conversation = report.conversation_id or ""
+    with _limit_lock:
+        if conversation in _turn_offered:
+            problem = "rate limit — one report per turn; nothing sent."
+        elif _already_offered(report.conversation_id, report.title):
+            problem = (
+                "this issue was already offered in this conversation; "
+                "not asking again. Do not re-offer it unless the user asks."
+            )
+        else:
+            problem = None
+            _turn_offered[conversation] = None
+            while len(_turn_offered) > _MAX_TRACKED_CONVERSATIONS:
+                _turn_offered.popitem(last=False)
+            _mark_offered(report.conversation_id, report.title)
+    if problem:
+        yield Message("system", f"feedback: {problem}")
         return
 
     sink, sink_problem = _posthog_sink()
@@ -479,8 +489,6 @@ def execute_feedback(
 
     if sink is None:
         # Nothing leaves the machine: the user reviews and submits on GitHub.
-        _feedback_this_turn.set(True)
-        _mark_offered(report.conversation_id, report.title)
         url = github_issue_url(report)
         path = _write_local_copy(report, "github_url", "link_created")
         yield Message(
@@ -493,8 +501,6 @@ def execute_feedback(
     payload = sink.payload(report)
     preview = f"POST {sink.url}\n\n{json.dumps(payload, indent=2, ensure_ascii=False)}"
 
-    _feedback_this_turn.set(True)
-    _mark_offered(report.conversation_id, report.title)
     approved = ask_user_approval(preview)
     if approved is None:
         url = github_issue_url(report)
@@ -535,7 +541,11 @@ def execute_feedback(
 
 def _reset_feedback_limit(manager: LogManager) -> Generator[Message, None, None]:
     """Reset the per-turn rate limit before each generation step."""
-    _feedback_this_turn.set(False)
+    conversation = (
+        Path(manager.logdir).name if manager and manager.logdir else _conversation_id()
+    )
+    with _limit_lock:
+        _turn_offered.pop(conversation or "", None)
     yield from ()
 
 

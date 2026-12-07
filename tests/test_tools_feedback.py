@@ -50,13 +50,13 @@ def isolate(tmp_path, monkeypatch):
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(fb, "_conversation_id", lambda: "conv-1")
-    fb._feedback_this_turn.set(False)
+    fb._turn_offered.clear()
     fb._offered.clear()
     clear_hooks(HookType.ELICIT)
     clear_hooks(HookType.TOOL_CONFIRM)
     reset_auto_confirm()
     yield
-    fb._feedback_this_turn.set(False)
+    fb._turn_offered.clear()
     fb._offered.clear()
     clear_hooks(HookType.ELICIT)
     clear_hooks(HookType.TOOL_CONFIRM)
@@ -403,6 +403,22 @@ class TestRateLimit:
         out = run(BLOCK.replace("patch fails on CRLF files", "another issue"))
         assert "rate limit" in out
         assert len(posts) == 1 and len(asked) == 1
+
+    def test_limit_survives_separate_approval_contexts(self, posts, posthog):
+        from contextvars import copy_context
+
+        asked = answer_elicitation("yes")
+        copy_context().run(run)
+        out = copy_context().run(
+            run, BLOCK.replace("patch fails on CRLF files", "another issue")
+        )
+        assert "rate limit" in out
+        assert len(posts) == len(asked) == 1
+        copy_context().run(lambda: list(fb._reset_feedback_limit(None)))  # type: ignore[arg-type]
+        copy_context().run(
+            run, BLOCK.replace("patch fails on CRLF files", "third issue")
+        )
+        assert len(posts) == 2
 
     def test_reset_between_turns(self, posts, posthog):
         answer_elicitation("yes")
