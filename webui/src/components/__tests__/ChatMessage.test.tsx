@@ -171,6 +171,46 @@ describe('ChatMessage', () => {
     expect(screen.getByText('Hello!')).toBeInTheDocument();
   });
 
+  it('keeps the reported intraword underscore literal in completed and reloaded messages', () => {
+    const content =
+      'what can you read in it about the related concepts/issues? weird, isee goldfish.search_memory etc (10+ more) in the “Functions” right-side panel in gptme-webui';
+    const mount = () =>
+      renderWithProviders(
+        <ChatMessage
+          message$={observable<Message>({ role: 'user', content })}
+          conversationId={testConversationId}
+        />
+      );
+    const view = mount();
+    expect(view.container.querySelector('.prose')?.textContent).toBe(content);
+    expect(view.container.querySelector('i, em')).toBeNull();
+    view.unmount();
+    const reloaded = mount();
+    expect(reloaded.container.querySelector('.prose')?.textContent).toBe(content);
+    expect(reloaded.container.querySelector('i, em')).toBeNull();
+  });
+
+  it.each(['goldfish.search', 'goldfish.search_'])(
+    'preserves identifiers when streaming resumes after %s',
+    async (prefix) => {
+      const content = 'goldfish.search_memory and foo_bar_baz remain literal.';
+      const message$ = observable<StreamingMessage>({
+        role: 'assistant',
+        content: prefix,
+        isComplete: false,
+      });
+      const view = renderWithProviders(
+        <ChatMessage message$={message$} conversationId={testConversationId} />
+      );
+      act(() => message$.content.set(content));
+      act(() => message$.isComplete.set(true));
+      await waitFor(() =>
+        expect(view.container.querySelector('.prose')?.textContent).toBe(content)
+      );
+      expect(view.container.querySelector('i, em, strong')).toBeNull();
+    }
+  );
+
   it('renders a compact visible user avatar fallback', () => {
     const message$ = observable<Message>({
       role: 'user',

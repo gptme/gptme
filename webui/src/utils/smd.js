@@ -198,6 +198,9 @@ export function attr_to_html_attr(type) {
  * @property {Any_Renderer} renderer        - {@link Renderer} interface
  * @property {string      } text            - Text to be added to the last token in the next flush
  * @property {string      } pending         - Characters for identifying tokens
+ * @property {string      } previous_char   - Character before pending, retained across writes
+ * @property {string      } underscore_left - Character before the current underscore run
+ * @property {string      } high_surrogate  - Incomplete Unicode code point at a write boundary
  * @property {Uint32Array } tokens          - Current token and it's parents (a slice of a tree)
  * @property {number      } len             - Number of tokens in types without root
  * @property {number      } token           - Last token in the tree
@@ -229,6 +232,9 @@ export function parser(renderer) {
     renderer: renderer,
     text: '',
     pending: '',
+    previous_char: '',
+    underscore_left: '',
+    high_surrogate: '',
     tokens: tokens,
     len: 0,
     token: DOCUMENT,
@@ -417,13 +423,50 @@ function is_digit(charcode) {
 }
 
 /**
+ * CommonMark underscore delimiter rules. Unlike asterisks, underscores cannot
+ * open or close emphasis inside a word. Symbols count as punctuation too.
+ * @param {string} left
+ * @param {string} right
+ */
+function underscore_flanking(left, right) {
+  const leftWhitespace = !left || /\s/u.test(left);
+  const rightWhitespace = !right || /\s/u.test(right);
+  const leftPunctuation = /[\p{P}\p{S}]/u.test(left);
+  const rightPunctuation = /[\p{P}\p{S}]/u.test(right);
+  const leftFlanking = !rightWhitespace && (!rightPunctuation || leftWhitespace || leftPunctuation);
+  const rightFlanking =
+    !leftWhitespace && (!leftPunctuation || rightWhitespace || rightPunctuation);
+  return {
+    open: leftFlanking && (!rightFlanking || leftPunctuation),
+    close: rightFlanking && (!leftFlanking || rightPunctuation),
+  };
+}
+
+/**
  * Parse and render another chunk of markdown.
  * @param   {Parser} p
  * @param   {string} chunk
  * @returns {void  } */
 export function parser_write(p, chunk) {
+  chunk = p.high_surrogate + chunk;
+  p.high_surrogate = '';
+  let high_surrogate = '';
+  if (/[\uD800-\uDBFF]$/.test(chunk)) {
+    high_surrogate = chunk.slice(-1);
+    chunk = chunk.slice(0, -1);
+  }
   for (const char of chunk) {
     const pending_with_char = p.pending + char;
+    // pending holds the lookahead character. Keep its left context even when
+    // add_text flushes at a chunk boundary (p.text may then be empty).
+    const before_pending = /^_+$/.test(p.pending) ? p.underscore_left : p.previous_char;
+    // Include previous_char so a surrogate pair split across writes remains a
+    // Unicode symbol, rather than misclassifying its low surrogate as a letter.
+    const last_char = (p.previous_char + p.pending).match(/[\s\S]$/u)?.[0] || '';
+    if (char === '_' && !p.pending.endsWith('_')) {
+      p.underscore_left = last_char;
+    }
+    p.previous_char = last_char;
 
     /*
 		Token specific checks
@@ -920,6 +963,29 @@ export function parser_write(p, chunk) {
           italic = ITALIC_UND;
         }
 
+        if (
+          symbol === '_' &&
+          /^_+$/.test(p.pending) &&
+          char !== '_' &&
+          !underscore_flanking(before_pending, char).close
+        ) {
+          if (underscore_flanking(before_pending, char).open) break;
+          p.text += p.pending;
+          p.pending = char;
+          continue;
+        }
+        if (symbol === '_' && /^_{1,2}$/.test(p.pending) && char === '_') {
+          p.pending = pending_with_char;
+          continue;
+        }
+        if (symbol === '_' && /^_{2,3}$/.test(p.pending) && char !== '_') {
+          add_text(p);
+          end_token(p);
+          p.text += p.pending.slice(2);
+          p.pending = char;
+          continue;
+        }
+
         if (symbol === p.pending) {
           add_text(p);
           /* **Bold**
@@ -947,6 +1013,44 @@ export function parser_write(p, chunk) {
         if (p.token === ITALIC_UND) {
           symbol = '_';
           strong = STRONG_UND;
+        }
+
+        if (symbol === '_' && /^_+$/.test(p.pending)) {
+          if (char === '_' && p.pending.length < 3) {
+            p.pending = pending_with_char;
+            continue;
+          }
+          const flanking = underscore_flanking(before_pending, char);
+          if (!flanking.open && !flanking.close) {
+            p.text += p.pending;
+            p.pending = char;
+            continue;
+          }
+          if (p.pending === '__' && p.tokens[p.len - 1] !== strong && flanking.open) {
+            add_text(p);
+            add_token(p, strong);
+            p.pending = char;
+            continue;
+          }
+          if (p.pending === '__' && p.tokens[p.len - 1] !== strong && flanking.close) {
+            add_text(p);
+            end_token(p);
+            p.text += '_';
+            p.pending = char;
+            continue;
+          }
+          if (p.pending === '_' && !flanking.close) {
+            p.text += p.pending;
+            p.pending = char;
+            continue;
+          }
+          if (p.pending === '___' && flanking.close && p.tokens[p.len - 1] === strong) {
+            add_text(p);
+            end_token(p);
+            end_token(p);
+            p.pending = char;
+            continue;
+          }
         }
 
         switch (p.pending) {
@@ -1259,6 +1363,13 @@ export function parser_write(p, chunk) {
         /** @type {Token} */ let strong = STRONG_AST;
         const symbol = p.pending[0];
         if ('_' === symbol) {
+          // Collect the run before classifying it; the left context must stay
+          // the character before the FIRST underscore, not the previous one.
+          if (char === '_' && p.pending.length < 2) {
+            p.pending = pending_with_char;
+            continue;
+          }
+          if (!underscore_flanking(before_pending, char).open) break;
           italic = ITALIC_UND;
           strong = STRONG_UND;
         }
@@ -1476,6 +1587,7 @@ export function parser_write(p, chunk) {
   }
 
   add_text(p);
+  p.high_surrogate = high_surrogate;
 }
 
 /**
