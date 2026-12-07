@@ -559,9 +559,8 @@ gptme bug — want me to report it?"), when:
 - the user expected gptme to do something it cannot.
 
 Rules:
-- At most once per distinct issue per conversation; never nag. If declined, drop it.
-  Only when the user explicitly requests a retry, set retry=true to re-offer;
-  the tool still asks for fresh approval and enforces the per-step limit.
+- At most once per distinct issue per conversation; never nag. If declined, drop
+  it. Set retry=true only when the user explicitly asks to retry.
 - Write it in your own words: specific title, what happened vs. expected,
   repro steps if known. Never include secrets, file contents, project code or
   the conversation transcript.
