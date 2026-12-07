@@ -3185,6 +3185,69 @@ class TestRerunEndpoint:
         finally:
             session.pending_tools.clear()
 
+    @pytest.mark.parametrize("changed", [False, True], ids=["unchanged", "changed"])
+    def test_rerun_config_snapshot_before_parsing(
+        self, client: FlaskClient, monkeypatch: pytest.MonkeyPatch, changed: bool
+    ) -> None:
+        from gptme import tools
+        from gptme.config import ChatConfig
+        from gptme.dirs import get_logs_dir
+        from gptme.logmanager import LogManager
+        from gptme.message import Message
+
+        conversation_id = f"test-rerun-snapshot-{uuid.uuid4().hex[:8]}"
+        logdir = get_logs_dir() / conversation_id
+        assistant_text = "Ordinary assistant metadata."
+        manager = LogManager.load(
+            logdir=logdir,
+            initial_msgs=[Message("assistant", assistant_text)],
+            create=True,
+        )
+        manager.write()
+        workspace = logdir / "workspace"
+        workspace.mkdir(exist_ok=True)
+        ChatConfig(_logdir=logdir, workspace=workspace, name="First name").save()
+
+        session = SessionManager.create_session(conversation_id)
+        parser = MagicMock(return_value=iter(()))
+        monkeypatch.setattr(ToolUse, "iter_from_content", parser)
+
+        def update_name() -> None:
+            with SessionManager.conversation_lock(conversation_id), session.step_lock:
+                current = ChatConfig.from_logdir(logdir, create_workspace=False)
+                dataclasses.replace(current, name="Second name").save()
+
+        def initialize(_: list[str] | None = None) -> None:
+            if changed:
+                writer = threading.Thread(target=update_name, daemon=True)
+                writer.start()
+                writer.join(timeout=2)
+                assert not writer.is_alive(), "tool initialization held a writer lock"
+
+        initializer = MagicMock(side_effect=initialize)
+        monkeypatch.setattr(tools, "init_tools", initializer)
+
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/rerun",
+            json={"session_id": session.id},
+        )
+        initializer.assert_called_once()
+        assert not session.pending_tools
+        if changed:
+            assert ChatConfig.from_logdir(logdir).name == "Second name"
+            assert response.status_code == 409
+            assert response.get_json() == {
+                "error": "Conversation config changed while preparing rerun; retry the request",
+                "retry": True,
+            }
+            parser.assert_not_called()
+        else:
+            assert response.status_code == 400
+            assert response.get_json() == {
+                "error": "No tool uses found in the last assistant message"
+            }
+            parser.assert_called_once_with(assistant_text, tool_format_override=None)
+
     def test_rerun_previews_project_mcp_server(
         self, conv, client: FlaskClient, tmp_path: Path
     ):

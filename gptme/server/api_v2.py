@@ -2017,8 +2017,11 @@ def api_conversation(conversation_id: str):
             {"error": f"Conversation not found: {conversation_id}"}
         ), 404
 
-    # Create and set config
-    chat_config = ChatConfig.load_or_create(logdir, ChatConfig()).save()
+    # This GET also persists normalized config. Serialize the local load/save
+    # pair with PATCH and with session admission's chat config snapshots.
+    with SessionManager.conversation_lock(conversation_id):
+        chat_config = ChatConfig.load_or_create(logdir, ChatConfig()).save()
+
     log_dict = manager.to_dict(branches=True)
     log_dict["logdir"] = str(logdir)
 

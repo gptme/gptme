@@ -1255,10 +1255,16 @@ def api_conversation_rerun(conversation_id: str):
             }
         ), 403
 
-    # A fresh request thread needs its own tool registry to parse tool calls.
-    # Initializing it can wait on MCP discovery, so do it before either lock.
+    # Capture chat config under the lock used by config updates. Save its
+    # serialized form separately: nested config values may be mutable, and
+    # serialization preserves explicit vs. inherited settings.
     logdir = get_logs_dir() / conversation_id
-    chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+    with SessionManager.conversation_lock(conversation_id):
+        chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+        chat_snapshot = chat_config.to_dict()
+
+    # A fresh request thread needs its own tool registry to parse tool calls.
+    # Initializing it can wait on MCP discovery, so neither lock is held here.
     config = Config.from_workspace(workspace=chat_config.workspace)
     config.chat = chat_config
     set_config(config)
@@ -1299,6 +1305,15 @@ def api_conversation_rerun(conversation_id: str):
             return flask.jsonify(
                 {"error": f"Conversation not found: {conversation_id}"}
             ), 404
+
+        current_chat = ChatConfig.load_or_create(logdir, ChatConfig())
+        if current_chat.to_dict() != chat_snapshot:
+            return flask.jsonify(
+                {
+                    "error": "Conversation config changed while preparing rerun; retry the request",
+                    "retry": True,
+                }
+            ), 409
 
         # Find the last assistant message
         last_assistant = None
