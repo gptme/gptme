@@ -1,7 +1,8 @@
 import { useMemo, type FC } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Bot, ExternalLink, MessageSquare } from 'lucide-react';
+import { ArrowLeft, ExternalLink, MessageSquare } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
+import { AgentAvatar } from '@/components/AgentAvatar';
 import { Button } from '@/components/ui/button';
 import type { ConversationSummary } from '@/types/conversation';
 import { extractAgentsFromConversations, matchesAgent } from '@/utils/workspaceUtils';
@@ -73,17 +74,7 @@ export const AgentOverview: FC<Props> = ({
           <>
             <header className="rounded-lg border bg-card p-6">
               <div className="flex items-start gap-4">
-                {agent.hasAvatar && server ? (
-                  <img
-                    src={`${server.baseUrl.replace(/\/+$/, '')}/api/v2/agents/avatar?path=${encodeURIComponent(agent.path)}`}
-                    alt=""
-                    className="h-12 w-12 rounded-full object-cover"
-                  />
-                ) : (
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-muted">
-                    <Bot className="h-6 w-6" />
-                  </div>
-                )}
+                <AgentAvatar agent={agent} server={server} size="lg" alt="" />
                 <div className="min-w-0">
                   <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                     Agent overview

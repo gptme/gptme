@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { use$ } from '@legendapp/state/react';
 import { Bot, ExternalLink, Plus, MessageSquare } from 'lucide-react';
+import { AgentAvatar } from '@/components/AgentAvatar';
 import { Button } from '@/components/ui/button';
 import { extractAgentsFromConversations } from '@/utils/workspaceUtils';
 import { formatDistanceToNow } from 'date-fns';
@@ -21,16 +22,15 @@ interface AgentsViewProps {
 export const AgentsView: FC<AgentsViewProps> = ({ conversations }) => {
   const { api, connectionConfig } = useApi();
   const creationServerId = use$(serverRegistry$.activeServerId) ?? undefined;
-  const baseUrl = connectionConfig.baseUrl.replace(/\/+$/, '');
 
   const agents = useMemo(() => extractAgentsFromConversations(conversations), [conversations]);
   const demoMode = isDemoMode();
   const [showCreateDialog, setShowCreateDialog] = useState(false);
 
-  const avatarBaseUrl = (serverId?: string) =>
+  const avatarServer = (serverId?: string) =>
     serverId
-      ? serverRegistry$.get().servers.find((server) => server.id === serverId)?.baseUrl
-      : baseUrl;
+      ? serverRegistry$.get().servers.find((server) => server.id === serverId)
+      : connectionConfig;
 
   const handleAgentCreated = async (agentData: CreateAgentRequest) => {
     try {
@@ -91,17 +91,12 @@ export const AgentsView: FC<AgentsViewProps> = ({ conversations }) => {
                   className="flex flex-1 flex-col"
                 >
                   <div className="mb-3 flex items-center gap-3">
-                    {agent.hasAvatar && agent.path && avatarBaseUrl(agent.serverId) ? (
-                      <img
-                        src={`${avatarBaseUrl(agent.serverId)!.replace(/\/+$/, '')}/api/v2/agents/avatar?path=${encodeURIComponent(agent.path)}`}
-                        alt={agent.name}
-                        className="h-10 w-10 rounded-full object-cover"
-                      />
-                    ) : (
-                      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-500/10">
-                        <Bot className="h-5 w-5 text-blue-500" />
-                      </div>
-                    )}
+                    <AgentAvatar
+                      agent={agent}
+                      server={avatarServer(agent.serverId)}
+                      size="md"
+                      fallbackClassName="bg-blue-500/10 text-blue-500"
+                    />
                     <div className="min-w-0 flex-1">
                       <h3 className="truncate font-medium">{agent.name}</h3>
                       {agent.serverName && (

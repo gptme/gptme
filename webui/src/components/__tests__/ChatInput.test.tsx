@@ -3,6 +3,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { observable } from '@legendapp/state';
 import { serverRegistry$ } from '@/stores/servers';
 import { ChatInput } from '../ChatInput';
+import { clearAgentAvatarCacheForTests } from '@/hooks/useAgentAvatar';
+import { selectedAgent$ } from '@/stores/sidebar';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { AttachmentUploadError } from '@/utils/api';
 import type { PendingElicitation } from '@/stores/conversations';
@@ -10,6 +12,8 @@ import type { PendingElicitation } from '@/stores/conversations';
 const mockUploadFiles = jest.fn();
 const mockConnected$ = observable(true);
 let mockBaseUrl = 'http://localhost:5700';
+let mockAuthToken: string | null = null;
+let mockUseAuthToken = false;
 
 // Three-value sentinel for chatConfig:
 //   undefined = fetch not yet attempted (show loading skeleton)
@@ -65,7 +69,11 @@ jest.mock('@/contexts/ApiContext', () => {
         uploadFiles: mockUploadFiles,
       },
       isConnected$: mockConnected$,
-      connectionConfig: { baseUrl: mockBaseUrl, authToken: null, useAuthToken: false },
+      connectionConfig: {
+        baseUrl: mockBaseUrl,
+        authToken: mockAuthToken,
+        useAuthToken: mockUseAuthToken,
+      },
     }),
   };
 });
@@ -99,6 +107,8 @@ beforeEach(() => {
   mockDefaultModel = '';
   mockModelsLoading = false;
   mockBaseUrl = 'http://localhost:5700';
+  mockAuthToken = null;
+  mockUseAuthToken = false;
   mockConnected$.set(true);
 });
 
@@ -1094,5 +1104,65 @@ describe('Set-default footer (gptme#3768)', () => {
     // that can still receive hover — otherwise the new tooltip is unreachable.
     expect(footer).not.toHaveAttribute('title');
     expect(footer.parentElement).toHaveAttribute('title', 'This is already your default model');
+  });
+});
+
+describe('ChatInput agent avatars', () => {
+  it('fetches the selected agent badge avatar with Authorization header', async () => {
+    clearAgentAvatarCacheForTests();
+    const originalFetch = global.fetch;
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+
+    mockBaseUrl = 'https://fleet.gptme.ai/api/v1/instances/inst-1';
+    mockAuthToken = 'chat-input-token';
+    mockUseAuthToken = true;
+
+    const mockFetch = jest.fn(async (_url: string, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string> | undefined;
+      if (headers?.Authorization !== 'Bearer chat-input-token') {
+        return { ok: false, status: 401 };
+      }
+      return {
+        ok: true,
+        status: 200,
+        blob: async () => new Blob(['avatar'], { type: 'image/png' }),
+      };
+    });
+    global.fetch = mockFetch as unknown as typeof fetch;
+    URL.createObjectURL = jest.fn(() => 'blob:chatinput-avatar');
+    URL.revokeObjectURL = jest.fn();
+
+    act(() => {
+      selectedAgent$.set({
+        name: 'Alice',
+        path: '/workspace/alice',
+        hasAvatar: true,
+        conversationCount: 1,
+        lastUsed: '2026-01-01T00:00:00Z',
+      });
+    });
+
+    try {
+      const { unmount } = render(<ChatInput onSend={jest.fn()} autoFocus$={observable(false)} />);
+
+      const img = await screen.findByRole('img', { name: 'Alice' });
+      expect(img).toHaveAttribute('src', 'blob:chatinput-avatar');
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://fleet.gptme.ai/api/v1/instances/inst-1/api/v2/agents/avatar?path=%2Fworkspace%2Falice',
+        expect.objectContaining({
+          headers: { Authorization: 'Bearer chat-input-token' },
+        })
+      );
+
+      unmount();
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:chatinput-avatar');
+    } finally {
+      clearAgentAvatarCacheForTests();
+      act(() => selectedAgent$.set(null));
+      global.fetch = originalFetch;
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
   });
 });

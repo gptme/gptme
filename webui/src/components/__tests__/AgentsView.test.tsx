@@ -2,6 +2,7 @@ import '@testing-library/jest-dom';
 import { act, render, screen } from '@testing-library/react';
 import { BrowserRouter } from 'react-router-dom';
 import { AgentsView } from '../AgentsView';
+import { clearAgentAvatarCacheForTests } from '@/hooks/useAgentAvatar';
 import type { ConversationSummary } from '@/types/conversation';
 import { serverRegistry$ } from '@/stores/servers';
 
@@ -106,6 +107,72 @@ describe('AgentsView', () => {
       'href',
       '/agents/overview?path=%2Fagents%2Fbob&server=two'
     );
+  });
+
+  it('renders authenticated agent avatars with Authorization header and revokes on unmount', async () => {
+    clearAgentAvatarCacheForTests();
+    const previousServers = serverRegistry$.servers.get();
+    const originalFetch = global.fetch;
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+
+    const mockFetch = jest.fn(async (_url: string, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string> | undefined;
+      if (headers?.Authorization !== 'Bearer fleet-secret') {
+        return { ok: false, status: 401 };
+      }
+      return {
+        ok: true,
+        status: 200,
+        blob: async () => new Blob(['avatar'], { type: 'image/jpeg' }),
+      };
+    });
+    global.fetch = mockFetch as unknown as typeof fetch;
+    URL.createObjectURL = jest.fn(() => 'blob:agents-view-avatar');
+    URL.revokeObjectURL = jest.fn();
+
+    serverRegistry$.servers.set([
+      {
+        id: 'fleet-1',
+        name: 'Fleet Agent',
+        baseUrl: 'https://fleet.gptme.ai/api/v1/instances/inst-1',
+        authToken: 'fleet-secret',
+        useAuthToken: true,
+        createdAt: 0,
+        lastUsedAt: 0,
+      },
+    ]);
+    mockExtractAgents.mockReturnValue([
+      {
+        name: 'Bob',
+        path: '/workspace/bob',
+        serverId: 'fleet-1',
+        hasAvatar: true,
+        lastUsed: new Date().toISOString(),
+        conversationCount: 1,
+      },
+    ]);
+
+    try {
+      const { unmount } = renderAgentsView();
+      const img = await screen.findByRole('img', { name: 'Bob' });
+      expect(img).toHaveAttribute('src', 'blob:agents-view-avatar');
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://fleet.gptme.ai/api/v1/instances/inst-1/api/v2/agents/avatar?path=%2Fworkspace%2Fbob',
+        expect.objectContaining({
+          headers: { Authorization: 'Bearer fleet-secret' },
+        })
+      );
+
+      unmount();
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:agents-view-avatar');
+    } finally {
+      clearAgentAvatarCacheForTests();
+      act(() => serverRegistry$.servers.set(previousServers));
+      global.fetch = originalFetch;
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
   });
 
   describe('memoization', () => {

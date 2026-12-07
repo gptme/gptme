@@ -1,7 +1,8 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { AgentOverview } from '../AgentOverview';
+import { clearAgentAvatarCacheForTests } from '@/hooks/useAgentAvatar';
 import type { ConversationSummary } from '@/types/conversation';
 
 const conversations: ConversationSummary[] = [
@@ -38,7 +39,12 @@ jest.mock('@/stores/servers', () => ({
     get: () => ({
       servers: [
         { id: 'local', baseUrl: 'http://localhost:5700' },
-        { id: 'remote', baseUrl: 'https://remote.example.com' },
+        {
+          id: 'remote',
+          baseUrl: 'https://remote.example.com',
+          authToken: 'remote-token',
+          useAuthToken: true,
+        },
       ],
     }),
   },
@@ -96,5 +102,60 @@ describe('AgentOverview', () => {
     expect(screen.getByText('Agent not found in loaded conversations')).toBeInTheDocument();
     expect(screen.queryByText('Remote conversation')).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /All agents/ })).toHaveAttribute('href', '/agents');
+  });
+
+  it('fetches the agent avatar with Authorization header and revokes blob URL on unmount', async () => {
+    clearAgentAvatarCacheForTests();
+    const originalFetch = global.fetch;
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    const mockFetch = jest.fn(async (_url: string, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string> | undefined;
+      if (headers?.Authorization !== 'Bearer remote-token') {
+        return { ok: false, status: 401 };
+      }
+      return {
+        ok: true,
+        status: 200,
+        blob: async () => new Blob(['avatar'], { type: 'image/png' }),
+      };
+    });
+    global.fetch = mockFetch as unknown as typeof fetch;
+    URL.createObjectURL = jest.fn(() => 'blob:overview-avatar');
+    URL.revokeObjectURL = jest.fn();
+
+    try {
+      const withAvatar = conversations.map((c) =>
+        c.serverId === 'remote' && c.agent_path === '/agents/bob'
+          ? { ...c, agent_avatar: 'avatar.png' }
+          : c
+      );
+      const { container, unmount } = render(
+        <MemoryRouter initialEntries={['/agents/overview?path=%2Fagents%2Fbob&server=remote']}>
+          <Routes>
+            <Route path="/agents/overview" element={<AgentOverview conversations={withAvatar} />} />
+          </Routes>
+        </MemoryRouter>
+      );
+
+      await waitFor(() => {
+        const img = container.querySelector('img');
+        expect(img).toHaveAttribute('src', 'blob:overview-avatar');
+      });
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://remote.example.com/api/v2/agents/avatar?path=%2Fagents%2Fbob',
+        expect.objectContaining({
+          headers: { Authorization: 'Bearer remote-token' },
+        })
+      );
+
+      unmount();
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:overview-avatar');
+    } finally {
+      clearAgentAvatarCacheForTests();
+      global.fetch = originalFetch;
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
   });
 });

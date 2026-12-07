@@ -3,7 +3,6 @@ import {
   Loader2,
   Settings,
   X,
-  Bot,
   Folder,
   Clock,
   Paperclip,
@@ -41,6 +40,8 @@ import { useMessageQueue, type QueuedMessage } from '@/hooks/useMessageQueue';
 import { AttachmentUploadError } from '@/utils/api';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { Badge } from '@/components/ui/badge';
+import { AgentAvatar } from '@/components/AgentAvatar';
+import { type AgentAvatarServer } from '@/hooks/useAgentAvatar';
 import { ModelPicker } from '@/components/ModelPicker';
 import { ModelGallery } from '@/components/ModelGallery';
 import { Dialog } from '@/components/ui/dialog';
@@ -148,7 +149,7 @@ interface ChatOptionsProps {
   selectedAgent: Agent | null;
   setSelectedAgent: (agent: Agent | null) => void;
   availableAgents: Agent[];
-  baseUrl: string;
+  resolveAgentServer: (agent: Agent) => AgentAvatarServer;
   streamingEnabled: boolean;
   setStreamingEnabled: (enabled: boolean) => void;
   maxTokens: number | undefined;
@@ -170,7 +171,7 @@ const ChatOptionsPanel: FC<ChatOptionsProps> = ({
   selectedAgent,
   setSelectedAgent,
   availableAgents,
-  baseUrl,
+  resolveAgentServer,
   streamingEnabled,
   setStreamingEnabled,
   maxTokens,
@@ -205,15 +206,11 @@ const ChatOptionsPanel: FC<ChatOptionsProps> = ({
             <SelectValue placeholder="No agent">
               {selectedAgent ? (
                 <div className="flex items-center gap-2">
-                  {selectedAgent.hasAvatar ? (
-                    <img
-                      src={`${baseUrl}/api/v2/agents/avatar?path=${encodeURIComponent(selectedAgent.path)}`}
-                      alt={selectedAgent.name}
-                      className="h-4 w-4 rounded-full object-cover"
-                    />
-                  ) : (
-                    <Bot className="h-3.5 w-3.5" />
-                  )}
+                  <AgentAvatar
+                    agent={selectedAgent}
+                    server={resolveAgentServer(selectedAgent)}
+                    size="sm"
+                  />
                   <span>{selectedAgent.name}</span>
                 </div>
               ) : (
@@ -226,15 +223,7 @@ const ChatOptionsPanel: FC<ChatOptionsProps> = ({
             {availableAgents.map((agent) => (
               <SelectItem key={agent.path} value={agent.path}>
                 <div className="flex items-center gap-2">
-                  {agent.hasAvatar ? (
-                    <img
-                      src={`${baseUrl}/api/v2/agents/avatar?path=${encodeURIComponent(agent.path)}`}
-                      alt={agent.name}
-                      className="h-4 w-4 rounded-full object-cover"
-                    />
-                  ) : (
-                    <Bot className="h-3.5 w-3.5" />
-                  )}
+                  <AgentAvatar agent={agent} server={resolveAgentServer(agent)} size="sm" />
                   <span>{agent.name}</span>
                 </div>
               </SelectItem>
@@ -608,22 +597,14 @@ const WorkspaceBadge: FC<{ workspace: string; onRemove: () => void }> = ({
   );
 };
 
-const AgentBadge: FC<{ agent: Agent; baseUrl: string; onRemove: () => void }> = ({
+const AgentBadge: FC<{ agent: Agent; server: AgentAvatarServer; onRemove: () => void }> = ({
   agent,
-  baseUrl,
+  server,
   onRemove,
 }) => (
   <Badge variant="secondary" className="flex items-center gap-1.5 pr-1">
     <div className="flex items-center gap-1.5">
-      {agent.hasAvatar ? (
-        <img
-          src={`${baseUrl}/api/v2/agents/avatar?path=${encodeURIComponent(agent.path)}`}
-          alt={agent.name}
-          className="h-4 w-4 rounded-full object-cover"
-        />
-      ) : (
-        <Bot className="h-3 w-3" />
-      )}
+      <AgentAvatar agent={agent} server={server} size="xs" />
       <span className="text-xs">{agent.name}</span>
     </div>
     <Button
@@ -1065,6 +1046,12 @@ export const ChatInput: FC<Props> = ({
   // Get available workspaces and agents using reusable hooks
   const { workspaces: availableWorkspaces, addCustomWorkspace } = useWorkspaces(false);
   const { agents: availableAgents } = useAgents(false);
+  const resolveAgentServer = useCallback(
+    (agent: Agent): AgentAvatarServer =>
+      (agent.serverId ? servers.find((s) => s.id === agent.serverId) : undefined) ??
+      connectionConfig,
+    [servers, connectionConfig]
+  );
 
   // File autocomplete for @ mentions
   const fileAutocomplete = useFileAutocomplete({
@@ -1909,7 +1896,7 @@ export const ChatInput: FC<Props> = ({
                           selectedAgent={sidebarSelectedAgent}
                           setSelectedAgent={(agent) => selectedAgent$.set(agent)}
                           availableAgents={availableAgents}
-                          baseUrl={connectionConfig.baseUrl.replace(/\/+$/, '')}
+                          resolveAgentServer={resolveAgentServer}
                           streamingEnabled={streamingEnabled}
                           setStreamingEnabled={setStreamingEnabled}
                           maxTokens={maxTokens}
@@ -1940,7 +1927,7 @@ export const ChatInput: FC<Props> = ({
                       {!conversationId && sidebarSelectedAgent && (
                         <AgentBadge
                           agent={sidebarSelectedAgent}
-                          baseUrl={connectionConfig.baseUrl.replace(/\/+$/, '')}
+                          server={resolveAgentServer(sidebarSelectedAgent)}
                           onRemove={() => selectedAgent$.set(null)}
                         />
                       )}
