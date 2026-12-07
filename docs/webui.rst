@@ -49,6 +49,8 @@ provider-safe native alias. Markdown/XML tool formats can use loaded tools witho
 sending native callable schemas.
 
 Before the first generation, or after a server restart, the palette is unknown.
+ACP-backed conversations report observations as unavailable: the subprocess owns
+its toolchain, so the server cannot verify it or reuse an earlier in-process palette.
 Tool-affecting saved configuration changes mark the previous snapshot stale until
 another generation runs; naming and sampling edits do not. Refresh, reconnect,
 and periodic updates pick up new observations; a snapshot

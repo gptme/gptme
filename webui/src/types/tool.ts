@@ -26,7 +26,8 @@ export interface ToolListResponse {
 
 export interface ConversationToolsResponse extends ToolListResponse {
   conversation_id: string;
-  state: 'not_initialized' | 'last_generation' | 'stale';
+  state: 'not_initialized' | 'last_generation' | 'stale' | 'unavailable';
+  reason?: string | null;
   observed_at: string | null;
   model: string | null;
   tool_format: string | null;

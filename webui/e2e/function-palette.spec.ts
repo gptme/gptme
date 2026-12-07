@@ -5,6 +5,7 @@ test('Functions distinguishes native exposure from registration and cold state',
   page,
 }) => {
   let initialized = true;
+  let acp = false;
   // Demo clients deliberately have a non-network base URL. Redirect only this
   // synthetic palette request to the intercepted same-origin test route.
   await page.addInitScript(() => {
@@ -21,7 +22,8 @@ test('Functions distinguishes native exposure from registration and cold state',
     await route.fulfill({
       json: {
         conversation_id: 'demo',
-        state: initialized ? 'last_generation' : 'not_initialized',
+        state: acp ? 'unavailable' : initialized ? 'last_generation' : 'not_initialized',
+        reason: acp ? 'Tool observations are unavailable for ACP-backed conversations.' : null,
         observed_at: initialized ? '2026-12-07T02:00:00+00:00' : null,
         model: initialized ? 'example/model' : null,
         tool_format: initialized ? 'tool' : null,
@@ -77,4 +79,11 @@ test('Functions distinguishes native exposure from registration and cold state',
   await expect(panel.getByText(/No verified palette yet\. Run a generation/)).toBeVisible();
   await expect(panel.getByText('goldfish_search_memory_123456789abc')).toHaveCount(0);
   await page.screenshot({ path: 'test-results/function-palette-cold.png', fullPage: true });
+  acp = true;
+  await panel.getByRole('button', { name: 'Refresh' }).click();
+  await expect(
+    panel.getByText('Tool observations are unavailable for ACP-backed conversations.').first()
+  ).toBeVisible();
+  await expect(panel.getByText(/Run a generation/)).toHaveCount(0);
+  await page.screenshot({ path: 'test-results/function-palette-acp.png', fullPage: true });
 });

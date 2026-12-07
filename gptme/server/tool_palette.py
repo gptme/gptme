@@ -142,6 +142,18 @@ def conversation_tool_palette(conversation_id: str) -> dict[str, Any] | None:
     snapshots = []
     for session in SessionManager.get_sessions_for_conversation(conversation_id):
         with session.step_lock:
+            # ACP owns its toolchain in another process. Never attribute an old
+            # in-process observation to it, including from a sibling session.
+            if session.use_acp:
+                return {
+                    "conversation_id": conversation_id,
+                    "state": "unavailable",
+                    "reason": "Tool observations are unavailable for ACP-backed conversations.",
+                    "tools": [],
+                    "observed_at": None,
+                    "model": None,
+                    "tool_format": None,
+                }
             if session.tool_palette is not None:
                 snapshots.append(session.tool_palette)
     base: dict[str, Any] = {"conversation_id": conversation_id}

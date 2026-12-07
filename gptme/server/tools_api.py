@@ -78,7 +78,8 @@ class ConversationToolsResponse(BaseModel):
     """Last generation's tool observation, not a live connectivity probe."""
 
     conversation_id: str
-    state: Literal["not_initialized", "last_generation", "stale"]
+    state: Literal["not_initialized", "last_generation", "stale", "unavailable"]
+    reason: str | None = None
     tools: list[ObservedToolOut]
     observed_at: str | None
     model: str | None

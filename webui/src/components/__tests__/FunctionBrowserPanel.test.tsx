@@ -66,6 +66,28 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
+it('explains unavailable ACP observations without attributing old tools or asking for another generation', async () => {
+  mockFetch.mockResolvedValue(
+    response(
+      snapshot({
+        state: 'unavailable',
+        reason: 'Tool observations are unavailable for ACP-backed conversations.',
+        tools: [],
+        observed_at: null,
+        model: null,
+        tool_format: null,
+      })
+    )
+  );
+  render(<FunctionBrowserPanel conversationId="conv-1" />);
+  expect(
+    await screen.findAllByText('Tool observations are unavailable for ACP-backed conversations.')
+  ).not.toHaveLength(0);
+  expect(screen.queryByText(/Run a generation/)).not.toBeInTheDocument();
+  expect(screen.queryByText('docs.search')).not.toBeInTheDocument();
+  expect(screen.queryByText('Model: test-model')).not.toBeInTheDocument();
+});
+
 it('returns the full response and scopes requests to conversation, server and auth', async () => {
   const controller = new AbortController();
   const { result, rerender } = renderHook(

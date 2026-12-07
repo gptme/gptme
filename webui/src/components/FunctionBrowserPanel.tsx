@@ -26,7 +26,7 @@ export function FunctionBrowserPanel({
   const current = result?.source === listTools ? result : null;
   const snapshot = current?.snapshot;
   const tools = useMemo(
-    () => (snapshot && snapshot.state !== 'not_initialized' ? snapshot.tools : []),
+    () => (snapshot && ['last_generation', 'stale'].includes(snapshot.state) ? snapshot.tools : []),
     [snapshot]
   );
   const loading = current?.loading ?? true;
@@ -115,7 +115,7 @@ export function FunctionBrowserPanel({
           <div>
             <h2 className="text-sm font-medium">Functions</h2>
             <p className="text-xs text-muted-foreground">
-              {snapshot && snapshot.state !== 'not_initialized'
+              {snapshot && ['last_generation', 'stale'].includes(snapshot.state)
                 ? `${tools.length} registered in last generation`
                 : 'No verified palette yet'}
             </p>
@@ -129,7 +129,9 @@ export function FunctionBrowserPanel({
 
       {snapshot && (
         <div className="space-y-1 border-b px-4 py-2 text-xs text-muted-foreground">
-          {snapshot.state === 'not_initialized' ? (
+          {snapshot.state === 'unavailable' ? (
+            <p>{snapshot.reason || 'Tool observations are unavailable for this conversation.'}</p>
+          ) : snapshot.state === 'not_initialized' ? (
             <p>No verified palette yet. Run a generation to observe this conversation’s tools.</p>
           ) : (
             <>
@@ -173,11 +175,13 @@ export function FunctionBrowserPanel({
             </div>
           ) : filtered.length === 0 ? (
             <div className="flex h-full items-center justify-center p-4 text-center text-sm text-muted-foreground">
-              {snapshot?.state === 'not_initialized'
-                ? 'Availability is unknown until the first generation.'
-                : query
-                  ? 'No matching tools.'
-                  : 'No tools registered in the last generation.'}
+              {snapshot?.state === 'unavailable'
+                ? snapshot.reason || 'Tool observations are unavailable for this conversation.'
+                : snapshot?.state === 'not_initialized'
+                  ? 'Availability is unknown until the first generation.'
+                  : query
+                    ? 'No matching tools.'
+                    : 'No tools registered in the last generation.'}
             </div>
           ) : (
             <div className="divide-y">

@@ -178,6 +178,29 @@ def test_endpoint_snapshot_isolation_staleness_and_refresh(
     )
 
 
+@pytest.mark.parametrize("has_old_snapshot", [False, True])
+def test_acp_palette_is_explicitly_unavailable(
+    client, palette_logdir, monkeypatch, has_old_snapshot
+):
+    session = ConversationSession(
+        id="acp", conversation_id="palette-chat", use_acp=True
+    )
+    if has_old_snapshot:
+        from gptme.server.tool_palette import capture_tool_palette, config_revision
+
+        session.tool_palette = capture_tool_palette(
+            "old-model", "tool", config_revision(palette_logdir)
+        )
+    monkeypatch.setattr(
+        SessionManager, "get_sessions_for_conversation", lambda cid: [session]
+    )
+    data = client.get("/api/v2/conversations/palette-chat/tools").get_json()
+    assert data["state"] == "unavailable"
+    assert data["tools"] == []
+    assert data["model"] is None
+    assert "ACP" in data["reason"]
+
+
 @pytest.mark.parametrize(
     "change",
     [
