@@ -219,6 +219,21 @@ class TestCLIDiscoverAndTranscript:
         with pytest.raises(RuntimeError, match="discovery failed"):
             provider._discover_paths(days=7)
 
+    def test_discover_paths_allows_slow_heavy_host_scans(self, monkeypatch):
+        """Discovery on a heavy host takes minutes (gptme/gptme#5726); the
+        transcript/steer timeouts are far too short for it."""
+        calls: list[tuple[list[str], int]] = []
+
+        def fake_run_cli(args, timeout=60):
+            calls.append((args, timeout))
+            return '{"sessions": []}'
+
+        provider = CLIExternalSessionProvider()
+        monkeypatch.setattr(provider, "_run_cli", fake_run_cli)
+        assert provider._discover_paths(days=1) == []
+        assert calls[0][0][0] == "discover"
+        assert calls[0][1] >= 300
+
     def test_read_transcript_cli_invalid_json(self, monkeypatch):
         provider = CLIExternalSessionProvider()
         monkeypatch.setattr(
