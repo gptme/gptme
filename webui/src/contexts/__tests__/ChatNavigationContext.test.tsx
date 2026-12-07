@@ -34,6 +34,7 @@ function Navigation() {
       <button onClick={() => navigate('/chat?server=removed')}>Unknown server</button>
       <button onClick={() => navigate('/chat/deep-link?server=two')}>Deep link</button>
       <button onClick={() => navigate('/chat?external=external-session')}>Transcript</button>
+      <button onClick={() => navigate('/chat/remote-only?split=remote-only,other')}>Split</button>
       <button onClick={() => navigate(-1)}>Back</button>
       <button onClick={() => navigate(1)}>Forward</button>
     </>
@@ -80,6 +81,14 @@ it('keeps only safe agent context, without replaying step, split, or external se
 it('does not replace native chat history when viewing an external transcript', () => {
   setup();
   click('Transcript');
+  click('External');
+  click('Chat');
+  expect(path()).toBe('/chat/original?server=two');
+});
+
+it('does not replace a resolved native owner with an ambiguous split-view destination', () => {
+  setup();
+  click('Split');
   click('External');
   click('Chat');
   expect(path()).toBe('/chat/original?server=two');
