@@ -400,6 +400,18 @@ class TestRateLimit:
         run()
         assert len(posts) == 2
 
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [("输入失败", "页面空白"), ("ошибка", "зависание"), ("😀", "😢")],
+    )
+    def test_distinct_unicode_issues(self, first, second, posts, posthog):
+        answer_elicitation("yes")
+        run(BLOCK.replace("patch fails on CRLF files", first))
+        list(fb._reset_feedback_limit(None))  # type: ignore[arg-type]
+        out = run(BLOCK.replace("patch fails on CRLF files", second))
+        assert "already offered" not in out
+        assert len(posts) == 2
+
     def test_offered_conversations_bounded(self):
         for i in range(fb._MAX_TRACKED_CONVERSATIONS + 10):
             fb._mark_offered(f"c{i}", "t")

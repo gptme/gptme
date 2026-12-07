@@ -381,7 +381,8 @@ def _write_local_copy(report: FeedbackReport, sink: str, status: str) -> Path:
 
 
 def _issue_key(title: str) -> str:
-    return " ".join(re.findall(r"[a-z0-9]+", title.lower()))
+    folded = title.casefold()
+    return " ".join(re.findall(r"[^\W_]+", folded)) or folded.strip()
 
 
 def _already_offered(conversation_id: str | None, title: str) -> bool:
