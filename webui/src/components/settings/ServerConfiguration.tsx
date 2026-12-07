@@ -114,7 +114,8 @@ export const ServerConfiguration: FC = () => {
     if (!server) return;
 
     if (isInList) {
-      if (registry.connectedServerIds.length <= 1) {
+      // Count only listed servers: the hidden Local preset is not one to fall back on.
+      if (visibleServers.filter((s) => registry.connectedServerIds.includes(s.id)).length <= 1) {
         toast.error('At least one server must be connected');
         return;
       }
@@ -232,14 +233,18 @@ export const ServerConfiguration: FC = () => {
       toast.success('Server removed');
 
       if (wasActive) {
-        const newActive = serverRegistry$.get().servers[0];
-        if (newActive) {
+        const { servers, activeServerId } = serverRegistry$.get();
+        const newActive = servers.find((s) => s.id === activeServerId);
+        if (newActive && !isImplicitLocalServer(newActive, isEmbedded)) {
           try {
-            await connect({
-              baseUrl: newActive.baseUrl,
-              authToken: newActive.authToken,
-              useAuthToken: newActive.useAuthToken,
-            });
+            await connect(
+              {
+                baseUrl: newActive.baseUrl,
+                authToken: newActive.authToken,
+                useAuthToken: newActive.useAuthToken,
+              },
+              newActive.id
+            );
           } catch {
             toast.error(`Failed to connect to "${newActive.name}"`);
           }

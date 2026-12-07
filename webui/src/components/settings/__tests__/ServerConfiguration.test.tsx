@@ -1,9 +1,10 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ServerConfiguration } from '../ServerConfiguration';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { addServer } from '@/stores/servers';
+import { addServer, disconnectServer } from '@/stores/servers';
+import { toast } from 'sonner';
 
 const mockRegistry = {
   servers: [
@@ -102,6 +103,32 @@ describe('ServerConfiguration', () => {
       );
 
       expect(screen.queryByRole('button', { name: 'Set Local as primary server' })).toBeNull();
+    });
+
+    it('refuses to disconnect the only listed server', async () => {
+      mockRegistry.servers.push({
+        ...mockRegistry.servers[0],
+        id: 'cloud',
+        name: 'Cloud',
+        baseUrl: 'https://fleet.example.com',
+        isPreset: false,
+      });
+      mockRegistry.connectedServerIds.push('cloud');
+      const user = userEvent.setup();
+      render(
+        <TooltipProvider>
+          <ServerConfiguration />
+        </TooltipProvider>
+      );
+
+      // The row's first nested button toggles the connection.
+      const row = screen.getByRole('button', { name: 'Set Cloud as primary server' });
+      await user.click(within(row).getAllByRole('button')[0]);
+
+      expect(disconnectServer).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledWith('At least one server must be connected');
+      mockRegistry.servers.pop();
+      mockRegistry.connectedServerIds.pop();
     });
 
     it('connects when adding the Local URL returns the already-primary server', async () => {

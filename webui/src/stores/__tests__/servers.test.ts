@@ -10,6 +10,8 @@ import {
   retargetPresetLocalToBundledOrigin,
   addServer,
   getConnectedServers,
+  disconnectServer,
+  removeServer,
   serverRegistry$,
 } from '../servers';
 
@@ -412,6 +414,21 @@ describe('implicit Local preset', () => {
     expect(server).toMatchObject({ id: 'local', name: 'My laptop', isPreset: false });
     expect(serverRegistry$.get().servers).toEqual([server]);
     expect(getConnectedServers()).toEqual([server]);
+  });
+
+  it.each([
+    ['disconnecting', disconnectServer],
+    ['removing', removeServer],
+  ])('is passed over when %s the primary', (_label, drop) => {
+    mockIsEmbeddedMode = true;
+    const cloud = addServer({ ...explicit, name: 'Cloud', baseUrl: 'https://a.example.com' });
+    const other = addServer({ ...explicit, name: 'Other', baseUrl: 'https://b.example.com' });
+    serverRegistry$.connectedServerIds.set(['local', cloud.id, other.id]);
+    serverRegistry$.activeServerId.set(cloud.id);
+
+    drop(cloud.id);
+
+    expect(serverRegistry$.get().activeServerId).toBe(other.id);
   });
 
   it('stays a duplicate outside embedded mode', () => {

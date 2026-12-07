@@ -382,6 +382,16 @@ export function isServerConnected(id: string): boolean {
   return serverRegistry$.connectedServerIds.get().includes(id);
 }
 
+/** Who takes over when the primary goes away: a server the user can see, if any. */
+function pickFallbackServerId(ids: string[]): string | undefined {
+  const { servers } = serverRegistry$.get();
+  const visible = ids.find((id) => {
+    const server = servers.find((s) => s.id === id);
+    return server !== undefined && !isImplicitLocalServer(server);
+  });
+  return visible ?? ids[0];
+}
+
 export function connectServer(id: string): void {
   const registry = serverRegistry$.get();
   if (!registry.connectedServerIds.includes(id)) {
@@ -397,9 +407,9 @@ export function disconnectServer(id: string): void {
   }
   // If we disconnected the active server, switch to first remaining connected
   if (registry.activeServerId === id) {
-    const remaining = serverRegistry$.connectedServerIds.get();
-    if (remaining.length > 0) {
-      serverRegistry$.activeServerId.set(remaining[0]);
+    const next = pickFallbackServerId(serverRegistry$.connectedServerIds.get());
+    if (next) {
+      serverRegistry$.activeServerId.set(next);
     }
   }
 }
@@ -486,9 +496,9 @@ export function removeServer(id: string): void {
 
   // If we removed the active server, switch to the first remaining one
   if (registry.activeServerId === id) {
-    const remaining = serverRegistry$.servers.get();
-    if (remaining.length > 0) {
-      serverRegistry$.activeServerId.set(remaining[0].id);
+    const next = pickFallbackServerId(serverRegistry$.servers.get().map((s) => s.id));
+    if (next) {
+      serverRegistry$.activeServerId.set(next);
     }
   }
 }

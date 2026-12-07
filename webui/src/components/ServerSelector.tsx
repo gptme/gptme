@@ -54,7 +54,7 @@ const ServerDot: FC<{ serverId: string; className?: string }> = ({ serverId, cla
 export { isDefaultPreset };
 
 export const ServerSelector: FC = () => {
-  const { switchServer, isConnected$, isConnecting$, isAutoConnecting$, stopAutoConnect } =
+  const { connect, switchServer, isConnected$, isConnecting$, isAutoConnecting$, stopAutoConnect } =
     useApi();
   const { isEmbedded } = useEmbeddedContext();
   const registry = use$(serverRegistry$);
@@ -119,7 +119,8 @@ export const ServerSelector: FC = () => {
   /** Disconnect a server and clear its client's isConnected$ so the dot turns gray. */
   const handleDisconnect = (serverId: string) => {
     const server = registry.servers.find((s) => s.id === serverId);
-    if (registry.connectedServerIds.length <= 1) {
+    // Count only listed servers: the hidden Local preset is not one to fall back on.
+    if (visibleServers.filter((s) => registry.connectedServerIds.includes(s.id)).length <= 1) {
       toast.error('At least one server must be connected');
       return;
     }
@@ -218,7 +219,13 @@ export const ServerSelector: FC = () => {
       setAddDialogOpen(false);
       setFormState({ name: '', baseUrl: '', authToken: '', useAuthToken: false });
 
-      await switchServer(server.id);
+      // Claiming the hidden Local preset can return the server that is already
+      // primary, which switchServer() treats as nothing to do.
+      if (server.id === serverRegistry$.get().activeServerId) {
+        await connect(undefined, server.id);
+      } else {
+        await switchServer(server.id);
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Failed to add server');
     }
