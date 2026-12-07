@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from flask.testing import FlaskClient
 
 pytest.importorskip(
@@ -339,6 +341,7 @@ def test_scan_cache_serves_fresh_scan_without_rescanning():
         "refreshing": False,
         "refresh_error": None,
         "errors": [],
+        "truncated": False,
     }
     assert scan.calls == 1
 
@@ -664,3 +667,27 @@ def test_optional_discovery_failure_preserves_partial_rows_and_diagnostic(
         assert info["status"] == "error"
         assert info["scan"]["errors"] == ["discover_pi_sessions: OSError"]
         assert "private diagnostic" not in str(info)
+
+
+def test_endpoint_reports_failed_refresh_with_cached_rows(
+    client: FlaskClient, monkeypatch
+):
+    clock = _Clock()
+    pending: list[Callable[[], None]] = []
+    cache: ExternalScanCache[ExternalSessionInput] = ExternalScanCache(
+        ttl=60, clock=clock, spawn=pending.append
+    )
+    monkeypatch.setattr("gptme.server.api_v2._session_catalog_scan_cache", cache)
+    provider = _FakeProvider(
+        [_FakeItem("e", "cc", "claude-code", None, "2026-12-07T00:00:00Z")]
+    )
+    _use_provider(monkeypatch, provider)
+    client.get("/api/v2/session-catalog?kind=external")
+    clock.now += 61
+    provider.fail = True
+    client.get("/api/v2/session-catalog?kind=external")
+    pending.pop()()
+    data = client.get("/api/v2/session-catalog?kind=external").get_json()
+    assert data["total"] == 1
+    assert data["providers"][0]["status"] == "error"
+    assert data["providers"][0]["reason"] == "RuntimeError"

@@ -103,6 +103,7 @@ class SessionScan(list[T], Generic[T]):
     def __init__(self) -> None:
         super().__init__()
         self.errors: list[str] = []
+        self.truncated = False
 
 
 class ExternalSessionProvider:
@@ -207,7 +208,7 @@ class ExternalSessionProvider:
 
     def list_sessions(
         self, limit: int = 100, days: int = 30
-    ) -> list[ExternalSessionCatalogItem]:
+    ) -> SessionScan[ExternalSessionCatalogItem]:
         items: SessionScan[ExternalSessionCatalogItem] = SessionScan()
         # Cap discovery to avoid scanning thousands of sessions when we only
         # need `limit` results. Sort recently-active paths first so the most
@@ -220,6 +221,7 @@ class ExternalSessionProvider:
         # transcripts while still hitting the target count. This prevents
         # the endpoint from hanging when there are 30k+ sessions on disk.
         max_paths = max(limit * 3, 500)
+        items.truncated = len(paths) > max_paths
         for path in paths[:max_paths]:
             try:
                 transcript = self._read_transcript(path).to_dict()
@@ -241,6 +243,7 @@ class ExternalSessionProvider:
         items.sort(
             key=lambda item: item.last_activity or item.started_at or "", reverse=True
         )
+        items.truncated |= len(items) > limit
         del items[limit:]
         return items
 
@@ -412,8 +415,8 @@ class CLIExternalSessionProvider:
 
     def list_sessions(
         self, limit: int = 100, days: int = 30
-    ) -> list[ExternalSessionCatalogItem]:
-        items: list[ExternalSessionCatalogItem] = []
+    ) -> SessionScan[ExternalSessionCatalogItem]:
+        items: SessionScan[ExternalSessionCatalogItem] = SessionScan()
         sessions = self._discover_paths(days)
 
         # Sort by mtime descending (most recent first) so the most relevant
@@ -425,6 +428,7 @@ class CLIExternalSessionProvider:
         # Process at most limit * 3 paths to allow for unreadable transcripts
         # while still hitting the target count.
         max_paths = max(limit * 3, 500)
+        items.truncated = len(sessions) > max_paths
         for session in sessions[:max_paths]:
             path = session.get("path")
             if not path:
@@ -451,7 +455,9 @@ class CLIExternalSessionProvider:
         items.sort(
             key=lambda item: item.last_activity or item.started_at or "", reverse=True
         )
-        return items[:limit]
+        items.truncated |= len(items) > limit
+        del items[limit:]
+        return items
 
     def get_session(self, external_id: str, days: int = 30) -> dict | None:
         sessions = self._discover_paths(days)

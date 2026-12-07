@@ -757,3 +757,31 @@ def test_catalog_item_after_2000_unreadable_paths_is_reachable(mode, monkeypatch
     session = provider.get_session(items[0].id, days=30)
     assert session is not None
     assert session["transcript"]["session_id"] == "readable"
+
+
+@pytest.mark.parametrize("mode", ["python", "cli"])
+def test_scan_reports_exhausted_path_budget(mode, monkeypatch):
+    from gptme.server.external_sessions import ExternalSessionProvider
+
+    provider: ExternalSessionProvider | CLIExternalSessionProvider
+    if mode == "python":
+        provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
+        monkeypatch.setattr(
+            provider,
+            "_discover_paths",
+            lambda days: [Path(f"/synthetic/{i}") for i in range(3001)],
+        )
+        monkeypatch.setattr(provider, "_mtime", lambda p: 0)
+        provider._read_transcript = lambda p: None
+    else:
+        provider = CLIExternalSessionProvider()
+        monkeypatch.setattr(
+            provider,
+            "_discover_paths",
+            lambda days: [{"path": f"/synthetic/{i}"} for i in range(3001)],
+        )
+        monkeypatch.setattr(provider, "_cli_mtime", lambda p: 0)
+        monkeypatch.setattr(provider, "_read_transcript_cli", lambda p: None)
+    items = provider.list_sessions(limit=1000)
+    assert items == []
+    assert items.truncated is True

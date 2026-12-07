@@ -1689,6 +1689,7 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
             items = provider.list_sessions(limit=cap, days=days)
             result: SessionScan[ExternalSessionInput] = SessionScan()
             result.errors = list(getattr(items, "errors", []))
+            result.truncated = getattr(items, "truncated", False)
             result.extend(
                 ExternalSessionInput(
                     id=item.id,
@@ -1712,11 +1713,14 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
             )
             external.extend(scanned)
             provider_info["scan"] = freshness
-            if freshness.get("errors"):
+            errors = list(freshness.get("errors", []))
+            if freshness.get("refresh_error"):
+                errors.append(freshness["refresh_error"])
+            if errors:
                 provider_info["status"] = "error"
-                provider_info["reason"] = "; ".join(freshness["errors"])
-            # At the cap, external counts are lower bounds; say so explicitly.
-            provider_info["truncated"] = len(external) >= cap
+                provider_info["reason"] = "; ".join(errors)
+            # Either item or path budgets make counts lower bounds.
+            provider_info["truncated"] = freshness["truncated"] or len(external) >= cap
         except Exception as e:
             logger.warning("External session discovery failed", exc_info=True)
             provider_info = {

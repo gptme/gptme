@@ -497,4 +497,5 @@ class ExternalScanCache(Generic[T]):
             "refreshing": entry.refreshing,
             "refresh_error": entry.refresh_error,
             "errors": list(getattr(entry.items, "errors", [])),
+            "truncated": getattr(entry.items, "truncated", False),
         }
