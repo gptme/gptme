@@ -28,6 +28,7 @@ import gptme
 from ..constants import MULTIPROMPT_SEPARATOR
 from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
+from ..util.multiprompt import parse_args_keeping_dash_text
 from .completion import complete_model, complete_prompt, complete_tools
 from .fatal_error import (
     EXIT_AUTH_ERROR as EXIT_AUTH_ERROR,
@@ -133,6 +134,9 @@ class _DynamicHelpCommand(click.Command):
         return super().shell_complete(ctx, incomplete)
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        return parse_args_keeping_dash_text(self, ctx, args, self._parse_args)
+
+    def _parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         """Reject unknown leading options; keep utility arguments opaque to Click."""
         # Build the set of option names that consume a following value token
         # (non-flag options).  These must be skipped over when scanning for
@@ -414,6 +418,17 @@ class CommaSeparatedChoice(click.ParamType):
                     and tool_allowlist_deferral()
                 ):
                     continue
+                # Bare glob entries (`p*`, `?atch`, `[ps]ave`) are documented
+                # allowlist syntax, matched with fnmatchcase like
+                # TOOL_ALLOWLIST. Accept one that matches a known tool and
+                # reject one that matches nothing, so a typo still fails here.
+                if (
+                    matched_prefix is None
+                    and self.tool_allowlist_semantics
+                    and any(c in check for c in "*?[")
+                    and _glob_matches_tool(check, self._choice_set)
+                ):
+                    continue
                 self.fail(
                     f"invalid choice: {part}. (choose from {', '.join(self.choices)})",
                     param,
@@ -568,6 +583,20 @@ def _find_missing_explicit_local_path(prompts: list[str]) -> str | None:
         if missing := _extract_missing_explicit_local_path(prompt):
             return missing
     return None
+
+
+def _glob_matches_tool(pattern: str, choices: set[str]) -> bool:
+    """Return True if a ``--tools`` glob matches a known tool name.
+
+    Presets and ``none`` are option values, not tools, so a glob that only
+    matches them selects nothing.
+    """
+    from fnmatch import fnmatchcase
+
+    from ..tools._allowlist import TOOL_PRESET_NAMES
+
+    non_tools = {"none", *TOOL_PRESET_NAMES}
+    return any(fnmatchcase(name, pattern) for name in choices - non_tools)
 
 
 def _known_tool_names() -> list[str]:
@@ -1294,6 +1323,7 @@ def main(
                     interactive=interactive,
                     agent_path=Path(agent_path) if agent_path else None,
                     context_budget=context_budget,
+                    discover_plugins=True,
                 )
             except ValueError as e:
                 raise click.UsageError(str(e)) from e
@@ -1447,6 +1477,9 @@ def main(
             allow_hosts=allow_hosts_list,
             context_budget=context_budget,
             agent_profile=persisted_agent_profile,
+            discover_plugins=True,
+            workspace_explicit=ctx.get_parameter_source("workspace")
+            == ParameterSource.COMMANDLINE,
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e

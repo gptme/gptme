@@ -265,6 +265,16 @@ The ``mcp`` tool provides the following slash-commands:
 - ``/mcp unload <server-name>``: Unload a previously loaded MCP server
 - ``/mcp list``: List all currently configured and loaded MCP servers
 
+When a registry remote needs a manual URL or HTTP headers, use its full
+registry ID (for example, ``io.github.example/server``) with the JSON load
+override. Provide each required header that has no applicable default. Header
+names are matched case-insensitively, with explicit entries taking precedence.
+A URL that fills a registry hostname template may inherit static headers
+explicitly marked non-secret. Credential and variable-derived headers are not
+carried to a new origin. A URL outside the registered origin or hostname template
+inherits no headers. Use a standalone name for an independent URL, including
+when repointing an already loaded registry entry to another origin.
+
 It also exposes ``/mcp resources list|read``, ``/mcp templates list``,
 ``/mcp prompts list|get``, and ``/mcp roots list|add|remove``.
 
@@ -401,6 +411,32 @@ For example, to run headless with an isolated browser profile:
     command = "npx"
     args = ["-y", "chrome-devtools-mcp@latest", "--headless", "--isolated"]
 
+Kling AI Server (remote, OAuth)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`Kling AI <https://kling.ai/>`_ runs an official remote MCP server for its video and
+image generation (Official MCP Registry ID: ``io.github.klingai-dev/kling-ai``). It is a
+streamable-HTTP server protected by OAuth 2.1, so it needs no local install and no static
+API key:
+
+.. code-block:: toml
+
+    [[mcp.servers]]
+    name = "kling"
+    enabled = true
+    url = "https://kling.ai/mcp/plugin"
+
+An unauthenticated request to this endpoint returns ``401`` with a ``resource_metadata``
+challenge, which starts the flow described in `OAuth for HTTP servers`_ above: on first
+use gptme prints the authorization URL (and opens it in a browser when it can), you sign in
+to your Kling account, and the token is cached for later sessions. Run the first
+connection from an interactive session, then check it with ``gptme-util mcp test kling``.
+
+Do not set an ``Authorization`` header for this server, since a header overrides the OAuth
+flow. Generation uses your Kling account's credits. Kling also publishes a
+`Claude plugin with a SKILL.md pack <https://github.com/klingai-tech/claude-plugin>`_ and a
+`setup guide <https://kling.ai/app/mcp/guide>`_; see :doc:`skills` for how gptme loads skills.
+
 Running MCP Servers
 -------------------
 
@@ -478,9 +514,27 @@ Options:
 
 - ``--log-level``: Log level sent to stderr (``DEBUG``, ``INFO``, ``WARNING``, ``ERROR``).
 
+**Registering it in a client.** ``gptme-util mcp install`` adds the server to Claude Code, Codex,
+Cursor or Claude Desktop, with an absolute path so that GUI clients find it:
+
+.. code-block:: bash
+
+    gptme-util mcp install --client claude-code
+    gptme-util mcp install --client codex --client cursor
+
+Coding agents get the ``agent`` profile described below and Claude Desktop the default tools; pass
+``--tools`` to choose others. For Claude Code the server is registered for all projects and can be
+turned off per project in ``/mcp``; use ``--scope local`` for the current project only. Running the
+command again updates the executable but keeps the existing tool/profile selection unless you
+pass ``--tools`` explicitly. ``gptme-util mcp uninstall --client ...`` removes it. Only a server
+named ``gptme`` that runs gptme is changed. If you added server arguments such as ``--workspace``
+or ``--log-level``, or launcher options such as ``--with``, ``--python`` or a pinned package
+version, install refuses to overwrite them; update that entry in the client's configuration instead.
+Other entry fields are preserved. Restart Claude Desktop to pick up a change.
+
 **For coding agents.** Claude Code, Codex and Cursor already have a shell and file tools, so
 the default set would only add a second shell that bypasses the host's permission rules. Use the
-``agent`` profile instead, which exposes things they cannot do:
+``agent`` profile instead, which exposes things they cannot do (``mcp install`` does this for you):
 
 .. code-block:: bash
 

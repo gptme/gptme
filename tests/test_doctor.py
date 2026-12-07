@@ -862,6 +862,7 @@ class TestRunDiagnostics:
         # Checks after the failing one still ran.
         assert any(r.name.startswith("Permissions:") for r in results)
 
+    @pytest.mark.slow
     def test_every_check_can_fail_independently(self):
         """No single check is load-bearing for producing a report."""
         from gptme.cli import doctor

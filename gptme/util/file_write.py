@@ -192,8 +192,9 @@ def write_private_text(path: Path, content: str) -> None:
     Where replacing is impossible but the existing file is writable (a single
     file bind-mounted into a container: EBUSY; a link into a directory the user
     cannot write: EACCES), the file is overwritten in place instead, after
-    restricting it to 0600. That fallback is not atomic, but the original bytes
-    are restored if the write fails partway. Other errors, such as ENOSPC,
+    restricting it to 0600. That fallback is not atomic: ``_rewrite_in_place``
+    tries to restore the original bytes if the write fails partway, but the
+    file may be damaged if the restore also fails. Other errors, such as ENOSPC,
     raise and leave the previous file intact.
     """
     import tempfile
@@ -215,6 +216,11 @@ def write_private_text(path: Path, content: str) -> None:
             raise
         with stream:
             stream.write(content)
+            # Flush both buffers before publishing rotated credentials. The
+            # provider may already have spent the old refresh token: after a
+            # crash an empty/new-but-unwritten file is not recoverable by retry.
+            stream.flush()
+            os.fsync(stream.fileno())
         try:
             os.replace(temporary, path)
         except OSError as exc:
@@ -235,10 +241,9 @@ def _overwrite_private_in_place(path: Path, content: str) -> None:
     """Restrict ``path`` to 0600, then overwrite it without truncating first.
 
     The fallback is used when the file cannot be replaced (a bind mount, a link
-    into an unwritable directory). It is not atomic, but ``_rewrite_in_place``
-    keeps the original bytes and restores them if writing fails partway, so a
-    disk-full or I/O error cannot leave invalid JSON behind after the provider
-    has already spent the old refresh token.
+    into an unwritable directory). It is not atomic. If writing fails partway,
+    ``_rewrite_in_place`` tries to restore the original bytes, but the file may
+    be damaged if the restore also fails.
     """
     os.chmod(path, 0o600)
     _rewrite_in_place(path, path.stat(), content.encode("utf-8"))

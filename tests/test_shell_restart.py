@@ -45,6 +45,7 @@ def _state(sh: ShellSession) -> tuple[str, str, int]:
     return cwd, marker, sh.process.pid
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     ("cmd", "expected_rc"),
     [
@@ -73,6 +74,7 @@ def test_shell_death_restarts_and_restores_state(shell, tmp_path, cmd, expected_
     assert shell.consume_restart_notice() is None
 
 
+@pytest.mark.slow
 def test_stdout_closed_but_shell_alive_is_restarted(shell, tmp_path):
     """``exec 1>&-; echo`` leaves bash alive but mute: restart instead of wedging."""
     old_pid = shell.process.pid
@@ -84,6 +86,7 @@ def test_stdout_closed_but_shell_alive_is_restarted(shell, tmp_path):
     assert (pid != old_pid, cwd, marker) == (True, str(tmp_path), "alive")
 
 
+@pytest.mark.slow
 def test_closed_pipe_preserves_existing_restart_notice(shell):
     """Two shell deaths before notice consumption must both reach the model."""
     os.kill(shell.process.pid, signal.SIGKILL)
@@ -98,6 +101,7 @@ def test_closed_pipe_preserves_existing_restart_notice(shell):
     assert notice.index("before this command") < notice.index("during this command")
 
 
+@pytest.mark.slow
 def test_killed_between_commands_restarts_before_next_command(shell, tmp_path):
     """External kill (OOM killer, registry close from another thread)."""
     os.kill(shell.process.pid, signal.SIGKILL)
@@ -180,6 +184,7 @@ def test_close_during_restart_is_terminal(
     assert errors == ["Shell session is closed"]
 
 
+@pytest.mark.slow
 def test_command_that_kills_shell_is_not_rerun(shell, tmp_path):
     marker = tmp_path / "ran"
     rc, _, _ = shell.run(f"{{ echo x >> {marker}; kill -9 $$; }}", output=False)
@@ -188,6 +193,7 @@ def test_command_that_kills_shell_is_not_rerun(shell, tmp_path):
     assert marker.read_text() == "x\n"
 
 
+@pytest.mark.slow
 def test_broken_pipe_zero_bytes_retries_command(shell, tmp_path, monkeypatch):
     """EPIPE before any bytes landed: the command was never received, retry once."""
     marker = tmp_path / "ran"
@@ -210,6 +216,7 @@ def test_broken_pipe_zero_bytes_retries_command(shell, tmp_path, monkeypatch):
     assert shell.run("echo ok", output=False)[1].strip() == "ok"
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("cut", [1, 37, -1])
 def test_broken_pipe_partial_write_is_not_retried(shell, tmp_path, monkeypatch, cut):
     """EPIPE mid-payload must not re-send: the statement may have run.
@@ -284,6 +291,7 @@ def test_broken_pipe_partial_write_is_not_retried(shell, tmp_path, monkeypatch, 
     assert shell.run("echo ok", output=False)[1].strip() == "ok"
 
 
+@pytest.mark.slow
 def test_timeout_kills_command_but_keeps_shell(shell, tmp_path):
     pid = shell.process.pid
     start = time.monotonic()
@@ -296,6 +304,7 @@ def test_timeout_kills_command_but_keeps_shell(shell, tmp_path):
     assert shell.consume_restart_notice() is None
 
 
+@pytest.mark.slow
 def test_timeout_kills_grandchildren_and_term_ignoring_children(shell, tmp_path):
     # Use a unique sleep duration so pgrep doesn't match concurrent parallel test
     # workers that also use `sleep 30` (pytest-xdist runs up to 16 workers; other
@@ -310,6 +319,7 @@ def test_timeout_kills_grandchildren_and_term_ignoring_children(shell, tmp_path)
     assert out.strip() == "0"
 
 
+@pytest.mark.slow
 def test_timeout_fallback_when_bash_itself_stalls(shell, tmp_path):
     """A pure-bash busy loop (no child to kill) still ends in a restart."""
     pid = shell.process.pid
@@ -322,6 +332,7 @@ def test_timeout_fallback_when_bash_itself_stalls(shell, tmp_path):
     assert _state(shell)[:2] == (str(tmp_path), "alive")
 
 
+@pytest.mark.slow
 def test_snapshot_failure_does_not_kill_shell_under_set_e(shell):
     """A failing state-snapshot redirect must not take bash down under `set -e`.
 
@@ -348,6 +359,7 @@ def test_snapshot_is_written_before_run_returns(shell, tmp_path):
     assert 'SNAPSHOT_MARKER="current"' in snapshot
 
 
+@pytest.mark.slow
 def test_state_file_removed_on_close():
     sh = ShellSession()
     path = sh._state_path
@@ -359,6 +371,7 @@ def test_state_file_removed_on_close():
     assert not os.path.exists(path)
 
 
+@pytest.mark.slow
 def test_tool_response_carries_restart_note(tmp_path):
     from gptme.tools import shell as shell_module
 

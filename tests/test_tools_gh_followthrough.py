@@ -248,6 +248,7 @@ def test_explicit_repo_merge_normalizes_reference(
     assert "synthetic" in messages[0].content
 
 
+@pytest.mark.slow
 def test_run_log_redacted_before_truncation(monkeypatch) -> None:
     """Wherever the tail cut lands, no fragment of the credential survives.
 

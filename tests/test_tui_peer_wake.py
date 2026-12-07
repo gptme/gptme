@@ -69,6 +69,7 @@ async def wait_for_turn(app: GptmeApp, seen: list, count: int) -> None:
             await asyncio.sleep(0.02)
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inline", [False, True])
 async def test_external_peer_burst_preserves_draft_and_context(
@@ -117,6 +118,7 @@ async def test_external_peer_burst_preserves_draft_and_context(
         assert not get_prompt_queue_path(manager.logdir).exists()
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inline", [False, True])
 @pytest.mark.parametrize(
@@ -191,6 +193,7 @@ async def test_idle_guards_leave_queue_untouched(
         assert not path.exists()
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inline", [False, True])
 async def test_busy_worker_defers_without_entering_parent_context(
@@ -231,6 +234,7 @@ async def test_busy_worker_defers_without_entering_parent_context(
             release.set()
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inline", [False, True])
 async def test_branch_isolation_and_nonpeer_queue_survives(

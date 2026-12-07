@@ -123,6 +123,19 @@ def _validate_client(client: Any, provider: str, limit: _RequestLimits) -> None:
         raise ValueError("strict request bounds require SDK retries disabled")
 
 
+def cap_timeout(timeout: Any, remaining: float) -> Any:
+    """Cap SDK scalar/HTTPX phase timeouts without lengthening shorter limits."""
+    if isinstance(timeout, (int, float)) or timeout is None:
+        return min(timeout, remaining) if timeout is not None else remaining
+    return type(timeout)(
+        **{
+            phase: min(value, remaining) if value is not None else remaining
+            for phase in ("connect", "read", "write", "pool")
+            for value in (getattr(timeout, phase),)
+        }
+    )
+
+
 @contextmanager
 def bounded_client(client: Any, provider: str) -> Iterator[Any]:
     """Give bounded sends an owned redirect-free transport without shared mutation.
@@ -131,7 +144,7 @@ def bounded_client(client: Any, provider: str) -> Iterator[Any]:
     Safe injected clients are reused. Otherwise with_options preserves credentials
     and SDK settings while the newly allocated transport has an independent lifetime.
     """
-    from .recovery import recovery_active
+    from .recovery import recovery_active, recovery_remaining_seconds
 
     limit = _limits.get()
     if limit is None and not recovery_active():
@@ -145,6 +158,8 @@ def bounded_client(client: Any, provider: str) -> Iterator[Any]:
         client = client._materialize()
     if limit is not None:
         _validate_client(client, provider, limit)
+    if (remaining := recovery_remaining_seconds()) is not None:
+        client = client.with_options(timeout=cap_timeout(client.timeout, remaining))
     if client._client.follow_redirects is False:
         yield client
         return

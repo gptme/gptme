@@ -24,6 +24,7 @@ if os.name == "nt":
         import msvcrt as _msvcrt
     except ImportError:
         pass
+from collections import Counter
 from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -1138,26 +1139,108 @@ class LogManager:
         if isinstance(new_log, list):
             new_log = Log(new_log)
         self._save_backup_branch(type="edit")
-        self._reconcile_branch_history(self.log, new_log)
-        self.log = new_log
+        previous = self.log
+        self._reconcile_branch_history(previous, new_log)
+        self.log = self._mark_deleted_acp_prompts(previous, new_log)
         self.write()
         self._write_event_log(eventlog.EVENT_MESSAGE_EDIT)
 
-    def insert_after(self, match: Callable[[Message], bool], msg: Message) -> None:
+    def _mark_deleted_acp_prompts(self, previous: Log, updated: Log) -> Log:
+        # Main's lossless archive intentionally retains deleted messages. Mark
+        # removed ACP prompts there so an in-flight reply cannot mistake edit
+        # deletion for compaction. Backup branches retain the pre-edit state.
+        # A prompt in the updated view is not deleted, even when an earlier
+        # edit removed it: clear its marker in every copy, including
+        # ``updated`` itself, and return ``updated``.
+        retained_ids = {
+            pid
+            for m in updated
+            if m.role == "user"
+            and isinstance(pid := (m.metadata or {}).get("acp_prompt_id"), str)
+        }
+
+        def unmark(m: Message) -> Message:
+            metadata = m.metadata or {}
+            if not (
+                m.role == "user"
+                and metadata.get("acp_prompt_deleted")
+                and metadata.get("acp_prompt_id") in retained_ids
+            ):
+                return m
+            new_metadata = metadata.copy()
+            new_metadata.pop("acp_prompt_deleted", None)
+            return m.replace(metadata=new_metadata)
+
+        unmarked = [unmark(m) for m in updated]
+        if any(new is not old for new, old in zip(unmarked, updated.messages)):
+            updated = updated.replace(messages=unmarked)
+        # Track every removed ID, separately from the key fallback: duplicate
+        # prompts share a key, so a dict keyed on it would drop all but one ID.
+        removed_ids: set[str] = set()
+        removed: dict[tuple, str | None] = {}
+        for m in previous:
+            pid = (m.metadata or {}).get("acp_prompt_id")
+            if m.role != "user" or not isinstance(pid, str) or pid in retained_ids:
+                continue
+            removed_ids.add(pid)
+            key = (m.timestamp, m.content)
+            # A key shared by several removed IDs cannot name one of them.
+            removed[key] = pid if removed.get(key, pid) == pid else None
+
+        def mark_copy(messages: list[Message]) -> list[Message]:
+            counts = Counter(
+                (m.timestamp, m.content) for m in messages if m.role == "user"
+            )
+
+            def mark(m: Message) -> Message:
+                if m.role != "user":
+                    return m
+                m = unmark(m)
+                metadata = m.metadata or {}
+                stored = metadata.get("acp_prompt_id")
+                key = (m.timestamp, m.content)
+                # A view-local ordinal cannot identify one of several identical
+                # untagged archive prompts. Never give them all the deleted ID.
+                pid = stored or (removed.get(key) if counts[key] == 1 else None)
+                if pid not in removed_ids:
+                    return m
+                return m.replace(
+                    metadata={
+                        **metadata,
+                        "acp_prompt_id": pid,
+                        "acp_prompt_deleted": True,
+                    }
+                )
+
+            return [mark(m) for m in messages]
+
+        self.map_logs(mark_copy, write=False)
+        return updated
+
+    def insert_after(
+        self,
+        match: Callable[[Message], bool],
+        msg: Message,
+        *,
+        append_if_missing: bool = True,
+    ) -> None:
         """Insert ``msg`` right after the first message ``match`` selects.
 
         Like ``append``, this writes every stored copy of the current branch
         (the branch, its active compacted view and its lossless archive), so
         the message survives switching views. A copy with no matching message
-        gets ``msg`` appended at its end.
+        gets ``msg`` appended at its end, or is left unchanged when
+        ``append_if_missing`` is false.
         """
         msg = self._store_message_files(msg)
 
         def inserted(log: Log) -> Log:
             messages = list(log.messages)
-            index = next(
-                (i + 1 for i, m in enumerate(messages) if match(m)), len(messages)
-            )
+            index = next((i + 1 for i, m in enumerate(messages) if match(m)), None)
+            if index is None:
+                if not append_if_missing:
+                    return log
+                index = len(messages)
             messages.insert(index, msg)
             return log.replace(messages=messages)
 
@@ -1441,7 +1524,7 @@ class LogManager:
                 )
             peek = updated[-1] if updated else None
         self._reconcile_branch_history(previous, updated)
-        self.log = updated
+        self.log = self._mark_deleted_acp_prompts(previous, updated)
         self.write()
         self._write_event_log(eventlog.EVENT_UNDO, n=n)
 
@@ -2173,33 +2256,41 @@ def prepare_messages(
     return msgs_limited
 
 
-def check_for_modifications(log: Log) -> bool:
-    """Check if the most recent assistant message (since last user) has file modifications.
+def check_for_modifications(
+    log: Log, *, ignore_precommit_success: bool = False
+) -> bool:
+    """Check if the turn has file modifications that were not checked yet.
 
-    Only checks the last assistant message to prevent re-triggering pre-commit/autocommit
-    when the agent responds to hook output (e.g. pre-commit failure) without making new
-    file changes. Checking all assistant messages since the last user would cause infinite
-    loops: the original save is still visible after the agent writes a text response to
-    the failure.
+    Scans every assistant message since the last user message: the CLI runs
+    TURN_POST once, after the step loop has ended on a final message that by
+    definition has no tool call, so the edit is in an earlier step.
+
+    The scan also stops at the last pre-commit/autocommit output (metadata
+    ``modification_check``). Edits before it were already checked; counting
+    them again would re-run pre-commit after the agent answers a failure with
+    text alone, and loop. Successful pre-commit output only consumes edits for
+    pre-commit; autocommit sets ``ignore_precommit_success`` to see those edits
+    until its own output consumes them. Failed checks remain a shared boundary.
     """
-    last_assistant: Message | None = None
-    found_user = False
-
+    assistants: list[Message] = []
     for m in reversed(log):
         if m.role == "user":
-            found_user = True
             break
         if m.role == "system":
-            continue  # Skip system messages (tool results, hook outputs)
-        if last_assistant is None:
-            last_assistant = m  # Record only the most recent assistant message
-
-    if not found_user or last_assistant is None:
-        return False
+            metadata = m.metadata or {}
+            if metadata.get("modification_check") or (
+                not ignore_precommit_success and metadata.get("precommit_success")
+            ):
+                break
+            continue  # Skip other system messages (tool results, hook outputs)
+        assistants.append(m)
+    else:
+        return False  # No user message: nothing to attribute the edits to
 
     return any(
         tu.tool in ["save", "patch", "append", "morph"]
-        for tu in ToolUse.iter_from_content(last_assistant.content)
+        for m in assistants
+        for tu in ToolUse.iter_from_content(m.content)
     )
 
 

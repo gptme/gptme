@@ -86,6 +86,7 @@ def test_ask_model_rejects_non_numeric_bound() -> None:
     assert out.startswith("Error:")
 
 
+@pytest.mark.slow
 def test_ask_model_times_out(monkeypatch) -> None:
     release = threading.Event()
     monkeypatch.setattr(agent_tools, "_ask_model", lambda *a: release.wait(10))
@@ -241,6 +242,7 @@ def test_ask_model_rejects_non_finite_bound(bad: str) -> None:
     assert out.startswith("Error: expected a number")
 
 
+@pytest.mark.slow
 def test_ask_model_timeout_does_not_block_interpreter_exit(monkeypatch) -> None:
     release = threading.Event()
     monkeypatch.setattr(agent_tools, "_ask_model", lambda *a: release.wait(10))
@@ -309,6 +311,7 @@ def test_ask_model_reports_a_reasoning_only_reply(monkeypatch) -> None:
     assert out.startswith("Error: m returned no answer within 50 tokens")
 
 
+@pytest.mark.slow
 def test_ask_model_caps_timed_out_calls_still_running(monkeypatch) -> None:
     release = threading.Event()
     calls: list[int] = []

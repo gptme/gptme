@@ -35,6 +35,7 @@ def create_conversation(client: FlaskClient):
     return {"conversation_id": convname, "session_id": data["session_id"]}
 
 
+@pytest.mark.slow
 def test_session_start_hook(client: FlaskClient, monkeypatch):
     """Test that SESSION_START hook is triggered for new conversations."""
     # Set hook allowlist to include test hooks
@@ -84,6 +85,7 @@ def test_session_start_hook(client: FlaskClient, monkeypatch):
     )
 
 
+@pytest.mark.slow
 def test_message_pre_process_hook(client: FlaskClient, monkeypatch):
     """Test that STEP_PRE hooks work."""
     # Set hook allowlist to include test hooks
@@ -131,6 +133,7 @@ def test_message_pre_process_hook(client: FlaskClient, monkeypatch):
     )
 
 
+@pytest.mark.slow
 def test_turn_pre_hook(client: FlaskClient, monkeypatch):
     """Test that TURN_PRE hooks fire once when a user prompt starts a turn."""
     import unittest.mock
@@ -177,6 +180,7 @@ def test_turn_pre_hook(client: FlaskClient, monkeypatch):
     )
 
 
+@pytest.mark.slow
 def test_message_post_process_hook(client: FlaskClient, monkeypatch):
     """Test that TURN_POST hooks work."""
     import unittest.mock
@@ -234,6 +238,7 @@ def test_message_post_process_hook(client: FlaskClient, monkeypatch):
     )
 
 
+@pytest.mark.slow
 def test_session_end_hook(client: FlaskClient):
     """Test that SESSION_END hook is triggered when last session is removed."""
     hook_triggered = []
@@ -295,6 +300,7 @@ def test_session_end_hook(client: FlaskClient):
         unregister_hook("test_session_end", HookType.SESSION_END)
 
 
+@pytest.mark.slow
 def test_hooks_work_with_tools(client: FlaskClient, monkeypatch):
     """Test that hooks work correctly (simplified test)."""
     # Set hook allowlist to include test hooks

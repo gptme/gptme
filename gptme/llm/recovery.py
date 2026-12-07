@@ -54,8 +54,9 @@ _TRANSIENT_STREAM_CODES = {
 class RecoveryBudget:
     """One reply's attempt allowance and monotonic replay deadline.
 
-    The deadline bounds starting retries/waits, not a blocking provider request;
-    adapter network timeouts remain responsible for individual request duration.
+    The deadline bounds starting retries/waits. SDK adapters also cap network
+    phase timeouts to the remaining allowance; this is not a wall-clock watchdog
+    for a continuously progressing response.
     """
 
     max_attempts: int
@@ -91,6 +92,11 @@ _budget: ContextVar[RecoveryBudget | None] = ContextVar(
     "llm_recovery_budget", default=None
 )
 _recovering: ContextVar[bool] = ContextVar("llm_recovering", default=False)
+# Deadline of the enclosing request while an independent scope is active, so an
+# auxiliary reply cannot outlive the main request's allowance.
+_deadline_cap: ContextVar[float | None] = ContextVar(
+    "llm_recovery_deadline_cap", default=None
+)
 _replay_enabled: ContextVar[bool] = ContextVar("llm_replay_enabled", default=True)
 # Set by a caller for whom an empty reply is a legitimate end of turn (see
 # chat.step): an EmptyStreamError is then final rather than replayed.
@@ -204,12 +210,41 @@ def recovery_scope() -> Iterator[RecoveryBudget]:
         else:
             if parsed >= 1:
                 attempts = min(attempts, parsed)
-    budget = RecoveryBudget(attempts, time.monotonic() + DEFAULT_RECOVERY_SECONDS)
+    deadline = time.monotonic() + DEFAULT_RECOVERY_SECONDS
+    if (cap := _deadline_cap.get()) is not None:
+        deadline = min(deadline, cap)
+    budget = RecoveryBudget(attempts, deadline)
     token = _budget.set(budget)
     try:
         yield budget
     finally:
         _budget.reset(token)
+
+
+@contextmanager
+def independent_recovery_scope() -> Iterator[None]:
+    """Give an auxiliary reply its own allowance instead of the enclosing one.
+
+    A GENERATION_PRE hook that makes its own LLM call (the context selector)
+    runs inside the main request's ``recovery_scope``. Without this, its send
+    counts as one of the main request's attempts, so with
+    ``GPTME_LLM_MAX_RETRIES=1`` the main request is never sent. The generation
+    gate (Stop) still applies, and the enclosing request's deadline caps the
+    auxiliary reply's own deadline. SDK network phase timeouts use the remaining
+    allowance, but the selector can still consume all of that allowance.
+    """
+    enclosing = get_recovery_budget()
+    cap_token = _deadline_cap.set(
+        enclosing.deadline if enclosing is not None else _deadline_cap.get()
+    )
+    budget_token = _budget.set(None)
+    recovering_token = _recovering.set(False)
+    try:
+        yield
+    finally:
+        _recovering.reset(recovering_token)
+        _deadline_cap.reset(cap_token)
+        _budget.reset(budget_token)
 
 
 def recovery_remaining_seconds() -> float | None:

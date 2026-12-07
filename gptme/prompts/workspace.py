@@ -4,14 +4,14 @@ import os
 import re
 import stat
 import subprocess
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..config import config_path, get_config, get_project_config
 from ..memory import MemoryStore, resolve_roots
 from ..memory.policy import POLICY_FILENAME
-from ..message import Message
+from ..message import CheckoutTrustMetadata, Message
 from ..util.context import md_codeblock
 from ..util.context_dedup import _content_hash
 from ..util.git_cmd import git_inspect_cmd
@@ -27,6 +27,9 @@ if TYPE_CHECKING:
     from ..util.uri import FilePath
 
 logger = logging.getLogger(__name__)
+
+# Canonical checkout root and the UID vouched for within it.
+CheckoutTrust = tuple[Path, int]
 
 CONTEXT_FILE_ORDER: dict[str, int] = {
     "README.md": 10,
@@ -324,19 +327,58 @@ def _agent_file_entries(path: Path) -> list[Path]:
     return entries
 
 
+def _user_prompt_files() -> list[str]:
+    try:
+        user = get_config().user
+        return user.prompt.files if user and user.prompt else []
+    except (ImportError, OSError, ValueError, AttributeError):
+        return []
+
+
+def _agent_file_scope(agent_file: Path) -> Path:
+    """Directory where discovery looked for this instruction file."""
+    # Keep the discovery location even if an ancestor has since become a link.
+    agent_file = agent_file.absolute()
+    for name in AGENT_FILES:
+        parts = Path(name).parts
+        if agent_file.parts[-len(parts) :] == parts:
+            return agent_file.parents[len(parts) - 1]
+    return agent_file.parent
+
+
+def _symlink_scope(agent_file: Path) -> Path | None:
+    """Directory an instruction symlink may point into without consent.
+
+    The nearest git checkout holding the discovery directory, or just that
+    directory without one. The session checkout never widens it: a session
+    started in home would cover every clone below. None for home or above.
+    """
+    directory = _agent_file_scope(agent_file)
+    home = Path.home().resolve()
+    owner = _file_owner_uid(directory)
+    scope = directory
+    for candidate in (directory, *directory.parents):
+        # Stop at another user's directory, such as a shared parent with a .git.
+        if candidate == home or _file_owner_uid(candidate) != owner:
+            break
+        if (candidate / ".git").exists():
+            scope = candidate
+            break
+    return None if home.is_relative_to(scope) else scope
+
+
 def _is_loadable_agent_file(
     agent_file: Path,
-    vouching_workspace: Path | None = None,
+    checkout: CheckoutTrust | None = None,
     *,
     selected_entries: list[Path] | None = None,
 ) -> bool:
     """Whether a discovered agent file is safe to embed in the prompt.
 
-    - A symlink is followed only to a regular file that looks like an
-      instruction file (an agent-file name or ``*.md``). Shared identity files
-      symlinked from elsewhere keep working, but a cloned repo committing
-      ``AGENTS.md -> ~/.ssh/id_ed25519`` cannot pull a key or ``.env`` into the
-      prompt.
+    - A symlink can select an instruction file within the instruction path's
+      own git checkout, or its discovery directory without one (see
+      ``_symlink_scope``). External targets require explicit consent in the
+      user's prompt files.
     - Only regular files load, so a FIFO or device under an agent-file name
       cannot block startup on ``read_text()``.
     - On POSIX, files owned by another (non-root) user are skipped unless that
@@ -352,10 +394,17 @@ def _is_loadable_agent_file(
     """
     if not agent_file.is_file():
         return False
-    if agent_file.is_symlink():
-        target = agent_file.resolve()
-        if not target.is_file():
-            return False
+    try:
+        entries = (
+            selected_entries
+            if selected_entries is not None
+            else _agent_file_entries(agent_file)
+        )
+    except OSError:
+        return False
+    # Between the requested path and the final target are the selecting links.
+    if len(entries) > 2:
+        target = entries[-1]
         if target.name not in AGENT_FILES and target.suffix.lower() != ".md":
             logger.warning(
                 "Skipping agent file %s: symlink target %s is not an instruction file",
@@ -363,16 +412,21 @@ def _is_loadable_agent_file(
                 target,
             )
             return False
+        scope = _symlink_scope(agent_file)
+        if (
+            scope is None or not target.is_relative_to(scope)
+        ) and target not in resolve_prompt_files(
+            _user_prompt_files(), Path(config_path).expanduser().resolve().parent
+        ):
+            logger.warning(
+                "Skipping agent file %s: external instruction target %s "
+                "is not listed in user prompt files",
+                agent_file,
+                target,
+            )
+            return False
     getuid = getattr(os, "getuid", None)
     if getuid is not None:
-        try:
-            entries = (
-                selected_entries
-                if selected_entries is not None
-                else _agent_file_entries(agent_file)
-            )
-        except OSError:
-            return False
         trusted = {getuid(), 0}
         for entry in entries:
             owner = _file_owner_uid(entry, follow_symlinks=False)
@@ -383,7 +437,6 @@ def _is_loadable_agent_file(
             # runs as root, and so does a teammate's checkout. The directory
             # holding the file must be inside that checkout: another user can
             # create /tmp/.github and own both it and the file inside.
-            checkout = _trusted_checkout(vouching_workspace)
             if (
                 checkout is not None
                 and owner == checkout[1]
@@ -399,7 +452,12 @@ def _is_loadable_agent_file(
     return True
 
 
-def read_agent_file(agent_file: Path, workspace: Path | None = None) -> str:
+def read_agent_file(
+    agent_file: Path,
+    workspace: Path | None = None,
+    *,
+    checkout: CheckoutTrust | None = None,
+) -> str:
     """Validate and read discovered instructions without reopening a mutable path.
 
     Resolve the selecting links once, then open the canonical path component by
@@ -409,7 +467,9 @@ def read_agent_file(agent_file: Path, workspace: Path | None = None) -> str:
     """
     entries = _agent_file_entries(agent_file)
     selected = [entry.lstat() for entry in entries]
-    if not _is_loadable_agent_file(agent_file, workspace, selected_entries=entries):
+    if workspace is not None:
+        checkout = _trusted_checkout(workspace)
+    if not _is_loadable_agent_file(agent_file, checkout, selected_entries=entries):
         raise OSError(f"Not an eligible instruction file: {agent_file}")
     target = entries[-1]
     if target.name not in AGENT_FILES and target.suffix.lower() != ".md":
@@ -461,30 +521,11 @@ def read_agent_file(agent_file: Path, workspace: Path | None = None) -> str:
         return stream.read()
 
 
-# Checkout root and owner recorded per session workspace. Later scans reuse it, so
-# a ``.git`` removed mid-session cannot widen the trusted area to a parent.
-_trusted_checkouts: dict[Path, tuple[Path, int]] = {}
-
-
-def _trusted_checkout(
-    workspace: Path | None, *, refresh: bool = False
-) -> tuple[Path, int] | None:
-    """Root and owner of the checkout a session started in.
-
-    Session start passes ``refresh``, which may narrow the recorded root but not
-    widen it: another session in the same workspace may still rely on it. A
-    restarted server has nothing recorded and looks it up on the next scan.
-    """
-    if workspace is None:
-        return None
-    # Key by the caller's stable spelling, not a symlink's mutable destination.
-    key = workspace.absolute()
-    if not refresh and key in _trusted_checkouts:
-        return _trusted_checkouts[key]
+def _trusted_checkout(workspace: Path) -> CheckoutTrust | None:
+    """Capture the current checkout boundary for a newly opened workspace."""
     start = workspace.resolve()
     owner = _file_owner_uid(start)
     if owner is None:
-        _trusted_checkouts.pop(key, None)
         return None
 
     home_dir = Path.home().resolve()
@@ -498,15 +539,65 @@ def _trusted_checkout(
             break
         if dir_path == home_dir:
             break
-    recorded = _trusted_checkouts.get(key)
-    if recorded is not None and recorded[1] == owner:
-        if not root.is_relative_to(recorded[0]):
-            root = recorded[0]
-    _trusted_checkouts[key] = (root, owner)
     return root, owner
 
 
-def _checkout_owner_vouches_for(target: Path, checkout: tuple[Path, int]) -> bool:
+def _capture_checkout_trust(
+    *workspaces: Path | None,
+) -> dict[str, CheckoutTrustMetadata]:
+    trust: dict[str, CheckoutTrustMetadata] = {}
+    for workspace in workspaces:
+        if workspace is None:
+            continue
+        key = str(workspace.absolute())
+        if key in trust:
+            continue
+        resolved = workspace.resolve()
+        if (checkout := _trusted_checkout(resolved)) is not None:
+            root, owner = checkout
+            entry: CheckoutTrustMetadata = {"root": str(root), "owner": owner}
+            trust[key] = entry
+            # ChatConfig can canonicalize the path when it reloads. Match only
+            # the original spelling or the canonical spelling captured here.
+            trust.setdefault(str(resolved), entry)
+    return trust
+
+
+def _recorded_checkout_trust(
+    messages: Iterable[Message],
+) -> dict[str, CheckoutTrustMetadata] | None:
+    """Read the startup snapshot from the log, including after a server reload."""
+    history = iter(messages)
+    for msg in history:
+        if msg.role != "system":
+            break
+        if msg.metadata and "checkout_trust" in msg.metadata:
+            return msg.metadata["checkout_trust"]
+    # A legacy conversation can first record its boundary in a replacement
+    # prompt appended by /model or /tools load rather than the startup prefix.
+    for msg in reversed(list(history)):
+        if (
+            msg.role == "system"
+            and msg.pinned
+            and msg.metadata
+            and "prompt_generation" in msg.metadata
+            and "checkout_trust" in msg.metadata
+        ):
+            return msg.metadata["checkout_trust"]
+    return None
+
+
+def _checkout_for_workspace(
+    trust: dict[str, CheckoutTrustMetadata], workspace: Path | None
+) -> CheckoutTrust | None:
+    if workspace is not None and (entry := trust.get(str(workspace.absolute()))):
+        root, owner = Path(entry["root"]), entry["owner"]
+        if root.is_absolute():
+            return root, owner
+    return None
+
+
+def _checkout_owner_vouches_for(target: Path, checkout: CheckoutTrust) -> bool:
     """Whether the checkout owner owns every directory from its root to target.
 
     Starting a session in a directory is the user's decision to trust that
@@ -534,6 +625,8 @@ def find_agent_files_in_tree(
     exclude: set[str] | None = None,
     *,
     vouching_workspace: Path | None = None,
+    checkout: CheckoutTrust | None = None,
+    discovery_aliases: dict[Path, list[Path]] | None = None,
 ) -> list[Path]:
     """Find agent instruction files from home down to the given directory.
 
@@ -542,21 +635,26 @@ def find_agent_files_in_tree(
     .windsurfrules) for cross-tool compatibility.
 
     Walks from home -> directory (most general first, most specific last), checking
-    each directory for agent instruction files. Returns files whose resolved paths
-    are not in the ``exclude`` set.
+    each directory for agent instruction files. Returns one discovery path per
+    resolved target. Names already in ``exclude``, and later aliases of a target
+    already returned in this scan (for example ``CLAUDE.md -> AGENTS.md``), are
+    skipped. When supplied, ``discovery_aliases`` records all loadable discovery
+    locations by resolved target, retaining aliases for startup metadata without
+    embedding their content again.
 
     Used by both :func:`~gptme.prompts.prompt_workspace` at session start and the
     ``agents_md_inject`` hook mid-session when the CWD changes.
 
-    ``vouching_workspace`` is the directory the session started in. Its owner
-    vouches for agent files they own inside its checkout (see
-    ``_checkout_owner_vouches_for``). Session start and both mid-session hooks
-    pass it, so the same files load whichever way a directory is reached.
+    Pass the conversation's recorded ``checkout`` to vouch for its owner.
+    Standalone callers can pass ``vouching_workspace`` to discover a boundary
+    for this scan. Ownership along the selected path is checked each time.
     """
     result: list[Path] = []
     home_dir = Path.home().resolve()
     target = directory.resolve()
-    _exclude = exclude or set()
+    _exclude = set(exclude or ())
+    if vouching_workspace is not None:
+        checkout = _trusted_checkout(vouching_workspace)
 
     dirs_to_check: list[Path] = []
     current = target
@@ -576,10 +674,13 @@ def find_agent_files_in_tree(
     for dir_path in dirs_to_check:
         for filename in AGENT_FILES:
             agent_file = dir_path / filename
-            if agent_file.exists() and _is_loadable_agent_file(
-                agent_file, vouching_workspace
-            ):
-                resolved = str(agent_file.resolve())
+            if agent_file.exists() and _is_loadable_agent_file(agent_file, checkout):
+                target_path = agent_file.resolve()
+                if discovery_aliases is not None:
+                    discovery_aliases.setdefault(target_path, []).extend(
+                        _configured_locations(agent_file)
+                    )
+                resolved = str(target_path)
                 if resolved not in _exclude:
                     if filename in _cross_tool_files:
                         logger.debug(
@@ -588,6 +689,7 @@ def find_agent_files_in_tree(
                             agent_file,
                         )
                     result.append(agent_file)
+                    _exclude.add(resolved)
 
     return result
 
@@ -599,12 +701,21 @@ def prompt_workspace(
     include_context_cmd: bool = False,
     include_user_context: bool = True,
     include_runtime_context: bool = True,
+    *,
+    checkout_trust: dict[str, CheckoutTrustMetadata] | None = None,
+    seen_paths: set[str] | None = None,
+    reserved_instruction_paths: set[str] | None = None,
 ) -> Generator[Message, None, None]:
     """Generate the workspace context prompt.
 
     ``include_context_cmd`` defaults to False. Production prompt construction
     runs ``context_cmd`` separately after a trust check. Passing True still
     requires an existing approval; this helper does not prompt.
+
+    Pass a shared ``seen_paths`` set when assembling agent and project
+    workspaces in one prompt so user-level files are attached once.
+    ``reserved_instruction_paths`` defers context attachments that a later
+    workspace will load as instructions; it never suppresses instruction loading.
     """
     # TODO: update this prompt if the files change
     sections = []
@@ -631,8 +742,11 @@ def prompt_workspace(
     captured_instructions: dict[Path, str] = {}
     captured_sources: dict[str, str] = {}
     context_files: list[Path] = []  # Regular context files (README, etc.)
-    seen_paths: set[str] = set()
+    if seen_paths is None:
+        seen_paths = set()
+    context_exclude = reserved_instruction_paths or set()
     configured_paths: dict[Path, list[Path]] = {}
+    instruction_aliases: dict[Path, list[Path]] = {}
     workspace_resolved = workspace.resolve()
     config_dir = Path(config_path).expanduser().resolve().parent
 
@@ -655,11 +769,13 @@ def prompt_workspace(
                     seen_paths.add(resolved)
                     loaded_agent_files.add(resolved)
                     try:
-                        loaded_agent_files.add(
-                            f"{_HASH_PREFIX}{_content_hash(user_file.read_text())}"
-                        )
+                        user_hash = _content_hash(user_file.read_text())
                     except (OSError, UnicodeDecodeError):
-                        pass
+                        continue
+                    loaded_agent_files.add(f"{_HASH_PREFIX}{user_hash}")
+                    # Server mode rebuilds the loaded set from this metadata;
+                    # without it a same-content file in the tree is re-injected.
+                    captured_sources[resolved] = user_hash
                     logger.debug(f"Loaded user-level agent file: {user_file}")
 
     # 2. Walk from home down to workspace, loading any AGENT_FILES found
@@ -667,18 +783,25 @@ def prompt_workspace(
     #    Skipped when include_user_context=False: eval workspaces often live under
     #    ~/.local/share/gptme/, so without this guard ~/AGENTS.md would still leak.
     if include_user_context:
-        _trusted_checkout(workspace, refresh=True)
+        checkout = (
+            _trusted_checkout(workspace)
+            if checkout_trust is None
+            else _checkout_for_workspace(checkout_trust, workspace)
+        )
         for agent_file in find_agent_files_in_tree(
             workspace_resolved,
             exclude=seen_paths,
-            vouching_workspace=workspace,
+            checkout=checkout,
+            discovery_aliases=instruction_aliases,
         ):
             try:
-                content = read_agent_file(agent_file, workspace)
+                content = read_agent_file(agent_file, checkout=checkout)
             except (OSError, UnicodeError) as exc:
                 logger.warning("Could not read agent file %s: %s", agent_file, exc)
                 continue
             resolved = str(agent_file.resolve())
+            if resolved in seen_paths:
+                continue
             content_hash = _content_hash(content)
             agent_files.append(agent_file)
             captured_instructions[agent_file] = content
@@ -724,7 +847,7 @@ def prompt_workspace(
                         _configured_locations(f)
                     )
                     # Skip if already loaded (e.g., from agent files)
-                    if resolved not in seen_paths:
+                    if resolved not in seen_paths and resolved not in context_exclude:
                         context_files.append(f)
                         seen_paths.add(resolved)
                 except ValueError:
@@ -744,15 +867,9 @@ def prompt_workspace(
     # - ~ expansion supported
     # - Relative paths: resolved relative to the config directory (e.g. ~/.config/gptme)
     if include_user_context:
-        try:
-            user_files = (
-                get_config().user.prompt.files
-                if get_config().user and get_config().user.prompt
-                else []
-            )
-        except (ImportError, OSError, ValueError, AttributeError):
-            user_files = []
-        for configured, p in resolve_prompt_file_paths(user_files, config_dir):
+        for configured, p in resolve_prompt_file_paths(
+            _user_prompt_files(), config_dir
+        ):
             rp = str(p)
             # Keep the final file symlink's origin in the startup message
             # (see _configured_locations for how directory symlinks count).
@@ -760,7 +877,7 @@ def prompt_workspace(
             # the same content as an earlier entry are still tracked — their
             # configured paths matter for the foreign-workspace exemption.
             configured_paths.setdefault(p, []).extend(_configured_locations(configured))
-            if rp not in seen_paths:
+            if rp not in seen_paths and rp not in context_exclude:
                 context_files.append(p)
                 seen_paths.add(rp)
 
@@ -786,9 +903,18 @@ def prompt_workspace(
                     return True
             return False
 
-        context_files = [
-            f for f in context_files if not _is_excluded(f, project.exclude)
-        ]
+        kept_files = [f for f in context_files if not _is_excluded(f, project.exclude)]
+        # Shared seen_paths is "attached in this prompt", not "considered here".
+        # Drop excluded context files so a later workspace can still attach them
+        # (agent exclude of a user [prompt].files entry must not hide it from
+        # the project). Keep paths also loaded as agent instruction files.
+        agent_resolved = {str(f.resolve()) for f in agent_files}
+        seen_paths.difference_update(
+            {str(f.resolve()) for f in context_files}
+            - {str(f.resolve()) for f in kept_files}
+            - agent_resolved
+        )
+        context_files = kept_files
         # Recorded aliases are evidence of what startup loaded, so an excluded
         # alias of a file loaded through another path must not count either.
         configured_paths = {
@@ -830,6 +956,7 @@ def prompt_workspace(
                 *_configured_locations(f),
                 target,
                 *configured_paths.get(target, []),
+                *instruction_aliases.get(target, []),
             ):
                 if not _is_agent_instruction_file(location):
                     continue
@@ -852,9 +979,15 @@ def prompt_workspace(
 
     # Yield agent instruction files first with explicit framing
     valid_agent_files: list[FilePath] = [f for f in agent_files if f.exists()]
+    # A separate agent section may have embedded every target already. Retain
+    # this workspace's discovery identity without attaching the content twice.
+    instruction_metadata_files: list[FilePath] = [
+        *valid_agent_files,
+        *(p for p in instruction_aliases if str(p) in loaded_agent_files),
+    ]
+    metadata: MessageMetadata = _startup_metadata(instruction_metadata_files) or {}
     if valid_agent_files:
         agent_file_list = "\n".join(f"- {file}" for file in valid_agent_files)
-        metadata: MessageMetadata = _startup_metadata(valid_agent_files) or {}
         if captured_sources:
             metadata["startup_agent_instructions"] = captured_sources
         yield Message(
@@ -870,16 +1003,35 @@ def prompt_workspace(
             files=[f for f in valid_agent_files if f not in captured_instructions],
             metadata=metadata or None,
         )
+    elif metadata:
+        yield Message(
+            "system",
+            "## Agent Instructions\n\n"
+            "This workspace's instruction targets were already loaded above.",
+            metadata=metadata,
+        )
 
     # Yield context files separately (informational, not directives)
     valid_context_files: list[FilePath] = [f for f in context_files if f.exists()]
+    context_metadata_files: list[FilePath] = [
+        *valid_context_files,
+        *(p for p in configured_paths if str(p) in seen_paths),
+    ]
+    context_metadata = _startup_metadata(context_metadata_files)
     if valid_context_files:
         context_file_list = "\n".join(f"- {file}" for file in valid_context_files)
         yield Message(
             "system",
             f"## Selected files\n\nRead more with `cat`.\n\n{context_file_list}",
             files=valid_context_files,
-            metadata=_startup_metadata(valid_context_files),
+            metadata=context_metadata,
+        )
+    elif context_metadata:
+        yield Message(
+            "system",
+            "## Selected files\n\n"
+            "This workspace's selected file targets were already loaded above.",
+            metadata=context_metadata,
         )
 
     # Load persistent memories from all layered roots (project, CC, agent, user).

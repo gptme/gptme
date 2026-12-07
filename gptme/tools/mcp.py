@@ -162,7 +162,7 @@ def _get_local_server_info(name: str) -> str | None:
     from ..mcp.display import redact_url
     from ..mcp.imports import (
         find_imported_server,
-        imported_source,
+        loaded_import_source,
         url_origin,
         was_imported,
     )
@@ -174,7 +174,7 @@ def _get_local_server_info(name: str) -> str | None:
     # (``--token=${TOKEN}``), and this text is saved in the conversation, so
     # only count them, both before and after the server is loaded.
     hide_args = was_imported(name)
-    if source := imported_source(name):
+    if local_server is not None and (source := loaded_import_source(local_server)):
         origin = f"loaded from {source}"
 
     if not local_server:
@@ -221,11 +221,23 @@ def _load_confirm_preview(
     """
     from ..config import get_config
     from ..config.trust import sanitize_for_prompt
-    from ..mcp.imports import describe_launch, find_imported_server, imported_source
+    from ..mcp.imports import (
+        describe_launch,
+        find_imported_server,
+        loaded_import_source,
+    )
 
     preview = f"Load MCP server '{name}'?"
-    imported = find_imported_server(get_config(), name)
-    source = imported.source if imported else imported_source(name)
+    config = get_config()
+    imported = find_imported_server(config, name)
+    local_server = next((s for s in config.mcp.servers if s.name == name), None)
+    source = (
+        imported.source
+        if imported
+        else loaded_import_source(local_server)
+        if local_server is not None
+        else None
+    )
     if source:
         preview += f"\nIt is configured in {source}"
         preview += " and may use credentials stored there."
@@ -260,6 +272,19 @@ def _load_confirm_preview(
             f"\nRegistry server '{sanitize_for_prompt(info.name)}'"
             f" runs: {shlex.join(argv)}"
         )
+    if resolution and resolution.info and resolution.info.url:
+        override = config_override if isinstance(config_override, dict) else {}
+        try:
+            _, missing = resolution.info.remote_load_config(override)
+        except ValueError as exc:
+            preview += f"\nInvalid registry override: {exc}."
+        else:
+            if missing:
+                needed = ", ".join(sanitize_for_prompt(item) for item in missing)
+                preview += (
+                    f"\nThis registry entry requires configuration it does not provide: "
+                    f"{needed}. Load it with an explicit `url`/`headers` override."
+                )
     return sanitize_for_prompt(preview, allow_newlines=True)
 
 
@@ -269,17 +294,19 @@ def _resolve_registry_load(
     """Ask the registry what loading ``name`` would start, if the load needs it.
 
     None when the definition comes from elsewhere: gptme's config, another MCP
-    client, or an override that carries its own command or url.
+    client, a command override, or a URL with a standalone name. An explicit
+    URL with a full registry ID can still use that remote's settings.
 
     Call this once per approval, and give the result to both the preview and the
     load: a second lookup could answer differently from what was approved.
     """
     from ..config import get_config
     from ..mcp.imports import find_imported_server
-    from ..mcp.registry import RegistryResolution
+    from ..mcp.registry import RegistryResolution, is_registry_url_override
 
     override = config_override if isinstance(config_override, dict) else {}
-    if override.get("command") or override.get("url"):
+    remote_override = is_registry_url_override(name, override)
+    if override.get("command") or (override.get("url") and not remote_override):
         return None
     config = get_config()
     if any(s.name == name for s in config.mcp.servers):
@@ -288,6 +315,8 @@ def _resolve_registry_load(
         return None
     try:
         info = _get_registry().get_server_details(name)
+        if remote_override and info and info.name.casefold() != name.casefold():
+            info = None
     except Exception:
         logger.warning("MCP registry lookup for '%s' failed", name, exc_info=True)
         info = None

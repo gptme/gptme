@@ -12,6 +12,7 @@ from ...util.git_cmd import GIT_CMD
 from .file_config import FileSelectorConfig
 from .file_integration import FileItem
 from .hybrid import HybridSelector
+from .llm_based import LLMSelector
 
 if TYPE_CHECKING:
     from .base import ContextSelector
@@ -94,7 +95,7 @@ def select_relevant_files(
     msgs: list[Message],
     workspace: Path | None,
     query: str | None = None,
-    max_files: int = 10,
+    max_files: int | None = None,
     use_selector: bool = False,
     config: FileSelectorConfig | None = None,
 ) -> list[Path]:
@@ -104,7 +105,8 @@ def select_relevant_files(
         msgs: Conversation messages to analyze
         workspace: Workspace path for resolving relative paths
         query: Optional query for semantic selection (uses last message if None)
-        max_files: Maximum number of files to return
+        max_files: Maximum number of files to return. Defaults to the
+            config's ``max_selected`` (``[context.selector]`` in gptme.toml).
         use_selector: Whether to use context selector (vs simple sorting)
         config: Configuration for file selection
 
@@ -129,6 +131,8 @@ def select_relevant_files(
                 config = FileSelectorConfig(**asdict(pc.context.selector))
 
     config = config or FileSelectorConfig()
+    if max_files is None:
+        max_files = config.max_selected
 
     if not use_selector or not config.enabled:
         # Fallback: return top N by mention count + recency (existing behavior)
@@ -224,7 +228,15 @@ def select_relevant_files(
         return [item.path for item, _ in scored_items[:max_files]]
 
     # For LLM/hybrid: use context selector for semantic refinement
-    selector: ContextSelector = HybridSelector(config)
+    selector: ContextSelector
+    ranked = [item for item, _ in scored_items]
+    if config.strategy == "llm":
+        # Pure LLM: the model chooses from the top max_candidates of the scored
+        # ranking every time, so it can also drop files when they already fit.
+        selector = LLMSelector(config)
+        ranked = ranked[: config.max_candidates]
+    else:
+        selector = HybridSelector(config)
 
     # Build query from recent conversation context
     # This provides continuity across turns by considering multiple recent messages
@@ -285,7 +297,7 @@ def select_relevant_files(
     try:
         selected = selector.select(
             query=query,
-            candidates=[item for item, _ in scored_items],
+            candidates=ranked,
             max_results=max_files,
         )
         return [cast(FileItem, item).path for item in selected]

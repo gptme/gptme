@@ -7,6 +7,8 @@ import { Brain } from 'lucide-react';
 import { codeBlockLabelHtml } from '@/utils/codeBlockIcons';
 import { createRemoteImagePlaceholder, isRemoteImageUrl } from '@/utils/remoteImages';
 import { TabbedCodeBlock } from '@/components/TabbedCodeBlock';
+import { ToolPreview } from '@/components/ToolPreview';
+import type { ToolUse } from '@/types/conversation';
 
 /**
  * Langtags whose blocks are collapsed by default: actual tool-use (executing
@@ -183,6 +185,46 @@ export function customRenderer(
     end_token: (data: CustomRendererData) => {
       if (log) {
         console.log('end_token');
+      }
+
+      // Keep streamed partial arguments visible as plain text until the fence is
+      // complete. Only then decode native JSON for the same preview used by approval.
+      const langtag = data.summary?.dataset.langtag || '';
+      let toolUse: ToolUse | null = null;
+      if (!standardMarkdown && data.code && data.summary) {
+        if (langtag.startsWith('tool-call ')) {
+          try {
+            const kwargs: unknown = JSON.parse(data.codeText);
+            if (kwargs && typeof kwargs === 'object' && !Array.isArray(kwargs)) {
+              toolUse = {
+                tool: langtag.slice('tool-call '.length),
+                args: null,
+                content: null,
+                kwargs: kwargs as Record<string, unknown>,
+              };
+            }
+          } catch {
+            // Malformed/incomplete arguments retain the generic code rendering.
+          }
+        } else if (langtag === 'shell') {
+          toolUse = { tool: 'shell', args: [], content: data.codeText };
+        }
+        if (toolUse) {
+          const preview = document.createElement('div');
+          preview.className = 'p-3';
+          // ToolPreview owns the bounded/expanded height, not the output-pane cap.
+          data.summary.parentElement?.classList.remove('tool-block');
+          data.code.parentElement?.replaceWith(preview);
+          createRoot(preview).render(createElement(ToolPreview, { toolUse }));
+          data.placeholder?.remove();
+          data.placeholder = null;
+          data.summary = null;
+          data.lang = null;
+          data.code = null;
+          data.codeText = '';
+          smd.default_end_token(data);
+          return;
+        }
       }
 
       // Run syntax highlight exactly once on the complete code text (O(n) per block).

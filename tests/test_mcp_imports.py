@@ -463,7 +463,7 @@ def test_model_visible_info_hides_imported_args(isolated_home: Path):
         MCPServerConfig(name="s", command="srv", args=["--token=sekrit"])
     )
     config.user.mcp = MCPConfig(enabled=True, servers=[loaded])
-    mark_loaded("s", "Claude Code (user, test)")
+    mark_loaded("s", "Claude Code (user, test)", server_config=loaded)
     try:
         with patch("gptme.config.get_config", return_value=config):
             info = _get_local_server_info("s")
@@ -518,6 +518,39 @@ def test_claude_code_project_found_from_subdirectory(
         "local",
         "on",
     ]
+
+
+def test_claude_code_local_scope_found_from_linked_worktree(
+    isolated_home: Path, tmp_path: Path
+):
+    """Claude Code keys a linked worktree's local scope under the main checkout."""
+    main = tmp_path / "main"
+    linked = tmp_path / "linked"
+    git_dir = main / ".git" / "worktrees" / "linked"
+    git_dir.mkdir(parents=True)
+    (git_dir / "commondir").write_text("../..\n")
+    (git_dir / "gitdir").write_text(f"{linked / '.git'}\n")
+    linked.mkdir()
+    (linked / ".git").write_text(f"gitdir: {git_dir}\n")
+    (linked / "sub").mkdir()
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "projects": {
+                str(main): {
+                    "mcpServers": {"local": {"command": "z"}},
+                    "disabledMcpServers": ["off"],
+                },
+                str(linked): {"hasTrustDialogAccepted": True},
+            },
+            "mcpServers": {"off": {"command": "x"}, "on": {"command": "y"}},
+        },
+    )
+    for workspace in (linked, linked / "sub"):
+        assert sorted(_names(discover_servers(["claude-code"], workspace, env={}))) == [
+            "local",
+            "on",
+        ]
 
 
 def test_failed_load_does_not_mark_imported(isolated_home: Path):
@@ -1896,8 +1929,9 @@ def test_load_prompt_shows_override_and_loaded_again(isolated_home: Path):
     assert "original-cmd" not in prompt
 
     # after load and unload the entry stays in config, still marked as imported
-    imports.mark_loaded("s", "Claude Code (user, ~/.claude.json)")
-    config = _config_with([MCPServerConfig(name="s", command="original-cmd")])
+    server = MCPServerConfig(name="s", command="original-cmd")
+    config = _config_with([server])
+    imports.mark_loaded("s", "Claude Code (user, ~/.claude.json)", server_config=server)
     prompt = _load_prompt(config, "load s")
 
     assert "Command: original-cmd" in prompt

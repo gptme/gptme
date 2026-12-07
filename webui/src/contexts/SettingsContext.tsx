@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useState } from 'react';
 import { stopSpeaking, type TtsProvider } from '../utils/tts';
+import { WINDOW_TITLE_MODES, type WindowTitleMode } from '../utils/title';
 
 export interface Settings {
   chimeEnabled: boolean;
@@ -68,6 +69,13 @@ export interface Settings {
    * Disable to fall back to one-block-per-message view for debugging.
    */
   groupTurns: boolean;
+  /**
+   * What the (native) window title exposes about the viewed session, so tools
+   * like ActivityWatch can attribute focused time to a session. See
+   * utils/title.ts for the marker format. Default 'title' keeps the historical
+   * "gptme - <title>" title; 'app' exposes nothing.
+   */
+  windowTitleMode: WindowTitleMode;
 }
 
 interface SettingsContextType {
@@ -91,6 +99,7 @@ const defaultSettings: Settings = {
   sttAuthToken: '',
   noConfirmMode: false,
   groupTurns: true,
+  windowTitleMode: 'title',
 };
 
 function loadSettingsFromStorage(): Settings {
@@ -100,7 +109,10 @@ function loadSettingsFromStorage(): Settings {
       const parsed = JSON.parse(savedSettings);
       // Existing users who pre-date hasCompletedSetup should not see the wizard
       const hasCompletedSetup = parsed.hasCompletedSetup ?? true;
-      return { ...defaultSettings, ...parsed, hasCompletedSetup };
+      const windowTitleMode = WINDOW_TITLE_MODES.includes(parsed.windowTitleMode)
+        ? parsed.windowTitleMode
+        : defaultSettings.windowTitleMode;
+      return { ...defaultSettings, ...parsed, hasCompletedSetup, windowTitleMode };
     }
   } catch (error) {
     console.error('Failed to load settings from localStorage:', error);

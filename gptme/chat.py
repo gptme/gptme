@@ -994,7 +994,10 @@ def _process_message_conversation(
                 step(
                     manager.log,
                     stream,
-                    tool_format=tool_format,
+                    # Read the live format each step: `/model` can switch it
+                    # mid-session, and step() decides from it whether to send
+                    # tool schemas (#5192 item 10).
+                    tool_format=get_tool_format(),
                     workspace=manager.workspace,
                     model=model,
                     output_schema=output_schema,

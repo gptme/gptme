@@ -40,14 +40,22 @@ import os
 import re
 from collections.abc import Generator, Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from ..config import get_config
 from ..hooks import HookType, StopPropagation, register_hook
 from ..logmanager import Log
 from ..message import Message
 from ..prompts import _loaded_agent_files_var, find_agent_files_in_tree
-from ..prompts.workspace import _agent_name_of, _nearest_agent_root, read_agent_file
+from ..prompts.workspace import (
+    CheckoutTrust,
+    _agent_name_of,
+    _checkout_for_workspace,
+    _nearest_agent_root,
+    _recorded_checkout_trust,
+    _trusted_checkout,
+    read_agent_file,
+)
 from ..util.context_dedup import _content_hash
 
 # Prefix used to store content hashes (vs file paths) in _loaded_agent_files_var.
@@ -365,6 +373,14 @@ def _partition_foreign(
     return allowed, foreign, session_name
 
 
+def _session_checkout(log: Log | None, workspace: Path | None) -> CheckoutTrust | None:
+    if log is None:
+        return _trusted_checkout(workspace) if workspace is not None else None
+    return _checkout_for_workspace(
+        _recorded_checkout_trust(log.messages) or {}, workspace
+    )
+
+
 def inject_agent_instruction_files(
     log: Log | None,
     agent_files: Iterable[Path],
@@ -373,6 +389,7 @@ def inject_agent_instruction_files(
     max_files: int | None = None,
     max_bytes: int | None = None,
     skip_tag: str = "agent-instructions-skipped",
+    checkout: CheckoutTrust | None | Literal[False] = False,
 ) -> Generator[Message, None, None]:
     """Inject discovered agent instruction files with shared dedup semantics.
 
@@ -389,8 +406,11 @@ def inject_agent_instruction_files(
         max_files: Optional per-call cap on injected files.
         max_bytes: Optional per-call cap on combined injected content size.
         skip_tag: XML-ish tag used for skip-note system messages.
+        checkout: Boundary used during discovery, if already computed.
     """
     loaded = _get_loaded_files(log)
+    if checkout is False:
+        checkout = _session_checkout(log, workspace)
     seen_candidates: set[str] = set()
     injected = 0
     bytes_injected = 0
@@ -420,7 +440,7 @@ def inject_agent_instruction_files(
         seen_candidates.add(resolved)
 
         try:
-            content = read_agent_file(agent_file, workspace)
+            content = read_agent_file(agent_file, checkout=checkout)
         except (OSError, UnicodeError) as e:
             logger.warning(f"Could not read agent file {agent_file}: {e}")
             continue
@@ -510,14 +530,17 @@ def on_cwd_changed(
         tool_use: The tool that caused the change
     """
     try:
+        checkout = _session_checkout(log, workspace)
         new_files = find_agent_files_in_tree(
             Path(new_cwd),
             exclude=_get_loaded_files(log),
-            vouching_workspace=workspace,
+            checkout=checkout,
         )
         if not new_files:
             return
-        yield from inject_agent_instruction_files(log, new_files, workspace=workspace)
+        yield from inject_agent_instruction_files(
+            log, new_files, workspace=workspace, checkout=checkout
+        )
 
     except Exception as e:
         logger.exception(f"Error in agents_md on CWD change: {e}")

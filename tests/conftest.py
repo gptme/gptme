@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 import requests
+import slow_budget
 
 # Hook implementation lives in its own module so the regression test can load
 # the exact shipped code via `-p retry_compat` instead of a copy.
@@ -162,6 +163,9 @@ def pytest_configure(config):
         "markers",
         "requires_api: mark test as requiring an API key",
     )
+    # Lists unmarked slow tests when GPTME_UNMARKED_SLOW_SECONDS is set (#5622).
+    if not config.pluginmanager.is_registered(slow_budget):
+        config.pluginmanager.register(slow_budget, "slow_budget")
     # Disable pre-commit checks during tests to avoid interference
     os.environ["GPTME_CHECK"] = "false"
     # Disable chat history context during tests for predictable prompts
@@ -1157,3 +1161,35 @@ def wait_for_event():
         return False
 
     return wait
+
+
+@pytest.fixture
+def foreign_checkout(tmp_path: Path, monkeypatch):
+    """Root in a bind-mounted checkout owned by uid 1000.
+
+    Paths listed in the returned dict have that owner; every other path is uid 1000
+    inside the checkout and root outside it.
+    """
+    from gptme.prompts import workspace
+
+    if not hasattr(os, "getuid"):
+        pytest.skip("ownership checks are POSIX-only")
+    checkout = (tmp_path / "mnt" / "checkout").resolve()
+    sub = checkout / "pkg"
+    sub.mkdir(parents=True)
+    (checkout / ".git").mkdir()
+    (sub / "AGENTS.md").write_text("pkg rules")
+    (sub / "main.py").write_text("x = 1")
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path.resolve())
+    monkeypatch.setattr(os, "getuid", lambda: 0)
+    owners: dict[Path, int] = {}
+
+    def owner(p: Path, *, follow_symlinks: bool = True) -> int:
+        r = p.resolve() if follow_symlinks else p.parent.resolve() / p.name
+        for q in (r, *r.parents):
+            if q in owners:
+                return owners[q]
+        return 1000 if r.is_relative_to(checkout) else 0
+
+    monkeypatch.setattr(workspace, "_file_owner_uid", owner)
+    return checkout, owners

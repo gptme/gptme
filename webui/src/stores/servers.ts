@@ -483,6 +483,11 @@ export function removeServer(id: string): void {
  * Find or create a server by URL. Used when registering servers from URL fragments
  * or auth code exchange. Returns the server (existing or newly created).
  */
+export function findServerByUrl(baseUrl: string): ServerConfig | undefined {
+  const normalized = normalizeUrl(baseUrl);
+  return serverRegistry$.get().servers.find((s) => normalizeUrl(s.baseUrl) === normalized);
+}
+
 export function findOrCreateServerByUrl(
   baseUrl: string,
   defaults?: Partial<Omit<ServerConfig, 'id' | 'createdAt' | 'lastUsedAt' | 'baseUrl'>>

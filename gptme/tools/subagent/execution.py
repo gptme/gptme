@@ -518,6 +518,41 @@ def _exit_subagent_cwd(workspace: Path) -> None:
             )
 
 
+def _record_checkout_trust(messages: list[Message], workspace: Path) -> list[Message]:
+    """Make the startup snapshot of checkout trust cover ``workspace``.
+
+    ``get_prompt`` records it for the full context. The minimal (context_window=0)
+    and selective modes skip ``get_prompt``, and a fork carries the parent's
+    snapshot, keyed by the parent's workspace. Without an entry for the child's
+    workspace, mid-session instruction hooks treat its checkout as untrusted.
+    """
+    from ...prompts.workspace import _capture_checkout_trust, _recorded_checkout_trust
+
+    recorded = _recorded_checkout_trust(messages) or {}
+    if str(workspace.absolute()) in recorded:
+        return messages
+    trust = {**_capture_checkout_trust(workspace), **recorded}
+    if trust == recorded:
+        return messages
+    # The snapshot is read from the leading system messages: update the one
+    # that holds it, else the first.
+    prefix = next(
+        (i for i, m in enumerate(messages) if m.role != "system"), len(messages)
+    )
+    if prefix == 0:
+        return messages
+    index = next(
+        (i for i in range(prefix) if "checkout_trust" in (messages[i].metadata or {})),
+        0,
+    )
+    msg = messages[index]
+    messages = list(messages)
+    messages[index] = msg.replace(
+        metadata={**(msg.metadata or {}), "checkout_trust": trust}
+    )
+    return messages
+
+
 def _create_subagent_thread(
     prompt: str,
     logdir: Path,
@@ -841,6 +876,7 @@ def _create_subagent_thread(
             ),
         )
         initial_msgs.append(complete_instruction)
+        initial_msgs = _record_checkout_trust(initial_msgs, workspace)
 
     # Note: workspace parameter is always passed to chat() (required parameter)
     # Workspace context in messages is controlled by initial_msgs

@@ -277,6 +277,10 @@ def _parse_grep(
             if ripgrep and name == "--no-crlf":
                 result.crlf = False
                 continue
+            # ripgrep's last of -L/--follow and --no-follow wins.
+            if ripgrep and name in {"--follow", "--no-follow"}:
+                result.dereference = name == "--follow"
+                continue
             # Last-wins against -F/--fixed-strings; GNU grep has no equivalent.
             if ripgrep and name == "--no-fixed-strings":
                 result.flags = result.flags.translate(str.maketrans("", "", "F"))
@@ -312,6 +316,8 @@ def _parse_grep(
             continue
         if arg.startswith("-") and len(arg) > 1:
             for index, flag in enumerate(arg[1:], 1):
+                if ripgrep and flag == "L":
+                    result.dereference = True
                 # rg -L follows symlinks and -z searches compressed files;
                 # neither has GNU grep's filename-only/NUL-record meaning.
                 # rg -r/--replace consumes a replacement operand.
@@ -941,11 +947,12 @@ def _check_reader_path(
             follow_file_symlinks=grep.dereference,
             include_hidden=reader_name != "rg" or grep.searches_hidden,
         ):
+            # Recursion results are concrete names grep will read, so their
+            # link targets count whatever spelling produced the search root
+            # (including the implicit "." root of a recursive grep with no
+            # FILE operand).
             if (
-                (
-                    is_secret(os.path.abspath(reached))
-                    or (scanned and links_to_secret(reached))
-                )
+                (is_secret(os.path.abspath(reached)) or links_to_secret(reached))
                 and _selected(grep, reached, path)
                 and _matches_values(grep, reached)
             ):

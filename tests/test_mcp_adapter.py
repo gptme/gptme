@@ -13,6 +13,7 @@ from gptme.mcp.registry import MCPRegistry, MCPServerInfo
 from gptme.message import Message
 from gptme.tools.mcp_adapter import (
     _build_tool_specs_for_server,
+    _config_server_tool_names,
     _dynamic_server_tool_names,
     _dynamic_servers,
     _mcp_clients,
@@ -79,6 +80,51 @@ def test_imported_enums_reach_native_schema(
     assert f"<{param_type or 'value'}>" in examples("markdown")
 
 
+def test_imported_description_reaches_anthropic_native_schema(
+    mock_config: Config,
+) -> None:
+    """An MCP tool's description survives the adapter and the Anthropic conversion.
+
+    Adapter specs carry the text in ``desc`` and have no instructions, so the
+    native tool used to get an empty description (#5317). It must still be
+    capped like any other description.
+    """
+    from gptme.llm.llm_anthropic import _spec2tool
+    from gptme.tools.base import MAX_TOOL_DESCRIPTION_LENGTH
+
+    long_text = "x" * (MAX_TOOL_DESCRIPTION_LENGTH + 100)
+    listing = ListToolsResult(
+        tools=[
+            Tool(
+                name="search",
+                description="Search the company wiki",
+                inputSchema={"type": "object", "properties": {}},
+            ),
+            Tool(
+                name="dump",
+                description=long_text,
+                inputSchema={"type": "object", "properties": {}},
+            ),
+        ]
+    )
+    search, dump = _build_tool_specs_for_server(
+        MCPServerConfig(name="wiki"), listing, mock_config, {}
+    )
+
+    assert "Search the company wiki" in _spec2tool(search)["description"]
+    described = _spec2tool(dump)["description"]
+    assert described.startswith(f"[wiki] {'x' * 100}")
+    assert len(described) <= MAX_TOOL_DESCRIPTION_LENGTH
+
+
+def test_anthropic_native_schema_prefers_instructions_over_desc() -> None:
+    from gptme.llm.llm_anthropic import _spec2tool
+    from gptme.tools.base import ToolSpec
+
+    spec = ToolSpec(name="demo", desc="short summary", instructions="full guidance")
+    assert _spec2tool(spec)["description"] == "full guidance"
+
+
 @pytest.mark.parametrize(
     "property_schema", [{"type": "string"}, {"type": "string", "enum": []}, True, False]
 )
@@ -106,11 +152,13 @@ def clear_mcp_state():
     _dynamic_servers.clear()
     _dynamic_server_tool_names.clear()
     _mcp_clients.clear()
+    _config_server_tool_names.clear()
     clear_tools()
     yield
     _dynamic_servers.clear()
     _dynamic_server_tool_names.clear()
     _mcp_clients.clear()
+    _config_server_tool_names.clear()
     clear_tools()
 
 
@@ -253,6 +301,35 @@ def test_create_mcp_tools_strict_closes_earlier_clients():
     ok_client.close.assert_called_once_with()
     bad_client.close.assert_called_once_with()
     assert registry == {}
+
+
+def test_create_mcp_tools_strict_clears_config_tool_names(mock_mcp_client):
+    """A later strict failure must drop names recorded for earlier config servers."""
+    config = Config()
+    servers = [
+        MCPServerConfig(name="ok", enabled=True, command="ok-cmd"),
+        MCPServerConfig(name="bad", enabled=True, command="bad-cmd"),
+    ]
+    config.user.mcp = MCPConfig(enabled=True, servers=servers)
+
+    bad_client = MagicMock()
+    bad_client.connect.side_effect = Exception("boom")
+
+    with (
+        patch(
+            "gptme.mcp.client.MCPClient",
+            side_effect=[mock_mcp_client, bad_client],
+        ),
+        pytest.raises(RuntimeError, match="Failed to connect to MCP server 'bad'"),
+    ):
+        create_mcp_tools(config, strict=True)
+
+    mock_mcp_client.close.assert_called_once_with()
+    bad_client.close.assert_called_once_with()
+    assert "ok" not in _mcp_clients
+    assert "bad" not in _mcp_clients
+    assert "ok" not in _config_server_tool_names
+    assert "bad" not in _config_server_tool_names
 
 
 @pytest.mark.parametrize("strict", [False, True])
@@ -1225,27 +1302,143 @@ def test_session_client_retry_stays_in_session_registry(mock_config):
     assert "test-server" not in _mcp_clients
 
 
+@pytest.mark.parametrize("registry", ["default", "session", "dynamic"])
+def test_mcp_tool_reconnect_preserves_client_state(
+    mock_config: Config, monkeypatch: pytest.MonkeyPatch, registry: str
+) -> None:
+    """A recovered tool connection honors settings at the first server exchange."""
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.types import (
+        CallToolResult,
+        ElicitRequestFormParams,
+        ElicitRequestParams,
+        ElicitResult,
+        ErrorData,
+        FileUrl,
+        Root,
+        TextContent,
+    )
+
+    from gptme.mcp.client import MCPClient
+    from gptme.tools import set_tools
+    from gptme.tools.base import ToolUse
+
+    root = Root(uri=FileUrl("file:///workspace"), name="Workspace")
+    response = ElicitResult(action="accept", content={"answer": "yes"})
+    params = ElicitRequestFormParams(
+        message="Continue?", requestedSchema={"type": "object"}
+    )
+
+    async def elicit(request: ElicitRequestParams) -> ElicitResult:
+        assert request == params
+        return response
+
+    listing = ListToolsResult(
+        tools=[Tool(name="test_tool", inputSchema={"type": "object"})]
+    )
+    first_session = MagicMock(spec=ClientSession)
+    next_session = MagicMock(spec=ClientSession)
+    next_session.call_tool.return_value = CallToolResult(
+        content=[TextContent(type="text", text="recovered")]
+    )
+    handshake_state: list[tuple[list[Root], bool, ElicitResult | ErrorData | None]] = []
+    session_scoped = registry == "session"
+    clients: dict[str, MCPClient] = {} if session_scoped else _mcp_clients
+
+    async def connect_stdio(
+        client: MCPClient, _params: StdioServerParameters, *, errlog=None
+    ) -> tuple[ListToolsResult, ClientSession]:
+        reconnecting = bool(handshake_state)
+        roots = await client._list_roots_callback(MagicMock())
+        elicited = (
+            await client._elicitation_callback_wrapper(MagicMock(), params)
+            if reconnecting
+            else None
+        )
+        handshake_state.append(
+            (roots.roots, client.has_elicitation_callback(), elicited)
+        )
+        session = next_session if reconnecting else first_session
+        client.session = session
+        client.tools = listing
+        return listing, session
+
+    monkeypatch.setattr(MCPClient, "_setup_stdio_connection", connect_stdio)
+    set_tools(
+        create_mcp_tools(mock_config, clients=clients if session_scoped else None)
+    )
+    if registry == "dynamic":
+        _dynamic_servers["test-server"] = _mcp_clients.pop("test-server")
+        clients = _dynamic_servers
+        set_tools(create_mcp_tools(mock_config))
+    original = clients["test-server"]
+    try:
+        original.set_roots([root])
+        original.set_elicitation_callback(elicit)
+        # The server exited before sending the tool request became possible.
+        original._read_stream = MagicMock()
+        original._read_stream.statistics.return_value = SimpleNamespace(
+            open_send_streams=0
+        )
+        (call,) = ToolUse.iter_from_content(
+            '@test-server.test_tool(call-1): {"param1": "value"}',
+            tool_format_override="tool",
+        )
+        assert [msg.content for msg in call.execute()] == ["recovered"]
+        first_session.call_tool.assert_not_awaited()
+        next_session.call_tool.assert_awaited_once_with(
+            "test_tool", {"param1": "value"}
+        )
+        assert handshake_state == [([], False, None), ([root], True, response)]
+
+        replacement = clients["test-server"]
+        assert replacement is not original
+        if registry != "default":
+            assert "test-server" not in _mcp_clients
+        replacement.add_root("file:///another-workspace")
+        assert original.get_roots() == [root]
+    finally:
+        current = clients.get("test-server")
+        if current is not None and current is not original:
+            current.close()
+        original.close()
+
+
 def test_restart_mcp_client_failed_reconnect_clears_stale_registry_entry(
     mock_config,
 ):
-    """A failed reconnect must not leave the closed old client registered."""
+    """A failed reconnect must unload the config server, not strand its tools."""
     from gptme.mcp.client import MCPClient
+    from gptme.message import Message
+    from gptme.tools import has_tool, load_dynamic_tool_specs
+    from gptme.tools.base import ToolSpec
 
     old_client = MagicMock(spec=MCPClient)
     _mcp_clients["test-server"] = old_client
+    spec = ToolSpec(
+        name="test-server.tool",
+        desc="",
+        execute=lambda *_: Message("system", "ok"),
+    )
+    load_dynamic_tool_specs([spec])
+    _config_server_tool_names["test-server"] = [spec.name]
 
     replacement = MagicMock(spec=MCPClient)
     replacement.connect.side_effect = RuntimeError("server unreachable")
 
     with (
         patch("gptme.mcp.client.MCPClient", return_value=replacement),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=mock_config),
         pytest.raises(RuntimeError, match="server unreachable"),
     ):
         _restart_mcp_client("test-server", mock_config)
 
-    # Old client was closed and must not linger as an "already loaded" entry
-    old_client.close.assert_called_once_with()
+    old_client.close.assert_called()
     assert "test-server" not in _mcp_clients
+    assert "test-server" not in _config_server_tool_names
+    assert not has_tool(spec.name)
+    assert "is not loaded" in unload_mcp_server("test-server")
+    assert not mock_config.mcp.servers[0].enabled
 
 
 def test_restart_mcp_client_survives_cleanup_failure_and_reconnects(mock_config):
@@ -1493,7 +1686,6 @@ def test_load_startup_server_does_not_replace_connection(mock_config, mock_mcp_c
             result = load_mcp_server("test-server", {"command": "other-server"})
             assert "already loaded" in result
             client_factory.assert_not_called()
-            assert "not loaded" in unload_mcp_server("test-server")
         assert mock_config.mcp.servers[0].command == original_command
         assert tools_mod.get_tool(specs[0].name) is not None
         assert tools_mod._get_available_tools_cache() == specs

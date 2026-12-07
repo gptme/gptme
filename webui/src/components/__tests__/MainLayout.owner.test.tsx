@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import MainLayout from '../MainLayout';
 import { serverRegistry$ } from '@/stores/servers';
 import { rightSidebarActiveTab$, rightSidebarVisible$ } from '@/stores/sidebar';
+import { SettingsProvider } from '@/contexts/SettingsContext';
 
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({ api: {}, isConnected$: observable(true) }),
@@ -132,9 +133,11 @@ const SECONDARY_SERVER_ID = 'server-2';
 
 function renderLayout(path: string, conversationId: string | undefined = 'conv-1') {
   return render(
-    <MemoryRouter initialEntries={[path]}>
-      <MainLayout conversationId={conversationId || undefined} />
-    </MemoryRouter>
+    <SettingsProvider>
+      <MemoryRouter initialEntries={[path]}>
+        <MainLayout conversationId={conversationId || undefined} />
+      </MemoryRouter>
+    </SettingsProvider>
   );
 }
 
@@ -212,5 +215,53 @@ describe('MainLayout right sidebar owner threading', () => {
         `conv-1:${SECONDARY_SERVER_ID}`
       )
     );
+  });
+
+  describe('window title', () => {
+    afterEach(() => localStorage.clear());
+
+    it('keeps the historical session-title format by default', async () => {
+      renderLayout('/chat/conv-1');
+      await waitFor(() => expect(document.title).toBe('gptme - Same ID chat'));
+    });
+
+    it('marks the viewed session with its full id and owning server in id mode', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+      renderLayout(`/chat/conv-1?server=${SERVER_ID}`);
+      await waitFor(() =>
+        expect(document.title).toBe(
+          `gptme [gptme-session:v1 harness=gptme id=conv-1 server=${SERVER_ID}]`
+        )
+      );
+    });
+
+    it('names the server the conversation is loaded from, not the summary owner', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+      renderLayout(`/chat/conv-1?server=${SECONDARY_SERVER_ID}`);
+      await waitFor(() =>
+        expect(document.title).toBe(
+          `gptme [gptme-session:v1 harness=gptme id=conv-1 server=${SECONDARY_SERVER_ID}]`
+        )
+      );
+    });
+
+    it('never shows a human-readable label in id mode on non-session views', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+      document.title = 'stale';
+      renderLayout('/agents', '');
+      await waitFor(() => expect(document.title).toBe('gptme'));
+    });
+
+    it('drops the session marker on non-session views and on unmount', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'title-id' }));
+      const { unmount } = renderLayout('/chat/conv-1');
+      await waitFor(() => expect(document.title).toContain('[gptme-session:v1'));
+      unmount();
+      expect(document.title).toBe('gptme');
+
+      document.title = 'stale';
+      renderLayout('/agents', '');
+      await waitFor(() => expect(document.title).toBe('gptme'));
+    });
   });
 });

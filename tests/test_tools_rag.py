@@ -167,6 +167,51 @@ def test_rag_index_conversations_skips_empty(tmp_path):
     assert len(exported_files) == 1
 
 
+def test_rag_index_conversations_removes_stale_export(tmp_path):
+    """A reused export dir must not keep a file for a conversation that now exports nothing."""
+    logs_dir = tmp_path / "logs"
+    _write_conversation(
+        logs_dir / "context-only",
+        [
+            {
+                "role": "user",
+                "content": '[{"name": "metadata-only-server"}]',
+                "metadata": {"context_only": True},
+            }
+        ],
+    )
+    _write_conversation(
+        logs_dir / "normal-conv",
+        [
+            {"role": "user", "content": "A question"},
+            {"role": "assistant", "content": "An answer"},
+        ],
+    )
+
+    export_dir = tmp_path / "export"
+    export_dir.mkdir()
+    # Left by an older gptme that exported the context-only advert.
+    (export_dir / "context-only.md").write_text(
+        '**User**: [{"name": "metadata-only-server"}]', encoding="utf-8"
+    )
+    unrelated = export_dir / "notes.md"
+    unrelated.write_text("user file", encoding="utf-8")
+
+    mock_proc = MagicMock()
+    mock_proc.stdout = "Indexed 1 paths\n"
+
+    with (
+        patch("gptme.tools.rag.get_logs_dir", return_value=logs_dir),
+        patch("gptme.tools.rag._run_rag_cmd", return_value=mock_proc),
+    ):
+        result = rag_index_conversations(output_dir=str(export_dir))
+
+    assert "Indexed 1 conversations" in result
+    assert not (export_dir / "context-only.md").exists()
+    assert (export_dir / "normal-conv.md").exists()
+    assert unrelated.read_text(encoding="utf-8") == "user file"
+
+
 def test_rag_index_conversations_respects_n_limit(tmp_path):
     """Test that the n parameter limits the number of conversations indexed."""
     logs_dir = tmp_path / "logs"

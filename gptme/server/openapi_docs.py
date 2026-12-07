@@ -21,6 +21,8 @@ from pydantic import BaseModel, Field
 
 from gptme.__version__ import __version__
 
+from ._macos_permissions import PermissionState
+
 # API versioning: the URL-prefix is the major version (/api/v2).
 # Increment CONTRACT_REVISION for additive (backward-compatible) changes;
 # increment API_VERSION and update the URL prefix for breaking changes.
@@ -38,7 +40,8 @@ API_VERSION = 2
 # pinned_order list-item fields. Additive and backward compatible, so this is a
 # CONTRACT_REVISION bump: clients can detect the capability instead of guessing
 # whether starring returns 405 (gptme/gptme#5187).
-CONTRACT_REVISION = 3
+# Revision 4 — optional macOS computer permission status.
+CONTRACT_REVISION = 4
 
 logger = logging.getLogger(__name__)
 
@@ -895,17 +898,25 @@ class DeployTriggerResponse(BaseModel):
     actions_url: str = Field(..., description="GitHub Actions URL")
 
 
+class MacOSComputerPermissions(BaseModel):
+    """Preflight state in the gptme-server process."""
+
+    screen_recording: PermissionState
+    accessibility: PermissionState
+    app: str | None = None
+
+
 class ComputerStatusResponse(BaseModel):
     """Available computer-use backends."""
 
     screenshot_available: bool = Field(
-        ..., description="True when taking a screenshot will succeed"
+        ...,
+        description="A screenshot backend is present and Screen Recording is not known to be denied",
     )
     system: str = Field(..., description="Platform name (Linux / Darwin / Windows)")
     display: str | None = Field(None, description="$DISPLAY on Linux, null elsewhere")
-    backends: dict[str, bool] = Field(
-        ..., description="Availability of each backend tool"
-    )
+    backends: dict[str, bool] = Field(..., description="Installed backend tools")
+    macos_permissions: MacOSComputerPermissions | None = None
     screenshot_error: str | None = Field(
         None, description="Why the screenshot availability check failed, if it did"
     )

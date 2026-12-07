@@ -250,7 +250,7 @@ def _bound_verifier_output(output: str) -> str:
     return f"{output[:head]}\n... [{omitted} characters omitted] ...\n{output[-tail:]}"
 
 
-# Set by a make recipe that launched gptme. Inherited by a discovered runner,
+# Set by a make recipe that launched gptme. Inherited by a verifier,
 # MAKEFLAGS (-n, -i) makes a failing test target exit 0, and MAKELEVEL makes
 # the runner's own make look recursive to ``ran_nothing``.
 _PARENT_MAKE_ENV = ("MAKEFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "MFLAGS")
@@ -328,10 +328,6 @@ def _run_verify_cmd(
                     )
             command = wrap_shell_cmd(sandbox, list(argv))
             process_env = build_env(sandbox)
-            if process_env is None:
-                process_env = dict(os.environ)
-            for name in _PARENT_MAKE_ENV:
-                process_env.pop(name, None)
             shell = False
         except BaseException:
             _cleanup_verify_snapshot(snapshot_dir, None, bind)
@@ -353,6 +349,14 @@ def _run_verify_cmd(
     else:
         command = cmd
         shell = True
+
+    if argv is not None or script_content is not None:
+        # Explicit operator commands keep their environment; repository verifiers
+        # must not silently skip tests or ignore their failures under parent make.
+        if process_env is None:
+            process_env = dict(os.environ)
+        for name in _PARENT_MAKE_ENV:
+            process_env.pop(name, None)
 
     try:
         proc = subprocess.Popen(
@@ -849,6 +853,17 @@ def _auto_reply_nudge_interactive(
     )
 
 
+def _owned_subagents_awaiting_drain(manager: "LogManager") -> bool:
+    """True when ``[subagent] drain_timeout`` will wait for this session's children."""
+    if manager.logdir is None:
+        return False
+    from .subagent.drain import drain_timeout, has_pending_owned_work
+
+    return drain_timeout() > 0 and has_pending_owned_work(
+        manager.logdir, manager.current_branch
+    )
+
+
 def auto_reply_hook(
     manager: "LogManager",
     interactive: bool,
@@ -899,6 +914,15 @@ def auto_reply_hook(
     if tool_uses:
         return  # Has tools, no need to prompt
 
+    fence_hint = _unparsed_fence_hint(last_assistant_msg.content) or _cut_off_call_hint(
+        last_assistant_msg.content
+    )
+    # Let ordinary final text reach the drain wait, rather than nudging or
+    # exiting first (#5192 item 11). A dropped/cut-off call still needs its
+    # corrective nudge: it is not an ordinary final response.
+    if not fence_hint and _owned_subagents_awaiting_drain(manager):
+        return
+
     # Count consecutive auto-replies. Only actual harness nudges count: a real
     # user message that merely quotes the marker must not be mistaken for one.
     auto_reply_count = 0
@@ -929,10 +953,6 @@ def auto_reply_hook(
             metadata=_nudge_metadata(),
         )
         return
-
-    fence_hint = _unparsed_fence_hint(last_assistant_msg.content) or _cut_off_call_hint(
-        last_assistant_msg.content
-    )
 
     # First time - inject auto-reply
     # Check for incomplete todos - if present, remind about them instead of asking about completion

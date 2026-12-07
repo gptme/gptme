@@ -997,6 +997,7 @@ def test_execute_parent_timeout_keeps_child_success():
     assert result.cost_usd == 0.05
 
 
+@pytest.mark.slow
 def test_execute_docker_mode_runs_checks_in_docker_env():
     test: EvalSpec = {
         "name": "docker-check",
@@ -1029,6 +1030,7 @@ def test_execute_docker_mode_runs_checks_in_docker_env():
     assert result.run_stdout == "done"
 
 
+@pytest.mark.slow
 def test_execute_runs_check_log_against_conversation_messages():
     test: EvalSpec = {
         "name": "trajectory-check",

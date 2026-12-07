@@ -23,6 +23,7 @@ import { setupWizard$ } from '@/stores/setupWizard';
 import { getPrimaryClient } from '@/stores/serverClients';
 import { isSpeechSupported } from '@/utils/tts';
 import { isTauriEnvironment } from '@/utils/tauri';
+import type { WindowTitleMode } from '@/utils/title';
 
 export interface SettingsContentProps {
   activeCategory: SettingsCategory;
@@ -393,6 +394,33 @@ export function SettingsContent({
                 checked={settings.groupTurns ?? true}
                 onCheckedChange={(checked) => updateSettings({ groupTurns: checked })}
               />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="window-title-mode" className="text-sm">
+                Window title
+              </Label>
+              <p className="text-xs text-muted-foreground">
+                What the window title shows about the open session. Activity trackers such as
+                ActivityWatch record window titles, so a session ID lets them attribute focused time
+                to a session; choose &quot;App name only&quot; to expose nothing.
+              </p>
+              <Select
+                value={settings.windowTitleMode ?? 'title'}
+                onValueChange={(value: WindowTitleMode) =>
+                  updateSettings({ windowTitleMode: value })
+                }
+              >
+                <SelectTrigger id="window-title-mode" className="w-full">
+                  <SelectValue placeholder="Select window title" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="app">App name only</SelectItem>
+                  <SelectItem value="title">Session title (default)</SelectItem>
+                  <SelectItem value="id">Session ID only (no title)</SelectItem>
+                  <SelectItem value="title-id">Session ID and title</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
 
             <Separator />

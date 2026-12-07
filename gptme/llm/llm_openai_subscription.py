@@ -52,6 +52,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 import requests
 
 from ..message import Message, MessageMetadata
+from ..telemetry import record_llm_request
 from ..util.file_write import write_private_text
 from .openai_responses import (
     _extract_usage_token_counts,
@@ -889,6 +890,19 @@ def stream(
         usage_data["reasoning_tokens"] = counts.reasoning_tokens
     if not usage_data:
         return effort_meta
+    # The OpenAI and Anthropic clients report every request to telemetry; this
+    # route did not, so its tokens were missing from gptme_tokens_processed and
+    # gptme_llm_requests. Subscription pricing keeps the recorded cost at 0.
+    base_model, _ = _codex_model_and_effort(model)
+    record_llm_request(
+        provider="openai-subscription",
+        model=base_model,
+        input_tokens=counts.input_tokens,
+        output_tokens=counts.output_tokens,
+        cache_creation_tokens=counts.cache_creation_tokens,
+        cache_read_tokens=counts.cache_read_tokens,
+        total_tokens=counts.total_tokens,
+    )
     return cast(MessageMetadata, {**effort_meta, "usage": usage_data})
 
 

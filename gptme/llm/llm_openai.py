@@ -3146,7 +3146,8 @@ def _spec2tool(spec: ToolSpec, model: ModelMeta) -> ChatCompletionToolParam:
 
     # Prefer a format-specific compact summary verbatim: get_instructions()
     # appends it to the (potentially very long) base instructions, which
-    # would blow the 1024-char description cap and get truncated mid-sentence.
+    # would exceed the provider-independent description cap and get truncated
+    # mid-sentence.
     description = (
         spec.instructions_format.get("tool")
         or spec.get_instructions("tool")

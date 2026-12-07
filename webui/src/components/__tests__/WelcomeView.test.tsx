@@ -2,6 +2,7 @@ import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import { SettingsProvider } from '@/contexts/SettingsContext';
+import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { WelcomeView } from '../WelcomeView';
 import { setupWizard$ } from '@/stores/setupWizard';
 import { settingsModal$ } from '@/stores/settingsModal';
@@ -205,6 +206,37 @@ describe('WelcomeView', () => {
       writable: true,
       value: mockFetch,
     });
+  });
+
+  it('lets the host replace help for the default local preset', () => {
+    seedReturningUser();
+    setLocation('https://managed.example.test/chat');
+    isConnected$.set(false);
+    render(
+      <EmbeddedContextProvider hideLocalConnectionHelp>
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      </EmbeddedContextProvider>
+    );
+
+    expect(screen.queryByText('No gptme server connected')).not.toBeInTheDocument();
+    expect(screen.queryByText('Retry connection')).not.toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps connection help for a configured server in an embedded host', () => {
+    mockBaseUrl = 'https://remote.example.test';
+    isConnected$.set(false);
+    render(
+      <EmbeddedContextProvider hideLocalConnectionHelp>
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      </EmbeddedContextProvider>
+    );
+
+    expect(screen.getByText(/Cannot reach/i)).toBeInTheDocument();
   });
 
   it('navigates immediately but refreshes the sidebar only after server creation, even after unmount', async () => {

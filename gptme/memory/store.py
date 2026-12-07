@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 
 INDEX_FILENAME = "MEMORY.md"
 INDEX_HEADER = "# Persistent Memory"
+# Claude Code loads only the first 200 lines of MEMORY.md into a new session.
+CC_INDEX_LINE_LIMIT = 200
 LOCK_FILENAME = ".memory.lock"
 
 
@@ -270,7 +272,29 @@ def _legacy_index_text(index_path: Path, entry: MemoryEntry) -> str | None:
         return "\n".join(updated)
     if not content.endswith("\n"):
         content += "\n"
-    return content + line + "\n"
+    lines = content.split("\n")[:-1]
+    if len(lines) < CC_INDEX_LINE_LIMIT:
+        return content + line + "\n"
+    # Appending would put the pointer past Claude Code's always-on window, so a
+    # new memory would be invisible to the next CC session. Insert it at the top
+    # of the first pointer list instead (or after the title when no pointer is
+    # inside the window). Existing lines keep their order.
+    position = next(
+        (
+            i
+            for i, old_line in enumerate(lines[: CC_INDEX_LINE_LIMIT - 1])
+            if old_line.startswith("- [")
+        ),
+        min(2, len(lines)),
+    )
+    logger.info(
+        "MEMORY.md has %d lines; inserted %s at line %d so Claude Code still loads it",
+        len(lines),
+        entry.filename,
+        position + 1,
+    )
+    lines.insert(position, line)
+    return "\n".join(lines) + "\n"
 
 
 def _is_legacy_pointer(line: str, filename: str) -> bool:

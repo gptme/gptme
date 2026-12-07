@@ -2084,6 +2084,7 @@ def test_cancelled_start_keeps_a_waiting_start_alive(monkeypatch, tmp_path):
     asyncio.run(_scenario())
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(20)
 def test_cancelled_start_release_cannot_interleave_loop_finally(monkeypatch, tmp_path):
     """The caller-side release and the loop-side ``finally`` are serialized.
@@ -2281,6 +2282,7 @@ def test_start_after_failed_start_reaches_a_live_session(monkeypatch, tmp_path):
     assert runtime._loop_thread is not None and runtime._loop_thread.is_alive()
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(
     sys.platform == "win32", reason="needs POSIX signals and os.WNOHANG"
 )
@@ -3836,6 +3838,56 @@ def test_acp_answered_indices_mixed_tagged_and_untagged_replies():
     assert _acp_answered_indices(pending) == {0, 1, 2}
 
 
+@pytest.mark.parametrize(
+    ("interrupted", "has_output"), [(True, False), (True, True), (False, True)]
+)
+def test_acp_step_only_publishes_post_hook_output_while_owned(
+    monkeypatch: pytest.MonkeyPatch,
+    client: FlaskClient,
+    tmp_path: Path,
+    interrupted: bool,
+    has_output: bool,
+) -> None:
+    from gptme.hooks import HookType
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.server import session_step
+
+    sid = "sid-revoked-post-hook"
+    conversation_id, session, _ = _acp_session_over_log(
+        monkeypatch, client, tmp_path, sid, [("user", "question", None)]
+    )
+
+    def post_hook(hook_type: HookType, **kwargs: object) -> list[Message]:
+        if hook_type is HookType.TURN_POST:
+            if interrupted:
+                with session.step_lock:
+                    session.step_seq += 1
+                    session.generating = True
+            if has_output:
+                return [Message("system", "post-hook output")]
+        return []
+
+    monkeypatch.setattr(session_step, "trigger_hook", post_hook)
+    try:
+        _run(session_step._acp_step(conversation_id, session, tmp_path))
+
+        messages = LogManager.load(conversation_id, lock=False).log.messages
+        assert any((m.metadata or {}).get("acp_answered_user_id") for m in messages)
+        hook_outputs = [m.content for m in messages if m.content == "post-hook output"]
+        events = [event["type"] for event in session.events]
+        if interrupted:
+            assert not hook_outputs
+            assert session.generating
+            assert "generation_complete" not in events
+            assert "step_complete" not in events
+        else:
+            assert hook_outputs == ["post-hook output"]
+            assert events.count("generation_complete") == 1
+    finally:
+        _drop_acp_session(conversation_id, sid)
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_acp_step_clears_sent_mark_unless_interrupted(
     monkeypatch, client: FlaskClient, tmp_path, fails
@@ -4307,3 +4359,266 @@ def test_acp_prompt_ids_reach_inactive_views_after_edit_backup(tmp_path, monkeyp
     (prompt_id,) = _ids(manager.log.messages, "q0")
     manager.switch_view("compacted-001")
     assert _ids(manager.log.messages, "q0") == [prompt_id]
+
+
+def test_revoked_reply_survives_its_prompt_being_compacted_out_of_the_view(
+    tmp_path: Path, monkeypatch
+):
+    """A later compaction can summarise the prompt out of the view while the
+    branch still holds it. The reply must be saved after it in the branch, and
+    the view must not get it after the newer question."""
+    from gptme.logmanager import Log, LogManager
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager
+    from gptme.server.session_step import (
+        _assign_acp_prompt_ids,
+        _save_revoked_acp_reply,
+    )
+
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    monkeypatch.setattr(SessionManager, "add_event", lambda *a, **k: None)
+    manager = LogManager(logdir=tmp_path / "logs" / "conv")
+    manager.append(Message("user", "early"))
+    q0 = Message("user", "q0")
+    manager.append(q0)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), q0]))
+    manager.switch_view("compacted-001")
+    messages, _ = _assign_acp_prompt_ids(manager.log.messages)
+    manager.log = manager.log.replace(messages=messages)
+    prompt_id = (messages[1].metadata or {})["acp_prompt_id"]
+    q1 = Message("user", "q1")
+    manager.append(q1)
+    manager.create_view("compacted-002", Log([Message("system", "summary2"), q1]))
+    manager.switch_view("compacted-002")
+    edits = []
+    monkeypatch.setattr(
+        manager, "_write_event_log", lambda *a, **k: edits.append((a, k))
+    )
+
+    reply = Message("assistant", "a0", metadata={"acp_answered_user_id": prompt_id})
+    _save_revoked_acp_reply(
+        manager, cast(Any, SimpleNamespace(conversation_id="conv")), prompt_id, reply
+    )
+
+    assert [m.content for m in manager.log] == ["summary2", "q1"]
+    from gptme.logmanager import eventlog
+
+    assert any(
+        args == (eventlog.EVENT_MESSAGE_EDIT,)
+        and [m.content for m in kwargs["messages"]] == ["early", "q0", "a0", "q1"]
+        for args, kwargs in edits
+    )
+    manager.switch_to_master()
+    assert [m.content for m in manager.log] == ["early", "q0", "a0", "q1"]
+    from gptme.server.session_step import _acp_answered_indices, _persist_acp_prompt_ids
+
+    _persist_acp_prompt_ids(manager)
+    assert 1 in _acp_answered_indices(manager.log.messages)
+
+
+@pytest.mark.parametrize("keep_prompt", [False, True])
+def test_revoked_reply_does_not_guess_between_duplicate_archive_prompts(
+    tmp_path, monkeypatch, keep_prompt
+):
+    from datetime import datetime, timezone
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager
+
+    monkeypatch.setattr(SessionManager, "add_event", lambda *a, **k: None)
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    ts = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    manager.append(Message("user", "same", timestamp=ts))
+    later = Message("user", "same", timestamp=ts)
+    manager.append(later)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), later]))
+    manager.switch_view("compacted-001")
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (prompt_id,) = _ids(manager.log.messages, "same")
+    newer = Message("user", "newer")
+    manager.append(newer)
+    if not keep_prompt:
+        manager.create_view(
+            "compacted-002", Log([Message("system", "summary2"), newer])
+        )
+        manager.switch_view("compacted-002")
+
+    reply = Message("assistant", "answer", metadata={"acp_answered_user_id": prompt_id})
+    sessions_mod._save_revoked_acp_reply(
+        manager, cast(Any, SimpleNamespace(conversation_id="conv")), prompt_id, reply
+    )
+
+    assert [m.content for m in manager.full_log] == ["same", "same", "newer"]
+    assert [m.content for m in manager.log] == (
+        ["summary", "same", "answer", "newer"] if keep_prompt else ["summary2", "newer"]
+    )
+
+
+def test_deleting_view_prompt_does_not_tag_ambiguous_archive_duplicates(
+    tmp_path, monkeypatch
+):
+    from datetime import datetime, timezone
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    ts = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    manager.append(Message("user", "same", timestamp=ts))
+    later = Message("user", "same", timestamp=ts)
+    manager.append(later)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), later]))
+    manager.switch_view("compacted-001")
+    sessions_mod._persist_acp_prompt_ids(manager)
+    manager.edit([m for m in manager.log if m.role != "user"])
+
+    manager.switch_to_master()
+    prompts = [m for m in manager.log if m.role == "user"]
+    assert len(prompts) == 2
+    assert all(not (m.metadata or {}).get("acp_prompt_id") for m in prompts)
+    assert all(not (m.metadata or {}).get("acp_prompt_deleted") for m in prompts)
+    sessions_mod._persist_acp_prompt_ids(manager)
+    ids = _ids(manager.log.messages, "same")
+    assert len(set(ids)) == 2
+
+
+def test_deleting_both_tagged_duplicate_prompts_marks_both_archive_copies(
+    tmp_path, monkeypatch
+):
+    """Two tagged prompts with the same timestamp and content but distinct ACP
+    IDs are both deleted: each archived copy must be marked, so neither
+    revoked reply is inserted."""
+    from datetime import datetime, timezone
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager
+
+    monkeypatch.setattr(SessionManager, "add_event", lambda *a, **k: None)
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    ts = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    manager.append(Message("user", "early"))
+    manager.append(Message("user", "same", timestamp=ts))
+    manager.append(Message("user", "same", timestamp=ts))
+    sessions_mod._persist_acp_prompt_ids(manager)
+    tagged = [m for m in manager.log if m.content == "same"]
+    prompt_ids = _ids(tagged, "same")
+    assert len(set(prompt_ids)) == 2
+    manager.create_view("compacted-001", Log([Message("system", "summary"), *tagged]))
+    manager.switch_view("compacted-001")
+    manager.edit([m for m in manager.log if m.content != "same"])
+
+    archived = [m for m in manager.full_log if m.content == "same"]
+    assert _ids(archived, "same") == prompt_ids
+    assert all((m.metadata or {}).get("acp_prompt_deleted") for m in archived)
+    for prompt_id in prompt_ids:
+        reply = Message(
+            "assistant", "unwanted", metadata={"acp_answered_user_id": prompt_id}
+        )
+        sessions_mod._save_revoked_acp_reply(
+            manager,
+            cast(Any, SimpleNamespace(conversation_id="conv")),
+            prompt_id,
+            reply,
+        )
+    assert "unwanted" not in [m.content for m in manager.log]
+    assert "unwanted" not in [m.content for m in manager.full_log]
+
+
+@pytest.mark.parametrize("manual_compaction", [False, True])
+@pytest.mark.parametrize("use_undo", [False, True])
+@pytest.mark.parametrize("legacy_copy", [False, True])
+def test_revoked_reply_dropped_after_explicit_delete_in_compacted_main(
+    tmp_path, monkeypatch, manual_compaction, use_undo, legacy_copy
+):
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log, LogManager
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager
+
+    monkeypatch.setattr(SessionManager, "add_event", lambda *a, **k: None)
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    manager.append(Message("user", "early"))
+    prompt = Message("user", "delete me")
+    manager.append(prompt)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), prompt]))
+    manager.switch_view("compacted-001")
+    if legacy_copy:
+        messages, _ = sessions_mod._assign_acp_prompt_ids(manager.log.messages)
+        manager.log = manager.log.replace(messages=messages)
+    else:
+        sessions_mod._persist_acp_prompt_ids(manager)
+    (prompt_id,) = _ids(manager.log.messages, "delete me")
+    if manual_compaction:
+        manager.preserve_lossless_log()
+        compacted = manager.log
+        manager.switch_to_master()
+        manager.log = compacted
+    if use_undo:
+        manager.undo(quiet=True)
+    else:
+        manager.edit([m for m in manager.log if m.content != "delete me"])
+    manager.append(Message("user", "newer"))
+    # The deletion marker must survive the manager being reloaded while the
+    # revoked step is still returning.
+    manager = LogManager.load(manager.logdir.name, lock=False)
+    reply = Message(
+        "assistant", "unwanted", metadata={"acp_answered_user_id": prompt_id}
+    )
+    sessions_mod._save_revoked_acp_reply(
+        manager, cast(Any, SimpleNamespace(conversation_id="conv")), prompt_id, reply
+    )
+    assert "unwanted" not in [m.content for m in manager.log]
+    assert "unwanted" not in [m.content for m in manager.full_log]
+
+
+@pytest.mark.parametrize("compacted", [False, True])
+def test_restored_acp_prompt_clears_deletion_marker(tmp_path, monkeypatch, compacted):
+    """Deleting a prompt and restoring it with the same ACP ID must clear the
+    deletion marker, so the revoked reply is kept instead of dropped (#5657)."""
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log, LogManager
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager
+
+    monkeypatch.setattr(SessionManager, "add_event", lambda *a, **k: None)
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    manager.append(Message("user", "early"))
+    prompt = Message("user", "restore me")
+    manager.append(prompt)
+    if compacted:
+        manager.create_view(
+            "compacted-001", Log([Message("system", "summary"), prompt])
+        )
+        manager.switch_view("compacted-001")
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (prompt_id,) = _ids(manager.log.messages, "restore me")
+    before = list(manager.log.messages)
+
+    manager.edit([m for m in before if m.content != "restore me"])
+    # Only a lossless archive keeps (and marks) the deleted prompt.
+    assert compacted == any(
+        (m.metadata or {}).get("acp_prompt_deleted") for m in manager.full_log
+    )
+    # Restore from a copy that still carries the marker: the flag must not
+    # come back with the message.
+    restored = [
+        m.replace(metadata={**(m.metadata or {}), "acp_prompt_deleted": True})
+        if m.content == "restore me"
+        else m
+        for m in before
+    ]
+    manager.edit(restored)
+
+    for log in (manager.log, manager.full_log):
+        assert not any((m.metadata or {}).get("acp_prompt_deleted") for m in log)
+    manager = LogManager.load(manager.logdir.name, lock=False)
+    reply = Message("assistant", "kept", metadata={"acp_answered_user_id": prompt_id})
+    sessions_mod._save_revoked_acp_reply(
+        manager, cast(Any, SimpleNamespace(conversation_id="conv")), prompt_id, reply
+    )
+    assert "kept" in [m.content for m in manager.log]

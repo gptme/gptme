@@ -34,6 +34,11 @@ current_conversation_id: ContextVar[str | None] = ContextVar(
 current_session_id: ContextVar[str | None] = ContextVar(
     "current_session_id", default=None
 )
+# The server binds the branch alongside the session before starting a worker.
+# It remains stable even if a nested operation loads another conversation log.
+current_server_branch: ContextVar[str | None] = ContextVar(
+    "current_server_branch", default=None
+)
 
 if TYPE_CHECKING:
     from ..tools.base import ToolUse

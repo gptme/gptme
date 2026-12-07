@@ -620,8 +620,15 @@ class ChatConfig:
         return config_dict
 
     @classmethod
-    def load_or_create(cls, logdir: Path, cli_config: Self) -> Self:
-        """Load or create a chat config, applying CLI overrides."""
+    def load_or_create(
+        cls, logdir: Path, cli_config: Self, workspace_explicit: bool = False
+    ) -> Self:
+        """Load or create a chat config, applying CLI overrides.
+
+        ``workspace_explicit`` marks ``cli_config.workspace`` as user-supplied
+        (e.g. ``-w .``). Without it, a workspace equal to the cwd is
+        indistinguishable from the default and a resume keeps the saved one.
+        """
         # Check before from_logdir: it may create dirs but never writes config.toml.
         is_new_conversation = not (logdir / "config.toml").exists()
 
@@ -649,6 +656,11 @@ class ChatConfig:
                 # controls where work lands.  Server sessions must pass an explicit
                 # workspace (e.g. "@log" → logdir/workspace) in the request config.
                 logger.debug(f"New conversation: using CLI workspace: {cli_value}")
+                config = replace(config, workspace=cli_value)
+            elif field_name == "workspace" and workspace_explicit:
+                logger.debug(
+                    f"Overriding workspace with explicit CLI value: {cli_value}"
+                )
                 config = replace(config, workspace=cli_value)
             # For optional fields that default to None, check if explicitly provided
             elif (

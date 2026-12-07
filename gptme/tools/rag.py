@@ -343,6 +343,7 @@ def rag_index_conversations(
     try:
         for conv_file in conv_files:
             conv_id = conv_file.parent.name
+            out_file = export_path / f"{conv_id}.md"
             msgs = list(_gen_read_jsonl(conv_file))
             # Index dialogue, not system prompts or injected configuration data.
             content_msgs = [
@@ -351,8 +352,6 @@ def rag_index_conversations(
                 if m.role in ("user", "assistant")
                 and not (m.metadata or {}).get("context_only")
             ]
-            if not content_msgs:
-                continue
 
             lines = []
             for msg in content_msgs:
@@ -370,9 +369,12 @@ def rag_index_conversations(
                     lines.append(f"**{role_label}**: {text.strip()}")
 
             if lines:
-                out_file = export_path / f"{conv_id}.md"
                 out_file.write_text("\n\n".join(lines), encoding="utf-8")
                 exported += 1
+            else:
+                # A reused output_dir may hold an export from an older run
+                # (e.g. one that still included context-only messages).
+                out_file.unlink(missing_ok=True)
 
         if exported == 0:
             return "No conversation content to index."

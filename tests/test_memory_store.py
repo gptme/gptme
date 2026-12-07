@@ -793,6 +793,7 @@ class TestStore:
         with pytest.raises(ValueError, match="not living"):
             store.supersede("one", "three", scope="project")
 
+    @pytest.mark.slow
     def test_supersede_waits_for_held_root_lock(self, tmp_path):
         from gptme.memory.store import _locked_root
 

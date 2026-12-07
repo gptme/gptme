@@ -406,6 +406,18 @@ def parse_lesson(path: Path) -> Lesson:
             except yaml.YAMLError:
                 pass  # Markdown code examples and prose need not be valid YAML.
             else:
+                if isinstance(node, yaml.MappingNode):
+                    # Inspect the same effective keys as the final YAML load,
+                    # including declarations inherited through merge aliases.
+                    loader = _YamlSafeLoader("")
+                    try:
+                        loader.flatten_mapping(node)
+                    except yaml.YAMLError:
+                        # A merge is YAML, even if flattening fails before its
+                        # metadata is copied. Let the final load report it.
+                        thematic_break = False
+                    finally:
+                        loader.dispose()
                 declared_mapping = isinstance(node, yaml.MappingNode) and any(
                     isinstance(key, yaml.ScalarNode)
                     and key.value

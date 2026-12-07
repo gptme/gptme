@@ -274,3 +274,39 @@ def test_cli_continuation_hint_replays(history, tmp_path, system):
     second = CliRunner().invoke(main, base + hint.split())
     assert second.exit_code == 0, second.output
     assert "REMAINING_TEXT" in second.output
+
+
+@pytest.mark.parametrize(
+    "conv_id", ["\U0001f469\u200d\U0001f4bb", "draft..notes", "mi\u200cxed"]
+)
+def test_cli_reads_existing_chats_the_naming_rule_rejects(
+    tmp_path, monkeypatch, conv_id
+):
+    """`gptme-tui --name` creates these directories as given; reads find them."""
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+    (tmp_path / conv_id).mkdir()
+    (tmp_path / conv_id / "conversation.jsonl").write_text(
+        json.dumps({"role": "user", "content": "hello there"}) + "\n"
+    )
+    result = CliRunner().invoke(main, ["chats", "read", conv_id])
+    assert result.exit_code == 0, result.output
+    assert "hello there" in result.output
+
+
+@pytest.mark.parametrize("conv_id", ["../escape", "a" * 300, "bad\u200bname"])
+def test_cli_read_still_refuses_unsafe_ids(tmp_path, monkeypatch, conv_id):
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs_dir))
+    if len(conv_id.encode()) <= 255:
+        # An existing target makes bypassing validation observable: traversal
+        # must not read the sibling chat, nor may format characters be accepted.
+        target = logs_dir / conv_id
+        target.mkdir()
+        (target / "conversation.jsonl").write_text(
+            json.dumps({"role": "user", "content": "UNSAFE_TARGET_CONTENT"}) + "\n"
+        )
+    result = CliRunner().invoke(main, ["chats", "read", conv_id])
+    assert result.exit_code == 1
+    assert "not found" in result.output
+    assert "UNSAFE_TARGET_CONTENT" not in result.output

@@ -48,6 +48,32 @@ def test_request_tool_change_is_discoverable():
     assert tool in available_tools
 
 
+def test_request_tool_change_reads_fenced_block_json_body(isolated_tools):
+    """Markdown/xml blocks carry no kwargs: the fields come from the body (#5192 item 8)."""
+    content = (
+        "```request_tool_change\n"
+        '{"change_type": "enable_tool", "tool_name": "shell", '
+        '"reason": "Need it", "urgency": "low"}\n'
+        "```"
+    )
+    (tooluse,) = ToolUse.iter_from_content(content)
+    with _patch_available([_FAKE_SHELL, tool]):
+        result = execute_request_tool_change(
+            tooluse.content, tooluse.args, tooluse.kwargs
+        )
+
+    # Success requires all four fields to pass validation before enabling shell.
+    assert result.content == "Tool 'shell' has been enabled for this session."
+    assert has_tool("shell")
+
+
+@pytest.mark.parametrize("body", ["not json", '["enable_tool"]'])
+def test_request_tool_change_rejects_non_object_block_body(body: str):
+    result = execute_request_tool_change(body, None, None)
+
+    assert "body must be a JSON object" in result.content
+
+
 # ---------------------------------------------------------------------------
 # Validation tests (unchanged from Phase 1)
 # ---------------------------------------------------------------------------

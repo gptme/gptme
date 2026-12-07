@@ -33,6 +33,7 @@ def test_module_does_not_import(module: str, heavy: str):
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.slow
 def test_noninteractive_cli_does_not_import_prompt_toolkit(tmp_path: Path):
     code = """
 import sys

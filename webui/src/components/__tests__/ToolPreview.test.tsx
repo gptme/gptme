@@ -1,0 +1,79 @@
+import '@testing-library/jest-dom';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { ToolPreview } from '../ToolPreview';
+import type { ToolUse } from '@/types/conversation';
+
+const command = "cat <<'EOF'\na; b\n<script>alert(1)</script>\nEOF\nprintf '%s' done";
+const native = (kwargs: Record<string, unknown>): ToolUse => ({
+  tool: 'shell',
+  args: null,
+  content: null,
+  kwargs,
+});
+
+it('renders multiline and heredoc commands verbatim, highlighted and safely escaped', () => {
+  const { container } = render(<ToolPreview toolUse={native({ command, background: false })} />);
+  expect(container.querySelector('pre')?.textContent).toBe(command);
+  expect(container.querySelector('script')).toBeNull();
+  expect(container.querySelector('code .hljs-string')).not.toBeNull();
+  expect(screen.queryByText('Background')).not.toBeInTheDocument();
+  // No nested <details>: the enclosing tool block must stay the only disclosure.
+  expect(container.querySelector('details')).toBeNull();
+  const raw = screen.getByRole('button', { name: 'Raw arguments' });
+  expect(raw).toHaveAttribute('aria-expanded', 'false');
+  expect(container.querySelector('[data-raw-arguments]')).not.toBeVisible();
+  fireEvent.click(raw);
+  expect(raw).toHaveAttribute('aria-expanded', 'true');
+  expect(container.querySelector('[data-raw-arguments]')).toBeVisible();
+  expect(container.querySelector('[data-raw-arguments] pre')?.textContent).toContain(
+    '"background"'
+  );
+});
+
+it('copies the exact command, expands long single lines and toggles visual wrapping only', async () => {
+  const long = 'echo ' + 'x; '.repeat(400);
+  const writeText = jest.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  const { container } = render(
+    <ToolPreview toolUse={native({ command: long, background: true })} />
+  );
+  expect(screen.getByText('Background')).toBeVisible();
+  const expand = screen.getByRole('button', { name: 'Expand' });
+  expect(expand).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(expand);
+  expect(screen.getByRole('button', { name: 'Collapse' })).toHaveAttribute('aria-expanded', 'true');
+  const wrap = screen.getByRole('checkbox', { name: 'Wrap lines' });
+  expect(wrap).toBeChecked();
+  fireEvent.click(wrap);
+  expect(container.querySelector('pre')).toHaveClass('whitespace-pre');
+  expect(container.querySelector('pre')?.textContent).toBe(long);
+  fireEvent.click(screen.getByRole('button', { name: 'Copy command' }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(long));
+  expect(await screen.findByRole('button', { name: 'Copied' })).toBeVisible();
+});
+
+it('preserves legacy content and exposes native raw args separately', () => {
+  const { container } = render(
+    <ToolPreview toolUse={{ ...native({ command: 'native' }), content: command }} />
+  );
+  expect(container.querySelector('pre')?.textContent).toBe(command);
+  expect(screen.getByText('Raw arguments')).toBeInTheDocument();
+});
+
+it.each([{ command: 42 }, { unknown: ['a', 'b'] }])(
+  'falls back to JSON for malformed shell arguments %j',
+  (kwargs) => {
+    const { container } = render(<ToolPreview toolUse={native(kwargs)} />);
+    expect(container.querySelector('pre')?.textContent).toBe(JSON.stringify(kwargs, null, 2));
+    expect(screen.getByRole('button', { name: 'Copy content' })).toBeVisible();
+  }
+);
+
+it('supports generic tools and empty content', () => {
+  const { rerender, container } = render(
+    <ToolPreview toolUse={{ ...native({ path: '/tmp/test' }), tool: 'read' }} />
+  );
+  expect(container.querySelector('pre')?.textContent).toContain('"path"');
+  rerender(<ToolPreview toolUse={{ tool: 'shell', args: [], content: null }} />);
+  expect(container.querySelector('pre')).toBeNull();
+});

@@ -1,6 +1,8 @@
 import '@testing-library/jest-dom';
 import { customRenderer } from '../markdownRenderer';
+import { act, within } from '@testing-library/react';
 import * as smd from '@/utils/smd';
+import { parseMarkdownContent } from '../markdownUtils';
 
 function parse(markdown: string, streaming: boolean = false, log: boolean = false) {
   const div = document.createElement('div');
@@ -18,6 +20,56 @@ function parse(markdown: string, streaming: boolean = false, log: boolean = fals
   smd.parser_end(parser);
   return div;
 }
+
+describe('underscore delimiters', () => {
+  const cases = [
+    ['search_memory', 'search_memory'],
+    ['foo_bar_baz', 'foo_bar_baz'],
+    [
+      'goldfish.search_memory and mcp.server_tool_name',
+      'goldfish.search_memory and mcp.server_tool_name',
+    ],
+    ['foo__bar__baz', 'foo__bar__baz'],
+    ['café_mémoire 中文_标识', 'café_mémoire 中文_标识'],
+    ['a lone _ and trailing_', 'a lone _ and trailing_'],
+    ['_emphasis_', 'emphasis'],
+    ['__strong__', 'strong'],
+    ['(_emphasis_)', '(emphasis)'],
+    ['_search_memory_', 'search_memory'],
+    ['__search_memory__', 'search_memory'],
+    ['a_b_c_d', 'a_b_c_d'],
+    ['foo_bar_ and _real_', 'foo_bar_ and real'],
+    ['one _two_ three_', 'one two three_'],
+    ['_foo_bar_ tail', 'foo_bar tail'],
+    ['_foo__bar__baz_ tail', 'foo__bar__baz tail'],
+    ['__foo__bar__', 'foo__bar'],
+    ['__bold___ tail', 'bold_ tail'],
+    ['_foo__ tail', 'foo_ tail'],
+    ['_hi_💡', 'hi💡'],
+    ['💡_emphasis_', '💡emphasis'],
+    ['__bold _italic_ bold__', 'bold italic bold'],
+    ['_italic __bold__ italic_', 'italic bold italic'],
+    ['`goldfish.search_memory`', 'goldfish.search_memory'],
+    ['*asterisk emphasis*', 'asterisk emphasis'],
+  ];
+
+  it.each(cases)('preserves %s across every chunk boundary', (markdown, text) => {
+    const completed = parse(markdown);
+    expect(completed.textContent).toBe(text);
+    const marked = document.createElement('div');
+    marked.innerHTML = parseMarkdownContent(markdown);
+    expect(completed.innerHTML).toBe(marked.innerHTML.trim());
+    for (let split = 0; split <= markdown.length; split++) {
+      const div = document.createElement('div');
+      const parser = smd.parser(customRenderer(div));
+      smd.parser_write(parser, markdown.slice(0, split));
+      smd.parser_write(parser, markdown.slice(split));
+      smd.parser_end(parser);
+      expect(div.innerHTML).toBe(completed.innerHTML);
+    }
+    expect(parse(markdown, true).innerHTML).toBe(completed.innerHTML);
+  });
+});
 
 function expectInlineCodeBlock(div: HTMLElement, language: string, codeHtml: string) {
   const label = div.querySelector('.inline-codeblock-label');
@@ -438,4 +490,48 @@ describe('link and image URL schemes (#5145)', () => {
       parse('![x](data:image/png;base64,AAAA)').querySelector('img')?.getAttribute('src')
     ).toBe('data:image/png;base64,AAAA');
   });
+});
+
+// History uses the streaming markdown renderer, not RichToolCall.
+describe('shared historical tool previews', () => {
+  it('decodes complete native shell arguments without rewriting heredocs', async () => {
+    const command = "cat <<'EOF'\na; b\nEOF\nprintf done";
+    const div = document.createElement('div');
+    const parser = smd.parser(customRenderer(div, false, true));
+    await act(async () => {
+      smd.parser_write(
+        parser,
+        `\`\`\`tool-call shell\n${JSON.stringify({ command, background: true })}\n\`\`\``
+      );
+      smd.parser_end(parser);
+    });
+    const preview = div.querySelector('[data-tool-preview="shell"]');
+    expect(preview).not.toBeNull();
+    expect(preview?.querySelector('pre')?.textContent).toBe(command);
+    expect(
+      within(preview as HTMLElement).getByRole('button', { name: 'Copy command' })
+    ).toBeTruthy();
+    expect(within(preview as HTMLElement).getByText('Background')).toBeTruthy();
+  });
+
+  it('keeps partial/malformed native JSON visible instead of dropping it', () => {
+    const div = document.createElement('div');
+    const parser = smd.parser(customRenderer(div, false, true));
+    smd.parser_write(parser, '```tool-call shell\n{"command":"echo');
+    expect(div.textContent).toContain('{"command":"echo');
+    smd.parser_end(parser);
+    expect(div.querySelector('[data-tool-preview]')).toBeNull();
+    expect(div.textContent).toContain('{"command":"echo');
+  });
+});
+
+it('preserves a legacy shell command trailing newline in history', async () => {
+  const command = 'printf hi \\\n\n';
+  const div = document.createElement('div');
+  const parser = smd.parser(customRenderer(div, false, true));
+  await act(async () => {
+    smd.parser_write(parser, `\`\`\`shell\n${command}\n\`\`\``);
+    smd.parser_end(parser);
+  });
+  expect(div.querySelector('[data-tool-preview] pre')?.textContent).toBe(command);
 });

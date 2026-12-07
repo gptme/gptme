@@ -36,7 +36,7 @@ describe('InlineToolExecution — nullable arguments', () => {
 describe('InlineToolExecution — native kwargs preview', () => {
   const kwargs = { command: 'sleep 8; printf packaged-null-args-ac2e' };
 
-  it('shows JSON kwargs when args and content are null', () => {
+  it('shows the exact shell command, not its JSON transport encoding', () => {
     const executingTool$ = observable<ExecutingTool | null>({
       id: 'tool-1',
       tooluse: { tool: 'shell', args: null, content: null, kwargs },
@@ -45,6 +45,7 @@ describe('InlineToolExecution — native kwargs preview', () => {
     });
     const { container } = render(<InlineToolExecution executingTool$={executingTool$} />);
 
-    expect(container.textContent).toContain('"command": "sleep 8; printf packaged-null-args-ac2e"');
+    expect(container.querySelector('pre')?.textContent).toBe(kwargs.command);
+    expect(screen.getByRole('button', { name: /copy command/i })).toBeVisible();
   });
 });

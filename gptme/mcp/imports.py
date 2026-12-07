@@ -48,6 +48,7 @@ import os
 import platform
 import re
 import shlex
+import weakref
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from itertools import zip_longest
@@ -59,6 +60,7 @@ import tomllib
 
 from ..config.models import MCPServerConfig
 from ..config.trust import sanitize_for_prompt
+from ..dirs import _claude_code_project_root, _up_to_git_root
 from .display import redact_url, server_sources, session_changes
 from .launch_code import is_code_env, is_package_source_env
 
@@ -291,19 +293,6 @@ def _wrap(
 # --- per-client readers -----------------------------------------------------
 
 
-def _up_to_git_root(directory: Path) -> list[Path]:
-    """``directory`` and its parents up to the nearest git root, inclusive.
-
-    Without a git root, only ``directory`` itself.
-    """
-    chain = []
-    for d in (directory, *directory.parents):
-        chain.append(d)
-        if (d / ".git").exists():
-            return chain
-    return [directory]
-
-
 def _claude_code_config_path(env: dict[str, str]) -> Path:
     config_dir = env.get("CLAUDE_CONFIG_DIR")
     if config_dir:
@@ -522,10 +511,23 @@ def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
             for d in pair
             if d is not None
         ]
+        # Only a linked worktree needs main-checkout priority. Ordinary checkouts
+        # must retain the nearest-first order, including subdirectory records.
+        main_checkout = _claude_code_project_root(resolved)
+        worktree_root = _up_to_git_root(resolved)[-1]
+        linked_worktree = main_checkout.resolve() != worktree_root.resolve()
+        if linked_worktree:
+            candidates.insert(0, main_checkout)
         for directory in dict.fromkeys(candidates):
             if isinstance(projects.get(str(directory)), dict):
                 project = projects[str(directory)]
-                project_dir = directory
+                # Local settings share the main-checkout record, but project
+                # definitions and their working directory belong to this tree.
+                project_dir = (
+                    worktree_root
+                    if linked_worktree and directory == main_checkout
+                    else directory
+                )
                 break
     # Servers the user turned off for this project in Claude Code's /mcp.
     disabled = _str_list(project.get("disabledMcpServers"))
@@ -551,11 +553,15 @@ def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
     return found
 
 
-def _read_codex(workspace: Path | None, env: dict[str, str]) -> _Found:
+def _codex_config_path(env: dict[str, str]) -> Path:
     home = env.get("CODEX_HOME")
-    path = (Path(home).expanduser() if home else Path.home() / ".codex") / (
+    return (Path(home).expanduser() if home else Path.home() / ".codex") / (
         "config.toml"
     )
+
+
+def _read_codex(workspace: Path | None, env: dict[str, str]) -> _Found:
+    path = _codex_config_path(env)
     data = _load_toml(path)
     if not isinstance(data, dict):
         return []
@@ -625,7 +631,7 @@ def _cursor_variables(workspace: Path | None) -> dict[str, str]:
 
 
 def _read_cursor(workspace: Path | None, env: dict[str, str]) -> _Found:
-    path = Path.home() / ".cursor" / "mcp.json"
+    path = _cursor_config_path()
     data = _load_json(path)
     if not isinstance(data, dict):
         return []
@@ -634,6 +640,10 @@ def _read_cursor(workspace: Path | None, env: dict[str, str]) -> _Found:
         data.get("mcpServers"), env, variables=_cursor_variables(workspace)
     )
     return _wrap(servers, "cursor", f"Cursor ({shown})")
+
+
+def _cursor_config_path() -> Path:
+    return Path.home() / ".cursor" / "mcp.json"
 
 
 def _claude_desktop_config_path() -> Path:
@@ -673,12 +683,18 @@ CLIENTS: dict[str, Callable[[Path | None, dict[str, str]], _Found]] = {
 
 
 # the executable or package, optionally versioned; not e.g. a "...-server-data" dir
-_GPTME_SERVER_RE = re.compile(r"gptme-mcp-server(\.exe|\.cmd)?((@|==|>=).*)?")
+_GPTME_SERVER_RE = re.compile(r"gptme-mcp-server(?i:\.exe|\.cmd)?((@|==|>=).*)?")
+
+
+def _executable_name(command: str) -> str:
+    """Basename without a Windows executable suffix, regardless of suffix case."""
+    name = Path(command).name
+    return name[:-4] if name.lower().endswith((".exe", ".cmd")) else name
 
 
 def _is_gptme_server(server: MCPServerConfig) -> bool:
     """True for gptme's own MCP server, which must not be imported into gptme."""
-    tokens = [Path(t).name for t in (server.command, *server.args) if t]
+    tokens = [_executable_name(t) for t in (server.command, *server.args) if t]
     if any(_GPTME_SERVER_RE.fullmatch(t) for t in tokens):
         return True
     # `gptme-util mcp serve`, possibly behind uvx/pipx/etc.
@@ -856,7 +872,24 @@ def loaded_project_import(config: Config, name: str) -> ImportedServer | None:
 # Names loaded from another client's config this process. Their args/env hold
 # values expanded from the environment (possibly credentials), so anything that
 # shows server details must hide them even after the server joins config.mcp.
+# Keep the name-keyed view for approval and arg hiding; source labels use the
+# identity-keyed view below so a later same-name definition in another config
+# is not credited to an earlier import.
 _loaded_from_import: dict[str, str] = {}
+
+# Imported owning entries by identity. Weak references release a replaced
+# config while the identity check still keeps a reused id from inheriting it.
+_loaded_import_entries: dict[
+    int, tuple[weakref.ReferenceType[MCPServerConfig], str]
+] = {}
+
+
+def _forget_loaded_import(
+    key: int, ref: weakref.ReferenceType[MCPServerConfig]
+) -> None:
+    entry = _loaded_import_entries.get(key)
+    if entry is not None and entry[0] is ref:
+        _loaded_import_entries.pop(key, None)
 
 
 def mark_loaded(
@@ -867,6 +900,13 @@ def mark_loaded(
     server_config: MCPServerConfig | None = None,
 ) -> None:
     _loaded_from_import[name] = source
+    if server_config is not None:
+        key = id(server_config)
+
+        def forget(ref: weakref.ReferenceType[MCPServerConfig]) -> None:
+            _forget_loaded_import(key, ref)
+
+        _loaded_import_entries[key] = (weakref.ref(server_config, forget), source)
     if (
         project_import is not None
         and project_import.project_entry is not None
@@ -884,6 +924,17 @@ def was_imported(name: str) -> bool:
 def imported_source(name: str) -> str | None:
     """Where a server loaded this process was imported from, if it was."""
     return _loaded_from_import.get(name)
+
+
+def loaded_import_source(server: MCPServerConfig) -> str | None:
+    """Source for this exact entry, if it is the one a load imported."""
+    entry = _loaded_import_entries.get(id(server))
+    if entry is not None and entry[0]() is server:
+        return entry[1]
+    retained = _loaded_project_imports.get(id(server))
+    if retained is not None and retained[0] is server:
+        return retained[1].source
+    return None
 
 
 # the bounded scheme keeps matching linear on long server-supplied messages
@@ -1382,7 +1433,7 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
         if imported is None:
             return None
         server, source = imported.config, imported.source
-    elif loaded := _loaded_from_import.get(name):
+    elif loaded := loaded_import_source(server):
         source = loaded
         if session_changes(server)[1]:
             source += ", changed by an earlier load override"

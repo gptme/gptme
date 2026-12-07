@@ -1190,6 +1190,15 @@ def _save_revoked_acp_reply(
     reading the log by position takes it as that prompt's answer. Insert it
     directly after its prompt instead, and drop it if the prompt was deleted.
     """
+    if any(
+        m.role == "user"
+        and (m.metadata or {}).get("acp_prompt_id") == prompt_id
+        and (m.metadata or {}).get("acp_prompt_deleted")
+        for m in manager.full_log
+    ):
+        logger.info("Dropping reply to explicitly deleted ACP prompt %s", prompt_id)
+        manager.write()
+        return
     messages = list(manager.log.messages)
     prompt_index = next(
         (
@@ -1199,29 +1208,76 @@ def _save_revoked_acp_reply(
         ),
         None,
     )
-    if prompt_index is None:
-        logger.info("Dropping reply to deleted ACP prompt %s", prompt_id)
-        manager.write()
-        return
-    if not any(m.role == "user" for m in messages[prompt_index + 1 :]):
+    if prompt_index is not None and not any(
+        m.role == "user" for m in messages[prompt_index + 1 :]
+    ):
         _append_and_notify(manager, session, msg)
         manager.write()
         return
-    prompt_key = _acp_prompt_key(messages[prompt_index])
+    # A compaction can summarise the prompt out of the view while another
+    # copy still holds it untagged. Its ID is ``<key>#<ordinal>``. The ordinal
+    # is local to the view, so it cannot identify an occurrence in full history.
+    prompt_key = (
+        _acp_prompt_key(messages[prompt_index])
+        if prompt_index is not None
+        else prompt_id.rpartition("#")[0]
+    )
 
-    def is_prompt(m: Message) -> bool:
-        # Prompt IDs are copied to other logs, but a copy can still hold this
-        # prompt untagged (ambiguous duplicates, or a reply already using the
-        # ID): match it there by the timestamp+content key its ID came from.
-        if m.role != "user":
-            return False
-        stored = (m.metadata or {}).get("acp_prompt_id")
-        if stored:
-            return stored == prompt_id
-        return _acp_prompt_key(m) == prompt_key
+    def inserted(copy: list[Message]) -> list[Message]:
+        # Prefer persisted identity; fall back only to a unique key match in
+        # this copy. Never guess between identical imported prompts or append
+        # a reply to a view that no longer contains its question.
+        tagged = [
+            i
+            for i, m in enumerate(copy)
+            if m.role == "user" and (m.metadata or {}).get("acp_prompt_id") == prompt_id
+        ]
+        matches = tagged or [
+            i for i, m in enumerate(copy) if _is_acp_prompt(m, prompt_id, prompt_key)
+        ]
+        if len(matches) != 1:
+            return copy
+        prompt_index = matches[0]
+        prompt = copy[prompt_index]
+        if not (prompt.metadata or {}).get("acp_prompt_id"):
+            # Keep the reply resolvable when IDs are next assigned on full
+            # history: otherwise its own tag reserves this prompt's old ID.
+            copy[prompt_index] = replace(
+                prompt, metadata={**(prompt.metadata or {}), "acp_prompt_id": prompt_id}
+            )
+        index = prompt_index + 1
+        return copy[:index] + [msg] + copy[index:]
 
-    manager.insert_after(is_prompt, msg)
-    insert_at = prompt_index + 1
+    if not manager.map_logs(inserted):
+        logger.info("Dropping reply to missing or ambiguous ACP prompt %s", prompt_id)
+        manager.write()
+        return
+    from ..logmanager import eventlog
+
+    manager._write_event_log(
+        eventlog.EVENT_MESSAGE_EDIT,
+        messages=manager._branches[manager.current_branch].messages,
+    )
+    _emit_conversation_edited(
+        manager,
+        session,
+        prompt_index + 1 if prompt_index is not None else len(messages),
+    )
+
+
+def _is_acp_prompt(m: Message, prompt_id: str, prompt_key: str) -> bool:
+    """Whether ``m`` is the prompt ``prompt_id``, tagged or untagged by ``prompt_key``."""
+    if m.role != "user":
+        return False
+    stored = (m.metadata or {}).get("acp_prompt_id")
+    if stored:
+        return stored == prompt_id
+    return _acp_prompt_key(m) == prompt_key
+
+
+def _emit_conversation_edited(
+    manager: LogManager, session: ConversationSession, insert_at: int
+) -> None:
     if session.conversation_id is None:
         raise ValueError("Server sessions must have conversation_id")
     log_dict = manager.to_dict(branches=True)
@@ -1315,10 +1371,15 @@ async def _acp_step(
             ``session.generating`` or emit ``step_complete`` for that epoch.
             If None, falls back to sampling ``session.step_seq`` at entry.
     """
-    from ..hooks import current_conversation_id, current_session_id
+    from ..hooks import (
+        current_conversation_id,
+        current_server_branch,
+        current_session_id,
+    )
 
     conversation_token = current_conversation_id.set(conversation_id)
     session_token = current_session_id.set(session.id)
+    branch_token = current_server_branch.set("main")
     my_step_seq = step_seq if step_seq is not None else session.step_seq
 
     try:
@@ -1598,37 +1659,43 @@ async def _acp_step(
                     session.acp_send_history = False
                     final_msg = msg
 
-            if post_msgs := trigger_hook(
-                HookType.TURN_POST,
-                manager=manager,
-            ):
-                for hook_msg in post_msgs:
+            # Hooks can run long enough for an interrupt to replace this step.
+            # Run them outside the locks, but still check ownership at each write.
+            for hook_msg in trigger_hook(HookType.TURN_POST, manager=manager):
+                with (
+                    SessionManager.conversation_lock(conversation_id),
+                    session.step_lock,
+                ):
+                    if session.step_seq != my_step_seq:
+                        return
                     _append_and_notify(manager, session, hook_msg)
 
-            manager.write(sync=True)
+            with SessionManager.conversation_lock(conversation_id), session.step_lock:
+                if session.step_seq != my_step_seq:
+                    return
+                manager.write(sync=True)
 
-            if final_msg is None:
-                # Should not happen: pending_user_messages was non-empty above, but
-                # guard explicitly instead of using assert (disabled by python -O).
-                logger.warning(
-                    "ACP step produced no final message for conversation %s",
-                    conversation_id,
-                )
-                no_msg_event: ErrorEvent = {
-                    "type": "error",
-                    "error": "ACP step completed but produced no assistant message",
-                }
-                SessionManager.add_event(conversation_id, no_msg_event)
-            else:
-                SessionManager.add_event(
-                    conversation_id,
-                    {
-                        "type": "generation_complete",
-                        "message": msg2dict(
-                            final_msg, manager.workspace, manager.logdir
-                        ),
-                    },
-                )
+                if final_msg is None:
+                    # Guard explicitly rather than relying on assert under python -O.
+                    logger.warning(
+                        "ACP step produced no final message for conversation %s",
+                        conversation_id,
+                    )
+                    no_msg_event: ErrorEvent = {
+                        "type": "error",
+                        "error": "ACP step completed but produced no assistant message",
+                    }
+                    SessionManager.add_event(conversation_id, no_msg_event)
+                else:
+                    SessionManager.add_event(
+                        conversation_id,
+                        {
+                            "type": "generation_complete",
+                            "message": msg2dict(
+                                final_msg, manager.workspace, manager.logdir
+                            ),
+                        },
+                    )
 
             # Auto-generate display name AFTER signaling generation_complete,
             # so the event isn't blocked by a potentially slow LLM call.
@@ -1666,6 +1733,7 @@ async def _acp_step(
     finally:
         current_conversation_id.reset(conversation_token)
         current_session_id.reset(session_token)
+        current_server_branch.reset(branch_token)
 
 
 def _start_acp_step_thread(
@@ -2624,10 +2692,15 @@ def start_tool_execution(
     @trace_function("api_v2.execute_tool", attributes={"component": "api_v2"})
     def execute_tool_thread() -> None:
         # Set context vars for hook-based confirmation
-        from ..hooks import current_conversation_id, current_session_id
+        from ..hooks import (
+            current_conversation_id,
+            current_server_branch,
+            current_session_id,
+        )
 
         current_conversation_id.set(conversation_id)
         current_session_id.set(session.id)
+        current_server_branch.set(branch)
 
         # Enforce the session's URL-host allowlist in this execution context.
         # Tools run on this thread, not the step thread, so the ContextVar
@@ -3286,10 +3359,15 @@ def _start_step_thread(
         # Set conversation/session context vars so hooks triggered during
         # LLM generation (TURN_PRE, STEP_PRE, TURN_POST, etc.) can identify
         # which conversation they're operating on.
-        from ..hooks import current_conversation_id, current_session_id
+        from ..hooks import (
+            current_conversation_id,
+            current_server_branch,
+            current_session_id,
+        )
 
         current_conversation_id.set(conversation_id)
         current_session_id.set(session.id)
+        current_server_branch.set(branch)
         try:
             step(
                 conversation_id=conversation_id,
