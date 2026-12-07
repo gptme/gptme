@@ -8760,6 +8760,14 @@ container; gptme does not do that by default, so normal CLI and unsandboxed
 server behavior keeps the server user's access to logs, config, server state,
 and installed code.
 
+``GPTME_SANDBOX`` does not close this either. The ``bwrap`` and ``firejail``
+backends confine only shell commands, which then cannot see the nonce or the
+saved record. File tools such as ``save``, ``append``, ``patch``, and ``read``
+still run inside the gptme process with the server user's access and accept
+absolute paths by default; so does the Python tool under those backends. Any
+of them can forge the record. The ``docker`` and ``wasmtime`` backends
+confine only Python and leave shell commands on the host.
+
 What actually keeps you safe
 ----------------------------
 
@@ -10834,6 +10842,9 @@ Host-header validation as defense in depth.
   a filesystem sandbox or container for tool processes. gptme does not enable
   that by default, so normal CLI and unsandboxed server behavior keeps the
   server user's access to logs, config, server state, and installed code.
+  ``GPTME_SANDBOX`` does not close it: no backend confines file tools such as
+  ``save``, ``append``, ``patch``, and ``read``, which run inside the server
+  process (see :doc:`security`).
 
 .. _server:workspace-patch:
 
@@ -21834,7 +21845,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 325,871 source lines · 466,555 test lines · generated 2026-12-07T14:35:09+00:00
+Profile: **monorepo** · 325,878 source lines · 466,558 test lines · generated 2026-12-07T15:38:55+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21891,14 +21902,14 @@ Counts exclude prose and configuration files.
 | Tools | 62,303 | 0 | 0% | 2026-12-07 |
 | Web UI | 53,736 | 49,195 | 48% | 2026-12-07 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
-| Server | 25,904 | 0 | 0% | 2026-12-07 |
+| Server | 25,911 | 0 | 0% | 2026-12-07 |
 | LLM | 16,867 | 0 | 0% | 2026-12-07 |
 | scripts | 9,166 | 0 | 0% | 2026-12-02 |
 | Desktop | 3,341 | 267 | 7% | 2026-12-07 |
 | site | 3,238 | 130 | 4% | 2026-12-01 |
 | docs | 475 | 0 | 0% | 2026-12-07 |
 | .github | 88 | 0 | 0% | 2026-12-05 |
-| Tests | 0 | 405,619 | 100% | 2026-12-07 |
+| Tests | 0 | 405,622 | 100% | 2026-12-07 |
 
 # Trend (weekly git samples)
 
@@ -21911,7 +21922,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | ce0a488e6b | 325,871 | 466,555 | `gptme/tui/app.py` (5,905) |
+| 2026-W50 | 9b33b871c7 | 325,878 | 466,558 | `gptme/tui/app.py` (5,905) |
 
 
    :parser: myst_parser.parsers.docutils_

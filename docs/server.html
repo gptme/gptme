@@ -1022,7 +1022,10 @@ the same user: that tool can read the conversation nonce, forge the record,
 or rewrite the installed gptme code. Closing this requires a separate user or
 a filesystem sandbox or container for tool processes. gptme does not enable
 that by default, so normal CLI and unsandboxed server behavior keeps the
-server user’s access to logs, config, server state, and installed code.</p></li>
+server user’s access to logs, config, server state, and installed code.
+<code class="docutils literal notranslate"><span class="pre">GPTME_SANDBOX</span></code> does not close it: no backend confines file tools such as
+<code class="docutils literal notranslate"><span class="pre">save</span></code>, <code class="docutils literal notranslate"><span class="pre">append</span></code>, <code class="docutils literal notranslate"><span class="pre">patch</span></code>, and <code class="docutils literal notranslate"><span class="pre">read</span></code>, which run inside the server
+process (see <a class="reference internal" href="security.html"><span class="doc">Security</span></a>).</p></li>
 </ul>
 </section>
 <section id="workspace-patch-semantics">

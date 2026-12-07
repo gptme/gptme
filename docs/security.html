@@ -745,6 +745,13 @@ acting tool, run tools under a separate user or a filesystem sandbox or
 container; gptme does not do that by default, so normal CLI and unsandboxed
 server behavior keeps the server user’s access to logs, config, server state,
 and installed code.</p>
+<p><code class="docutils literal notranslate"><span class="pre">GPTME_SANDBOX</span></code> does not close this either. The <code class="docutils literal notranslate"><span class="pre">bwrap</span></code> and <code class="docutils literal notranslate"><span class="pre">firejail</span></code>
+backends confine only shell commands, which then cannot see the nonce or the
+saved record. File tools such as <code class="docutils literal notranslate"><span class="pre">save</span></code>, <code class="docutils literal notranslate"><span class="pre">append</span></code>, <code class="docutils literal notranslate"><span class="pre">patch</span></code>, and <code class="docutils literal notranslate"><span class="pre">read</span></code>
+still run inside the gptme process with the server user’s access and accept
+absolute paths by default; so does the Python tool under those backends. Any
+of them can forge the record. The <code class="docutils literal notranslate"><span class="pre">docker</span></code> and <code class="docutils literal notranslate"><span class="pre">wasmtime</span></code> backends
+confine only Python and leave shell commands on the host.</p>
 </section>
 </section>
 <section id="what-actually-keeps-you-safe">
