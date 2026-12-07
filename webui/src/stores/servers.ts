@@ -522,6 +522,10 @@ export function findOrCreateServerByUrl(
   const existing = registry.servers.find((s) => normalizeUrl(s.baseUrl) === normalized);
 
   if (existing) {
+    // A URL fragment is an explicit choice too, even without an auth token.
+    if (isImplicitLocalServer(existing)) {
+      updateServer(existing.id, { isPreset: false });
+    }
     // Update auth if provided
     if (defaults?.authToken !== undefined || defaults?.sseToken !== undefined) {
       updateServer(existing.id, {

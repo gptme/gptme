@@ -9,6 +9,7 @@ import {
   migrateTauriOriginPreset,
   retargetPresetLocalToBundledOrigin,
   addServer,
+  findOrCreateServerByUrl,
   getConnectedServers,
   disconnectServer,
   removeServer,
@@ -415,6 +416,21 @@ describe('implicit Local preset', () => {
     expect(serverRegistry$.get().servers).toEqual([server]);
     expect(getConnectedServers()).toEqual([server]);
   });
+
+  it.each([undefined, { authToken: null, useAuthToken: false }])(
+    'is claimed when explicitly registered by URL (defaults=%p)',
+    (defaults) => {
+      mockIsEmbeddedMode = true;
+
+      const server = findOrCreateServerByUrl(explicit.baseUrl, defaults);
+      const cloud = addServer({ ...explicit, name: 'Cloud', baseUrl: 'https://a.example.com' });
+      serverRegistry$.activeServerId.set(cloud.id);
+      serverRegistry$.connectedServerIds.set(['local', cloud.id]);
+
+      expect(server).toMatchObject({ id: 'local', isPreset: false });
+      expect(getConnectedServers()).toEqual([server, cloud]);
+    }
+  );
 
   it.each([
     ['disconnecting', disconnectServer],
