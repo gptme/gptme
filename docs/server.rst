@@ -410,6 +410,9 @@ Host-header validation as defense in depth.
   a filesystem sandbox or container for tool processes. gptme does not enable
   that by default, so normal CLI and unsandboxed server behavior keeps the
   server user's access to logs, config, server state, and installed code.
+  ``GPTME_SANDBOX`` does not close it: no backend confines file tools such as
+  ``save``, ``append``, ``patch``, and ``read``, which run inside the server
+  process (see :doc:`security`).
 
 .. _server:workspace-patch:
 

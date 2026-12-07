@@ -22,6 +22,13 @@ filesystem sandbox or container. gptme does not enable that by default, so
 normal CLI and unsandboxed server tools keep the server user's access to the
 conversation logs, config, this server state, and the installed server code.
 
+``GPTME_SANDBOX`` does not close this residual. The ``bwrap``/``firejail`` backends
+wrap only the shell subprocess, which then cannot see the logdir nonce or this
+record. File tools such as ``save``, ``append``, ``patch``, and ``read`` run in
+the server process and accept absolute paths by default; so does the Python
+tool under those backends. The ``docker``/``wasmtime`` backends wrap only
+Python.
+
 The record is read at every decision point instead of being cached on a
 session, so a session recreated after a restart, or a sibling session, sees the
 same policy, and a revocation is effective for the next tool that has not
