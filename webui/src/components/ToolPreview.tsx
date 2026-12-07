@@ -8,7 +8,9 @@ import { detectToolLanguage } from '@/utils/highlightUtils';
 export function ToolPreview({ toolUse }: { toolUse: ToolUse }) {
   const [expanded, setExpanded] = useState(false);
   const [wrap, setWrap] = useState(true);
+  const [showRaw, setShowRaw] = useState(false);
   const id = useId();
+  const rawId = useId();
   const kwargs = toolUse.kwargs;
   const shell = toolUse.tool === 'shell';
   const command = shell && typeof kwargs?.command === 'string' ? kwargs.command : null;
@@ -58,16 +60,29 @@ export function ToolPreview({ toolUse }: { toolUse: ToolUse }) {
           </div>
         </>
       )}
+      {/* A button, not <details>: the enclosing tool block is the message's only
+          disclosure, and a nested <details> breaks that collapse contract. */}
       {kwargs && (
-        <details>
-          <summary className="cursor-pointer text-xs text-muted-foreground">Raw arguments</summary>
-          <CodeDisplay
-            code={JSON.stringify(kwargs, null, 2)}
-            language="json"
-            showLineNumbers={false}
-            copyLabel="Copy raw arguments"
-          />
-        </details>
+        <div>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-auto px-0 py-0 text-xs text-muted-foreground"
+            aria-expanded={showRaw}
+            aria-controls={rawId}
+            onClick={() => setShowRaw(!showRaw)}
+          >
+            Raw arguments
+          </Button>
+          <div id={rawId} data-raw-arguments="" hidden={!showRaw}>
+            <CodeDisplay
+              code={JSON.stringify(kwargs, null, 2)}
+              language="json"
+              showLineNumbers={false}
+              copyLabel="Copy raw arguments"
+            />
+          </div>
+        </div>
       )}
     </div>
   );

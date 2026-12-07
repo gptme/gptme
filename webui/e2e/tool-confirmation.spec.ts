@@ -407,8 +407,8 @@ test('native shell preview preserves heredocs, wraps long lines, and exposes raw
   await expect(preview.locator('pre').first()).toHaveCSS('white-space', 'pre');
   await preview.getByRole('checkbox', { name: 'Wrap lines' }).check();
   await expect(preview.locator('pre').first()).toHaveCSS('white-space', 'pre-wrap');
-  await preview.getByText('Raw arguments', { exact: true }).click();
-  await expect(preview.locator('details pre')).toBeVisible();
+  await preview.getByRole('button', { name: 'Raw arguments', exact: true }).click();
+  await expect(preview.locator('[data-raw-arguments] pre')).toBeVisible();
   let approvals = 0;
   await page.route(`**/api/v2/conversations/${CONV_ID}/tool/confirm`, (route) => {
     approvals += 1;

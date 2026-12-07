@@ -17,7 +17,17 @@ it('renders multiline and heredoc commands verbatim, highlighted and safely esca
   expect(container.querySelector('script')).toBeNull();
   expect(container.querySelector('code .hljs-string')).not.toBeNull();
   expect(screen.queryByText('Background')).not.toBeInTheDocument();
-  expect(screen.getByText('Raw arguments').closest('details')).not.toHaveAttribute('open');
+  // No nested <details>: the enclosing tool block must stay the only disclosure.
+  expect(container.querySelector('details')).toBeNull();
+  const raw = screen.getByRole('button', { name: 'Raw arguments' });
+  expect(raw).toHaveAttribute('aria-expanded', 'false');
+  expect(container.querySelector('[data-raw-arguments]')).not.toBeVisible();
+  fireEvent.click(raw);
+  expect(raw).toHaveAttribute('aria-expanded', 'true');
+  expect(container.querySelector('[data-raw-arguments]')).toBeVisible();
+  expect(container.querySelector('[data-raw-arguments] pre')?.textContent).toContain(
+    '"background"'
+  );
 });
 
 it('copies the exact command, expands long single lines and toggles visual wrapping only', async () => {
