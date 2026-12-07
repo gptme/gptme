@@ -22,9 +22,12 @@ pytest.importorskip(
 from gptme.server.external_sessions import (
     CLIExternalSessionProvider,
     ExternalSessionCatalogItem,
+    ExternalSessionScanError,
     _cli_has_transcript_command,
     _make_external_session_id,
     get_external_session_provider,
+    get_external_session_provider_status,
+    reset_external_session_provider_cache,
 )
 
 # ---------------------------------------------------------------------------
@@ -199,10 +202,12 @@ class TestCLIRunCli:
 class TestCLIDiscoverAndTranscript:
     """Tests for CLI JSON parsing edge cases."""
 
+    # A failed scan must raise, not return [] — an empty list is reserved for
+    # "discovery ran and found nothing" (gptme/gptme#5700).
     def test_discover_paths_invalid_json(self, monkeypatch):
         provider = CLIExternalSessionProvider()
         monkeypatch.setattr(provider, "_run_cli", lambda args, timeout=60: "not json")
-        with pytest.raises(RuntimeError, match="Invalid.*discovery"):
+        with pytest.raises(ExternalSessionScanError):
             provider._discover_paths(days=7)
 
     def test_discover_paths_missing_sessions_key(self, monkeypatch):
@@ -210,13 +215,13 @@ class TestCLIDiscoverAndTranscript:
         monkeypatch.setattr(
             provider, "_run_cli", lambda args, timeout=60: '{"other": []}'
         )
-        with pytest.raises(RuntimeError, match="Invalid.*discovery"):
+        with pytest.raises(ExternalSessionScanError):
             provider._discover_paths(days=7)
 
-    def test_discover_paths_empty_output(self, monkeypatch):
+    def test_discover_paths_cli_failure(self, monkeypatch):
         provider = CLIExternalSessionProvider()
         monkeypatch.setattr(provider, "_run_cli", lambda args, timeout=60: None)
-        with pytest.raises(RuntimeError, match="discovery failed"):
+        with pytest.raises(ExternalSessionScanError):
             provider._discover_paths(days=7)
 
     def test_discover_paths_allows_slow_heavy_host_scans(self, monkeypatch):
@@ -233,6 +238,24 @@ class TestCLIDiscoverAndTranscript:
         assert provider._discover_paths(days=1) == []
         assert calls[0][0][0] == "discover"
         assert calls[0][1] >= 300
+
+    def test_discover_paths_genuinely_empty(self, monkeypatch):
+        provider = CLIExternalSessionProvider()
+        monkeypatch.setattr(
+            provider, "_run_cli", lambda args, timeout=60: '{"sessions": []}'
+        )
+        assert provider._discover_paths(days=7) == []
+
+    def test_list_sessions_raises_when_no_transcript_readable(self, monkeypatch):
+        provider = CLIExternalSessionProvider()
+        monkeypatch.setattr(
+            provider,
+            "_discover_paths",
+            lambda days: [{"path": "/tmp/a.jsonl"}, {"path": "/tmp/b.jsonl"}],
+        )
+        monkeypatch.setattr(provider, "_read_transcript_cli", lambda path: None)
+        with pytest.raises(ExternalSessionScanError, match="none could be read"):
+            provider.list_sessions(limit=10, days=7)
 
     def test_read_transcript_cli_invalid_json(self, monkeypatch):
         provider = CLIExternalSessionProvider()
@@ -419,25 +442,140 @@ class TestListSessionsSorting:
 class TestGetProviderNeitherAvailable:
     """Test get_external_session_provider when neither Python nor CLI is available."""
 
+    @pytest.fixture(autouse=True)
+    def _reset_cache(self):
+        reset_external_session_provider_cache()
+        yield
+        reset_external_session_provider_cache()
+
+    @staticmethod
+    def _missing_package(monkeypatch, name: str = "gptme_sessions") -> None:
+        def _raise_import_error():
+            raise ModuleNotFoundError(f"No module named '{name}'", name=name)
+
+        monkeypatch.setattr(
+            "gptme.server.external_sessions.ExternalSessionProvider",
+            _raise_import_error,
+        )
+
     def test_returns_none(self, monkeypatch):
-        get_external_session_provider.cache_clear()
-        try:
+        self._missing_package(monkeypatch)
+        monkeypatch.setattr(
+            "gptme.server.external_sessions.shutil.which", lambda cmd: None
+        )
 
-            def _raise_import_error():
-                raise ImportError("no gptme_sessions")
+        assert get_external_session_provider() is None
+        status = get_external_session_provider_status()
+        assert status.reason == "not_installed"
+        error = status.unavailable_error()
+        assert error["code"] == "not_installed"
+        assert "gptme-sessions" in error["hint"]
 
-            monkeypatch.setattr(
-                "gptme.server.external_sessions.ExternalSessionProvider",
-                _raise_import_error,
+    def test_broken_dependency_reported_as_import_failed(self, monkeypatch):
+        """gptme_sessions present but `yaml` missing is not "not installed"."""
+        self._missing_package(monkeypatch, name="yaml")
+        monkeypatch.setattr(
+            "gptme.server.external_sessions.shutil.which", lambda cmd: None
+        )
+
+        status = get_external_session_provider_status()
+        assert status.provider is None
+        assert status.reason == "import_failed"
+        assert any("'yaml'" in d for d in status.diagnostics)
+
+    def test_broken_cli_reported_as_cli_broken(self, monkeypatch):
+        self._missing_package(monkeypatch)
+        monkeypatch.setattr(
+            "gptme.server.external_sessions.shutil.which",
+            lambda cmd: "/usr/bin/gptme-sessions",
+        )
+        stderr = (
+            "Traceback (most recent call last):\n"
+            "ModuleNotFoundError: No module named 'yaml'\n"
+        )
+        with patch(
+            "subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                args=[], returncode=1, stdout="", stderr=stderr
+            ),
+        ):
+            status = get_external_session_provider_status()
+        assert status.provider is None
+        assert status.reason == "cli_broken"
+        assert status.diagnostics[-1] == (
+            "gptme-sessions CLI cannot import module 'yaml'"
+        )
+
+    def test_outdated_cli_reported_as_cli_outdated(self, monkeypatch):
+        self._missing_package(monkeypatch)
+        monkeypatch.setattr(
+            "gptme.server.external_sessions.shutil.which",
+            lambda cmd: "/usr/bin/gptme-sessions",
+        )
+        with patch(
+            "subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                args=[],
+                returncode=2,
+                stdout="",
+                stderr="Usage: gptme-sessions\nError: No such command 'transcript'.",
+            ),
+        ):
+            status = get_external_session_provider_status()
+        assert status.reason == "cli_outdated"
+
+    def test_failed_detection_is_retried_after_ttl(self, monkeypatch):
+        """Installing gptme-sessions later is picked up without a restart."""
+        calls = {"n": 0}
+
+        def _raise_import_error():
+            calls["n"] += 1
+            raise ModuleNotFoundError(
+                "No module named 'gptme_sessions'", name="gptme_sessions"
             )
-            monkeypatch.setattr(
-                "gptme.server.external_sessions.shutil.which", lambda cmd: None
-            )
 
-            result = get_external_session_provider()
-            assert result is None
-        finally:
-            get_external_session_provider.cache_clear()
+        monkeypatch.setattr(
+            "gptme.server.external_sessions.ExternalSessionProvider",
+            _raise_import_error,
+        )
+        monkeypatch.setattr(
+            "gptme.server.external_sessions.shutil.which", lambda cmd: None
+        )
+        clock = {"t": 1000.0}
+        monkeypatch.setattr(
+            "gptme.server.external_sessions.time.monotonic", lambda: clock["t"]
+        )
+
+        assert get_external_session_provider() is None
+        assert get_external_session_provider() is None
+        assert calls["n"] == 1  # within TTL: cached
+
+        clock["t"] += 31
+        assert get_external_session_provider() is None
+        assert calls["n"] == 2  # TTL expired: re-probed
+
+        get_external_session_provider_status(refresh=True)
+        assert calls["n"] == 3  # explicit refresh bypasses the TTL
+
+    def test_successful_detection_is_cached(self, monkeypatch):
+        sentinel = object()
+        calls = {"n": 0}
+
+        def _provider():
+            calls["n"] += 1
+            return sentinel
+
+        monkeypatch.setattr(
+            "gptme.server.external_sessions.ExternalSessionProvider", _provider
+        )
+        clock = {"t": 1000.0}
+        monkeypatch.setattr(
+            "gptme.server.external_sessions.time.monotonic", lambda: clock["t"]
+        )
+        assert get_external_session_provider() is sentinel
+        clock["t"] += 3600
+        assert get_external_session_provider() is sentinel
+        assert calls["n"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -720,15 +858,20 @@ class TestProviderStatus:
 
         monkeypatch.setattr(builtins, "__import__", fake_import)
         monkeypatch.setattr(mod.shutil, "which", lambda _name: None)
-        mod.get_external_session_provider.cache_clear()
+        mod.reset_external_session_provider_cache()
         try:
             assert mod.get_external_session_provider() is None
             status = mod.get_external_session_provider_status()
-            assert status.status == "unavailable"
-            assert "yaml" in (status.reason or "")
-            assert "not found in PATH" in (status.reason or "")
+            assert status.to_dict() == {
+                "name": "gptme-sessions",
+                "status": "unavailable",
+                "mode": None,
+                "reason": "import_failed",
+            }
+            assert any("yaml" in diagnostic for diagnostic in status.diagnostics)
+            assert any("not found" in diagnostic for diagnostic in status.diagnostics)
         finally:
-            mod.get_external_session_provider.cache_clear()
+            mod.reset_external_session_provider_cache()
 
 
 @pytest.mark.parametrize("mode", ["python", "cli"])
@@ -776,7 +919,16 @@ def test_catalog_item_after_2000_unreadable_paths_is_reachable(mode, monkeypatch
 
 @pytest.mark.parametrize("mode", ["python", "cli"])
 def test_scan_reports_exhausted_path_budget(mode, monkeypatch):
+    from types import SimpleNamespace
+
     from gptme.server.external_sessions import ExternalSessionProvider
+
+    def transcript(path):
+        return {
+            "trajectory_path": str(path),
+            "session_id": str(path),
+            "harness": "codex",
+        }
 
     provider: ExternalSessionProvider | CLIExternalSessionProvider
     if mode == "python":
@@ -787,7 +939,9 @@ def test_scan_reports_exhausted_path_budget(mode, monkeypatch):
             lambda days: [Path(f"/synthetic/{i}") for i in range(3001)],
         )
         monkeypatch.setattr(provider, "_mtime", lambda p: 0)
-        provider._read_transcript = lambda p: None
+        provider._read_transcript = lambda p: SimpleNamespace(
+            to_dict=lambda: transcript(p)
+        )
     else:
         provider = CLIExternalSessionProvider()
         monkeypatch.setattr(
@@ -796,9 +950,9 @@ def test_scan_reports_exhausted_path_budget(mode, monkeypatch):
             lambda days: [{"path": f"/synthetic/{i}"} for i in range(3001)],
         )
         monkeypatch.setattr(provider, "_cli_mtime", lambda p: 0)
-        monkeypatch.setattr(provider, "_read_transcript_cli", lambda p: None)
+        monkeypatch.setattr(provider, "_read_transcript_cli", transcript)
     items = provider.list_sessions(limit=1000)
-    assert items == []
+    assert len(items) == 1000
     assert items.truncated is True
 
 

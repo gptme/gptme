@@ -17,7 +17,7 @@ pytest.importorskip(
     "flask", reason="flask not installed, install server extras (-E server)"
 )
 
-from gptme.server.external_sessions import ProviderStatus
+from gptme.server.external_sessions import ExternalSessionProviderStatus
 from gptme.server.session_catalog import (
     UNKNOWN,
     AttributionConfig,
@@ -268,12 +268,14 @@ def test_endpoint_distinguishes_missing_provider_from_empty_history(
     _use_provider(monkeypatch, None)
     monkeypatch.setattr(
         "gptme.server.api_v2.get_external_session_provider_status",
-        lambda: ProviderStatus("unavailable", None, "python import failed: yaml"),
+        lambda: ExternalSessionProviderStatus(
+            None, reason="import_failed", diagnostics=["missing module 'yaml'"]
+        ),
     )
     data = client.get("/api/v2/session-catalog?kind=external").get_json()
     assert data["total"] == 0
     assert data["providers"][0]["status"] == "unavailable"
-    assert "yaml" in data["providers"][0]["reason"]
+    assert data["providers"][0]["reason"] == "import_failed"
 
     _use_provider(monkeypatch, _FakeProvider(fail=True))
     data = client.get("/api/v2/session-catalog?kind=external").get_json()
@@ -328,8 +330,8 @@ def test_existing_external_routes_handle_cli_discovery_failure(
         response = client.post(
             "/api/v2/external-sessions/test-id/steer", json={"message": "hello"}
         )
-    assert response.status_code == 503
-    assert response.get_json() == {"error": "external session discovery failed"}
+    assert response.status_code == 500
+    assert response.get_json()["error"]["code"] == "scan_failed"
 
 
 class _Clock:
@@ -621,7 +623,7 @@ def test_endpoint_provider_shape_is_stable(client: FlaskClient, monkeypatch, sta
     )
     monkeypatch.setattr(
         "gptme.server.api_v2.get_external_session_provider_status",
-        lambda: ProviderStatus("unavailable", None, "not installed"),
+        lambda: ExternalSessionProviderStatus(None, reason="not_installed"),
     )
     provider = client.get("/api/v2/session-catalog").get_json()["providers"][0]
     assert provider["status"] == state
