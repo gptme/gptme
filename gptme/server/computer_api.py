@@ -29,9 +29,12 @@ import platform
 import shutil
 import tempfile
 from pathlib import Path
+from typing import cast
 
 import flask
 
+from ..tools import computer_transport
+from ._macos_permissions import Permission, bundled_app_name, permission_state
 from .auth import require_auth
 from .openapi_docs import ComputerStatusResponse, ErrorResponse, api_doc
 
@@ -108,29 +111,32 @@ def _linux_unavailable_hint() -> str:
     )
 
 
-def _screenshot_available() -> bool:
-    """Return True when a screenshot transport is available on this machine."""
-    from ..tools.computer_transport import NativeComputerTransport, get_transport
-
-    transport = get_transport()
-    if transport is None:
-        return _native_screenshot_available()
-
-    if isinstance(transport, NativeComputerTransport):
-        return _native_screenshot_available()
-
-    return True
+def _screenshot_available(
+    transport: computer_transport.ComputerTransport | None,
+) -> bool:
+    """Return True when the selected transport can attempt capture."""
+    return not _is_native_transport(transport) or _native_screenshot_available()
 
 
-def _take_screenshot() -> Path:
+def _is_native_transport(
+    transport: computer_transport.ComputerTransport | None,
+) -> bool:
+    return transport is None or isinstance(
+        transport, computer_transport.NativeComputerTransport
+    )
+
+
+def _local_permission_request() -> bool:
+    return flask.request.remote_addr in ("127.0.0.1", "::1")
+
+
+def _take_screenshot(transport: computer_transport.ComputerTransport | None) -> Path:
     """Take a screenshot and return the path to the saved image file.
 
     Raises RuntimeError when the screenshot fails.
     """
-    from ..tools.computer_transport import get_transport
     from ..tools.screenshot import screenshot as take_native_screenshot
 
-    transport = get_transport()
     if transport is None:
         path = take_native_screenshot()
     else:
@@ -147,7 +153,8 @@ def _take_screenshot() -> Path:
     summary="Take screenshot",
     description=(
         "Take a screenshot of the current desktop and return it as a JPEG "
-        "(`image/jpeg`). 503 when no display backend is available."
+        "(`image/jpeg`). 503 when no display backend is available or "
+        "macOS Screen Recording permission is denied."
     ),
     responses={
         200: ["image/jpeg", "image/png"],
@@ -156,11 +163,11 @@ def _take_screenshot() -> Path:
     },
     tags=["computer"],
 )
-def screenshot():
+def screenshot() -> flask.Response | tuple[flask.Response, int]:
     """Take a screenshot of the current desktop and return it as a JPEG image.
 
-    Returns 503 when no display backend is available.  Returns 500 on
-    screenshot failure.  On success, returns the JPEG image with
+    Returns 503 when no display backend is available or Screen Recording is
+    denied. Returns 500 on screenshot failure. On success, returns the image with
     ``Content-Type: image/jpeg``.
 
     Query parameters
@@ -170,8 +177,9 @@ def screenshot():
         images with faster polling.
     """
     try:
-        if not _screenshot_available():
-            system = platform.system()
+        transport = computer_transport.get_transport()
+        system = platform.system()
+        if not _screenshot_available(transport):
             if system == "Linux":
                 hint = _linux_unavailable_hint()
             elif system == "Darwin":
@@ -183,6 +191,14 @@ def screenshot():
                 status=503,
                 content_type="application/json",
             )
+        if (
+            system == "Darwin"
+            and _is_native_transport(transport)
+            and permission_state("screen_recording") == "denied"
+        ):
+            return flask.jsonify(
+                error="Enable Screen Recording on the Mac running gptme-server"
+            ), 503
 
         quality_raw = flask.request.args.get("quality", "80")
         try:
@@ -190,7 +206,7 @@ def screenshot():
         except ValueError:
             quality = 80
 
-        path = _take_screenshot()
+        path = _take_screenshot(transport)
         temp_paths = [path]
 
         try:
@@ -259,19 +275,23 @@ def screenshot():
     responses={200: ComputerStatusResponse},
     tags=["computer"],
 )
-def status():
+def status() -> flask.Response:
     """Return a JSON object describing what computer-use backends are available.
 
     Response fields
     ---------------
     screenshot_available : bool
-        True when taking a screenshot will succeed.
+        Whether a configured backend is available and Screen Recording is not
+        known to be denied. Capture can still fail.
     system : str
         Platform name (Linux / Darwin / Windows).
     display : str | null
         Value of ``$DISPLAY`` on Linux, null elsewhere.
     backends : dict
-        Availability of each backend tool (xdotool, scrot, cliclick, etc.).
+        Installed backend tools (xdotool, scrot, cliclick, etc.).
+    macos_permissions : dict, optional
+        Preflight states for the serving process on macOS, with app and request
+        context. A remote transport does not use these host permissions.
     """
     system = platform.system()
     display = os.environ.get("DISPLAY") if system == "Linux" else None
@@ -305,8 +325,25 @@ def status():
         backends["playwright"] = False
 
     screenshot_error = None
+    macos_permissions = None
     try:
-        screenshot_available = _screenshot_available()
+        transport = computer_transport.get_transport()
+        screenshot_available = _screenshot_available(transport)
+        if system == "Darwin":
+            native = _is_native_transport(transport)
+            screen_recording = (
+                permission_state("screen_recording") if native else "not_applicable"
+            )
+            macos_permissions = {
+                "screen_recording": screen_recording,
+                "accessibility": permission_state("accessibility")
+                if native
+                else "not_applicable",
+                "app": bundled_app_name() if native else None,
+                "can_request": native and _local_permission_request(),
+            }
+            if screen_recording == "denied":
+                screenshot_available = False
     except Exception as exc:
         logger.exception("Screenshot availability check failed")
         screenshot_available = False
@@ -320,9 +357,38 @@ def status():
     }
     if screenshot_error is not None:
         payload["screenshot_error"] = screenshot_error
+    if macos_permissions is not None:
+        payload["macos_permissions"] = macos_permissions
 
     return flask.Response(
         response=flask.json.dumps(payload),
         status=200,
         content_type="application/json",
+        headers={"Cache-Control": "no-store"},
     )
+
+
+@computer_api.post("/api/v2/computer/permissions/<permission>")
+@require_auth
+@api_doc(
+    summary="Request a macOS computer permission",
+    description="Ask macOS for a native computer permission from a local client.",
+    tags=["computer"],
+)
+def request_permission(permission: str) -> flask.Response | tuple[flask.Response, int]:
+    if permission not in ("screen_recording", "accessibility"):
+        return flask.jsonify(error="Unknown computer permission"), 404
+    if not flask.request.is_json:
+        return flask.jsonify(error="Expected a JSON request"), 415
+    if not _local_permission_request():
+        return flask.jsonify(
+            error="Request permission on the Mac running gptme-server"
+        ), 403
+    if platform.system() != "Darwin" or not _is_native_transport(
+        computer_transport.get_transport()
+    ):
+        return flask.jsonify(
+            error="macOS permission does not apply to this backend"
+        ), 409
+    state = permission_state(cast(Permission, permission), request=True)
+    return flask.jsonify(state=state)

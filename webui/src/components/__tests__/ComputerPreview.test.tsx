@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { buildVncUrl, ComputerPreview } from '../ComputerPreview';
 
@@ -81,6 +81,78 @@ describe('ComputerPreview', () => {
       expect(screen.getByText('xdotool')).toBeInTheDocument();
       expect(screen.getByText('scrot')).toBeInTheDocument();
     });
+  });
+
+  it('shows installed tools separately, requests permission on click, and captures without Accessibility', async () => {
+    const user = userEvent.setup();
+    const permissions = {
+      screen_recording: 'denied',
+      accessibility: 'denied',
+      app: 'gptme',
+      can_request: true,
+    };
+    const fetch = jest.fn().mockImplementation(async (url: string) => {
+      if (url.endsWith('/status')) {
+        return {
+          ok: true,
+          json: async () => ({
+            system: 'Darwin',
+            screenshot_available: permissions.screen_recording === 'allowed',
+            display: null,
+            backends: { screencapture: true, osascript: true },
+            macos_permissions: { ...permissions },
+          }),
+        };
+      }
+      if (url.endsWith('/permissions/screen_recording')) {
+        permissions.screen_recording = 'allowed';
+        return { ok: true, json: async () => ({ state: 'allowed' }) };
+      }
+      return { ok: true, blob: async () => new Blob(['png']) };
+    });
+    global.fetch = fetch;
+    render(<ComputerPreview />);
+
+    expect(await screen.findByText('Installed tools')).toBeInTheDocument();
+    expect(screen.getByText('screencapture')).toBeInTheDocument();
+    expect(screen.getAllByText('Permission needed')).toHaveLength(2);
+    expect(screen.getByText(/relevant permission for gptme/i)).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: /start live preview/i })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Request Screen Recording' }));
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringMatching(/\/permissions\/screen_recording$/),
+      expect.objectContaining({ method: 'POST' })
+    );
+    const start = await screen.findByRole('button', { name: /start live preview/i });
+    expect(screen.getAllByText('Permission needed')).toHaveLength(1);
+    expect(fetch.mock.calls.some(([url]) => url.includes('/screenshot'))).toBe(false);
+    await user.click(start);
+    expect(await screen.findByRole('img', { name: /desktop screenshot/i })).toBeInTheDocument();
+
+    permissions.screen_recording = 'denied';
+    fireEvent.focus(window);
+    expect(await screen.findByText(/enable screen recording to start/i)).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: /desktop screenshot/i })).toBeNull();
+  });
+
+  it('requires an explicit start with an older macOS server that cannot check permission', async () => {
+    const fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        system: 'Darwin',
+        screenshot_available: true,
+        display: null,
+        backends: { screencapture: true },
+      }),
+    });
+    global.fetch = fetch;
+    render(<ComputerPreview />);
+
+    expect(await screen.findByRole('button', { name: /start live preview/i })).toBeInTheDocument();
+    expect(screen.getAllByText('Unknown')).toHaveLength(2);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('switches to VNC iframe when VNC button is clicked', async () => {
