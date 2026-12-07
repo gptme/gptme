@@ -300,20 +300,27 @@ describe('UnifiedSidebar external sessions capability gate', () => {
     expect(mockGetSessionCatalog).not.toHaveBeenCalled();
   });
 
-  it('clears URL-backed Sessions filters without closing its selected transcript', async () => {
-    renderTaskSidebar(
-      '/external-sessions?workspace=%2Fwork%2Fbob&agent=bob&harness=codex&kind=external&agentPath=bob&selected=session-1'
-    );
-    await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
-    const destination = new URL(
-      screen.getByLabelText('Current route').textContent!,
-      'http://local'
-    );
-    for (const key of ['workspace', 'agent', 'harness', 'kind', 'agentPath']) {
-      expect(destination.searchParams.has(key)).toBe(false);
+  it.each([
+    'workspace=%2Fwork%2Fbob&agent=bob&harness=codex&kind=external&agentPath=bob',
+    'workspace=&agent=bob',
+    'workspace=&harness=codex',
+    'workspace=&kind=external',
+  ])(
+    'clears URL-backed Sessions filters without closing its selected transcript (%s)',
+    async (filters) => {
+      mockGetServerInfo.mockResolvedValue({});
+      renderTaskSidebar(`/external-sessions?${filters}&selected=session-1`);
+      await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+      const destination = new URL(
+        screen.getByLabelText('Current route').textContent!,
+        'http://local'
+      );
+      for (const key of ['workspace', 'agent', 'harness', 'kind', 'agentPath']) {
+        expect(destination.searchParams.has(key)).toBe(false);
+      }
+      expect(destination.searchParams.get('selected')).toBe('session-1');
     }
-    expect(destination.searchParams.get('selected')).toBe('session-1');
-  });
+  );
 
   it('preserves the advertised external inventory scope in View all navigation', async () => {
     mockGetServerInfo.mockResolvedValue({ capabilities: { external_session_catalog: true } });

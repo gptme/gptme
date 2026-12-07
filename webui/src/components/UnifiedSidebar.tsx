@@ -151,6 +151,9 @@ export const UnifiedSidebar: FC<Props> = ({
   const [searchParams, setSearchParams] = useSearchParams();
   const routeAgentPath = searchParams.get('agentPath');
   const routeAgentServer = searchParams.get('server') || undefined;
+  const hasSessionFilters =
+    location.pathname.startsWith('/external-sessions') &&
+    ['workspace', 'agent', 'harness', 'kind'].some((key) => !!searchParams.get(key));
 
   const { api, connectionConfig, isConnected$ } = useApi();
   const isConnected = use$(isConnected$);
@@ -383,7 +386,7 @@ export const UnifiedSidebar: FC<Props> = ({
       {currentSection === 'chat' && (
         <div className="flex items-center gap-2 bg-background p-2">
           <span className="ml-1 font-medium">Chats</span>
-          {(selectedWorkspace || selectedAgent || routeAgentPath) && (
+          {(selectedWorkspace || selectedAgent || routeAgentPath || hasSessionFilters) && (
             <TooltipProvider>
               <Tooltip>
                 <TooltipTrigger asChild>
