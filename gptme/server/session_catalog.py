@@ -25,14 +25,16 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
+import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -350,3 +352,124 @@ def query_catalog(
         "limit": limit,
         "facets": {name: dict(counter) for name, counter in facets.items()},
     }
+
+
+T = TypeVar("T")
+
+
+@dataclass
+class _ScanEntry(Generic[T]):
+    owner: object
+    items: list[T]
+    scanned_at: float
+    refreshing: bool = False
+    refresh_error: str | None = None
+    retry_at: float = 0.0
+
+
+class ExternalScanCache(Generic[T]):
+    """Single-flight, stale-while-revalidate cache for the external scan.
+
+    Discovering and parsing external transcripts takes minutes on hosts with
+    thousands of recent sessions, so the catalog cannot rescan per request.
+
+    - The first request for a ``days`` window scans; concurrent requests for
+      the same window wait for that one scan instead of starting their own.
+    - Within ``ttl`` seconds the stored scan is returned as-is.
+    - After ``ttl`` the stale scan is returned immediately and one background
+      refresh starts. A failed refresh keeps the previous scan, reports the
+      error and is retried after another ``ttl``; failed first scans are not
+      cached.
+    - An entry belongs to the provider object that produced it, so swapping the
+      provider never serves another provider's results.
+    """
+
+    def __init__(
+        self,
+        ttl: float = 120.0,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        spawn: Callable[[Callable[[], None]], None] | None = None,
+    ) -> None:
+        self.ttl = ttl
+        self._clock = clock
+        self._spawn = spawn or (
+            lambda fn: threading.Thread(
+                target=fn, name="session-catalog-refresh", daemon=True
+            ).start()
+        )
+        self._lock = threading.Lock()
+        self._entries: dict[int, _ScanEntry[T]] = {}
+        self._scan_locks: dict[int, threading.Lock] = {}
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def _current(self, owner: object, days: int) -> _ScanEntry[T] | None:
+        entry = self._entries.get(days)
+        return entry if entry is not None and entry.owner is owner else None
+
+    def get(
+        self, owner: object, days: int, scan: Callable[[], list[T]]
+    ) -> tuple[list[T], dict[str, Any]]:
+        """Return ``(items, meta)``; ``meta`` says how fresh the items are."""
+        start_refresh = False
+        result: tuple[list[T], dict[str, Any]] | None = None
+        with self._lock:
+            entry = self._current(owner, days)
+            if entry is not None:
+                now = self._clock()
+                start_refresh = (
+                    now - entry.scanned_at >= self.ttl
+                    and now >= entry.retry_at
+                    and not entry.refreshing
+                )
+                if start_refresh:
+                    entry.refreshing = True
+                result = entry.items, self._meta(entry, cached=True)
+            scan_lock = self._scan_locks.setdefault(days, threading.Lock())
+        if result is not None:
+            # Outside the lock: the refresh takes it when it finishes.
+            if start_refresh:
+                self._spawn(lambda: self._refresh(owner, days, scan))
+            return result
+
+        with scan_lock:
+            with self._lock:
+                entry = self._current(owner, days)
+                if entry is not None:
+                    return entry.items, self._meta(entry, cached=True)
+            items = scan()
+            entry = _ScanEntry(owner=owner, items=items, scanned_at=self._clock())
+            with self._lock:
+                self._entries[days] = entry
+            return items, self._meta(entry, cached=False)
+
+    def _refresh(self, owner: object, days: int, scan: Callable[[], list[T]]) -> None:
+        try:
+            items = scan()
+        except Exception as e:
+            logger.warning("Background external session refresh failed", exc_info=True)
+            with self._lock:
+                entry = self._current(owner, days)
+                if entry is not None:
+                    entry.refreshing = False
+                    entry.refresh_error = type(e).__name__
+                    entry.retry_at = self._clock() + self.ttl
+            return
+        with self._lock:
+            if self._current(owner, days) is not None:
+                self._entries[days] = _ScanEntry(
+                    owner=owner, items=items, scanned_at=self._clock()
+                )
+
+    def _meta(self, entry: _ScanEntry[T], *, cached: bool) -> dict[str, Any]:
+        age = max(0.0, self._clock() - entry.scanned_at)
+        return {
+            "cached": cached,
+            "age_seconds": round(age, 1),
+            "stale": age >= self.ttl,
+            "refreshing": entry.refreshing,
+            "refresh_error": entry.refresh_error,
+        }

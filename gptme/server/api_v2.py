@@ -24,7 +24,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
-from typing import Literal, cast, get_args
+from typing import TYPE_CHECKING, Literal, cast, get_args
 
 import flask
 import tomlkit
@@ -169,6 +169,9 @@ from .openapi_docs import (
     api_doc,
     api_doc_simple,
 )
+
+if TYPE_CHECKING:
+    from .session_catalog import ExternalScanCache, ExternalSessionInput
 
 logger = logging.getLogger(__name__)
 
@@ -1563,6 +1566,17 @@ def api_external_sessions():
 
 
 _SESSION_CATALOG_EXTERNAL_CAP = 1000
+_session_catalog_scan_cache: "ExternalScanCache[ExternalSessionInput] | None" = None
+
+
+def _get_session_catalog_scan_cache() -> "ExternalScanCache[ExternalSessionInput]":
+    """Process-wide external scan cache for the session catalog (lazy)."""
+    global _session_catalog_scan_cache
+    if _session_catalog_scan_cache is None:
+        from .session_catalog import ExternalScanCache as _Cache
+
+        _session_catalog_scan_cache = _Cache()
+    return _session_catalog_scan_cache
 
 
 @v2_api.route("/api/v2/session-catalog")
@@ -1591,7 +1605,10 @@ def api_session_catalog():
     attribution (each with provenance), server-side filters, pagination and
     inventory counts (``total``/``facets``) that do not depend on loaded pages.
     ``providers`` distinguishes an unavailable or failing external provider
-    from a genuinely empty history. Contract: ``gptme/server/session_catalog.py``.
+    from a genuinely empty history; its ``scan`` object reports whether the
+    external scan came from the server's cache and how old it is (stale scans
+    are served while one background refresh runs). Contract:
+    ``gptme/server/session_catalog.py``.
     """
     from .session_catalog import (
         AttributionConfig,
@@ -1658,8 +1675,10 @@ def api_session_catalog():
             "reason": None,
             "truncated": False,
         }
-        try:
-            external.extend(
+        cap = _SESSION_CATALOG_EXTERNAL_CAP
+
+        def scan() -> list[ExternalSessionInput]:
+            return [
                 ExternalSessionInput(
                     id=item.id,
                     session_id=item.session_id,
@@ -1670,12 +1689,19 @@ def api_session_catalog():
                     started_at=item.started_at,
                     last_activity=item.last_activity,
                 )
-                for item in provider.list_sessions(
-                    limit=_SESSION_CATALOG_EXTERNAL_CAP, days=days
-                )
+                for item in provider.list_sessions(limit=cap, days=days)
+            ]
+
+        try:
+            # The scan is the slow part (minutes on busy hosts): serve it from
+            # a single-flight stale-while-revalidate cache, and say how fresh.
+            scanned, freshness = _get_session_catalog_scan_cache().get(
+                provider, days, scan
             )
+            external.extend(scanned)
+            provider_info["scan"] = freshness
             # At the cap, external counts are lower bounds; say so explicitly.
-            provider_info["truncated"] = len(external) >= _SESSION_CATALOG_EXTERNAL_CAP
+            provider_info["truncated"] = len(external) >= cap
         except Exception as e:
             logger.warning("External session discovery failed", exc_info=True)
             provider_info = {

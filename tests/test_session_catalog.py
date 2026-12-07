@@ -20,6 +20,7 @@ from gptme.server.session_catalog import (
     UNKNOWN,
     AttributionConfig,
     CatalogFilters,
+    ExternalScanCache,
     ExternalSessionInput,
     NativeSessionInput,
     build_catalog,
@@ -215,6 +216,12 @@ class _FakeProvider:
         return self.items[:limit]
 
 
+@pytest.fixture(autouse=True)
+def _fresh_scan_cache(monkeypatch):
+    # The endpoint caches the external scan process-wide; isolate each test.
+    monkeypatch.setattr("gptme.server.api_v2._session_catalog_scan_cache", None)
+
+
 def _use_provider(monkeypatch, provider):
     monkeypatch.setattr(
         "gptme.server.api_v2.get_external_session_provider", lambda: provider
@@ -289,3 +296,174 @@ def test_endpoint_flags_truncated_external_scan(client: FlaskClient, monkeypatch
     data = client.get("/api/v2/session-catalog?kind=external").get_json()
     assert data["total"] == 2
     assert data["providers"][0]["truncated"] is True
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _Scanner:
+    def __init__(self, *results) -> None:
+        self.results = list(results)
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def test_scan_cache_serves_fresh_scan_without_rescanning():
+    clock = _Clock()
+    cache: ExternalScanCache[str] = ExternalScanCache(ttl=60, clock=clock)
+    owner = object()
+    scan = _Scanner(["a"])
+
+    items, meta = cache.get(owner, 7, scan)
+    assert items == ["a"]
+    assert meta["cached"] is False and meta["stale"] is False
+
+    clock.now += 30
+    items, meta = cache.get(owner, 7, scan)
+    assert items == ["a"]
+    assert meta == {
+        "cached": True,
+        "age_seconds": 30.0,
+        "stale": False,
+        "refreshing": False,
+        "refresh_error": None,
+    }
+    assert scan.calls == 1
+
+
+def test_scan_cache_returns_stale_and_refreshes_once_in_background():
+    clock = _Clock()
+    spawned: list = []
+    cache: ExternalScanCache[str] = ExternalScanCache(
+        ttl=60, clock=clock, spawn=spawned.append
+    )
+    owner = object()
+    scan = _Scanner(["old"], ["new"])
+    cache.get(owner, 7, scan)
+
+    clock.now += 61
+    items, meta = cache.get(owner, 7, scan)
+    assert items == ["old"]
+    assert meta["stale"] is True and meta["refreshing"] is True
+    # A second stale read does not start a second refresh.
+    cache.get(owner, 7, scan)
+    assert len(spawned) == 1
+
+    spawned[0]()
+    items, meta = cache.get(owner, 7, scan)
+    assert items == ["new"]
+    assert meta["stale"] is False and meta["refreshing"] is False
+    assert scan.calls == 2
+
+
+def test_scan_cache_keeps_previous_scan_when_refresh_fails():
+    clock = _Clock()
+    cache: ExternalScanCache[str] = ExternalScanCache(
+        ttl=60, clock=clock, spawn=lambda fn: fn()
+    )
+    owner = object()
+    scan = _Scanner(["old"], RuntimeError("disk gone"), ["new"])
+    cache.get(owner, 7, scan)
+
+    clock.now += 61
+    cache.get(owner, 7, scan)  # inline refresh fails
+    items, meta = cache.get(owner, 7, scan)
+    assert items == ["old"]
+    assert meta["refresh_error"] == "RuntimeError"
+    assert meta["refreshing"] is False
+
+    clock.now += 30  # still stale, but failed refreshes back off for a ttl
+    cache.get(owner, 7, scan)
+    assert scan.calls == 2
+
+    clock.now += 31
+    cache.get(owner, 7, scan)
+    items, meta = cache.get(owner, 7, scan)
+    assert items == ["new"] and meta["refresh_error"] is None
+
+
+def test_scan_cache_does_not_cache_failed_first_scan():
+    cache: ExternalScanCache[str] = ExternalScanCache(ttl=60, clock=_Clock())
+    owner = object()
+    scan = _Scanner(RuntimeError("boom"), ["ok"])
+    with pytest.raises(RuntimeError):
+        cache.get(owner, 7, scan)
+    assert cache.get(owner, 7, scan)[0] == ["ok"]
+
+
+def test_scan_cache_isolates_windows_and_providers():
+    cache: ExternalScanCache[str] = ExternalScanCache(ttl=60, clock=_Clock())
+    first, second = object(), object()
+    cache.get(first, 7, _Scanner(["week"]))
+    assert cache.get(first, 30, _Scanner(["month"]))[0] == ["month"]
+    # A swapped provider never sees the previous provider's scan.
+    assert cache.get(second, 7, _Scanner(["other"]))[0] == ["other"]
+
+
+def test_scan_cache_single_flight_for_concurrent_first_requests():
+    import threading
+
+    cache: ExternalScanCache[str] = ExternalScanCache(ttl=60)
+    owner = object()
+    started = threading.Event()
+    release = threading.Event()
+    calls = 0
+
+    def slow_scan():
+        nonlocal calls
+        calls += 1
+        started.set()
+        release.wait(5)
+        return ["x"]
+
+    results: list = []
+    threads = [
+        threading.Thread(target=lambda: results.append(cache.get(owner, 7, slow_scan)))
+        for _ in range(4)
+    ]
+    for t in threads:
+        t.start()
+    assert started.wait(5)
+    release.set()
+    for t in threads:
+        t.join(5)
+    assert calls == 1
+    assert [items for items, _ in results] == [["x"]] * 4
+    assert sum(1 for _, meta in results if not meta["cached"]) == 1
+
+
+def test_endpoint_reuses_external_scan_and_reports_freshness(
+    client: FlaskClient, monkeypatch
+):
+    from datetime import datetime, timezone
+
+    now = datetime.now(tz=timezone.utc).isoformat()
+
+    class _CountingProvider(_FakeProvider):
+        calls = 0
+
+        def list_sessions(self, limit: int = 100, days: int = 30):
+            type(self).calls += 1
+            return super().list_sessions(limit=limit, days=days)
+
+    _use_provider(
+        monkeypatch,
+        _CountingProvider([_FakeItem("e1", "cc-1", "claude-code", None, now)]),
+    )
+    first = client.get("/api/v2/session-catalog?kind=external").get_json()
+    second = client.get("/api/v2/session-catalog?harness=claude-code").get_json()
+    assert _CountingProvider.calls == 1
+    assert first["providers"][0]["scan"]["cached"] is False
+    assert second["providers"][0]["scan"]["cached"] is True
+    assert second["total"] == 1
