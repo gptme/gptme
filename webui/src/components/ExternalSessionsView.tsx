@@ -10,7 +10,10 @@ import { useSearchParams } from 'react-router-dom';
 import { getRelativeTimeString } from '@/utils/time';
 import type { ExternalSessionCatalogItem } from '@/types/api';
 import { ApiClientError } from '@/utils/api';
-import { ExternalSessionDetail } from '@/components/ExternalSessionDetail';
+import {
+  ExternalSessionDetail,
+  useExternalSessionWindowTitle,
+} from '@/components/ExternalSessionDetail';
 
 const HARNESS_LABELS: Record<string, string> = {
   'claude-code': 'Claude Code',
@@ -131,6 +134,7 @@ export const ExternalSessionsView: FC = () => {
   const [search, setSearch] = useState('');
   const [searchParams] = useSearchParams();
   const [selectedId, setSelectedId] = useState<string | null>(searchParams.get('selected'));
+  useExternalSessionWindowTitle(selectedId);
 
   // Sync ?selected param whenever it changes (handles sidebar navigation while component is mounted)
   useEffect(() => {

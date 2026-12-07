@@ -53,8 +53,9 @@ the title, so truncating a long title never cuts it off. Parse fields by key.
 Only the viewed session is marked: in split view, the focused pane. Task,
 agent and other non-session views carry no marker.
 
-An external session viewed in the chat layout (Claude Code, Codex and other
-harnesses) is marked with its *source* identity: the harness that produced it
+An external session (Claude Code, Codex and other harnesses), viewed in the
+chat layout or selected on the External sessions page, is marked with its
+*source* identity: the harness that produced it
 and its full source session ID, with ``server`` naming the server it was loaded
 from. The viewer's own catalog ID is never used, so the same session gets the
 same marker whichever client shows it. Until the transcript loads, or if it
