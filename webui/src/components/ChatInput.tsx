@@ -34,6 +34,8 @@ import {
 import { useApi } from '@/contexts/ApiContext';
 import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { serverRegistry$ } from '@/stores/servers';
+import { getClientForServer } from '@/stores/serverClients';
+import { AgentAvatar, AgentBadge, type AgentAvatarClientResolver } from '@/components/AgentAvatar';
 import { composerDraftKey } from '@/utils/composerDraft';
 import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
@@ -148,7 +150,7 @@ interface ChatOptionsProps {
   selectedAgent: Agent | null;
   setSelectedAgent: (agent: Agent | null) => void;
   availableAgents: Agent[];
-  baseUrl: string;
+  agentAvatarClient: AgentAvatarClientResolver;
   streamingEnabled: boolean;
   setStreamingEnabled: (enabled: boolean) => void;
   maxTokens: number | undefined;
@@ -170,7 +172,7 @@ const ChatOptionsPanel: FC<ChatOptionsProps> = ({
   selectedAgent,
   setSelectedAgent,
   availableAgents,
-  baseUrl,
+  agentAvatarClient,
   streamingEnabled,
   setStreamingEnabled,
   maxTokens,
@@ -205,15 +207,13 @@ const ChatOptionsPanel: FC<ChatOptionsProps> = ({
             <SelectValue placeholder="No agent">
               {selectedAgent ? (
                 <div className="flex items-center gap-2">
-                  {selectedAgent.hasAvatar ? (
-                    <img
-                      src={`${baseUrl}/api/v2/agents/avatar?path=${encodeURIComponent(selectedAgent.path)}`}
-                      alt={selectedAgent.name}
-                      className="h-4 w-4 rounded-full object-cover"
-                    />
-                  ) : (
-                    <Bot className="h-3.5 w-3.5" />
-                  )}
+                  <AgentAvatar
+                    agent={selectedAgent}
+                    client={agentAvatarClient(selectedAgent)}
+                    alt={selectedAgent.name}
+                    className="h-4 w-4 rounded-full object-cover"
+                    fallback={<Bot className="h-3.5 w-3.5" />}
+                  />
                   <span>{selectedAgent.name}</span>
                 </div>
               ) : (
@@ -226,15 +226,13 @@ const ChatOptionsPanel: FC<ChatOptionsProps> = ({
             {availableAgents.map((agent) => (
               <SelectItem key={agent.path} value={agent.path}>
                 <div className="flex items-center gap-2">
-                  {agent.hasAvatar ? (
-                    <img
-                      src={`${baseUrl}/api/v2/agents/avatar?path=${encodeURIComponent(agent.path)}`}
-                      alt={agent.name}
-                      className="h-4 w-4 rounded-full object-cover"
-                    />
-                  ) : (
-                    <Bot className="h-3.5 w-3.5" />
-                  )}
+                  <AgentAvatar
+                    agent={agent}
+                    client={agentAvatarClient(agent)}
+                    alt={agent.name}
+                    className="h-4 w-4 rounded-full object-cover"
+                    fallback={<Bot className="h-3.5 w-3.5" />}
+                  />
                   <span>{agent.name}</span>
                 </div>
               </SelectItem>
@@ -608,36 +606,6 @@ const WorkspaceBadge: FC<{ workspace: string; onRemove: () => void }> = ({
   );
 };
 
-const AgentBadge: FC<{ agent: Agent; baseUrl: string; onRemove: () => void }> = ({
-  agent,
-  baseUrl,
-  onRemove,
-}) => (
-  <Badge variant="secondary" className="flex items-center gap-1.5 pr-1">
-    <div className="flex items-center gap-1.5">
-      {agent.hasAvatar ? (
-        <img
-          src={`${baseUrl}/api/v2/agents/avatar?path=${encodeURIComponent(agent.path)}`}
-          alt={agent.name}
-          className="h-4 w-4 rounded-full object-cover"
-        />
-      ) : (
-        <Bot className="h-3 w-3" />
-      )}
-      <span className="text-xs">{agent.name}</span>
-    </div>
-    <Button
-      variant="ghost"
-      size="sm"
-      onClick={onRemove}
-      className="h-4 w-4 p-0 hover:bg-destructive/20"
-      aria-label={`Remove agent ${agent.name}`}
-    >
-      <X className="h-2.5 w-2.5" />
-    </Button>
-  </Badge>
-);
-
 const QueuedMessageBadge: FC<{
   message: string;
   onClear: () => void;
@@ -807,8 +775,14 @@ export const ChatInput: FC<Props> = ({
   onEditSave,
   onEditCancel,
 }) => {
-  const { isConnected$, connectionConfig } = useApi();
+  const { api, isConnected$, connectionConfig } = useApi();
   const { hideLocalConnectionHelp } = useEmbeddedContext();
+  // Avatars are fetched with the owning server's auth: an <img src> can't send
+  // the bearer token, so it 401s on authenticated servers (gptme#5738).
+  const agentAvatarClient = useCallback<AgentAvatarClientResolver>(
+    (agent) => (agent.serverId ? getClientForServer(agent.serverId) : api),
+    [api]
+  );
   const { toast } = useToast();
   const { workspace: sidebarSelectedWorkspace, setWorkspace: setSharedWorkspace } =
     useWorkspaceSelection();
@@ -1909,7 +1883,7 @@ export const ChatInput: FC<Props> = ({
                           selectedAgent={sidebarSelectedAgent}
                           setSelectedAgent={(agent) => selectedAgent$.set(agent)}
                           availableAgents={availableAgents}
-                          baseUrl={connectionConfig.baseUrl.replace(/\/+$/, '')}
+                          agentAvatarClient={agentAvatarClient}
                           streamingEnabled={streamingEnabled}
                           setStreamingEnabled={setStreamingEnabled}
                           maxTokens={maxTokens}
@@ -1940,7 +1914,7 @@ export const ChatInput: FC<Props> = ({
                       {!conversationId && sidebarSelectedAgent && (
                         <AgentBadge
                           agent={sidebarSelectedAgent}
-                          baseUrl={connectionConfig.baseUrl.replace(/\/+$/, '')}
+                          agentAvatarClient={agentAvatarClient}
                           onRemove={() => selectedAgent$.set(null)}
                         />
                       )}

@@ -11,6 +11,8 @@ import { Link } from 'react-router-dom';
 import { isDemoMode } from '@/utils/connectionConfig';
 import { agentRoute } from '@/utils/routes';
 import { serverRegistry$ } from '@/stores/servers';
+import { getClientForServer } from '@/stores/serverClients';
+import { AgentAvatar } from '@/components/AgentAvatar';
 import CreateAgentDialog, { type CreateAgentRequest } from './CreateAgentDialog';
 import type { FC } from 'react';
 
@@ -19,18 +21,16 @@ interface AgentsViewProps {
 }
 
 export const AgentsView: FC<AgentsViewProps> = ({ conversations }) => {
-  const { api, connectionConfig } = useApi();
+  const { api } = useApi();
   const creationServerId = use$(serverRegistry$.activeServerId) ?? undefined;
-  const baseUrl = connectionConfig.baseUrl.replace(/\/+$/, '');
 
   const agents = useMemo(() => extractAgentsFromConversations(conversations), [conversations]);
   const demoMode = isDemoMode();
   const [showCreateDialog, setShowCreateDialog] = useState(false);
 
-  const avatarBaseUrl = (serverId?: string) =>
-    serverId
-      ? serverRegistry$.get().servers.find((server) => server.id === serverId)?.baseUrl
-      : baseUrl;
+  // Avatars are fetched with the owning server's auth: an <img src> can't send
+  // the bearer token, so it 401s on authenticated servers (gptme#5738).
+  const avatarClient = (serverId?: string) => (serverId ? getClientForServer(serverId) : api);
 
   const handleAgentCreated = async (agentData: CreateAgentRequest) => {
     try {
@@ -91,17 +91,17 @@ export const AgentsView: FC<AgentsViewProps> = ({ conversations }) => {
                   className="flex flex-1 flex-col"
                 >
                   <div className="mb-3 flex items-center gap-3">
-                    {agent.hasAvatar && agent.path && avatarBaseUrl(agent.serverId) ? (
-                      <img
-                        src={`${avatarBaseUrl(agent.serverId)!.replace(/\/+$/, '')}/api/v2/agents/avatar?path=${encodeURIComponent(agent.path)}`}
-                        alt={agent.name}
-                        className="h-10 w-10 rounded-full object-cover"
-                      />
-                    ) : (
-                      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-500/10">
-                        <Bot className="h-5 w-5 text-blue-500" />
-                      </div>
-                    )}
+                    <AgentAvatar
+                      agent={agent}
+                      client={agent.hasAvatar ? avatarClient(agent.serverId) : null}
+                      alt={agent.name}
+                      className="h-10 w-10 rounded-full object-cover"
+                      fallback={
+                        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-500/10">
+                          <Bot className="h-5 w-5 text-blue-500" />
+                        </div>
+                      }
+                    />
                     <div className="min-w-0 flex-1">
                       <h3 className="truncate font-medium">{agent.name}</h3>
                       {agent.serverName && (

@@ -4,9 +4,14 @@ import { BrowserRouter } from 'react-router-dom';
 import { AgentsView } from '../AgentsView';
 import type { ConversationSummary } from '@/types/conversation';
 import { serverRegistry$ } from '@/stores/servers';
+import { clearAgentAvatarCache } from '@/hooks/useAgentAvatar';
 
 const mockIsDemoMode = jest.fn(() => false);
 const mockExtractAgents = jest.fn();
+const mockGetClientForServer = jest.fn();
+jest.mock('@/stores/serverClients', () => ({
+  getClientForServer: (serverId: string) => mockGetClientForServer(serverId),
+}));
 jest.mock('@/components/CatalogAgentsInventory', () => ({
   CatalogAgentsInventory: () => <div data-testid="catalog-agents" />,
 }));
@@ -17,7 +22,7 @@ jest.mock('@/utils/connectionConfig', () => ({
 
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
-    api: { createAgent: jest.fn() },
+    api: { createAgent: jest.fn(), baseUrl: 'demo://offline', authHeader: null },
     connectionConfig: { baseUrl: 'demo://offline' },
   }),
 }));
@@ -106,6 +111,49 @@ describe('AgentsView', () => {
       'href',
       '/agents/overview?path=%2Fagents%2Fbob&server=two'
     );
+  });
+
+  it("fetches each avatar with its owning server's auth instead of a bare <img src>", async () => {
+    const originalFetch = global.fetch;
+    const originalCreate = URL.createObjectURL;
+    const fetchMock = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      blob: async () => new Blob(['img'], { type: 'image/png' }),
+    }));
+    global.fetch = fetchMock as unknown as typeof fetch;
+    URL.createObjectURL = jest.fn(() => 'blob:bob-avatar');
+    mockGetClientForServer.mockImplementation((serverId: string) =>
+      serverId === 'fleet'
+        ? { baseUrl: 'https://fleet.example.com/api/v1/instances/i1', authHeader: 'Bearer fleet' }
+        : null
+    );
+    mockExtractAgents.mockReturnValue([
+      {
+        name: 'Bob',
+        path: '/workspace/bob',
+        serverId: 'fleet',
+        hasAvatar: true,
+        lastUsed: new Date().toISOString(),
+        conversationCount: 1,
+      },
+    ]);
+    try {
+      renderAgentsView();
+      expect(await screen.findByRole('img', { name: 'Bob' })).toHaveAttribute(
+        'src',
+        'blob:bob-avatar'
+      );
+      expect(mockGetClientForServer).toHaveBeenCalledWith('fleet');
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://fleet.example.com/api/v1/instances/i1/api/v2/agents/avatar?path=%2Fworkspace%2Fbob',
+        expect.objectContaining({ headers: { Authorization: 'Bearer fleet' } })
+      );
+    } finally {
+      clearAgentAvatarCache();
+      global.fetch = originalFetch;
+      URL.createObjectURL = originalCreate;
+    }
   });
 
   describe('memoization', () => {
