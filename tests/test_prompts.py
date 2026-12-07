@@ -26,8 +26,10 @@ def test_get_prompt_full():
     # TODO: lower this significantly by selectively removing examples from the full prompt
     # Note: Ceiling bumped to 8250 to accommodate memory read+write tool instructions,
     # then to 8400 for the recall tool (dropped tool-result recall, #4225),
-    # then to 8450 for the memory tool's type and remember/skip guidance
-    assert 500 < len_tokens(combined_content, "gpt-4") < 8450 + user_config_size
+    # then to 8450 for the memory tool's type and remember/skip guidance,
+    # and to 9300 for feedback's report instructions and approval example
+    # (including the optional tools available in development installs)
+    assert 500 < len_tokens(combined_content, "gpt-4") < 9300 + user_config_size
 
 
 def test_get_prompt_short():
@@ -38,8 +40,9 @@ def test_get_prompt_short():
     # TODO: make the short prompt shorter
     # Note: prompt size grows with new tools/features; bump ceiling as needed
     # Ceiling bumped to 4550 for the todo tool's command parameter,
-    # then to 4600 for the memory tool's type and remember/skip guidance
-    assert 400 < len_tokens(combined_content, "gpt-4") < 4600 + user_config_size
+    # then to 4600 for the memory tool's type and remember/skip guidance,
+    # and to 5100 for feedback's report instructions and optional dev tools
+    assert 400 < len_tokens(combined_content, "gpt-4") < 5100 + user_config_size
 
 
 def test_get_prompt_custom():
