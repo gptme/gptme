@@ -589,6 +589,93 @@ class TestGetProviderNeitherAvailable:
         assert get_external_session_provider() is sentinel
         assert calls["n"] == 1
 
+    @staticmethod
+    def _gated_detection(monkeypatch):
+        """Patch detection to block on an event; returns (gate, entered, calls)."""
+        import threading
+
+        from gptme.server.external_sessions import ExternalSessionProviderStatus
+
+        gate = threading.Event()
+        entered = threading.Event()
+        calls = {"n": 0}
+
+        def _detect():
+            calls["n"] += 1
+            if calls["n"] > 1:
+                entered.set()
+                assert gate.wait(5), "test gate never opened"
+            return ExternalSessionProviderStatus(
+                None, reason="cli_broken", diagnostics=[f"probe {calls['n']}"]
+            )
+
+        monkeypatch.setattr(
+            "gptme.server.external_sessions._detect_external_session_provider",
+            _detect,
+        )
+        return gate, entered, calls
+
+    def test_slow_reprobe_does_not_block_stale_failure(self, monkeypatch):
+        """A caller with an expired failed detection is not held by a slow probe."""
+        import threading
+
+        gate, entered, calls = self._gated_detection(monkeypatch)
+        clock = {"t": 1000.0}
+        monkeypatch.setattr(
+            "gptme.server.external_sessions.time.monotonic", lambda: clock["t"]
+        )
+        assert get_external_session_provider_status().diagnostics == ["probe 1"]
+        clock["t"] += 31  # failed detection expired
+
+        prober = threading.Thread(target=get_external_session_provider_status)
+        prober.start()
+        assert entered.wait(5)
+        try:
+            # Probe 2 is in flight: return the stale failure instead of waiting.
+            status = get_external_session_provider_status()
+            assert status.diagnostics == ["probe 1"]
+            assert calls["n"] == 2
+        finally:
+            gate.set()
+            prober.join(5)
+        assert get_external_session_provider_status().diagnostics == ["probe 2"]
+
+    def test_first_detection_is_shared_by_concurrent_callers(self, monkeypatch):
+        """Callers with no detection yet wait for one probe instead of starting more."""
+        import threading
+
+        gate, entered, calls = self._gated_detection(monkeypatch)
+        calls["n"] = 1  # gate the very first probe
+        results: list = []
+
+        def _call():
+            results.append(get_external_session_provider_status().diagnostics)
+
+        threads = [threading.Thread(target=_call) for _ in range(3)]
+        for t in threads:
+            t.start()
+        assert entered.wait(5)
+        gate.set()
+        for t in threads:
+            t.join(5)
+        assert calls["n"] == 2  # one probe for three callers
+        assert results == [["probe 2"]] * 3
+
+    def test_reset_during_probe_is_not_overwritten(self, monkeypatch):
+        """A probe that straddles a cache reset does not re-cache its older result."""
+        import threading
+
+        gate, entered, calls = self._gated_detection(monkeypatch)
+        calls["n"] = 1
+        prober = threading.Thread(target=get_external_session_provider_status)
+        prober.start()
+        assert entered.wait(5)
+        reset_external_session_provider_cache()  # does not wait for the probe
+        gate.set()
+        prober.join(5)
+        get_external_session_provider_status()
+        assert calls["n"] == 3  # the reset forced a fresh probe
+
 
 # ---------------------------------------------------------------------------
 # Catalog/detail ID consistency + own-logs filtering (regressions)
