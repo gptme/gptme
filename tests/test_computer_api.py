@@ -202,7 +202,6 @@ class TestComputerStatus:
             "screen_recording": recording,
             "accessibility": "denied",
             "app": "gptme",
-            "can_request": True,
         }
         assert [call.args for call in preflight.call_args_list] == [
             ("screen_recording",),
@@ -225,7 +224,6 @@ class TestComputerStatus:
         data = client.get("/api/v2/computer/status").get_json()
         assert data["macos_permissions"]["screen_recording"] == "not_applicable"
         assert data["macos_permissions"]["accessibility"] == "not_applicable"
-        assert data["macos_permissions"]["can_request"] is False
         assert data["screenshot_available"] is True
         assert client.get("/api/v2/computer/screenshot").status_code == 200
         preflight.assert_not_called()
@@ -253,31 +251,6 @@ class TestMacOSComputerPermissions:
             ("screen_recording",),
             ("screen_recording",),
         ]
-
-    @pytest.mark.parametrize("permission", ["screen_recording", "accessibility"])
-    def test_prompt_requires_explicit_local_json_post(
-        self, client, monkeypatch, permission
-    ) -> None:
-        monkeypatch.setattr(computer_api.platform, "system", lambda: "Darwin")
-        monkeypatch.delenv("GPTME_COMPUTER_TRANSPORT", raising=False)
-        request = Mock(return_value="denied")
-        monkeypatch.setattr(computer_api, "permission_state", request)
-        path = f"/api/v2/computer/permissions/{permission}"
-
-        assert client.get(path).status_code == 405
-        assert client.post(path).status_code == 415
-        assert (
-            client.post(
-                path, json={}, environ_overrides={"REMOTE_ADDR": "192.0.2.1"}
-            ).status_code
-            == 403
-        )
-        request.assert_not_called()
-
-        resp = client.post(path, json={})
-        assert resp.status_code == 200
-        assert resp.get_json() == {"state": "denied"}
-        request.assert_called_once_with(permission, request=True)
 
     def test_native_screenshot_needs_no_click_backend(
         self, client, monkeypatch
@@ -310,17 +283,12 @@ class TestMacOSComputerPermissions:
         assert _macos_permissions.permission_state("screen_recording") == "unknown"
         assert _macos_permissions.permission_state("accessibility") == "unknown"
 
-    def test_request_requires_server_auth(self, monkeypatch) -> None:
-        monkeypatch.delenv("GPTME_DISABLE_AUTH", raising=False)
+    def test_permission_prompts_are_not_exposed_over_http(
+        self, client, monkeypatch
+    ) -> None:
         monkeypatch.setattr(computer_api.platform, "system", lambda: "Darwin")
-        request = Mock()
-        monkeypatch.setattr(computer_api, "permission_state", request)
-        with create_app(cors_origin=None).test_client() as client:
-            response = client.post(
-                "/api/v2/computer/permissions/screen_recording", json={}
-            )
-        assert response.status_code == 401
-        request.assert_not_called()
+        response = client.post("/api/v2/computer/permissions/screen_recording", json={})
+        assert response.status_code == 404
 
     def test_bundled_sidecar_reports_app_display_name(
         self, monkeypatch, tmp_path

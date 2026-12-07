@@ -40,7 +40,7 @@ API_VERSION = 2
 # pinned_order list-item fields. Additive and backward compatible, so this is a
 # CONTRACT_REVISION bump: clients can detect the capability instead of guessing
 # whether starring returns 405 (gptme/gptme#5187).
-# Revision 4 — optional macOS permission status and a local permission request.
+# Revision 4 — optional macOS computer permission status.
 CONTRACT_REVISION = 4
 
 logger = logging.getLogger(__name__)
@@ -904,7 +904,6 @@ class MacOSComputerPermissions(BaseModel):
     screen_recording: PermissionState
     accessibility: PermissionState
     app: str | None = None
-    can_request: bool
 
 
 class ComputerStatusResponse(BaseModel):

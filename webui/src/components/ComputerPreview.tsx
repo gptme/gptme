@@ -2,6 +2,8 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { RefreshCw, Monitor, Wifi, WifiOff, ExternalLink } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useApi } from '@/contexts/ApiContext';
+import { useTauriServerStatus } from '@/hooks/useTauriServerStatus';
+import { invokeTauri } from '@/utils/tauri';
 import type { FC } from 'react';
 
 // noVNC port used by the computer-use Docker stack (websockify on :6080).
@@ -42,7 +44,6 @@ interface BackendStatus {
     screen_recording: PermissionState;
     accessibility: PermissionState;
     app: string | null;
-    can_request: boolean;
   };
 }
 
@@ -69,16 +70,33 @@ const PERMISSION_STATES: Record<PermissionState, string> = {
  */
 export const ComputerPreview: FC = () => {
   const { api, connectionConfig } = useApi();
+  const { serverStatus } = useTauriServerStatus();
   const baseUrl = connectionConfig.baseUrl.replace(/\/+$/, '');
-  return <ComputerPreviewPanel key={baseUrl} baseUrl={baseUrl} authHeader={api.authHeader} />;
+  const canRequestPermission =
+    serverStatus?.manages_local_server === true &&
+    Boolean(serverStatus.auth_token) &&
+    connectionConfig.authToken === serverStatus.auth_token &&
+    ['127.0.0.1', 'localhost', '[::1]'].some(
+      (host) => baseUrl === `http://${host}:${serverStatus.port}`
+    );
+  return (
+    <ComputerPreviewPanel
+      key={baseUrl}
+      baseUrl={baseUrl}
+      authHeader={api.authHeader}
+      canRequestPermission={canRequestPermission}
+    />
+  );
 };
 
 function ComputerPreviewPanel({
   baseUrl,
   authHeader,
+  canRequestPermission,
 }: {
   baseUrl: string;
   authHeader?: string | null;
+  canRequestPermission: boolean;
 }) {
   const [screenshotSrc, setScreenshotSrc] = useState<string | null>(null);
   const [status, setStatus] = useState<BackendStatus | null | undefined>();
@@ -217,16 +235,7 @@ function ComputerPreviewPanel({
     setRequestPending(permission);
     setPermissionError(null);
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (authHeader) headers.Authorization = authHeader;
-      const resp = await fetch(`${baseUrl}/api/v2/computer/permissions/${permission}`, {
-        method: 'POST',
-        headers,
-        body: '{}',
-      });
-      if (!resp.ok || (await resp.json()).state === 'unknown') {
-        throw new Error(`Could not request ${PERMISSION_LABELS[permission]}.`);
-      }
+      await invokeTauri('request_computer_permission', { permission });
     } catch {
       setPermissionError(
         `Could not request ${PERMISSION_LABELS[permission]}. Open System Settings on the Mac.`
@@ -358,7 +367,8 @@ function ComputerPreviewPanel({
                 control. Click and app automation tools may have their own permissions.
               </p>
               <div className="flex flex-wrap gap-1">
-                {permissions?.can_request &&
+                {canRequestPermission &&
+                  permissions &&
                   (Object.keys(PERMISSION_LABELS) as Permission[])
                     .filter((permission) => permissions[permission] !== 'allowed')
                     .map((permission) => (

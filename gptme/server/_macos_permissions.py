@@ -14,70 +14,25 @@ def _framework(name: str) -> ctypes.CDLL:
     return ctypes.CDLL(f"/System/Library/Frameworks/{name}.framework/{name}")
 
 
-def _screen_recording(request: bool) -> bool:
-    graphics = _framework("CoreGraphics")
-    check = (
-        graphics.CGRequestScreenCaptureAccess
-        if request
-        else graphics.CGPreflightScreenCaptureAccess
-    )
+def _screen_recording() -> bool:
+    check = _framework("CoreGraphics").CGPreflightScreenCaptureAccess
     check.argtypes = []
     check.restype = ctypes.c_bool
     return bool(check())
 
 
-def _accessibility(request: bool) -> bool:
-    services = _framework("ApplicationServices")
-    if not request:
-        check = services.AXIsProcessTrusted
-        check.argtypes = []
-        check.restype = ctypes.c_ubyte  # macOS Boolean
-        return bool(check())
-
-    core = _framework("CoreFoundation")
-    create = core.CFDictionaryCreate
-    create.argtypes = [
-        ctypes.c_void_p,
-        ctypes.POINTER(ctypes.c_void_p),
-        ctypes.POINTER(ctypes.c_void_p),
-        ctypes.c_long,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-    ]
-    create.restype = ctypes.c_void_p
-    key = ctypes.c_void_p.in_dll(services, "kAXTrustedCheckOptionPrompt")
-    value = ctypes.c_void_p.in_dll(core, "kCFBooleanTrue")
-    key_callbacks = ctypes.c_byte.in_dll(core, "kCFTypeDictionaryKeyCallBacks")
-    options = create(
-        None,
-        ctypes.byref(key),
-        ctypes.byref(value),
-        1,
-        ctypes.byref(key_callbacks),
-        None,
-    )
-    if options is None:
-        raise OSError("Could not build Accessibility request options")
-
-    release = core.CFRelease
-    release.argtypes = [ctypes.c_void_p]
-    release.restype = None
-    try:
-        check = services.AXIsProcessTrustedWithOptions
-        check.argtypes = [ctypes.c_void_p]
-        check.restype = ctypes.c_ubyte
-        return bool(check(options))
-    finally:
-        release(options)
+def _accessibility() -> bool:
+    check = _framework("ApplicationServices").AXIsProcessTrusted
+    check.argtypes = []
+    check.restype = ctypes.c_ubyte  # macOS Boolean
+    return bool(check())
 
 
-def permission_state(
-    permission: Permission, *, request: bool = False
-) -> PermissionState:
-    """Read the serving process's permission, or explicitly ask macOS for it."""
+def permission_state(permission: Permission) -> PermissionState:
+    """Read the serving process's permission without prompting."""
     check = _screen_recording if permission == "screen_recording" else _accessibility
     try:
-        return "allowed" if check(request) else "denied"
+        return "allowed" if check() else "denied"
     except (OSError, AttributeError, ValueError):
         # Older macOS versions or unavailable framework symbols.
         return "unknown"

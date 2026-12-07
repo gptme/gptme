@@ -34,8 +34,8 @@ preview** begins capturing the connected server's desktop about every two
 seconds. Viewing the desktop requires Screen Recording. Accessibility applies
 to control, and helpers such as `osascript` can have additional permissions.
 
-Use **Request Screen Recording** or **Request Accessibility** from a local
-connection, or open **System Settings → Privacy & Security** on the Mac that
+Use **Request Screen Recording** or **Request Accessibility** in the gptme
+desktop app, or open **System Settings → Privacy & Security** on the Mac that
 runs the server. Select **gptme** for the bundled desktop app, or the app that
 launched `gptme-server` for a standalone server. If macOS asks you to quit and
 reopen that app after a grant, do so before using **Check permissions**.

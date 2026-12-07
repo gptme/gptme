@@ -29,12 +29,11 @@ import platform
 import shutil
 import tempfile
 from pathlib import Path
-from typing import cast
 
 import flask
 
 from ..tools import computer_transport
-from ._macos_permissions import Permission, bundled_app_name, permission_state
+from ._macos_permissions import bundled_app_name, permission_state
 from .auth import require_auth
 from .openapi_docs import ComputerStatusResponse, ErrorResponse, api_doc
 
@@ -124,10 +123,6 @@ def _is_native_transport(
     return transport is None or isinstance(
         transport, computer_transport.NativeComputerTransport
     )
-
-
-def _local_permission_request() -> bool:
-    return flask.request.remote_addr in ("127.0.0.1", "::1")
 
 
 def _take_screenshot(transport: computer_transport.ComputerTransport | None) -> Path:
@@ -290,8 +285,8 @@ def status() -> flask.Response:
     backends : dict
         Installed backend tools (xdotool, scrot, cliclick, etc.).
     macos_permissions : dict, optional
-        Preflight states for the serving process on macOS, with app and request
-        context. A remote transport does not use these host permissions.
+        Preflight states and app name for the serving process on macOS.
+        A remote transport does not use these host permissions.
     """
     system = platform.system()
     display = os.environ.get("DISPLAY") if system == "Linux" else None
@@ -340,7 +335,6 @@ def status() -> flask.Response:
                 if native
                 else "not_applicable",
                 "app": bundled_app_name() if native else None,
-                "can_request": native and _local_permission_request(),
             }
             if screen_recording == "denied":
                 screenshot_available = False
@@ -366,29 +360,3 @@ def status() -> flask.Response:
         content_type="application/json",
         headers={"Cache-Control": "no-store"},
     )
-
-
-@computer_api.post("/api/v2/computer/permissions/<permission>")
-@require_auth
-@api_doc(
-    summary="Request a macOS computer permission",
-    description="Ask macOS for a native computer permission from a local client.",
-    tags=["computer"],
-)
-def request_permission(permission: str) -> flask.Response | tuple[flask.Response, int]:
-    if permission not in ("screen_recording", "accessibility"):
-        return flask.jsonify(error="Unknown computer permission"), 404
-    if not flask.request.is_json:
-        return flask.jsonify(error="Expected a JSON request"), 415
-    if not _local_permission_request():
-        return flask.jsonify(
-            error="Request permission on the Mac running gptme-server"
-        ), 403
-    if platform.system() != "Darwin" or not _is_native_transport(
-        computer_transport.get_transport()
-    ):
-        return flask.jsonify(
-            error="macOS permission does not apply to this backend"
-        ), 409
-    state = permission_state(cast(Permission, permission), request=True)
-    return flask.jsonify(state=state)
