@@ -647,7 +647,10 @@
             </div>
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#how-much-to-approve">How much to approve</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#how-much-to-approve">How much to approve</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#saved-approvals">Saved approvals</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#what-actually-keeps-you-safe">What actually keeps you safe</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blast-radius">Blast radius</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#trust-boundaries">Trust boundaries</a></li>
@@ -729,6 +732,20 @@ it isn’t.</p>
 that it behaves as you expect before relying on it. To restrict a session
 instead, combine <code class="docutils literal notranslate"><span class="pre">--tools</span></code> with an <a class="reference internal" href="profiles.html"><span class="doc">agent profile</span></a>.</p>
 </div>
+<section id="saved-approvals">
+<h3>Saved approvals<a class="headerlink" href="#saved-approvals" title="Link to this heading">#</a></h3>
+<p>In the server and web UI, “Accept for this session” saves a per-conversation
+tool approval policy. The grant is stored outside the conversation log and
+config, so an accidental <code class="docutils literal notranslate"><span class="pre">approval_policy</span> <span class="pre">=</span> <span class="pre">&quot;session&quot;</span></code> edit in
+<code class="docutils literal notranslate"><span class="pre">config.toml</span></code> cannot grant it. That is a guard against mistakes, and it is
+<strong>not a security boundary</strong> against a tool that deliberately acts as the same
+user. Such a tool can read the conversation nonce and forge the saved record,
+or rewrite the installed gptme code. To make consent resist a deliberately
+acting tool, run tools under a separate user or a filesystem sandbox or
+container; gptme does not do that by default, so normal CLI and unsandboxed
+server behavior keeps the server user’s access to logs, config, server state,
+and installed code.</p>
+</section>
 </section>
 <section id="what-actually-keeps-you-safe">
 <h2>What actually keeps you safe<a class="headerlink" href="#what-actually-keeps-you-safe" title="Link to this heading">#</a></h2>
@@ -949,7 +966,10 @@ for details.</p>
   </div>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#how-much-to-approve">How much to approve</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#how-much-to-approve">How much to approve</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#saved-approvals">Saved approvals</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#what-actually-keeps-you-safe">What actually keeps you safe</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blast-radius">Blast radius</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#trust-boundaries">Trust boundaries</a></li>

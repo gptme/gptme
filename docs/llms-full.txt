@@ -8745,6 +8745,21 @@ it isn't.
    that it behaves as you expect before relying on it. To restrict a session
    instead, combine ``--tools`` with an :doc:`agent profile <profiles>`.
 
+Saved approvals
+~~~~~~~~~~~~~~~
+
+In the server and web UI, "Accept for this session" saves a per-conversation
+tool approval policy. The grant is stored outside the conversation log and
+config, so an accidental ``approval_policy = "session"`` edit in
+``config.toml`` cannot grant it. That is a guard against mistakes, and it is
+**not a security boundary** against a tool that deliberately acts as the same
+user. Such a tool can read the conversation nonce and forge the saved record,
+or rewrite the installed gptme code. To make consent resist a deliberately
+acting tool, run tools under a separate user or a filesystem sandbox or
+container; gptme does not do that by default, so normal CLI and unsandboxed
+server behavior keeps the server user's access to logs, config, server state,
+and installed code.
+
 What actually keeps you safe
 ----------------------------
 
@@ -10809,6 +10824,16 @@ Host-header validation as defense in depth.
 - *Protecting one user from another on a shared server:* gptme-server is
   single-user by design. Multi-user setups must gate access at the network
   or OS level.
+
+- *A deliberately acting tool granting itself saved approval:* "Accept for this
+  session" keeps its record outside the conversation log and config, so an
+  accidental ``approval_policy = "session"`` write in ``config.toml`` cannot
+  grant consent. It is **not a security boundary** against a tool running as
+  the same user: that tool can read the conversation nonce, forge the record,
+  or rewrite the installed gptme code. Closing this requires a separate user or
+  a filesystem sandbox or container for tool processes. gptme does not enable
+  that by default, so normal CLI and unsandboxed server behavior keeps the
+  server user's access to logs, config, server state, and installed code.
 
 .. _server:workspace-patch:
 
@@ -21809,7 +21834,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 325,629 source lines · 466,275 test lines · generated 2026-12-07T11:00:05+00:00
+Profile: **monorepo** · 325,639 source lines · 466,302 test lines · generated 2026-12-07T14:03:17+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21853,9 +21878,9 @@ Counts exclude prose and configuration files.
 | 13328 | 2,356 | 31 | `gptme/logmanager/manager.py` |
 | 12751 | 2,254 | 31 | `gptme/tools/subagent/execution.py` |
 | 12345 | 1,928 | 40 | `gptme/server/api_v2_sessions.py` |
-| 12224 | 1,909 | 40 | `gptme/chat.py` |
+| 12074 | 1,909 | 39 | `gptme/chat.py` |
 | 11971 | 2,223 | 28 | `gptme/llm/llm_anthropic.py` |
-| 10782 | 1,906 | 31 | `gptme/cli/main.py` |
+| 10612 | 1,906 | 30 | `gptme/cli/main.py` |
 | 10345 | 1,921 | 28 | `gptme/tools/mcp_adapter.py` |
 
 # By group
@@ -21866,14 +21891,14 @@ Counts exclude prose and configuration files.
 | Tools | 62,303 | 0 | 0% | 2026-12-07 |
 | Web UI | 53,725 | 49,195 | 48% | 2026-12-07 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
-| Server | 25,673 | 0 | 0% | 2026-12-07 |
+| Server | 25,683 | 0 | 0% | 2026-12-07 |
 | LLM | 16,867 | 0 | 0% | 2026-12-07 |
 | scripts | 9,166 | 0 | 0% | 2026-12-02 |
 | Desktop | 3,341 | 267 | 7% | 2026-12-07 |
 | site | 3,238 | 130 | 4% | 2026-12-01 |
 | docs | 475 | 0 | 0% | 2026-12-07 |
 | .github | 88 | 0 | 0% | 2026-12-05 |
-| Tests | 0 | 405,339 | 100% | 2026-12-07 |
+| Tests | 0 | 405,366 | 100% | 2026-12-07 |
 
 # Trend (weekly git samples)
 
@@ -21886,7 +21911,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | 24ab8aec96 | 325,629 | 466,275 | `gptme/tui/app.py` (5,905) |
+| 2026-W50 | 9e8179b920 | 325,639 | 466,302 | `gptme/tui/app.py` (5,905) |
 
 
    :parser: myst_parser.parsers.docutils_

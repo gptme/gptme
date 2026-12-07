@@ -1014,6 +1014,15 @@ security boundary — the agent can navigate anywhere from there.</p></li>
 <li><p><em>Protecting one user from another on a shared server:</em> gptme-server is
 single-user by design. Multi-user setups must gate access at the network
 or OS level.</p></li>
+<li><p><em>A deliberately acting tool granting itself saved approval:</em> “Accept for this
+session” keeps its record outside the conversation log and config, so an
+accidental <code class="docutils literal notranslate"><span class="pre">approval_policy</span> <span class="pre">=</span> <span class="pre">&quot;session&quot;</span></code> write in <code class="docutils literal notranslate"><span class="pre">config.toml</span></code> cannot
+grant consent. It is <strong>not a security boundary</strong> against a tool running as
+the same user: that tool can read the conversation nonce, forge the record,
+or rewrite the installed gptme code. Closing this requires a separate user or
+a filesystem sandbox or container for tool processes. gptme does not enable
+that by default, so normal CLI and unsandboxed server behavior keeps the
+server user’s access to logs, config, server state, and installed code.</p></li>
 </ul>
 </section>
 <section id="workspace-patch-semantics">

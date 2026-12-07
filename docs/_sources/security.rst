@@ -51,6 +51,21 @@ it isn't.
    that it behaves as you expect before relying on it. To restrict a session
    instead, combine ``--tools`` with an :doc:`agent profile <profiles>`.
 
+Saved approvals
+~~~~~~~~~~~~~~~
+
+In the server and web UI, "Accept for this session" saves a per-conversation
+tool approval policy. The grant is stored outside the conversation log and
+config, so an accidental ``approval_policy = "session"`` edit in
+``config.toml`` cannot grant it. That is a guard against mistakes, and it is
+**not a security boundary** against a tool that deliberately acts as the same
+user. Such a tool can read the conversation nonce and forge the saved record,
+or rewrite the installed gptme code. To make consent resist a deliberately
+acting tool, run tools under a separate user or a filesystem sandbox or
+container; gptme does not do that by default, so normal CLI and unsandboxed
+server behavior keeps the server user's access to logs, config, server state,
+and installed code.
+
 What actually keeps you safe
 ----------------------------
 
