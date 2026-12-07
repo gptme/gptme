@@ -98,6 +98,48 @@ describe('InlineToolExecution — show delay (gptme/gptme#5736)', () => {
     expect(onShown).toHaveBeenCalledTimes(1);
   });
 
+  it('clears a slow badge before a fast completion and never leaves it stuck', () => {
+    const completed$ = observable<ConversationState['lastCompletedTool']>({
+      toolName: 'shell',
+      durationMs: 1000,
+      completedAt: Date.now(),
+      success: true,
+    });
+    render(<ToolCompletionBadge lastCompletedTool$={completed$} />);
+    expect(screen.getByText(/completed in/)).toBeInTheDocument();
+    act(() => completed$.set(null));
+    act(() =>
+      completed$.set({
+        toolName: 'save',
+        durationMs: 20,
+        completedAt: Date.now(),
+        success: true,
+      })
+    );
+    expect(screen.queryByText(/completed in/)).not.toBeInTheDocument();
+    act(() => jest.advanceTimersByTime(4000));
+    expect(screen.queryByText(/completed in/)).not.toBeInTheDocument();
+  });
+
+  it('hides a previous badge when a snapshot replaces it with an expired completion', () => {
+    const completed$ = observable<ConversationState['lastCompletedTool']>({
+      toolName: 'shell',
+      durationMs: 1000,
+      completedAt: Date.now(),
+      success: true,
+    });
+    render(<ToolCompletionBadge lastCompletedTool$={completed$} />);
+    act(() =>
+      completed$.set({
+        toolName: 'save',
+        durationMs: 1000,
+        completedAt: Date.now() - 4000,
+        success: true,
+      })
+    );
+    expect(screen.queryByText(/completed in/)).not.toBeInTheDocument();
+  });
+
   it('shows a completion badge only for a tool whose card was shown', () => {
     const completed$ = observable<ConversationState['lastCompletedTool']>(null);
     render(<ToolCompletionBadge lastCompletedTool$={completed$} />);

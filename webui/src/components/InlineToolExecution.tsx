@@ -34,6 +34,9 @@ export function ToolCompletionBadge({ lastCompletedTool$ }: ToolCompletionBadgeP
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
+    // Clearing or replacing a completion cancels the previous hide timer.
+    // Reset visibility too, including for fast or expired replacements.
+    setVisible(false);
     // A tool that finished before its card appeared gets no badge either.
     if (lastCompletedTool && lastCompletedTool.durationMs >= EXECUTING_CARD_DELAY_MS) {
       const age = Date.now() - lastCompletedTool.completedAt;

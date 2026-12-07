@@ -179,6 +179,32 @@ describe('useConversation', () => {
     expect(conversations$.get('chat-placeholder')!.executingTool.get()?.id).toBe('auto-tool');
   });
 
+  it.each(['onToolState', 'onReconnectState'] as const)(
+    '%s restores auto tools without an approval card and finds a later manual approval',
+    async (handler) => {
+      renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      const state$ = conversations$.get('chat-placeholder')!;
+      const auto = {
+        tool_id: 'auto',
+        tooluse: { tool: 'shell', args: [], content: 'echo ok' },
+        auto_confirm: true,
+      };
+      act(() => eventHandlers![handler]!({ generating: true, pendingTools: [auto] }));
+      expect(state$.pendingTool.get()).toBeNull();
+      expect(state$.isGenerating.get()).toBe(true);
+      expect(state$.announcedTools.get()?.map((tool) => tool.id)).toEqual(['auto']);
+      act(() => eventHandlers!.onToolExecuting!('auto'));
+      expect(state$.executingTool.get()?.id).toBe('auto');
+      act(() => eventHandlers!.onToolComplete!('auto', 20, true));
+      const manual = { ...auto, tool_id: 'manual', auto_confirm: false };
+      act(() => eventHandlers![handler]!({ generating: true, pendingTools: [auto, manual] }));
+      expect(state$.pendingTool.get()?.id).toBe('manual');
+      expect(state$.isGenerating.get()).toBe(false);
+      expect(confirmToolApi).not.toHaveBeenCalled();
+    }
+  );
+
   it('holds an elicit request until answered, then sends the response', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());

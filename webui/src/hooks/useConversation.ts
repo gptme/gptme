@@ -954,7 +954,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               if (stopUnsettledRef.current) return;
               setPendingTool(conversationId, null, null);
               setAnnouncedTools(conversationId, state.pendingTools.map(toAnnouncedTool));
-              const next = state.pendingTools[0];
+              const next = state.pendingTools.find((tool) => !tool.auto_confirm);
               setGenerating(conversationId, state.generating);
               if (next) {
                 setPendingTool(conversationId, next.tool_id, next.tooluse);
@@ -995,13 +995,11 @@ export function useConversation(conversationId: string, serverId?: string) {
               setGenerating(conversationId, state.generating);
               setPendingTool(conversationId, null, null);
               setAnnouncedTools(conversationId, state.pendingTools.map(toAnnouncedTool));
-              // Show the first pending tool (if any); the rest follow as it completes
-              if (state.pendingTools.length > 0) {
-                const pt = state.pendingTools[0];
+              // Auto tools are already scheduled; only restore a manual approval.
+              const pt = state.pendingTools.find((tool) => !tool.auto_confirm);
+              if (pt) {
                 setPendingTool(conversationId, pt.tool_id, pt.tooluse);
-                if (!pt.auto_confirm) {
-                  setGenerating(conversationId, false);
-                }
+                setGenerating(conversationId, false);
               }
               // The server emits elicit_pending once, so a (re)connect while the
               // agent waits would otherwise never show the question.
