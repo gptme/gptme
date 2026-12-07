@@ -148,7 +148,7 @@ def redact(text: str) -> str:
     text = _AUTH_HEADER_RE.sub(r"\1\2[REDACTED]", text)
     home = str(Path.home())
     if len(home) > 1:
-        text = re.sub(re.escape(home) + r"(?=[/\\]|$)", "~", text)
+        text = re.sub(re.escape(home) + r"(?=[/\\\s\"'`:;,\)\]}]|$)", "~", text)
     return text
 
 

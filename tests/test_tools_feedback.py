@@ -198,6 +198,21 @@ class TestDraft:
             other = f"{home}{suffix}/project/x.py"
             assert fb.redact(other) == other
 
+    @pytest.mark.parametrize(
+        "home", ["/home/demo", "/home/demo.name", "C:\\Users\\demo"]
+    )
+    @pytest.mark.parametrize(
+        "delimiter", [" ", "\t", "\n", '"', "'", "`", ":", ";", ",", ")", "]", "}"]
+    )
+    def test_home_redaction_before_prose_delimiters(self, monkeypatch, home, delimiter):
+        monkeypatch.setattr(Path, "home", lambda: home)
+        report = fb.build_report(
+            {"title": "Home directory error", "summary": f"cd {home}{delimiter}failed"}
+        )
+        assert isinstance(report, fb.FeedbackReport)
+        assert report.summary == f"cd ~{delimiter}failed"
+        assert home not in report.message()
+
     def test_version_after_submodule_import(self, monkeypatch):
         import gptme
         import gptme.__version__ as version_module
