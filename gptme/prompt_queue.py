@@ -234,6 +234,29 @@ def drain_steer_prompts(
     return _drain_prompts(logdir, max_items, branch=branch, kind="steer")
 
 
+def has_steer_prompts(logdir: Path, *, branch: str = "main") -> bool:
+    """Whether a steer prompt for branch is waiting, without consuming it."""
+    queue_path = get_prompt_queue_path(logdir)
+    if not queue_path.exists():
+        return False
+    with _prompt_queue_lock(logdir):
+        if not queue_path.exists():
+            return False
+        for line in queue_path.read_text(encoding="utf-8").splitlines():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if (
+                isinstance(record, dict)
+                and record.get("steer") is True
+                and record.get("branch", "main") == branch
+                and _message_from_record(record) is not None
+            ):
+                return True
+    return False
+
+
 def drain_peer_prompts(logdir: Path, *, branch: str = "main") -> list[Message]:
     """Drain only peer messages for branch, whether regular or steering.
 

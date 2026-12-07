@@ -80,6 +80,7 @@ from .session_models import (
 )
 from .session_step import (  # noqa: F401
     _append_and_notify,
+    _append_steer_prompts,
     _close_revoked_calls,
     _get_use_acp_default,
     _repair_dangling_calls,
@@ -1924,5 +1925,15 @@ def api_conversation_interrupt(conversation_id: str):
 
     # Notify about interruption
     SessionManager.add_event(conversation_id, {"type": "interrupted"})
+
+    # Undelivered steering messages stay in the history, unanswered.
+    with SessionManager.conversation_lock(conversation_id):
+        if "main" not in session._failed_cleanup_branches:
+            try:
+                _append_steer_prompts(
+                    LogManager.load(conversation_id, lock=False), session
+                )
+            except Exception:
+                logger.exception("Failed to keep steering messages on interrupt")
 
     return flask.jsonify({"status": "ok", "message": "Interrupted"})
