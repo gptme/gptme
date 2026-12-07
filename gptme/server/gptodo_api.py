@@ -34,6 +34,7 @@ import flask
 
 from ..config import get_config
 from .auth import require_auth
+from .openapi_docs import ErrorResponse, api_doc_simple
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -85,7 +86,7 @@ def _plugin_config() -> dict[str, Any]:
 
 
 def configured_workspaces() -> dict[str, list[tuple[str, Path]]]:
-    """Explicit workspace → named stores mappings from user config."""
+    """Explicit workspace → named stores mappings; relative stores use the workspace."""
     raw = _plugin_config().get("workspaces", {})
     result: dict[str, list[tuple[str, Path]]] = {}
     if not isinstance(raw, dict):
@@ -98,6 +99,7 @@ def configured_workspaces() -> dict[str, list[tuple[str, Path]]]:
                 workspace,
             )
             continue
+        key = canonical_workspace(workspace)
         parsed: list[tuple[str, Path]] = []
         for name, directory in stores.items():
             if not isinstance(name, str) or not name or ":" in name:
@@ -106,8 +108,10 @@ def configured_workspaces() -> dict[str, list[tuple[str, Path]]]:
             if not isinstance(directory, str) or not directory:
                 logger.warning("gptodo store %r needs a directory path", name)
                 continue
-            parsed.append((name, Path(directory).expanduser()))
-        key = canonical_workspace(workspace)
+            path = Path(directory).expanduser()
+            if not path.is_absolute():
+                path = Path(key) / path
+            parsed.append((name, path.resolve()))
         if key in result:
             logger.warning(
                 "Duplicate canonical gptodo workspace %r from %r; "
@@ -328,7 +332,8 @@ def _workspace_arg() -> str | None:
 
 @gptodo_api.route("/api/v2/gptodo/status")
 @require_auth
-def api_gptodo_status():
+@api_doc_simple(tags=["gptodo"])
+def api_gptodo_status() -> flask.Response:
     """Report whether the gptodo source is available and which workspaces it knows.
 
     ``workspaces`` lists explicitly configured mappings so task-only workspaces
@@ -358,7 +363,20 @@ def api_gptodo_status():
 
 @gptodo_api.route("/api/v2/gptodo/tasks")
 @require_auth
-def api_gptodo_tasks():
+@api_doc_simple(
+    responses={200: None, 400: ErrorResponse, 500: ErrorResponse},
+    parameters=[
+        {
+            "name": "workspace",
+            "in": "query",
+            "required": True,
+            "schema": {"type": "string"},
+            "description": "Absolute workspace path; not a filesystem sandbox",
+        }
+    ],
+    tags=["gptodo"],
+)
+def api_gptodo_tasks() -> flask.Response | tuple[flask.Response, int]:
     """List gptodo tasks for ``?workspace=<absolute path>`` with an overview.
 
     Response ``state`` is one of ``unavailable`` (gptodo not installed),
@@ -392,7 +410,27 @@ def api_gptodo_tasks():
 
 @gptodo_api.route("/api/v2/gptodo/task")
 @require_auth
-def api_gptodo_task():
+@api_doc_simple(
+    responses={200: None, 400: ErrorResponse, 404: ErrorResponse, 500: ErrorResponse},
+    parameters=[
+        {
+            "name": "workspace",
+            "in": "query",
+            "required": True,
+            "schema": {"type": "string"},
+            "description": "Absolute workspace path; not a filesystem sandbox",
+        },
+        {
+            "name": "key",
+            "in": "query",
+            "required": True,
+            "schema": {"type": "string"},
+            "description": "Task key in store:id form",
+        },
+    ],
+    tags=["gptodo"],
+)
+def api_gptodo_task() -> flask.Response | tuple[flask.Response, int]:
     """Details of one task: ``?workspace=<path>&key=<store>:<id>``.
 
     The key selects a loaded task, never an arbitrary file path. The workspace

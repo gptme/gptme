@@ -290,6 +290,33 @@ def test_central_store_mapping_and_duplicate_names(client, tmp_path, plugin_conf
     assert detail["path"] == str(agent_store / "release.md")
 
 
+@pytest.mark.parametrize("directory", ["tasks", "../central"])
+def test_relative_store_paths_use_workspace(
+    client, tmp_path, plugin_config, monkeypatch, directory
+):
+    ws = tmp_path / "project"
+    ws.mkdir()
+    store = (ws / directory).resolve()
+    _task(store, "correct", "todo")
+    launch = tmp_path / "unrelated" / "launch"
+    launch.mkdir(parents=True)
+    _task(launch / directory, "wrong", "todo")
+    plugin_config["workspaces"] = {str(ws): {"s": directory}}
+    monkeypatch.chdir(launch)
+
+    code, status = _get(client, "/api/v2/gptodo/status")
+    assert code == 200
+    assert status["workspaces"][0]["stores"][0]["path"] == str(store)
+    code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(ws))
+    assert code == 200
+    assert [t["key"] for t in data["tasks"]] == ["s:correct"]
+    code, detail = _get(
+        client, "/api/v2/gptodo/task", workspace=str(ws), key="s:correct"
+    )
+    assert code == 200
+    assert detail["path"] == str(store / "correct.md")
+
+
 def test_workspace_switching_is_isolated(client, tmp_path):
     a = tmp_path / "a"
     b = tmp_path / "b"
