@@ -332,3 +332,119 @@ def test_revocation_during_chain_stops_next_tool(
         get_logs_dir() / conversation_id, create_workspace=False
     )
     assert config.approval_policy == "ask"
+
+
+def test_unknown_saved_policy_remains_readable(client: FlaskClient):
+    """Unknown on-disk consent fails closed without breaking the conversation."""
+    conversation_id = _create(client)
+    logdir = get_logs_dir() / conversation_id
+    config_path = logdir / "config.toml"
+    import tomlkit
+
+    data = tomlkit.parse(config_path.read_text())
+    data["chat"]["approval_policy"] = "always"
+    config_path.write_text(tomlkit.dumps(data))
+
+    config = ChatConfig.from_logdir(logdir, create_workspace=False)
+    assert config.approval_policy == "ask"
+    response = client.get(f"/api/v2/conversations/{conversation_id}")
+    assert response.status_code == 200
+    assert _policy(client, conversation_id) == "ask"
+
+
+def test_conversation_get_cannot_restore_revoked_policy(
+    client: FlaskClient, monkeypatch
+):
+    """A polling GET must not save its pre-revocation config over Ask again."""
+    import threading
+
+    conversation_id = _create(client)
+    assert _set(client, conversation_id, "session").status_code == 200
+    original_load = ChatConfig.load_or_create
+    revocations = []
+    workers = []
+
+    def load_then_revoke(*args, **kwargs):
+        config = original_load(*args, **kwargs)
+
+        def revoke():
+            with client.application.test_client() as other:
+                revocations.append(_set(other, conversation_id, "ask").status_code)
+
+        worker = threading.Thread(target=revoke)
+        workers.append(worker)
+        worker.start()
+        # If GET holds the write lock, revocation waits until its save completes.
+        worker.join(timeout=0.3)
+        return config
+
+    monkeypatch.setattr(ChatConfig, "load_or_create", load_then_revoke)
+    response = client.get(f"/api/v2/conversations/{conversation_id}")
+    for worker in workers:
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+    assert response.status_code == 200
+    assert revocations == [200]
+    assert (
+        ChatConfig.from_logdir(get_logs_dir() / conversation_id).approval_policy
+        == "ask"
+    )
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(60)
+def test_first_tool_claim_is_atomic_with_approval_check(
+    init_, setup_conversation, mock_generation, tmp_path, monkeypatch
+):
+    """A revoke reported as successful before claim must actually stop the tool."""
+    import threading
+
+    from gptme.server import session_step
+
+    port, conversation_id, session_id = setup_conversation
+    url = f"http://localhost:{port}/api/v2/conversations/{conversation_id}/approval-policy"
+    assert (
+        requests.put(url, json={"policy": "session"}, headers=AUTH).status_code == 200
+    )
+    marker = tmp_path / "first-tool"
+    original_start = session_step.start_tool_execution
+    revocations = []
+    workers = []
+
+    def revoke_at_dispatch(*args, **kwargs):
+        def revoke():
+            response = requests.put(
+                url, json={"policy": "ask"}, headers=AUTH, timeout=5
+            )
+            assert response.status_code == 200
+            revocations.append(response.json())
+
+        worker = threading.Thread(target=revoke)
+        workers.append(worker)
+        worker.start()
+        # Widen the original check-to-claim window deterministically. With the
+        # fix the endpoint blocks on the same lock until the tool is claimed.
+        worker.join(timeout=0.3)
+        return original_start(*args, **kwargs)
+
+    monkeypatch.setattr(session_step, "start_tool_execution", revoke_at_dispatch)
+    mock_stream = mock_generation(
+        ["Run.\n\n" + _shell(f"touch {marker}").to_output("markdown"), "Done."]
+    )
+    with (
+        unittest.mock.patch("gptme.server.session_step._stream", mock_stream),
+        unittest.mock.patch(
+            "gptme.server.session_step._try_auto_name_and_notify", return_value=None
+        ),
+    ):
+        _post_user_and_step(port, conversation_id, session_id, "go")
+        assert _wait_until(lambda: bool(revocations))
+        assert _wait_until(lambda: _idle(conversation_id))
+        for worker in workers:
+            worker.join(timeout=5)
+            assert not worker.is_alive()
+        assert len(revocations) == 1
+        assert marker.exists(), "the tool claimed before revocation should finish"
+        assert not revocations[0]["revoked_tools"], (
+            "Ask again returned this tool to manual approval, but it still executed"
+        )

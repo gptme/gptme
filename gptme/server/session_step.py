@@ -2445,23 +2445,25 @@ def step(
         if first_auto_id is not None:
             with SessionManager.conversation_lock(conversation_id):
                 first = session.pending_tools.get(first_auto_id)
-                if first is not None and not first.auto_confirm:
+                if first is None or not first.auto_confirm:
                     # Revoked after registration: it now waits for a human.
                     first_auto_id = None
-        if first_auto_id is not None:
-            start_tool_execution(
-                conversation_id,
-                session,
-                first_auto_id,
-                None,  # no edit for auto-confirm
-                model,
-                chat_config,
-                branch=branch,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                top_p=top_p,
-            )
-        elif not session.pending_tools:
+                else:
+                    # Keep the approval check and synchronous preclaim atomic
+                    # with revocation. The conversation lock is reentrant.
+                    start_tool_execution(
+                        conversation_id,
+                        session,
+                        first_auto_id,
+                        None,  # no edit for auto-confirm
+                        model,
+                        chat_config,
+                        branch=branch,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        top_p=top_p,
+                    )
+        if first_auto_id is None and not session.pending_tools:
             # A checkpoint request is a real follow-up turn, not a status
             # message. Transfer this step's reservation to a continuation so
             # the normal server model/tool loop handles it immediately. The

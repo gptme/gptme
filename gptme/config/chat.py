@@ -359,6 +359,17 @@ class ChatConfig:
             else:
                 config_data = tomlkit.loads(text).unwrap()
             config_data["_logdir"] = path
+            # Saved consent with an unknown value must fail closed without
+            # making the conversation unreadable. Keep from_dict strict for
+            # API inputs, but normalize unrecognized on-disk policy values.
+            chat = config_data.get("chat")
+            if isinstance(chat, dict) and chat.get("approval_policy") not in (
+                None,
+                "ask",
+                "session",
+            ):
+                logger.warning("Unknown saved approval policy in %s; asking", path)
+                chat["approval_policy"] = "ask"
             return cls.from_dict(
                 config_data,
                 create_workspace=create_workspace,

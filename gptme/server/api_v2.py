@@ -66,6 +66,7 @@ from gptme.prompts import get_prompt
 
 from ..commands import handle_cmd
 from ..config import get_project_config
+from ..config.chat import chat_config_lock
 from ..config.models import (
     MCPConfig,
     MCPServerConfig,
@@ -2017,8 +2018,10 @@ def api_conversation(conversation_id: str):
             {"error": f"Conversation not found: {conversation_id}"}
         ), 404
 
-    # Create and set config
-    chat_config = ChatConfig.load_or_create(logdir, ChatConfig()).save()
+    # Serialize the read-modify-write with approval changes and auto-naming;
+    # a polling GET must never save an older grant over a revocation.
+    with SessionManager.conversation_lock(conversation_id), chat_config_lock(logdir):
+        chat_config = ChatConfig.load_or_create(logdir, ChatConfig()).save()
     log_dict = manager.to_dict(branches=True)
     log_dict["logdir"] = str(logdir)
 
