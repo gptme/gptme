@@ -69,6 +69,22 @@ def test_policy_endpoint_saves_and_validates(client: FlaskClient):
     assert _set(client, "test-approval-missing", "session").status_code == 404
 
 
+@pytest.mark.parametrize("policy", ["ask", "session"])
+def test_missing_conversation_policy_does_not_allocate_lock(
+    client: FlaskClient, policy: str
+) -> None:
+    from gptme.server.session_models import SessionManager
+
+    conversation_id = f"test-approval-missing-{random.randint(0, 10**9)}"
+    before = dict(SessionManager._conversation_locks)
+
+    resp = _set(client, conversation_id, policy)
+
+    assert resp.status_code == 404
+    assert SessionManager._conversation_locks == before
+    assert not (get_logs_dir() / conversation_id).exists()
+
+
 def test_config_patch_and_creation_cannot_grant_or_revoke(client: FlaskClient):
     # Creation copying a config must not carry consent into the new chat.
     created = _create(client, {"workspace": "@log", "approval_policy": "session"})

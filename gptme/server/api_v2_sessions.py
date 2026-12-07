@@ -942,6 +942,12 @@ def api_conversation_approval_policy(conversation_id: str):
         )
 
     logdir = get_logs_dir() / conversation_id
+    # Reject missing conversations before allocating a persistent lock entry.
+    if not (logdir / "conversation.jsonl").is_file():
+        return (
+            flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
+            404,
+        )
     with SessionManager.conversation_lock(conversation_id):
         # Check under the lock: a DELETE that wins it removes the folder.
         if not (logdir / "conversation.jsonl").is_file():
