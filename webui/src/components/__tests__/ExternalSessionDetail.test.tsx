@@ -190,10 +190,27 @@ describe('externalSessionSource', () => {
 describe('useExternalSessionDetail cache key', () => {
   it('scopes the detail query by server as well as session id', () => {
     setupQueryAndMutation();
-    render(<ExternalSessionDetail sessionId="opaque-1" />);
-    const options = mockUseQuery.mock.calls.at(-1)?.[0] as { queryKey: unknown[] };
-    expect(options.queryKey).toHaveLength(3);
-    expect(options.queryKey[0]).toBe('external-session-detail');
-    expect(options.queryKey[2]).toBe('opaque-1');
+    const { use$ } = jest.requireMock('@legendapp/state/react') as { use$: jest.Mock };
+    const { serverRegistry$ } = jest.requireActual('@/stores/servers') as {
+      serverRegistry$: { activeServerId: unknown };
+    };
+    let serverId = 'server-a';
+    use$.mockImplementation((obs: unknown) =>
+      obs === serverRegistry$.activeServerId ? serverId : true
+    );
+    const { rerender } = render(<ExternalSessionDetail sessionId="opaque-1" />);
+    expect(mockUseQuery.mock.calls.at(-1)?.[0].queryKey).toEqual([
+      'external-session-detail',
+      'server-a',
+      'opaque-1',
+    ]);
+    serverId = 'server-b';
+    rerender(<ExternalSessionDetail sessionId="opaque-1" />);
+    expect(mockUseQuery.mock.calls.at(-1)?.[0].queryKey).toEqual([
+      'external-session-detail',
+      'server-b',
+      'opaque-1',
+    ]);
+    use$.mockReturnValue(true);
   });
 });

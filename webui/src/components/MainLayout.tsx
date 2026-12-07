@@ -431,10 +431,17 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     currentSection === 'chat' && !splitIds && !currentConversation && !conversationId
       ? externalParam
       : null;
-  const { data: externalDetail } = useExternalSessionDetail(viewedExternalId);
+  const {
+    data: externalDetail,
+    isLoading: externalLoading,
+    error: externalError,
+  } = useExternalSessionDetail(viewedExternalId);
   const externalSource = useMemo(
-    () => (viewedExternalId ? externalSessionSource(externalDetail) : null),
-    [viewedExternalId, externalDetail]
+    () =>
+      viewedExternalId && !externalLoading && !externalError
+        ? externalSessionSource(externalDetail)
+        : null,
+    [viewedExternalId, externalDetail, externalLoading, externalError]
   );
   useEffect(() => {
     // A new split always starts attributed to the left pane.

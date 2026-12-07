@@ -61,13 +61,14 @@ export function externalSessionSource(
  * Window-title owner for a view whose only session is an external transcript
  * (the standalone external-sessions page). Attributes the selected transcript
  * to its source identity on the active server; no selection, a loading
- * transcript or an incomplete identity gives no marker. Resets on unmount.
+ * transcript or an incomplete identity gives no marker. The caller passes no
+ * session when the panel is hidden or replaced by a catalog error. Resets on unmount.
  */
 export function useExternalSessionWindowTitle(sessionId: string | null) {
   const { settings } = useSettings();
   const serverId = use$(serverRegistry$.activeServerId);
-  const { data } = useExternalSessionDetail(sessionId);
-  const source = sessionId ? externalSessionSource(data) : null;
+  const { data, isLoading, error } = useExternalSessionDetail(sessionId);
+  const source = sessionId && !isLoading && !error ? externalSessionSource(data) : null;
   const title = formatWindowTitle(
     settings.windowTitleMode ?? 'title',
     source && typeof serverId === 'string' && serverId ? { ...source, serverId } : null

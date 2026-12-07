@@ -134,7 +134,6 @@ export const ExternalSessionsView: FC = () => {
   const [search, setSearch] = useState('');
   const [searchParams] = useSearchParams();
   const [selectedId, setSelectedId] = useState<string | null>(searchParams.get('selected'));
-  useExternalSessionWindowTitle(selectedId);
 
   // Sync ?selected param whenever it changes (handles sidebar navigation while component is mounted)
   useEffect(() => {
@@ -152,6 +151,10 @@ export const ExternalSessionsView: FC = () => {
     enabled: isConnected,
     staleTime: 30 * 1000,
   });
+
+  // Attribute only a visible detail panel, not cached data behind a connect
+  // prompt or a catalog error page.
+  useExternalSessionWindowTitle(isConnected && !error ? selectedId : null);
 
   const filtered = sessions.filter((s) => {
     if (!search) return true;

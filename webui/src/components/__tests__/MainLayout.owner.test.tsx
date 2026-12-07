@@ -110,12 +110,17 @@ jest.mock('@/components/WelcomeView', () => ({
 // Detail responses keyed by opaque catalog ID; the hook records what it was asked for.
 const mockExternalDetails: Record<string, unknown> = {};
 const mockExternalDetailRequests: (string | null | undefined)[] = [];
+let mockExternalDetailError: Error | null = null;
 jest.mock('@/components/ExternalSessionDetail', () => ({
   ...jest.requireActual('@/components/ExternalSessionDetail'),
   ExternalSessionDetail: () => null,
   useExternalSessionDetail: (sessionId: string | null | undefined) => {
     mockExternalDetailRequests.push(sessionId);
-    return { data: sessionId ? mockExternalDetails[sessionId] : undefined };
+    return {
+      data: sessionId ? mockExternalDetails[sessionId] : undefined,
+      error: mockExternalDetailError,
+      isLoading: false,
+    };
   },
 }));
 jest.mock('@/components/SplitConversationView', () => ({ SplitConversationView: () => null }));
@@ -230,6 +235,7 @@ describe('MainLayout right sidebar owner threading', () => {
       localStorage.clear();
       for (const key of Object.keys(mockExternalDetails)) delete mockExternalDetails[key];
       mockExternalDetailRequests.length = 0;
+      mockExternalDetailError = null;
     });
 
     const EXTERNAL_SOURCE_ID = '0f3c9a2e-5b1d-4e8a-9c7f-2d6b8e1a4c30';
@@ -275,6 +281,22 @@ describe('MainLayout right sidebar owner threading', () => {
       setExternalDetail({ harness: 'claude-code', session_name: 'No id' });
       document.title = 'stale';
       renderLayout('/chat?external=ext-opaque', '');
+      await waitFor(() => expect(document.title).toBe('gptme'));
+    });
+
+    it('clears the marker when a refetch fails with cached transcript data', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+      setExternalDetail({ harness: 'codex', session_id: EXTERNAL_SOURCE_ID });
+      const { rerender } = renderLayout('/chat?external=ext-opaque', '');
+      await waitFor(() => expect(document.title).toContain('[gptme-session:v1'));
+      mockExternalDetailError = new Error('refetch failed');
+      rerender(
+        <SettingsProvider>
+          <MemoryRouter initialEntries={['/chat?external=ext-opaque']}>
+            <MainLayout />
+          </MemoryRouter>
+        </SettingsProvider>
+      );
       await waitFor(() => expect(document.title).toBe('gptme'));
     });
 
