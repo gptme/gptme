@@ -1541,6 +1541,7 @@ def test_deferred_skip_snapshots_approvals_before_worker_can_claim(
     assert [t["tool_id"] for t in response.json["pending_tools"]] == ["keeper"]
 
 
+@pytest.mark.usefixtures("manual_approval")
 @pytest.mark.parametrize("skip_while_running", [False, True])
 def test_manual_rerun_after_interrupt_continues_once(
     v2_conv, client, monkeypatch, skip_while_running
@@ -1641,6 +1642,7 @@ def test_manual_rerun_after_interrupt_continues_once(
     assert not session.pending_tools
 
 
+@pytest.mark.usefixtures("manual_approval")
 @pytest.mark.slow
 def test_a2a_turn_leaving_approvals_does_not_block_webui_step(
     v2_conv, client, monkeypatch

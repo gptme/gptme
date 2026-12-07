@@ -74,6 +74,29 @@ absolute paths by default; so does the Python tool under those backends. Any
 of them can forge the record. The ``docker`` and ``wasmtime`` backends
 confine only Python and leave shell commands on the host.
 
+Automatic approvals in the server
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The server runs some tool calls without asking.
+``GPTME_TOOL_AUTO_APPROVE`` selects which:
+
+- ``read-only`` (default): ``read`` of files in the workspace, other tools
+  declared read-only, and allowlisted shell commands such as ``ls``, ``cat`` and
+  ``grep`` that name only paths in the workspace.
+- ``workspace-write``: also ``save``, ``append`` and ``patch`` of files in the
+  workspace, except hidden files, ``gptme.toml`` and agent instruction files.
+  Written files can be run later by hooks such as pre-commit without a prompt.
+- ``off``: ask about every call.
+
+Set it in the server's environment, or as ``TOOL_AUTO_APPROVE`` under ``[env]``
+in the user config. Project and conversation config cannot change it. Nothing is
+auto-approved when the workspace contains the home directory.
+
+Commands that run code (``pytest``, ``npm run build``) always ask, as does any
+call the guardrails (see ``gptme/hooks/guardrails.py``) would block. This reduces prompts and is
+not a sandbox: a recursive search such as ``grep -r`` can still print secrets
+stored in workspace files.
+
 What actually keeps you safe
 ----------------------------
 

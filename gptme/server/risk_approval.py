@@ -1,0 +1,215 @@
+"""Risk-classified auto-approval for server tool calls.
+
+The server asks for approval before a tool context runs, so ``TOOL_CONFIRM``
+hooks such as the shell allowlist never get a say there. This module is that
+say: it names the calls that need no prompt, and everything it does not
+recognise keeps asking.
+
+Classes:
+
+- ``read-only``: ``read`` of files in the workspace, other tools declaring
+  ``ToolSpec.read_only``, and shell commands that pass the CLI allowlist and only name
+  paths in the workspace.
+- ``workspace-write``: ``save``/``append``/``patch`` of an ordinary file in the
+  workspace.
+
+Anything that runs code (``pytest``, ``npm run build``, ``python``), reaches the
+network or is not listed above prompts. A call the guardrails would block is
+never auto-approved, whatever ``GPTME_GUARDRAILS`` is set to.
+
+``GPTME_TOOL_AUTO_APPROVE`` (process environment, or ``[env]``
+``TOOL_AUTO_APPROVE`` in the *user* config) selects ``off``, ``read-only``
+(default) or ``workspace-write``. Project and chat config are ignored: they are
+repository content or writable by the agent, and must not loosen approval.
+
+This reduces prompts; it is not a sandbox.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import shlex
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..config import get_config
+from ..hooks.guardrails import _tool_block_reason
+from ..tools import get_tool
+from ..tools.base import ToolUse, get_path
+
+logger = logging.getLogger(__name__)
+
+SETTING = "TOOL_AUTO_APPROVE"
+MODE_OFF = "off"
+MODE_READ_ONLY = "read-only"
+MODE_WORKSPACE_WRITE = "workspace-write"
+MODES = (MODE_OFF, MODE_READ_ONLY, MODE_WORKSPACE_WRITE)
+
+RISK_READ_ONLY = "read-only"
+RISK_WORKSPACE_WRITE = "workspace-write"
+
+_WRITE_TOOLS = ("save", "append", "patch")
+# Files that configure gptme or instruct later sessions. Hidden files and
+# directories (.git/hooks, .env, .pre-commit-config.yaml) are refused as well.
+_PROTECTED_NAMES = frozenset(
+    {"gptme.toml", "gptme.local.toml", "agents.md", "claude.md", "gemini.md"}
+)
+# Options that follow symlinks out of the workspace, or take the list of paths
+# to open from a file.
+_UNCONFINED_LONG_OPTIONS = (
+    "--follow",
+    "--dereference",
+    "-follow",
+    "--files",
+    "-files0-from",
+)
+# The same as short flags, per binary; "R" and "L" count for every command.
+_UNCONFINED_SHORT_FLAGS = {"tree": "l", "ag": "f", "file": "f"}
+
+
+@dataclass(frozen=True)
+class RiskAssessment:
+    """Why a call may run without a prompt."""
+
+    risk_class: str
+    reason: str
+
+
+def auto_approve_mode() -> str:
+    value = os.environ.get(f"GPTME_{SETTING}") or get_config().user.env.get(SETTING)
+    if not value:
+        return MODE_READ_ONLY
+    if value not in MODES:
+        logger.warning("Unknown %s value %r; not auto-approving", SETTING, value)
+        return MODE_OFF
+    return value
+
+
+def assess_tool_risk(
+    tool_use: ToolUse, workspace: Path, cwd: Path | None = None
+) -> RiskAssessment | None:
+    """Return why ``tool_use`` needs no prompt, or None to ask the user.
+
+    ``cwd`` is the directory the call will run in, when an earlier command may
+    have moved the shell away from ``workspace``.
+    """
+    try:
+        mode = auto_approve_mode()
+        if mode == MODE_OFF:
+            return None
+        root = workspace.resolve()
+        cwd = (cwd or root).resolve()
+        # A workspace holding the home directory is no boundary at all.
+        if Path.home().resolve().is_relative_to(root) or not cwd.is_relative_to(root):
+            return None
+        tool = get_tool(tool_use.tool)
+        if tool is None or tool.is_mcp:
+            return None
+        if _tool_block_reason(tool_use, None, cwd) is not None:
+            return None
+
+        # ``read`` declares read_only too, but it opens any path it is given.
+        if tool.name == "read":
+            return _assess_read(tool_use, root, cwd)
+        if tool.read_only:
+            return RiskAssessment(RISK_READ_ONLY, f"{tool.name} cannot modify state")
+        if tool.name == "shell":
+            return _assess_shell(tool_use, root, cwd)
+        if tool.name in _WRITE_TOOLS and mode == MODE_WORKSPACE_WRITE:
+            return _assess_write(tool_use, root, cwd)
+        return None
+    except Exception:
+        logger.warning("Could not assess tool risk; asking", exc_info=True)
+        return None
+
+
+def _resolve_in_root(path: Path, root: Path, cwd: Path) -> Path | None:
+    path = path.expanduser()
+    resolved = (path if path.is_absolute() else cwd / path).resolve()
+    return resolved if resolved.is_relative_to(root) else None
+
+
+def _may_hold_credentials(path: Path, root: Path) -> bool:
+    parts = [part.lower() for part in path.relative_to(root).parts]
+    return ".git" in parts or any(part.startswith(".env") for part in parts)
+
+
+def _assess_read(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | None:
+    from ..tools.read import _get_read_paths
+
+    paths = _get_read_paths(tool_use.content, tool_use.args, tool_use.kwargs)
+    if not paths:
+        return None
+    for path in paths:
+        resolved = _resolve_in_root(path, root, cwd)
+        if resolved is None or _may_hold_credentials(resolved, root):
+            return None
+    return RiskAssessment(RISK_READ_ONLY, "reads files in the workspace")
+
+
+def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | None:
+    from ..tools.shell import get_shell_command
+    from ..tools.shell_validation import shell_allowlist_hook
+
+    if os.name == "nt":
+        return None
+    cmd = get_shell_command(tool_use.content, tool_use.args, tool_use.kwargs)
+    # The CLI policy decides what is read-only; the checks below only narrow it.
+    if shell_allowlist_hook(tool_use, cmd, cwd) is None:
+        return None
+
+    lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    tokens = list(lexer)
+    unconfined = "RL" + "".join(
+        flags for name, flags in _UNCONFINED_SHORT_FLAGS.items() if name in tokens
+    )
+    for token in tokens:
+        # Expansions and input redirections hide which path is opened, and
+        # ``cd`` changes what every later relative path means.
+        if token == "cd" or any(char in token for char in "$~{<"):
+            return None
+        if token.startswith("-"):
+            # An attached path (-f/etc/x) or an option reaching further.
+            if "/" in token or ".." in token:
+                return None
+            if token.startswith(_UNCONFINED_LONG_OPTIONS):
+                return None
+            if not token.startswith("--") and set(token) & set(unconfined):
+                return None
+            continue
+        # A glob can match a symlink that leads elsewhere.
+        names = [token]
+        if any(char in token for char in "*?["):
+            # Absolute and recursive globs are not worth expanding to check.
+            if token.startswith("/") or "**" in token:
+                return None
+            names += [str(match) for match in cwd.glob(token)]
+        for name in names:
+            resolved = _resolve_in_root(Path(name), root, cwd)
+            if resolved is None or _may_hold_credentials(resolved, root):
+                return None
+    return RiskAssessment(RISK_READ_ONLY, "allowlisted command within the workspace")
+
+
+def _assess_write(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | None:
+    # Resolve the target exactly as the tools do.
+    content = tool_use.content
+    if tool_use.kwargs:
+        key = "patch" if tool_use.tool == "patch" else "content"
+        content = tool_use.kwargs.get(key, content)
+    path = get_path(content, tool_use.args, tool_use.kwargs)
+    target = _resolve_in_root(path, root, cwd)
+    if target is None or target == root:
+        return None
+    parts = target.relative_to(root).parts
+    if any(part.startswith(".") for part in parts):
+        return None
+    if parts[-1].lower() in _PROTECTED_NAMES:
+        return None
+    # A hard link can share its content with a file outside the workspace.
+    if target.exists() and (not target.is_file() or target.stat().st_nlink > 1):
+        return None
+    return RiskAssessment(RISK_WORKSPACE_WRITE, "edits a file in the workspace")

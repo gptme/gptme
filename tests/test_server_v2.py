@@ -3474,7 +3474,7 @@ def test_v2_step_stores_max_tokens_on_pending_tool(
 
     conversation_id = v2_conv["conversation_id"]
     session_id = v2_conv["session_id"]
-    fake_tool = ToolUse("shell", [], "echo hi", call_id="call-store-max-tokens")
+    fake_tool = ToolUse("shell", [], "touch hi", call_id="call-store-max-tokens")
 
     def fake_iter_from_content(cls, content, **kwargs):
         yield fake_tool
@@ -3493,7 +3493,7 @@ def test_v2_step_stores_max_tokens_on_pending_tool(
     def recording_stream(
         messages, model, tools=None, max_tokens=None, temperature=None, top_p=None
     ):
-        yield "```shell\necho hi\n```\n"
+        yield "```shell\ntouch hi\n```\n"
 
     with unittest.mock.patch("gptme.server.session_step._stream", recording_stream):
         response = client.post(
@@ -4698,6 +4698,7 @@ def test_v2_rerun_allowed_while_interrupted_tool_is_still_executing(
     assert rerun_resp.get_json()["error"] == "No assistant message found"
 
 
+@pytest.mark.usefixtures("manual_approval")
 def test_v2_delete_rejected_during_approval_to_worker_handoff(client: FlaskClient):
     """DELETE must 409 between manual tool approval and the worker loading the log."""
     import threading

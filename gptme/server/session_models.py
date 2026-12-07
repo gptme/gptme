@@ -96,9 +96,13 @@ class ToolExecution:
     # start one.
     step_seq: int | None = None
     # Why this tool needs no manual confirmation: "turn" (request flag or
-    # count grant) or "session_policy" (the saved conversation policy, which
-    # an explicit revocation withdraws while the tool has not started).
+    # count grant), "session_policy" (the saved conversation policy, which
+    # an explicit revocation withdraws while the tool has not started) or
+    # "risk_class" (see risk_approval, rechecked before a queued tool runs).
     approval_source: str | None = None
+    # Set with approval_source "risk_class", for clients to show.
+    risk_class: str | None = None
+    approval_reason: str | None = None
 
     def __post_init__(self) -> None:
         if self.tooluse.tool == "memory":
@@ -127,6 +131,8 @@ class ToolExecution:
             "tooluse": tooluse,
             "auto_confirm": self.auto_confirm,
             "approval_source": self.approval_source,
+            "risk_class": self.risk_class,
+            "approval_reason": self.approval_reason,
         }
 
 
