@@ -8,9 +8,19 @@ ephemeral turn/count grant in ``ConversationSession.auto_confirm_count``.
 The grant is stored in a server-owned record outside the logs tree, written
 only by the approval-policy endpoint. It is deliberately not kept in
 ``logs/<id>/config.toml``: with the default ``@log`` workspace that file is one
-directory above the agent, so any write-capable tool could grant itself
-permanent approval. ``chat.approval_policy`` in a config is display-only; the
-API overlays the server-owned value and decisions never read it.
+directory above the agent, so an accidental or injected config edit could grant
+itself permanent approval. ``chat.approval_policy`` in a config is display-only;
+the API overlays the server-owned value and decisions never read it.
+
+This record is **not a security boundary** against a tool that deliberately
+acts as the same user (the server user). Such a tool can compute the record
+path, read the conversation nonce, and forge the JSON record; it can also
+rewrite the installed gptme code that reads the record. Moving the record,
+changing the nonce, or adding a key readable by the same tools does not isolate
+it. Closing that residual requires running tools under a separate user or a
+filesystem sandbox or container. gptme does not enable that by default, so
+normal CLI and unsandboxed server tools keep the server user's access to the
+conversation logs, config, this server state, and the installed server code.
 
 The record is read at every decision point instead of being cached on a
 session, so a session recreated after a restart, or a sibling session, sees the
