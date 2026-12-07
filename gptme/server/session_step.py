@@ -2206,15 +2206,14 @@ def step(
                     if not retry_allowed():
                         raise InterruptedError("Step no longer owns generation")
                     session.tool_palette = palette
-                if palette.get("state") == "unavailable":
-                    # Clearing sibling observations prevents an earlier palette
-                    # from reappearing if the failed session is later evicted.
-                    for sibling in SessionManager.get_sessions_for_conversation(
-                        conversation_id
-                    ):
-                        if sibling is not session:
-                            with sibling.step_lock:
-                                sibling.tool_palette = None
+                # Supersede sibling observations on success and failure alike,
+                # so no older palette reappears if this session is evicted.
+                for sibling in SessionManager.get_sessions_for_conversation(
+                    conversation_id
+                ):
+                    if sibling is not session:
+                        with sibling.step_lock:
+                            sibling.tool_palette = None
 
             try:
                 if stream:

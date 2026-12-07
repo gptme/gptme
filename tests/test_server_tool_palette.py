@@ -354,11 +354,15 @@ def test_generation_publishes_actual_selected_tools(
     clear_tools()
     _set_available_tools_cache([mcp])
     passed: list[str] = []
+    sibling = SessionManager.create_session(conv_id)
+    earlier = capture_tool_palette("earlier", "tool", config_revision(logdir))
+    if not capture_error:
+        # A previous failed observation must not resurrect after a newer
+        # successful generation's session is evicted.
+        earlier.update(state="unavailable", reason="Earlier capture failed", tools=[])
+    sibling.tool_palette = earlier
+    session.tool_palette = earlier
     if capture_error:
-        sibling = SessionManager.create_session(conv_id)
-        earlier = capture_tool_palette("earlier", "tool", config_revision(logdir))
-        sibling.tool_palette = earlier
-        session.tool_palette = earlier
 
         def broken(*args, **kwargs):
             raise RuntimeError("Tool could not be serialized")
@@ -419,6 +423,10 @@ def test_generation_publishes_actual_selected_tools(
     assert palette["model"] == "mock/model"
     assert palette["tools"][0]["enabled"] is enabled
     assert palette["tools"][0]["model_exposed"] is enabled
+    SessionManager.remove_session(session.id)
+    after_removal = client.get(f"/api/v2/conversations/{conv_id}/tools").get_json()
+    assert after_removal["state"] == "not_initialized"
+    assert after_removal["tools"] == []
 
 
 def test_palette_explains_known_allowlist_exclusion():
