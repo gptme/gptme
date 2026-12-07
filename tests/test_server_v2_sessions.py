@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 # Skip if flask not installed
 pytest.importorskip(
@@ -3139,6 +3140,114 @@ class TestRerunEndpoint:
         finally:
             session.pending_tools.clear()
 
+    def test_rerun_initializes_tools_before_taking_locks(
+        self, conv: dict[str, str], client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from gptme import tools
+
+        conversation_id = conv["conversation_id"]
+        url = f"/api/v2/conversations/{conversation_id}"
+        added = client.post(
+            url, json={"role": "assistant", "content": "```shell\necho hi\n```"}
+        )
+        assert added.status_code == 200
+
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        conversation_lock = SessionManager.conversation_lock(conversation_id)
+        init_tools = tools.init_tools
+        lock_states: list[tuple[bool, bool]] = []
+
+        def check_locks() -> None:
+            conversation_free = conversation_lock.acquire(blocking=False)
+            if conversation_free:
+                conversation_lock.release()
+            step_free = session.step_lock.acquire(blocking=False)
+            if step_free:
+                session.step_lock.release()
+            lock_states.append((conversation_free, step_free))
+
+        def verify_unlocked(tool_names: list[str] | None = None) -> None:
+            # The conversation lock is reentrant; probe it on another thread.
+            probe = threading.Thread(target=check_locks, daemon=True)
+            probe.start()
+            probe.join(timeout=2)
+            assert not probe.is_alive()
+            init_tools(tool_names)
+
+        monkeypatch.setattr(tools, "init_tools", verify_unlocked)
+        try:
+            response = client.post(
+                f"{url}/rerun", json={"session_id": conv["session_id"]}
+            )
+            assert response.status_code == 200
+            assert lock_states == [(True, True)]
+        finally:
+            session.pending_tools.clear()
+
+    @pytest.mark.parametrize("changed", [False, True], ids=["unchanged", "changed"])
+    def test_rerun_config_snapshot_before_parsing(
+        self, client: FlaskClient, monkeypatch: pytest.MonkeyPatch, changed: bool
+    ) -> None:
+        from gptme import tools
+        from gptme.config import ChatConfig
+        from gptme.dirs import get_logs_dir
+        from gptme.logmanager import LogManager
+        from gptme.message import Message
+
+        conversation_id = f"test-rerun-snapshot-{uuid.uuid4().hex[:8]}"
+        logdir = get_logs_dir() / conversation_id
+        assistant_text = "Ordinary assistant metadata."
+        manager = LogManager.load(
+            logdir=logdir,
+            initial_msgs=[Message("assistant", assistant_text)],
+            create=True,
+        )
+        manager.write()
+        workspace = logdir / "workspace"
+        workspace.mkdir(exist_ok=True)
+        ChatConfig(_logdir=logdir, workspace=workspace, name="First name").save()
+
+        session = SessionManager.create_session(conversation_id)
+        parser = MagicMock(return_value=iter(()))
+        monkeypatch.setattr(ToolUse, "iter_from_content", parser)
+
+        def update_name() -> None:
+            with SessionManager.conversation_lock(conversation_id), session.step_lock:
+                current = ChatConfig.from_logdir(logdir, create_workspace=False)
+                dataclasses.replace(current, name="Second name").save()
+
+        def initialize(_: list[str] | None = None) -> None:
+            if changed:
+                writer = threading.Thread(target=update_name, daemon=True)
+                writer.start()
+                writer.join(timeout=2)
+                assert not writer.is_alive(), "tool initialization held a writer lock"
+
+        initializer = MagicMock(side_effect=initialize)
+        monkeypatch.setattr(tools, "init_tools", initializer)
+
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/rerun",
+            json={"session_id": session.id},
+        )
+        initializer.assert_called_once()
+        assert not session.pending_tools
+        if changed:
+            assert ChatConfig.from_logdir(logdir).name == "Second name"
+            assert response.status_code == 409
+            assert response.get_json() == {
+                "error": "Conversation config changed while preparing rerun; retry the request",
+                "retry": True,
+            }
+            parser.assert_not_called()
+        else:
+            assert response.status_code == 400
+            assert response.get_json() == {
+                "error": "No tool uses found in the last assistant message"
+            }
+            parser.assert_called_once_with(assistant_text, tool_format_override=None)
+
     def test_rerun_previews_project_mcp_server(
         self, conv, client: FlaskClient, tmp_path: Path
     ):
@@ -3201,6 +3310,66 @@ class TestRerunEndpoint:
             json={"session_id": conv["session_id"]},
         )
         assert response.status_code == 404
+
+    @pytest.mark.slow
+    @pytest.mark.timeout(20)
+    def test_rerun_initializes_tools_in_fresh_request_thread(
+        self, server_thread: int, auth_headers: dict[str, str]
+    ):
+        """Rerun parses tool blocks in a live server's request thread.
+
+        Loaded tools live in ContextVars, so a live server handles this request
+        on a thread that has none loaded. The rerun handler must initialize the
+        conversation's allowlist before parsing, like /step does.
+        """
+        conversation_id = f"test-rerun-tools-{uuid.uuid4().hex[:8]}"
+        url = f"http://localhost:{server_thread}/api/v2/conversations/{conversation_id}"
+
+        created = requests.put(
+            url,
+            headers=auth_headers,
+            json={
+                "prompt": "You are an AI assistant for testing.",
+                "config": {
+                    "chat": {
+                        "tools": ["shell"],
+                        "tool_format": "markdown",
+                        "workspace": "@log",
+                    }
+                },
+            },
+            timeout=5,
+        )
+        assert created.status_code == 200, created.text
+        session_id = created.json()["session_id"]
+
+        added = requests.post(
+            url,
+            headers=auth_headers,
+            json={
+                "role": "assistant",
+                "content": "Let me run that:\n```shell\necho hi\n```",
+            },
+            timeout=5,
+        )
+        assert added.status_code == 200, added.text
+
+        rerun = requests.post(
+            f"{url}/rerun",
+            headers=auth_headers,
+            json={"session_id": session_id},
+            timeout=5,
+        )
+        assert rerun.status_code == 200, rerun.text
+        data = rerun.json()
+        assert data["status"] == "ok"
+        assert len(data["tool_ids"]) == 1
+        session = SessionManager.get_session(session_id)
+        assert session is not None
+        try:
+            assert session.pending_tools[data["tool_ids"][0]].tooluse.tool == "shell"
+        finally:
+            session.pending_tools.clear()
 
 
 # --- Elicit respond endpoint tests ---
