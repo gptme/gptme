@@ -30,10 +30,10 @@ import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import flask
-from pydantic import BaseModel, RootModel
+from pydantic import BaseModel, RootModel, WithJsonSchema
 
 from ..config import get_config
 from .auth import require_auth
@@ -60,13 +60,24 @@ OVERVIEW_BUCKETS: tuple[Bucket, ...] = (
 )
 
 
+# OpenAPI 3.0 uses enum, not JSON Schema's const for singleton literals.
+TrueFlag = Annotated[Literal[True], WithJsonSchema({"type": "boolean", "enum": [True]})]
+FalseFlag = Annotated[
+    Literal[False], WithJsonSchema({"type": "boolean", "enum": [False]})
+]
+UnavailableState = Annotated[
+    Literal["unavailable"],
+    WithJsonSchema({"type": "string", "enum": ["unavailable"]}),
+]
+
+
 # Response models document JSON without changing gptodo's serialized task shape.
 class GptodoUnavailableResponse(BaseModel):
     """The optional task source is unavailable."""
 
-    available: Literal[False]
+    available: FalseFlag
     reason: str | None
-    state: Literal["unavailable"]
+    state: UnavailableState
 
 
 class GptodoStatusResponse(BaseModel):
@@ -74,14 +85,14 @@ class GptodoStatusResponse(BaseModel):
 
     available: bool
     reason: str | None
-    read_only: Literal[True]
+    read_only: TrueFlag
     workspaces: list[dict[str, Any]]
 
 
 class GptodoTaskList(BaseModel):
     """Loaded tasks, overview and per-store diagnostics for a workspace."""
 
-    available: Literal[True]
+    available: TrueFlag
     state: Literal["unconfigured", "error", "empty", "ok"]
     workspace: str
     mapping_source: Literal["config", "workspace", "none"]

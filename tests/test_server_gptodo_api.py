@@ -105,6 +105,19 @@ def test_openapi_documents_json_responses(client, project, route):
     schema = response["content"]["application/json"]["schema"]
     model_name = schema["$ref"].rsplit("/", 1)[-1]
     assert model_name in spec["components"]["schemas"]
+
+    def assert_no_const(value):
+        if isinstance(value, dict):
+            assert "const" not in value, "OpenAPI 3.0 does not support const"
+            for nested in value.values():
+                assert_no_const(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                assert_no_const(nested)
+
+    for name, component in spec["components"]["schemas"].items():
+        if name.startswith("Gptodo"):
+            assert_no_const(component)
     model = getattr(adapter, model_name)
     params = {"workspace": str(project), "key": "project:ship-it"}
     code, data = _get(client, f"/api/v2/gptodo/{route}", **params)
