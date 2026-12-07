@@ -93,6 +93,32 @@ def _get(client, url: str, **params):
     return resp.status_code, resp.get_json()
 
 
+@pytest.mark.parametrize("route", ["status", "tasks", "task"])
+def test_openapi_documents_json_responses(client, project, route):
+    from gptme.server import gptodo_api as adapter
+    from gptme.server.openapi_docs import generate_openapi_spec
+
+    with client.application.app_context():
+        spec = generate_openapi_spec()
+    response = spec["paths"][f"/api/v2/gptodo/{route}"]["get"]["responses"]["200"]
+    assert set(response["content"]) == {"application/json"}
+    schema = response["content"]["application/json"]["schema"]
+    model_name = schema["$ref"].rsplit("/", 1)[-1]
+    assert model_name in spec["components"]["schemas"]
+    model = getattr(adapter, model_name)
+    params = {"workspace": str(project), "key": "project:ship-it"}
+    code, data = _get(client, f"/api/v2/gptodo/{route}", **params)
+    assert code == 200
+    model.model_validate(data)
+    with patch(
+        "gptme.server.gptodo_api.gptodo_availability",
+        return_value=(False, "gptodo is not installed"),
+    ):
+        code, data = _get(client, f"/api/v2/gptodo/{route}", **params)
+    assert code == 200
+    model.model_validate(data)
+
+
 # ── classification ──────────────────────────────────────────────────
 
 

@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import flask
+from pydantic import BaseModel, RootModel
 
 from ..config import get_config
 from .auth import require_auth
@@ -57,6 +58,61 @@ OVERVIEW_BUCKETS: tuple[Bucket, ...] = (
     "review",
     "backlog",
 )
+
+
+# Response models document JSON without changing gptodo's serialized task shape.
+class GptodoUnavailableResponse(BaseModel):
+    """The optional task source is unavailable."""
+
+    available: Literal[False]
+    reason: str | None
+    state: Literal["unavailable"]
+
+
+class GptodoStatusResponse(BaseModel):
+    """Task source availability and explicitly configured workspaces."""
+
+    available: bool
+    reason: str | None
+    read_only: Literal[True]
+    workspaces: list[dict[str, Any]]
+
+
+class GptodoTaskList(BaseModel):
+    """Loaded tasks, overview and per-store diagnostics for a workspace."""
+
+    available: Literal[True]
+    state: Literal["unconfigured", "error", "empty", "ok"]
+    workspace: str
+    mapping_source: Literal["config", "workspace", "none"]
+    stores: list[dict[str, Any]]
+    overview: dict[str, int]
+    tasks: list[dict[str, Any]]
+
+
+class GptodoTasksResponse(RootModel[GptodoTaskList | GptodoUnavailableResponse]):
+    """Workspace task results, or optional-source unavailability."""
+
+
+class GptodoTaskDetail(BaseModel):
+    """A gptodo-serialized task with its Markdown body and stable store key."""
+
+    model_config = {"extra": "allow"}
+
+    key: str
+    id: str
+    name: str
+    store: str
+    path: str
+    ready: bool
+    blocking_reasons: list[str]
+    bucket: Bucket
+    title: str | None
+    body: str
+
+
+class GptodoTaskResponse(RootModel[GptodoTaskDetail | GptodoUnavailableResponse]):
+    """Task details, or optional-source unavailability."""
 
 
 # ── availability ────────────────────────────────────────────────────
@@ -405,7 +461,7 @@ def _workspace_arg() -> str | None:
 
 @gptodo_api.route("/api/v2/gptodo/status")
 @require_auth
-@api_doc_simple(tags=["gptodo"])
+@api_doc_simple(responses={200: GptodoStatusResponse}, tags=["gptodo"])
 def api_gptodo_status() -> flask.Response:
     """Report whether the gptodo source is available and which workspaces it knows.
 
@@ -434,7 +490,7 @@ def api_gptodo_status() -> flask.Response:
 @gptodo_api.route("/api/v2/gptodo/tasks")
 @require_auth
 @api_doc_simple(
-    responses={200: None, 400: ErrorResponse, 500: ErrorResponse},
+    responses={200: GptodoTasksResponse, 400: ErrorResponse, 500: ErrorResponse},
     parameters=[
         {
             "name": "workspace",
@@ -482,7 +538,12 @@ def api_gptodo_tasks() -> flask.Response | tuple[flask.Response, int]:
 @gptodo_api.route("/api/v2/gptodo/task")
 @require_auth
 @api_doc_simple(
-    responses={200: None, 400: ErrorResponse, 404: ErrorResponse, 500: ErrorResponse},
+    responses={
+        200: GptodoTaskResponse,
+        400: ErrorResponse,
+        404: ErrorResponse,
+        500: ErrorResponse,
+    },
     parameters=[
         {
             "name": "workspace",
