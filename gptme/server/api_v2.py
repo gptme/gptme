@@ -123,9 +123,12 @@ from .approval_policy import clear_approval_policy
 from .auth import require_auth
 from .external_sessions import (
     CLIExternalSessionProvider,
+    ExternalSessionProviderStatus,
+    ExternalSessionScanError,
     SessionScan,
     get_external_session_provider,
     get_external_session_provider_status,
+    reset_external_session_provider_cache,
 )
 from .metrics import record_cache_result, update_conversation_metrics
 from .openapi_docs import (
@@ -146,6 +149,7 @@ from .openapi_docs import (
     DeployStatusResponse,
     DeployTriggerResponse,
     ErrorResponse,
+    ExternalSessionErrorResponse,
     ExternalSessionListResponse,
     ExternalSessionResponse,
     ExternalSessionSteerResponse,
@@ -1522,9 +1526,19 @@ def api_dev_deploy_staging_trigger():
 @v2_api.route("/api/v2/external-sessions")
 @require_auth
 @api_doc_simple(
-    responses={200: ExternalSessionListResponse},
+    responses={
+        200: ExternalSessionListResponse,
+        500: ExternalSessionErrorResponse,
+        503: ExternalSessionErrorResponse,
+    },
     tags=["external-sessions"],
     parameters=[
+        {
+            "name": "refresh",
+            "in": "query",
+            "schema": {"type": "boolean", "default": False},
+            "description": "Re-probe provider availability instead of reusing a cached failed detection",
+        },
         {
             "name": "limit",
             "in": "query",
@@ -1542,13 +1556,13 @@ def api_dev_deploy_staging_trigger():
 def api_external_sessions():
     """List read-only external sessions discovered by the server.
 
-    When no external session provider is configured, returns HTTP 200 with
-    an empty ``sessions`` list rather than an error.
+    An empty ``sessions`` list means discovery ran and found nothing. When no
+    provider is available the endpoint returns HTTP 503 with an error ``code``
+    (``not_installed``, ``import_failed``, ``cli_broken``, ``cli_outdated``),
+    a setup ``hint`` and safe ``diagnostics``; when discovery itself fails it
+    returns HTTP 500 with code ``scan_failed``. Pass ``refresh=1`` to re-probe
+    provider availability instead of reusing a cached failed detection.
     """
-    provider = get_external_session_provider()
-    if provider is None:
-        return flask.jsonify({"sessions": []})
-
     try:
         limit = int(request.args.get("limit", 100))
         days = int(request.args.get("days", 7))
@@ -1562,13 +1576,41 @@ def api_external_sessions():
         return flask.jsonify({"error": "days must be a positive integer"}), 400
     days = min(days, 365)
 
+    if request.args.get("refresh", "").lower() in ("1", "true", "yes"):
+        reset_external_session_provider_cache()
+
+    provider = get_external_session_provider()
+    if provider is None:
+        status = get_external_session_provider_status()
+        if status.provider is not None:
+            # Detection succeeded in the meantime (or provider lookup is
+            # patched); report a generic reason rather than a stale one.
+            status = ExternalSessionProviderStatus(None)
+        return flask.jsonify({"error": status.unavailable_error()}), 503
+
     try:
-        sessions = [
-            item.to_dict() for item in provider.list_sessions(limit=limit, days=days)
-        ]
-    except RuntimeError:
-        return flask.jsonify({"error": "external session discovery failed"}), 503
-    return flask.jsonify({"sessions": sessions})
+        items = provider.list_sessions(limit=limit, days=days)
+    except ExternalSessionScanError as e:
+        return _external_scan_failed_response(str(e))
+    except Exception as e:
+        logger.exception("External session discovery failed")
+        return _external_scan_failed_response(
+            f"External session discovery failed ({type(e).__name__})"
+        )
+
+    return flask.jsonify({"sessions": [item.to_dict() for item in items]})
+
+
+def _external_scan_failed_response(message: str):
+    return flask.jsonify(
+        {
+            "error": {
+                "code": "scan_failed",
+                "message": message,
+                "hint": "Check the server logs for gptme-sessions errors, then retry.",
+            }
+        }
+    ), 500
 
 
 _SESSION_CATALOG_EXTERNAL_CAP = 1000
@@ -1795,8 +1837,8 @@ def api_external_session(external_session_id: str):
 
     try:
         session = provider.get_session(external_session_id, days=days)
-    except RuntimeError:
-        return flask.jsonify({"error": "external session discovery failed"}), 503
+    except ExternalSessionScanError as e:
+        return _external_scan_failed_response(str(e))
     if session is None:
         return flask.jsonify(
             {"error": f"External session not found: {external_session_id}"}
@@ -1869,8 +1911,8 @@ def api_steer_external_session(external_session_id: str):
 
     try:
         session = provider.get_session(external_session_id, days=days)
-    except RuntimeError:
-        return flask.jsonify({"error": "external session discovery failed"}), 503
+    except ExternalSessionScanError as e:
+        return _external_scan_failed_response(str(e))
     if session is None:
         return flask.jsonify(
             {"error": f"External session not found: {external_session_id}"}

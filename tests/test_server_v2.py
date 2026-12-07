@@ -1436,16 +1436,87 @@ def test_v2_external_session_get(client: FlaskClient, fake_external_session_prov
 
 
 def test_v2_external_sessions_unavailable(client: FlaskClient, monkeypatch):
-    """Test external session list returns empty when provider is unavailable."""
+    """A missing provider is a 503 with a reason, not an empty catalog (#5700)."""
+    from gptme.server.external_sessions import ExternalSessionProviderStatus
+
     monkeypatch.setattr(
         "gptme.server.api_v2.get_external_session_provider", lambda: None
+    )
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_external_session_provider_status",
+        lambda: ExternalSessionProviderStatus(
+            None,
+            reason="import_failed",
+            diagnostics=["gptme_sessions import failed: missing module 'yaml'"],
+        ),
+    )
+
+    response = client.get("/api/v2/external-sessions")
+    assert response.status_code == 503
+    data = response.get_json()
+    assert data is not None
+    assert "sessions" not in data
+    assert data["error"]["code"] == "import_failed"
+    assert data["error"]["hint"]
+    assert data["error"]["diagnostics"] == [
+        "gptme_sessions import failed: missing module 'yaml'"
+    ]
+
+
+def test_v2_external_sessions_refresh_reprobes(client: FlaskClient, monkeypatch):
+    """refresh=1 drops the cached failed detection before looking up the provider."""
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "gptme.server.api_v2.reset_external_session_provider_cache",
+        lambda: calls.append("reset"),
+    )
+
+    def _lookup() -> _FakeExternalSessionProvider:
+        calls.append("lookup")
+        return _FakeExternalSessionProvider()
+
+    monkeypatch.setattr("gptme.server.api_v2.get_external_session_provider", _lookup)
+
+    response = client.get("/api/v2/external-sessions?refresh=1")
+    assert response.status_code == 200
+    assert calls == ["reset", "lookup"]
+
+
+def test_v2_external_sessions_scan_failure(client: FlaskClient, monkeypatch):
+    """A failed discovery scan is an error, not "no external sessions"."""
+    from gptme.server.external_sessions import ExternalSessionScanError
+
+    class _FailingProvider(_FakeExternalSessionProvider):
+        def list_sessions(self, limit: int = 100, days: int = 30):
+            raise ExternalSessionScanError("gptme-sessions discover failed")
+
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_external_session_provider",
+        lambda: _FailingProvider(),
+    )
+
+    response = client.get("/api/v2/external-sessions")
+    assert response.status_code == 500
+    data = response.get_json()
+    assert data["error"]["code"] == "scan_failed"
+    assert data["error"]["message"] == "gptme-sessions discover failed"
+
+
+def test_v2_external_sessions_genuinely_empty(client: FlaskClient, monkeypatch):
+    """A working provider with no history still returns 200 with []."""
+
+    class _EmptyProvider(_FakeExternalSessionProvider):
+        def list_sessions(self, limit: int = 100, days: int = 30):
+            return []
+
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_external_session_provider",
+        lambda: _EmptyProvider(),
     )
 
     response = client.get("/api/v2/external-sessions")
     assert response.status_code == 200
-    data = response.get_json()
-    assert data is not None
-    assert data["sessions"] == []
+    assert response.get_json() == {"sessions": []}
 
 
 def test_v2_external_session_not_found(
@@ -1883,9 +1954,10 @@ def test_get_provider_prefers_python_import(monkeypatch):
     from gptme.server.external_sessions import (
         ExternalSessionProvider,
         get_external_session_provider,
+        reset_external_session_provider_cache,
     )
 
-    get_external_session_provider.cache_clear()
+    reset_external_session_provider_cache()
 
     fake_provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
     monkeypatch.setattr(
@@ -1895,7 +1967,7 @@ def test_get_provider_prefers_python_import(monkeypatch):
 
     result = get_external_session_provider()
     assert result is fake_provider
-    get_external_session_provider.cache_clear()
+    reset_external_session_provider_cache()
 
 
 def test_get_provider_falls_back_to_cli(monkeypatch):
@@ -1903,9 +1975,10 @@ def test_get_provider_falls_back_to_cli(monkeypatch):
     from gptme.server.external_sessions import (
         CLIExternalSessionProvider,
         get_external_session_provider,
+        reset_external_session_provider_cache,
     )
 
-    get_external_session_provider.cache_clear()
+    reset_external_session_provider_cache()
 
     def _raise_import_error():
         raise ImportError("no gptme_sessions")
@@ -1919,19 +1992,23 @@ def test_get_provider_falls_back_to_cli(monkeypatch):
         lambda cmd: "/usr/bin/gptme-sessions",
     )
     monkeypatch.setattr(
-        "gptme.server.external_sessions._cli_has_transcript_command", lambda: True
+        "gptme.server.external_sessions._probe_cli_transcript_command",
+        lambda: (True, None, None),
     )
 
     result = get_external_session_provider()
     assert isinstance(result, CLIExternalSessionProvider)
-    get_external_session_provider.cache_clear()
+    reset_external_session_provider_cache()
 
 
 def test_get_provider_returns_none_when_cli_lacks_transcript(monkeypatch):
     """Test that get_external_session_provider returns None when CLI lacks transcript command."""
-    from gptme.server.external_sessions import get_external_session_provider
+    from gptme.server.external_sessions import (
+        get_external_session_provider,
+        reset_external_session_provider_cache,
+    )
 
-    get_external_session_provider.cache_clear()
+    reset_external_session_provider_cache()
 
     def _raise_import_error():
         raise ImportError("no gptme_sessions")
@@ -1945,12 +2022,13 @@ def test_get_provider_returns_none_when_cli_lacks_transcript(monkeypatch):
         lambda cmd: "/usr/bin/gptme-sessions",
     )
     monkeypatch.setattr(
-        "gptme.server.external_sessions._cli_has_transcript_command", lambda: False
+        "gptme.server.external_sessions._probe_cli_transcript_command",
+        lambda: (False, "cli_outdated", "gptme-sessions CLI lacks 'transcript'"),
     )
 
     result = get_external_session_provider()
     assert result is None
-    get_external_session_provider.cache_clear()
+    reset_external_session_provider_cache()
 
 
 @pytest.mark.timeout(30)

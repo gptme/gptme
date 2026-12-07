@@ -513,6 +513,30 @@ class ExternalSessionListResponse(BaseModel):
     )
 
 
+class ExternalSessionErrorDetail(BaseModel):
+    """Why the external session catalog could not be produced."""
+
+    code: str = Field(
+        ...,
+        description=(
+            "not_installed, import_failed, cli_broken, cli_outdated, "
+            "provider_unavailable, or scan_failed"
+        ),
+    )
+    message: str = Field(..., description="Human-readable error message")
+    hint: str = Field(..., description="Actionable setup/retry guidance")
+    diagnostics: list[str] = Field(
+        default_factory=list,
+        description="Safe provider-detection diagnostics (no environment values)",
+    )
+
+
+class ExternalSessionErrorResponse(BaseModel):
+    """Error response for the external session catalog."""
+
+    error: ExternalSessionErrorDetail
+
+
 class ExternalSessionResponse(BaseModel):
     """Response containing a normalized external session transcript."""
 

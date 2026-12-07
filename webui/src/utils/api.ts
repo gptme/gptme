@@ -3008,8 +3008,19 @@ export class ApiClient {
     }
   }
 
-  async getExternalSessions(days = 30): Promise<ExternalSessionCatalogItem[]> {
-    const url = `${this.baseUrl}/api/v2/external-sessions?days=${days}`;
+  /**
+   * List external sessions. Rejects with a 503 ApiClientError (code
+   * not_installed / import_failed / cli_broken / cli_outdated) when the server
+   * has no usable provider, and a 500 with code scan_failed when discovery
+   * fails — an empty array always means "discovery ran and found nothing".
+   * Pass `refresh` to make the server re-probe provider availability.
+   */
+  async getExternalSessions(
+    days = 30,
+    options?: { refresh?: boolean }
+  ): Promise<ExternalSessionCatalogItem[]> {
+    const refresh = options?.refresh ? '&refresh=1' : '';
+    const url = `${this.baseUrl}/api/v2/external-sessions?days=${days}${refresh}`;
     const resp = await this.fetchJson<{ sessions: ExternalSessionCatalogItem[] }>(url);
     return resp.sessions ?? [];
   }
