@@ -115,6 +115,8 @@ describe('underscore delimiters', () => {
     ['__see http://x.com/a_ now__ now', 'http://x.com/a_', '<strong>'],
     // The URL goes on after the underscores, and the opener is never closed.
     ['_see http://x.com/a__b now', 'http://x.com/a__b', '_'],
+    // Non-ASCII whitespace is retained by RAW_URL, but cannot flank a closer.
+    ['_see http://x.com/a\u00a0_ now', 'http://x.com/a\u00a0_', '_'],
     // Three underscores cannot close a lone italic token in this parser.
     ['_see http://x.com/a___ now', 'http://x.com/a___', '_'],
     // Too long a run to be a closer.

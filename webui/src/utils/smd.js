@@ -1259,7 +1259,8 @@ export function parser_write(p, chunk) {
               delimiter !== '' &&
               held.length >= delimiter.length &&
               held.length <= 3 &&
-              (held.length !== 3 || delimiter === '__' || p.tokens[p.len - 2] === STRONG_UND);
+              (held.length !== 3 || delimiter === '__' || p.tokens[p.len - 2] === STRONG_UND) &&
+              underscore_flanking(p.pending.slice(-held.length - 1, -held.length), char).close;
             const url = closes ? p.pending.slice(0, -held.length) : p.pending;
             if (!closes) p.text += held;
             p.renderer.set_attr(p.renderer.data, HREF, url);
