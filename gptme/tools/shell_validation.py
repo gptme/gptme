@@ -1021,16 +1021,32 @@ _PIPE_REASON = (
     "Piping to shell interpreters or script execution is blocked. This pattern "
     "can execute arbitrary code and is a security risk."
 )
-# The bare reason gave no alternative, so agents retried the same pipe. Name the
-# safe shapes: they all keep the piped text out of the program slot.
-_PIPE_WORKAROUND = (
-    "Instead, save the output to a file and run the interpreter on that file "
-    "(`curl -s URL -o /tmp/out.json` then `python3 script.py /tmp/out.json`), "
-    "pipe into a script file (`... | python3 script.py`), or use `jq` for JSON. "
-    "An inline `-c`/`-e` program is accepted only when it fits on one line; "
-    "write a longer program to a file first."
+# The bare reason gave no alternative, so agents retried the same pipe. A
+# denial names why the pipe may be the program and how to avoid it.
+_HINT_NO_PROGRAM = (
+    "The interpreter gets no program from its arguments, so it would run the "
+    "piped text. Pipe into a script file instead (`... | python3 script.py`), "
+    "or pass a one-line program with `-c`/`-e`."
 )
-_INTERPRETER_PIPE_REASON = f"{_PIPE_REASON}\n\n{_PIPE_WORKAROUND}"
+_HINT_UNPARSED = (
+    "Its arguments could not be parsed, for example an inline `-c`/`-e` program "
+    "that spans several lines: only a one-line inline program is accepted. Write "
+    "a longer program to a file and pipe into that (`... | python3 script.py`)."
+)
+_HINT_UNKNOWN_OPTION = (
+    "The option `{}` is not one this check recognises, so it cannot rule out "
+    "that the pipe is the program. Drop the option if it is not needed."
+)
+_HINT_EXPANDED_PATH = (
+    "The script path `{}` uses a shell expansion (`$`, a glob or braces), which "
+    "could leave the interpreter reading the pipe. Spell the script path literally."
+)
+# Applies to every cause: without the pipe there is nothing to check.
+_HINT_SAVE_TO_FILE = (
+    "Or save the output to a file and run the interpreter on it without a pipe "
+    "(`curl -s URL -o /tmp/out.json`, then `python3 script.py /tmp/out.json`). "
+    "For JSON, `jq` also works."
+)
 
 
 @dataclass(frozen=True)
@@ -1149,10 +1165,11 @@ def _is_plain_path(arg: str) -> bool:
     return arg != "-" and not set(arg) & set("$`*?[{")
 
 
-def _interpreter_gets_program(interp: str, rest: str) -> bool:
-    """Whether a piped-into interpreter certainly gets its program from its
-    arguments (``-c``/``-e`` or a script file) rather than from the pipe.
+def _interpreter_pipe_problem(interp: str, rest: str) -> str | None:
+    """Why a piped-into interpreter may take its program from the pipe.
 
+    Returns None when it certainly gets its program from its arguments
+    (``-c``/``-e`` or a script file), otherwise a hint naming the cause.
     Default deny: an option this doesn't know, a shell expansion where the
     script would be, or no program at all means the pipe may be the program.
     """
@@ -1160,21 +1177,23 @@ def _interpreter_gets_program(interp: str, rest: str) -> bool:
     spec = _INTERPRETER_ARGS[family]
     args = _interpreter_args(rest)
     if args is None:
-        return False
+        return _HINT_UNPARSED
     i = 0
     while i < len(args):
         arg = args[i]
         i += 1
         if arg == "--":
-            return i < len(args) and _is_plain_path(args[i])
+            if i >= len(args):
+                return _HINT_NO_PROGRAM
+            return _script_path_problem(args[i])
         if arg.startswith("--"):
             name, eq, _ = arg.partition("=")
             if name in spec.inline_long:
-                return True
+                return None
             if name in spec.value_long:
                 i += 0 if eq else 1
             elif name not in spec.flags_long:
-                return False
+                return _HINT_UNKNOWN_OPTION.format(name)
             continue
         if arg.startswith("-") and arg != "-":
             cluster = arg[1:]
@@ -1183,7 +1202,7 @@ def _interpreter_gets_program(interp: str, rest: str) -> bool:
                 flag = cluster[j]
                 j += 1
                 if flag in spec.inline:
-                    return True
+                    return None
                 if flag in spec.value:
                     i += 0 if j < len(cluster) else 1
                     break
@@ -1193,10 +1212,16 @@ def _interpreter_gets_program(interp: str, rest: str) -> bool:
                     while j < len(cluster) and cluster[j].isdigit():
                         j += 1
                 elif flag not in spec.flags:
-                    return False
+                    return _HINT_UNKNOWN_OPTION.format(f"-{flag}")
             continue
-        return _is_plain_path(arg)  # the script file
-    return False
+        return _script_path_problem(arg)  # the script file
+    return _HINT_NO_PROGRAM
+
+
+def _script_path_problem(arg: str) -> str | None:
+    if arg == "-":
+        return _HINT_NO_PROGRAM
+    return None if _is_plain_path(arg) else _HINT_EXPANDED_PATH.format(arg)
 
 
 def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
@@ -1237,8 +1262,10 @@ def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
     for match in _INTERPRETER_PIPE_RE.finditer(cmd):
         if _is_in_quoted_region(match.start(), safe_regions):
             continue
-        if not _interpreter_gets_program(match.group("interp"), cmd[match.end() :]):
-            return True, _INTERPRETER_PIPE_REASON, match.group(0)
+        problem = _interpreter_pipe_problem(match.group("interp"), cmd[match.end() :])
+        if problem is not None:
+            reason = f"{_PIPE_REASON}\n\n{problem} {_HINT_SAVE_TO_FILE}"
+            return True, reason, match.group(0)
 
     return False, None, None
 
