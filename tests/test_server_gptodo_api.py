@@ -202,6 +202,31 @@ def test_malformed_dependency_does_not_hide_healthy_store(
     assert detail["body"]
 
 
+@pytest.mark.parametrize("excluded", ["missing", "malformed"])
+def test_cross_store_dependency_on_excluded_store(
+    client, project, tmp_path, plugin_config, excluded
+):
+    broken = tmp_path / "broken"
+    if excluded == "malformed":
+        _task(broken, "prep", "todo", depends=[7])
+    _task(project / "tasks", "ship", "todo", depends=["broken:prep"])
+    plugin_config["workspaces"] = {
+        str(project): {"healthy": str(project / "tasks"), "broken": str(broken)}
+    }
+    code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(project))
+    assert code == 200
+    assert data["state"] == "ok"
+    assert len(data["tasks"]) == 7
+    ship = next(t for t in data["tasks"] if t["id"] == "ship")
+    assert ship["ready"] is False
+    assert ship["blocking_reasons"]
+    code, detail = _get(
+        client, "/api/v2/gptodo/task", workspace=str(project), key="healthy:ship-it"
+    )
+    assert code == 200
+    assert detail["body"]
+
+
 def test_malformed_archived_dependency_does_not_hide_other_tasks(client, project):
     _task(project / "tasks", "bad", "todo", depends=["prep"])
     _task(project / "tasks" / "archive", "prep", "done", depends=[7])
@@ -211,11 +236,30 @@ def test_malformed_archived_dependency_does_not_hide_other_tasks(client, project
     assert "project:ship-it" in {t["key"] for t in data["tasks"]}
     assert "project:bad" not in {t["key"] for t in data["tasks"]}
     assert data["stores"][0]["load_errors"][0]["path"].endswith("bad.md")
+    assert data["stores"][0]["count"] == len(data["tasks"]) == 6
     code, detail = _get(
         client, "/api/v2/gptodo/task", workspace=str(project), key="project:ship-it"
     )
     assert code == 200
     assert detail["body"]
+
+
+@pytest.mark.parametrize("failure", ["parse", "serialize"])
+def test_only_failed_tasks_are_error_not_empty(client, tmp_path, failure):
+    ws = tmp_path / "ws"
+    tasks = ws / "tasks"
+    if failure == "serialize":
+        _task(tasks, "bad", "todo", depends=["prep"])
+        _task(tasks / "archive", "prep", "done", depends=[7])
+    else:
+        tasks.mkdir(parents=True)
+        (tasks / "bad.md").write_text("---\nstate: [unclosed\n---\n")
+    code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(ws))
+    assert code == 200
+    assert data["tasks"] == []
+    assert data["stores"][0]["count"] == 0
+    assert data["stores"][0]["load_errors"]
+    assert data["state"] == "error"
 
 
 def test_colon_workspace_archived_dependency(client, tmp_path):

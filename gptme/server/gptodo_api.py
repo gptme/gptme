@@ -296,7 +296,6 @@ def load_workspace_tasks(workspace: str, only_key: str | None = None) -> Workspa
         counts: dict[str, int] = {}
         for task, universe in _load_with_universes(readable):
             store, bare = _split_key(task, store_names)
-            counts[store] = counts.get(store, 0) + 1
             if only_key is not None and f"{store}:{bare}" != only_key:
                 continue
             try:
@@ -310,6 +309,7 @@ def load_workspace_tasks(workspace: str, only_key: str | None = None) -> Workspa
                 result.load_errors.append({"path": str(task.path), "error": str(e)})
                 logger.warning("Failed to serialize gptodo task %s: %s", task.path, e)
                 continue
+            counts[store] = counts.get(store, 0) + 1
             tasks.append(data)
             raw[data["key"]] = task
         for r in results:
@@ -331,7 +331,9 @@ def _source_state(ws: WorkspaceTasks) -> str:
         return "unconfigured"
     if not any(s.status == "ok" for s in ws.stores):
         return "error"
-    return "ok" if ws.tasks else "empty"
+    if ws.tasks:
+        return "ok"
+    return "error" if any(s.load_errors for s in ws.stores) else "empty"
 
 
 # ── API ─────────────────────────────────────────────────────────────
@@ -401,7 +403,8 @@ def api_gptodo_tasks() -> flask.Response | tuple[flask.Response, int]:
 
     Response ``state`` is one of ``unavailable`` (gptodo not installed),
     ``unconfigured`` (no store for this workspace), ``error`` (no store
-    readable), ``empty`` or ``ok``. Task bodies are omitted; fetch details
+    readable or no tasks could be returned due to load errors), ``empty`` or
+    ``ok``. Task bodies are omitted; fetch details
     from ``/api/v2/gptodo/task``.
     """
     available, reason = gptodo_availability()
