@@ -341,7 +341,7 @@ def load_workspace_tasks(workspace: str, only_key: str | None = None) -> Workspa
             try:
                 data = _serialize(task, universe, store_names)
                 # Validate with the response encoder while failures are task-local.
-                flask.current_app.json.dumps(data)
+                flask.current_app.json.dumps(data, allow_nan=False)
             except Exception as e:
                 # Lazy archive dependencies can fail only during readiness.
                 # Report the affected task without hiding unrelated work.

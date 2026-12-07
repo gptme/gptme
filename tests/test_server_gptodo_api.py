@@ -198,6 +198,15 @@ def test_unserializable_metadata_is_isolated(client, project):
     assert data["stores"][0]["load_errors"][0]["path"].endswith("bad-parent.md")
 
 
+@pytest.mark.parametrize("value", [".nan", ".inf", "-.inf"])
+def test_nonfinite_metadata_is_isolated(client, project, value):
+    _task(project / "tasks", "bad-parent", "todo", parent=value)
+    code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(project))
+    assert code == 200
+    assert len(data["tasks"]) == 6
+    assert data["stores"][0]["load_errors"][0]["path"].endswith("bad-parent.md")
+
+
 def test_failed_task_details_report_error_not_missing(client, project):
     _task(project / "tasks", "bad", "todo", depends=["prep"])
     _task(project / "tasks" / "archive", "prep", "done", depends=[7])
