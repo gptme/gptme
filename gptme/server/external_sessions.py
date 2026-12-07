@@ -12,6 +12,7 @@ import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Generic, TypeVar
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +94,17 @@ def _own_logs_dir() -> Path | None:
         return None
 
 
+T = TypeVar("T")
+
+
+class SessionScan(list[T], Generic[T]):
+    """Scan items with safe diagnostics bound to this specific scan."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.errors: list[str] = []
+
+
 class ExternalSessionProvider:
     """Optional provider backed by ``gptme-sessions`` discovery/transcript APIs."""
 
@@ -160,7 +172,7 @@ class ExternalSessionProvider:
         end = datetime.now(timezone.utc).date()
         start = end - timedelta(days=max(days - 1, 0))
 
-        paths: list[Path] = []
+        paths: SessionScan[Path] = SessionScan()
         # gptme discovery returns session *directories*; resolve to the
         # conversation.jsonl file inside so IDs are consistent everywhere.
         # Sessions under this server's own logs dir are excluded: they are
@@ -184,7 +196,8 @@ class ExternalSessionProvider:
         for discover in self._optional_discoverers:
             try:
                 paths.extend(p.resolve() for p in discover(start, end))
-            except Exception:
+            except Exception as e:
+                paths.errors.append(f"{discover.__name__}: {type(e).__name__}")
                 logger.warning(
                     "External session discovery failed for %s",
                     getattr(discover, "__name__", discover),
@@ -195,11 +208,12 @@ class ExternalSessionProvider:
     def list_sessions(
         self, limit: int = 100, days: int = 30
     ) -> list[ExternalSessionCatalogItem]:
-        items: list[ExternalSessionCatalogItem] = []
+        items: SessionScan[ExternalSessionCatalogItem] = SessionScan()
         # Cap discovery to avoid scanning thousands of sessions when we only
         # need `limit` results. Sort recently-active paths first so the most
         # relevant sessions appear even under the cap.
         paths = self._discover_paths(days)
+        items.errors = list(getattr(paths, "errors", []))
         paths.sort(key=self._mtime, reverse=True)
 
         # Process at most limit * 3 paths to allow for unreadable/failed
@@ -227,7 +241,8 @@ class ExternalSessionProvider:
         items.sort(
             key=lambda item: item.last_activity or item.started_at or "", reverse=True
         )
-        return items[:limit]
+        del items[limit:]
+        return items
 
     @staticmethod
     def _mtime(path: Path) -> float:
@@ -246,8 +261,8 @@ class ExternalSessionProvider:
         # while appearing in list_sessions() results.
         paths.sort(key=self._mtime, reverse=True)
         # Cap the scan to avoid 30k+ transcript reads for a single ID
-        # lookup when the session doesn't exist.
-        max_scan = 2000
+        # lookup when the session doesn't exist. Cover the catalog's 3000-path cap.
+        max_scan = 3000
         for path in paths[:max_scan]:
             path_str = str(path)
             if _make_external_session_id(path_str) != external_id:
@@ -448,8 +463,8 @@ class CLIExternalSessionProvider:
         sessions.sort(key=self._cli_mtime, reverse=True)
 
         # Cap the scan to avoid 30k+ subprocess calls for a single ID
-        # lookup when the session doesn't exist (worst case: 30s timeout × N).
-        max_scan = 2000
+        # lookup when the session doesn't exist. Cover the catalog's 3000-path cap.
+        max_scan = 3000
         for session in sessions[:max_scan]:
             path = session.get("path")
             if not path:

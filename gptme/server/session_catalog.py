@@ -12,7 +12,8 @@ attribution, see gptme/gptme#5693 and gptme/gptme#5694):
   server identity (the server cannot know how clients address it).
 - ``route`` is the *viewer* identity (``native`` conversation id or opaque
   ``external`` id). It is not the source identity and must not be shortened
-  into one.
+  into one. HTTP catalog external routes also carry ``days``; pass it to the
+  transcript endpoint so lookup uses the same discovery window as listing.
 - Window-title attribution (gptme/gptme#5694) encodes this same identity as
   ``[gptme-session:v1 harness=<h> id=<full-id> server=<server-id>]``:
   ``harness`` is ``source.harness``, ``id`` is the full ``source.session_id``
@@ -495,4 +496,5 @@ class ExternalScanCache(Generic[T]):
             "stale": age >= self.ttl,
             "refreshing": entry.refreshing,
             "refresh_error": entry.refresh_error,
+            "errors": list(getattr(entry.items, "errors", [])),
         }

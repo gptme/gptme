@@ -121,6 +121,7 @@ from .api_v2_sessions import SessionManager, sessions_api
 from .auth import require_auth
 from .external_sessions import (
     CLIExternalSessionProvider,
+    SessionScan,
     get_external_session_provider,
     get_external_session_provider_status,
 )
@@ -1685,7 +1686,10 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
         cap = _SESSION_CATALOG_EXTERNAL_CAP
 
         def scan() -> list[ExternalSessionInput]:
-            return [
+            items = provider.list_sessions(limit=cap, days=days)
+            result: SessionScan[ExternalSessionInput] = SessionScan()
+            result.errors = list(getattr(items, "errors", []))
+            result.extend(
                 ExternalSessionInput(
                     id=item.id,
                     session_id=item.session_id,
@@ -1696,8 +1700,9 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
                     started_at=item.started_at,
                     last_activity=item.last_activity,
                 )
-                for item in provider.list_sessions(limit=cap, days=days)
-            ]
+                for item in items
+            )
+            return result
 
         try:
             # The scan is the slow part (minutes on busy hosts): serve it from
@@ -1707,6 +1712,9 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
             )
             external.extend(scanned)
             provider_info["scan"] = freshness
+            if freshness.get("errors"):
+                provider_info["status"] = "error"
+                provider_info["reason"] = "; ".join(freshness["errors"])
             # At the cap, external counts are lower bounds; say so explicitly.
             provider_info["truncated"] = len(external) >= cap
         except Exception as e:
@@ -1731,6 +1739,9 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
     )
     result = query_catalog(rows, filters, offset=offset, limit=limit)
     result["providers"] = [provider_info]
+    for row in result["sessions"]:
+        if row["route"]["kind"] == "external":
+            row["route"]["days"] = days
     return flask.jsonify(result)
 
 

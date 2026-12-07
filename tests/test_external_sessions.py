@@ -714,3 +714,46 @@ class TestProviderStatus:
             assert "not found in PATH" in (status.reason or "")
         finally:
             mod.get_external_session_provider.cache_clear()
+
+
+@pytest.mark.parametrize("mode", ["python", "cli"])
+def test_catalog_item_after_2000_unreadable_paths_is_reachable(mode, monkeypatch):
+    from types import SimpleNamespace
+
+    from gptme.server.external_sessions import ExternalSessionProvider
+
+    paths = [Path(f"/synthetic/{i}.jsonl") for i in range(2001)]
+    target = str(paths[-1])
+    transcript = {
+        "trajectory_path": target,
+        "session_id": "readable",
+        "harness": "codex",
+    }
+    provider: ExternalSessionProvider | CLIExternalSessionProvider
+    if mode == "python":
+        provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
+        monkeypatch.setattr(provider, "_discover_paths", lambda days: paths.copy())
+        monkeypatch.setattr(provider, "_mtime", lambda p: 0)
+
+        def read(path):
+            if str(path) != target:
+                raise OSError("unreadable")
+            return SimpleNamespace(to_dict=lambda: dict(transcript))
+
+        provider._read_transcript = read
+    else:
+        provider = CLIExternalSessionProvider()
+        monkeypatch.setattr(
+            provider, "_discover_paths", lambda days: [{"path": str(p)} for p in paths]
+        )
+        monkeypatch.setattr(provider, "_cli_mtime", lambda p: 0)
+        monkeypatch.setattr(
+            provider,
+            "_read_transcript_cli",
+            lambda p: dict(transcript) if p == target else None,
+        )
+    items = provider.list_sessions(limit=1000, days=30)
+    assert len(items) == 1
+    session = provider.get_session(items[0].id, days=30)
+    assert session is not None
+    assert session["transcript"]["session_id"] == "readable"

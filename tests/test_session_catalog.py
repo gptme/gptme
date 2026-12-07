@@ -338,6 +338,7 @@ def test_scan_cache_serves_fresh_scan_without_rescanning():
         "stale": False,
         "refreshing": False,
         "refresh_error": None,
+        "errors": [],
     }
     assert scan.calls == 1
 
@@ -618,3 +619,48 @@ def test_catalog_invalid_time_falls_back_to_start_or_sorts_last():
         ],
     )
     assert [r.source_session_id for r in rows] == ["new", "native", "bad", "none"]
+
+
+def test_catalog_routes_carry_the_discovery_window(client: FlaskClient, monkeypatch):
+    _use_provider(
+        monkeypatch,
+        _FakeProvider([_FakeItem("e", "old", "codex", None, "2026-11-20T00:00:00Z")]),
+    )
+    data = client.get("/api/v2/session-catalog?days=90&kind=external").get_json()
+    assert data["sessions"][0]["route"]["days"] == 90
+
+
+def test_optional_discovery_failure_preserves_partial_rows_and_diagnostic(
+    client: FlaskClient, monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    from gptme.server.external_sessions import ExternalSessionProvider
+
+    path = tmp_path / "cc.jsonl"
+    path.write_text("{}")
+    provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
+    provider._discover_gptme_sessions = lambda *a: []
+    provider._discover_cc_sessions = lambda *a: [path]
+    provider._discover_codex_sessions = lambda *a: []
+    provider._discover_copilot_sessions = lambda *a: []
+
+    def discover_pi_sessions(*a):
+        raise OSError("private diagnostic must not reach response")
+
+    provider._optional_discoverers = [discover_pi_sessions]
+    provider._read_transcript = lambda p: SimpleNamespace(
+        to_dict=lambda: {
+            "trajectory_path": str(p),
+            "session_id": "cc",
+            "harness": "claude-code",
+        }
+    )
+    _use_provider(monkeypatch, provider)
+    for _ in range(2):
+        data = client.get("/api/v2/session-catalog?kind=external").get_json()
+        assert data["total"] == 1
+        info = data["providers"][0]
+        assert info["status"] == "error"
+        assert info["scan"]["errors"] == ["discover_pi_sessions: OSError"]
+        assert "private diagnostic" not in str(info)
