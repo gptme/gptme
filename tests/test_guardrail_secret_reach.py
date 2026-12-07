@@ -206,6 +206,9 @@ def test_dash_named_operands_after_separator(secret_tree: Path, command: str) ->
         "ssh -F-notes host",
         "ssh '-F-notes' host # it's",
         "xargs -a-notes",
+        "xargs -ra-notes",
+        "xargs -0a-notes",
+        "tar -xf-notes",
     ],
 )
 def test_dash_named_link_as_option_value(secret_tree: Path, command: str) -> None:
@@ -259,6 +262,8 @@ def test_quoted_attached_option_does_not_shift_filename(secret_tree: Path) -> No
         "openssl base64 -in 2>/dev/null README.md",
         "ssh -FREADME.md host",
         "xargs -aREADME.md",
+        "xargs -raREADME.md",
+        "tar -xfREADME.md",
         "openssl base64 -in README.md 2>/dev/null; ls -notes",
         "openssl base64 -in README.md 2>/dev/null | ls -notes",
         "openssl base64 -in README.md 2>/dev/null && ls -notes",
