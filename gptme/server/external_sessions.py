@@ -132,9 +132,11 @@ def _raise_if_no_transcript_readable(
 ) -> None:
     """Fail loudly when discovery found sessions but none could be read.
 
-    Individual unreadable transcripts are skipped, but if *every* one fails the
-    cause is shared (e.g. a provider that broke after detection), and an empty
-    list would misreport existing history as "no sessions".
+    Individual unreadable transcripts are skipped when other rows are usable.
+    If every attempted path fails, an empty list would misreport existing
+    history as "no sessions". This can be one corrupt file or unrelated per-file
+    failures; it does not establish a shared provider failure. Pathless discovery
+    records are not transcript-read attempts.
     """
     if candidates and not items:
         raise ExternalSessionScanError(
@@ -481,10 +483,12 @@ class CLIExternalSessionProvider:
         max_paths = max(limit * 3, 500)
         items.truncated = len(sessions) > max_paths
         candidates = sessions[:max_paths]
+        attempted_paths = 0
         for session in candidates:
             path = session.get("path")
             if not path:
                 continue
+            attempted_paths += 1
             try:
                 transcript = self._read_transcript_cli(path)
                 if transcript is None:
@@ -504,7 +508,11 @@ class CLIExternalSessionProvider:
                     path,
                 )
 
-        _raise_if_no_transcript_readable(len(candidates), items)
+        if candidates and not attempted_paths:
+            raise ExternalSessionScanError(
+                "External session discovery returned no transcript paths"
+            )
+        _raise_if_no_transcript_readable(attempted_paths, items)
         items.sort(key=lambda item: item.activity_timestamp, reverse=True)
         items.truncated |= len(items) > limit
         del items[limit:]
@@ -691,7 +699,7 @@ def _detect_external_session_provider() -> ExternalSessionProviderStatus:
         return ExternalSessionProviderStatus(ExternalSessionProvider(), kind="python")
     except ImportError as e:
         missing = getattr(e, "name", None) or _missing_module_from_text(str(e))
-        if missing and missing.split(".")[0] == "gptme_sessions":
+        if missing == "gptme_sessions":
             diagnostics.append("gptme_sessions is not importable by the server")
         else:
             # The package exists but one of its dependencies is missing/broken
