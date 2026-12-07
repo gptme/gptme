@@ -1,20 +1,28 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { observable } from '@legendapp/state';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
+import { ChatNavigationProvider, useChatReturnPath } from '@/contexts/ChatNavigationContext';
 import MainLayout from '../MainLayout';
 import { serverRegistry$ } from '@/stores/servers';
 import { rightSidebarActiveTab$, rightSidebarVisible$ } from '@/stores/sidebar';
 import { SettingsProvider } from '@/contexts/SettingsContext';
+import { conversations$, initConversation } from '@/stores/conversations';
 
+const mockStep = jest.fn().mockResolvedValue(undefined);
+const mockApi = { step: mockStep };
+const mockConnected$ = observable(true);
 jest.mock('@/contexts/ApiContext', () => ({
-  useApi: () => ({ api: {}, isConnected$: observable(true) }),
+  useApi: () => ({ api: mockApi, isConnected$: mockConnected$ }),
 }));
 
 jest.mock('@/hooks/useConnectionStatus', () => ({
   useConnectionStatus: () => 'connected',
 }));
 
+let mockPrimaryLoading = false;
+let mockPrimaryError = false;
+let mockPrimaryHasNextPage = false;
 jest.mock('@/hooks/useConversationsInfiniteQuery', () => ({
   useConversationsInfiniteQuery: () => ({
     data: {
@@ -25,19 +33,20 @@ jest.mock('@/hooks/useConversationsInfiniteQuery', () => ({
         },
       ],
     },
-    isError: false,
-    error: null,
-    isLoading: false,
+    isError: mockPrimaryError,
+    error: mockPrimaryError ? new Error('Primary unavailable') : null,
+    isLoading: mockPrimaryLoading,
     isFetching: false,
     fetchNextPage: jest.fn(),
-    hasNextPage: false,
+    hasNextPage: mockPrimaryHasNextPage,
     refetch: jest.fn(),
   }),
 }));
 
+let mockSecondaryConversations: { id: string; name: string; serverId: string }[] = [];
 jest.mock('@/hooks/useMultiServerConversations', () => ({
   useSecondaryServerConversations: () => ({
-    secondaryConversations: [],
+    secondaryConversations: mockSecondaryConversations,
     connectedServerCount: 1,
   }),
 }));
@@ -131,11 +140,37 @@ jest.mock('../ConversationSettings', () => ({
 const SERVER_ID = 'server-1';
 const SECONDARY_SERVER_ID = 'server-2';
 
+function Location() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const returnPath = useChatReturnPath();
+  return (
+    <>
+      <output data-testid="location">
+        {location.pathname}
+        {location.search}
+      </output>
+      <button onClick={() => navigate('/external-sessions')}>External</button>
+      <button onClick={() => navigate(returnPath)}>Chat</button>
+    </>
+  );
+}
+
+function RoutedLayout({ conversationId }: { conversationId?: string }) {
+  const location = useLocation();
+  return location.pathname === '/external-sessions' ? null : (
+    <MainLayout conversationId={conversationId} />
+  );
+}
+
 function renderLayout(path: string, conversationId: string | undefined = 'conv-1') {
   return render(
     <SettingsProvider>
       <MemoryRouter initialEntries={[path]}>
-        <MainLayout conversationId={conversationId || undefined} />
+        <ChatNavigationProvider>
+          <RoutedLayout conversationId={conversationId || undefined} />
+          <Location />
+        </ChatNavigationProvider>
       </MemoryRouter>
     </SettingsProvider>
   );
@@ -143,6 +178,10 @@ function renderLayout(path: string, conversationId: string | undefined = 'conv-1
 
 describe('MainLayout right sidebar owner threading', () => {
   beforeEach(() => {
+    mockSecondaryConversations = [];
+    mockPrimaryLoading = false;
+    mockPrimaryError = false;
+    mockPrimaryHasNextPage = false;
     rightSidebarVisible$.set(true);
     rightSidebarActiveTab$.set('settings');
     serverRegistry$.set({
@@ -205,6 +244,105 @@ describe('MainLayout right sidebar owner threading', () => {
     await waitFor(() =>
       expect(screen.getByTestId('settings-panel')).toHaveTextContent(`conv-1:${SERVER_ID}`)
     );
+  });
+
+  it('pins a bare secondary conversation URL to its resolved owner for Chat return navigation', async () => {
+    mockSecondaryConversations = [
+      { id: 'remote-only', name: 'Remote chat', serverId: SECONDARY_SERVER_ID },
+    ];
+    renderLayout('/chat/remote-only?demo=1&step=false', 'remote-only');
+
+    await waitFor(() =>
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        `/chat/remote-only?demo=1&step=false&server=${SECONDARY_SERVER_ID}`
+      )
+    );
+    expect(screen.getByTestId('settings-panel')).toHaveTextContent(
+      `remote-only:${SECONDARY_SERVER_ID}`
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'External' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
+    expect(screen.getByTestId('location')).toHaveTextContent(
+      `/chat/remote-only?demo=1&server=${SECONDARY_SERVER_ID}`
+    );
+  });
+
+  it('does not pin a provisional secondary match before the primary list finishes loading', () => {
+    mockPrimaryLoading = true;
+    mockSecondaryConversations = [
+      { id: 'remote-only', name: 'Remote chat', serverId: SECONDARY_SERVER_ID },
+    ];
+    renderLayout('/chat/remote-only', 'remote-only');
+    expect(screen.getByTestId('location').textContent).toBe('/chat/remote-only');
+  });
+
+  it('does not pin a secondary owner while unfetched primary pages may contain the same id', () => {
+    mockPrimaryHasNextPage = true;
+    mockSecondaryConversations = [
+      { id: 'remote-only', name: 'Remote chat', serverId: SECONDARY_SERVER_ID },
+    ];
+    renderLayout('/chat/remote-only', 'remote-only');
+    expect(screen.getByTestId('location').textContent).toBe('/chat/remote-only');
+    expect(screen.getByTestId('settings-panel')).toHaveTextContent(
+      `remote-only:${SECONDARY_SERVER_ID}`
+    );
+  });
+
+  it.each(['loading', 'error', 'paginated'])(
+    'does not invent a primary owner on Chat return while the primary list is %s',
+    async (state) => {
+      mockPrimaryLoading = state === 'loading';
+      mockPrimaryError = state === 'error';
+      mockPrimaryHasNextPage = state === 'paginated';
+      mockSecondaryConversations = [
+        { id: 'remote-only', name: 'Remote chat', serverId: SECONDARY_SERVER_ID },
+      ];
+      renderLayout('/chat/remote-only', 'remote-only');
+      await waitFor(() =>
+        expect(screen.getByTestId('settings-panel')).toHaveTextContent(
+          `remote-only:${SECONDARY_SERVER_ID}`
+        )
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'External' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
+      expect(screen.getByTestId('location').textContent).toBe('/chat/remote-only');
+      expect(screen.getByTestId('settings-panel')).toHaveTextContent(
+        `remote-only:${SECONDARY_SERVER_ID}`
+      );
+    }
+  );
+
+  it('starts auto-generation only once when owner pinning changes a pending step URL', () => {
+    jest.useFakeTimers();
+    mockStep.mockClear();
+    initConversation('conv-1');
+    const view = renderLayout('/chat/conv-1?step=true');
+    act(() => conversations$.get('conv-1')!.isConnected.set(true));
+    act(() => jest.advanceTimersByTime(200));
+    expect(mockStep).toHaveBeenCalledTimes(1);
+    view.unmount();
+    jest.useRealTimers();
+  });
+
+  it('consumes step before pinning an already-connected conversation owner', () => {
+    mockStep.mockClear();
+    mockConnected$.set(false);
+    mockPrimaryLoading = true;
+    initConversation('conv-1');
+    conversations$.get('conv-1')!.isConnected.set(true);
+    const view = renderLayout('/chat/conv-1?step=true&demo=1');
+    expect(mockStep).not.toHaveBeenCalled();
+
+    // Both URL-writing effects become eligible in the same render, after
+    // the summary has resolved and the conversation stream is connected.
+    mockPrimaryLoading = false;
+    act(() => mockConnected$.set(true));
+
+    expect(mockStep).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('location').textContent).toBe(
+      `/chat/conv-1?demo=1&server=${SERVER_ID}`
+    );
+    view.unmount();
   });
 
   it('lets the explicit server URL parameter override the summary owner', async () => {

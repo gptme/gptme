@@ -160,6 +160,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     if (stepParam === 'true' && conversationId && isConnected) {
       console.log(`[MainLayout] Step parameter detected for ${conversationId}`);
 
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const checkAndStart = () => {
         const conversation = conversations$.get(conversationId);
         if (conversation?.isConnected.get()) {
@@ -178,11 +179,12 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           const url = chatRoute(conversationId, queryString);
           navigate(url, { replace: true });
         } else {
-          setTimeout(checkAndStart, 100);
+          timer = setTimeout(checkAndStart, 100);
         }
       };
 
       checkAndStart();
+      return () => clearTimeout(timer);
     }
   }, [stepParam, conversationId, isConnected, api, navigate, searchParams, toast]);
 
@@ -193,6 +195,50 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   // Fetch conversations from secondary connected servers
   const { secondaryConversations, connectedServerCount } = useSecondaryServerConversations();
   const registry = use$(serverRegistry$);
+
+  // Bare deep links can resolve to a secondary server once its list loads.
+  // Wait for the primary list before making a provisional secondary match
+  // authoritative, then pin the same owner used by ConversationContent.
+  // Let auto-generation consume step=true first: two replace navigations from
+  // the same render would otherwise restore the already-consumed step flag.
+  useEffect(() => {
+    if (
+      !conversationId ||
+      isLoading ||
+      isError ||
+      !data ||
+      (currentConversation?.serverId !== registry.activeServerId &&
+        (hasNextPage ||
+          data.pages.some((page) =>
+            page.conversations.some((conv) => conv.id === conversationId)
+          ))) ||
+      currentConversation?.id !== conversationId ||
+      !currentConversation.serverId ||
+      stepParam === 'true' ||
+      serverParam ||
+      externalParam ||
+      splitParam
+    )
+      return;
+    const params = new URLSearchParams(location.search);
+    params.set('server', currentConversation.serverId);
+    navigate(`${location.pathname}?${params}`, { replace: true });
+  }, [
+    conversationId,
+    isLoading,
+    isError,
+    data,
+    hasNextPage,
+    registry.activeServerId,
+    currentConversation,
+    stepParam,
+    serverParam,
+    externalParam,
+    splitParam,
+    location.pathname,
+    location.search,
+    navigate,
+  ]);
 
   const apiConversations = useMemo(() => {
     const primaryServer = registry.servers.find((s) => s.id === registry.activeServerId);

@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { appRoute } from '@/utils/routes';
+import { useChatReturnPath } from '@/contexts/ChatNavigationContext';
 import { toggleLeftSidebarCollapsed } from '@/stores/sidebar';
 import { commandPaletteOpen$ } from '@/stores/commandPalette';
 import { SettingsModal } from './SettingsModal';
@@ -22,6 +23,7 @@ interface Props {
 export const SidebarIcons: FC<Props> = ({ tasks }) => {
   const navigate = useNavigate();
   const location = useLocation();
+  const chatReturnPath = useChatReturnPath();
 
   // User's manual preference for nav sidebar expansion
   const [prefExpanded, setPrefExpanded] = useState<boolean>(() => {
@@ -81,7 +83,7 @@ export const SidebarIcons: FC<Props> = ({ tasks }) => {
       toggleLeftSidebarCollapsed();
       return;
     }
-    navigate(appRoute(`/${section === 'chat' ? 'chat' : section}`));
+    navigate(section === 'chat' ? chatReturnPath : appRoute(`/${section}`));
   };
 
   const activeTasks = tasks.filter((t) => t.status === 'active' && !t.archived);
