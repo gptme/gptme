@@ -327,6 +327,35 @@ def test_secret_variable_default_is_still_asked(home, connections, monkeypatch):
     assert connections[0].headers == {"Authorization": "Bearer real-key"}
 
 
+@pytest.mark.parametrize(
+    ("field_secret", "variable_secret", "expected"),
+    [
+        (False, True, True),
+        (True, False, False),
+        (False, None, False),
+        (None, None, True),
+    ],
+)
+def test_variable_secrecy_overrides_field_default(
+    field_secret, variable_secret, expected
+):
+    from gptme.mcp.connectors import ConnectorPlan, _input_for
+
+    plan = ConnectorPlan(name="test")
+    variable = {} if variable_secret is None else {"isSecret": variable_secret}
+    spec = {
+        "name": "Authorization",
+        "value": "Bearer {token}",
+        "isRequired": True,
+        "variables": {"token": variable},
+    }
+    if field_secret is not None:
+        spec["isSecret"] = field_secret
+    _input_for("headers", spec, plan)
+
+    assert plan.inputs[0].prompts["token"].secret is expected
+
+
 def test_add_enables_mcp_disabled_in_config_local(home, connections):
     local = home.parent / "config.local.toml"
     local.write_text("[mcp]\nenabled = false\n")

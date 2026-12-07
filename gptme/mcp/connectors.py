@@ -219,9 +219,7 @@ def _input_for(kind: str, spec: dict[str, Any], plan: ConnectorPlan) -> None:
             description=str(
                 definition(variable).get("description") or spec.get("description") or ""
             ),
-            secret=not (
-                secret is False or definition(variable).get("isSecret") is False
-            ),
+            secret=definition(variable).get("isSecret", secret) is not False,
             required=required,
         )
         for variable in variables
