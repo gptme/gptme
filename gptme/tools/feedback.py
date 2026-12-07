@@ -358,21 +358,25 @@ def github_issue_url(report: FeedbackReport) -> str:
     return prefix + encoded
 
 
-def _write_local_copy(report: FeedbackReport, sink: str, status: str) -> Path:
+def _write_local_copy(report: FeedbackReport, sink: str, status: str) -> str:
     from ..dirs import get_data_dir
 
-    path = get_data_dir() / "feedback-reports.jsonl"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    entry = {
-        "id": str(uuid.uuid4()),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "sink": sink,
-        "status": status,
-        **asdict(report),
-    }
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry) + "\n")
-    return path
+    try:
+        path = get_data_dir() / "feedback-reports.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "id": str(uuid.uuid4()),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "sink": sink,
+            "status": status,
+            **asdict(report),
+        }
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry) + "\n")
+    except OSError:
+        logger.warning("feedback: could not save local copy", exc_info=True)
+        return "unavailable"
+    return str(path)
 
 
 # ---------------------------------------------------------------------------

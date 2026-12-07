@@ -304,6 +304,30 @@ class TestPostHogSink:
         assert "nothing was sent" in out
         assert "github.com/gptme/gptme/issues/new" in out
 
+    @pytest.mark.parametrize("mode", ["github", "sent", "send_failed"])
+    def test_local_copy_failure_preserves_delivery_status(
+        self, mode, posts, monkeypatch
+    ):
+        import gptme.dirs
+
+        def no_data_dir():
+            raise OSError("read-only data directory")
+
+        monkeypatch.setattr(gptme.dirs, "get_data_dir", no_data_dir)
+        if mode != "github":
+            monkeypatch.setenv("GPTME_FEEDBACK_POSTHOG_KEY", PHC_KEY)
+            answer_elicitation("yes")
+        if mode == "send_failed":
+            monkeypatch.setattr("requests.post", lambda *a, **k: FakeResponse(500))
+        out = run()
+        assert "local copy: unavailable" in out
+        if mode == "sent":
+            assert len(posts) == 1
+            assert "sent to the gptme developers" in out
+        else:
+            assert "github.com/gptme/gptme/issues/new" in out
+            assert not posts
+
     def test_send_failure_keeps_local_copy(self, posthog, monkeypatch, tmp_path):
         import requests
 
