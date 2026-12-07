@@ -1128,7 +1128,10 @@ class MCPClient:
         )
         if not server:
             raise ValueError(f"No MCP server config found for '{server_name}'")
-        server = with_stored_secrets(self.config, server)
+        # Project imports carry a pinned cwd, including after a restart. They
+        # must not acquire user secrets added later for an identical definition.
+        if getattr(self, "_cwd", None) is None:
+            server = with_stored_secrets(self.config, server)
 
         if server.is_http:
             # HTTP MCP server (streamable-HTTP or legacy SSE). A configured

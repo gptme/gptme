@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from ..config.models import MCPServerConfig, mcp_server_destination
+from ..config.trust import sanitize_for_prompt
 from ..config.user import load_user_config
 from ..credentials import get_stored_mcp_secrets
 from .registry import (
@@ -41,6 +42,9 @@ _GENERIC_NAMES = {"mcp", "server", "mcp-server", "remote", "api", "www"}
 
 class ConnectorError(Exception):
     """The server cannot be added automatically; the message says why."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(sanitize_for_prompt(message))
 
 
 @dataclass(frozen=True)

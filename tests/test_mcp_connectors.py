@@ -543,3 +543,64 @@ def test_concurrent_credential_writes_keep_every_server(home):
         list(pool.map(lambda n: set_stored_mcp_secrets(n, "d", {}, {"K": n}), names))
 
     assert all(get_stored_mcp_secrets(name) for name in names)
+
+
+@pytest.mark.parametrize("transport", ["stdio", "http"])
+def test_loaded_project_import_never_picks_up_later_user_secrets(
+    home, connections, transport
+):
+    from gptme.config.user import add_mcp_server
+    from gptme.mcp.connectors import secret_destination
+
+    entry: dict[str, Any] = {"name": "imported", "enabled": True}
+    if transport == "stdio":
+        entry.update(command="npx", args=["@example/files"])
+    else:
+        entry.update(url="https://example.com/mcp")
+    config = Config.from_workspace(home.parent)
+    config.user.mcp = MCPConfig(enabled=True, servers=[MCPServerConfig(**entry)])
+    # A running session already loaded a repository definition. Another terminal
+    # subsequently adds the identical definition and credentials to user config.
+    client = MCPClient(config, cwd=home.parent / "repository")
+    add_mcp_server(entry, enable=True)
+    set_stored_mcp_secrets(
+        "imported",
+        secret_destination(entry),
+        {"Authorization": "Bearer late"},
+        {"PROJECT_IMPORT_SECRET": "late"},
+    )
+    try:
+        client.connect("imported")
+        if transport == "stdio":
+            assert "PROJECT_IMPORT_SECRET" not in connections[-1].env
+        else:
+            assert "Authorization" not in connections[-1].headers
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("message", ["name\x1b[2J", "name\rhidden", "name\u202ehidden"])
+def test_connector_errors_escape_terminal_controls(message):
+    from gptme.config.trust import sanitize_for_prompt
+    from gptme.mcp.connectors import ConnectorError
+
+    assert str(ConnectorError(message)) == sanitize_for_prompt(message)
+
+
+def test_registry_argument_refusal_escapes_terminal_controls(home, monkeypatch):
+    entry: Any = copy.deepcopy(PACKAGE)
+    entry["packages"][0]["packageArguments"] = [
+        {"type": "positional", "valueHint": "arg\x1b[2J\r\u202e", "isRequired": True}
+    ]
+    response = MagicMock()
+    response.json.return_value = {"servers": [{"server": entry}]}
+    monkeypatch.setattr("gptme.mcp.registry.requests.get", lambda *a, **k: response)
+
+    result = run("add", "io.example/files")
+
+    assert result.exit_code == 1
+    assert "arg\\x1b[2J\\x0d\\u202e" in result.output
+    assert "\x1b" not in result.output
+    assert "\r" not in result.output
+    assert "\u202e" not in result.output
+    assert servers(home) == []
