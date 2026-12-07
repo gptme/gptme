@@ -24,7 +24,7 @@ from typing import IO, TYPE_CHECKING, Any, cast
 
 import tomlkit
 from tomlkit import TOMLDocument
-from tomlkit.items import AoT
+from tomlkit.items import AoT, InlineTable
 
 if TYPE_CHECKING:
     from tomlkit.container import Container
@@ -1545,6 +1545,104 @@ def _add_provider_to_doc(
             break
     else:
         providers.append(provider_table)
+
+
+def add_mcp_server(server: dict[str, Any], *, enable: bool) -> Path:
+    """Append an ``[[mcp.servers]]`` entry to the user config.toml.
+
+    With ``enable``, also set ``[mcp] enabled = true``. Secrets do not belong in
+    ``server``; see `gptme.credentials.set_stored_mcp_secrets`.
+    """
+    _, local_path = get_user_config_paths()
+    with _config_write_lock(config_path), _config_write_lock(local_path):
+        doc = _load_config_doc()
+        if "mcp" not in doc:
+            doc["mcp"] = tomlkit.table()
+        mcp = doc["mcp"]
+        if not isinstance(mcp, MutableMapping):
+            raise ValueError("Cannot add MCP server: 'mcp' is not a table")
+        if enable:
+            mcp["enabled"] = True
+        servers = mcp.get("servers")
+        if servers is not None and not isinstance(servers, list):
+            raise ValueError("Cannot add MCP server: 'mcp.servers' is not a list")
+        if servers and any(s.get("name") == server["name"] for s in servers):
+            raise ValueError(f"A server named {server['name']!r} already exists")
+        if isinstance(servers, AoT) or (
+            not servers and not isinstance(mcp, InlineTable)
+        ):
+            if not isinstance(servers, AoT):
+                # replaces a missing key or an empty inline `servers = []`
+                mcp.pop("servers", None)
+                mcp["servers"] = tomlkit.aot()
+            table = tomlkit.table()
+            table.update(server)
+            cast("AoT", mcp["servers"]).append(table)
+        else:
+            inline = tomlkit.inline_table()
+            inline.update(server)
+            if servers is None:
+                mcp["servers"] = [inline]
+            else:
+                cast("list", servers).append(inline)
+        _back_up_before_reencoding(config_path)
+        # Save the controlling override first. If that fails there is no server
+        # entry; if the main save fails, restore the override while still locked.
+        local_before = None
+        if enable and local_path.exists():
+            local_doc = _load_config_doc(str(local_path))
+            local_mcp = local_doc.get("mcp")
+            if isinstance(local_mcp, MutableMapping) and "enabled" in local_mcp:
+                local_before = _read_config_text(str(local_path))
+                local_mcp["enabled"] = True
+                _back_up_before_reencoding(local_path)
+                _write_config_doc(local_path, local_doc)
+        try:
+            _write_config_doc(config_path, doc)
+        except BaseException:
+            if local_before is not None:
+                _write_config_text(local_path, local_before)
+            raise
+
+    from .core import reload_config
+
+    reload_config()
+    return Path(config_path)
+
+
+def remove_mcp_server(name: str) -> list[Path]:
+    """Remove ``name`` from config.toml and config.local.toml.
+
+    Returns the files changed. The operator-owned runtime layer is not touched.
+    """
+    changed: list[Path] = []
+    for path in get_user_config_paths():
+        if not path.exists():
+            continue
+        with _config_write_lock(path):
+            doc = _load_config_doc(str(path))
+            mcp = doc.get("mcp")
+            servers = mcp.get("servers") if isinstance(mcp, MutableMapping) else None
+            if not isinstance(servers, list):
+                continue
+            matches = [
+                i
+                for i, entry in enumerate(servers)
+                if isinstance(entry, dict) and entry.get("name") == name
+            ]
+            if not matches:
+                continue
+            for i in reversed(matches):
+                del servers[i]
+            _back_up_before_reencoding(str(path))
+            _write_config_doc(path, doc)
+            changed.append(path)
+
+    if changed:
+        from .core import reload_config
+
+        reload_config()
+    return changed
 
 
 def _merge_config_data(

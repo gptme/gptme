@@ -1572,6 +1572,8 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
 
 def _check_mcp(verbose: bool = False) -> list[CheckResult]:
     """Check MCP server configuration and connectivity."""
+    from ..mcp.connectors import with_stored_secrets
+
     results: list[CheckResult] = []
 
     config = get_config()
@@ -1613,7 +1615,11 @@ def _check_mcp(verbose: bool = False) -> list[CheckResult]:
 
         if server_config.is_http:
             # HTTP server: check URL reachability
-            results.extend(_check_mcp_http_server(server_config, verbose))
+            results.extend(
+                _check_mcp_http_server(
+                    with_stored_secrets(config, server_config), verbose
+                )
+            )
         else:
             # stdio server: check command exists
             results.extend(_check_mcp_stdio_server(server_config, verbose))
@@ -1630,11 +1636,10 @@ def _check_mcp_http_server(
 
     name = f"MCP: {server_config.name}"
     try:
-        req = urllib.request.Request(
-            server_config.url,
-            method="HEAD",
-            headers=server_config.headers or {},
-        )
+        req = urllib.request.Request(server_config.url, method="HEAD")
+        # Headers hold credentials: urllib must not copy them to a redirect.
+        for key, value in (server_config.headers or {}).items():
+            req.add_unredirected_header(key, value)
         with urllib.request.urlopen(req, timeout=5):
             pass
     except urllib.error.HTTPError as e:
