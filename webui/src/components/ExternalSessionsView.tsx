@@ -10,7 +10,10 @@ import { useSearchParams } from 'react-router-dom';
 import { getRelativeTimeString } from '@/utils/time';
 import type { ExternalSessionCatalogItem } from '@/types/api';
 import { ApiClientError } from '@/utils/api';
-import { ExternalSessionDetail } from '@/components/ExternalSessionDetail';
+import {
+  ExternalSessionDetail,
+  useExternalSessionWindowTitle,
+} from '@/components/ExternalSessionDetail';
 
 const HARNESS_LABELS: Record<string, string> = {
   'claude-code': 'Claude Code',
@@ -148,6 +151,10 @@ export const ExternalSessionsView: FC = () => {
     enabled: isConnected,
     staleTime: 30 * 1000,
   });
+
+  // Attribute only a visible detail panel, not cached data behind a connect
+  // prompt or a catalog error page.
+  useExternalSessionWindowTitle(isConnected && !error ? selectedId : null);
 
   const filtered = sessions.filter((s) => {
     if (!search) return true;

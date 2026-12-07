@@ -116,8 +116,21 @@ jest.mock('@/components/TaskCreationDialog', () => ({ TaskCreationDialog: () => 
 jest.mock('@/components/WelcomeView', () => ({
   WelcomeView: () => <div data-testid="new-chat-composer" />,
 }));
+// Detail responses keyed by opaque catalog ID; the hook records what it was asked for.
+const mockExternalDetails: Record<string, unknown> = {};
+const mockExternalDetailRequests: (string | null | undefined)[] = [];
+let mockExternalDetailError: Error | null = null;
 jest.mock('@/components/ExternalSessionDetail', () => ({
+  ...jest.requireActual('@/components/ExternalSessionDetail'),
   ExternalSessionDetail: () => null,
+  useExternalSessionDetail: (sessionId: string | null | undefined) => {
+    mockExternalDetailRequests.push(sessionId);
+    return {
+      data: sessionId ? mockExternalDetails[sessionId] : undefined,
+      error: mockExternalDetailError,
+      isLoading: false,
+    };
+  },
 }));
 jest.mock('@/components/SplitConversationView', () => ({ SplitConversationView: () => null }));
 jest.mock('@/components/TaskDetails', () => ({ TaskDetails: () => null }));
@@ -356,7 +369,86 @@ describe('MainLayout right sidebar owner threading', () => {
   });
 
   describe('window title', () => {
-    afterEach(() => localStorage.clear());
+    afterEach(() => {
+      localStorage.clear();
+      for (const key of Object.keys(mockExternalDetails)) delete mockExternalDetails[key];
+      mockExternalDetailRequests.length = 0;
+      mockExternalDetailError = null;
+    });
+
+    const EXTERNAL_SOURCE_ID = '0f3c9a2e-5b1d-4e8a-9c7f-2d6b8e1a4c30';
+    function setExternalDetail(transcript: Record<string, unknown>) {
+      mockExternalDetails['ext-opaque'] = { id: 'ext-opaque', transcript };
+    }
+
+    it('attributes an external transcript to its source harness and full source id', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+      setExternalDetail({
+        harness: 'claude-code',
+        session_id: EXTERNAL_SOURCE_ID,
+        session_name: 'Fix the parser',
+      });
+      renderLayout('/chat?external=ext-opaque', '');
+      await waitFor(() =>
+        expect(document.title).toBe(
+          `gptme [gptme-session:v1 harness=claude-code id=${EXTERNAL_SOURCE_ID} server=${SERVER_ID}]`
+        )
+      );
+      // The viewer's opaque catalog ID is never the identity.
+      expect(document.title).not.toContain('ext-opaque');
+    });
+
+    it('scopes an external transcript to the active server it is loaded from', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'title-id' }));
+      serverRegistry$.activeServerId.set(SECONDARY_SERVER_ID);
+      setExternalDetail({ harness: 'codex', session_id: 'rollout-1', session_name: 'Codex run' });
+      renderLayout('/chat?external=ext-opaque', '');
+      await waitFor(() =>
+        expect(document.title).toBe(
+          `gptme [gptme-session:v1 harness=codex id=rollout-1 server=${SECONDARY_SERVER_ID}] Codex run`
+        )
+      );
+    });
+
+    it('shows no marker while the transcript or its source identity is missing', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+      document.title = 'stale';
+      renderLayout('/chat?external=ext-opaque', '');
+      await waitFor(() => expect(document.title).toBe('gptme'));
+
+      setExternalDetail({ harness: 'claude-code', session_name: 'No id' });
+      document.title = 'stale';
+      renderLayout('/chat?external=ext-opaque', '');
+      await waitFor(() => expect(document.title).toBe('gptme'));
+    });
+
+    it('clears the marker when a refetch fails with cached transcript data', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+      setExternalDetail({ harness: 'codex', session_id: EXTERNAL_SOURCE_ID });
+      const { rerender } = renderLayout('/chat?external=ext-opaque', '');
+      await waitFor(() => expect(document.title).toContain('[gptme-session:v1'));
+      mockExternalDetailError = new Error('refetch failed');
+      rerender(
+        <SettingsProvider>
+          <MemoryRouter initialEntries={['/chat?external=ext-opaque']}>
+            <MainLayout />
+          </MemoryRouter>
+        </SettingsProvider>
+      );
+      await waitFor(() => expect(document.title).toBe('gptme'));
+    });
+
+    it('attributes the rendered conversation, not an external param it overrides', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+      setExternalDetail({ harness: 'claude-code', session_id: EXTERNAL_SOURCE_ID });
+      renderLayout(`/chat/conv-1?external=ext-opaque&server=${SERVER_ID}`);
+      await waitFor(() =>
+        expect(document.title).toBe(
+          `gptme [gptme-session:v1 harness=gptme id=conv-1 server=${SERVER_ID}]`
+        )
+      );
+      expect(mockExternalDetailRequests).not.toContain('ext-opaque');
+    });
 
     it('keeps the historical session-title format by default', async () => {
       renderLayout('/chat/conv-1');

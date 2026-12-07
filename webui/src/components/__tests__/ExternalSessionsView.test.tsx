@@ -38,6 +38,17 @@ jest.mock('@/contexts/ApiContext', () => ({
   }),
 }));
 
+const mockSettings: { windowTitleMode?: string } = {};
+jest.mock('@/contexts/SettingsContext', () => ({
+  useSettings: () => ({ settings: mockSettings }),
+}));
+
+// A stand-in for the active-server observable, so use$ can answer it separately.
+jest.mock('@/stores/servers', () => ({
+  ...jest.requireActual('@/stores/servers'),
+  serverRegistry$: { activeServerId: { activeServerObservable: true } },
+}));
+
 describe('ExternalSessionsView', () => {
   beforeEach(() => {
     const { use$ } = jest.requireMock('@legendapp/state/react') as { use$: jest.Mock };
@@ -223,5 +234,127 @@ describe('ExternalSessionsView', () => {
     expect(screen.getByText('running it')).toBeInTheDocument();
     expect(screen.getByText('boom')).toBeInTheDocument();
     expect(screen.getByText('error')).toBeInTheDocument();
+  });
+
+  describe('window title', () => {
+    afterEach(() => {
+      delete mockSettings.windowTitleMode;
+      document.title = 'gptme';
+    });
+
+    function withActiveServer(serverId: string) {
+      const { use$ } = jest.requireMock('@legendapp/state/react') as { use$: jest.Mock };
+      const { serverRegistry$ } = jest.requireMock('@/stores/servers') as {
+        serverRegistry$: { activeServerId: unknown };
+      };
+      use$.mockImplementation((obs: unknown) =>
+        obs === serverRegistry$.activeServerId ? serverId : true
+      );
+    }
+
+    function withDetail(transcript: Record<string, unknown>) {
+      const catalogQuery = mockUseQuery.getMockImplementation()!;
+      mockUseQuery.mockImplementation((options: { queryKey: unknown[] }) =>
+        options.queryKey[0] === 'external-sessions'
+          ? catalogQuery(options)
+          : { data: { id: 'session-1', transcript }, isLoading: false, error: null }
+      );
+    }
+
+    it('attributes the selected transcript to its source identity on the active server', () => {
+      mockSettings.windowTitleMode = 'id';
+      withActiveServer('server-1');
+      withDetail({ harness: 'codex', session_id: 'rollout-full-id', messages: [] });
+      renderInRouter('/external-sessions?selected=session-1');
+      expect(document.title).toBe(
+        'gptme [gptme-session:v1 harness=codex id=rollout-full-id server=server-1]'
+      );
+    });
+
+    it('carries no marker without a selection or a complete source identity', () => {
+      mockSettings.windowTitleMode = 'id';
+      withActiveServer('server-1');
+      withDetail({ harness: 'codex', messages: [] });
+      document.title = 'stale';
+      renderInRouter('/external-sessions?selected=session-1');
+      expect(document.title).toBe('gptme');
+
+      document.title = 'stale';
+      renderInRouter('/external-sessions');
+      expect(document.title).toBe('gptme');
+    });
+
+    it.each(['disconnect', 'catalog error', 'detail error', 'detail loading'])(
+      'clears a cached transcript marker on %s and restores it on recovery',
+      (failure) => {
+        mockSettings.windowTitleMode = 'id';
+        let connected = true;
+        let catalogError: Error | null = null;
+        let detailError: Error | null = null;
+        let detailLoading = false;
+        const { use$ } = jest.requireMock('@legendapp/state/react') as { use$: jest.Mock };
+        const { serverRegistry$ } = jest.requireMock('@/stores/servers') as {
+          serverRegistry$: { activeServerId: unknown };
+        };
+        use$.mockImplementation((obs: unknown) =>
+          obs === serverRegistry$.activeServerId ? 'server-1' : connected
+        );
+        mockUseQuery.mockImplementation(({ queryKey }: { queryKey: unknown[] }) =>
+          queryKey[0] === 'external-sessions'
+            ? { data: [], isLoading: false, error: catalogError }
+            : {
+                data: {
+                  id: 'session-1',
+                  transcript: { harness: 'codex', session_id: 'r1', messages: [] },
+                },
+                isLoading: detailLoading,
+                error: detailError,
+              }
+        );
+        const view = () => (
+          <MemoryRouter initialEntries={['/external-sessions?selected=session-1']}>
+            <ExternalSessionsView />
+          </MemoryRouter>
+        );
+        const { rerender } = render(view());
+        const marker = 'gptme [gptme-session:v1 harness=codex id=r1 server=server-1]';
+        expect(document.title).toBe(marker);
+
+        connected = failure !== 'disconnect';
+        catalogError = failure === 'catalog error' ? new Error('catalog failed') : null;
+        detailError = failure === 'detail error' ? new Error('detail failed') : null;
+        detailLoading = failure === 'detail loading';
+        rerender(view());
+        expect(document.title).toBe('gptme');
+        if (failure === 'disconnect') {
+          expect(screen.queryByRole('button', { name: 'Close session details' })).toBeNull();
+        } else if (failure === 'catalog error') {
+          expect(screen.getByText('Failed to load sessions')).toBeVisible();
+        } else if (failure === 'detail error') {
+          expect(screen.getByText('Failed to load session details')).toBeVisible();
+        } else {
+          expect(screen.getByText('Loading session…')).toBeVisible();
+        }
+
+        connected = true;
+        catalogError = null;
+        detailError = null;
+        detailLoading = false;
+        rerender(view());
+        expect(document.title).toBe(marker);
+      }
+    );
+
+    it('resets the title on unmount', () => {
+      mockSettings.windowTitleMode = 'title-id';
+      withActiveServer('server-1');
+      withDetail({ harness: 'codex', session_id: 'r1', session_name: 'Codex run', messages: [] });
+      const { unmount } = renderInRouter('/external-sessions?selected=session-1');
+      expect(document.title).toBe(
+        'gptme [gptme-session:v1 harness=codex id=r1 server=server-1] Codex run'
+      );
+      unmount();
+      expect(document.title).toBe('gptme');
+    });
   });
 });
