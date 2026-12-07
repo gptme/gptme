@@ -73,11 +73,33 @@ MCP_INITIALIZE_OAUTH_TIMEOUT_S = DEFAULT_FLOW_TIMEOUT_S + 30.0
 # EOF needs a few passes (fd readiness, StreamReader wakeup, writer close).
 _PRE_SEND_DRAIN_STEPS = 20
 _MAX_UNKNOWN_OUTCOME_DIAGNOSTIC_CHARS = 1_000
+# Upper bound for a server that keeps returning new tools/list cursors.
+_MAX_TOOL_LIST_PAGES = 1_000
 
 
 def _initialize_timeout(auth: httpx.Auth | None) -> float:
     """Return the handshake budget for a transport with (or without) OAuth."""
     return MCP_INITIALIZE_TIMEOUT_S if auth is None else MCP_INITIALIZE_OAUTH_TIMEOUT_S
+
+
+async def _list_all_tools(session: ClientSession) -> types.ListToolsResult:
+    """Follow ``nextCursor`` so that tools beyond the first page are not lost."""
+    result = await asyncio.wait_for(session.list_tools(), timeout=10.0)
+    tools = list(result.tools)
+    cursor = result.nextCursor
+    seen: set[str] = set()
+    while cursor is not None:
+        if cursor in seen or len(seen) >= _MAX_TOOL_LIST_PAGES:
+            logger.warning("MCP tools/list pagination did not end, stopping early")
+            break
+        seen.add(cursor)
+        page = await asyncio.wait_for(
+            session.list_tools(params=types.PaginatedRequestParams(cursor=cursor)),
+            timeout=10.0,
+        )
+        tools.extend(page.tools)
+        cursor = page.nextCursor
+    return result.model_copy(update={"tools": tools, "nextCursor": None})
 
 
 class MCPInterruptedError(Exception):
@@ -953,7 +975,7 @@ class MCPClient:
             # Some MCP servers require initialization (e.g. OAuth flows)
             # So we give some leeway for user to have time to complete that
             await asyncio.wait_for(self.session.initialize(), timeout=60.0)
-            tools = await asyncio.wait_for(self.session.list_tools(), timeout=10.0)
+            tools = await _list_all_tools(self.session)
             self.tools = tools  # Assign after await
 
             if not self.tools:
@@ -1059,7 +1081,7 @@ class MCPClient:
                 self.session.initialize(), timeout=_initialize_timeout(auth)
             )
             self._http_protocol_version = str(initialized.protocolVersion)
-            tools = await asyncio.wait_for(self.session.list_tools(), timeout=10.0)
+            tools = await _list_all_tools(self.session)
             self.tools = tools
 
             if not self.tools:
