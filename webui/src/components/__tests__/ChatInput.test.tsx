@@ -3,10 +3,13 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { observable } from '@legendapp/state';
 import { serverRegistry$ } from '@/stores/servers';
 import { ChatInput } from '../ChatInput';
+import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { AttachmentUploadError } from '@/utils/api';
 import type { PendingElicitation } from '@/stores/conversations';
 
 const mockUploadFiles = jest.fn();
+const mockConnected$ = observable(true);
+let mockBaseUrl = 'http://localhost:5700';
 
 // Three-value sentinel for chatConfig:
 //   undefined = fetch not yet attempted (show loading skeleton)
@@ -56,14 +59,13 @@ jest.mock('@/contexts/SettingsContext', () => ({
 }));
 
 jest.mock('@/contexts/ApiContext', () => {
-  const { observable } = jest.requireActual('@legendapp/state');
   return {
     useApi: () => ({
       api: {
         uploadFiles: mockUploadFiles,
       },
-      isConnected$: observable(true),
-      connectionConfig: { baseUrl: 'http://localhost:5700', authToken: null, useAuthToken: false },
+      isConnected$: mockConnected$,
+      connectionConfig: { baseUrl: mockBaseUrl, authToken: null, useAuthToken: false },
     }),
   };
 });
@@ -96,6 +98,8 @@ let mockModelsLoading = false;
 beforeEach(() => {
   mockDefaultModel = '';
   mockModelsLoading = false;
+  mockBaseUrl = 'http://localhost:5700';
+  mockConnected$.set(true);
 });
 
 jest.mock('@/hooks/useModels', () => ({
@@ -744,6 +748,66 @@ describe('Model selector (gptme#3440)', () => {
       'aria-label',
       'Loading model...'
     );
+  });
+
+  it('shows the model after an embedded host reconnects', () => {
+    mockConnected$.set(false);
+    const autoFocus$ = observable(false);
+    const onSend = jest.fn();
+    try {
+      render(
+        <EmbeddedContextProvider hideLocalConnectionHelp>
+          <ChatInput onSend={onSend} autoFocus$={autoFocus$} />
+        </EmbeddedContextProvider>
+      );
+      expect(screen.queryByTestId('model-selector')).not.toBeInTheDocument();
+
+      act(() => mockConnected$.set(true));
+      expect(screen.getByTestId('model-selector')).toBeInTheDocument();
+    } finally {
+      mockConnected$.set(true);
+    }
+  });
+
+  it.each(['http://localhost:5700/', 'https://remote.example.test'])(
+    'preserves a saved model while disconnected from %s',
+    (baseUrl) => {
+      mockBaseUrl = baseUrl;
+      mockConnected$.set(false);
+      mockConversation$.chatConfig.set({ chat: { model: 'openai/gpt-4o' } });
+      render(
+        <EmbeddedContextProvider hideLocalConnectionHelp>
+          <ChatInput
+            conversationId="saved-chat"
+            onSend={jest.fn()}
+            autoFocus$={observable(false)}
+          />
+        </EmbeddedContextProvider>
+      );
+      expect(screen.getByTestId('model-selector')).toHaveTextContent('gpt-4o');
+    }
+  );
+
+  it('preserves the model selector for a disconnected custom server', () => {
+    mockBaseUrl = 'https://remote.example.test';
+    mockConnected$.set(false);
+    render(
+      <EmbeddedContextProvider hideLocalConnectionHelp>
+        <ChatInput onSend={jest.fn()} autoFocus$={observable(false)} />
+      </EmbeddedContextProvider>
+    );
+    expect(screen.getByTestId('model-selector')).toBeInTheDocument();
+  });
+
+  it('preserves a resolved server default on disconnect', () => {
+    mockConnected$.set(false);
+    mockDefaultModel = 'openai/gpt-4o';
+    render(
+      <EmbeddedContextProvider hideLocalConnectionHelp>
+        <ChatInput onSend={jest.fn()} autoFocus$={observable(false)} />
+      </EmbeddedContextProvider>
+    );
+    expect(screen.getByTestId('model-selector')).toHaveTextContent('gpt-4o');
   });
 
   it('keeps the skeleton for an active conversation until models resolve', () => {

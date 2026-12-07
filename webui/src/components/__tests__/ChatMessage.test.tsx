@@ -10,6 +10,7 @@ import '@testing-library/jest-dom';
 import type { Message, MessageRole, StreamingMessage } from '@/types/conversation';
 import { observable } from '@legendapp/state';
 import { SettingsProvider } from '@/contexts/SettingsContext';
+import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 
 jest.mock('../ChatInput', () => ({
   ChatInput: ({ value, onChange, onEditSave, onEditCancel }: any) => (
@@ -589,6 +590,38 @@ describe('isSystemSuccessContent', () => {
       // retryMessage only resends a prompt whose client-side status is failed
       expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
     });
+
+    it.each(['streamed', 'persisted'] as const)(
+      'offers host credits for a %s refusal',
+      (source) => {
+        const error = 'Insufficient credits. Please add more credits to your account.';
+        const getCreditPurchaseUrl = (message: string) =>
+          message === error ? '/account/credits' : undefined;
+        const live = source === 'streamed';
+        render(
+          <EmbeddedContextProvider getCreditPurchaseUrl={getCreditPurchaseUrl}>
+            <SettingsProvider>
+              <ChatMessage
+                message$={observable<Message>(
+                  live ? { ...prompt, _status: 'failed', _error: error } : prompt
+                )}
+                nextLogMessage$={observable<Message | undefined>(
+                  live ? undefined : { ...refusal, content: `Error: ${error}` }
+                )}
+                conversationId="test-conversation"
+                onRetry={jest.fn()}
+              />
+            </SettingsProvider>
+          </EmbeddedContextProvider>
+        );
+
+        expect(screen.getByRole('link', { name: 'Buy credits' })).toHaveAttribute(
+          'href',
+          '/account/credits'
+        );
+        expect(Boolean(screen.queryByRole('button', { name: 'Retry' }))).toBe(live);
+      }
+    );
 
     it('hides the saved error once an answer follows it', () => {
       const answer: Message = { role: 'assistant', content: 'hi', timestamp: '2026-11-29T07:48Z' };

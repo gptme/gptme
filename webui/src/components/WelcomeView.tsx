@@ -35,10 +35,10 @@ import { navigateTo } from '@/utils/navigation';
 import { composerDraftKey } from '@/utils/composerDraft';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
 
-const DEFAULT_LOCAL_SERVER_URLS = new Set(['http://127.0.0.1:5700', 'http://localhost:5700']);
+import { isDefaultLocalServerUrl } from '@/utils/localServer';
 
 export const WelcomeView = () => {
-  const { consumeSeedPrompt } = useEmbeddedContext();
+  const { consumeSeedPrompt, hideLocalConnectionHelp } = useEmbeddedContext();
   const {
     api,
     isConnected$,
@@ -122,7 +122,8 @@ export const WelcomeView = () => {
     /\/+$/,
     ''
   );
-  const isDefaultLocalServer = DEFAULT_LOCAL_SERVER_URLS.has(activeServerBaseUrl);
+  const isDefaultLocalServer = isDefaultLocalServerUrl(activeServerBaseUrl);
+  const hostHandlesConnection = hideLocalConnectionHelp && isDefaultLocalServer;
   const installCommand = `pipx install 'gptme[server]'`;
   const serverCommand = `gptme-server --cors-origin='${window.location.origin}'`;
   // Chrome 142+ Local Network Access only gates requests from a non-local page
@@ -333,6 +334,7 @@ export const WelcomeView = () => {
       isConnected ||
       isFirstVisit ||
       !isDefaultLocalServer ||
+      hostHandlesConnection ||
       !isHostedOrigin ||
       errorBucket !== 'unknown'
     ) {
@@ -386,6 +388,7 @@ export const WelcomeView = () => {
     connect,
     demoMode,
     errorBucket,
+    hostHandlesConnection,
     isConnected,
     isDefaultLocalServer,
     isFirstVisit,
@@ -482,7 +485,7 @@ export const WelcomeView = () => {
               </Alert>
             )}
 
-            {connectionStatus === 'disconnected' && (
+            {connectionStatus === 'disconnected' && !hostHandlesConnection && (
               <Alert className="mx-auto w-full max-w-2xl border-amber-500/30 bg-amber-500/10 text-left">
                 <Server className="h-4 w-4 text-amber-700 dark:text-amber-300" />
                 <AlertTitle>

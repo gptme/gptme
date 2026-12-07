@@ -12,6 +12,7 @@ import { MessageAvatar } from './MessageAvatar';
 import { useMessageChainType } from '@/utils/messageUtils';
 import { useApi } from '@/contexts/ApiContext';
 import { useSettings } from '@/contexts/SettingsContext';
+import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { ObservableHint, type Observable } from '@legendapp/state';
 import { Computed, Memo, useObservable, useObserveEffect } from '@legendapp/state/react';
 import * as smd from '@/utils/smd';
@@ -275,6 +276,7 @@ const ChatMessageComponent: FC<Props> = ({
   isToolResult,
 }) => {
   const { getClient, connectionConfig } = useApi();
+  const { getCreditPurchaseUrl } = useEmbeddedContext();
   const client = getClient(serverId);
   const { settings } = useSettings();
   // TTS playback state: which message is currently being spoken (if any).
@@ -900,10 +902,22 @@ const ChatMessageComponent: FC<Props> = ({
                               messagesAfterNextLog$?.get()
                             );
                         if (!failed && !persistedError) return null;
+                        const message = msg._error || persistedError || 'Failed to send';
+                        const purchaseUrl = getCreditPurchaseUrl?.(message, client.baseUrl);
                         return (
                           <div className="flex items-center gap-2 px-3 py-1 text-xs text-destructive">
                             <AlertCircle className="h-3 w-3" />
-                            <span>{msg._error || persistedError || 'Failed to send'}</span>
+                            <span>{message}</span>
+                            {purchaseUrl && (
+                              <Button
+                                asChild
+                                size="sm"
+                                variant="link"
+                                className="h-5 shrink-0 px-1.5 text-xs text-destructive"
+                              >
+                                <a href={purchaseUrl}>Buy credits</a>
+                              </Button>
+                            )}
                             {/* Retry resends a client-side failed prompt only */}
                             {failed && onRetry && (
                               <Button
