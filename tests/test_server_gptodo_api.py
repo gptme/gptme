@@ -1,0 +1,334 @@
+"""Tests for the optional, read-only gptodo task source (gptme/server/gptodo_api.py)."""
+
+from __future__ import annotations
+
+from unittest.mock import patch
+
+import pytest
+
+pytest.importorskip(
+    "flask", reason="flask not installed, install server extras (-E server)"
+)
+pytest.importorskip("gptodo", reason="gptodo not installed (optional task source)")
+
+from typing import TYPE_CHECKING
+
+from gptme.server.gptodo_api import canonical_workspace, classify
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def _task(directory: Path, name: str, state: str, body: str = "", **meta) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    lines = ["---", f"state: {state}", "created: 2026-12-01T00:00:00"]
+    for key, value in meta.items():
+        if isinstance(value, list):
+            lines.append(f"{key}:")
+            lines.extend(f"- {v}" for v in value)
+        else:
+            lines.append(f"{key}: {value}")
+    lines += ["---", "", body or f"# {name}", ""]
+    path = directory / f"{name}.md"
+    path.write_text("\n".join(lines))
+    return path
+
+
+def _snapshot(root: Path) -> dict[str, tuple[bytes, int]]:
+    return {
+        str(p.relative_to(root)): (p.read_bytes(), p.stat().st_mtime_ns)
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+@pytest.fixture
+def mock_auth():
+    import gptme.server.auth as auth_mod
+
+    original = auth_mod._auth_enabled
+    auth_mod._auth_enabled = False
+    yield
+    auth_mod._auth_enabled = original
+
+
+@pytest.fixture
+def plugin_config():
+    """Mutable ``[plugin.gptodo]`` config used by the adapter."""
+    cfg: dict = {}
+    with patch("gptme.server.gptodo_api._plugin_config", side_effect=lambda: cfg):
+        yield cfg
+
+
+@pytest.fixture
+def client(mock_auth, plugin_config):
+    import flask
+
+    from gptme.server.gptodo_api import gptodo_api
+
+    app = flask.Flask(__name__)
+    app.config["TESTING"] = True
+    app.register_blueprint(gptodo_api)
+    return app.test_client()
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    """A task-only workspace: a local tasks/ dir and no sessions at all."""
+    ws = tmp_path / "project"
+    tasks = ws / "tasks"
+    _task(tasks, "ship-it", "active", next_action="Open the PR")
+    _task(tasks, "write-docs", "todo", tracking_issue="https://github.com/o/r/issues/1")
+    _task(tasks, "follow-up", "todo", depends=["write-docs"])
+    _task(tasks, "await-review", "waiting", waiting_for="maintainer review")
+    _task(tasks, "old", "done")
+    _task(tasks, "idea", "someday")
+    return ws
+
+
+def _get(client, url: str, **params):
+    resp = client.get(url, query_string=params)
+    return resp.status_code, resp.get_json()
+
+
+# ── classification ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("state", "ready", "waiting", "bucket"),
+    [
+        ("active", True, False, "active"),
+        ("active", False, False, "blocked"),
+        ("todo", True, False, "ready"),
+        ("backlog", True, False, "ready"),
+        ("todo", False, False, "blocked"),
+        ("todo", False, True, "waiting"),
+        ("waiting", False, True, "waiting"),
+        ("ready_for_review", True, False, "review"),
+        ("someday", True, False, "backlog"),
+        ("done", True, False, "closed"),
+        ("cancelled", False, False, "closed"),
+    ],
+)
+def test_classify(state, ready, waiting, bucket):
+    assert classify(state, ready, waiting) == bucket
+
+
+# ── availability / configuration states ─────────────────────────────
+
+
+def test_unavailable_is_distinct_from_empty(client, project):
+    with patch(
+        "gptme.server.gptodo_api.gptodo_availability",
+        return_value=(False, "gptodo is not installed"),
+    ):
+        _, status = _get(client, "/api/v2/gptodo/status")
+        _, tasks = _get(client, "/api/v2/gptodo/tasks", workspace=str(project))
+    assert status["available"] is False
+    assert "not installed" in status["reason"]
+    assert tasks == {
+        "available": False,
+        "reason": "gptodo is not installed",
+        "state": "unavailable",
+    }
+
+
+def test_unconfigured_workspace_without_tasks_dir(client, tmp_path):
+    ws = tmp_path / "no-tasks-here"
+    ws.mkdir()
+    code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(ws))
+    assert code == 200
+    assert data["available"] is True
+    assert data["state"] == "unconfigured"
+    assert data["stores"] == []
+    assert data["tasks"] == []
+
+
+def test_empty_store(client, tmp_path):
+    ws = tmp_path / "ws"
+    (ws / "tasks").mkdir(parents=True)
+    _, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(ws))
+    assert data["state"] == "empty"
+    assert data["stores"][0]["status"] == "ok"
+    assert data["stores"][0]["count"] == 0
+
+
+def test_missing_configured_store_is_an_error_not_empty(
+    client, tmp_path, plugin_config
+):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    plugin_config["workspaces"] = {str(ws): {"agent": str(tmp_path / "nope")}}
+    _, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(ws))
+    assert data["state"] == "error"
+    assert data["mapping_source"] == "config"
+    assert data["stores"][0]["status"] == "missing"
+
+
+def test_unparseable_task_is_reported(client, tmp_path):
+    ws = tmp_path / "ws"
+    tasks = ws / "tasks"
+    _task(tasks, "good", "todo")
+    (tasks / "broken.md").write_text("---\nstate: [unclosed\n---\n")
+    _, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(ws))
+    assert data["state"] == "ok"
+    assert [t["id"] for t in data["tasks"]] == ["good"]
+    errors = data["stores"][0]["load_errors"]
+    assert len(errors) == 1 and errors[0]["path"].endswith("broken.md")
+
+
+@pytest.mark.parametrize("workspace", ["", "relative/path"])
+def test_workspace_must_be_absolute(client, workspace):
+    code, data = _get(client, "/api/v2/gptodo/tasks", workspace=workspace)
+    assert code == 400
+    assert "absolute" in data["error"]
+
+
+# ── real Markdown tasks / overview ──────────────────────────────────
+
+
+def test_task_only_workspace_overview(client, project):
+    code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(project))
+    assert code == 200
+    assert data["state"] == "ok"
+    assert data["workspace"] == canonical_workspace(project)
+    assert data["mapping_source"] == "workspace"
+    by_id = {t["id"]: t for t in data["tasks"]}
+    assert {k: v["bucket"] for k, v in by_id.items()} == {
+        "ship-it": "active",
+        "write-docs": "ready",
+        "follow-up": "blocked",
+        "await-review": "waiting",
+        "old": "closed",
+        "idea": "backlog",
+    }
+    assert data["overview"] == {
+        "active": 1,
+        "ready": 1,
+        "waiting": 1,
+        "blocked": 1,
+        "review": 0,
+        "backlog": 1,
+        "closed": 1,
+    }
+    follow_up = by_id["follow-up"]
+    assert follow_up["ready"] is False
+    assert follow_up["blocking_reasons"] == ["Blocked by: project:write-docs (todo)"]
+    assert by_id["ship-it"]["next_action"] == "Open the PR"
+    assert by_id["write-docs"]["tracking_issue"] == "https://github.com/o/r/issues/1"
+    assert by_id["await-review"]["waiting_for"] == "maintainer review"
+    assert all(t["key"] == f"project:{t['id']}" for t in data["tasks"])
+
+
+def test_task_details_include_markdown(client, project):
+    _task(
+        project / "tasks",
+        "ship-it",
+        "active",
+        body="# Ship it\n\n- [x] code\n- [ ] review\n",
+    )
+    code, data = _get(
+        client, "/api/v2/gptodo/task", workspace=str(project), key="project:ship-it"
+    )
+    assert code == 200
+    assert data["key"] == "project:ship-it"
+    assert data["body"].startswith("# Ship it")
+    assert data["subtasks"] == {"completed": 1, "total": 2, "skipped": 0}
+
+
+@pytest.mark.parametrize("key", ["project:nope", "other:ship-it", "project:../x"])
+def test_task_details_only_address_workspace_tasks(client, project, key):
+    code, _ = _get(client, "/api/v2/gptodo/task", workspace=str(project), key=key)
+    assert code == 404
+
+
+# ── explicit mapping / central stores / duplicates ──────────────────
+
+
+def test_central_store_mapping_and_duplicate_names(client, tmp_path, plugin_config):
+    ws = tmp_path / "code" / "gptme"
+    ws.mkdir(parents=True)
+    project_store = tmp_path / "project-tasks"
+    agent_store = tmp_path / "agent-brain" / "tasks"
+    _task(project_store, "release", "todo")
+    _task(project_store, "prep", "done")
+    _task(project_store, "publish", "todo", depends=["prep"])
+    # Same name in a central agent store; its plain dep resolves in its own store.
+    _task(agent_store, "release", "todo", depends=["prep"])
+    _task(agent_store, "prep", "active")
+    plugin_config["workspaces"] = {
+        str(ws): {"gptme": str(project_store), "bob": str(agent_store)}
+    }
+
+    _, status = _get(client, "/api/v2/gptodo/status")
+    assert status["available"] is True
+    assert status["read_only"] is True
+    assert [w["workspace"] for w in status["workspaces"]] == [canonical_workspace(ws)]
+    assert {s["name"] for s in status["workspaces"][0]["stores"]} == {"gptme", "bob"}
+
+    _, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(ws))
+    assert data["mapping_source"] == "config"
+    by_key = {t["key"]: t for t in data["tasks"]}
+    assert set(by_key) == {
+        "gptme:release",
+        "gptme:prep",
+        "gptme:publish",
+        "bob:release",
+        "bob:prep",
+    }
+    assert by_key["gptme:release"]["bucket"] == "ready"
+    assert by_key["gptme:publish"]["bucket"] == "ready"  # gptme:prep is done
+    assert by_key["bob:release"]["bucket"] == "blocked"  # bob:prep is active
+    assert {s["name"]: s["count"] for s in data["stores"]} == {"gptme": 3, "bob": 2}
+
+    _, detail = _get(
+        client, "/api/v2/gptodo/task", workspace=str(ws), key="bob:release"
+    )
+    assert detail["store"] == "bob"
+    assert detail["path"] == str(agent_store / "release.md")
+
+
+def test_workspace_switching_is_isolated(client, tmp_path):
+    a = tmp_path / "a"
+    b = tmp_path / "b"
+    _task(a / "tasks", "only-in-a", "todo")
+    _task(b / "tasks", "only-in-b", "todo")
+    _, da = _get(client, "/api/v2/gptodo/tasks", workspace=str(a))
+    _, db = _get(client, "/api/v2/gptodo/tasks", workspace=str(b))
+    assert [t["id"] for t in da["tasks"]] == ["only-in-a"]
+    assert [t["id"] for t in db["tasks"]] == ["only-in-b"]
+    code, _ = _get(client, "/api/v2/gptodo/task", workspace=str(b), key="a:only-in-a")
+    assert code == 404
+
+
+def test_symlinked_workspace_is_canonicalized(client, tmp_path, plugin_config):
+    real = tmp_path / "real"
+    real.mkdir()
+    store = tmp_path / "store"
+    _task(store, "t", "todo")
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    plugin_config["workspaces"] = {str(link): {"s": str(store)}}
+    _, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(real))
+    assert data["workspace"] == str(real.resolve())
+    assert [t["key"] for t in data["tasks"]] == ["s:t"]
+
+
+# ── read-only guarantee ─────────────────────────────────────────────
+
+
+def test_reads_do_not_mutate_or_create_files(client, project, tmp_path, plugin_config):
+    central = tmp_path / "central"
+    _task(central, "agent-task", "todo", depends=["missing-dep"])
+    plugin_config["workspaces"] = {str(project): {"project": str(project / "tasks")}}
+    other = tmp_path / "other"
+    other.mkdir()
+    plugin_config["workspaces"][str(other)] = {"central": str(central)}
+
+    before = _snapshot(tmp_path)
+    _get(client, "/api/v2/gptodo/status")
+    for ws in (project, other):
+        _, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(ws))
+        for task in data["tasks"]:
+            _get(client, "/api/v2/gptodo/task", workspace=str(ws), key=task["key"])
+    assert _snapshot(tmp_path) == before
