@@ -25,7 +25,7 @@ import { useApi } from '@/contexts/ApiContext';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useModels } from '@/hooks/useModels';
-import { chatRoute } from '@/utils/routes';
+import { appRoute, chatRoute } from '@/utils/routes';
 import { AlertTriangle, ArrowDown, ChevronUp, RefreshCw, WifiOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { isDemoMode } from '@/utils/connectionConfig';
@@ -882,6 +882,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     return () => clearInterval(interval);
   }, [connectionStatus, reconnectRetryInMs, conversation$]);
 
+  const isScrolledUp = use$(isScrolledUp$);
+
   if (!conversation$) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -900,6 +902,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           <Button variant="outline" size="sm" onClick={() => void retryLoad()}>
             <RefreshCw className="mr-2 h-4 w-4" />
             Retry
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => navigate(appRoute('/chat'))}>
+            New chat
           </Button>
         </div>
       </div>
@@ -1249,7 +1254,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       </div>
 
       {/* Scroll-to-bottom button — appears when user scrolls up from bottom */}
-      {use$(isScrolledUp$) && (
+      {isScrolledUp && (
         <button
           onClick={handleScrollToBottom}
           className="absolute bottom-44 right-6 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/50 bg-background/90 text-muted-foreground shadow-md transition-colors hover:bg-accent hover:text-accent-foreground"

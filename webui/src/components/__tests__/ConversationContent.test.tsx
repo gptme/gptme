@@ -99,7 +99,7 @@ const secondaryCheckConnection = jest.fn().mockResolvedValue(true);
 // Minimal ConversationState observable for the component to reach the banner
 function makeConversationState() {
   return observable({
-    loadError: null,
+    loadError: null as string | null,
     data: {
       log: [] as Message[],
       logdir: 'demo/test',
@@ -313,6 +313,21 @@ jest.mock('@tanstack/react-query', () => ({
 }));
 
 // --- Tests ---
+
+describe('unavailable conversation recovery', () => {
+  it('can enter and leave the load-error view without changing hook order', () => {
+    mockConversation$.set(makeConversationState().peek());
+    mockNavigate.mockClear();
+    window.history.replaceState(null, '', '/chat/demo%2Ftest');
+    render(<ConversationContent conversationId="demo/test" />);
+    act(() => mockConversation$.loadError.set('Conversation not found'));
+    expect(screen.getByText('Conversation not found')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/chat');
+    act(() => mockConversation$.loadError.set(null));
+    expect(screen.queryByText('Conversation not found')).not.toBeInTheDocument();
+  });
+});
 
 function renderComponent() {
   return render(<ConversationContent conversationId="demo/test" />);
