@@ -652,7 +652,13 @@ export function useConversation(conversationId: string, serverId?: string) {
                 ...announced,
                 { id: toolId, tooluse, auto: auto_confirm },
               ]);
-              if (!shownAwaitsUser) setPendingTool(conversationId, toolId, tooluse);
+              // Auto-confirm tools are already scheduled by the server; showing
+              // an approval card for them only flashes tool arguments before the
+              // executing card replaces it. Track them in announcedTools and
+              // promote them on tool_executing instead.
+              if (!auto_confirm && !shownAwaitsUser) {
+                setPendingTool(conversationId, toolId, tooluse);
+              }
 
               if (!auto_confirm) {
                 // Always set generating to false and play chime for manual confirmation
@@ -691,13 +697,29 @@ export function useConversation(conversationId: string, serverId?: string) {
               if (conversation$?.pendingElicitation.peek()) {
                 setPendingElicitation(conversationId, null);
               }
-              // Get the pending tool to move it to executing state
               const pendingTool = conversation$?.pendingTool.get();
-              dropAnnouncedTool(conversationId, toolId);
+              const currentExecuting = conversation$?.executingTool.peek();
+              const announcedTool = (conversation$?.announcedTools?.peek() ?? []).find(
+                (tool) => tool.id === toolId
+              );
               if (pendingTool && pendingTool.id === toolId) {
                 // Move from pending to executing (generating stays false - tools can't be interrupted)
+                dropAnnouncedTool(conversationId, toolId);
                 setPendingTool(conversationId, null, null);
                 setExecutingTool(conversationId, toolId, pendingTool.tooluse, Date.now());
+              } else if (announcedTool && !currentExecuting) {
+                // Auto-confirm tools have no approval card; a sibling manual
+                // approval may still occupy pendingTool. Promote the announced
+                // tool directly so its output and completion are not dropped.
+                dropAnnouncedTool(conversationId, toolId);
+                setExecutingTool(conversationId, toolId, announcedTool.tooluse, Date.now());
+              } else if (announcedTool) {
+                // Another tool already owns the single executing card. Keep the
+                // announcement so its completion can still be recorded.
+                return;
+              } else if (currentExecuting?.id === toolId) {
+                // Duplicate progress event for the tool already executing.
+                return;
               } else {
                 console.warn(
                   '[useConversation] No matching pending tool found for executing tool:',
@@ -719,22 +741,47 @@ export function useConversation(conversationId: string, serverId?: string) {
               // so show the next one now that this tool is done.
               showNextApproval(conversationId);
               const executingTool = conversation$?.executingTool.get();
-              if (!executingTool) {
-                console.warn(
-                  '[useConversation] tool_complete received with no executing tool — ignoring stale event:',
-                  { toolId }
-                );
+              const isExecuting = executingTool?.id === toolId;
+              // A tool can complete without a preceding executing event after a
+              // reconnect, or for an auto-confirm sibling whose card was never
+              // shown. Fall back to its announcement rather than dropping it.
+              const announcedTool = isExecuting
+                ? undefined
+                : (conversation$?.announcedTools?.peek() ?? []).find(
+                    (tool) => tool.id === toolId
+                  );
+              const completedTooluse = isExecuting
+                ? executingTool?.tooluse
+                : announcedTool?.tooluse;
+              if (!completedTooluse) {
+                if (executingTool) {
+                  console.warn(
+                    '[useConversation] tool_complete ID mismatch — ignoring stale event:',
+                    { received: toolId, executing: executingTool.id }
+                  );
+                } else {
+                  console.warn(
+                    '[useConversation] tool_complete received with no executing tool — ignoring stale event:',
+                    { toolId }
+                  );
+                }
                 return;
               }
-              if (executingTool.id !== toolId) {
-                console.warn(
-                  '[useConversation] tool_complete ID mismatch — ignoring stale event:',
-                  { received: toolId, executing: executingTool.id }
-                );
-                return;
+              if (announcedTool) dropAnnouncedTool(conversationId, toolId);
+              if (isExecuting) {
+                setToolComplete(conversationId, completedTooluse.tool, durationMs, success);
+              } else {
+                // A concurrent sibling owns the executing card: record this
+                // completion without clearing the tool that is still running.
+                updateConversation(conversationId, {
+                  lastCompletedTool: {
+                    toolName: completedTooluse.tool,
+                    durationMs,
+                    completedAt: Date.now(),
+                    success,
+                  },
+                });
               }
-              const toolName = executingTool.tooluse.tool;
-              setToolComplete(conversationId, toolName, durationMs, success);
             },
             onInterrupted: () => {
               stopUnsettledRef.current = false;

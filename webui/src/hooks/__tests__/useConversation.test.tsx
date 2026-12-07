@@ -174,9 +174,45 @@ describe('useConversation', () => {
       eventHandlers!.onToolPending!('auto-tool', { tool: 'shell', content: 'echo ok' }, true);
     });
     expect(confirmToolApi).not.toHaveBeenCalled();
+    // Auto-confirm tools execute immediately on the server; mounting an
+    // approval card first would flash tool arguments and then vanish.
+    expect(conversations$.get('chat-placeholder')!.pendingTool.get()).toBeNull();
     act(() => eventHandlers!.onToolExecuting!('auto-tool'));
     expect(conversations$.get('chat-placeholder')!.pendingTool.get()).toBeNull();
     expect(conversations$.get('chat-placeholder')!.executingTool.get()?.id).toBe('auto-tool');
+  });
+
+  it('runs an auto-confirmed tool while a manual approval is on screen', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      act(() => {
+        eventHandlers!.onToolPending!('auto', { tool: 'shell', content: 'pwd' }, true);
+        eventHandlers!.onToolPending!('manual', { tool: 'shell', content: 'ls' }, false);
+      });
+      expect(conv$.pendingTool.get()?.id).toBe('manual');
+      act(() => eventHandlers!.onToolExecuting!('auto'));
+      // The auto tool has no approval card of its own, but it must still be
+      // tracked as executing so its output and completion are not dropped.
+      expect(conv$.executingTool.get()?.id).toBe('auto');
+      expect(conv$.pendingTool.get()?.id).toBe('manual');
+      act(() => eventHandlers!.onToolComplete!('auto', 12, true));
+      expect(conv$.lastCompletedTool?.get()?.toolName).toBe('shell');
+      expect(conv$.executingTool.get()).toBeNull();
+      expect(conv$.pendingTool.get()?.id).toBe('manual');
+      expect(warn).not.toHaveBeenCalledWith(
+        '[useConversation] No matching pending tool found for executing tool:',
+        'auto'
+      );
+      expect(warn).not.toHaveBeenCalledWith(
+        '[useConversation] tool_complete received with no executing tool — ignoring stale event:',
+        { toolId: 'auto' }
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('holds an elicit request until answered, then sends the response', async () => {
