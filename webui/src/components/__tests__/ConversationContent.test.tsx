@@ -11,6 +11,7 @@ import { observable } from '@legendapp/state';
 import type { Message } from '@/types/conversation';
 import type { ExecutingTool, PendingElicitation } from '@/stores/conversations';
 import { ConversationContent } from '../ConversationContent';
+import { EXECUTING_CARD_DELAY_MS } from '../InlineToolExecution';
 import { CONNECTION_GRACE_MS } from '@/hooks/useConnectionStatus';
 
 // Control how many items the virtualizer "renders" (simulates viewport size).
@@ -1090,10 +1091,11 @@ describe('virtual message list', () => {
 // bottom and sets autoScrollAborted = true, silently killing auto-scroll for
 // the remainder of the tool run.
 describe('scroll stability during tool execution (gptme#3440)', () => {
-  const makeExecutingTool = () => ({
+  // Running long enough for its card to be up (see EXECUTING_CARD_DELAY_MS).
+  const makeExecutingTool = (startedAt = Date.now() - EXECUTING_CARD_DELAY_MS) => ({
     id: 'tool-1',
     tooluse: { tool: 'shell', args: [], content: 'ls -la' },
-    startedAt: Date.now(),
+    startedAt,
     partialOutput: '',
   });
 
@@ -1114,6 +1116,32 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
     // The card header text appears when executingTool is set
     expect(screen.getByText(/running/i)).toBeInTheDocument();
     expect(screen.getByText(/shell/i)).toBeInTheDocument();
+  });
+
+  it('scrolls to the executing card again when it appears after the show delay', () => {
+    jest.useFakeTimers();
+    mockConversation$.data.log.set([message('user', 'Run it'), message('assistant', 'Sure')]);
+    renderComponent();
+
+    act(() => {
+      mockConversation$.executingTool.set(makeExecutingTool(Date.now()));
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(screen.queryByText(/running/i)).not.toBeInTheDocument();
+    mockScrollToIndex.mockClear();
+
+    act(() => {
+      jest.advanceTimersByTime(EXECUTING_CARD_DELAY_MS + 50);
+    });
+    expect(screen.getByText(/running/i)).toBeInTheDocument();
+    expect(mockScrollToIndex).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.objectContaining({ align: 'end' })
+    );
+
+    jest.useRealTimers();
   });
 
   it('InlineToolExecution is absent when executingTool$ is null', () => {

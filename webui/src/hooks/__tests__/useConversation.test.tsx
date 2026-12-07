@@ -948,6 +948,28 @@ describe('useConversation', () => {
     expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('still-pending');
   });
 
+  it('shows no approval card for auto tools and runs each from its announcement', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    const warn = jest.spyOn(console, 'warn');
+    act(() => {
+      eventHandlers!.onToolPending!('auto-1', { tool: 'shell', content: 'pwd' }, true);
+      eventHandlers!.onToolPending!('auto-2', { tool: 'shell', content: 'ls' }, true);
+    });
+    expect(conv$.pendingTool.get()).toBeNull();
+    act(() => eventHandlers!.onToolExecuting!('auto-1'));
+    expect(conv$.executingTool.get()?.tooluse.content).toBe('pwd');
+    act(() => eventHandlers!.onToolComplete!('auto-1', 5, true));
+    act(() => eventHandlers!.onToolExecuting!('auto-2'));
+    expect(conv$.executingTool.get()?.tooluse.content).toBe('ls');
+    act(() => eventHandlers!.onToolComplete!('auto-2', 5, true));
+    expect(conv$.executingTool.get()).toBeNull();
+    expect(conv$.announcedTools.get()).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it('keeps the approval on screen when an auto tool starts', async () => {
     renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());

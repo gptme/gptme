@@ -2,7 +2,7 @@ import type { ConversationState, ExecutingTool } from '@/stores/conversations';
 import { Loader2, CheckCircle, XCircle, Terminal } from 'lucide-react';
 import { type Observable } from '@legendapp/state';
 import { use$ } from '@legendapp/state/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CodeDisplay } from '@/components/CodeDisplay';
 import { MessageAvatar } from './MessageAvatar';
 import { ToolPreview } from './ToolPreview';
@@ -10,6 +10,8 @@ import { observable } from '@legendapp/state';
 
 interface InlineToolExecutionProps {
   executingTool$: Observable<ExecutingTool | null>;
+  /** Called when the card appears after waiting out the show delay. */
+  onShown?: () => void;
 }
 
 interface ToolCompletionBadgeProps {
@@ -18,12 +20,22 @@ interface ToolCompletionBadgeProps {
 
 const BADGE_DISPLAY_MS = 3000;
 
+/**
+ * How long a tool must run before its card and completion badge appear.
+ * Most tools (allowlisted commands, patches, saves) finish in milliseconds, so
+ * their card would mount and unmount within a frame or two: text popping in
+ * and out of the conversation (gptme/gptme#5736). The result still lands in
+ * the log.
+ */
+export const EXECUTING_CARD_DELAY_MS = 300;
+
 export function ToolCompletionBadge({ lastCompletedTool$ }: ToolCompletionBadgeProps) {
   const lastCompletedTool = use$(lastCompletedTool$);
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
-    if (lastCompletedTool) {
+    // A tool that finished before its card appeared gets no badge either.
+    if (lastCompletedTool && lastCompletedTool.durationMs >= EXECUTING_CARD_DELAY_MS) {
       const age = Date.now() - lastCompletedTool.completedAt;
       if (age >= BADGE_DISPLAY_MS) return;
       setVisible(true);
@@ -72,8 +84,31 @@ function ElapsedTimer({ startedAt }: { startedAt: number }) {
   );
 }
 
-export function InlineToolExecution({ executingTool$ }: InlineToolExecutionProps) {
+export function InlineToolExecution({ executingTool$, onShown }: InlineToolExecutionProps) {
   const executingTool = use$(executingTool$);
+  // The run (tool id and start) whose card is due; see EXECUTING_CARD_DELAY_MS.
+  const run = executingTool ? `${executingTool.id}:${executingTool.startedAt}` : null;
+  const [shownRun, setShownRun] = useState<string | null>(null);
+  const startedAt = executingTool?.startedAt;
+  const onShownRef = useRef(onShown);
+  onShownRef.current = onShown;
+
+  useEffect(() => {
+    if (run === null || startedAt === undefined) return;
+    const wait = EXECUTING_CARD_DELAY_MS - (Date.now() - startedAt);
+    if (wait <= 0) {
+      // Already due (e.g. restored on reconnect): shown with the transition.
+      setShownRun(run);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setShownRun(run);
+      onShownRef.current?.();
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [run, startedAt]);
+
+  const shown = run !== null && shownRun === run;
 
   // Format args for display
   const formatArgs = (args: string[] | null) => {
@@ -82,7 +117,7 @@ export function InlineToolExecution({ executingTool$ }: InlineToolExecutionProps
     return args.map((arg, i) => `${i + 1}. ${arg}`).join('\n');
   };
 
-  if (!executingTool) return null;
+  if (!executingTool || !shown) return null;
 
   return (
     <div className="role-system mb-2 mt-2">

@@ -1109,7 +1109,9 @@ export const ChatInput: FC<Props> = ({
   // is paused waiting for the user, but the step isn't done. Queueing/flushing
   // must treat this as busy, otherwise a queued message flushes mid-step and the
   // server rejects it with "Generation already in progress".
-  const isBusy = isGenerating || !!conversation?.pendingTool || !!conversation?.pendingElicitation;
+  // Announced tools cover an auto-confirmed tool the server has yet to start.
+  const awaitsTool = !!conversation?.pendingTool || !!conversation?.announcedTools?.length;
+  const isBusy = isGenerating || awaitsTool || !!conversation?.pendingElicitation;
   // A live voice call in this conversation: typed messages go to the call.
   const voiceCall = useOptionalVoiceCall();
   const activeServerId = use$(serverRegistry$.activeServerId);
