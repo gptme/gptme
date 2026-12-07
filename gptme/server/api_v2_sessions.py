@@ -1920,17 +1920,15 @@ def api_conversation_interrupt(conversation_id: str):
         if cancel_pending_elicitations(conversation_id):
             interrupted = True
 
-    if not interrupted:
-        # Idempotent: if nothing is generating, treat as already interrupted
-        return flask.jsonify(
-            {"status": "ok", "message": "Already interrupted or not generating"}
-        )
+        if not interrupted:
+            # Idempotent: if nothing is generating, treat as already interrupted
+            return flask.jsonify(
+                {"status": "ok", "message": "Already interrupted or not generating"}
+            )
 
-    # Notify about interruption
-    SessionManager.add_event(conversation_id, {"type": "interrupted"})
-
-    # Undelivered steering messages stay in the history, unanswered.
-    with SessionManager.conversation_lock(conversation_id):
+        # Publish and preserve before a replacement step can load its snapshot.
+        SessionManager.add_event(conversation_id, {"type": "interrupted"})
+        # Undelivered steering messages stay in the history, unanswered.
         if "main" not in session._failed_cleanup_branches:
             try:
                 _append_steer_prompts(

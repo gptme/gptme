@@ -3208,9 +3208,10 @@ def api_conversation_steer(conversation_id: str):
                 for tool_id in session._executing_tools
             )
             for session in sessions
+            # ACP sessions run their own loop, which never reads the queue.
+            if not session.use_acp
         )
-        # ACP sessions run their own loop, which never reads the steer queue.
-        if not busy or any(session.use_acp for session in sessions):
+        if not busy:
             return flask.jsonify({"error": "No turn that can be steered"}), 409
         queue_prompt(logdir, content, steer=True)
     return flask.jsonify({"status": "ok"})

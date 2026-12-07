@@ -1187,7 +1187,17 @@ export const ChatInput: FC<Props> = ({
         { memoryFallback: true }
       );
     };
-    update({ sending: true, uploadFailed: true });
+    // Claim the live shared item before issuing a request: another pane may
+    // still render its enabled button after the first pane has claimed it.
+    let claimed = false;
+    const saved = setMessageQueue((prev) =>
+      prev.map((item) => {
+        if (item.id !== id || item.sending || item.saveUnknown) return item;
+        claimed = true;
+        return { ...item, sending: true, uploadFailed: true };
+      })
+    );
+    if (!saved || !claimed) return;
     try {
       update((await onSteer(text)) ? null : { sending: false, uploadFailed: false });
     } catch (error) {

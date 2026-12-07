@@ -340,6 +340,27 @@ describe('ChatInput', () => {
       expect(screen.queryByText('Queued: change course')).not.toBeInTheDocument();
     });
 
+    it('claims a shared queued steer once across split panes', async () => {
+      const { input, onSteer } = renderBusy();
+      onSteer.mockImplementation(() => new Promise<boolean>(() => {}));
+      fireEvent.keyDown(input, { key: 'Enter', altKey: true });
+      render(
+        <ChatInput
+          conversationId="conv-a"
+          onSend={jest.fn()}
+          onSteer={onSteer}
+          autoFocus$={observable(false)}
+        />
+      );
+      const buttons = screen.getAllByRole('button', { name: 'Steer now' });
+      expect(buttons).toHaveLength(2);
+      act(() => {
+        fireEvent.click(buttons[0]);
+        fireEvent.click(buttons[1]);
+      });
+      expect(onSteer).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps a refused steer queued and sends it once the turn ends', async () => {
       const { input, onSend } = renderBusy(false);
       await act(async () => {

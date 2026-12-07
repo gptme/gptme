@@ -1027,6 +1027,53 @@ class TestInterruptEndpoint:
         assert session.generating is False
         assert len(session.pending_tools) == 0
 
+    def test_idle_acp_sibling_does_not_block_steering(self, conv, client: FlaskClient):
+        cid = conv["conversation_id"]
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        session.use_acp = True
+        sibling = SessionManager.create_session(cid)
+        sibling.generating = True
+        sibling.generating_branch = "main"
+        response = client.post(
+            f"/api/v2/conversations/{cid}/steer", json={"content": "change course"}
+        )
+        assert response.status_code == 200
+
+    def test_interrupt_persists_steer_before_unlocking(self, conv, client: FlaskClient):
+        """A replacement step must not load a snapshot before steer preservation."""
+        from contextlib import contextmanager
+
+        from gptme.dirs import get_logs_dir
+        from gptme.logmanager import LogManager
+        from gptme.prompt_queue import queue_prompt
+
+        cid = conv["conversation_id"]
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        session.generating = True
+        queue_prompt(get_logs_dir() / cid, "keep this steer", steer=True)
+        real_lock = SessionManager.conversation_lock
+        released = []
+
+        @contextmanager
+        def observe_unlock(conversation_id):
+            with real_lock(conversation_id):
+                yield
+                if conversation_id == cid and not session.generating:
+                    log = LogManager.load(cid, lock=False).log.messages
+                    released.append(any(m.content == "keep this steer" for m in log))
+
+        with patch.object(
+            SessionManager, "conversation_lock", side_effect=observe_unlock
+        ):
+            response = client.post(
+                f"/api/v2/conversations/{cid}/interrupt",
+                json={"session_id": session.id},
+            )
+        assert response.status_code == 200
+        assert released and all(released)
+
     @pytest.mark.parametrize("generating", [False, True])
     def test_interrupt_cancels_pending_elicitations(
         self, conv_pair, client: FlaskClient, generating: bool
