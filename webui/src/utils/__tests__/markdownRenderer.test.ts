@@ -63,6 +63,7 @@ describe('underscore delimiters', () => {
     ['_a ___b', '_a ___b'],
     ['fill in _____ here', 'fill in _____ here'],
     ['a ___ b ____ c', 'a ___ b ____ c'],
+    ['x ________________ y', 'x ________________ y'],
     ['[_a](https://x.com) tail', '_a tail'],
     ['[docs](https://x.com)_note_', 'docsnote'],
     ['`x`_note_', 'xnote'],
@@ -110,6 +111,12 @@ describe('underscore delimiters', () => {
     ['_see http://x.com/a_b_ now', 'http://x.com/a_b', '<em>'],
     ['__see http://x.com__ now', 'http://x.com', '<strong>'],
     ['see http://x.com/a_ now', 'http://x.com/a_', ''],
+    // One underscore cannot close bold, so it stays in the link.
+    ['__see http://x.com/a_ now__ now', 'http://x.com/a_', '<strong>'],
+    // The URL goes on after the underscores, and the opener is never closed.
+    ['_see http://x.com/a__b now', 'http://x.com/a__b', '_'],
+    // Too long a run to be a closer.
+    ['_see http://x.com/a____ now', 'http://x.com/a____', '_'],
   ])('handles underscores at the end of a raw URL: %j', (markdown, href, wrapper) => {
     for (const div of [parse(markdown), parse(markdown, true)]) {
       expect(div.querySelector('a')?.getAttribute('href')).toBe(href);
@@ -117,6 +124,21 @@ describe('underscore delimiters', () => {
       expect(div.innerHTML.startsWith(`<p>${wrapper}see `)).toBe(true);
       expect(div.textContent?.endsWith(' now')).toBe(true);
     }
+  });
+
+  it('keeps underscores literal past the nesting limit between asterisk openers', () => {
+    const div = parse(`${'_a *b '.repeat(40)}\n\nnext _real_`);
+    expect(div.firstElementChild?.textContent?.match(/_/g)).toHaveLength(40);
+    expect(div.lastElementChild?.innerHTML).toBe('next <em>real</em>');
+  });
+
+  it('unwraps an element with more children than a call can take as arguments', () => {
+    const root = document.createElement('div');
+    const node = root.appendChild(document.createElement('em'));
+    for (let i = 0; i < 150_000; i++) node.appendChild(document.createTextNode('a'));
+    smd.default_unwrap_token({ nodes: [root, node], index: 1 }, '_');
+    expect(root.querySelector('em')).toBeNull();
+    expect(root.textContent).toBe(`_${'a'.repeat(150_000)}`);
   });
 
   it.each(['_x ', '__x ', '__x _y ', '_x __y ', '___x '])(

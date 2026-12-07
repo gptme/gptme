@@ -201,6 +201,7 @@ export function attr_to_html_attr(type) {
  * @property {string      } previous_char   - Character before pending, retained across writes
  * @property {string      } underscore_left - Character before the current underscore run
  * @property {string      } high_surrogate  - Incomplete Unicode code point at a write boundary
+ * @property {number      } url_underscores - Trailing underscores of a raw URL not yet rendered
  * @property {Uint32Array } tokens          - Current token and it's parents (a slice of a tree)
  * @property {number      } len             - Number of tokens in types without root
  * @property {number      } token           - Last token in the tree
@@ -238,6 +239,7 @@ export function parser(renderer) {
     previous_char: '',
     underscore_left: '',
     high_surrogate: '',
+    url_underscores: 0,
     tokens: tokens,
     len: 0,
     token: DOCUMENT,
@@ -496,7 +498,7 @@ export function parser_write(p, chunk) {
     const pending_with_char = p.pending + char;
     // pending holds the lookahead character. Keep its left context even when
     // add_text flushes at a chunk boundary (p.text may then be empty).
-    const before_pending = /^_+$/.test(p.pending) ? p.underscore_left : p.previous_char;
+    const before_pending = p.pending[0] === '_' ? p.underscore_left : p.previous_char;
     // Include previous_char so a surrogate pair split across writes remains a
     // Unicode symbol, rather than misclassifying its low surrogate as a letter.
     // Only look at the tail: pending can hold a very long link or image URL.
@@ -1245,18 +1247,19 @@ export function parser_write(p, chunk) {
 			                     ^
 			*/
         {
-          // Inside underscore emphasis, hold back trailing underscores: if the
-          // URL ends here they are its closer, not part of the link (as in GFM).
-          const emphasized = underscore_literal(p.tokens[p.len - 1]) !== '';
-          let held_from = p.pending.length;
-          while (emphasized && p.pending[held_from - 1] === '_') held_from -= 1;
-          const held = p.pending.slice(held_from);
+          // Inside underscore emphasis, hold back trailing underscores until
+          // the URL ends: enough of them to close it are not part of the link.
+          const delimiter = underscore_literal(p.tokens[p.len - 1]);
           if (' ' === char || '\n' === char || '\\' === char) {
-            const url = p.pending.slice(0, p.pending.length - held.length);
+            const held = '_'.repeat(p.url_underscores);
+            p.url_underscores = 0;
+            const closes = delimiter !== '' && held.length >= delimiter.length && held.length <= 3;
+            const url = closes ? p.pending.slice(0, -held.length) : p.pending;
+            if (!closes) p.text += held;
             p.renderer.set_attr(p.renderer.data, HREF, url);
             add_text(p);
             end_token(p);
-            if (held) {
+            if (closes) {
               p.pending = held;
               p.underscore_left = url.slice(-1);
               parser_write(p, char);
@@ -1264,8 +1267,11 @@ export function parser_write(p, chunk) {
               p.pending = char;
             }
           } else {
-            if ('_' !== char || !emphasized) {
-              p.text += held + char;
+            if (delimiter && '_' === char) {
+              p.url_underscores += 1;
+            } else {
+              p.text += '_'.repeat(p.url_underscores) + char;
+              p.url_underscores = 0;
             }
             p.pending = pending_with_char;
           }
@@ -1450,12 +1456,14 @@ export function parser_write(p, chunk) {
           // Collect the run before classifying it; the left context must stay
           // the character before the FIRST underscore, not the previous one.
           if (char === '_') {
-            p.pending = pending_with_char;
+            // Four already make the run literal; keep the rest out of pending.
+            if (p.pending.length < 4) p.pending = pending_with_char;
+            else p.text += char;
             continue;
           }
           // Longer runs (e.g. a `_____` blank to fill in) stay literal.
           if (p.pending.length > 3 || !underscore_flanking(before_pending, char).open) break;
-          if (underscore_literal(p.token) && p.len >= UNDERSCORE_NEST_LIMIT) break;
+          if (p.len >= UNDERSCORE_NEST_LIMIT) break;
           italic = ITALIC_UND;
           strong = STRONG_UND;
           if (p.pending.length === 3) {
@@ -1895,7 +1903,12 @@ export function default_end_token(data) {
  * @type {Renderer_Unwrap_Token<Default_Renderer_Data>} */
 export function default_unwrap_token(data, literal) {
   const node = data.nodes[data.index];
-  node.replaceWith(literal, ...node.childNodes);
+  // Collect in a fragment: a long reply has too many children to spread as
+  // arguments.
+  const fragment = document.createDocumentFragment();
+  fragment.append(literal);
+  while (node.firstChild) fragment.appendChild(node.firstChild);
+  node.replaceWith(fragment);
   data.index -= 1;
 }
 

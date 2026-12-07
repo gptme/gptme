@@ -248,6 +248,8 @@ export type Parser = {
   underscore_left: string;
   /** Incomplete Unicode code point at a write boundary. */
   high_surrogate: string;
+  /** Trailing underscores of a raw URL not yet rendered. */
+  url_underscores: number;
   /**
    * - Current token and it's parents (a slice of a tree)
    */
