@@ -4,5 +4,4 @@ Feedback
 ========
 
 .. automodule:: gptme.tools.feedback
-    :members:
     :noindex:
