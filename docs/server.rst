@@ -401,6 +401,16 @@ Host-header validation as defense in depth.
   single-user by design. Multi-user setups must gate access at the network
   or OS level.
 
+- *A deliberately acting tool granting itself saved approval:* "Accept for this
+  session" keeps its record outside the conversation log and config, so an
+  accidental ``approval_policy = "session"`` write in ``config.toml`` cannot
+  grant consent. It is **not a security boundary** against a tool running as
+  the same user: that tool can read the conversation nonce, forge the record,
+  or rewrite the installed gptme code. Closing this requires a separate user or
+  a filesystem sandbox or container for tool processes. gptme does not enable
+  that by default, so normal CLI and unsandboxed server behavior keeps the
+  server user's access to logs, config, server state, and installed code.
+
 .. _server:workspace-patch:
 
 Workspace PATCH Semantics

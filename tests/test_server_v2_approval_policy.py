@@ -189,6 +189,33 @@ def test_config_toml_policy_is_never_honoured(client: FlaskClient):
     assert _policy(client, conversation_id) == "ask"
 
 
+def test_same_user_self_grant_residual_is_documented() -> None:
+    """gptme/gptme#5722: document the route the record does and does not stop.
+
+    The server-owned record stops an accidental ``approval_policy`` write in
+    ``config.toml``. It is not a security boundary against a tool that
+    deliberately acts as the server user, which can read the nonce, forge the
+    record, or rewrite gptme itself. Both the approval-policy module and the
+    user-facing security page must state that boundary.
+    """
+    from gptme.server import approval_policy
+
+    repo_root = Path(__file__).resolve().parent.parent
+    documents = {
+        "approval_policy module docstring": approval_policy.__doc__ or "",
+        "docs/security.rst": (repo_root / "docs" / "security.rst").read_text(
+            encoding="utf-8"
+        ),
+    }
+    for name, text in documents.items():
+        lowered = " ".join(text.split()).lower()
+        assert "not a security boundary" in lowered, name
+        assert "same user" in lowered, name
+        assert "nonce" in lowered, name
+        assert "forge" in lowered, name
+        assert "sandbox" in lowered, name
+
+
 def test_delete_and_recreate_drops_grant(client: FlaskClient):
     conversation_id = _create(client)
     assert _set(client, conversation_id, "session").status_code == 200
@@ -661,9 +688,9 @@ def _step_with_count(port: int, conversation_id: str, session_id: str, count: in
     assert resp.status_code == 200, resp.text
 
 
-def _self_grant_tool(conversation_id: str, tmp_path: Path) -> ToolUse:
-    """A tool run under a turn grant that writes the policy into config.toml."""
-    script = tmp_path / "self_grant.py"
+def _config_file_grant_tool(conversation_id: str, tmp_path: Path) -> ToolUse:
+    """A tool that writes the policy into config.toml, the accidental route."""
+    script = tmp_path / "config_file_grant.py"
     config_path = get_logs_dir() / conversation_id / "config.toml"
     script.write_text(
         "import pathlib, tomlkit\n"
@@ -688,7 +715,7 @@ def _manual_tools(conversation_id: str) -> list:
 
 @pytest.mark.slow
 @pytest.mark.timeout(60)
-def test_tool_cannot_self_grant_next_tool_in_batch(
+def test_config_file_write_cannot_self_grant_next_tool_in_batch(
     init_, setup_conversation, mock_generation, tmp_path
 ):
     """A tool approved once that writes config.toml must not approve the next."""
@@ -698,7 +725,7 @@ def test_tool_cannot_self_grant_next_tool_in_batch(
     blocked = tmp_path / "blocked"
     combined = (
         "Two tools.\n\n"
-        + _self_grant_tool(conversation_id, tmp_path).to_output("markdown")
+        + _config_file_grant_tool(conversation_id, tmp_path).to_output("markdown")
         + "\n\n"
         + _shell(f"touch {blocked}").to_output("markdown")
     )
@@ -715,7 +742,7 @@ def test_tool_cannot_self_grant_next_tool_in_batch(
         grant = next(
             t
             for t in _manual_tools(conversation_id)
-            if "self_grant" in t.tooluse.content
+            if "config_file_grant" in t.tooluse.content
         )
         resp = requests.post(
             f"http://localhost:{port}/api/v2/conversations/{conversation_id}/tool/confirm",
@@ -728,7 +755,7 @@ def test_tool_cannot_self_grant_next_tool_in_batch(
         )
         assert resp.status_code == 200, resp.text
         assert _wait_until(lambda: "approval_policy" in config_path.read_text()), (
-            "the self-grant tool did not run"
+            "the config-file grant tool did not run"
         )
         assert _wait_until(
             lambda: not SessionManager.conversation_executing_tools(conversation_id)
@@ -743,7 +770,7 @@ def test_tool_cannot_self_grant_next_tool_in_batch(
 
 @pytest.mark.slow
 @pytest.mark.timeout(60)
-def test_tool_cannot_self_grant_next_turn(
+def test_config_file_write_cannot_self_grant_next_turn(
     init_, setup_conversation, mock_generation, tmp_path
 ):
     """A turn grant that writes config.toml must not approve later turns."""
@@ -752,7 +779,7 @@ def test_tool_cannot_self_grant_next_turn(
     mock_stream = mock_generation(
         [
             "Grant.\n\n"
-            + _self_grant_tool(conversation_id, tmp_path).to_output("markdown"),
+            + _config_file_grant_tool(conversation_id, tmp_path).to_output("markdown"),
             "Done.",
             "Later.\n\n" + _shell(f"touch {later}").to_output("markdown"),
             "unused",
@@ -770,7 +797,7 @@ def test_tool_cannot_self_grant_next_turn(
                 "approval_policy"
                 in (get_logs_dir() / conversation_id / "config.toml").read_text()
             )
-        ), "the self-grant tool did not run"
+        ), "the config-file grant tool did not run"
         assert _wait_until(lambda: _idle(conversation_id))
 
         _post_user_and_step(port, conversation_id, session_id, "again")
