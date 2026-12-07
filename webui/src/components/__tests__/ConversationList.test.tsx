@@ -340,6 +340,33 @@ describe('ConversationList', () => {
     expect(screen.queryByText(END_MESSAGE)).not.toBeInTheDocument();
   });
 
+  it('hides end-of-list message at the 50-conversation page boundary', () => {
+    renderWithProviders(
+      <ConversationList
+        {...defaultProps}
+        conversations={manyConversations(50)}
+        hasNextPage={false}
+      />
+    );
+    expect(screen.queryByText(END_MESSAGE)).not.toBeInTheDocument();
+  });
+
+  it('hides end-of-list message in a long starred-only list', () => {
+    renderWithProviders(
+      <ConversationList
+        {...defaultProps}
+        conversations={manyConversations(51).map((conv) => ({ ...conv, starred: true }))}
+        hasNextPage={false}
+      />
+    );
+    expect(screen.getByText(END_MESSAGE)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Show starred only'));
+    expect(screen.getAllByTestId('conversation-title')).toHaveLength(51);
+    expect(screen.queryByText(END_MESSAGE)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Show all conversations'));
+    expect(screen.getByText(END_MESSAGE)).toBeInTheDocument();
+  });
+
   it('hides end-of-list message while more pages exist', () => {
     const originalObserver = globalThis.IntersectionObserver;
     globalThis.IntersectionObserver = class {
@@ -347,11 +374,14 @@ describe('ConversationList', () => {
       unobserve = jest.fn();
       disconnect = jest.fn();
     } as unknown as typeof IntersectionObserver;
-    renderWithProviders(
-      <ConversationList {...defaultProps} conversations={manyConversations(51)} hasNextPage />
-    );
-    expect(screen.queryByText(END_MESSAGE)).not.toBeInTheDocument();
-    globalThis.IntersectionObserver = originalObserver;
+    try {
+      renderWithProviders(
+        <ConversationList {...defaultProps} conversations={manyConversations(51)} hasNextPage />
+      );
+      expect(screen.queryByText(END_MESSAGE)).not.toBeInTheDocument();
+    } finally {
+      globalThis.IntersectionObserver = originalObserver;
+    }
   });
 
   it('shows fetching indicator for infinite scroll', () => {
