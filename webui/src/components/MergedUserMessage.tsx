@@ -36,7 +36,11 @@ export const closeOpenFences = (content: string): string => {
  */
 export const MergedUserMessage: FC<Props> = ({ messages$, runKey, ...props }) => {
   const merged$ = useObservable<Message>(() => {
-    const messages = messages$.map((message$) => message$.get());
+    // A run's row can be removed from the log (a send the server rejected)
+    // before the parent re-renders, so an entry here may already be gone.
+    const messages = messages$
+      .map((message$) => message$.get())
+      .filter((message): message is Message => !!message);
     const last = messages[messages.length - 1];
     return {
       ...last,

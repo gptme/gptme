@@ -1092,8 +1092,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           {virtualizer.getVirtualItems().map((virtualItem) => {
             const index = visibleMessageIndices[virtualItem.index];
             // Guard against count/log getting briefly out of sync.
+            // Indexing an observable array always returns a proxy: check the value.
             const msg$ = conversation$?.data.log[index];
-            if (!msg$) return null;
+            if (!msg$?.peek()) return null;
 
             // absoluteIndex is the position in the full conversation (server-space).
             // All server-bound operations and index-keyed maps use absoluteIndex.
