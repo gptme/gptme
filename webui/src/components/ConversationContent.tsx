@@ -43,7 +43,6 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     conversation$,
     retryLoad,
     sendMessage,
-    steerMessage,
     retryMessage,
     editMessage,
     deleteMessage,
@@ -1382,7 +1381,6 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             serverId={serverId}
             onSend={handleSendMessage}
             onInterrupt={interruptGeneration}
-            onSteer={steerMessage}
             isReadOnly={isReadOnly}
             defaultModel={defaultModel || undefined}
             autoFocus$={shouldFocus$}

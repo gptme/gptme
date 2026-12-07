@@ -123,12 +123,6 @@ class MessageCreateRequest(BaseModel):
     branch: str = Field("main", description="Conversation branch")
 
 
-class SteerRequest(BaseModel):
-    """Request to steer a running turn."""
-
-    content: str = Field(..., description="User message to add to the running turn")
-
-
 class GenerateRequest(BaseModel):
     """Request to generate a response."""
 

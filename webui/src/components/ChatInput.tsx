@@ -1,8 +1,11 @@
 import {
+  Send,
+  Loader2,
   Settings,
   X,
   Bot,
   Folder,
+  Clock,
   Paperclip,
   File,
   ChevronDown,
@@ -10,6 +13,7 @@ import {
   Bookmark,
   BookmarkCheck,
   Brain,
+  Pencil,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PromptTextarea } from '@/components/PromptTextarea';
@@ -34,8 +38,6 @@ import { composerDraftKey } from '@/utils/composerDraft';
 import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
 import { useMessageQueue, type QueuedMessage } from '@/hooks/useMessageQueue';
-import { SubmitButton } from './ComposerSubmitButton';
-import { QueuedMessageBadge } from './QueuedMessageBadge';
 import { AttachmentUploadError } from '@/utils/api';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { Badge } from '@/components/ui/badge';
@@ -113,8 +115,6 @@ interface Props {
   /** New-chat view: create a conversation for a voice call; returns its id. */
   onStartVoice?: (options: ChatOptions) => Promise<string>;
   onInterrupt?: () => Promise<void>;
-  /** Add to the running turn. Resolves false when it must wait in the queue. */
-  onSteer?: (message: string) => Promise<boolean>;
   isReadOnly?: boolean;
   defaultModel?: string;
   autoFocus$: Observable<boolean>;
@@ -539,6 +539,47 @@ const OptionsButton: FC<{ isDisabled: boolean; children: React.ReactNode }> = ({
   </Popover>
 );
 
+const SubmitButton: FC<{ isBusy: boolean; isDisabled: boolean; hasText: boolean }> = ({
+  isBusy,
+  isDisabled,
+  hasText,
+}) => {
+  // When busy (generating or awaiting a tool): show "Queue" if there's text,
+  // "Stop" if not. When idle: show "Send".
+  const showQueue = isBusy && hasText;
+  const showStop = isBusy && !hasText;
+  const canSubmit = !isDisabled && (isBusy || hasText);
+
+  return (
+    <Button
+      type="submit"
+      className={`h-7 shrink-0 rounded-full text-xs transition-colors ${
+        showStop
+          ? 'animate-[pulse_1s_ease-in-out_infinite] bg-red-600 px-3 text-white hover:bg-red-700'
+          : showQueue
+            ? 'bg-blue-600 px-3 text-white hover:bg-blue-700'
+            : 'w-7 bg-primary p-0 text-primary-foreground hover:bg-primary/90'
+      }`}
+      disabled={!canSubmit}
+      aria-label={showStop ? 'Stop generation' : showQueue ? 'Queue message' : 'Send message'}
+    >
+      {showStop ? (
+        <div className="flex items-center gap-2">
+          <span>Stop</span>
+          <Loader2 className="h-3 w-3 animate-spin" />
+        </div>
+      ) : showQueue ? (
+        <div className="flex items-center gap-2">
+          <Clock className="h-3 w-3" />
+          <span>Queue</span>
+        </div>
+      ) : (
+        <Send className="h-3 w-3" />
+      )}
+    </Button>
+  );
+};
+
 const WorkspaceBadge: FC<{ workspace: string; onRemove: () => void }> = ({
   workspace,
   onRemove,
@@ -597,6 +638,128 @@ const AgentBadge: FC<{ agent: Agent; baseUrl: string; onRemove: () => void }> = 
   </Badge>
 );
 
+const QueuedMessageBadge: FC<{
+  message: string;
+  onClear: () => void;
+  /** Returns false when the edit could not be saved; the editor then stays open. */
+  onEdit: (text: string) => boolean;
+  onEditingChange: (editing: boolean) => void;
+  onRetry?: () => void;
+  retryLabel?: string;
+  missingFiles?: string[];
+  saveUnknown?: boolean;
+  onRestore?: () => void;
+  sending?: boolean;
+  editDraft?: string;
+  onDraftChange: (text: string | undefined) => void;
+}> = ({
+  message,
+  onClear,
+  onEdit,
+  onEditingChange,
+  onRetry,
+  retryLabel,
+  missingFiles,
+  saveUnknown,
+  onRestore,
+  sending,
+  editDraft,
+  onDraftChange,
+}) => {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(message);
+  const finishEditing = () => {
+    setEditing(false);
+    onDraftChange(undefined);
+    onEditingChange(false);
+  };
+  if (editing) {
+    return (
+      <div className="w-full space-y-2 rounded border p-2">
+        <PromptTextarea
+          aria-label="Edit queued message"
+          value={text}
+          onValueChange={(value) => {
+            setText(value);
+            onDraftChange(value);
+          }}
+          onSubmit={() => {
+            if (onEdit(text)) finishEditing();
+          }}
+          onEscape={finishEditing}
+          autoFocus
+        />
+        <Button
+          type="button"
+          size="sm"
+          onClick={() => {
+            if (onEdit(text)) finishEditing();
+          }}
+        >
+          Save queued message
+        </Button>
+        <Button type="button" variant="ghost" size="sm" onClick={finishEditing}>
+          Cancel editing
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <Badge
+      variant="outline"
+      className="flex items-center gap-1.5 border-blue-500 bg-blue-50 pr-1 dark:bg-blue-950"
+    >
+      <Clock className="h-3 w-3 text-blue-600" />
+      <span className="text-xs text-blue-700 dark:text-blue-300" title={message}>
+        Queued: {message.length > 30 ? message.slice(0, 30) + '...' : message}
+      </span>
+      {missingFiles?.length ? (
+        <span>Reattach files before sending: {missingFiles.join(', ')}</span>
+      ) : null}
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        aria-label="Edit queued message"
+        disabled={sending}
+        onClick={() => {
+          setText(editDraft ?? message);
+          setEditing(true);
+          onDraftChange(editDraft ?? message);
+          onEditingChange(true);
+        }}
+      >
+        <Pencil className="h-3 w-3" />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        aria-label="Clear queued message"
+        disabled={sending}
+        onClick={() => {
+          if (window.confirm('Remove this queued message? This cannot be undone.')) onClear();
+        }}
+      >
+        <X className="h-3 w-3" />
+      </Button>
+      {onRestore && (
+        <Button type="button" variant="ghost" size="sm" onClick={onRestore}>
+          Return to composer
+        </Button>
+      )}
+      {saveUnknown && <span>Save unconfirmed — check history before resending</span>}
+      {editDraft !== undefined && <span>Unsaved edit recovered</span>}
+      {sending && <span>Sending…</span>}
+      {onRetry && !sending && (
+        <Button type="button" variant="ghost" size="sm" onClick={onRetry}>
+          {retryLabel ?? 'Retry send'}
+        </Button>
+      )}
+    </Badge>
+  );
+};
+
 const AttachedFileBadge: FC<{
   name: string;
   previewUrl?: string;
@@ -633,7 +796,6 @@ export const ChatInput: FC<Props> = ({
   onSend,
   onStartVoice,
   onInterrupt,
-  onSteer,
   isReadOnly,
   defaultModel = '',
   ref,
@@ -1171,42 +1333,7 @@ export const ChatInput: FC<Props> = ({
     [onEditSave, attachedFiles, message]
   );
 
-  // Offer a queued message to the running turn. It stays stored until the
-  // server accepts it, so no failure can lose it.
-  const steerQueued = async (id: string, text: string) => {
-    if (!onSteer) return;
-    const owner = conversationEpoch.current;
-    const update = (patch: Partial<QueuedMessage> | null) => {
-      // The turn may have ended meanwhile: let the queue flush again.
-      if (conversationEpoch.current === owner) wasBusy.current = true;
-      setMessageQueue(
-        (prev) =>
-          patch
-            ? prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
-            : prev.filter((item) => item.id !== id),
-        { memoryFallback: true }
-      );
-    };
-    // Claim the live shared item before issuing a request: another pane may
-    // still render its enabled button after the first pane has claimed it.
-    let claimed = false;
-    const saved = setMessageQueue((prev) =>
-      prev.map((item) => {
-        if (item.id !== id || item.sending || item.saveUnknown) return item;
-        claimed = true;
-        return { ...item, sending: true, uploadFailed: true };
-      })
-    );
-    if (!saved || !claimed) return;
-    try {
-      update((await onSteer(text)) ? null : { sending: false, uploadFailed: false });
-    } catch (error) {
-      console.error('[ChatInput] Failed to steer:', error);
-      update({ sending: false, uploadFailed: true, saveUnknown: true });
-    }
-  };
-
-  const submitMessage = async (mode: 'steer' | 'queue' = 'steer') => {
+  const submitMessage = async () => {
     // In edit mode, save instead of send
     if (editMode) {
       if (message.trim() || attachedFiles.length > 0) {
@@ -1247,17 +1374,11 @@ export const ChatInput: FC<Props> = ({
         console.log('[ChatInput] Queueing message for after generation completes', {
           queueLength: messageQueue.length + 1,
         });
-        // Attachments need an upload, so they always wait for the turn to end.
-        const steerId =
-          mode === 'steer' && onSteer && message.trim() && attachedFiles.length === 0
-            ? `steer-${Date.now()}-${Math.random().toString(36).slice(2)}`
-            : undefined;
         // Capture options at queue time to preserve user's intent
         try {
           const saved = setMessageQueue((prev) => [
             ...prev,
             {
-              id: steerId,
               text: message,
               options: {
                 model: hasExplicitModelSelection ? effectiveModel : undefined,
@@ -1292,7 +1413,6 @@ export const ChatInput: FC<Props> = ({
         if (textareaRef.current) {
           textareaRef.current.style.height = '';
         }
-        if (steerId) await steerQueued(steerId, message);
       } else if (onInterrupt) {
         // No message text, so interrupt (covers both isGenerating and pendingTool states)
         console.log('[ChatInput] Interrupting generation...', { isBusy });
@@ -1402,13 +1522,7 @@ export const ChatInput: FC<Props> = ({
   // file autocomplete has fully consumed the keystroke (navigation, or a
   // Tab/Enter selection), so the shell should not also treat it as submit.
   const handleKeyDownCapture = (e: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {
-    if (!fileAutocomplete.state.isOpen) {
-      // Alt+Enter: wait for the turn to end instead of steering it.
-      if (e.key !== 'Enter' || !e.altKey || e.shiftKey || e.nativeEvent.isComposing) return false;
-      e.preventDefault();
-      void submitMessage('queue');
-      return true;
-    }
+    if (!fileAutocomplete.state.isOpen) return false;
     const handled = fileAutocomplete.handleKeyDown(e);
     if (!handled) return false;
     // If Tab or Enter was pressed with a selection, apply it
@@ -1487,8 +1601,7 @@ export const ChatInput: FC<Props> = ({
     <form onSubmit={handleFormSubmit}>
       <p id={inputHelpId} className="sr-only">
         Press Enter to send, Shift Enter for a new line, and Escape to cancel, stop generation, or
-        leave the message field. While the agent works, Enter steers the running turn and Alt Enter
-        queues the message for afterwards.
+        leave the message field.
       </p>
       {/* Hidden file input */}
       <input
@@ -1527,11 +1640,6 @@ export const ChatInput: FC<Props> = ({
             ))}
           </div>
         )}
-        {conversation?.pendingSteers?.map((text, index) => (
-          <div key={index} className="truncate text-xs text-muted-foreground" title={text}>
-            Steering, joins at the next step: {text}
-          </div>
-        ))}
         {/* Show queued messages indicator */}
         {messageQueue.length > 0 && (
           <div className="flex flex-wrap items-center gap-1">
@@ -1572,17 +1680,6 @@ export const ChatInput: FC<Props> = ({
                     : undefined
                 }
                 missingFiles={msg.missingFiles}
-                onSteerNow={
-                  onSteer &&
-                  isBusy &&
-                  !msg.saveUnknown &&
-                  !msg.missingFiles?.length &&
-                  !msg.options.pendingFiles?.length &&
-                  !msg.options.files?.length &&
-                  msg.editDraft === undefined
-                    ? () => void steerQueued(msg.id!, msg.text)
-                    : undefined
-                }
                 saveUnknown={msg.saveUnknown}
                 retryLabel={msg.options.pendingFiles?.length ? 'Retry upload' : 'Retry send'}
                 onEditingChange={(editing) => {
@@ -1884,11 +1981,6 @@ export const ChatInput: FC<Props> = ({
                         isBusy={isBusy}
                         isDisabled={isDisabled}
                         hasText={!!message.trim() || attachedFiles.length > 0}
-                        onQueue={
-                          onSteer && message.trim() && attachedFiles.length === 0
-                            ? () => void submitMessage('queue')
-                            : undefined
-                        }
                       />
                     </div>
                   </div>

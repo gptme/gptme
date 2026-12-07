@@ -80,7 +80,6 @@ from .session_models import (
 )
 from .session_step import (  # noqa: F401
     _append_and_notify,
-    _append_steer_prompts,
     _close_revoked_calls,
     _get_use_acp_default,
     _repair_dangling_calls,
@@ -763,7 +762,6 @@ def api_conversation_step(conversation_id: str):
         # Only now that the request is valid: a rejected step keeps approvals.
         superseded = _discard_pending_approvals(conversation_id)
         session.generating = True
-        session.generating_branch = branch
         session.generating_since = datetime.now(tz=timezone.utc)
         # Claim a new generation epoch before dispatch. If later setup fails,
         # finally rolls it back so an existing worker retains its ownership.
@@ -1220,7 +1218,6 @@ def api_conversation_tool_confirm(conversation_id: str):
                 # generating until the stuck sweep.
                 session.interrupted = False
                 session.generating = True
-                session.generating_branch = current_tool.branch
                 session.generating_since = datetime.now(tz=timezone.utc)
                 # A peer wake may have promoted this session to the conversation
                 # writer. Pin it before unlocking, as request_peer_wake does, so a
@@ -1488,7 +1485,6 @@ def api_conversation_rerun(conversation_id: str):
         # _start_step_thread (reserved=True) when it starts the continuation, or
         # releases it itself if the continuation is not needed.
         if first_auto_id is not None:
-            session.generating_branch = "main"
             session.generating = True
             session.generating_since = datetime.now(tz=timezone.utc)
             start_tool_execution(
@@ -1920,21 +1916,13 @@ def api_conversation_interrupt(conversation_id: str):
         if cancel_pending_elicitations(conversation_id):
             interrupted = True
 
-        if not interrupted:
-            # Idempotent: if nothing is generating, treat as already interrupted
-            return flask.jsonify(
-                {"status": "ok", "message": "Already interrupted or not generating"}
-            )
+    if not interrupted:
+        # Idempotent: if nothing is generating, treat as already interrupted
+        return flask.jsonify(
+            {"status": "ok", "message": "Already interrupted or not generating"}
+        )
 
-        # Publish and preserve before a replacement step can load its snapshot.
-        SessionManager.add_event(conversation_id, {"type": "interrupted"})
-        # Undelivered steering messages stay in the history, unanswered.
-        if "main" not in session._failed_cleanup_branches:
-            try:
-                _append_steer_prompts(
-                    LogManager.load(conversation_id, lock=False), session
-                )
-            except Exception:
-                logger.exception("Failed to keep steering messages on interrupt")
+    # Notify about interruption
+    SessionManager.add_event(conversation_id, {"type": "interrupted"})
 
     return flask.jsonify({"status": "ok", "message": "Interrupted"})

@@ -65,8 +65,6 @@ export interface ConversationState {
   serverId?: string;
   // Whether this conversation is currently generating
   isGenerating: boolean;
-  // Accepted steering messages still waiting for the next tool boundary
-  pendingSteers?: string[];
   // Whether this conversation has an active event stream
   isConnected: boolean;
   // Generation of the pooled client that owns the current event subscription.
@@ -257,23 +255,6 @@ export function removeMessage(id: string, timestamp: string) {
   const idx = log.findIndex((m) => m.timestamp === timestamp);
   if (idx !== -1) {
     conv.data.log.splice(idx, 1);
-  }
-}
-
-/** Steering messages the server accepted but has not added to the log yet. */
-export function addPendingSteer(id: string, content: string) {
-  const conv = conversations$.get(id);
-  if (!conv) return;
-  conv.pendingSteers.set([...(conv.pendingSteers.peek() ?? []), content]);
-}
-
-export function removePendingSteer(id: string, content: string) {
-  const conv = conversations$.get(id);
-  const pending = conv?.pendingSteers.peek();
-  // The server stores the message trimmed.
-  const index = pending?.findIndex((item) => item.trim() === content.trim()) ?? -1;
-  if (conv && pending && index >= 0) {
-    conv.pendingSteers.set(pending.filter((_, i) => i !== index));
   }
 }
 
