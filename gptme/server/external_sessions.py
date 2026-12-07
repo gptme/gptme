@@ -795,6 +795,8 @@ def get_external_session_provider_status(
     else:
         _probe_lock.acquire()
     try:
+        if refresh:
+            _cli_has_steer_command.cache_clear()
         with _status_lock:
             current = _status_cache
             # Reuse what another caller probed while we waited: any fresh
@@ -808,8 +810,6 @@ def get_external_session_provider_status(
             _probe_seq += 1
             my_seq = _probe_seq
             reset_gen = _reset_gen
-        if refresh:
-            _cli_has_steer_command.cache_clear()
         started = time.monotonic()
         status = _detect_external_session_provider()
         with _status_lock:
