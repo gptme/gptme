@@ -212,6 +212,23 @@ describe('ChatMessage', () => {
     }
   );
 
+  it('restores an unpaired underscore when a streamed message completes', async () => {
+    const message$ = observable<StreamingMessage>({
+      role: 'assistant',
+      content: 'call _private',
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    act(() => message$.content.set('call _private and stop'));
+    act(() => message$.isComplete.set(true));
+    await waitFor(() =>
+      expect(view.container.querySelector('.prose')?.textContent).toBe('call _private and stop')
+    );
+    expect(view.container.querySelector('i, em, strong')).toBeNull();
+  });
+
   it('renders a compact visible user avatar fallback', () => {
     const message$ = observable<Message>({
       role: 'user',

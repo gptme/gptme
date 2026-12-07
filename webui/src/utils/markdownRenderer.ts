@@ -397,6 +397,7 @@ export function customRenderer(
         smd.default_set_attr(data, type, value);
       }
     },
+    unwrap_token: smd.default_unwrap_token,
     data: {
       nodes: [root],
       index: 0,

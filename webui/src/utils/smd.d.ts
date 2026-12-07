@@ -76,6 +76,7 @@ export function default_add_token(data: Default_Renderer_Data, type: Token): voi
 export function default_end_token(data: Default_Renderer_Data): void;
 export function default_add_text(data: Default_Renderer_Data, text: string): void;
 export function default_set_attr(data: Default_Renderer_Data, type: Attr, value: string): void;
+export function default_unwrap_token(data: Default_Renderer_Data, literal: string): void;
 /**
  * @typedef {undefined} Logger_Renderer_Data
  *
@@ -181,6 +182,7 @@ export type Renderer_Add_Token<T> = (data: T, type: Token) => void;
 export type Renderer_End_Token<T> = (data: T) => void;
 export type Renderer_Add_Text<T> = (data: T, text: string) => void;
 export type Renderer_Set_Attr<T> = (data: T, type: Attr, value: string) => void;
+export type Renderer_Unwrap_Token<T> = (data: T, literal: string) => void;
 /**
  * The renderer interface.
  */
@@ -205,6 +207,10 @@ export type Renderer<T> = {
    * Set additional attributes of current token eg. the link url.
    */
   set_attr: Renderer_Set_Attr<T>;
+  /**
+   * End a token that was never closed, restoring its delimiter.
+   */
+  unwrap_token?: Renderer_Unwrap_Token<T>;
 };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Any_Renderer = Renderer<any>;
