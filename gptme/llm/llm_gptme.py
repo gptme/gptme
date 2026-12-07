@@ -126,25 +126,30 @@ CONVERSATION_ID_HEADER = "X-Gptme-Conversation-Id"
 INSTANCE_ID_HEADER = "X-Gptme-Instance-Id"
 
 # Path of the gptme-cloud messages edge function. Managed pods reach it at the
-# in-cluster Supabase URL (not auth.gptme.ai), so the path identifies the proxy.
+# Supabase URL the fleet operator injects as LLM_PROXY_URL, which can be an
+# in-cluster gateway rather than auth.gptme.ai.
 _MESSAGES_FUNCTION_PATH = "/functions/v1/messages"
 
-# Printable ASCII is sent verbatim; anything else (non-ASCII conversation names)
-# is percent-encoded, since HTTP clients encode header values as ASCII.
-_HEADER_SAFE_CHARS = "".join(chr(c) for c in range(0x20, 0x7F))
+# Printable ASCII except "%" is sent verbatim. Anything else (non-ASCII names,
+# and "%" itself) is percent-encoded: HTTP clients encode header values as
+# ASCII, and encoding "%" keeps distinct ids from mapping to one trace id.
+_HEADER_SAFE_CHARS = "".join(chr(c) for c in range(0x20, 0x7F) if chr(c) != "%")
 
 
-def is_gptme_proxy_url(url: str) -> bool:
+def is_gptme_proxy_url(url: str, instance_id: str | None = None) -> bool:
     """True if ``url`` is the gptme.ai LLM proxy (the cloud messages function).
 
-    Matches the managed service hosts and any URL whose path ends at the
-    gptme-cloud messages edge function, which covers managed instances whose
-    ``LLM_PROXY_URL`` points at the in-cluster Supabase gateway.
+    Always matches the managed service hosts. Any other host matches only on a
+    managed instance (``instance_id`` set, from the fleet operator's
+    ``GPTME_INSTANCE_ID``) and only at the messages function path. Elsewhere a
+    URL of that shape may be someone else's Supabase-based gateway.
     """
     from urllib.parse import urlsplit  # fmt: skip
 
     if is_supabase_service_url(url):
         return True
+    if not instance_id:
+        return False
     try:
         path = urlsplit(url).path
     except ValueError:
@@ -165,10 +170,15 @@ def gptme_proxy_headers(base_url: object) -> dict[str, str]:
     never reach a third-party provider. Computed per request: one server client
     serves many conversations.
     """
-    if not base_url or not is_gptme_proxy_url(str(base_url)):
+    if not base_url:
         return {}
 
     from ..config import get_config  # fmt: skip
+
+    instance_id = (get_config().get_env("GPTME_INSTANCE_ID") or "").strip()
+    if not is_gptme_proxy_url(str(base_url), instance_id):
+        return {}
+
     from ..hooks.server_confirm import current_conversation_id  # fmt: skip
     from ..telemetry import get_conversation_context  # fmt: skip
 
@@ -178,8 +188,7 @@ def gptme_proxy_headers(base_url: object) -> dict[str, str]:
     conversation_id = current_conversation_id.get() or get_conversation_context()[0]
     if conversation_id and conversation_id.strip():
         headers[CONVERSATION_ID_HEADER] = _header_value(conversation_id)
-    instance_id = get_config().get_env("GPTME_INSTANCE_ID")
-    if instance_id and instance_id.strip():
+    if instance_id:
         headers[INSTANCE_ID_HEADER] = _header_value(instance_id)
     return headers
 

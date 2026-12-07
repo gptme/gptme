@@ -6,6 +6,7 @@ nothing else: never a third-party provider or a user's own LLM proxy.
 """
 
 from collections.abc import Iterator
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -40,18 +41,37 @@ def _no_instance_id(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GPTME_INSTANCE_ID", raising=False)
 
 
+INSTANCE = "inst-42"
+
+
 @pytest.mark.parametrize(
     "url",
     [
         MANAGED_PROXY,
         MANAGED_PROXY + "/",
         "https://kpkxgnfpyntahyhckhgm.supabase.co/functions/v1/messages",
-        IN_CLUSTER_PROXY,
-        "http://127.0.0.1:54321/functions/v1/messages",
     ],
 )
-def test_gptme_proxy_urls_match(url: str) -> None:
+def test_managed_hosts_always_match(url: str) -> None:
     assert is_gptme_proxy_url(url)
+    assert is_gptme_proxy_url(url, INSTANCE)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        IN_CLUSTER_PROXY,
+        IN_CLUSTER_PROXY + "/",
+        "http://host.minikube.internal:54321/functions/v1/messages",
+    ],
+)
+def test_messages_path_matches_only_on_a_managed_instance(url: str) -> None:
+    assert is_gptme_proxy_url(url, INSTANCE)
+    # Off an instance this shape may be someone else's Supabase-based gateway.
+    assert not is_gptme_proxy_url(url)
+    assert not is_gptme_proxy_url(
+        "https://someone-else.supabase.co/functions/v1/messages"
+    )
 
 
 @pytest.mark.parametrize(
@@ -68,12 +88,21 @@ def test_gptme_proxy_urls_match(url: str) -> None:
 )
 def test_other_urls_do_not_match(url: str) -> None:
     assert not is_gptme_proxy_url(url)
+    assert not is_gptme_proxy_url(url, INSTANCE)
 
 
 def test_server_conversation_id_sent_to_proxy(conversation: str) -> None:
     assert gptme_proxy_headers(MANAGED_PROXY) == {CONVERSATION_ID_HEADER: conversation}
+
+
+def test_in_cluster_proxy_gets_headers_on_instance(
+    conversation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert gptme_proxy_headers(IN_CLUSTER_PROXY) == {}
+    monkeypatch.setenv("GPTME_INSTANCE_ID", INSTANCE)
     assert gptme_proxy_headers(IN_CLUSTER_PROXY) == {
-        CONVERSATION_ID_HEADER: conversation
+        CONVERSATION_ID_HEADER: conversation,
+        INSTANCE_ID_HEADER: INSTANCE,
     }
 
 
@@ -104,10 +133,10 @@ def test_no_headers_without_identity() -> None:
 def test_instance_id_sent_when_set(
     conversation: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("GPTME_INSTANCE_ID", "inst-42")
+    monkeypatch.setenv("GPTME_INSTANCE_ID", INSTANCE)
     assert gptme_proxy_headers(MANAGED_PROXY) == {
         CONVERSATION_ID_HEADER: conversation,
-        INSTANCE_ID_HEADER: "inst-42",
+        INSTANCE_ID_HEADER: INSTANCE,
     }
 
 
@@ -117,7 +146,7 @@ def test_instance_id_sent_when_set(
 def test_never_sent_to_other_destinations(
     url: str | None, conversation: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("GPTME_INSTANCE_ID", "inst-42")
+    monkeypatch.setenv("GPTME_INSTANCE_ID", INSTANCE)
     assert gptme_proxy_headers(url) == {}
 
 
@@ -131,9 +160,23 @@ def test_non_ascii_conversation_id_is_percent_encoded() -> None:
     value.encode("ascii")
 
 
-def test_openai_extra_headers_only_for_proxy_client(conversation: str) -> None:
+def test_percent_is_encoded_so_ids_stay_distinct() -> None:
+    values = []
+    for conv in ("a%C3%A4", "a\u00e4", "plain-ascii id_1.2"):
+        token = current_conversation_id.set(conv)
+        try:
+            values.append(gptme_proxy_headers(MANAGED_PROXY)[CONVERSATION_ID_HEADER])
+        finally:
+            current_conversation_id.reset(token)
+    assert values == ["a%25C3%25A4", "a%C3%A4", "plain-ascii id_1.2"]
+
+
+def test_openai_extra_headers_only_for_proxy_client(
+    conversation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import openai
 
+    monkeypatch.setenv("GPTME_INSTANCE_ID", INSTANCE)
     proxy = openai.OpenAI(api_key="k", base_url=IN_CLUSTER_PROXY)
     direct = openai.OpenAI(api_key="k", base_url="https://openrouter.ai/api/v1")
 
@@ -146,9 +189,14 @@ def test_openai_extra_headers_only_for_proxy_client(conversation: str) -> None:
     assert upstream == llm_openai.extra_headers("openrouter")
 
 
+DIRECT_ANTHROPIC = "https://api.anthropic.com"
+
+
 def _anthropic_wire_requests(base_url: str, monkeypatch: pytest.MonkeyPatch) -> list:
     """Run llm_anthropic.chat() and stream() through the real SDK against a
     mock transport and return the recorded HTTP requests."""
+    import json
+
     import anthropic
     import httpx2
 
@@ -158,15 +206,47 @@ def _anthropic_wire_requests(base_url: str, monkeypatch: pytest.MonkeyPatch) -> 
         "type": "message",
         "role": "assistant",
         "model": "claude-sonnet-4-6",
-        "content": [{"type": "text", "text": "ok"}],
-        "stop_reason": "end_turn",
+        "content": [],
+        "stop_reason": None,
         "stop_sequence": None,
         "usage": {"input_tokens": 1, "output_tokens": 1},
     }
+    events: list[dict[str, Any]] = [
+        {"type": "message_start", "message": message},
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "text", "text": ""},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": "ok"},
+        },
+        {"type": "content_block_stop", "index": 0},
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+            "usage": {"output_tokens": 1},
+        },
+        {"type": "message_stop"},
+    ]
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
-        return httpx2.Response(200, json=message)
+        if json.loads(request.content).get("stream"):
+            sse = "".join(
+                f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events
+            )
+            return httpx2.Response(
+                200, headers={"content-type": "text/event-stream"}, text=sse
+            )
+        done = {
+            **message,
+            "content": [{"type": "text", "text": "ok"}],
+            "stop_reason": "end_turn",
+        }
+        return httpx2.Response(200, json=done)
 
     client = anthropic.Anthropic(
         api_key="test-key",
@@ -175,33 +255,96 @@ def _anthropic_wire_requests(base_url: str, monkeypatch: pytest.MonkeyPatch) -> 
         max_retries=0,
     )
     monkeypatch.setattr(llm_anthropic, "_anthropic", client)
-    monkeypatch.setattr(
-        llm_anthropic, "_is_proxy", base_url != "https://api.anthropic.com"
-    )
+    monkeypatch.setattr(llm_anthropic, "_is_proxy", base_url != DIRECT_ANTHROPIC)
     msgs = [Message("system", "sys"), Message("user", "hello")]
     with patch("gptme.llm.llm_anthropic._record_usage", MagicMock(return_value=None)):
         llm_anthropic.chat(msgs, model="claude-sonnet-4-6", tools=None)
+        assert "".join(llm_anthropic.stream(msgs, "claude-sonnet-4-6", None)) == "ok"
     return seen
 
 
-def test_anthropic_chat_sends_conversation_id_to_proxy(
-    conversation: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("GPTME_INSTANCE_ID", "inst-42")
-    seen = _anthropic_wire_requests(IN_CLUSTER_PROXY, monkeypatch)
-    assert len(seen) == 1
-    assert seen[0].headers[CONVERSATION_ID_HEADER] == conversation
-    assert seen[0].headers[INSTANCE_ID_HEADER] == "inst-42"
+def _openai_wire_requests(base_url: str, monkeypatch: pytest.MonkeyPatch) -> list:
+    """Run llm_openai.chat() and stream() through the real SDK against a mock
+    transport and return the recorded HTTP requests."""
+    import json
+
+    import httpx
+    import openai
+
+    seen: list[httpx.Request] = []
+    chunk = {
+        "id": "chat-1",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "gpt-4o-mini",
+        "choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": None}],
+    }
+    completion = {
+        "id": "chat-1",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "gpt-4o-mini",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "ok"},
+                "finish_reason": "stop",
+            }
+        ],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if json.loads(request.content).get("stream"):
+            final = {
+                **chunk,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            }
+            body = "".join(f"data: {json.dumps(c)}\n\n" for c in (chunk, final))
+            body += "data: [DONE]\n\n"
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, text=body
+            )
+        return httpx.Response(200, json=completion)
+
+    sdk = openai.OpenAI(
+        api_key="test",
+        base_url=base_url,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        max_retries=0,
+    )
+    monkeypatch.setattr(llm_openai, "get_client", lambda _provider: sdk)
+    msgs = [Message("user", "hello")]
+    llm_openai.chat(msgs, "openai/gpt-4o-mini", None)
+    assert "".join(llm_openai.stream(msgs, "openai/gpt-4o-mini", None)) == "ok"
+    return seen
 
 
-def test_anthropic_chat_omits_headers_for_direct_api(
-    conversation: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("wire", "direct"),
+    [
+        (_anthropic_wire_requests, DIRECT_ANTHROPIC),
+        (_openai_wire_requests, "https://openrouter.ai/api/v1"),
+    ],
+    ids=["anthropic", "openai"],
+)
+def test_chat_and_stream_send_identity_only_to_proxy(
+    wire, direct: str, conversation: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("GPTME_INSTANCE_ID", "inst-42")
-    seen = _anthropic_wire_requests("https://api.anthropic.com", monkeypatch)
-    assert len(seen) == 1
-    assert CONVERSATION_ID_HEADER not in seen[0].headers
-    assert INSTANCE_ID_HEADER not in seen[0].headers
+    monkeypatch.setenv("GPTME_INSTANCE_ID", INSTANCE)
+    monkeypatch.setenv("GPTME_OPENAI_RESPONSES_API", "0")
+
+    proxied = wire(IN_CLUSTER_PROXY, monkeypatch)
+    assert len(proxied) == 2  # chat + stream
+    for request in proxied:
+        assert request.headers[CONVERSATION_ID_HEADER] == conversation
+        assert request.headers[INSTANCE_ID_HEADER] == INSTANCE
+
+    upstream = wire(direct, monkeypatch)
+    assert len(upstream) == 2
+    for request in upstream:
+        assert CONVERSATION_ID_HEADER not in request.headers
+        assert INSTANCE_ID_HEADER not in request.headers
 
 
 def test_anthropic_headers_merge_with_compaction_beta(conversation: str) -> None:
