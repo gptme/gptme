@@ -742,15 +742,33 @@ def _detect_external_session_provider() -> ExternalSessionProviderStatus:
 #: installing/repairing gptme-sessions is picked up without a restart.
 UNAVAILABLE_DETECTION_TTL_SECONDS = 30.0
 
+#: Guards the cache fields below; never held while a probe runs.
 _status_lock = threading.Lock()
-_status_cache: tuple[float, ExternalSessionProviderStatus] | None = None
+#: Serializes detection. The CLI fallback can take ~10 s, so callers that
+#: already hold a (stale) failed detection must not queue behind it.
+_probe_lock = threading.Lock()
+#: (probe sequence number, probe start time, status) of the last cached probe.
+_status_cache: tuple[int, float, ExternalSessionProviderStatus] | None = None
+_probe_seq = 0  # probes started
+_reset_gen = 0  # cache resets; a probe that straddles a reset is not cached
+
+
+def _cached_status_is_fresh(
+    cached: tuple[int, float, ExternalSessionProviderStatus], now: float
+) -> bool:
+    _, cached_at, status = cached
+    return (
+        status.provider is not None
+        or now - cached_at < UNAVAILABLE_DETECTION_TTL_SECONDS
+    )
 
 
 def reset_external_session_provider_cache() -> None:
     """Forget the cached detection so the next lookup re-probes."""
-    global _status_cache
+    global _status_cache, _reset_gen
     with _status_lock:
         _status_cache = None
+        _reset_gen += 1
     _cli_has_steer_command.cache_clear()
 
 
@@ -763,22 +781,51 @@ def get_external_session_provider_status(
     1. Python import (``gptme_sessions`` package in gptme's env) — fastest, no subprocess overhead
     2. CLI fallback (``gptme-sessions`` binary in PATH with ``transcript`` subcommand)
     3. Unavailable — with a reason code and safe diagnostics
+
+    Only one probe runs at a time. While it runs, a caller holding an expired
+    failed detection gets that detection back immediately instead of waiting;
+    a caller with no detection yet waits and reuses the result, and ``refresh``
+    waits for a probe that started after its request.
     """
-    global _status_cache
+    global _status_cache, _probe_seq
     with _status_lock:
-        now = time.monotonic()
-        if not refresh and _status_cache is not None:
-            cached_at, status = _status_cache
-            if (
-                status.provider is not None
-                or now - cached_at < UNAVAILABLE_DETECTION_TTL_SECONDS
-            ):
-                return status
+        cached = _status_cache
+        seq_at_request = _probe_seq
+    if (
+        not refresh
+        and cached is not None
+        and _cached_status_is_fresh(cached, time.monotonic())
+    ):
+        return cached[2]
+    if not refresh and cached is not None:
+        if not _probe_lock.acquire(blocking=False):
+            return cached[2]
+    else:
+        _probe_lock.acquire()
+    try:
         if refresh:
             _cli_has_steer_command.cache_clear()
+        with _status_lock:
+            current = _status_cache
+            # Reuse what another caller probed while we waited: any fresh
+            # detection, or for ``refresh`` one that started after the request.
+            if current is not None and (
+                current[0] > seq_at_request
+                if refresh
+                else _cached_status_is_fresh(current, time.monotonic())
+            ):
+                return current[2]
+            _probe_seq += 1
+            my_seq = _probe_seq
+            reset_gen = _reset_gen
+        started = time.monotonic()
         status = _detect_external_session_provider()
-        _status_cache = (now, status)
+        with _status_lock:
+            if _reset_gen == reset_gen:
+                _status_cache = (my_seq, started, status)
         return status
+    finally:
+        _probe_lock.release()
 
 
 def get_external_session_provider() -> (
