@@ -617,20 +617,28 @@ def _cli_has_steer_command() -> bool:
         return False
 
 
+#: gptme-sessions ships from gptme-contrib and is not published on PyPI, so
+#: hints must name the git source; a bare ``gptme-sessions`` spec cannot resolve.
+GPTME_SESSIONS_SOURCE = (
+    "git+https://github.com/gptme/gptme-contrib#subdirectory=packages/gptme-sessions"
+)
+
 #: Safe, user-facing setup hints per unavailability reason.
 _UNAVAILABLE_HINTS: dict[str, str] = {
     "not_installed": (
         "Install gptme-sessions into gptme's Python environment "
-        "(e.g. pip install gptme-sessions), or put a gptme-sessions CLI on the "
-        "server's PATH, then retry."
+        f'(e.g. pip install "{GPTME_SESSIONS_SOURCE}"), or put a gptme-sessions '
+        f'CLI on the server\'s PATH (e.g. uv tool install "{GPTME_SESSIONS_SOURCE}"), '
+        "then retry."
     ),
     "import_failed": (
         "gptme-sessions is installed in gptme's Python environment but cannot "
-        "be imported. Reinstall it with its dependencies, then retry."
+        "be imported. Reinstall it with its dependencies "
+        f'(e.g. pip install --force-reinstall "{GPTME_SESSIONS_SOURCE}"), then retry.'
     ),
     "cli_broken": (
         "The gptme-sessions CLI on the server's PATH fails to start. Reinstall "
-        "it (e.g. uv tool install --reinstall gptme-sessions), then retry."
+        f'it (e.g. uv tool install --reinstall "{GPTME_SESSIONS_SOURCE}"), then retry.'
     ),
     "cli_outdated": (
         "The gptme-sessions CLI on the server's PATH is too old. Upgrade it "

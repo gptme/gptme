@@ -471,6 +471,18 @@ class TestGetProviderNeitherAvailable:
         assert error["code"] == "not_installed"
         assert "gptme-sessions" in error["hint"]
 
+    def test_install_hints_name_the_git_source(self):
+        """gptme-sessions is not on PyPI: no hint may tell users to install it by bare name."""
+        from gptme.server.external_sessions import (
+            _UNAVAILABLE_HINTS,
+            GPTME_SESSIONS_SOURCE,
+        )
+
+        for reason, hint in _UNAVAILABLE_HINTS.items():
+            assert "install gptme-sessions" not in hint, reason
+            assert "install --reinstall gptme-sessions" not in hint, reason
+        assert GPTME_SESSIONS_SOURCE in _UNAVAILABLE_HINTS["not_installed"]
+
     def test_broken_dependency_reported_as_import_failed(self, monkeypatch):
         """gptme_sessions present but `yaml` missing is not "not installed"."""
         self._missing_package(monkeypatch, name="yaml")
