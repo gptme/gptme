@@ -118,6 +118,72 @@ def is_supabase_service_url(url: str) -> bool:
     )
 
 
+# Request headers the gptme.ai ``messages`` edge function reads for PostHog AI
+# observability. It sets ``$ai_trace_id`` on every ``$ai_generation`` event from
+# the conversation id, so all LLM calls of one conversation group into a trace.
+# Sent only to the gptme proxy (see ``gptme_proxy_headers``), never upstream.
+CONVERSATION_ID_HEADER = "X-Gptme-Conversation-Id"
+INSTANCE_ID_HEADER = "X-Gptme-Instance-Id"
+
+# Path of the gptme-cloud messages edge function. Managed pods reach it at the
+# in-cluster Supabase URL (not auth.gptme.ai), so the path identifies the proxy.
+_MESSAGES_FUNCTION_PATH = "/functions/v1/messages"
+
+# Printable ASCII is sent verbatim; anything else (non-ASCII conversation names)
+# is percent-encoded, since HTTP clients encode header values as ASCII.
+_HEADER_SAFE_CHARS = "".join(chr(c) for c in range(0x20, 0x7F))
+
+
+def is_gptme_proxy_url(url: str) -> bool:
+    """True if ``url`` is the gptme.ai LLM proxy (the cloud messages function).
+
+    Matches the managed service hosts and any URL whose path ends at the
+    gptme-cloud messages edge function, which covers managed instances whose
+    ``LLM_PROXY_URL`` points at the in-cluster Supabase gateway.
+    """
+    from urllib.parse import urlsplit  # fmt: skip
+
+    if is_supabase_service_url(url):
+        return True
+    try:
+        path = urlsplit(url).path
+    except ValueError:
+        return False
+    return path.rstrip("/").endswith(_MESSAGES_FUNCTION_PATH)
+
+
+def _header_value(value: str) -> str:
+    from urllib.parse import quote  # fmt: skip
+
+    return quote(value.strip(), safe=_HEADER_SAFE_CHARS)
+
+
+def gptme_proxy_headers(base_url: object) -> dict[str, str]:
+    """Identity headers for a request to ``base_url``, if it is the gptme proxy.
+
+    Returns ``{}`` for any other destination, so conversation and instance ids
+    never reach a third-party provider. Computed per request: one server client
+    serves many conversations.
+    """
+    if not base_url or not is_gptme_proxy_url(str(base_url)):
+        return {}
+
+    from ..config import get_config  # fmt: skip
+    from ..hooks.server_confirm import current_conversation_id  # fmt: skip
+    from ..telemetry import get_conversation_context  # fmt: skip
+
+    headers: dict[str, str] = {}
+    # Server sessions set current_conversation_id; CLI chat() sets the
+    # telemetry context from the log dir name.
+    conversation_id = current_conversation_id.get() or get_conversation_context()[0]
+    if conversation_id and conversation_id.strip():
+        headers[CONVERSATION_ID_HEADER] = _header_value(conversation_id)
+    instance_id = get_config().get_env("GPTME_INSTANCE_ID")
+    if instance_id and instance_id.strip():
+        headers[INSTANCE_ID_HEADER] = _header_value(instance_id)
+    return headers
+
+
 def _get_token_path(service_url: str | None = None) -> Path:
     """Get path to the Device Flow token file.
 

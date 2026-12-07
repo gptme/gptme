@@ -1466,7 +1466,7 @@ def chat(
             return send_client.chat.completions.with_raw_response.create(
                 model=api_model.split("@")[0],
                 messages=cast(list, messages_dicts),
-                extra_headers=extra_headers(provider),
+                extra_headers=extra_headers(provider, send_client),
                 extra_body=extra_body(
                     provider,
                     model_meta,
@@ -1579,9 +1579,17 @@ def _uses_openrouter_backend(provider: Provider, model_meta: ModelMeta) -> bool:
     )
 
 
-def extra_headers(provider: Provider) -> dict[str, str]:
-    """Return extra headers for the OpenAI API based on the model."""
+def extra_headers(provider: Provider, client: Any = None) -> dict[str, str]:
+    """Return extra headers for the OpenAI API based on the model.
+
+    ``client`` is the client the request goes out on. When it points at the
+    gptme.ai proxy, the conversation/instance identity headers are added.
+    """
+    from .llm_gptme import gptme_proxy_headers
+
     headers: dict[str, str] = {}
+    if client is not None:
+        headers |= gptme_proxy_headers(getattr(client, "base_url", None))
     if provider == "openrouter":
         # Shows in rankings on openrouter.ai
         headers |= OPENROUTER_APP_HEADERS
@@ -2210,7 +2218,7 @@ def _stream_with_client(
             model=api_model.split("@")[0],
             messages=cast(list, messages_dicts),
             stream=True,
-            extra_headers=extra_headers(provider),
+            extra_headers=extra_headers(provider, client),
             extra_body=extra_body(
                 provider,
                 model_meta,

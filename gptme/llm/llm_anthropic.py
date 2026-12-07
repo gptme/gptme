@@ -1017,6 +1017,22 @@ def _compaction_betas_kwargs(messages: list[Message]) -> dict[str, Any]:
     return {}
 
 
+def _extra_headers_kwargs(messages: list[Message], client: Any) -> dict[str, Any]:
+    """Merge every per-request header into one ``extra_headers`` kwarg.
+
+    Combines the compaction beta flag with the gptme.ai proxy identity headers
+    (conversation and instance id), which are added only when ``client`` points
+    at the gptme proxy, never when it talks to Anthropic directly.
+    """
+    from .llm_gptme import gptme_proxy_headers  # fmt: skip
+
+    headers: dict[str, str] = dict(
+        _compaction_betas_kwargs(messages).get("extra_headers", {})
+    )
+    headers |= gptme_proxy_headers(getattr(client, "base_url", None))
+    return {"extra_headers": headers} if headers else {}
+
+
 @retry_on_overloaded()
 def chat(
     messages: list[Message],
@@ -1129,7 +1145,7 @@ def chat(
             max_tokens=max_tokens,
             **optional_params,
             **output_config_kwargs,
-            **_compaction_betas_kwargs(messages),
+            **_extra_headers_kwargs(messages, send_client),
             **_fast_mode_kwargs(),
             # Apply the subagent budget when present; ordinary calls still need
             # an explicit timeout to bypass the SDK's streaming-required check.
@@ -1305,7 +1321,7 @@ def _stream_with_client(
         thinking=thinking_param if thinking_param is not None else NOT_GIVEN,  # type: ignore[arg-type]
         **output_config_kwargs,  # type: ignore[arg-type]
         **_fast_mode_kwargs(),
-        **_compaction_betas_kwargs(messages),
+        **_extra_headers_kwargs(messages, client),
     ) as stream:
         for chunk in stream:
             match chunk.type:
