@@ -43,6 +43,8 @@ describe('underscore delimiters', () => {
     ['_foo__bar__baz_ tail', 'foo__bar__baz tail'],
     ['__foo__bar__', 'foo__bar'],
     ['__bold___ tail', 'bold_ tail'],
+    ['_foo__ tail', 'foo_ tail'],
+    ['_hi_💡', 'hi💡'],
     ['💡_emphasis_', '💡emphasis'],
     ['__bold _italic_ bold__', 'bold italic bold'],
     ['_italic __bold__ italic_', 'italic bold italic'],

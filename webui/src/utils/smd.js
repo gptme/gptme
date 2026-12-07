@@ -200,6 +200,7 @@ export function attr_to_html_attr(type) {
  * @property {string      } pending         - Characters for identifying tokens
  * @property {string      } previous_char   - Character before pending, retained across writes
  * @property {string      } underscore_left - Character before the current underscore run
+ * @property {string      } high_surrogate  - Incomplete Unicode code point at a write boundary
  * @property {Uint32Array } tokens          - Current token and it's parents (a slice of a tree)
  * @property {number      } len             - Number of tokens in types without root
  * @property {number      } token           - Last token in the tree
@@ -233,6 +234,7 @@ export function parser(renderer) {
     pending: '',
     previous_char: '',
     underscore_left: '',
+    high_surrogate: '',
     tokens: tokens,
     len: 0,
     token: DOCUMENT,
@@ -446,6 +448,13 @@ function underscore_flanking(left, right) {
  * @param   {string} chunk
  * @returns {void  } */
 export function parser_write(p, chunk) {
+  chunk = p.high_surrogate + chunk;
+  p.high_surrogate = '';
+  let high_surrogate = '';
+  if (/[\uD800-\uDBFF]$/.test(chunk)) {
+    high_surrogate = chunk.slice(-1);
+    chunk = chunk.slice(0, -1);
+  }
   for (const char of chunk) {
     const pending_with_char = p.pending + char;
     // pending holds the lookahead character. Keep its left context even when
@@ -1023,6 +1032,13 @@ export function parser_write(p, chunk) {
             p.pending = char;
             continue;
           }
+          if (p.pending === '__' && p.tokens[p.len - 1] !== strong && flanking.close) {
+            add_text(p);
+            end_token(p);
+            p.text += '_';
+            p.pending = char;
+            continue;
+          }
           if (p.pending === '_' && !flanking.close) {
             p.text += p.pending;
             p.pending = char;
@@ -1571,6 +1587,7 @@ export function parser_write(p, chunk) {
   }
 
   add_text(p);
+  p.high_surrogate = high_surrogate;
 }
 
 /**

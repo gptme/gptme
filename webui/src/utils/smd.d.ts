@@ -240,6 +240,8 @@ export type Parser = {
   previous_char: string;
   /** Character before the current underscore run. */
   underscore_left: string;
+  /** Incomplete Unicode code point at a write boundary. */
+  high_surrogate: string;
   /**
    * - Current token and it's parents (a slice of a tree)
    */
