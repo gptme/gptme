@@ -19,7 +19,13 @@ import { AgentOverview } from '@/components/AgentOverview';
 import { appRoutes } from '@/appRoutes';
 import { WorkspacesView } from '@/components/WorkspacesView';
 import { useToast } from '@/components/ui/use-toast';
-import { setDocumentTitle } from '@/utils/title';
+import {
+  APP_TITLE,
+  applyWindowTitle,
+  formatWindowTitle,
+  type WindowSessionDescriptor,
+} from '@/utils/title';
+import { useSettings } from '@/contexts/SettingsContext';
 import { toastStepStartError } from '@/utils/stepErrorHandling';
 import { agentRoute, chatRoute } from '@/utils/routes';
 import { useQueryClient } from '@tanstack/react-query';
@@ -407,17 +413,53 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allConversations, getSelectedConversationSummary]); // conversation$ is an observable we're setting, not reading
 
-  // Update document title
-  useObserveEffect(conversation$, ({ value: conversation }) => {
-    if (conversation) {
-      setDocumentTitle(conversation.name);
-    } else if (selectedTask) {
-      setDocumentTitle(`Task: ${selectedTask.content.substring(0, 50)}...`);
-    } else {
-      setDocumentTitle();
+  // Window title (document + native desktop window). Only the viewed — in
+  // split view, the focused — gptme session is attributed; non-chat views,
+  // external transcripts (until source identity is wired) and unresolved
+  // navigation (no serverId yet) carry no session marker.
+  const { settings } = useSettings();
+  const [focusedSplitPane, setFocusedSplitPane] = useState<0 | 1>(0);
+  useEffect(() => {
+    // A new split always starts attributed to the left pane.
+    if (!splitIds) setFocusedSplitPane(0);
+  }, [splitIds]);
+  const windowTitle = useMemo(() => {
+    let titleConversation: ConversationSummary | undefined;
+    let fallbackTitle: string | undefined;
+    if (currentSection === 'chat' && !externalParam) {
+      titleConversation = splitIds
+        ? getSelectedConversationSummary(splitIds[focusedSplitPane])
+        : currentConversation;
+    } else if (currentSection === 'tasks' && selectedTask) {
+      fallbackTitle = `Task: ${selectedTask.content.substring(0, 50)}...`;
     }
-    return () => setDocumentTitle();
-  });
+    let session: WindowSessionDescriptor | null = null;
+    if (titleConversation?.serverId) {
+      session = {
+        harness: 'gptme',
+        sessionId: titleConversation.id,
+        serverId: titleConversation.serverId,
+        title: titleConversation.name,
+      };
+    } else if (titleConversation) {
+      // Demo/loading entries are not server sessions: title only, no marker.
+      fallbackTitle = titleConversation.name;
+    }
+    return formatWindowTitle(settings.windowTitleMode ?? 'title', session, fallbackTitle);
+  }, [
+    currentSection,
+    externalParam,
+    splitIds,
+    focusedSplitPane,
+    getSelectedConversationSummary,
+    currentConversation,
+    selectedTask,
+    settings.windowTitleMode,
+  ]);
+  useEffect(() => {
+    void applyWindowTitle(windowTitle);
+  }, [windowTitle]);
+  useEffect(() => () => void applyWindowTitle(APP_TITLE), []);
 
   const leftPanelRef = useRef<ImperativePanelHandle>(null);
   const rightPanelRef = useRef<ImperativePanelHandle>(null);
@@ -571,6 +613,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           vertical={isMobile}
           onNavigateLeft={(id, serverId) => handleNavigatePane(0, id, serverId)}
           onNavigateRight={(id, serverId) => handleNavigatePane(1, id, serverId)}
+          onFocusPane={setFocusedSplitPane}
           onClose={() => {
             const params = new URLSearchParams(searchParams);
             params.delete('split');
