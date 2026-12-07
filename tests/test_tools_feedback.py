@@ -437,6 +437,32 @@ class TestRateLimit:
         assert "already offered" in out
         assert len(asked) == 1 and not posts
 
+    @pytest.mark.parametrize("native", [False, True])
+    @pytest.mark.parametrize("first_answer", ["no", "yes"])
+    def test_explicit_retry_still_requires_fresh_approval(
+        self, native, first_answer, posts, posthog
+    ):
+        asked = answer_elicitation(first_answer)
+        run()
+        list(fb._reset_feedback_limit(None))  # type: ignore[arg-type]
+        if native:
+            out = run(
+                None,
+                {
+                    "title": "patch fails on CRLF files",
+                    "summary": "retry",
+                    "retry": "true",
+                },
+            )
+        else:
+            out = run("retry: true\n" + BLOCK)
+        assert "already offered" not in out
+        assert len(asked) == 2
+        assert len(posts) == (2 if first_answer == "yes" else 0)
+        # Retry bypasses duplicate suppression, never the per-step limit.
+        assert "rate limit" in run("retry: true\n" + BLOCK)
+        assert len(asked) == 2
+
     def test_same_issue_allowed_in_another_conversation(
         self, posts, posthog, monkeypatch
     ):

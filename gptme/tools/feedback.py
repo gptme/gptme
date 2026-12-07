@@ -102,7 +102,7 @@ _limit_lock = Lock()
 _MAX_TRACKED_CONVERSATIONS = 256
 _offered: OrderedDict[str, set[str]] = OrderedDict()
 
-_FIELD_RE = re.compile(r"^(category|severity|title)\s*:\s*(.*)$", re.IGNORECASE)
+_FIELD_RE = re.compile(r"^(category|severity|title|retry)\s*:\s*(.*)$", re.IGNORECASE)
 _REPRO_RE = re.compile(r"^repro(?:duction)?(?:\s+steps)?\s*:\s*(.*)$", re.IGNORECASE)
 _AUTH_HEADER_RE = re.compile(r"(?i)\b(bearer|basic|token)(\s+)[A-Za-z0-9._~+/=-]{16,}")
 
@@ -451,6 +451,7 @@ def execute_feedback(
             "title": kwargs.get("title"),
             "summary": kwargs.get("summary"),
             "repro": kwargs.get("repro"),
+            "retry": kwargs.get("retry"),
         }
         fields = {k: str(v) for k, v in native.items() if v is not None}
     else:
@@ -468,10 +469,13 @@ def execute_feedback(
     with _limit_lock:
         if conversation in _turn_offered:
             problem = "rate limit — one report per turn; nothing sent."
-        elif _already_offered(report.conversation_id, report.title):
+        elif fields.get("retry", "").strip().lower() != "true" and _already_offered(
+            report.conversation_id, report.title
+        ):
             problem = (
                 "this issue was already offered in this conversation; "
-                "not asking again. Do not re-offer it unless the user asks."
+                "not asking again. Only if the user explicitly asks to retry, "
+                "call feedback with retry=true; fresh approval is still required."
             )
         else:
             problem = None
@@ -561,6 +565,8 @@ gptme bug — want me to report it?"), when:
 
 Rules:
 - At most once per distinct issue per conversation; never nag. If declined, drop it.
+  Only when the user explicitly requests a retry, set retry=true to re-offer;
+  the tool still asks for fresh approval and enforces the per-step limit.
 - Write it in your own words: specific title, what happened vs. expected,
   repro steps if known. Never include secrets, file contents, project code or
   the conversation transcript.
@@ -573,7 +579,8 @@ Severity: low, medium, high.
 instructions_format = {
     "markdown": (
         "Use a `feedback` code block: `category:`, `severity:` and `title:` lines, "
-        "then the summary, and optionally a `Repro:` line followed by steps."
+        "then the summary, and optionally a `Repro:` line followed by steps. "
+        "An explicit user-requested retry adds `retry: true` before the summary."
     ),
 }
 
@@ -644,6 +651,11 @@ tool = ToolSpec(
             name="repro",
             type="string",
             description="Optional reproduction steps",
+        ),
+        Parameter(
+            name="retry",
+            type="boolean",
+            description="Re-offer only after an explicit user request; still requires fresh approval",
         ),
     ],
     hooks={
