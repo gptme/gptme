@@ -198,6 +198,8 @@ export function attr_to_html_attr(type) {
  * @property {Any_Renderer} renderer        - {@link Renderer} interface
  * @property {string      } text            - Text to be added to the last token in the next flush
  * @property {string      } pending         - Characters for identifying tokens
+ * @property {string      } previous_char   - Character before pending, retained across writes
+ * @property {string      } underscore_left - Character before the current underscore run
  * @property {Uint32Array } tokens          - Current token and it's parents (a slice of a tree)
  * @property {number      } len             - Number of tokens in types without root
  * @property {number      } token           - Last token in the tree
@@ -229,6 +231,8 @@ export function parser(renderer) {
     renderer: renderer,
     text: '',
     pending: '',
+    previous_char: '',
+    underscore_left: '',
     tokens: tokens,
     len: 0,
     token: DOCUMENT,
@@ -417,6 +421,26 @@ function is_digit(charcode) {
 }
 
 /**
+ * CommonMark underscore delimiter rules. Unlike asterisks, underscores cannot
+ * open or close emphasis inside a word. Symbols count as punctuation too.
+ * @param {string} left
+ * @param {string} right
+ */
+function underscore_flanking(left, right) {
+  const leftWhitespace = !left || /\s/u.test(left);
+  const rightWhitespace = !right || /\s/u.test(right);
+  const leftPunctuation = /[\p{P}\p{S}]/u.test(left);
+  const rightPunctuation = /[\p{P}\p{S}]/u.test(right);
+  const leftFlanking = !rightWhitespace && (!rightPunctuation || leftWhitespace || leftPunctuation);
+  const rightFlanking =
+    !leftWhitespace && (!leftPunctuation || rightWhitespace || rightPunctuation);
+  return {
+    open: leftFlanking && (!rightFlanking || leftPunctuation),
+    close: rightFlanking && (!leftFlanking || rightPunctuation),
+  };
+}
+
+/**
  * Parse and render another chunk of markdown.
  * @param   {Parser} p
  * @param   {string} chunk
@@ -424,6 +448,13 @@ function is_digit(charcode) {
 export function parser_write(p, chunk) {
   for (const char of chunk) {
     const pending_with_char = p.pending + char;
+    // pending holds the lookahead character. Keep its left context even when
+    // add_text flushes at a chunk boundary (p.text may then be empty).
+    const before_pending = /^_+$/.test(p.pending) ? p.underscore_left : p.previous_char;
+    if (char === '_' && !p.pending.endsWith('_')) {
+      p.underscore_left = p.pending.slice(-1) || p.previous_char;
+    }
+    p.previous_char = p.pending.slice(-1) || p.previous_char;
 
     /*
 		Token specific checks
@@ -920,6 +951,28 @@ export function parser_write(p, chunk) {
           italic = ITALIC_UND;
         }
 
+        if (
+          symbol === '_' &&
+          /^_+$/.test(p.pending) &&
+          char !== '_' &&
+          !underscore_flanking(before_pending, char).close
+        ) {
+          if (underscore_flanking(before_pending, char).open) break;
+          p.text += p.pending;
+          p.pending = char;
+          continue;
+        }
+        if (symbol === '_' && p.pending === '_' && char === '_') {
+          p.pending = pending_with_char;
+          continue;
+        }
+        if (symbol === '_' && p.pending === '__' && char !== '_') {
+          add_text(p);
+          end_token(p);
+          p.pending = char;
+          continue;
+        }
+
         if (symbol === p.pending) {
           add_text(p);
           /* **Bold**
@@ -947,6 +1000,17 @@ export function parser_write(p, chunk) {
         if (p.token === ITALIC_UND) {
           symbol = '_';
           strong = STRONG_UND;
+        }
+
+        if (
+          symbol === '_' &&
+          p.pending === '_' &&
+          char !== '_' &&
+          !underscore_flanking(before_pending, char).close
+        ) {
+          p.text += p.pending;
+          p.pending = char;
+          continue;
         }
 
         switch (p.pending) {
@@ -1259,6 +1323,13 @@ export function parser_write(p, chunk) {
         /** @type {Token} */ let strong = STRONG_AST;
         const symbol = p.pending[0];
         if ('_' === symbol) {
+          // Collect the run before classifying it; the left context must stay
+          // the character before the FIRST underscore, not the previous one.
+          if (char === '_' && p.pending.length < 2) {
+            p.pending = pending_with_char;
+            continue;
+          }
+          if (!underscore_flanking(before_pending, char).open) break;
           italic = ITALIC_UND;
           strong = STRONG_UND;
         }
