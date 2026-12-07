@@ -89,6 +89,40 @@ class TestServerElicitHook:
 
 
 @pytest.mark.skipif(not _has_flask, reason="flask not installed (server extra)")
+@pytest.mark.parametrize(
+    "failure", ["timeout", "missing_result", "exception", "cancel"]
+)
+def test_server_failure_is_not_user_cancellation(monkeypatch, failure):
+    from gptme.hooks import server_elicit as se
+    from gptme.server.api_v2_sessions import SessionManager
+
+    def emit(conversation_id, event):
+        if failure == "exception":
+            raise RuntimeError("SSE unavailable")
+        pending = get_pending(event["elicit_id"])
+        assert pending is not None
+        if failure == "cancel":
+            resolve_pending(event["elicit_id"], ElicitationResponse.cancel())
+        elif failure == "missing_result":
+            pending.event.set()
+
+    monkeypatch.setattr(SessionManager, "add_event", emit)
+    monkeypatch.setattr(se, "PENDING_WAIT_TIMEOUT_S", 0)
+    conversation_token = se.current_conversation_id.set("feedback-failure")
+    session_token = se.current_session_id.set("feedback-session")
+    try:
+        response = se.server_elicit_hook(
+            ElicitationRequest(type="confirmation", prompt="Send?")
+        )
+    finally:
+        se.current_session_id.reset(session_token)
+        se.current_conversation_id.reset(conversation_token)
+    assert response is not None and response.cancelled
+    assert response.unavailable == (failure != "cancel")
+    assert not se.list_pending_events("feedback-failure")
+
+
+@pytest.mark.skipif(not _has_flask, reason="flask not installed (server extra)")
 class TestResolveHookElicitation:
     """Test the HTTP-to-hook resolution function."""
 

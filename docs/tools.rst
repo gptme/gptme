@@ -50,6 +50,7 @@ Each tool has its own reference page, listed here by category.
 - :doc:`tools/choice` - Present multiple-choice options to the user
 - :doc:`tools/elicit` - Request structured single-field input from the user
 - :doc:`tools/form` - Present a multi-field form for structured user input
+- :doc:`tools/feedback` - Report a gptme problem to the developers, sent only with the user's approval
 
 ⚡ Advanced Workflows
 ~~~~~~~~~~~~~~~~~~~~~
@@ -101,6 +102,7 @@ Each tool has its own reference page, listed here by category.
    tools/choice
    tools/elicit
    tools/form
+   tools/feedback
    tools/tmux
    tools/subagent
    tools/complete

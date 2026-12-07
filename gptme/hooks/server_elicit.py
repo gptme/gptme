@@ -236,14 +236,14 @@ def server_elicit_hook(
         # Wait for resolution (with timeout to prevent infinite blocking)
         if not pending.event.wait(timeout=PENDING_WAIT_TIMEOUT_S):
             logger.warning(f"Server elicitation timed out for {elicit_id}")
-            return ElicitationResponse.cancel()
+            return ElicitationResponse(cancelled=True, unavailable=True)
 
         # Get the result
         result = pending.result
 
         if result is None:
             logger.error(f"Pending elicitation resolved but no result: {elicit_id}")
-            return ElicitationResponse.cancel()
+            return ElicitationResponse(cancelled=True, unavailable=True)
 
         logger.debug(f"Server elicitation received for {elicit_id}")
         return result
@@ -255,7 +255,7 @@ def server_elicit_hook(
 
     except Exception as e:
         logger.exception(f"Error in server elicitation hook: {e}")
-        return ElicitationResponse.cancel()
+        return ElicitationResponse(cancelled=True, unavailable=True)
     finally:
         # Also remove requests abandoned by an SSE publication/wait failure.
         remove_pending(elicit_id)
