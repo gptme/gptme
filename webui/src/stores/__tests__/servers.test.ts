@@ -1,5 +1,5 @@
 import { describe, it, expect } from '@jest/globals';
-import type { ServerRegistry } from '@/types/servers';
+import { DEFAULT_SERVER_CONFIG, type ServerRegistry } from '@/types/servers';
 import {
   deriveServerName,
   probeSameOriginServer,
@@ -8,7 +8,21 @@ import {
   migrateCloudPreset,
   migrateTauriOriginPreset,
   retargetPresetLocalToBundledOrigin,
+  addServer,
+  findOrCreateServerByUrl,
+  getConnectedServers,
+  disconnectServer,
+  removeServer,
+  serverRegistry$,
 } from '../servers';
+
+let mockIsEmbeddedMode = false;
+jest.mock('@/utils/viteEnv', () => ({
+  isViteDev: false,
+  get isEmbeddedMode() {
+    return mockIsEmbeddedMode;
+  },
+}));
 
 describe('same-origin discovery', () => {
   const mockFetch = jest.fn();
@@ -370,5 +384,112 @@ describe('migrateTauriOriginPreset', () => {
     migrateTauriOriginPreset(registry);
     expect(registry.servers[0].baseUrl).toBe('http://127.0.0.1:5799');
     expect(registry.servers[1].baseUrl).toBe('tauri://localhost');
+  });
+});
+
+describe('implicit Local preset', () => {
+  const explicit = {
+    name: 'My laptop',
+    baseUrl: 'http://127.0.0.1:5700',
+    authToken: null,
+    useAuthToken: false,
+  };
+
+  beforeEach(() => {
+    serverRegistry$.set({
+      servers: [{ ...DEFAULT_SERVER_CONFIG, id: 'local', createdAt: 0, lastUsedAt: 0 }],
+      activeServerId: 'local',
+      connectedServerIds: ['local'],
+    });
+  });
+  afterEach(() => {
+    mockIsEmbeddedMode = false;
+  });
+
+  it('is claimed when a hosted user adds its URL explicitly', () => {
+    mockIsEmbeddedMode = true;
+    expect(getConnectedServers()).toEqual([]);
+
+    const server = addServer(explicit);
+
+    expect(server).toMatchObject({ id: 'local', name: 'My laptop', isPreset: false });
+    expect(serverRegistry$.get().servers).toEqual([server]);
+    expect(getConnectedServers()).toEqual([server]);
+  });
+
+  it('keeps an explicitly registered Local visible when its old token is cleared', () => {
+    mockIsEmbeddedMode = true;
+    serverRegistry$.servers[0].authToken.set('old');
+
+    const server = findOrCreateServerByUrl(explicit.baseUrl, {
+      authToken: null,
+      useAuthToken: false,
+    });
+
+    expect(server).toMatchObject({ id: 'local', authToken: null, isPreset: false });
+    expect(getConnectedServers()).toEqual([server]);
+  });
+
+  it.each([undefined, { authToken: null, useAuthToken: false }])(
+    'is claimed when explicitly registered by URL (defaults=%p)',
+    (defaults) => {
+      mockIsEmbeddedMode = true;
+
+      const server = findOrCreateServerByUrl(explicit.baseUrl, defaults);
+      const cloud = addServer({ ...explicit, name: 'Cloud', baseUrl: 'https://a.example.com' });
+      serverRegistry$.activeServerId.set(cloud.id);
+      serverRegistry$.connectedServerIds.set(['local', cloud.id]);
+
+      expect(server).toMatchObject({ id: 'local', isPreset: false });
+      expect(getConnectedServers()).toEqual([server, cloud]);
+    }
+  );
+
+  it.each([
+    ['disconnecting', disconnectServer],
+    ['removing', removeServer],
+  ])('is passed over when %s the primary', (_label, drop) => {
+    mockIsEmbeddedMode = true;
+    const cloud = addServer({ ...explicit, name: 'Cloud', baseUrl: 'https://a.example.com' });
+    const other = addServer({ ...explicit, name: 'Other', baseUrl: 'https://b.example.com' });
+    serverRegistry$.connectedServerIds.set(['local', cloud.id, other.id]);
+    serverRegistry$.activeServerId.set(cloud.id);
+
+    drop(cloud.id);
+
+    expect(serverRegistry$.get().activeServerId).toBe(other.id);
+  });
+
+  it('refuses to remove the last listed server in an embed', () => {
+    mockIsEmbeddedMode = true;
+    const cloud = addServer({ ...explicit, name: 'Cloud', baseUrl: 'https://a.example.com' });
+    serverRegistry$.activeServerId.set(cloud.id);
+    serverRegistry$.connectedServerIds.set(['local', cloud.id]);
+    const before = structuredClone(serverRegistry$.get());
+
+    expect(() => removeServer(cloud.id)).toThrow('Cannot remove the last server');
+    expect(serverRegistry$.get()).toEqual(before);
+  });
+
+  it.each([false, true])(
+    'allows removing a server with a listed Local fallback (embedded=%s)',
+    (embedded) => {
+      mockIsEmbeddedMode = embedded;
+      if (embedded) addServer(explicit);
+      const cloud = addServer({ ...explicit, name: 'Cloud', baseUrl: 'https://a.example.com' });
+      serverRegistry$.activeServerId.set(cloud.id);
+      serverRegistry$.connectedServerIds.set(['local', cloud.id]);
+
+      removeServer(cloud.id);
+
+      expect(serverRegistry$.get().activeServerId).toBe('local');
+      expect(serverRegistry$.get().connectedServerIds).toEqual(['local']);
+      expect(serverRegistry$.get().servers).toHaveLength(1);
+    }
+  );
+
+  it('stays a duplicate outside embedded mode', () => {
+    expect(getConnectedServers()).toHaveLength(1);
+    expect(() => addServer(explicit)).toThrow('already exists');
   });
 });

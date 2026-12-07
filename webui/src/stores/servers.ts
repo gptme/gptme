@@ -5,6 +5,7 @@ import {
   type ServerConfig,
   type ServerRegistry,
 } from '@/types/servers';
+import { isImplicitLocalServer } from '@/utils/localServer';
 
 const STORAGE_KEY = 'gptme_servers';
 
@@ -372,11 +373,23 @@ export function setActiveServer(id: string): void {
 
 export function getConnectedServers(): ServerConfig[] {
   const registry = serverRegistry$.get();
-  return registry.servers.filter((s) => registry.connectedServerIds.includes(s.id));
+  return registry.servers.filter(
+    (s) => registry.connectedServerIds.includes(s.id) && !isImplicitLocalServer(s)
+  );
 }
 
 export function isServerConnected(id: string): boolean {
   return serverRegistry$.connectedServerIds.get().includes(id);
+}
+
+/** Who takes over when the primary goes away: a server the user can see, if any. */
+function pickFallbackServerId(ids: string[]): string | undefined {
+  const { servers } = serverRegistry$.get();
+  const visible = ids.find((id) => {
+    const server = servers.find((s) => s.id === id);
+    return server !== undefined && !isImplicitLocalServer(server);
+  });
+  return visible ?? ids[0];
 }
 
 export function connectServer(id: string): void {
@@ -394,9 +407,9 @@ export function disconnectServer(id: string): void {
   }
   // If we disconnected the active server, switch to first remaining connected
   if (registry.activeServerId === id) {
-    const remaining = serverRegistry$.connectedServerIds.get();
-    if (remaining.length > 0) {
-      serverRegistry$.activeServerId.set(remaining[0]);
+    const next = pickFallbackServerId(serverRegistry$.connectedServerIds.get());
+    if (next) {
+      serverRegistry$.activeServerId.set(next);
     }
   }
 }
@@ -409,6 +422,17 @@ export function addServer(
   // Check for duplicate URL
   const normalized = normalizeUrl(config.baseUrl);
   const duplicate = registry.servers.find((s) => normalizeUrl(s.baseUrl) === normalized);
+  if (duplicate && isImplicitLocalServer(duplicate)) {
+    // The user cannot see this entry, so adding its URL claims it as their own.
+    const claimed: ServerConfig = {
+      ...duplicate,
+      ...config,
+      isPreset: false,
+      lastUsedAt: Date.now(),
+    };
+    serverRegistry$.servers[registry.servers.indexOf(duplicate)].set(claimed);
+    return claimed;
+  }
   if (duplicate) {
     throw new Error(`A server with URL "${config.baseUrl}" already exists: "${duplicate.name}"`);
   }
@@ -455,7 +479,8 @@ export function removeServer(id: string): void {
     throw new Error('Cannot remove a pre-configured server');
   }
 
-  if (registry.servers.length <= 1) {
+  // The implicit Local preset is not a usable fallback in a hosted embed.
+  if (registry.servers.filter((s) => !isImplicitLocalServer(s)).length <= 1) {
     throw new Error('Cannot remove the last server');
   }
 
@@ -472,9 +497,9 @@ export function removeServer(id: string): void {
 
   // If we removed the active server, switch to the first remaining one
   if (registry.activeServerId === id) {
-    const remaining = serverRegistry$.servers.get();
-    if (remaining.length > 0) {
-      serverRegistry$.activeServerId.set(remaining[0].id);
+    const next = pickFallbackServerId(serverRegistry$.servers.get().map((s) => s.id));
+    if (next) {
+      serverRegistry$.activeServerId.set(next);
     }
   }
 }
@@ -497,6 +522,10 @@ export function findOrCreateServerByUrl(
   const existing = registry.servers.find((s) => normalizeUrl(s.baseUrl) === normalized);
 
   if (existing) {
+    // A URL fragment is an explicit choice too, even without an auth token.
+    if (isImplicitLocalServer({ ...existing, authToken: defaults?.authToken ?? null })) {
+      updateServer(existing.id, { isPreset: false });
+    }
     // Update auth if provided
     if (defaults?.authToken !== undefined || defaults?.sseToken !== undefined) {
       updateServer(existing.id, {

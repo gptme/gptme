@@ -20,6 +20,7 @@ import {
 } from '@/components/ui/accordion';
 import { Pencil, Trash2, Plus, Plug, Unplug, Copy } from 'lucide-react';
 import { useApi } from '@/contexts/ApiContext';
+import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { useUserSettings } from '@/hooks/useUserSettings';
 import { use$ } from '@legendapp/state/react';
 import {
@@ -32,6 +33,7 @@ import {
 } from '@/stores/servers';
 import { getClientForServer } from '@/stores/serverClients';
 import type { ServerConfig } from '@/types/servers';
+import { isImplicitLocalServer } from '@/utils/localServer';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { ConfigFileEditor } from './ConfigFileEditor';
@@ -81,7 +83,9 @@ const ServerDot: FC<{ serverId: string; className?: string }> = ({ serverId, cla
 export const ServerConfiguration: FC = () => {
   const { connect, switchServer } = useApi();
   const { settings } = useUserSettings();
+  const { isEmbedded } = useEmbeddedContext();
   const registry = use$(serverRegistry$);
+  const visibleServers = registry.servers.filter((s) => !isImplicitLocalServer(s, isEmbedded));
 
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [urlError, setUrlError] = useState<string | null>(null);
@@ -110,7 +114,8 @@ export const ServerConfiguration: FC = () => {
     if (!server) return;
 
     if (isInList) {
-      if (registry.connectedServerIds.length <= 1) {
+      // Count only listed servers: the hidden Local preset is not one to fall back on.
+      if (visibleServers.filter((s) => registry.connectedServerIds.includes(s.id)).length <= 1) {
         toast.error('At least one server must be connected');
         return;
       }
@@ -204,7 +209,13 @@ export const ServerConfiguration: FC = () => {
         });
         toast.success('Server added');
 
-        await switchServer(server.id);
+        // Claiming the hidden Local preset can return the server that is already
+        // primary, which switchServer() treats as nothing to do.
+        if (server.id === serverRegistry$.get().activeServerId) {
+          await connect(undefined, server.id);
+        } else {
+          await switchServer(server.id);
+        }
       }
 
       setEditDialogOpen(false);
@@ -222,14 +233,18 @@ export const ServerConfiguration: FC = () => {
       toast.success('Server removed');
 
       if (wasActive) {
-        const newActive = serverRegistry$.get().servers[0];
-        if (newActive) {
+        const { servers, activeServerId } = serverRegistry$.get();
+        const newActive = servers.find((s) => s.id === activeServerId);
+        if (newActive && !isImplicitLocalServer(newActive, isEmbedded)) {
           try {
-            await connect({
-              baseUrl: newActive.baseUrl,
-              authToken: newActive.authToken,
-              useAuthToken: newActive.useAuthToken,
-            });
+            await connect(
+              {
+                baseUrl: newActive.baseUrl,
+                authToken: newActive.authToken,
+                useAuthToken: newActive.useAuthToken,
+              },
+              newActive.id
+            );
           } catch {
             toast.error(`Failed to connect to "${newActive.name}"`);
           }
@@ -250,7 +265,7 @@ export const ServerConfiguration: FC = () => {
       </div>
 
       <div className="space-y-3">
-        {registry.servers.map((server) => {
+        {visibleServers.map((server) => {
           const isPrimary = server.id === registry.activeServerId;
           const isInList = registry.connectedServerIds.includes(server.id);
 
