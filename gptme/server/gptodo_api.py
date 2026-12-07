@@ -272,7 +272,9 @@ def _serialize(task: Any, universe: Any, store_names: list[str]) -> dict[str, An
             "ready": ready,
             "blocking_reasons": [] if closed else get_blocking_reasons(task, universe),
             "bucket": classify(task.state, ready, waiting),
-            "title": task.metadata.get("title") or None,
+            "title": str(task.metadata["title"])
+            if task.metadata.get("title")
+            else None,
         }
     )
     return data
@@ -371,7 +373,11 @@ def _source_state(ws: WorkspaceTasks) -> str:
         return "error"
     if ws.tasks:
         return "ok"
-    return "error" if any(s.load_errors for s in ws.stores) else "empty"
+    return (
+        "error"
+        if any(s.status != "ok" or s.load_errors for s in ws.stores)
+        else "empty"
+    )
 
 
 # ── API ─────────────────────────────────────────────────────────────

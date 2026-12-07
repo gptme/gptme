@@ -167,6 +167,29 @@ def test_missing_configured_store_is_an_error_not_empty(
     assert data["stores"][0]["status"] == "missing"
 
 
+def test_empty_healthy_store_with_missing_store_is_error(
+    client, tmp_path, plugin_config
+):
+    ws = tmp_path / "ws"
+    (ws / "tasks").mkdir(parents=True)
+    plugin_config["workspaces"] = {
+        str(ws): {"local": str(ws / "tasks"), "central": str(tmp_path / "missing")}
+    }
+    code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(ws))
+    assert code == 200
+    assert data["state"] == "error"
+    assert data["tasks"] == []
+
+
+def test_non_string_title_does_not_break_listing(client, project):
+    _task(project / "tasks", "odd-title", "todo", title="!!set {a: null}")
+    code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(project))
+    assert code == 200
+    assert len(data["tasks"]) == 7
+    task = next(t for t in data["tasks"] if t["id"] == "odd-title")
+    assert isinstance(task["title"], str)
+
+
 def test_released_machine_wait_is_ready(client, project):
     _task(
         project / "tasks", "released", "waiting", wait_kind="machine", wait="2000-01-01"
