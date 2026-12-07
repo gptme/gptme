@@ -250,6 +250,8 @@ export type Parser = {
   high_surrogate: string;
   /** Trailing underscores of a raw URL not yet rendered. */
   url_underscores: number;
+  /** Raw URL or link destination read so far, kept out of pending. */
+  url: string;
   /**
    * - Current token and it's parents (a slice of a tree)
    */

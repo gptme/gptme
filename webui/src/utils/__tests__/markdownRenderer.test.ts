@@ -156,6 +156,38 @@ describe('underscore delimiters', () => {
   );
 });
 
+describe('long URLs', () => {
+  function parseChunked(markdown: string, size: number) {
+    const div = document.createElement('div');
+    const parser = smd.parser(customRenderer(div));
+    for (let i = 0; i < markdown.length; i += size) {
+      smd.parser_write(parser, markdown.slice(i, i + size));
+    }
+    smd.parser_end(parser);
+    return div;
+  }
+
+  it.each([
+    ['raw', (url: string) => `see ${url} end`],
+    ['link', (url: string) => `see [a](${url}) end`],
+    ['emphasized raw', (url: string) => `_see ${url}_ end`],
+  ])('keeps the full %s URL and streams it in linear time', (_kind, wrap) => {
+    // Reading a growing pending string on every character copied the URL each
+    // time: 300k characters took about 15s before, well under a second now.
+    const url = `http://x.com/${'a_'.repeat(150_000)}a`;
+    const start = performance.now();
+    const div = parseChunked(wrap(url), 64);
+    expect(performance.now() - start).toBeLessThan(3000);
+    expect(div.querySelector('a')?.getAttribute('href')).toBe(url);
+  });
+
+  it('streams a link destination one character at a time', () => {
+    const div = parse('[a](http://x.com/a_b) _c_', true);
+    expect(div.querySelector('a')?.getAttribute('href')).toBe('http://x.com/a_b');
+    expect(div.querySelector('em')?.textContent).toBe('c');
+  });
+});
+
 function expectInlineCodeBlock(div: HTMLElement, language: string, codeHtml: string) {
   const label = div.querySelector('.inline-codeblock-label');
   expect(label).not.toBeNull();

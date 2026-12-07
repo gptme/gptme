@@ -202,6 +202,9 @@ export function attr_to_html_attr(type) {
  * @property {string      } underscore_left - Character before the current underscore run
  * @property {string      } high_surrogate  - Incomplete Unicode code point at a write boundary
  * @property {number      } url_underscores - Trailing underscores of a raw URL not yet rendered
+ * @property {string      } url             - Raw URL or link destination read so far. Kept out of
+ *                                            pending: per-character reads of a growing string
+ *                                            copy it each time, so long URLs became quadratic.
  * @property {Uint32Array } tokens          - Current token and it's parents (a slice of a tree)
  * @property {number      } len             - Number of tokens in types without root
  * @property {number      } token           - Last token in the tree
@@ -240,6 +243,7 @@ export function parser(renderer) {
     underscore_left: '',
     high_surrogate: '',
     url_underscores: 0,
+    url: '',
     tokens: tokens,
     len: 0,
     token: DOCUMENT,
@@ -1200,7 +1204,8 @@ export function parser_write(p, chunk) {
         if ('http://' === pending_with_char || 'https://' === pending_with_char) {
           add_text(p);
           add_token(p, RAW_URL);
-          p.pending = pending_with_char;
+          p.url = pending_with_char;
+          p.pending = char;
           p.text = pending_with_char;
         } else if ('http:/'[p.pending.length] === char || 'https:/'[p.pending.length] === char) {
           p.pending = pending_with_char;
@@ -1219,6 +1224,7 @@ export function parser_write(p, chunk) {
           add_text(p);
           if ('(' === char) {
             p.pending = pending_with_char;
+            p.url = '';
           } else {
             end_token(p);
             p.pending = char;
@@ -1232,12 +1238,12 @@ export function parser_write(p, chunk) {
 				*/
           if (')' === char) {
             const type = p.token === LINK ? HREF : SRC;
-            const url = p.pending.slice(2);
-            p.renderer.set_attr(p.renderer.data, type, url);
+            p.renderer.set_attr(p.renderer.data, type, p.url);
+            p.url = '';
             end_token(p);
             consume(p, char);
           } else {
-            p.pending += char;
+            p.url += char;
           }
           continue;
         }
@@ -1260,8 +1266,9 @@ export function parser_write(p, chunk) {
               held.length >= delimiter.length &&
               held.length <= 3 &&
               (held.length !== 3 || delimiter === '__' || p.tokens[p.len - 2] === STRONG_UND) &&
-              underscore_flanking(p.pending.slice(-held.length - 1, -held.length), char).close;
-            const url = closes ? p.pending.slice(0, -held.length) : p.pending;
+              underscore_flanking(p.url.slice(-held.length - 1, -held.length), char).close;
+            const url = closes ? p.url.slice(0, -held.length) : p.url;
+            p.url = '';
             if (!closes) p.text += held;
             p.renderer.set_attr(p.renderer.data, HREF, url);
             add_text(p);
@@ -1280,7 +1287,8 @@ export function parser_write(p, chunk) {
               p.text += '_'.repeat(p.url_underscores) + char;
               p.url_underscores = 0;
             }
-            p.pending = pending_with_char;
+            p.url += char;
+            p.pending = char;
           }
         }
         continue;
