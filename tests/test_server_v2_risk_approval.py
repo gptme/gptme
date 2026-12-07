@@ -4,6 +4,7 @@ import os
 import time
 import unittest.mock
 import uuid
+from contextvars import ContextVar
 from pathlib import Path
 
 import pytest
@@ -303,7 +304,11 @@ def test_queued_call_is_assessed_after_manual_approval(
             time.sleep(0.05)
 
     with (
+        unittest.mock.patch.object(
+            SessionManager, "add_event", wraps=SessionManager.add_event
+        ) as add_event,
         unittest.mock.patch("gptme.server.session_step._stream", mock_stream),
+        unittest.mock.patch("gptme.server.session_step._start_step_thread"),
         unittest.mock.patch(
             "gptme.server.session_step._try_auto_name_and_notify", return_value=None
         ),
@@ -331,7 +336,18 @@ def test_queued_call_is_assessed_after_manual_approval(
                 and not SessionManager.conversation_executing_tools(conversation_id)
             )
         )
-        if not second_runs:
+        if second_runs:
+            approval_events = [
+                call.args[1]
+                for call in add_event.call_args_list
+                if call.args[1].get("type") == "tool_pending"
+                and call.args[1].get("approval_source") == "risk_class"
+            ]
+            assert len(approval_events) == 1
+            assert approval_events[0]["auto_confirm"] is True
+            assert approval_events[0]["risk_class"] == "read-only"
+            assert approval_events[0]["approval_reason"]
+        else:
             time.sleep(0.5)
             assert [(t.auto_confirm, t.approval_source) for t in pending()] == [
                 (False, None)
@@ -341,10 +357,18 @@ def test_queued_call_is_assessed_after_manual_approval(
 @pytest.mark.timeout(20)
 def test_rerun_of_auto_approved_call_does_not_deadlock(client, monkeypatch):
     """Dispatch takes step_lock, so rerun must not hold it while dispatching."""
-    from gptme.server import session_step
+    from gptme.server import api_v2_sessions, session_step
 
     monkeypatch.delenv("GPTME_TOOL_AUTO_APPROVE", raising=False)
     monkeypatch.setattr(session_step, "_start_step_thread", lambda *a, **kw: None)
+    workers = []
+
+    def dispatch(*args, **kwargs):
+        worker = session_step.start_tool_execution(*args, **kwargs)
+        workers.append(worker)
+        return worker
+
+    monkeypatch.setattr(api_v2_sessions, "start_tool_execution", dispatch)
     conversation_id = f"risk-rerun-{uuid.uuid4().hex}"
     url = f"/api/v2/conversations/{conversation_id}"
     created = client.put(url, json={"prompt": "You are a helpful assistant."})
@@ -355,3 +379,118 @@ def test_rerun_of_auto_approved_call_does_not_deadlock(client, monkeypatch):
     )
 
     assert response.status_code == 200, response.get_json()
+    assert len(workers) == 1
+    workers[0].join(10)
+    assert not workers[0].is_alive()
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_rerun_assesses_against_its_execution_directory(
+    client, monkeypatch, tmp_path, outside
+):
+    from types import SimpleNamespace
+
+    from gptme.server import api_v2_sessions
+    from gptme.util import workspace as workspace_context
+
+    monkeypatch.delenv("GPTME_TOOL_AUTO_APPROVE", raising=False)
+    conversation_id = f"risk-rerun-cwd-{uuid.uuid4().hex}"
+    url = f"/api/v2/conversations/{conversation_id}"
+    created = client.put(url, json={"prompt": "You are a helpful assistant."})
+    session_id = created.get_json()["session_id"]
+    chat = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
+    cwd = tmp_path if outside else chat.workspace
+    # The worker copies this context, binds the conversation workspace, and
+    # inherits any shell cwd. The request itself has no workspace bound yet.
+    shell_context: ContextVar[SimpleNamespace] = ContextVar("test_shell")
+    shell_context.set(SimpleNamespace(_cwd=str(cwd)))
+    monkeypatch.setattr(workspace_context, "_shell_var", shell_context)
+    monkeypatch.setattr(workspace_context, "_workspace_cwd", ContextVar("test_cwd"))
+    client.post(url, json={"role": "assistant", "content": "```shell\nls\n```"})
+    started = []
+    events = []
+    monkeypatch.setattr(
+        api_v2_sessions, "start_tool_execution", lambda *a, **kw: started.append(a)
+    )
+    monkeypatch.setattr(
+        api_v2_sessions.SessionManager,
+        "add_event",
+        classmethod(lambda cls, cid, event: events.append(dict(event))),
+    )
+
+    response = client.post(f"{url}/rerun", json={"session_id": session_id})
+
+    assert response.status_code == 200, response.get_json()
+    pending = [event for event in events if event["type"] == "tool_pending"]
+    assert len(pending) == 1
+    assert pending[0]["auto_confirm"] is (not outside)
+    assert bool(started) is (not outside)
+
+
+@pytest.mark.parametrize("initially_auto", [False, True])
+def test_queued_risk_approval_change_is_published(
+    client, monkeypatch, tmp_path, initially_auto
+):
+    """The fast suite covers both granting and withdrawing a queued approval."""
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.server import session_step
+    from gptme.server.session_models import SessionManager, ToolExecution
+    from gptme.util import workspace as workspace_context
+
+    monkeypatch.delenv("GPTME_TOOL_AUTO_APPROVE", raising=False)
+    conversation_id = f"risk-chain-{uuid.uuid4().hex}"
+    created = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "Test"}
+    )
+    session = SessionManager.get_session(created.get_json()["session_id"])
+    assert session is not None
+    chat = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
+    monkeypatch.setattr(
+        workspace_context, "_shell_var", ContextVar("test_shell", default=None)
+    )
+    monkeypatch.setattr(workspace_context, "_workspace_cwd", ContextVar("test_cwd"))
+    calls = [shell("touch marker"), shell("ls")]
+    assistant = Message(
+        "assistant", "\n\n".join(c.to_output("markdown") for c in calls)
+    )
+    LogManager.load(conversation_id, lock=False).append(assistant)
+    for i, call in enumerate(calls):
+        session.pending_tools[str(i)] = ToolExecution(
+            tool_id=str(i),
+            tooluse=call,
+            workspace=chat.workspace,
+            auto_confirm=i == 0 or initially_auto,
+            approval_source="risk_class" if i == 1 and initially_auto else None,
+            assistant_msg_timestamp=assistant.timestamp,
+        )
+    executed = []
+    events = []
+
+    def execute(tooluse, *args, **kwargs):
+        executed.append(tooluse.content)
+        if initially_auto:
+            # Equivalent to an approved cd outside the workspace: the queued
+            # call must be demoted, and the client must see the new prompt.
+            workspace_context.set_workspace_cwd(str(tmp_path))
+        return [Message("system", "done")]
+
+    monkeypatch.setattr(ToolUse, "execute", execute)
+    monkeypatch.setattr(session_step, "_start_step_thread", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        SessionManager,
+        "add_event",
+        classmethod(lambda cls, cid, event: events.append(dict(event))),
+    )
+    worker = session_step.start_tool_execution(
+        conversation_id, session, "0", None, "local/test", chat
+    )
+    worker.join(10)
+    assert not worker.is_alive()
+
+    assert executed == (["touch marker"] if initially_auto else ["touch marker", "ls"])
+    pending = [event for event in events if event["type"] == "tool_pending"]
+    assert len(pending) == 1
+    assert pending[0]["tool_id"] == "1"
+    assert pending[0]["auto_confirm"] is (not initially_auto)
+    assert pending[0]["approval_source"] == (None if initially_auto else "risk_class")

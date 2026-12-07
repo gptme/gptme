@@ -3134,8 +3134,9 @@ def start_tool_execution(
                                 )
                                 texec.risk_class = risk.risk_class if risk else None
                                 texec.approval_reason = risk.reason if risk else None
-                                if was_auto and not risk:
-                                    # Clients saw it as approved: ask them now.
+                                if was_auto != texec.auto_confirm:
+                                    # Keep clients in sync when approval is
+                                    # either granted or withdrawn after a call.
                                     SessionManager.add_event(
                                         conversation_id,
                                         {

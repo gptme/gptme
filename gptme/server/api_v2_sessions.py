@@ -26,6 +26,7 @@ from ..hooks.server_elicit import list_pending_events as list_pending_elicitatio
 from ..llm.models import get_default_model, get_model
 from ..logmanager import LogManager
 from ..message import Message
+from ..util.workspace import current_workspace, set_workspace_cwd
 from .api_v2_common import (
     EventType,
     _conversation_config_response,
@@ -1361,6 +1362,9 @@ def api_conversation_rerun(conversation_id: str):
     config.chat = chat_config
     set_config(config)
     init_tools(chat_config.tools)
+    # Match the worker's path resolution before assessing relative tool paths.
+    # Fresh request contexts use the workspace; an inherited shell keeps its cd.
+    set_workspace_cwd(str(chat_config.workspace))
 
     # Hold the conversation lock from the guard through pending-tool
     # registration and execution scheduling, so a concurrent /step (or another
@@ -1451,7 +1455,9 @@ def api_conversation_rerun(conversation_id: str):
                 tool_id = str(uuid.uuid4())
                 turn_auto = session.auto_confirm_count > 0
                 risk = (
-                    assess_tool_risk(tooluse, chat_config.workspace)
+                    assess_tool_risk(
+                        tooluse, chat_config.workspace, cwd=current_workspace()
+                    )
                     if batch_auto and not (turn_auto or policy_auto)
                     else None
                 )
