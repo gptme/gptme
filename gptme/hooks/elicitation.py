@@ -199,7 +199,8 @@ def cli_elicit(request: ElicitationRequest) -> ElicitationResponse:
         if request.type == "confirmation":
             return _cli_confirmation(request)
         if request.type == "form":
-            return _cli_form(request)
+            # Already displayed above, including when an empty form falls back.
+            return _cli_form(replace(request, description=None))
         # Default: free-form text
         return _cli_text(request)
     except (KeyboardInterrupt, EOFError):
