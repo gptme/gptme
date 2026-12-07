@@ -935,7 +935,10 @@ def test_scan_reports_exhausted_path_budget(mode, monkeypatch):
 
     from gptme.server.external_sessions import ExternalSessionProvider
 
+    reads = []
+
     def transcript(path):
+        reads.append(str(path))
         return {
             "trajectory_path": str(path),
             "session_id": str(path),
@@ -966,6 +969,8 @@ def test_scan_reports_exhausted_path_budget(mode, monkeypatch):
     items = provider.list_sessions(limit=1000)
     assert len(items) == 1000
     assert items.truncated is True
+    assert len(reads) == 3000
+    assert "/synthetic/3000" not in reads
 
 
 @pytest.mark.parametrize("mode", ["python", "cli"])
