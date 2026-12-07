@@ -1502,6 +1502,25 @@ def test_v2_external_sessions_scan_failure(client: FlaskClient, monkeypatch):
     assert data["error"]["message"] == "gptme-sessions discover failed"
 
 
+@pytest.mark.parametrize(
+    ("path", "method"),
+    [
+        ("/api/v2/external-sessions", "get"),
+        ("/api/v2/external-sessions/{external_session_id}", "get"),
+        ("/api/v2/external-sessions/{external_session_id}/steer", "post"),
+    ],
+)
+def test_external_session_scan_failed_500_is_documented(
+    client: FlaskClient, path: str, method: str
+):
+    """Every route returning the object-valued scan_failed 500 declares that schema."""
+    spec = client.get("/api/docs/openapi.json").get_json()
+    responses = spec["paths"][path][method]["responses"]
+    assert "500" in responses, f"{method.upper()} {path} omits its scan_failed 500"
+    schema = responses["500"]["content"]["application/json"]["schema"]
+    assert schema["$ref"].endswith("/ExternalSessionErrorResponse")
+
+
 def test_v2_external_sessions_genuinely_empty(client: FlaskClient, monkeypatch):
     """A working provider with no history still returns 200 with []."""
 
