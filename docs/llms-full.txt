@@ -9600,6 +9600,30 @@ How it connects
   sign in to :doc:`gptme.ai <cloud>`, or connect to your own ``gptme-server`` by
   entering its URL and auth token.
 
+Window title and activity tracking
+----------------------------------
+
+**Settings → Content → Window title** controls what the window title (the native
+window on desktop, the tab title in a browser) shows about the open session:
+
+- **App name only:** ``gptme``.
+- **Session title** (default): ``gptme - <title>``.
+- **Session ID only:** ``gptme [gptme-session:v1 harness=gptme id=<id> server=<server>]``.
+- **Session ID and title:** the marker, then the title.
+
+Activity trackers such as `ActivityWatch <https://activitywatch.net/>`__ record
+window titles, so a session ID lets them attribute focused time to a session
+without depending on the title, which can be renamed or reused. Choose a mode
+without the title if the title is private.
+
+The marker format is versioned (``gptme-session:v1``). It holds space-separated
+``key=value`` fields: ``harness``, the full session ``id``, and ``server``, the
+local ID of the connected server. Values are percent-encoded, so they never
+contain spaces, ``=``, brackets or control characters. The marker comes before
+the title, so truncating a long title never cuts it off. Parse fields by key.
+Only the viewed session is marked: in split view, the focused pane. Task,
+agent and other non-session views carry no marker.
+
 Since it's the same web UI, see :doc:`webui` for what it can do, :doc:`server` for
 running one yourself, and :doc:`providers` for setting up model access.
 
@@ -21731,7 +21755,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 321,193 source lines · 459,982 test lines · generated 2026-12-07T04:23:36+00:00
+Profile: **monorepo** · 321,476 source lines · 460,226 test lines · generated 2026-12-07T04:47:56+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21786,14 +21810,14 @@ Counts exclude prose and configuration files.
 |---|---:|---:|---:|---|
 | Core | 117,994 | 11,191 | 9% | 2026-12-07 |
 | Tools | 62,305 | 0 | 0% | 2026-12-07 |
-| Web UI | 51,616 | 46,262 | 47% | 2026-12-07 |
+| Web UI | 51,899 | 46,506 | 47% | 2026-12-07 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
 | Server | 23,481 | 0 | 0% | 2026-12-05 |
 | LLM | 16,863 | 0 | 0% | 2026-12-06 |
 | scripts | 9,166 | 0 | 0% | 2026-12-02 |
 | site | 3,238 | 130 | 4% | 2026-12-01 |
-| Desktop | 3,232 | 267 | 8% | 2026-12-01 |
-| docs | 475 | 0 | 0% | 2026-12-06 |
+| Desktop | 3,232 | 267 | 8% | 2026-12-07 |
+| docs | 475 | 0 | 0% | 2026-12-07 |
 | .github | 88 | 0 | 0% | 2026-12-05 |
 | Tests | 0 | 401,979 | 100% | 2026-12-07 |
 
@@ -21808,7 +21832,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | 84df971f93 | 321,193 | 459,982 | `gptme/tui/app.py` (5,905) |
+| 2026-W50 | df844551aa | 321,476 | 460,226 | `gptme/tui/app.py` (5,905) |
 
 
    :parser: myst_parser.parsers.docutils_

@@ -649,6 +649,7 @@
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#install">Install</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#how-it-connects">How it connects</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#window-title-and-activity-tracking">Window title and activity tracking</a></li>
 </ul>
             </nav>
         </div>
@@ -687,6 +688,28 @@ protected by a bearer token shared only with the app window.</p></li>
 sign in to <a class="reference internal" href="cloud.html"><span class="doc">gptme.ai</span></a>, or connect to your own <code class="docutils literal notranslate"><span class="pre">gptme-server</span></code> by
 entering its URL and auth token.</p></li>
 </ul>
+</section>
+<section id="window-title-and-activity-tracking">
+<h2>Window title and activity tracking<a class="headerlink" href="#window-title-and-activity-tracking" title="Link to this heading">#</a></h2>
+<p><strong>Settings → Content → Window title</strong> controls what the window title (the native
+window on desktop, the tab title in a browser) shows about the open session:</p>
+<ul class="simple">
+<li><p><strong>App name only:</strong> <code class="docutils literal notranslate"><span class="pre">gptme</span></code>.</p></li>
+<li><p><strong>Session title</strong> (default): <code class="docutils literal notranslate"><span class="pre">gptme</span> <span class="pre">-</span> <span class="pre">&lt;title&gt;</span></code>.</p></li>
+<li><p><strong>Session ID only:</strong> <code class="docutils literal notranslate"><span class="pre">gptme</span> <span class="pre">[gptme-session:v1</span> <span class="pre">harness=gptme</span> <span class="pre">id=&lt;id&gt;</span> <span class="pre">server=&lt;server&gt;]</span></code>.</p></li>
+<li><p><strong>Session ID and title:</strong> the marker, then the title.</p></li>
+</ul>
+<p>Activity trackers such as <a class="reference external" href="https://activitywatch.net/">ActivityWatch</a> record
+window titles, so a session ID lets them attribute focused time to a session
+without depending on the title, which can be renamed or reused. Choose a mode
+without the title if the title is private.</p>
+<p>The marker format is versioned (<code class="docutils literal notranslate"><span class="pre">gptme-session:v1</span></code>). It holds space-separated
+<code class="docutils literal notranslate"><span class="pre">key=value</span></code> fields: <code class="docutils literal notranslate"><span class="pre">harness</span></code>, the full session <code class="docutils literal notranslate"><span class="pre">id</span></code>, and <code class="docutils literal notranslate"><span class="pre">server</span></code>, the
+local ID of the connected server. Values are percent-encoded, so they never
+contain spaces, <code class="docutils literal notranslate"><span class="pre">=</span></code>, brackets or control characters. The marker comes before
+the title, so truncating a long title never cuts it off. Parse fields by key.
+Only the viewed session is marked: in split view, the focused pane. Task,
+agent and other non-session views carry no marker.</p>
 <p>Since it’s the same web UI, see <a class="reference internal" href="webui.html"><span class="doc">Web</span></a> for what it can do, <a class="reference internal" href="server.html"><span class="doc">Server</span></a> for
 running one yourself, and <a class="reference internal" href="providers.html"><span class="doc">Providers</span></a> for setting up model access.</p>
 <p>To build the app yourself, see
@@ -743,6 +766,7 @@ running one yourself, and <a class="reference internal" href="providers.html"><s
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#install">Install</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#how-it-connects">How it connects</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#window-title-and-activity-tracking">Window title and activity tracking</a></li>
 </ul>
   </nav></div>
 
