@@ -102,6 +102,9 @@ def test_effective_endpoint_does_not_initialize_or_discover(
     assert data["tools"] == []
     assert data["observed_at"] is None
     assert data["conversation_id"] == "palette-chat"
+    from gptme.server.tools_api import ConversationToolsResponse
+
+    assert ConversationToolsResponse.model_validate(data).state == "not_initialized"
 
 
 def test_endpoint_snapshot_isolation_staleness_and_refresh(
@@ -129,6 +132,10 @@ def test_endpoint_snapshot_isolation_staleness_and_refresh(
     assert response.get_json()["state"] == "last_generation"
     assert response.get_json()["tools"][0]["native_name"] == native_tool_name(spec.name)
     assert "config_revision" not in response.get_json()
+    from gptme.server.tools_api import ConversationToolsResponse
+
+    observed = ConversationToolsResponse.model_validate(response.get_json())
+    assert observed.tools[0].model_exposed
     before = deepcopy(snapshot)
     # Request-thread tools must never overwrite the worker's observation.
     set_tools([])
@@ -137,6 +144,15 @@ def test_endpoint_snapshot_isolation_staleness_and_refresh(
         == before["tools"]
     )
     assert snapshot == before
+
+    # Auto-naming and sampling changes must not invalidate tool observations.
+    (palette_logdir / "config.toml").write_text(
+        '[chat]\nname = "Auto-named chat"\ntemperature = 0.5\ntools = ["shell"]\n'
+    )
+    assert (
+        client.get("/api/v2/conversations/palette-chat/tools").get_json()["state"]
+        == "last_generation"
+    )
 
     other = palette_logdir.parent / "other-chat"
     other.mkdir()
@@ -162,6 +178,26 @@ def test_endpoint_snapshot_isolation_staleness_and_refresh(
     )
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "[chat]\ntools = []\n",
+        '[chat]\ntools = ["shell"]\ntool_format = "xml"\n',
+        '[chat]\ntools = ["shell"]\nmodel = "other"\n',
+        '[chat]\ntools = ["shell"]\nworkspace = "/other"\n',
+        '[chat]\ntools = ["shell"]\nagent = "/other"\n',
+        '[chat]\ntools = ["shell"]\n[env]\nOPTIONAL_SERVICE = "new"\n',
+        '[chat]\ntools = ["shell"]\n[mcp]\nenabled = false\n',
+    ],
+)
+def test_revision_detects_tool_affecting_changes(palette_logdir, change):
+    from gptme.server.tool_palette import config_revision
+
+    before = config_revision(palette_logdir)
+    (palette_logdir / "config.toml").write_text(change)
+    assert config_revision(palette_logdir) != before
+
+
 @pytest.mark.parametrize(("path", "status"), [("missing", 404), ("..", 400)])
 def test_palette_validates_conversation(client, palette_logdir, path, status):
     assert client.get(f"/api/v2/conversations/{path}/tools").status_code == status
@@ -177,7 +213,14 @@ def test_palette_requires_auth(client, monkeypatch):
 
 @pytest.mark.parametrize(
     ("server_allowlist", "expected"),
-    [(None, []), ([], []), (["goldfish.*"], ["goldfish.search_memory"])],
+    [
+        (None, []),
+        ([], []),
+        (["goldfish.search_memory"], ["goldfish.search_memory"]),
+        (["goldfish.*"], []),
+        (["*"], []),
+        (["hint:read-only"], []),
+    ],
 )
 def test_mcp_defaults_respect_explicit_server_selection(
     client, monkeypatch, server_allowlist, expected
@@ -186,7 +229,11 @@ def test_mcp_defaults_respect_explicit_server_selection(
     from gptme.tools import _set_available_tools_cache
 
     mcp = ToolSpec(
-        name="goldfish.search_memory", desc="Search", execute=execute, is_mcp=True
+        name="goldfish.search_memory",
+        desc="Search",
+        execute=execute,
+        is_mcp=True,
+        hints=frozenset({"read-only"}),
     )
     _set_available_tools_cache([mcp])
     client.application.config["SERVER_TOOL_ALLOWLIST"] = server_allowlist
@@ -227,6 +274,11 @@ def test_generation_publishes_actual_selected_tools(
     _set_available_tools_cache([mcp])
     passed: list[str] = []
 
+    def auto_name(*args, **kwargs):
+        saved = ChatConfig.load_or_create(logdir, ChatConfig())
+        saved.name = "Auto-named after generation"
+        saved.save()
+
     def provider(messages, model, tools, **kwargs):
         passed.extend(tool.name for tool in tools)
         assert session.tool_palette is not None
@@ -246,7 +298,9 @@ def test_generation_publishes_actual_selected_tools(
             "gptme.server.session_step.prepare_messages",
             return_value=[Message("user", "test")],
         ),
-        patch("gptme.server.session_step._try_auto_name_and_notify"),
+        patch(
+            "gptme.server.session_step._try_auto_name_and_notify", side_effect=auto_name
+        ),
         patch("gptme.llm.models.set_default_model"),
         patch("gptme.model_attestation.record_runtime_selection"),
     ):

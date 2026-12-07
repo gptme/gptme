@@ -49,12 +49,15 @@ provider-safe native alias. Markdown/XML tool formats can use loaded tools witho
 sending native callable schemas.
 
 Before the first generation, or after a server restart, the palette is unknown.
-Configuration changes mark the previous snapshot stale until another generation
-runs. Refresh, reconnect, and periodic updates pick up new observations; a snapshot
+Tool-affecting saved configuration changes mark the previous snapshot stale until
+another generation runs; naming and sampling edits do not. Refresh, reconnect,
+and periodic updates pick up new observations; a snapshot
 is never a live connection or trust check. The panel does not enable tools, connect
 MCP servers, or change approval policy. On restricted servers, an explicit server
-``--tools`` selection including MCP tools supplies the defaults for new chats;
-unrestricted defaults still exclude MCP tools unless selected for the chat.
+``--tools`` selection supplies the defaults for new chats. MCP tools must be named
+individually in that list: presets, globs and hints do not opt MCP tools into
+new-chat defaults. Unrestricted defaults still exclude MCP tools unless selected
+for the chat.
 
 Running it
 ----------

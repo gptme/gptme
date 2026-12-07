@@ -6,10 +6,13 @@ than initializing a second toolchain (which could connect MCP servers on GET).
 """
 
 import hashlib
+import json
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+import tomlkit
 
 from ..dirs import get_logs_dir
 from ..tools import (
@@ -24,11 +27,27 @@ from .tools_api import _serialize_tool
 
 
 def config_revision(logdir: Path) -> str:
-    """Fingerprint saved selection/config without retaining prompts or secrets."""
+    """Fingerprint tool-affecting saved config, ignoring naming and sampling.
+
+    Read only the saved TOML: loading ChatConfig here could create a workspace
+    or resolve inherited configuration. Keep environment/MCP values hashed,
+    never in the response. Model changes can change native tool support.
+    """
     try:
-        content = (logdir / "config.toml").read_bytes()
+        config = tomlkit.loads((logdir / "config.toml").read_text()).unwrap()
     except FileNotFoundError:
-        content = b""
+        config = {}
+    chat = config.get("chat", {})
+    selection = {
+        "chat": {
+            key: chat[key]
+            for key in ("tools", "tool_format", "model", "workspace", "agent")
+            if key in chat
+        },
+        "env": config.get("env", {}),
+        "mcp": config.get("mcp", {}),
+    }
+    content = json.dumps(selection, sort_keys=True, default=str).encode()
     return hashlib.sha256(content).hexdigest()
 
 
