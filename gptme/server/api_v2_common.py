@@ -132,14 +132,18 @@ def _tools_unset(tools: list[str] | None) -> bool:
 def _default_conversation_tools() -> list[str]:
     """Tool names a new conversation gets when the client doesn't pick any.
 
-    Honors the server's ``--tools`` allowlist (``SERVER_TOOL_ALLOWLIST``);
+    Honors the server's explicit ``--tools`` selection, including MCP tools;
     without one, every available non-MCP tool. File-path entries from the
     allowlist are kept verbatim (get_toolchain() skips them).
     """
     from ..tools import get_toolchain
 
     allowlist = _server_tool_allowlist()
-    names = [t.name for t in get_toolchain(allowlist, strict=False) if not t.is_mcp]
+    names = [
+        t.name
+        for t in get_toolchain(allowlist, strict=False)
+        if allowlist is not None or not t.is_mcp
+    ]
     if allowlist:
         names += [a for a in allowlist if _is_tool_file_entry(a) and a not in names]
     return names

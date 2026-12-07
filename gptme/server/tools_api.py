@@ -270,6 +270,31 @@ def list_tools():
         return server_error(e)
 
 
+@tools_api.route("/api/v2/conversations/<conversation_id>/tools")
+@require_auth
+def effective_tools(conversation_id: str):
+    """Report the last worker-observed palette, not server-wide discovery.
+
+    This is an observation of the last generation, not a promise about the next
+    request. Unknown/cold state is explicit. Never initialize tools on this GET.
+    """
+    from .api_v2_common import _validate_conversation_id
+    from .tool_palette import conversation_tool_palette
+
+    if error := _validate_conversation_id(conversation_id):
+        return error
+    try:
+        data = conversation_tool_palette(conversation_id)
+        if data is None:
+            return flask.jsonify({"error": "Conversation not found"}), 404
+        response = flask.jsonify(data)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except Exception as exc:
+        logger.exception("Error reading conversation tool palette")
+        return server_error(exc)
+
+
 _MAX_REGEX_LEN = 200
 
 
