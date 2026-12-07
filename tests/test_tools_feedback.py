@@ -289,6 +289,13 @@ class TestPostHogSink:
         assert not posts
         assert not local_copies(tmp_path)
 
+    def test_cancel_is_a_decline_not_a_missing_channel(self, posts, posthog):
+        asked = answer_elicitation(None)
+        out = run()
+        assert len(asked) == 1 and not posts
+        assert "declined" in out
+        assert "github.com" not in out
+
     def test_no_one_to_ask_sends_nothing(self, posts, posthog, monkeypatch):
         # No elicitation hook and no terminal: elicit() cancels.
         monkeypatch.setattr("sys.stdin.isatty", lambda: False)
