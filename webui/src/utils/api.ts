@@ -1327,10 +1327,12 @@ export class ApiClient {
         message = error instanceof Error ? error.message : String(error);
       }
 
+      // Connection probes run on every page load; a missing local server is
+      // routine and the UI already surfaces it, so don't log it as an error.
       if (isNetwork || isAbort) {
-        console.error('[ApiClient] Connection check failed:', message);
+        console.warn('[ApiClient] Connection check failed:', message);
       } else {
-        console.error('[ApiClient] Connection check failed:', error);
+        console.warn('[ApiClient] Connection check failed:', error);
       }
       if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
       this.isConnected$.set(false);
