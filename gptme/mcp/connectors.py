@@ -69,7 +69,7 @@ class SecretInput:
             return self._checked(self.template)
         values: dict[str, str] = {}
         for variable, prompt in self.prompts.items():
-            value = ask(prompt).strip()
+            value = ask(prompt)
             if not value:
                 if prompt.required:
                     raise ConnectorError(f"{prompt.label}: a value is required")
@@ -208,7 +208,11 @@ def _input_for(kind: str, spec: dict[str, Any], plan: ConnectorPlan) -> None:
         getattr(plan, kind)[name] = template
         return
     # Optional plain settings keep the server's own default.
-    if not required and not secret:
+    if (
+        not required
+        and not secret
+        and not any(definition(v).get("isSecret") for v in variables)
+    ):
         return
     if not variables:
         template, variables = "{value}", ["value"]

@@ -1566,6 +1566,8 @@ def add_mcp_server(server: dict[str, Any], *, enable: bool) -> Path:
         servers = mcp.get("servers")
         if servers is not None and not isinstance(servers, list):
             raise ValueError("Cannot add MCP server: 'mcp.servers' is not a list")
+        if servers and any(s.get("name") == server["name"] for s in servers):
+            raise ValueError(f"A server named {server['name']!r} already exists")
         if isinstance(servers, AoT) or (
             not servers and not isinstance(mcp, InlineTable)
         ):

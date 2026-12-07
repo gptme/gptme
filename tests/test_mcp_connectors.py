@@ -242,6 +242,48 @@ def test_add_refuses_a_taken_name(home, connections):
     assert len(servers(home)) == 1
 
 
+def test_add_rechecks_name_before_touching_credentials(home, connections, monkeypatch):
+    from gptme.config.user import add_mcp_server
+    from gptme.mcp.connectors import secret_destination
+
+    entry = {"name": "example", "url": "https://first.example/mcp", "enabled": True}
+
+    def another_add(prompt):
+        add_mcp_server(entry, enable=True)
+        set_stored_mcp_secrets(
+            "example", secret_destination(entry), {"Authorization": "first"}, {}
+        )
+        return "second"
+
+    monkeypatch.setattr("gptme.cli.cmd_mcp._ask", another_add)
+    result = run(
+        "add",
+        "--from-url",
+        "https://example.com/mcp",
+        "--header",
+        "Authorization",
+        input="y\n",
+    )
+
+    assert result.exit_code == 1
+    assert "already exists" in result.output
+    assert servers(home) == [entry]
+    stored = get_stored_mcp_secrets("example")
+    assert stored is not None
+    assert stored[1] == {"Authorization": "first"}
+    assert not connections
+
+
+def test_config_writer_refuses_duplicate_name(home):
+    from gptme.config.user import add_mcp_server
+
+    entry = {"name": "example", "url": "https://example.com/mcp"}
+    add_mcp_server(entry, enable=True)
+    with pytest.raises(ValueError, match="already exists"):
+        add_mcp_server(entry, enable=True)
+    assert servers(home) == [entry]
+
+
 def test_failed_test_keeps_the_server(home, monkeypatch):
     async def fail(self, *args, **kwargs):
         raise ConnectionError("unreachable")
@@ -354,6 +396,36 @@ def test_variable_secrecy_overrides_field_default(
     _input_for("headers", spec, plan)
 
     assert plan.inputs[0].prompts["token"].secret is expected
+
+
+def test_optional_secret_variable_is_offered():
+    from gptme.mcp.connectors import ConnectorPlan, _input_for
+
+    plan = ConnectorPlan(name="test")
+    _input_for(
+        "headers",
+        {
+            "name": "Authorization",
+            "value": "Bearer {token}",
+            "isSecret": False,
+            "variables": {"token": {"isSecret": True}},
+        },
+        plan,
+    )
+    assert len(plan.inputs) == 1
+    assert plan.inputs[0].prompts["token"].secret is True
+    assert plan.inputs[0].resolve(lambda _: "") is None
+    assert plan.inputs[0].resolve(lambda _: "key") == "Bearer key"
+
+
+def test_secret_input_preserves_password_spaces():
+    from gptme.mcp.connectors import ConnectorPlan, _input_for
+
+    plan = ConnectorPlan(name="test")
+    _input_for(
+        "env", {"name": "DB_PASSWORD", "isSecret": True, "isRequired": True}, plan
+    )
+    assert plan.inputs[0].resolve(lambda _: " pass ") == " pass "
 
 
 def test_add_enables_mcp_disabled_in_config_local(home, connections):

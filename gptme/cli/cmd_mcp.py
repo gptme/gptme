@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 import click
 
 from ..config import Config, MCPServerConfig
+from ..config import user as user_config
 from ..config.user import add_mcp_server, remove_mcp_server
 from ..credentials import delete_stored_mcp_secrets, set_stored_mcp_secrets
 from ..mcp.client import MCPClient
@@ -456,18 +457,24 @@ def mcp_add(
         )
 
     entry = plan.config_entry()
-    # also clears anything left over from an earlier server of this name
-    delete_stored_mcp_secrets(name)
-    if any(secrets.values()):
-        stored_in = set_stored_mcp_secrets(
-            name, secret_destination(entry), secrets["headers"], secrets["env"]
-        )
-        click.echo(f"🔑 Secrets stored in {path_with_tilde(stored_in)}")
-    try:
-        written = add_mcp_server(entry, enable=enable)
-    except BaseException:
+    # Serialize the name check, credentials and config save together. A second
+    # add may have finished while this one was waiting for the person's input.
+    with user_config._config_write_lock(user_config.config_path):
+        current = user_config.load_user_config().mcp
+        if current and any(s.name == name for s in current.servers):
+            raise click.ClickException(f"A server named {name!r} already exists")
+        # also clears anything left over from an earlier server of this name
         delete_stored_mcp_secrets(name)
-        raise
+        if any(secrets.values()):
+            stored_in = set_stored_mcp_secrets(
+                name, secret_destination(entry), secrets["headers"], secrets["env"]
+            )
+            click.echo(f"🔑 Secrets stored in {path_with_tilde(stored_in)}")
+        try:
+            written = add_mcp_server(entry, enable=enable)
+        except BaseException:
+            delete_stored_mcp_secrets(name)
+            raise
     click.echo(f"✅ Added {name!r} to {path_with_tilde(written)}")
 
     config = Config.from_workspace(Path.cwd())
