@@ -24,7 +24,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
-from typing import Literal, cast, get_args
+from typing import TYPE_CHECKING, Literal, cast, get_args
 
 import flask
 import tomlkit
@@ -119,7 +119,12 @@ from .api_v2_common import (
 )
 from .api_v2_sessions import SessionManager, sessions_api
 from .auth import require_auth
-from .external_sessions import get_external_session_provider
+from .external_sessions import (
+    CLIExternalSessionProvider,
+    SessionScan,
+    get_external_session_provider,
+    get_external_session_provider_status,
+)
 from .metrics import record_cache_result, update_conversation_metrics
 from .openapi_docs import (
     API_VERSION,
@@ -165,6 +170,9 @@ from .openapi_docs import (
     api_doc,
     api_doc_simple,
 )
+
+if TYPE_CHECKING:
+    from .session_catalog import ExternalScanCache, ExternalSessionInput
 
 logger = logging.getLogger(__name__)
 
@@ -1552,10 +1560,200 @@ def api_external_sessions():
         return flask.jsonify({"error": "days must be a positive integer"}), 400
     days = min(days, 365)
 
-    sessions = [
-        item.to_dict() for item in provider.list_sessions(limit=limit, days=days)
-    ]
+    try:
+        sessions = [
+            item.to_dict() for item in provider.list_sessions(limit=limit, days=days)
+        ]
+    except RuntimeError:
+        return flask.jsonify({"error": "external session discovery failed"}), 503
     return flask.jsonify({"sessions": sessions})
+
+
+_SESSION_CATALOG_EXTERNAL_CAP = 1000
+_session_catalog_scan_cache: "ExternalScanCache[ExternalSessionInput] | None" = None
+_session_catalog_scan_cache_lock = threading.Lock()
+
+
+def _get_session_catalog_scan_cache() -> "ExternalScanCache[ExternalSessionInput]":
+    """Process-wide external scan cache for the session catalog (lazy)."""
+    global _session_catalog_scan_cache
+    with _session_catalog_scan_cache_lock:
+        if _session_catalog_scan_cache is None:
+            from .session_catalog import ExternalScanCache as _Cache
+
+            _session_catalog_scan_cache = _Cache()
+        return _session_catalog_scan_cache
+
+
+@v2_api.route("/api/v2/session-catalog")
+@require_auth
+@api_doc_simple(
+    tags=["external-sessions"],
+    parameters=[
+        {"name": n, "in": "query", "schema": {"type": "string"}, "description": d}
+        for n, d in [
+            ("workspace", "Canonical workspace path, or 'unknown'"),
+            ("agent", "Agent name or path, or 'unknown'"),
+            ("harness", "Harness id (gptme, claude-code, codex, agy, ...)"),
+            ("kind", "'native' or 'external'"),
+        ]
+    ]
+    + [
+        {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 50}},
+        {"name": "offset", "in": "query", "schema": {"type": "integer", "default": 0}},
+        {"name": "days", "in": "query", "schema": {"type": "integer", "default": 30}},
+    ],
+)
+def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
+    """Unified catalog of native and external sessions.
+
+    One row per session across harnesses, with independent agent and workspace
+    attribution (each with provenance), server-side filters, pagination and
+    inventory counts (``total``/``facets``) that do not depend on loaded pages.
+    ``providers`` distinguishes an unavailable or failing external provider
+    from a genuinely empty history; its ``scan`` object reports whether the
+    external scan came from the server's cache and how old it is (stale scans
+    are served while one background refresh runs). Contract:
+    ``gptme/server/session_catalog.py``.
+    """
+    from .session_catalog import (
+        AttributionConfig,
+        CatalogFilters,
+        ExternalSessionInput,
+        NativeSessionInput,
+        RuntimeState,
+        build_catalog,
+        query_catalog,
+    )
+
+    try:
+        limit = int(request.args.get("limit", 50))
+        offset = int(request.args.get("offset", 0))
+        days = int(request.args.get("days", 30))
+    except (ValueError, TypeError):
+        return flask.jsonify({"error": "limit, offset and days must be integers"}), 400
+    if limit <= 0 or offset < 0 or days <= 0:
+        return flask.jsonify(
+            {"error": "limit and days must be positive; offset non-negative"}
+        ), 400
+    limit = min(limit, 500)
+    days = min(days, 365)
+    cutoff = datetime.now(tz=timezone.utc).timestamp() - days * 86400
+
+    native: list[NativeSessionInput] = []
+    # Newest first, so stop at the first conversation older than the window.
+    for conv in get_user_conversations(detail=False):
+        if conv.modified < cutoff:
+            break
+        native.append(
+            NativeSessionInput(
+                id=conv.id,
+                name=conv.name,
+                workspace=conv.workspace,
+                agent_name=conv.agent_name,
+                agent_path=conv.agent_path,
+                model=conv.model,
+                created=conv.created,
+                modified=conv.modified,
+            )
+        )
+
+    live_states: dict[str, RuntimeState] = {}
+    for _sid, session in SessionManager.get_all_sessions():
+        conv_id = session.conversation_id
+        if not conv_id:
+            continue
+        if session.generating or session._executing_tools:
+            live_states[conv_id] = "running"
+        else:
+            live_states.setdefault(conv_id, "idle")
+    # Commands can reserve a stored conversation without a live session.
+    for native_session in native:
+        if SessionManager.command_is_active(native_session.id):
+            live_states[native_session.id] = "running"
+
+    external: list[ExternalSessionInput] = []
+    provider = get_external_session_provider()
+    if provider is None:
+        provider_info = {
+            **get_external_session_provider_status().to_dict(),
+            "truncated": False,
+            "scan": None,
+        }
+    else:
+        mode = "cli" if isinstance(provider, CLIExternalSessionProvider) else "python"
+        provider_info = {
+            "name": "gptme-sessions",
+            "status": "available",
+            "mode": mode,
+            "reason": None,
+            "truncated": False,
+            "scan": None,
+        }
+        cap = _SESSION_CATALOG_EXTERNAL_CAP
+
+        def scan() -> list[ExternalSessionInput]:
+            items = provider.list_sessions(limit=cap, days=days)
+            result: SessionScan[ExternalSessionInput] = SessionScan()
+            result.errors = list(getattr(items, "errors", []))
+            result.truncated = getattr(items, "truncated", False)
+            result.extend(
+                ExternalSessionInput(
+                    id=item.id,
+                    session_id=item.session_id,
+                    harness=item.harness,
+                    session_name=item.session_name,
+                    project=item.project,
+                    model=item.model,
+                    started_at=item.started_at,
+                    last_activity=item.last_activity,
+                )
+                for item in items
+            )
+            return result
+
+        try:
+            # The scan is the slow part (minutes on busy hosts): serve it from
+            # a single-flight stale-while-revalidate cache, and say how fresh.
+            scanned, freshness = _get_session_catalog_scan_cache().get(
+                provider, days, scan
+            )
+            external.extend(scanned)
+            provider_info["scan"] = freshness
+            errors = list(freshness.get("errors", []))
+            if freshness.get("refresh_error"):
+                errors.append(freshness["refresh_error"])
+            if errors:
+                provider_info["status"] = "error"
+                provider_info["reason"] = "; ".join(errors)
+            # Either item or path budgets make counts lower bounds.
+            provider_info["truncated"] = freshness["truncated"]
+        except Exception as e:
+            logger.warning("External session discovery failed", exc_info=True)
+            provider_info = {
+                **provider_info,
+                "status": "error",
+                "reason": type(e).__name__,
+            }
+
+    rows = build_catalog(
+        native,
+        external,
+        attribution=AttributionConfig.from_config(),
+        live_states=live_states,
+    )
+    filters = CatalogFilters(
+        workspace=request.args.get("workspace") or None,
+        agent=request.args.get("agent") or None,
+        harness=request.args.get("harness") or None,
+        kind=request.args.get("kind") or None,
+    )
+    result = query_catalog(rows, filters, offset=offset, limit=limit)
+    result["providers"] = [provider_info]
+    for row in result["sessions"]:
+        if row["route"]["kind"] == "external":
+            row["route"]["days"] = days
+    return flask.jsonify(result)
 
 
 @v2_api.route("/api/v2/external-sessions/<string:external_session_id>")
@@ -1593,7 +1791,10 @@ def api_external_session(external_session_id: str):
     if provider is None:
         return flask.jsonify({"error": "external session provider unavailable"}), 503
 
-    session = provider.get_session(external_session_id, days=days)
+    try:
+        session = provider.get_session(external_session_id, days=days)
+    except RuntimeError:
+        return flask.jsonify({"error": "external session discovery failed"}), 503
     if session is None:
         return flask.jsonify(
             {"error": f"External session not found: {external_session_id}"}
@@ -1664,7 +1865,10 @@ def api_steer_external_session(external_session_id: str):
     if provider is None:
         return flask.jsonify({"error": "external session provider unavailable"}), 503
 
-    session = provider.get_session(external_session_id, days=days)
+    try:
+        session = provider.get_session(external_session_id, days=days)
+    except RuntimeError:
+        return flask.jsonify({"error": "external session discovery failed"}), 503
     if session is None:
         return flask.jsonify(
             {"error": f"External session not found: {external_session_id}"}
