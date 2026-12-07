@@ -301,6 +301,14 @@ class ExternalSessionProvider:
         return None
 
 
+# Discovery parses every recent transcript header. On hosts with thousands of
+# sessions it takes minutes even for a 1-day window (148s measured,
+# gptme/gptme#5726). It runs once per catalog cache window, so allow it the
+# same order of time the in-process provider takes, while still bounding a
+# hung CLI.
+_CLI_DISCOVER_TIMEOUT_SECONDS = 600
+
+
 class CLIExternalSessionProvider:
     """Fallback provider that shells out to the ``gptme-sessions`` CLI.
 
@@ -364,7 +372,10 @@ class CLIExternalSessionProvider:
 
     def _discover_paths(self, days: int) -> list[dict]:
         """Discover sessions via CLI, returning raw session dicts with path+harness."""
-        output = self._run_cli(["discover", "--since", f"{days}d", "--json"])
+        output = self._run_cli(
+            ["discover", "--since", f"{days}d", "--json"],
+            timeout=_CLI_DISCOVER_TIMEOUT_SECONDS,
+        )
         if not output:
             raise RuntimeError("gptme-sessions discovery failed or returned no output")
         try:
