@@ -57,7 +57,6 @@ _provider_context_lease: tuple[str | None] | None = None
 _provider_context_retired = False
 logger = logging.getLogger(__name__)
 _inline_data_image = re.compile(r"!\[[^\]]*\]\(data:image[^)]*\)")
-_OPEN_PAGE_HEADERS = {"Accept": "text/markdown, text/plain, text/html;q=0.9, */*;q=0.8"}
 
 
 def _is_cdp_connection() -> bool:
@@ -934,7 +933,6 @@ def _open_page(browser: Browser, url: str) -> str:
         _drop_current_page_handle()
         try:
             _current_page = _new_page_in_context(ctx)
-            _current_page.set_extra_http_headers(_OPEN_PAGE_HEADERS)
         except Exception as e:
             _cleanup_failed_page()
             raise RuntimeError(f"Failed to navigate to {url}: {e}") from e
@@ -943,11 +941,9 @@ def _open_page(browser: Browser, url: str) -> str:
 
     # First open, or after explicit close/reset/state replacement.
     _close_current_page()
-    managed = _create_page(
-        browser,
-        **get_context_options(),
-        extra_http_headers=_OPEN_PAGE_HEADERS,
-    )
+    # No global Accept override: page-driven requests (e.g. EventSource) keep
+    # their native headers. Markdown preference is only for one-shot read_url().
+    managed = _create_page(browser, **get_context_options())
     # Store page/context for interactive use; don't auto-close via ManagedPage
     _current_page = managed.page
     _current_context = managed._owned_context

@@ -141,3 +141,34 @@ def test_one_shot_page_does_not_share_interactive_context(
     assert browser.new_context.call_count == 2
     assert pw._current_page is page
     managed.close()
+
+
+def test_fresh_interactive_page_sets_no_global_accept(
+    interactive: tuple[MagicMock, MagicMock],
+) -> None:
+    """Interactive pages keep native request headers so EventSource gets its Accept."""
+    browser, page = interactive
+    pw._open_page(browser, "https://example.com/events")
+
+    browser.new_context.assert_called_once_with()
+    page.set_extra_http_headers.assert_not_called()
+
+
+def test_recovered_interactive_tab_sets_no_global_accept(
+    interactive: tuple[MagicMock, MagicMock],
+) -> None:
+    """A replacement tab in a live interactive context also keeps native headers."""
+    browser, page = interactive
+    pw._open_page(browser, "https://example.com/login")
+    context = browser.new_context.return_value
+    page.is_closed.return_value = True
+    recovered = MagicMock()
+    recovered.is_closed.return_value = False
+    recovered.url = "https://example.com/events"
+    context.new_page.return_value = recovered
+
+    pw._open_page(browser, "https://example.com/events")
+
+    assert pw._current_page is recovered
+    recovered.set_extra_http_headers.assert_not_called()
+    recovered.goto.assert_called_once()
