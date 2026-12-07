@@ -38,6 +38,23 @@ def set_version(repo: Path, version: str) -> None:
     git(repo, "add", "pyproject.toml")
 
 
+LOCK = """version = 1
+
+[[package]]
+name = "gitpython"
+version = "3.1.45"
+
+[[package]]
+name = "gptme"
+version = "0.35.1"
+source = { editable = "." }
+
+[[package]]
+name = "gptme-rag"
+version = "0.35.1"
+"""
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     """master stuck at 0.35.1 while releases are tagged on bump commits off it,
@@ -52,6 +69,8 @@ def repo(tmp_path: Path) -> Path:
     (repo / "scripts").mkdir()
     shutil.copy(SCRIPT, repo / "scripts" / SCRIPT.name)
     git(repo, "add", "scripts")
+    (repo / "uv.lock").write_text(LOCK)
+    git(repo, "add", "uv.lock")
     set_version(repo, "0.35.1")
     git(repo, "commit", "-m", "initial")
     git(repo, "tag", "v0.35.1")
@@ -91,6 +110,10 @@ def test_master_build_gets_dev_version_of_its_commit(repo: Path) -> None:
     expected = f"0.39.1.dev20261207+g{sha}"
     assert result.stdout.strip() == expected
     assert pyproject_version(repo) == expected
+    # Only the root package entry of the lock follows, as `uv lock` would.
+    assert (repo / "uv.lock").read_text() == LOCK.replace(
+        'name = "gptme"\nversion = "0.35.1"', f'name = "gptme"\nversion = "{expected}"'
+    )
 
 
 def test_dry_run_leaves_pyproject_alone(repo: Path) -> None:
@@ -98,6 +121,7 @@ def test_dry_run_leaves_pyproject_alone(repo: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip().startswith("0.39.1.dev20261207+g")
     assert pyproject_version(repo) == "0.35.1"
+    assert (repo / "uv.lock").read_text() == LOCK
 
 
 def test_release_tag_checkout_is_left_as_is(repo: Path) -> None:
@@ -126,4 +150,14 @@ def test_build_workflow_stamps_before_building(build_step: str) -> None:
     workflow = WORKFLOW.read_text()
     target = workflow.index(build_step)
     checkout = workflow.rindex("- uses: actions/checkout@", 0, target)
-    assert "./scripts/stamp_dev_version.sh" in workflow[checkout:target]
+    step = workflow[checkout:target]
+    assert "./scripts/stamp_dev_version.sh" in step
+    # Rebuilds of release tags (some predate the script) must not stamp.
+    assert "if: inputs.tag == '' && !startsWith(github.ref, 'refs/tags/')" in step
+
+
+def test_script_changes_trigger_both_build_jobs() -> None:
+    filters = WORKFLOW.read_text().split("filters: |", 1)[1].split("\n  build-", 1)[0]
+    packaging, docker = filters.split("docker:", 1)
+    assert "'scripts/stamp_dev_version.sh'" in packaging
+    assert "'scripts/stamp_dev_version.sh'" in docker

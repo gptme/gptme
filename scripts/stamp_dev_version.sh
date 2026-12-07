@@ -7,8 +7,9 @@
 # and binaries built from master then report that stale version in
 # `gptme --version`, the server API and the A2A agent card.
 #
-# Non-release builds run this before building. It sets the version that a dev
-# release cut from this commit would get, plus the commit:
+# Non-release builds run this before building. It sets the version (in
+# pyproject.toml and the root entry of uv.lock) that a dev release cut from this
+# commit would get, plus the commit:
 #
 #   <last stable X.Y.(Z+1)>.dev<commit date, UTC YYYYMMDD>+g<short sha>
 #
@@ -57,5 +58,15 @@ if [ "$DRY_RUN" = "false" ]; then
     # Portable in-place sed (BSD and GNU), as in bump_version.sh.
     sed -i.bak "s/^version = \".*\"/version = \"${VERSION}\"/" pyproject.toml
     rm pyproject.toml.bak
+    # Keep the lock's root package entry in step (what `uv lock` would write),
+    # so a later `uv run` without --frozen does not see a stale lock and
+    # re-resolve dependencies over the network.
+    if [ -f uv.lock ]; then
+        awk -v v="$VERSION" '
+            prev == "name = \"gptme\"" && /^version = / { $0 = "version = \"" v "\"" }
+            { print; prev = $0 }
+        ' uv.lock > uv.lock.tmp
+        mv uv.lock.tmp uv.lock
+    fi
 fi
 echo "$VERSION"
