@@ -1021,6 +1021,16 @@ _PIPE_REASON = (
     "Piping to shell interpreters or script execution is blocked. This pattern "
     "can execute arbitrary code and is a security risk."
 )
+# The bare reason gave no alternative, so agents retried the same pipe. Name the
+# safe shapes: they all keep the piped text out of the program slot.
+_PIPE_WORKAROUND = (
+    "Instead, save the output to a file and run the interpreter on that file "
+    "(`curl -s URL -o /tmp/out.json` then `python3 script.py /tmp/out.json`), "
+    "pipe into a script file (`... | python3 script.py`), or use `jq` for JSON. "
+    "An inline `-c`/`-e` program is accepted only when it fits on one line; "
+    "write a longer program to a file first."
+)
+_INTERPRETER_PIPE_REASON = f"{_PIPE_REASON}\n\n{_PIPE_WORKAROUND}"
 
 
 @dataclass(frozen=True)
@@ -1228,7 +1238,7 @@ def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
         if _is_in_quoted_region(match.start(), safe_regions):
             continue
         if not _interpreter_gets_program(match.group("interp"), cmd[match.end() :]):
-            return True, _PIPE_REASON, match.group(0)
+            return True, _INTERPRETER_PIPE_REASON, match.group(0)
 
     return False, None, None
 
