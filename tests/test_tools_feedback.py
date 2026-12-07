@@ -149,7 +149,9 @@ class TestDraft:
         report = fb.build_report({"title": "t", "summary": "s"})
         assert isinstance(report, fb.FeedbackReport)
         assert report.environment["instance_id"] == "inst-42"
-        assert report.environment["gptme_version"]
+        from gptme.__version__ import __version__
+
+        assert report.environment["gptme_version"] == __version__
         assert report.environment["os"]
         assert report.conversation_id == "conv-1"
 
@@ -183,6 +185,15 @@ class TestDraft:
         assert "~/project/x.py" in text
         # Prose that only looks like a secret name stays readable.
         assert "max_tokens: 1024" in text
+
+    def test_version_after_submodule_import(self, monkeypatch):
+        import gptme
+        import gptme.__version__ as version_module
+
+        monkeypatch.setattr(gptme, "__version__", version_module)
+        report = fb.build_report({"title": "t", "summary": "s"})
+        assert isinstance(report, fb.FeedbackReport)
+        assert report.environment["gptme_version"] == version_module.__version__
 
     def test_length_limits(self):
         report = fb.build_report(

@@ -196,7 +196,7 @@ def _conversation_id() -> str | None:
 
 
 def _environment() -> dict[str, str]:
-    from .. import __version__
+    from ..__version__ import __version__
 
     env = {
         "gptme_version": str(__version__),
