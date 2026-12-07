@@ -34,11 +34,13 @@ def _task(directory: Path, name: str, state: str, body: str = "", **meta) -> Pat
     return path
 
 
-def _snapshot(root: Path) -> dict[str, tuple[bytes, int]]:
+def _snapshot(root: Path) -> dict[str, tuple[bytes | None, int]]:
     return {
-        str(p.relative_to(root)): (p.read_bytes(), p.stat().st_mtime_ns)
+        str(p.relative_to(root)): (
+            p.read_bytes() if p.is_file() else None,
+            p.stat().st_mtime_ns,
+        )
         for p in sorted(root.rglob("*"))
-        if p.is_file()
     }
 
 
@@ -314,7 +316,34 @@ def test_symlinked_workspace_is_canonicalized(client, tmp_path, plugin_config):
     assert [t["key"] for t in data["tasks"]] == ["s:t"]
 
 
+def test_canonical_workspace_collision_warns(client, tmp_path, plugin_config, caplog):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    first = tmp_path / "first-store"
+    second = tmp_path / "second-store"
+    _task(first, "first", "todo")
+    _task(second, "second", "todo")
+    plugin_config["workspaces"] = {
+        str(real): {"first": str(first)},
+        str(link): {"second": str(second)},
+    }
+
+    code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(real))
+    assert code == 200
+    assert [t["key"] for t in data["tasks"]] == ["second:second"]
+    assert "Duplicate canonical gptodo workspace" in caplog.text
+    assert str(real.resolve()) in caplog.text
+
+
 # ── read-only guarantee ─────────────────────────────────────────────
+
+
+def test_snapshot_detects_empty_directory_creation(tmp_path):
+    before = _snapshot(tmp_path)
+    (tmp_path / "unexpected-empty-directory").mkdir()
+    assert _snapshot(tmp_path) != before
 
 
 def test_reads_do_not_mutate_or_create_files(client, project, tmp_path, plugin_config):
@@ -326,9 +355,16 @@ def test_reads_do_not_mutate_or_create_files(client, project, tmp_path, plugin_c
     plugin_config["workspaces"][str(other)] = {"central": str(central)}
 
     before = _snapshot(tmp_path)
-    _get(client, "/api/v2/gptodo/status")
+    code, _ = _get(client, "/api/v2/gptodo/status")
+    assert code == 200
     for ws in (project, other):
-        _, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(ws))
+        code, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(ws))
+        assert code == 200
+        assert data["tasks"]
         for task in data["tasks"]:
-            _get(client, "/api/v2/gptodo/task", workspace=str(ws), key=task["key"])
+            code, detail = _get(
+                client, "/api/v2/gptodo/task", workspace=str(ws), key=task["key"]
+            )
+            assert code == 200
+            assert detail["body"]
     assert _snapshot(tmp_path) == before

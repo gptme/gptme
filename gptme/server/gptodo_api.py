@@ -14,7 +14,9 @@ stores and task-only workspaces (no sessions) are discoverable::
     bob = "~/bob/tasks"            # a central agent store, read as an overlay
 
 A workspace without an explicit mapping falls back to its own ``tasks/``
-directory when one exists. Nothing is inferred from agent identity.
+directory when one exists. Nothing is inferred from agent identity. Workspace
+selection is not a filesystem sandbox: authenticated clients may select any
+workspace readable by the server process, including unconfigured workspaces.
 
 Availability is reported separately from results, so the UI can tell
 "gptodo not installed" / "no store configured" / "store unreadable" apart from
@@ -105,7 +107,15 @@ def configured_workspaces() -> dict[str, list[tuple[str, Path]]]:
                 logger.warning("gptodo store %r needs a directory path", name)
                 continue
             parsed.append((name, Path(directory).expanduser()))
-        result[canonical_workspace(workspace)] = parsed
+        key = canonical_workspace(workspace)
+        if key in result:
+            logger.warning(
+                "Duplicate canonical gptodo workspace %r from %r; "
+                "replacing the earlier store mapping",
+                key,
+                workspace,
+            )
+        result[key] = parsed
     return result
 
 
@@ -385,8 +395,11 @@ def api_gptodo_tasks():
 def api_gptodo_task():
     """Details of one task: ``?workspace=<path>&key=<store>:<id>``.
 
-    Only tasks loaded from the workspace's configured stores can be addressed,
-    so this cannot be used to read arbitrary files.
+    The key selects a loaded task, never an arbitrary file path. The workspace
+    is caller-selected and may use either configured stores or its own tasks/
+    directory; this lookup does not restrict filesystem access to an allowlist
+    of workspaces. Authentication and the server process's permissions remain
+    the access boundary.
     """
     available, reason = gptodo_availability()
     if not available:
