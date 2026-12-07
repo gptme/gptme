@@ -1502,6 +1502,33 @@ def test_v2_external_sessions_scan_failure(client: FlaskClient, monkeypatch):
     assert data["error"]["message"] == "gptme-sessions discover failed"
 
 
+@pytest.mark.parametrize(
+    ("path", "method", "schema_name"),
+    [
+        ("/api/v2/external-sessions", "get", "ExternalSessionErrorResponse"),
+        (
+            "/api/v2/external-sessions/{external_session_id}",
+            "get",
+            "ExternalSessionErrorResponse",
+        ),
+        (
+            "/api/v2/external-sessions/{external_session_id}/steer",
+            "post",
+            "ExternalSessionSteerErrorResponse",
+        ),
+    ],
+)
+def test_external_session_scan_failed_500_is_documented(
+    client: FlaskClient, path: str, method: str, schema_name: str
+):
+    """Every route returning the object-valued scan_failed 500 declares that schema."""
+    spec = client.get("/api/docs/openapi.json").get_json()
+    responses = spec["paths"][path][method]["responses"]
+    assert "500" in responses, f"{method.upper()} {path} omits its scan_failed 500"
+    schema = responses["500"]["content"]["application/json"]["schema"]
+    assert schema["$ref"].endswith(f"/{schema_name}")
+
+
 def test_v2_external_sessions_genuinely_empty(client: FlaskClient, monkeypatch):
     """A working provider with no history still returns 200 with []."""
 
@@ -1583,6 +1610,57 @@ def test_v2_steer_external_session_ok(client: FlaskClient, fake_steerable_provid
     assert data is not None
     assert data["status"] == "ok"
     assert fake_steerable_provider.steered_messages == ["hello from user"]
+
+
+@pytest.mark.parametrize("failure", ["scan_failed", "missing_path", "steer_exception"])
+def test_v2_steer_external_session_500_matches_openapi(
+    client: FlaskClient, fake_steerable_provider, monkeypatch, failure: str
+):
+    """The declared 500 contract accepts every steering failure response."""
+    from jsonschema import Draft7Validator
+
+    from gptme.server.external_sessions import ExternalSessionScanError
+
+    session = fake_steerable_provider.get_session("abc123")
+    assert session is not None
+    expected_error: dict[str, str] | str
+    if failure == "scan_failed":
+
+        def fail_scan(*args, **kwargs) -> None:
+            raise ExternalSessionScanError("discovery failed")
+
+        monkeypatch.setattr(fake_steerable_provider, "get_session", fail_scan)
+        expected_error = {
+            "code": "scan_failed",
+            "message": "discovery failed",
+            "hint": "Check the server logs for gptme-sessions errors, then retry.",
+        }
+    elif failure == "missing_path":
+        del session["transcript"]["trajectory_path"]
+        monkeypatch.setattr(
+            fake_steerable_provider, "get_session", lambda *args, **kwargs: session
+        )
+        expected_error = "session has no trajectory_path"
+    else:
+
+        def fail_steer(*args, **kwargs) -> None:
+            raise RuntimeError("injection failed")
+
+        monkeypatch.setattr(fake_steerable_provider, "steer_session", fail_steer)
+        expected_error = "steer_session error: injection failed"
+
+    response = client.post(
+        "/api/v2/external-sessions/abc123/steer", json={"message": "hi"}
+    )
+    assert response.status_code == 500
+    assert response.get_json() == {"error": expected_error}
+    spec = client.get("/api/docs/openapi.json").get_json()
+    schema = spec["paths"]["/api/v2/external-sessions/{external_session_id}/steer"][
+        "post"
+    ]["responses"]["500"]["content"]["application/json"]["schema"]
+    Draft7Validator({**schema, "components": spec["components"]}).validate(
+        response.get_json()
+    )
 
 
 def test_v2_steer_external_session_missing_message(

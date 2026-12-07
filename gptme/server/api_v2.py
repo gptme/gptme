@@ -152,6 +152,7 @@ from .openapi_docs import (
     ExternalSessionErrorResponse,
     ExternalSessionListResponse,
     ExternalSessionResponse,
+    ExternalSessionSteerErrorResponse,
     ExternalSessionSteerResponse,
     MessageCreateRequest,
     SessionResponse,
@@ -1812,7 +1813,12 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
 @v2_api.route("/api/v2/external-sessions/<string:external_session_id>")
 @require_auth
 @api_doc_simple(
-    responses={200: ExternalSessionResponse, 404: ErrorResponse, 503: ErrorResponse},
+    responses={
+        200: ExternalSessionResponse,
+        404: ErrorResponse,
+        500: ExternalSessionErrorResponse,
+        503: ErrorResponse,
+    },
     tags=["external-sessions"],
     parameters=[
         {
@@ -1865,6 +1871,7 @@ def api_external_session(external_session_id: str):
         400: ErrorResponse,
         404: ErrorResponse,
         422: ErrorResponse,
+        500: ExternalSessionSteerErrorResponse,
         501: ErrorResponse,
         503: ErrorResponse,
     },

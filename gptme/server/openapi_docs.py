@@ -546,6 +546,12 @@ class ExternalSessionResponse(BaseModel):
     )
 
 
+class ExternalSessionSteerErrorResponse(BaseModel):
+    """Steering can fail during discovery or with a legacy string-valued error."""
+
+    error: ExternalSessionErrorDetail | str
+
+
 class ExternalSessionSteerResponse(BaseModel):
     """Response for a successful steer_inject operation."""
 
