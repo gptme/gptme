@@ -366,4 +366,79 @@ test.describe('Tool Confirmation Flow (InlineToolConfirmation)', () => {
       session_id: SESSION_ID,
     });
   });
+
+  /**
+   * 1.4 — "Accept for this session" saves the conversation policy, then runs
+   * this tool (gptme/gptme#5695). It must not use the transient auto counter.
+   */
+  test('1.4: Accept for this session saves policy then confirms', async ({ page }) => {
+    await setupMocks(page, CONV_ID);
+
+    const calls: string[] = [];
+    const cors = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'POST, PUT, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    };
+    await page.route(`**/api/v2/conversations/${CONV_ID}/approval-policy`, async (route) => {
+      if (route.request().method() === 'OPTIONS') {
+        return route.fulfill({ status: 204, headers: cors });
+      }
+      calls.push(`policy:${JSON.parse(route.request().postData() ?? '{}').policy}`);
+      return route.fulfill({ json: { status: 'ok' }, headers: cors });
+    });
+    await page.route(`**/api/v2/conversations/${CONV_ID}/tool/confirm`, async (route) => {
+      if (route.request().method() === 'OPTIONS') {
+        return route.fulfill({ status: 204, headers: cors });
+      }
+      calls.push(`confirm:${JSON.parse(route.request().postData() ?? '{}').action}`);
+      return route.fulfill({ json: { status: 'ok' }, headers: cors });
+    });
+
+    await page.goto(`/chat/${CONV_ID}`);
+    const sessionBtn = page.getByRole('button', { name: /accept for this session/i });
+    await expect(sessionBtn).toBeVisible({ timeout: TOOL_CONFIRM_TIMEOUT });
+    await expect(page.getByRole('button', { name: /accept this turn/i })).toBeVisible();
+
+    await sessionBtn.click();
+    await expect
+      .poll(() => calls, { timeout: TOOL_CONFIRM_TIMEOUT })
+      .toEqual(['policy:session', 'confirm:confirm']);
+  });
+
+  /**
+   * 1.5 — while the saved policy is active, an indicator offers Ask again,
+   * which revokes it on the server.
+   */
+  test('1.5: active session policy shows Ask again, which revokes', async ({ page }) => {
+    await setupMocks(page, CONV_ID);
+    await page.route(`**/api/v2/conversations/${CONV_ID}/config`, (route) =>
+      route.fulfill({
+        json: {
+          chat: { model: 'mock/echo', stream: true, approval_policy: 'session' },
+          env: {},
+          mcp: {},
+        },
+      })
+    );
+    const policies: string[] = [];
+    const cors = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'PUT, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    };
+    await page.route(`**/api/v2/conversations/${CONV_ID}/approval-policy`, async (route) => {
+      if (route.request().method() === 'OPTIONS') {
+        return route.fulfill({ status: 204, headers: cors });
+      }
+      policies.push(JSON.parse(route.request().postData() ?? '{}').policy);
+      return route.fulfill({ json: { status: 'ok' }, headers: cors });
+    });
+
+    await page.goto(`/chat/${CONV_ID}`);
+    const indicator = page.getByTestId('approval-policy-indicator');
+    await expect(indicator).toBeVisible({ timeout: TOOL_CONFIRM_TIMEOUT });
+    await indicator.getByRole('button', { name: /ask again/i }).click();
+    await expect.poll(() => policies, { timeout: TOOL_CONFIRM_TIMEOUT }).toEqual(['ask']);
+  });
 });
