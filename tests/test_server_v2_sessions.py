@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 # Skip if flask not installed
 pytest.importorskip(
@@ -3201,6 +3202,66 @@ class TestRerunEndpoint:
             json={"session_id": conv["session_id"]},
         )
         assert response.status_code == 404
+
+    @pytest.mark.slow
+    @pytest.mark.timeout(20)
+    def test_rerun_initializes_tools_in_fresh_request_thread(
+        self, server_thread: int, auth_headers: dict[str, str]
+    ):
+        """Rerun parses tool blocks in a live server's request thread.
+
+        Loaded tools live in ContextVars, so a live server handles this request
+        on a thread that has none loaded. The rerun handler must initialize the
+        conversation's allowlist before parsing, like /step does.
+        """
+        conversation_id = f"test-rerun-tools-{uuid.uuid4().hex[:8]}"
+        url = f"http://localhost:{server_thread}/api/v2/conversations/{conversation_id}"
+
+        created = requests.put(
+            url,
+            headers=auth_headers,
+            json={
+                "prompt": "You are an AI assistant for testing.",
+                "config": {
+                    "chat": {
+                        "tools": ["shell"],
+                        "tool_format": "markdown",
+                        "workspace": "@log",
+                    }
+                },
+            },
+            timeout=5,
+        )
+        assert created.status_code == 200, created.text
+        session_id = created.json()["session_id"]
+
+        added = requests.post(
+            url,
+            headers=auth_headers,
+            json={
+                "role": "assistant",
+                "content": "Let me run that:\n```shell\necho hi\n```",
+            },
+            timeout=5,
+        )
+        assert added.status_code == 200, added.text
+
+        rerun = requests.post(
+            f"{url}/rerun",
+            headers=auth_headers,
+            json={"session_id": session_id},
+            timeout=5,
+        )
+        assert rerun.status_code == 200, rerun.text
+        data = rerun.json()
+        assert data["status"] == "ok"
+        assert len(data["tool_ids"]) == 1
+        session = SessionManager.get_session(session_id)
+        assert session is not None
+        try:
+            assert session.pending_tools[data["tool_ids"][0]].tooluse.tool == "shell"
+        finally:
+            session.pending_tools.clear()
 
 
 # --- Elicit respond endpoint tests ---

@@ -1229,7 +1229,7 @@ def api_conversation_rerun(conversation_id: str):
     """
     if error := _validate_conversation_id(conversation_id):
         return error
-    from ..tools import ToolUse
+    from ..tools import ToolUse, init_tools
 
     req_json = _get_request_json_object()
     if not isinstance(req_json, dict):
@@ -1301,10 +1301,20 @@ def api_conversation_rerun(conversation_id: str):
         if not last_assistant:
             return flask.jsonify({"error": "No assistant message found"}), 400
 
+        # Load the conversation config and initialize its tool allowlist in this
+        # request's context. Loaded tools live in ContextVars, and a live server
+        # handles each request on a fresh thread, so without this the parsing
+        # below recognizes no tool blocks. /step does the same in its worker.
+        logdir = get_logs_dir() / conversation_id
+        chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+        config = Config.from_workspace(workspace=chat_config.workspace)
+        config.chat = chat_config
+        set_config(config)
+        init_tools(chat_config.tools)
+
         # Parse tool uses from the message content
         # Parse with the conversation's tool format, not the process default,
         # so native ("tool") and xml calls are recognized.
-        chat_config = ChatConfig.from_logdir(manager.logdir)
         tooluses = list(
             ToolUse.iter_from_content(
                 last_assistant.content, tool_format_override=chat_config.tool_format
@@ -1317,17 +1327,10 @@ def api_conversation_rerun(conversation_id: str):
 
         # Set them as pending (same flow as step() tool detection)
         first_auto_id: str | None = None
-        logdir = get_logs_dir() / conversation_id
-        chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
         default_model = get_default_model()
         model = chat_config.model or (
             default_model.full if default_model else "anthropic"
         )
-        # Approval previews must describe the config the tool worker will use,
-        # including the workspace's gptme.toml.
-        config = Config.from_workspace(workspace=chat_config.workspace)
-        config.chat = chat_config
-        set_config(config)
 
         # A manual rerun authorizes a new turn too. Clear the stale interrupt
         # and revoke old workers before tagging any new approvals, even when
