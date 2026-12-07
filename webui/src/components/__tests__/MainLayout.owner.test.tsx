@@ -20,6 +20,7 @@ jest.mock('@/hooks/useConnectionStatus', () => ({
 }));
 
 let mockPrimaryLoading = false;
+let mockPrimaryError = false;
 jest.mock('@/hooks/useConversationsInfiniteQuery', () => ({
   useConversationsInfiniteQuery: () => ({
     data: {
@@ -30,8 +31,8 @@ jest.mock('@/hooks/useConversationsInfiniteQuery', () => ({
         },
       ],
     },
-    isError: false,
-    error: null,
+    isError: mockPrimaryError,
+    error: mockPrimaryError ? new Error('Primary unavailable') : null,
     isLoading: mockPrimaryLoading,
     isFetching: false,
     fetchNextPage: jest.fn(),
@@ -168,6 +169,7 @@ describe('MainLayout right sidebar owner threading', () => {
   beforeEach(() => {
     mockSecondaryConversations = [];
     mockPrimaryLoading = false;
+    mockPrimaryError = false;
     rightSidebarVisible$.set(true);
     rightSidebarActiveTab$.set('settings');
     serverRegistry$.set({
@@ -261,6 +263,29 @@ describe('MainLayout right sidebar owner threading', () => {
     renderLayout('/chat/remote-only', 'remote-only');
     expect(screen.getByTestId('location').textContent).toBe('/chat/remote-only');
   });
+
+  it.each(['loading', 'error'])(
+    'does not invent a primary owner on Chat return while the primary list is %s',
+    async (state) => {
+      mockPrimaryLoading = state === 'loading';
+      mockPrimaryError = state === 'error';
+      mockSecondaryConversations = [
+        { id: 'remote-only', name: 'Remote chat', serverId: SECONDARY_SERVER_ID },
+      ];
+      renderLayout('/chat/remote-only', 'remote-only');
+      await waitFor(() =>
+        expect(screen.getByTestId('settings-panel')).toHaveTextContent(
+          `remote-only:${SECONDARY_SERVER_ID}`
+        )
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'External' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
+      expect(screen.getByTestId('location').textContent).toBe('/chat/remote-only');
+      expect(screen.getByTestId('settings-panel')).toHaveTextContent(
+        `remote-only:${SECONDARY_SERVER_ID}`
+      );
+    }
+  );
 
   it('starts auto-generation only once when owner pinning changes a pending step URL', () => {
     jest.useFakeTimers();
