@@ -2020,8 +2020,15 @@ def api_conversation(conversation_id: str):
 
     # Serialize the read-modify-write with approval changes and auto-naming;
     # a polling GET must never save an older grant over a revocation.
-    with SessionManager.conversation_lock(conversation_id), chat_config_lock(logdir):
-        chat_config = ChatConfig.load_or_create(logdir, ChatConfig()).save()
+    with SessionManager.conversation_lock(conversation_id):
+        # DELETE may have won after the log load. Check before chat_config_lock,
+        # which creates its parent directory, or save could resurrect the chat.
+        if not (logdir / "conversation.jsonl").exists():
+            return flask.jsonify(
+                {"error": f"Conversation not found: {conversation_id}"}
+            ), 404
+        with chat_config_lock(logdir):
+            chat_config = ChatConfig.load_or_create(logdir, ChatConfig()).save()
     log_dict = manager.to_dict(branches=True)
     log_dict["logdir"] = str(logdir)
 

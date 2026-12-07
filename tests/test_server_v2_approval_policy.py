@@ -9,6 +9,7 @@ import random
 import sys
 import time
 import unittest.mock
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -366,6 +367,43 @@ def test_unknown_saved_policy_remains_readable(client: FlaskClient):
     response = client.get(f"/api/v2/conversations/{conversation_id}")
     assert response.status_code == 200
     assert _policy(client, conversation_id) == "ask"
+
+
+def test_conversation_get_cannot_recreate_deleted_conversation(
+    client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DELETE wins after GET loads the log but before GET takes its write lock."""
+    from contextlib import contextmanager
+
+    from gptme.server.session_models import SessionManager
+
+    conversation_id = _create(client)
+    logdir = get_logs_dir() / conversation_id
+    original_lock = SessionManager.conversation_lock
+    deleted = False
+
+    @contextmanager
+    def delete_before_lock(cid: str) -> Iterator[None]:
+        nonlocal deleted
+        if cid == conversation_id and not deleted:
+            deleted = True
+            with client.application.test_client() as other:
+                response = other.delete(f"/api/v2/conversations/{cid}")
+                assert response.status_code == 200
+            assert not logdir.exists()
+        with original_lock(cid):
+            yield
+
+    monkeypatch.setattr(SessionManager, "conversation_lock", delete_before_lock)
+    response = client.get(f"/api/v2/conversations/{conversation_id}")
+
+    assert deleted
+    assert response.status_code == 404
+    assert not logdir.exists(), "GET resurrected the deleted conversation directory"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "recreated"}
+    )
+    assert response.status_code == 200
 
 
 def test_conversation_get_cannot_restore_revoked_policy(
