@@ -84,6 +84,13 @@ def _conversation_config_response(chat_config: ChatConfig) -> dict:
     user/project config, so ``inherited_mcp`` reports what that resolves to.
     """
     config = _redact_conversation_config(chat_config.to_dict())
+    if chat_config._logdir is not None and isinstance(config.get("chat"), dict):
+        # Show the server-owned grant, never a value a tool wrote to config.toml.
+        from .approval_policy import saved_approval_policy  # fmt: skip
+
+        config["chat"]["approval_policy"] = saved_approval_policy(
+            Path(chat_config._logdir).name
+        )
     if chat_config.mcp is None:
         inherited = _inherited_mcp(chat_config.workspace)
         if inherited is not None:

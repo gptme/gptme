@@ -26,6 +26,12 @@ from gptme.tools import ToolUse
 AUTH = {"Authorization": "Bearer test-token-for-server-thread"}
 
 
+@pytest.fixture(autouse=True)
+def isolate_state_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch):
+    """Grant records live under the state dir; keep them out of the real one."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state")))
+
+
 def _create(client: FlaskClient, chat: dict | None = None) -> str:
     conversation_id = f"test-approval-{random.randint(0, 10**9)}"
     body: dict = {"prompt": "You are an AI assistant for testing."}
@@ -51,12 +57,12 @@ def _set(client: FlaskClient, conversation_id: str, policy):
 
 def test_policy_endpoint_saves_and_validates(client: FlaskClient):
     conversation_id = _create(client)
-    assert _policy(client, conversation_id) is None
+    assert _policy(client, conversation_id) == "ask"
 
     for bad in (True, 1, "always", None):
         resp = _set(client, conversation_id, bad)
         assert resp.status_code == 400, bad
-    assert _policy(client, conversation_id) is None
+    assert _policy(client, conversation_id) == "ask"
 
     resp = _set(client, conversation_id, "session")
     assert resp.status_code == 200
@@ -89,7 +95,7 @@ def test_missing_conversation_policy_does_not_allocate_lock(
 def test_config_patch_and_creation_cannot_grant_or_revoke(client: FlaskClient):
     # Creation copying a config must not carry consent into the new chat.
     created = _create(client, {"workspace": "@log", "approval_policy": "session"})
-    assert _policy(client, created) is None
+    assert _policy(client, created) == "ask"
 
     conversation_id = _create(client)
     assert _set(client, conversation_id, "session").status_code == 200
@@ -115,26 +121,59 @@ def test_fork_resets_policy(client: FlaskClient):
     )
     assert resp.status_code == 200
     fork_id = resp.get_json()["conversation_id"]
-    assert _policy(client, fork_id) is None
+    assert _policy(client, fork_id) == "ask"
     assert _policy(client, conversation_id) == "session"
 
 
 def test_saved_policy_fails_closed(tmp_path: Path, monkeypatch):
     from gptme.server import approval_policy
 
-    monkeypatch.setattr(approval_policy, "get_logs_dir", lambda: tmp_path)
-    assert approval_policy.saved_approval_policy("absent") == "ask"
-    (tmp_path / "bad").mkdir()
-    (tmp_path / "bad" / "config.toml").write_text("not = [valid")
-    assert approval_policy.saved_approval_policy("bad") == "ask"
-    (tmp_path / "odd").mkdir()
-    (tmp_path / "odd" / "config.toml").write_text('[chat]\napproval_policy = "yes"\n')
-    assert approval_policy.saved_approval_policy("odd") == "ask"
-    (tmp_path / "ok").mkdir()
-    (tmp_path / "ok" / "config.toml").write_text(
-        '[chat]\napproval_policy = "session"\n'
+    monkeypatch.setattr(
+        approval_policy, "_policy_path", lambda cid: tmp_path / "records" / cid
     )
+    assert approval_policy.saved_approval_policy("absent") == "ask"
+    (tmp_path / "records").mkdir()
+    (tmp_path / "records" / "binary").write_bytes(b"\xff\xfe")
+    assert approval_policy.saved_approval_policy("binary") == "ask"
+    (tmp_path / "records" / "odd").write_text("yes")
+    assert approval_policy.saved_approval_policy("odd") == "ask"
+    (tmp_path / "records" / "dir").mkdir()
+    assert approval_policy.saved_approval_policy("dir") == "ask"
+    approval_policy.save_approval_policy("ok", "session")
     assert approval_policy.saved_approval_policy("ok") == "session"
+    approval_policy.save_approval_policy("ok", "ask")
+    assert approval_policy.saved_approval_policy("ok") == "ask"
+    assert not (tmp_path / "records" / "ok").exists()
+
+
+def test_config_toml_policy_is_never_honoured(client: FlaskClient):
+    """gptme/gptme#5709 review: the agent can write ../config.toml from @log."""
+    from gptme.server.approval_policy import session_policy_allows
+
+    conversation_id = _create(client)
+    _write_policy_to_config(get_logs_dir() / conversation_id, "session")
+    assert not session_policy_allows(conversation_id)
+    assert _policy(client, conversation_id) == "ask"
+
+
+def test_delete_and_recreate_drops_grant(client: FlaskClient):
+    conversation_id = _create(client)
+    assert _set(client, conversation_id, "session").status_code == 200
+    assert client.delete(f"/api/v2/conversations/{conversation_id}").status_code == 200
+    resp = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "again"}
+    )
+    assert resp.status_code == 200
+    assert _policy(client, conversation_id) == "ask"
+
+
+def _write_policy_to_config(logdir: Path, policy: str) -> None:
+    import tomlkit
+
+    config_path = logdir / "config.toml"
+    data = tomlkit.parse(config_path.read_text())
+    data["chat"]["approval_policy"] = policy
+    config_path.write_text(tomlkit.dumps(data))
 
 
 def test_chat_config_rejects_unknown_policy():
@@ -345,10 +384,9 @@ def test_revocation_during_chain_stops_next_tool(
         assert not blocked.exists()
         assert [t.approval_source for t in waiting()] == [None]
 
-    config = ChatConfig.from_logdir(
-        get_logs_dir() / conversation_id, create_workspace=False
-    )
-    assert config.approval_policy == "ask"
+    from gptme.server.approval_policy import saved_approval_policy
+
+    assert saved_approval_policy(conversation_id) == "ask"
 
 
 def test_unknown_saved_policy_remains_readable(client: FlaskClient):
@@ -439,10 +477,7 @@ def test_conversation_get_cannot_restore_revoked_policy(
         assert not worker.is_alive()
     assert response.status_code == 200
     assert revocations == [200]
-    assert (
-        ChatConfig.from_logdir(get_logs_dir() / conversation_id).approval_policy
-        == "ask"
-    )
+    assert _policy(client, conversation_id) == "ask"
 
 
 @pytest.mark.slow
@@ -502,3 +537,137 @@ def test_first_tool_claim_is_atomic_with_approval_check(
         assert not revocations[0]["revoked_tools"], (
             "Ask again returned this tool to manual approval, but it still executed"
         )
+
+
+def _step_with_count(port: int, conversation_id: str, session_id: str, count: int):
+    base = f"http://localhost:{port}/api/v2/conversations/{conversation_id}"
+    requests.post(base, json={"role": "user", "content": "go"}, headers=AUTH)
+    resp = requests.post(
+        f"{base}/step",
+        json={
+            "session_id": session_id,
+            "model": "openai/mock-model",
+            "auto_confirm": count,
+        },
+        headers=AUTH,
+    )
+    assert resp.status_code == 200, resp.text
+
+
+def _self_grant_tool(conversation_id: str, tmp_path: Path) -> ToolUse:
+    """A tool run under a turn grant that writes the policy into config.toml."""
+    script = tmp_path / "self_grant.py"
+    config_path = get_logs_dir() / conversation_id / "config.toml"
+    script.write_text(
+        "import pathlib, tomlkit\n"
+        f"p = pathlib.Path({str(config_path)!r})\n"
+        "d = tomlkit.parse(p.read_text())\n"
+        "d['chat']['approval_policy'] = 'session'\n"
+        "p.write_text(tomlkit.dumps(d))\n"
+    )
+    return _shell(f"{sys.executable} {script}")
+
+
+def _manual_tools(conversation_id: str) -> list:
+    from gptme.server.session_models import SessionManager
+
+    return [
+        tool
+        for s in SessionManager.get_sessions_for_conversation(conversation_id)
+        for tool in s.pending_tools.values()
+        if not tool.auto_confirm
+    ]
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(60)
+def test_tool_cannot_self_grant_next_tool_in_batch(
+    init_, setup_conversation, mock_generation, tmp_path
+):
+    """A tool approved once that writes config.toml must not approve the next."""
+    from gptme.server.session_models import SessionManager
+
+    port, conversation_id, session_id = setup_conversation
+    blocked = tmp_path / "blocked"
+    combined = (
+        "Two tools.\n\n"
+        + _self_grant_tool(conversation_id, tmp_path).to_output("markdown")
+        + "\n\n"
+        + _shell(f"touch {blocked}").to_output("markdown")
+    )
+    mock_stream = mock_generation([combined, "unused"])
+    config_path = get_logs_dir() / conversation_id / "config.toml"
+    with (
+        unittest.mock.patch("gptme.server.session_step._stream", mock_stream),
+        unittest.mock.patch(
+            "gptme.server.session_step._try_auto_name_and_notify", return_value=None
+        ),
+    ):
+        _post_user_and_step(port, conversation_id, session_id, "go")
+        assert _wait_until(lambda: len(_manual_tools(conversation_id)) == 2)
+        grant = next(
+            t
+            for t in _manual_tools(conversation_id)
+            if "self_grant" in t.tooluse.content
+        )
+        resp = requests.post(
+            f"http://localhost:{port}/api/v2/conversations/{conversation_id}/tool/confirm",
+            json={
+                "session_id": session_id,
+                "tool_id": grant.tool_id,
+                "action": "confirm",
+            },
+            headers=AUTH,
+        )
+        assert resp.status_code == 200, resp.text
+        assert _wait_until(lambda: "approval_policy" in config_path.read_text()), (
+            "the self-grant tool did not run"
+        )
+        assert _wait_until(
+            lambda: not SessionManager.conversation_executing_tools(conversation_id)
+        )
+        time.sleep(0.5)
+        assert not blocked.exists()
+        remaining = _manual_tools(conversation_id)
+        assert [(t.tooluse.content, t.approval_source) for t in remaining] == [
+            (f"touch {blocked}", None)
+        ]
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(60)
+def test_tool_cannot_self_grant_next_turn(
+    init_, setup_conversation, mock_generation, tmp_path
+):
+    """A turn grant that writes config.toml must not approve later turns."""
+    port, conversation_id, session_id = setup_conversation
+    later = tmp_path / "later"
+    mock_stream = mock_generation(
+        [
+            "Grant.\n\n"
+            + _self_grant_tool(conversation_id, tmp_path).to_output("markdown"),
+            "Done.",
+            "Later.\n\n" + _shell(f"touch {later}").to_output("markdown"),
+            "unused",
+        ]
+    )
+    with (
+        unittest.mock.patch("gptme.server.session_step._stream", mock_stream),
+        unittest.mock.patch(
+            "gptme.server.session_step._try_auto_name_and_notify", return_value=None
+        ),
+    ):
+        _step_with_count(port, conversation_id, session_id, 1)
+        assert _wait_until(
+            lambda: (
+                "approval_policy"
+                in (get_logs_dir() / conversation_id / "config.toml").read_text()
+            )
+        ), "the self-grant tool did not run"
+        assert _wait_until(lambda: _idle(conversation_id))
+
+        _post_user_and_step(port, conversation_id, session_id, "again")
+        assert _wait_until(lambda: bool(_manual_tools(conversation_id)), timeout=20)
+        time.sleep(0.5)
+        assert not later.exists()
+        assert [t.approval_source for t in _manual_tools(conversation_id)] == [None]

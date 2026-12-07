@@ -2934,7 +2934,7 @@ export class ApiClient {
     }
 
     await this.fetchJson<{ status: string }>(
-      `${this.baseUrl}/api/v2/conversations/${conversationId}/approval-policy`,
+      `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/approval-policy`,
       {
         method: 'PUT',
         body: JSON.stringify({ policy }),

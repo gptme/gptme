@@ -119,6 +119,7 @@ from .api_v2_common import (
     msg2dict,
 )
 from .api_v2_sessions import SessionManager, sessions_api
+from .approval_policy import clear_approval_policy
 from .auth import require_auth
 from .external_sessions import get_external_session_provider
 from .metrics import record_cache_result, update_conversation_metrics
@@ -2255,6 +2256,8 @@ def api_conversation_put(conversation_id: str):
             flask.jsonify({"error": f"Conversation already exists: {conversation_id}"}),
             409,
         )
+    # A reused id (e.g. a logdir removed outside the server) starts at Ask.
+    clear_approval_policy(conversation_id)
 
     normalized_tools, forbidden = _resolve_requested_tools(request_config.tools)
     if forbidden:
@@ -3086,6 +3089,7 @@ def api_conversation_delete(conversation_id: str):
         except OSError as e:
             logger.error(f"Error deleting conversation {conversation_id}: {e}")
             return flask.jsonify({"error": f"Could not delete conversation: {e}"}), 500
+        clear_approval_policy(conversation_id)
 
         # Evict before releasing the lock. If this runs after the lock
         # drops, a recreate of the same id can bind a new window that this

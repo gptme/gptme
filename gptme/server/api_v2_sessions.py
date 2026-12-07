@@ -20,7 +20,6 @@ import flask
 from flask import request
 
 from ..config import ChatConfig, Config, set_config
-from ..config.chat import chat_config_lock
 from ..dirs import get_logs_dir
 from ..hooks.server_elicit import cancel_pending as cancel_pending_elicitations
 from ..hooks.server_elicit import list_pending_events as list_pending_elicitations
@@ -48,10 +47,11 @@ def _safe_session_id_for_log(session_id: str, max_len: int = 80) -> str:
 from .approval_policy import (
     APPROVAL_POLICIES,
     POLICY_ASK,
-    POLICY_SESSION,
     SOURCE_SESSION_POLICY,
     SOURCE_TURN,
     revoke_policy_approvals,
+    save_approval_policy,
+    session_policy_allows,
 )
 from .auth import require_auth
 from .constants import DEFAULT_FALLBACK_MODEL
@@ -955,11 +955,10 @@ def api_conversation_approval_policy(conversation_id: str):
                 flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
                 404,
             )
-        # chat_config_lock serializes with auto-naming's read-modify-write.
-        with chat_config_lock(logdir):
-            chat_config = ChatConfig.from_logdir(logdir, create_workspace=False)
-            chat_config = dataclasses.replace(chat_config, approval_policy=policy)
-            chat_config.save()
+        # The grant lives in a server-owned record, never in config.toml,
+        # which a tool in the default @log workspace can write.
+        save_approval_policy(conversation_id, policy)
+        chat_config = ChatConfig.from_logdir(logdir, create_workspace=False)
         revoked = (
             revoke_policy_approvals(conversation_id) if policy == POLICY_ASK else []
         )
@@ -1425,7 +1424,7 @@ def api_conversation_rerun(conversation_id: str):
         superseded = _discard_pending_approvals(conversation_id)
         session.interrupted = False
         session.step_seq += 1
-        policy_auto = chat_config.approval_policy == POLICY_SESSION
+        policy_auto = session_policy_allows(conversation_id)
         for tooluse in tooluses:
             tool_id = str(uuid.uuid4())
             turn_auto = session.auto_confirm_count > 0

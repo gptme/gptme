@@ -137,11 +137,11 @@ class ChatConfig:
     # server conversation. None means omitted/default-on so PATCH can
     # re-enable a stored false. False is notification-only at idle.
     watch_autowake: bool | None = None
-    # Saved per-conversation tool approval policy for server sessions:
-    # "session" auto-approves ordinary tool confirmations on every later turn
-    # until revoked; "ask" or None requires confirmation. Turn/count grants are
-    # ephemeral and never stored here. Only the dedicated approval-policy
-    # endpoint writes it; forks and new conversations start without it.
+    # Display-only mirror of the server's saved tool approval policy ("ask" or
+    # "session"). The grant itself lives in a server-owned record outside the
+    # logdir (gptme/server/approval_policy.py), because a tool in the default
+    # @log workspace can write this file. A value found here is never honoured;
+    # the key stays accepted so a stray write cannot make the chat unreadable.
     approval_policy: str | None = None
     # Max tokens for the model's response. None = provider/model default.
     max_tokens: int | None = None

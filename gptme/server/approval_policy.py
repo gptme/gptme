@@ -1,23 +1,32 @@
 """Saved per-conversation tool approval policy.
 
-A conversation's ``chat.approval_policy`` is the durable answer to "may this
+A conversation's saved policy is the durable answer to "may this
 conversation's ordinary tool confirmations be skipped?". It survives later
 turns, reconnects and server restarts until explicitly revoked, unlike the
 ephemeral turn/count grant in ``ConversationSession.auto_confirm_count``.
 
-The saved ``config.toml`` is the single source of truth: it is read at every
-decision point instead of being cached on a session, so a session recreated
-after a restart, or a sibling session, sees the same policy, and a revocation
-is effective for the next tool that has not started yet.
+The grant is stored in a server-owned record outside the logs tree, written
+only by the approval-policy endpoint. It is deliberately not kept in
+``logs/<id>/config.toml``: with the default ``@log`` workspace that file is one
+directory above the agent, so any write-capable tool could grant itself
+permanent approval. ``chat.approval_policy`` in a config is display-only; the
+API overlays the server-owned value and decisions never read it.
+
+The record is read at every decision point instead of being cached on a
+session, so a session recreated after a restart, or a sibling session, sees the
+same policy, and a revocation is effective for the next tool that has not
+started yet.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import os
+import tempfile
+from pathlib import Path
 
-import tomllib
-
-from ..dirs import get_logs_dir
+from ..dirs import get_logs_dir, get_state_dir
 from .session_models import SessionManager, ToolExecution, ToolStatus
 
 logger = logging.getLogger(__name__)
@@ -31,20 +40,56 @@ SOURCE_TURN = "turn"
 SOURCE_SESSION_POLICY = "session_policy"
 
 
+def _policy_path(conversation_id: str) -> Path:
+    """Server-owned grant record for a conversation, outside the logs tree.
+
+    Keyed by the logs root too, so servers with different ``GPTME_LOGS_HOME``
+    never share a grant for the same conversation id.
+    """
+    logs_key = hashlib.sha256(
+        str(get_logs_dir(create=False).resolve()).encode()
+    ).hexdigest()[:16]
+    return get_state_dir() / "server" / "approval-policies" / logs_key / conversation_id
+
+
 def saved_approval_policy(conversation_id: str) -> str:
     """Return the conversation's saved policy, failing closed to ``"ask"``."""
-    config_path = get_logs_dir() / conversation_id / "config.toml"
     try:
-        with open(config_path, "rb") as f:
-            data = tomllib.load(f)
+        policy = _policy_path(conversation_id).read_text(encoding="utf-8").strip()
     except FileNotFoundError:
         return POLICY_ASK
-    except (OSError, tomllib.TOMLDecodeError):
-        logger.warning("Unreadable chat config for %s; asking", conversation_id)
+    except (OSError, UnicodeDecodeError):
+        logger.warning("Unreadable approval policy for %s; asking", conversation_id)
         return POLICY_ASK
-    chat = data.get("chat")
-    policy = chat.get("approval_policy") if isinstance(chat, dict) else None
     return POLICY_SESSION if policy == POLICY_SESSION else POLICY_ASK
+
+
+def save_approval_policy(conversation_id: str, policy: str) -> None:
+    """Persist a policy set through the endpoint. ``ask`` removes the grant.
+
+    Caller holds ``conversation_lock``.
+    """
+    path = _policy_path(conversation_id)
+    if policy != POLICY_SESSION:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(POLICY_SESSION)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def clear_approval_policy(conversation_id: str) -> None:
+    """Drop any grant for an id that is deleted or (re)created."""
+    try:
+        _policy_path(conversation_id).unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Could not clear approval policy for %s", conversation_id)
 
 
 def session_policy_allows(conversation_id: str) -> bool:
