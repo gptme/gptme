@@ -9,6 +9,8 @@ import type {
   CreateConversationRequest,
   ExternalSessionCatalogItem,
   ExternalSessionDetail,
+  SessionCatalogQuery,
+  SessionCatalogResponse,
   SendMessageRequest,
   ServerHealth,
   ServerInfo,
@@ -3010,6 +3012,17 @@ export class ApiClient {
     const url = `${this.baseUrl}/api/v2/external-sessions?days=${days}`;
     const resp = await this.fetchJson<{ sessions: ExternalSessionCatalogItem[] }>(url);
     return resp.sessions ?? [];
+  }
+
+  async getSessionCatalog(query: SessionCatalogQuery = {}): Promise<SessionCatalogResponse> {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined && value !== '') params.set(key, String(value));
+    }
+    const qs = params.toString();
+    return await this.fetchJson<SessionCatalogResponse>(
+      `${this.baseUrl}/api/v2/session-catalog${qs ? `?${qs}` : ''}`
+    );
   }
 
   async getExternalSession(id: string, days = 30): Promise<ExternalSessionDetail> {

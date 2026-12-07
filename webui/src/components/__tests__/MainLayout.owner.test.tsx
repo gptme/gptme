@@ -134,6 +134,9 @@ jest.mock('@/components/ExternalSessionDetail', () => ({
 }));
 jest.mock('@/components/SplitConversationView', () => ({ SplitConversationView: () => null }));
 jest.mock('@/components/TaskDetails', () => ({ TaskDetails: () => null }));
+jest.mock('@/components/GptodoTasksView', () => ({
+  GptodoTasksView: () => <div data-testid="gptodo-overview" />,
+}));
 jest.mock('@/components/AgentsView', () => ({ AgentsView: () => null }));
 jest.mock('@/components/WorkspacesView', () => ({ WorkspacesView: () => null }));
 jest.mock('../ConversationSettings', () => ({
@@ -238,6 +241,12 @@ describe('MainLayout right sidebar owner threading', () => {
       );
     }
   );
+
+  it('shows the read-only workspace task overview on the Tasks landing page', () => {
+    renderLayout('/tasks', '');
+    expect(screen.getByTestId('gptodo-overview')).toBeVisible();
+    expect(screen.queryByText('No task selected')).not.toBeInTheDocument();
+  });
 
   it('retains the ordinary new-chat composer without an agent history filter', () => {
     renderLayout('/chat', '');

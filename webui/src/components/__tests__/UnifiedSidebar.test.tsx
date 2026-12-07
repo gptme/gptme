@@ -20,6 +20,7 @@ jest.mock('@/utils/connectionConfig', () => ({
 const mockIsDemoMode = jest.requireMock('@/utils/connectionConfig').isDemoMode as jest.Mock;
 
 const mockGetExternalSessions = jest.fn();
+const mockGetSessionCatalog = jest.fn(async (_query?: unknown) => ({ sessions: [] }));
 const mockGetServerInfo = jest.fn(async () => ({}));
 
 jest.mock('@/contexts/ApiContext', () => {
@@ -28,7 +29,10 @@ jest.mock('@/contexts/ApiContext', () => {
   return {
     useApi: () => ({
       api: {
+        baseUrl: 'demo://offline',
+        authHeader: null,
         getExternalSessions: (...args: unknown[]) => mockGetExternalSessions(...args),
+        getSessionCatalog: (query: unknown) => mockGetSessionCatalog(query),
         getServerInfo: () => mockGetServerInfo(),
       },
       connectionConfig: { baseUrl: 'demo://offline' },
@@ -184,7 +188,7 @@ describe('Chats header search and tooltips', () => {
   });
 });
 
-const SERVER_INFO_KEY = ['server-info', 'demo://offline'];
+const SERVER_INFO_KEY = ['server-info', 'demo://offline', 'anon'];
 
 const waitForServerInfo = async (queryClient: QueryClient) => {
   await waitFor(() => expect(queryClient.getQueryState(SERVER_INFO_KEY)?.status).toBe('success'));
@@ -260,6 +264,7 @@ describe('UnifiedSidebar external sessions capability gate', () => {
   beforeEach(() => {
     mockIsDemoMode.mockReturnValue(false);
     mockGetExternalSessions.mockReset();
+    mockGetSessionCatalog.mockClear();
     mockGetServerInfo.mockReset();
     mockGetExternalSessions.mockResolvedValue([]);
   });
@@ -292,7 +297,12 @@ describe('UnifiedSidebar external sessions capability gate', () => {
     });
     renderTaskSidebar('/chat');
 
-    await waitFor(() => expect(mockGetExternalSessions).toHaveBeenCalledWith(7));
+    await waitFor(() =>
+      expect(mockGetSessionCatalog).toHaveBeenCalledWith(
+        expect.objectContaining({ days: 30, kind: 'external' })
+      )
+    );
+    expect(mockGetExternalSessions).not.toHaveBeenCalled();
   });
 });
 

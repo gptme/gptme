@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { extractAgentsFromConversations } from '@/utils/workspaceUtils';
 import { formatDistanceToNow } from 'date-fns';
 import type { ConversationSummary } from '@/types/conversation';
+import { CatalogAgentsInventory } from '@/components/CatalogAgentsInventory';
 import { useApi } from '@/contexts/ApiContext';
 import { Link } from 'react-router-dom';
 import { isDemoMode } from '@/utils/connectionConfig';
@@ -58,6 +59,8 @@ export const AgentsView: FC<AgentsViewProps> = ({ conversations }) => {
             </Button>
           )}
         </div>
+
+        {!demoMode && <CatalogAgentsInventory />}
 
         {agents.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 text-center">

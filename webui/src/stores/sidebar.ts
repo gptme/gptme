@@ -27,8 +27,7 @@ export const rightSidebarVisible$ = observable(true);
 export const rightSidebarCollapsed$ = observable(false);
 export const rightSidebarActiveTab$ = observable<RightSidebarPanelId | null>(null);
 
-// Selected workspace for filtering conversations
-export const selectedWorkspace$ = observable<string | null>(null);
+// Workspace selection is shared by Tasks/Sessions/chat via useWorkspaceSelection.
 
 // Selected agent for filtering conversations
 export const selectedAgent$ = observable<Agent | null>(null);

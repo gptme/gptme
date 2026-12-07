@@ -57,13 +57,9 @@ import {
   setTemperature as setTemperatureStore,
   setTopP as setTopPStore,
 } from '@/stores/conversations';
-import {
-  selectedAgent$,
-  selectedWorkspace$,
-  rightSidebarVisible$,
-  rightSidebarActiveTab$,
-} from '@/stores/sidebar';
+import { selectedAgent$, rightSidebarVisible$, rightSidebarActiveTab$ } from '@/stores/sidebar';
 import { useWorkspaces } from '@/hooks/useWorkspaces';
+import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
 import { WorkspaceSelector } from '@/components/WorkspaceSelector';
 import type { WorkspaceProject, Agent } from '@/utils/workspaceUtils';
 import { useModels } from '@/hooks/useModels';
@@ -814,7 +810,8 @@ export const ChatInput: FC<Props> = ({
   const { isConnected$, connectionConfig } = useApi();
   const { hideLocalConnectionHelp } = useEmbeddedContext();
   const { toast } = useToast();
-  const sidebarSelectedWorkspace = use$(selectedWorkspace$);
+  const { workspace: sidebarSelectedWorkspace, setWorkspace: setSharedWorkspace } =
+    useWorkspaceSelection();
   const sidebarSelectedAgent = use$(selectedAgent$);
 
   // Use dynamic models instead of static list
@@ -1290,7 +1287,11 @@ export const ChatInput: FC<Props> = ({
   useEffect(() => {
     if (conversationId) return; // only for new conversations
 
-    if (sidebarSelectedWorkspace) {
+    if (sidebarSelectedWorkspace === 'unknown') {
+      // Catalog filter sentinel is not a filesystem path or a workspace request.
+      setSelectedWorkspace('.');
+      setWorkspaceExplicitlySelected(false);
+    } else if (sidebarSelectedWorkspace) {
       setSelectedWorkspace(sidebarSelectedWorkspace);
       setWorkspaceExplicitlySelected(true);
     } else if (sidebarSelectedAgent?.path && !workspaceExplicitlySelected) {
@@ -1306,8 +1307,8 @@ export const ChatInput: FC<Props> = ({
   const handleWorkspaceChange = (workspace: string) => {
     setSelectedWorkspace(workspace);
     setWorkspaceExplicitlySelected(workspace !== '.');
-    // Sync to sidebar observable so the conversation list filters accordingly
-    selectedWorkspace$.set(workspace === '.' ? '' : workspace);
+    // Share selection with the sidebar, Tasks and Sessions on this server/account.
+    setSharedWorkspace(workspace === '.' ? '' : workspace);
   };
 
   // Edit mode: save with truncate option. Lock the composer for the whole

@@ -21,6 +21,7 @@ import { serverRegistry$ } from '@/stores/servers';
 import type { ExternalSessionDetail as ExternalSessionDetailData } from '@/types/api';
 import { useSettings } from '@/contexts/SettingsContext';
 import { APP_TITLE, applyWindowTitle, formatWindowTitle } from '@/utils/title';
+import { conversationsCredentialsScope } from '@/hooks/useConversationsInfiniteQuery';
 
 /**
  * Detail query for one external session on the active server. Shared by the
@@ -28,13 +29,17 @@ import { APP_TITLE, applyWindowTitle, formatWindowTitle } from '@/utils/title';
  * The key is scoped by server: catalog IDs are opaque per server, and a
  * transcript cached from one server must never be attributed to another.
  */
-export function useExternalSessionDetail(sessionId: string | null | undefined) {
+export function useExternalSessionDetail(sessionId: string | null | undefined, days?: number) {
   const { api } = useApi();
   const isConnected = use$(api.isConnected$);
   const serverId = use$(serverRegistry$.activeServerId);
+  const credentials = conversationsCredentialsScope({
+    useAuthToken: !!api.authHeader,
+    authToken: api.authHeader?.replace(/^Bearer /, '') ?? null,
+  });
   return useQuery({
-    queryKey: ['external-session-detail', serverId, sessionId],
-    queryFn: () => api.getExternalSession(sessionId as string),
+    queryKey: ['external-session-detail', serverId, sessionId, days, api.baseUrl, credentials],
+    queryFn: () => api.getExternalSession(sessionId as string, days),
     enabled: isConnected && !!sessionId,
   });
 }
@@ -64,10 +69,10 @@ export function externalSessionSource(
  * transcript or an incomplete identity gives no marker. The caller passes no
  * session when the panel is hidden or replaced by a catalog error. Resets on unmount.
  */
-export function useExternalSessionWindowTitle(sessionId: string | null) {
+export function useExternalSessionWindowTitle(sessionId: string | null, days?: number) {
   const { settings } = useSettings();
   const serverId = use$(serverRegistry$.activeServerId);
-  const { data, isLoading, error } = useExternalSessionDetail(sessionId);
+  const { data, isLoading, error } = useExternalSessionDetail(sessionId, days);
   const source = sessionId && !isLoading && !error ? externalSessionSource(data) : null;
   const title = formatWindowTitle(
     settings.windowTitleMode ?? 'title',
@@ -81,13 +86,31 @@ export function useExternalSessionWindowTitle(sessionId: string | null) {
 
 interface Props {
   sessionId: string;
+  /** Discovery window shared with the catalog and title lookup. */
+  days?: number;
 }
 
-export const ExternalSessionDetail: FC<Props> = ({ sessionId }) => {
+// Isolate local steering drafts and mutation results as well as fetched data.
+// This also covers the inline /chat?external= viewer, not only Sessions.
+export const ExternalSessionDetail: FC<Props> = (props) => {
+  const { api } = useApi();
+  const credentials = conversationsCredentialsScope({
+    useAuthToken: !!api.authHeader,
+    authToken: api.authHeader?.replace(/^Bearer /, '') ?? null,
+  });
+  return (
+    <ExternalSessionDetailContent
+      key={`${api.baseUrl}:${credentials}:${props.sessionId}`}
+      {...props}
+    />
+  );
+};
+
+const ExternalSessionDetailContent: FC<Props> = ({ sessionId, days }) => {
   const { api } = useApi();
   const [steerMessage, setSteerMessage] = useState('');
 
-  const { data, isLoading, error } = useExternalSessionDetail(sessionId);
+  const { data, isLoading, error } = useExternalSessionDetail(sessionId, days);
 
   const steerMutation = useMutation({
     mutationFn: (message: string) => api.steerExternalSession(sessionId, message),

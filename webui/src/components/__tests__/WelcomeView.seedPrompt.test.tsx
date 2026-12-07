@@ -6,6 +6,7 @@ import { SettingsProvider } from '@/contexts/SettingsContext';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { WelcomeView } from '../WelcomeView';
 import { composerDraftKey } from '@/utils/composerDraft';
+import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
 
 const mockNavigate = jest.fn();
 const mockInvalidateQueries = jest.fn();
@@ -342,29 +343,42 @@ describe('WelcomeView seed-prompt delivery', () => {
     expect(mockCreateConversation).not.toHaveBeenCalled();
   });
 
-  it('uses the composer settings for an automatic send', async () => {
-    const { selectedWorkspace$ } = jest.requireActual('@/stores/sidebar');
-    selectedWorkspace$.set('/chosen-workspace');
-    render(
-      <EmbeddedContextProvider>
-        <SettingsProvider>
-          <WelcomeView />
-        </SettingsProvider>
-      </EmbeddedContextProvider>
-    );
-    fireEvent.click(screen.getByTestId('model-selector'));
-    fireEvent.click(screen.getByRole('button', { name: 'choose-model' }));
-    await act(async () => postSeed('with settings', true));
-    expect(mockCreateConversation).toHaveBeenCalledWith(
-      'with settings',
-      expect.objectContaining({
-        model: 'openai/chosen-model',
-        workspace: '/chosen-workspace',
-        stream: true,
-      })
-    );
-    selectedWorkspace$.set('');
-  });
+  it.each(['/chosen-workspace', 'unknown'])(
+    'uses a canonical composer workspace, never the catalog sentinel %s',
+    async (selection) => {
+      function ChooseWorkspace() {
+        const { setWorkspace } = useWorkspaceSelection();
+        return (
+          <>
+            <button onClick={() => setWorkspace(selection)}>Choose workspace</button>
+            <button onClick={() => setWorkspace('')}>Clear workspace</button>
+          </>
+        );
+      }
+      render(
+        <EmbeddedContextProvider>
+          <SettingsProvider>
+            <WelcomeView />
+          </SettingsProvider>
+        </EmbeddedContextProvider>
+      );
+      const chooser = render(<ChooseWorkspace />);
+      fireEvent.click(screen.getByRole('button', { name: 'Choose workspace' }));
+      fireEvent.click(screen.getByTestId('model-selector'));
+      fireEvent.click(screen.getByRole('button', { name: 'choose-model' }));
+      await act(async () => postSeed('with settings', true));
+      expect(mockCreateConversation).toHaveBeenCalledWith(
+        'with settings',
+        expect.objectContaining({
+          model: 'openai/chosen-model',
+          workspace: selection === 'unknown' ? '.' : selection,
+          stream: true,
+        })
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Clear workspace' }));
+      chooser.unmount();
+    }
+  );
 
   it('clears a sent seed from the persisted draft without clearing later input', async () => {
     render(

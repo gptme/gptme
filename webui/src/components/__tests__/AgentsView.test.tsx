@@ -7,6 +7,9 @@ import { serverRegistry$ } from '@/stores/servers';
 
 const mockIsDemoMode = jest.fn(() => false);
 const mockExtractAgents = jest.fn();
+jest.mock('@/components/CatalogAgentsInventory', () => ({
+  CatalogAgentsInventory: () => <div data-testid="catalog-agents" />,
+}));
 
 jest.mock('@/utils/connectionConfig', () => ({
   isDemoMode: () => mockIsDemoMode(),
@@ -52,6 +55,7 @@ describe('AgentsView', () => {
     renderAgentsView();
 
     expect(screen.getAllByRole('button', { name: 'Create Agent' })).toHaveLength(2);
+    expect(screen.getByTestId('catalog-agents')).toBeVisible();
   });
 
   it('passes the active server to agent creation', () => {

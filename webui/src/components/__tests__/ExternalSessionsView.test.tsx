@@ -12,9 +12,92 @@ const renderInRouter = (initialEntry = '/external-sessions') =>
   );
 
 const mockUseQuery = jest.fn();
+const mockUseInfiniteQuery = jest.fn();
+const mockFetchNextPage = jest.fn();
+const mockRefetch = jest.fn();
+const mockNavigate = jest.fn();
+let mockWorkspace = '';
+jest.mock('@/hooks/useWorkspaceSelection', () => ({
+  useWorkspaceSelection: () => {
+    const React = jest.requireActual('react');
+    const [workspace, update] = React.useState(mockWorkspace);
+    return {
+      workspace,
+      setWorkspace: (path: string) => {
+        mockWorkspace = path;
+        update(path);
+      },
+      scope: 'http://localhost:5700\nanon',
+    };
+  },
+}));
+jest.mock('@/utils/gptodoApi', () => ({ getGptodoStatus: jest.fn() }));
+
+jest.mock('react-router-dom', () => ({
+  ...jest.requireActual('react-router-dom'),
+  useNavigate: () => mockNavigate,
+}));
+
+const externalRow = {
+  source: { key: 'codex:session-1', harness: 'codex', session_id: 'session-1' },
+  route: { kind: 'external', id: 'session-1', days: 30 },
+  harness: 'codex',
+  name: 'Imported session',
+  model: 'gpt-5.4',
+  started_at: '2026-05-31T12:00:00Z',
+  last_activity: '2026-05-31T12:05:00Z',
+  workspace: { path: '/work/bob', source: 'metadata' },
+  agent: { name: 'bob', path: null, source: 'metadata' },
+  runtime_state: 'unknown',
+};
+
+const nativeRow = {
+  source: { key: 'gptme:conv-1', harness: 'gptme', session_id: 'conv-1' },
+  route: { kind: 'native', id: 'conv-1' },
+  harness: 'gptme',
+  name: 'Native chat',
+  model: null,
+  started_at: '2026-05-31T11:00:00Z',
+  last_activity: '2026-05-31T11:30:00Z',
+  workspace: { path: null, source: 'unknown' },
+  agent: { name: null, path: null, source: 'unknown' },
+  runtime_state: 'running',
+};
+
+const infinite = (page: unknown, extra: Record<string, unknown> = {}) => ({
+  data: { pages: [page] },
+  isLoading: false,
+  error: null,
+  fetchNextPage: mockFetchNextPage,
+  hasNextPage: false,
+  isFetchingNextPage: false,
+  isFetchNextPageError: false,
+  isRefetchError: false,
+  isRefetching: false,
+  refetch: mockRefetch,
+  ...extra,
+});
+
+const catalogResponse = (overrides: Record<string, unknown> = {}) => ({
+  sessions: [externalRow],
+  total: 1,
+  offset: 0,
+  limit: 50,
+  facets: {
+    workspace: { '/work/bob': 1 },
+    agent: { bob: 1 },
+    harness: { codex: 1 },
+    kind: { external: 1 },
+  },
+  providers: [
+    { name: 'gptme-sessions', status: 'available', reason: null, truncated: false, scan: null },
+  ],
+  ...overrides,
+});
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
+  useInfiniteQuery: (...args: unknown[]) => mockUseInfiniteQuery(...args),
   useMutation: jest.fn(() => ({
     mutate: jest.fn(),
     isPending: false,
@@ -32,7 +115,8 @@ jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
     api: {
       isConnected$: {},
-      getExternalSessions: jest.fn(),
+      baseUrl: 'http://localhost:5700',
+      getSessionCatalog: jest.fn(),
       getExternalSession: jest.fn(),
     },
   }),
@@ -54,28 +138,13 @@ describe('ExternalSessionsView', () => {
     const { use$ } = jest.requireMock('@legendapp/state/react') as { use$: jest.Mock };
     use$.mockReturnValue(true);
     mockUseQuery.mockReset();
-    mockUseQuery.mockImplementation(({ queryKey }: { queryKey: unknown[] }) => {
-      if (queryKey[0] === 'external-sessions') {
-        return {
-          data: [
-            {
-              id: 'session-1',
-              session_id: 'session-1',
-              harness: 'codex',
-              session_name: 'Imported session',
-              project: 'bob',
-              model: 'gpt-5.4',
-              started_at: '2026-05-31T12:00:00Z',
-              last_activity: '2026-05-31T12:05:00Z',
-              capabilities: ['shell'],
-              trajectory_path: '/tmp/trajectory.jsonl',
-            },
-          ],
-          isLoading: false,
-          error: null,
-        };
-      }
-
+    mockUseInfiniteQuery.mockReset();
+    mockFetchNextPage.mockReset();
+    mockRefetch.mockReset();
+    mockNavigate.mockReset();
+    mockWorkspace = '';
+    mockUseInfiniteQuery.mockReturnValue(infinite(catalogResponse()));
+    mockUseQuery.mockImplementation(() => {
       return {
         data: { transcript: { hello: 'world' } },
         isLoading: false,
@@ -84,17 +153,26 @@ describe('ExternalSessionsView', () => {
     });
   });
 
+  it('opens the catalog agent filter from an Agents inventory link', () => {
+    renderInRouter('/external-sessions?agent=%2Fagents%2Fbuilder');
+    const options = mockUseInfiniteQuery.mock.calls.at(-1)?.[0];
+    expect(options.queryKey[2].agent).toBe('/agents/builder');
+    expect(screen.getByRole('combobox', { name: 'Filter by agent' })).toHaveValue(
+      '/agents/builder'
+    );
+  });
+
   it('asks for a server connection instead of reporting no sessions while disconnected', () => {
     const { use$ } = jest.requireMock('@legendapp/state/react') as { use$: jest.Mock };
     use$.mockReturnValueOnce(false);
-    mockUseQuery.mockImplementation(() => ({ data: undefined, isLoading: false, error: null }));
+    mockUseInfiniteQuery.mockReturnValue(infinite(undefined, { data: undefined }));
 
     renderInRouter();
 
     expect(
       screen.getByText('Connect to a gptme server to view external sessions.')
     ).toBeInTheDocument();
-    expect(screen.queryByText('No external sessions found')).not.toBeInTheDocument();
+    expect(screen.queryByText('No sessions found')).not.toBeInTheDocument();
   });
 
   it('hides cached sessions and an open detail panel while disconnected', () => {
@@ -112,16 +190,11 @@ describe('ExternalSessionsView', () => {
 
   it('preserves an unsent steer draft across disconnect and reconnect without exposing it offline', async () => {
     const { use$ } = jest.requireMock('@legendapp/state/react') as { use$: jest.Mock };
-    const catalogQuery = mockUseQuery.getMockImplementation()!;
-    mockUseQuery.mockImplementation((options: { queryKey: unknown[] }) =>
-      options.queryKey[0] === 'external-sessions'
-        ? catalogQuery(options)
-        : {
-            data: { transcript: { messages: [], capabilities: ['steer_inject'] } },
-            isLoading: false,
-            error: null,
-          }
-    );
+    mockUseQuery.mockImplementation(() => ({
+      data: { transcript: { messages: [], capabilities: ['steer_inject'] } },
+      isLoading: false,
+      error: null,
+    }));
     const user = userEvent.setup();
     const view = () => (
       <MemoryRouter initialEntries={['/external-sessions?selected=session-1']}>
@@ -148,11 +221,9 @@ describe('ExternalSessionsView', () => {
   it('shows the connect prompt instead of a cached error while disconnected', () => {
     const { use$ } = jest.requireMock('@legendapp/state/react') as { use$: jest.Mock };
     use$.mockReturnValueOnce(false);
-    mockUseQuery.mockImplementation(() => ({
-      data: undefined,
-      isLoading: false,
-      error: new Error('Server unavailable'),
-    }));
+    mockUseInfiniteQuery.mockReturnValue(
+      infinite(undefined, { data: undefined, error: new Error('Server unavailable') })
+    );
     renderInRouter();
 
     expect(
@@ -165,7 +236,7 @@ describe('ExternalSessionsView', () => {
     const user = userEvent.setup();
     renderInRouter();
 
-    expect(screen.getByRole('textbox', { name: 'Search external sessions' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Search sessions' })).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /Imported session/i }));
 
@@ -182,28 +253,7 @@ describe('ExternalSessionsView', () => {
   });
 
   it('renders normalized transcript messages with a collapsed system prelude', async () => {
-    mockUseQuery.mockImplementation(({ queryKey }: { queryKey: unknown[] }) => {
-      if (queryKey[0] === 'external-sessions') {
-        return {
-          data: [
-            {
-              id: 'session-1',
-              session_id: 'session-1',
-              harness: 'codex',
-              session_name: 'Imported session',
-              project: 'bob',
-              model: 'gpt-5.4',
-              started_at: '2026-05-31T12:00:00Z',
-              last_activity: '2026-05-31T12:05:00Z',
-              capabilities: ['shell'],
-              trajectory_path: '/tmp/trajectory.jsonl',
-            },
-          ],
-          isLoading: false,
-          error: null,
-        };
-      }
-
+    mockUseQuery.mockImplementation(() => {
       return {
         data: {
           transcript: {
@@ -236,6 +286,246 @@ describe('ExternalSessionsView', () => {
     expect(screen.getByText('error')).toBeInTheDocument();
   });
 
+  const useCatalog = (page: unknown, extra: Record<string, unknown> = {}) =>
+    mockUseInfiniteQuery.mockReturnValue(infinite(page, extra));
+  const lastCatalogOptions = () => mockUseInfiniteQuery.mock.calls.at(-1)![0];
+
+  it('groups rows by workspace with unknown last and badges every row with its harness', () => {
+    useCatalog(
+      catalogResponse({
+        sessions: [nativeRow, externalRow],
+        total: 2,
+        facets: {
+          workspace: { '/work/bob': 1, unknown: 1 },
+          agent: { bob: 1, unknown: 1 },
+          harness: { codex: 1, gptme: 1 },
+          kind: { external: 1, native: 1 },
+        },
+      })
+    );
+    renderInRouter();
+
+    const known = screen.getByTitle('/work/bob');
+    const unknown = screen.getByText('Unknown workspace');
+    expect(known.compareDocumentPosition(unknown) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('Codex')).toBeInTheDocument();
+    expect(screen.getByText('gptme')).toBeInTheDocument();
+    expect(screen.getByText('running')).toBeInTheDocument();
+    expect(screen.getByText('unknown agent')).toBeInTheDocument();
+  });
+
+  it('distinguishes workspaces with the same basename in filters and group headers', () => {
+    useCatalog(
+      catalogResponse({
+        sessions: [
+          { ...externalRow, workspace: { path: '/home/a/gptme', source: 'metadata' } },
+          {
+            ...nativeRow,
+            workspace: { path: '/srv/b/gptme', source: 'metadata' },
+          },
+        ],
+        facets: {
+          workspace: { '/home/a/gptme': 1, '/srv/b/gptme': 1 },
+          agent: {},
+          harness: {},
+          kind: {},
+        },
+      })
+    );
+    renderInRouter();
+
+    expect(screen.getByRole('option', { name: '/home/a/gptme (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '/srv/b/gptme (1)' })).toBeInTheDocument();
+    expect(screen.getByTitle('/home/a/gptme')).toHaveTextContent('/home/a/gptme');
+    expect(screen.getByTitle('/srv/b/gptme')).toHaveTextContent('/srv/b/gptme');
+  });
+
+  it('shows matching loaded counts during search and inventory counts otherwise', async () => {
+    useCatalog(
+      catalogResponse({
+        facets: {
+          workspace: { '/work/bob': 40 },
+          agent: { bob: 40 },
+          harness: { codex: 40 },
+          kind: { external: 40 },
+        },
+      })
+    );
+    const user = userEvent.setup();
+    renderInRouter();
+
+    expect(screen.getByTitle('/work/bob')).toHaveTextContent('bob(40)');
+    await user.type(screen.getByRole('textbox', { name: 'Search sessions' }), 'Imported');
+    expect(screen.getByTitle('/work/bob')).toHaveTextContent('bob(1)');
+    await user.clear(screen.getByRole('textbox', { name: 'Search sessions' }));
+    expect(screen.getByTitle('/work/bob')).toHaveTextContent('bob(40)');
+  });
+
+  it('opens a native row in its chat instead of the external transcript panel', async () => {
+    useCatalog(catalogResponse({ sessions: [nativeRow], total: 1 }));
+    const user = userEvent.setup();
+    renderInRouter();
+
+    await user.click(screen.getByRole('button', { name: /Native chat/i }));
+
+    expect(mockNavigate).toHaveBeenCalledWith('/chat/conv-1');
+    expect(screen.queryByRole('button', { name: 'Close session details' })).not.toBeInTheDocument();
+  });
+
+  it('reports server-side totals, not the loaded page, and pages by offset', async () => {
+    useCatalog(catalogResponse({ total: 120 }), { hasNextPage: true });
+    const user = userEvent.setup();
+    renderInRouter();
+
+    expect(screen.getByText(/120 sessions/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Load more \(119 remaining\)/ }));
+    expect(mockFetchNextPage).toHaveBeenCalledTimes(1);
+
+    const options = lastCatalogOptions();
+    expect(options.queryKey).toEqual([
+      'session-catalog',
+      'http://localhost:5700\nanon',
+      { workspace: '', agent: '', harness: '' },
+    ]);
+    // Next page starts after what was loaded, and stops when everything is loaded.
+    expect(options.getNextPageParam({ offset: 0, total: 120, sessions: [externalRow] })).toBe(1);
+    expect(
+      options.getNextPageParam({ offset: 500, total: 501, sessions: [externalRow] })
+    ).toBeUndefined();
+  });
+
+  it('keeps paging available when a search matches nothing in the loaded rows', async () => {
+    useCatalog(catalogResponse({ total: 120 }), { hasNextPage: true });
+    const user = userEvent.setup();
+    renderInRouter();
+
+    await user.type(screen.getByRole('textbox', { name: 'Search sessions' }), 'zzz-no-match');
+    expect(screen.getByText(/No sessions match/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Load more/ }));
+    expect(mockFetchNextPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps loaded rows and an unsent steer draft when loading another page fails', async () => {
+    mockUseQuery.mockReturnValue({
+      data: { transcript: { messages: [], capabilities: ['steer_inject'] } },
+      isLoading: false,
+      error: null,
+    });
+    useCatalog(catalogResponse({ total: 120 }), { hasNextPage: true });
+    const user = userEvent.setup();
+    const view = () => (
+      <MemoryRouter initialEntries={['/external-sessions?selected=session-1']}>
+        <ExternalSessionsView />
+      </MemoryRouter>
+    );
+    const { rerender } = render(view());
+    await user.type(screen.getByRole('textbox', { name: 'Steer message' }), 'Keep my draft');
+
+    useCatalog(catalogResponse({ total: 120 }), {
+      hasNextPage: true,
+      error: new Error('Page request failed'),
+      isFetchNextPageError: true,
+    });
+    rerender(view());
+
+    expect(screen.getByRole('button', { name: /Imported session/i })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Steer message' })).toHaveValue('Keep my draft');
+    expect(screen.getByRole('alert')).toHaveTextContent('Page request failed');
+    await user.click(screen.getByRole('button', { name: /Retry loading more/ }));
+    expect(mockFetchNextPage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])(
+    'retries a failed background refresh without fetching another page (hasNextPage=%s)',
+    async (hasNextPage) => {
+      useCatalog(catalogResponse({ total: hasNextPage ? 120 : 1 }), {
+        hasNextPage,
+        error: new Error('Refresh failed'),
+        isRefetchError: true,
+      });
+      const user = userEvent.setup();
+      renderInRouter();
+
+      expect(screen.getByRole('button', { name: /Imported session/i })).toBeInTheDocument();
+      expect(screen.getByRole('alert')).toHaveTextContent('Failed to refresh sessions');
+      expect(screen.queryByRole('button', { name: /Retry loading more/ })).not.toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Retry refreshing sessions' }));
+      expect(mockRefetch).toHaveBeenCalledTimes(1);
+      expect(mockFetchNextPage).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps the draft and allows clearing a filter after its first request fails', async () => {
+    mockUseQuery.mockReturnValue({
+      data: { transcript: { messages: [], capabilities: ['steer_inject'] } },
+      isLoading: false,
+      error: null,
+    });
+    const user = userEvent.setup();
+    const view = () => (
+      <MemoryRouter initialEntries={['/external-sessions?selected=session-1']}>
+        <ExternalSessionsView />
+      </MemoryRouter>
+    );
+    const { rerender } = render(view());
+    await user.type(screen.getByRole('textbox', { name: 'Steer message' }), 'Keep my draft');
+    await user.selectOptions(screen.getByLabelText('Filter by workspace'), '/work/bob');
+    useCatalog(undefined, { data: undefined, error: new Error('Filter request failed') });
+    rerender(view());
+
+    expect(screen.getByRole('textbox', { name: 'Steer message' })).toHaveValue('Keep my draft');
+    expect(screen.getByRole('alert')).toHaveTextContent('Filter request failed');
+    await user.selectOptions(screen.getByLabelText('Filter by workspace'), '');
+    expect(lastCatalogOptions().queryKey[2].workspace).toBe('');
+  });
+
+  it("never reuses another server's rows as placeholder data", () => {
+    renderInRouter();
+    const { placeholderData } = lastCatalogOptions();
+    const previous = { pages: [catalogResponse()] };
+    expect(
+      placeholderData(previous, {
+        queryKey: ['session-catalog', 'http://localhost:5700\nanon', {}],
+      })
+    ).toBe(previous);
+    expect(
+      placeholderData(previous, { queryKey: ['session-catalog', 'http://other:5700', {}] })
+    ).toBeUndefined();
+  });
+
+  it('scopes the query to a chosen workspace', async () => {
+    useCatalog(catalogResponse());
+    const user = userEvent.setup();
+    renderInRouter();
+
+    await user.selectOptions(screen.getByLabelText('Filter by workspace'), '/work/bob');
+    expect(lastCatalogOptions().queryKey[2]).toEqual({
+      workspace: '/work/bob',
+      agent: '',
+      harness: '',
+    });
+  });
+
+  it('shows a broken provider as a notice while still listing native rows', () => {
+    useCatalog(
+      catalogResponse({
+        sessions: [nativeRow],
+        providers: [
+          {
+            name: 'gptme-sessions',
+            status: 'error',
+            reason: 'boom',
+            truncated: false,
+            scan: null,
+          },
+        ],
+      })
+    );
+    renderInRouter();
+
+    expect(screen.getByRole('status')).toHaveTextContent(/discovery reported errors: boom/);
+    expect(screen.getByRole('button', { name: /Native chat/i })).toBeInTheDocument();
+  });
   describe('window title', () => {
     afterEach(() => {
       delete mockSettings.windowTitleMode;
@@ -284,7 +574,7 @@ describe('ExternalSessionsView', () => {
       expect(document.title).toBe('gptme');
     });
 
-    it.each(['disconnect', 'catalog error', 'detail error', 'detail loading'])(
+    it.each(['disconnect', 'detail error', 'detail loading'])(
       'clears a cached transcript marker on %s and restores it on recovery',
       (failure) => {
         mockSettings.windowTitleMode = 'id';

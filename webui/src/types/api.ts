@@ -80,6 +80,59 @@ export interface ExternalSessionCatalogItem {
   trajectory_path: string;
 }
 
+export type SessionAttributionSource = 'metadata' | 'override' | 'default' | 'unknown';
+
+// One row of the unified native + external catalog (from /api/v2/session-catalog).
+// Identity contract: gptme/server/session_catalog.py (gptme/gptme#5693).
+export interface SessionCatalogItem {
+  source: { key: string; harness: string; session_id: string };
+  // Viewer route, not source identity. External routes carry the discovery window.
+  route: { kind: 'native' | 'external'; id: string; days?: number };
+  harness: string;
+  name: string | null;
+  model: string | null;
+  started_at: string | null;
+  last_activity: string | null;
+  workspace: { path: string | null; source: SessionAttributionSource };
+  agent: { name: string | null; path: string | null; source: SessionAttributionSource };
+  runtime_state: 'running' | 'idle' | 'unknown';
+}
+
+export interface SessionCatalogProvider {
+  name: string;
+  status: 'available' | 'unavailable' | 'error';
+  mode?: string;
+  reason: string | null;
+  truncated: boolean;
+  scan: Record<string, unknown> | null;
+}
+
+export interface SessionCatalogFacets {
+  workspace: Record<string, number>;
+  agent: Record<string, number>;
+  harness: Record<string, number>;
+  kind: Record<string, number>;
+}
+
+export interface SessionCatalogResponse {
+  sessions: SessionCatalogItem[];
+  total: number;
+  offset: number;
+  limit: number;
+  facets: SessionCatalogFacets;
+  providers: SessionCatalogProvider[];
+}
+
+export interface SessionCatalogQuery {
+  workspace?: string;
+  agent?: string;
+  harness?: string;
+  kind?: 'native' | 'external';
+  limit?: number;
+  offset?: number;
+  days?: number;
+}
+
 // Normalized transcript message (see gptme_sessions.transcript.NormalizedMessage)
 export interface NormalizedMessage {
   role: 'user' | 'assistant' | 'system' | 'tool_result';
