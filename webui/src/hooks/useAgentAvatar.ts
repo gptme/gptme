@@ -113,7 +113,11 @@ export function useAgentAvatar(
 ): AgentAvatarState {
   const baseUrl = client?.baseUrl || null;
   const authHeader = client?.authHeader ?? null;
-  const key = baseUrl && path ? JSON.stringify([baseUrl.replace(/\/+$/, ''), path]) : null;
+  // The credential is part of the key: a request (or image) obtained with one
+  // token is never handed to a component holding another, so a token that
+  // arrives while an unauthenticated request is still in flight gets its own.
+  const key =
+    baseUrl && path ? JSON.stringify([baseUrl.replace(/\/+$/, ''), authHeader, path]) : null;
   const [state, setState] = useState<AgentAvatarState & { key: string | null }>(() => ({
     key,
     src: (key && cache.get(key)?.url) || null,
@@ -140,7 +144,6 @@ export function useAgentAvatar(
       active = false;
       release(key, entry);
     };
-    // authHeader is a dependency so a refreshed token retries a failed load.
   }, [key, baseUrl, authHeader, path]);
 
   if (state.key !== key) {

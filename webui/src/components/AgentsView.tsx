@@ -92,8 +92,8 @@ export const AgentsView: FC<AgentsViewProps> = ({ conversations }) => {
                 >
                   <div className="mb-3 flex items-center gap-3">
                     <AgentAvatar
+                      agent={agent}
                       client={agent.hasAvatar ? avatarClient(agent.serverId) : null}
-                      path={agent.path}
                       alt={agent.name}
                       className="h-10 w-10 rounded-full object-cover"
                       fallback={

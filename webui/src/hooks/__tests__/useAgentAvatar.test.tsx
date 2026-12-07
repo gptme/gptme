@@ -26,11 +26,17 @@ function authRequiredServer(_input: RequestInfo | URL, init?: RequestInit) {
   });
 }
 
-function Avatar({ client }: { client: { baseUrl: string; authHeader: string | null } | null }) {
+function Avatar({
+  client,
+  avatarUrl,
+}: {
+  client: { baseUrl: string; authHeader: string | null } | null;
+  avatarUrl?: string;
+}) {
   return (
     <AgentAvatar
+      agent={{ path: '/workspace/bob', hasAvatar: true, avatarUrl }}
       client={client}
-      path="/workspace/bob"
       alt="Bob"
       fallback={<span data-testid="fallback" />}
     />
@@ -111,5 +117,42 @@ describe('AgentAvatar / useAgentAvatar', () => {
 
     expect(await screen.findByRole('img', { name: 'Bob' })).toHaveAttribute('src', 'blob:avatar-1');
     expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not join an unauthenticated request still in flight when a token arrives', async () => {
+    let rejectFirst: (response: unknown) => void = () => {};
+    mockFetch.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          rejectFirst = resolve;
+        })
+    );
+    const { rerender } = render(<Avatar client={{ baseUrl: BASE_URL, authHeader: null }} />);
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
+
+    // The token arrives before the unauthenticated request settles.
+    rerender(<Avatar client={{ baseUrl: BASE_URL, authHeader: AUTH }} />);
+    await act(async () => {
+      rejectFirst({ ok: false, status: 401, blob: async () => new Blob() });
+    });
+
+    expect(await screen.findByRole('img', { name: 'Bob' })).toHaveAttribute('src', 'blob:avatar-1');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(new Headers(mockFetch.mock.calls[1][1].headers).get('Authorization')).toBe(AUTH);
+  });
+
+  it('loads an external avatar URL directly instead of fetching it', () => {
+    render(
+      <Avatar
+        client={{ baseUrl: BASE_URL, authHeader: AUTH }}
+        avatarUrl="https://images.example.com/bob.png"
+      />
+    );
+
+    expect(screen.getByRole('img', { name: 'Bob' })).toHaveAttribute(
+      'src',
+      'https://images.example.com/bob.png'
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });

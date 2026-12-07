@@ -208,8 +208,8 @@ const ChatOptionsPanel: FC<ChatOptionsProps> = ({
               {selectedAgent ? (
                 <div className="flex items-center gap-2">
                   <AgentAvatar
-                    client={selectedAgent.hasAvatar ? agentAvatarClient(selectedAgent) : null}
-                    path={selectedAgent.path}
+                    agent={selectedAgent}
+                    client={agentAvatarClient(selectedAgent)}
                     alt={selectedAgent.name}
                     className="h-4 w-4 rounded-full object-cover"
                     fallback={<Bot className="h-3.5 w-3.5" />}
@@ -227,8 +227,8 @@ const ChatOptionsPanel: FC<ChatOptionsProps> = ({
               <SelectItem key={agent.path} value={agent.path}>
                 <div className="flex items-center gap-2">
                   <AgentAvatar
-                    client={agent.hasAvatar ? agentAvatarClient(agent) : null}
-                    path={agent.path}
+                    agent={agent}
+                    client={agentAvatarClient(agent)}
                     alt={agent.name}
                     className="h-4 w-4 rounded-full object-cover"
                     fallback={<Bot className="h-3.5 w-3.5" />}

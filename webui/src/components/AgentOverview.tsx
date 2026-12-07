@@ -76,8 +76,8 @@ export const AgentOverview: FC<Props> = ({
             <header className="rounded-lg border bg-card p-6">
               <div className="flex items-start gap-4">
                 <AgentAvatar
+                  agent={agent}
                   client={agent.hasAvatar && server ? getClientForServer(server.id) : null}
-                  path={agent.path}
                   alt=""
                   className="h-12 w-12 rounded-full object-cover"
                   fallback={

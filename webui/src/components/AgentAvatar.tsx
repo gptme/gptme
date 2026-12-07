@@ -9,19 +9,26 @@ import type { Agent } from '@/utils/workspaceUtils';
 export type AgentAvatarClientResolver = (agent: Agent) => AgentAvatarClient | null;
 
 interface AgentAvatarProps {
+  agent: Pick<Agent, 'path' | 'hasAvatar' | 'avatarUrl'>;
   /** Client for the server that owns the agent; null skips loading. */
   client: AgentAvatarClient | null | undefined;
-  /** Agent workspace path; null/undefined (or no avatar) renders the fallback. */
-  path: string | null | undefined;
   alt: string;
   className?: string;
   /** Rendered while loading, when there is no avatar, and when loading fails. */
   fallback: ReactNode;
 }
 
-/** An agent avatar fetched with the server's auth, with a fallback placeholder. */
-export const AgentAvatar: FC<AgentAvatarProps> = ({ client, path, alt, className, fallback }) => {
-  const { src } = useAgentAvatar(client, path);
+/**
+ * An agent avatar with a fallback placeholder.
+ *
+ * Workspace-file avatars are fetched with the server's auth (an `<img src>`
+ * can't send the bearer token). External http(s) avatars load directly: they
+ * need no auth, and fetching them would require CORS from the image host.
+ */
+export const AgentAvatar: FC<AgentAvatarProps> = ({ agent, client, alt, className, fallback }) => {
+  const external = agent.hasAvatar ? agent.avatarUrl : undefined;
+  const fetched = useAgentAvatar(agent.hasAvatar && !external ? client : null, agent.path);
+  const src = external ?? fetched.src;
   const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
 
   if (!src || src === brokenSrc) return <>{fallback}</>;
@@ -37,8 +44,8 @@ export const AgentBadge: FC<{
   <Badge variant="secondary" className="flex items-center gap-1.5 pr-1">
     <div className="flex items-center gap-1.5">
       <AgentAvatar
-        client={agent.hasAvatar ? agentAvatarClient(agent) : null}
-        path={agent.path}
+        agent={agent}
+        client={agentAvatarClient(agent)}
         alt={agent.name}
         className="h-4 w-4 rounded-full object-cover"
         fallback={<Bot className="h-3 w-3" />}
