@@ -10,6 +10,7 @@ import { conversations$ } from '@/stores/conversations';
 
 // Mock the ApiContext
 const mockDeleteConversation = jest.fn().mockResolvedValue(undefined);
+let mockBaseUrl = 'http://localhost:5700';
 const mockGetChatConfig = jest.fn().mockResolvedValue({
   chat: {
     name: 'Test Chat',
@@ -32,7 +33,7 @@ jest.mock('@/contexts/ApiContext', () => ({
       getChatConfig: mockGetChatConfig,
       updateChatConfig: mockUpdateChatConfig,
     },
-    connectionConfig: { baseUrl: 'http://localhost:5700', apiKey: '' },
+    connectionConfig: { baseUrl: mockBaseUrl, apiKey: '' },
     isConnected$: observable(true),
   }),
 }));
@@ -102,6 +103,7 @@ describe('ConversationList', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockBaseUrl = 'http://localhost:5700';
     conversations$.set(new Map());
   });
 
@@ -156,6 +158,21 @@ describe('ConversationList', () => {
         </EmbeddedContextProvider>
       );
       expect(screen.queryByText(/pick a server from the selector/i)).not.toBeInTheDocument();
+    } finally {
+      mockConnectionStatus.mockReturnValue('connected');
+    }
+  });
+
+  it('keeps disconnected guidance for a custom server inside an embedded host', () => {
+    mockBaseUrl = 'https://remote.example.test';
+    mockConnectionStatus.mockReturnValue('disconnected');
+    try {
+      renderWithProviders(
+        <EmbeddedContextProvider hideLocalConnectionHelp>
+          <ConversationList {...defaultProps} conversations={[]} />
+        </EmbeddedContextProvider>
+      );
+      expect(screen.getByText(/pick a server from the selector/i)).toBeInTheDocument();
     } finally {
       mockConnectionStatus.mockReturnValue('connected');
     }

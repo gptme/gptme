@@ -35,7 +35,7 @@ import { navigateTo } from '@/utils/navigation';
 import { composerDraftKey } from '@/utils/composerDraft';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
 
-const DEFAULT_LOCAL_SERVER_URLS = new Set(['http://127.0.0.1:5700', 'http://localhost:5700']);
+import { isDefaultLocalServerUrl } from '@/utils/localServer';
 
 export const WelcomeView = () => {
   const { consumeSeedPrompt, hideLocalConnectionHelp } = useEmbeddedContext();
@@ -122,7 +122,7 @@ export const WelcomeView = () => {
     /\/+$/,
     ''
   );
-  const isDefaultLocalServer = DEFAULT_LOCAL_SERVER_URLS.has(activeServerBaseUrl);
+  const isDefaultLocalServer = isDefaultLocalServerUrl(activeServerBaseUrl);
   const hostHandlesConnection = hideLocalConnectionHelp && isDefaultLocalServer;
   const installCommand = `pipx install 'gptme[server]'`;
   const serverCommand = `gptme-server --cors-origin='${window.location.origin}'`;

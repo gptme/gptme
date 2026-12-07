@@ -35,6 +35,7 @@ import { useApi } from '@/contexts/ApiContext';
 import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { serverRegistry$ } from '@/stores/servers';
 import { composerDraftKey } from '@/utils/composerDraft';
+import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
 import { useMessageQueue, type QueuedMessage } from '@/hooks/useMessageQueue';
 import { AttachmentUploadError } from '@/utils/api';
@@ -1828,7 +1829,12 @@ export const ChatInput: FC<Props> = ({
                   /* Normal mode: full toolbar */
                   <div className="absolute bottom-1 left-1.5 right-1 flex items-center gap-2">
                     <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden pr-1 sm:gap-2">
-                      {(!hideLocalConnectionHelp || isConnected) && (
+                      {(!hideLocalConnectionHelp ||
+                        !isDefaultLocalServerUrl(draftOwner?.baseUrl || connectionConfig.baseUrl) ||
+                        isConnected ||
+                        !!conversationModel ||
+                        !!defaultModel ||
+                        hasExplicitModelSelection) && (
                         <ModelBadge
                           model={effectiveModel}
                           catalog={catalog}

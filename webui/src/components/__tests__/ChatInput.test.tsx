@@ -9,6 +9,7 @@ import type { PendingElicitation } from '@/stores/conversations';
 
 const mockUploadFiles = jest.fn();
 const mockConnected$ = observable(true);
+let mockBaseUrl = 'http://localhost:5700';
 
 // Three-value sentinel for chatConfig:
 //   undefined = fetch not yet attempted (show loading skeleton)
@@ -64,7 +65,7 @@ jest.mock('@/contexts/ApiContext', () => {
         uploadFiles: mockUploadFiles,
       },
       isConnected$: mockConnected$,
-      connectionConfig: { baseUrl: 'http://localhost:5700', authToken: null, useAuthToken: false },
+      connectionConfig: { baseUrl: mockBaseUrl, authToken: null, useAuthToken: false },
     }),
   };
 });
@@ -97,6 +98,8 @@ let mockModelsLoading = false;
 beforeEach(() => {
   mockDefaultModel = '';
   mockModelsLoading = false;
+  mockBaseUrl = 'http://localhost:5700';
+  mockConnected$.set(true);
 });
 
 jest.mock('@/hooks/useModels', () => ({
@@ -764,6 +767,36 @@ describe('Model selector (gptme#3440)', () => {
     } finally {
       mockConnected$.set(true);
     }
+  });
+
+  it.each(['http://localhost:5700/', 'https://remote.example.test'])(
+    'preserves a saved model while disconnected from %s',
+    (baseUrl) => {
+      mockBaseUrl = baseUrl;
+      mockConnected$.set(false);
+      mockConversation$.chatConfig.set({ chat: { model: 'openai/gpt-4o' } });
+      render(
+        <EmbeddedContextProvider hideLocalConnectionHelp>
+          <ChatInput
+            conversationId="saved-chat"
+            onSend={jest.fn()}
+            autoFocus$={observable(false)}
+          />
+        </EmbeddedContextProvider>
+      );
+      expect(screen.getByTestId('model-selector')).toHaveTextContent('gpt-4o');
+    }
+  );
+
+  it('preserves the model selector for a disconnected custom server', () => {
+    mockBaseUrl = 'https://remote.example.test';
+    mockConnected$.set(false);
+    render(
+      <EmbeddedContextProvider hideLocalConnectionHelp>
+        <ChatInput onSend={jest.fn()} autoFocus$={observable(false)} />
+      </EmbeddedContextProvider>
+    );
+    expect(screen.getByTestId('model-selector')).toBeInTheDocument();
   });
 
   it('keeps the skeleton for an active conversation until models resolve', () => {
