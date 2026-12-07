@@ -646,6 +646,49 @@ class TestPythonProviderOptionalHarnesses:
             assert "discover_agy_sessions" in names
 
 
+class TestCLIProviderOptionalHarnesses:
+    """CLI-mode parity with the Python provider: agy/Pi sessions reported by
+    ``gptme-sessions discover`` reach the catalog with their own harness."""
+
+    def test_agy_and_pi_listed_with_harness(self, monkeypatch):
+        provider = CLIExternalSessionProvider()
+        discover = {
+            "sessions": [
+                {"path": "/tmp/brain/uuid-1/transcript.jsonl", "harness": "agy"},
+                {"path": "/tmp/pi/session-2.jsonl", "harness": "pi"},
+            ]
+        }
+
+        def run_cli(args, timeout=60):
+            if args[0] == "discover":
+                return json.dumps(discover)
+            if args[0] == "transcript":
+                path = args[1]
+                harness = "agy" if "brain" in path else "pi"
+                return json.dumps(
+                    {
+                        "trajectory_path": path,
+                        "session_id": f"{harness}-sess",
+                        "harness": harness,
+                        "last_activity": "2026-12-07T00:00:00+00:00",
+                    }
+                )
+            return None
+
+        monkeypatch.setattr(provider, "_run_cli", run_cli)
+        monkeypatch.setattr(
+            "gptme.server.external_sessions._own_logs_dir", lambda: None
+        )
+
+        items = provider.list_sessions()
+        assert sorted((i.harness, i.session_id) for i in items) == [
+            ("agy", "agy-sess"),
+            ("pi", "pi-sess"),
+        ]
+        agy = next(i for i in items if i.harness == "agy")
+        assert provider.get_session(agy.id) is not None
+
+
 class TestProviderStatus:
     def test_unavailable_reason_reported(self, monkeypatch):
         import builtins
