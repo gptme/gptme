@@ -587,6 +587,13 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       });
     }
   });
+  // The card itself appears only after a show delay, so follow it again then.
+  const followExecutingCard = useCallback(() => {
+    if (autoScrollAborted$.peek()) return;
+    requestAnimationFrame(() => {
+      if (!autoScrollAborted$.peek()) scrollToBottom();
+    });
+  }, [autoScrollAborted$, scrollToBottom]);
 
   // Scroll to bottom when switching conversations so the latest response is visible
   useEffect(() => {
@@ -1321,7 +1328,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         )}
 
         {/* Inline Tool Execution */}
-        <InlineToolExecution executingTool$={conversation$?.executingTool} />
+        <InlineToolExecution
+          executingTool$={conversation$?.executingTool}
+          onShown={followExecutingCard}
+        />
 
         {/* Tool completion badge — briefly shows after tool finishes */}
         <ToolCompletionBadge lastCompletedTool$={conversation$?.lastCompletedTool} />

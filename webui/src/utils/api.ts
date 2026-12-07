@@ -110,6 +110,18 @@ function currentLogRevision(conversationId: string): number {
   return conversations$.get(conversationId)?.logRevision.get() ?? 0;
 }
 
+/**
+ * Verbose event-stream logging (keep-alive pings). Enable from the browser
+ * console with `localStorage.setItem('gptme:debug-events', '1')`.
+ */
+function isEventDebugEnabled(): boolean {
+  try {
+    return globalThis.localStorage?.getItem('gptme:debug-events') === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function sameLogMessage(a: Message, b: Message): boolean {
   if (a.timestamp === undefined || b.timestamp === undefined) return false;
   // Date.parse normalizes timezone/formatting but drops sub-millisecond digits.
@@ -1662,7 +1674,8 @@ export class ApiClient {
             break;
 
           case 'ping':
-            console.log(`[ApiClient] ping`);
+            // Pings arrive several times a second; log them only when asked.
+            if (isEventDebugEnabled()) console.debug(`[ApiClient] ping`);
             break;
 
           case 'tool_state':

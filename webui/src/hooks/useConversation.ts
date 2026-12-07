@@ -77,6 +77,9 @@ export function useConversation(conversationId: string, serverId?: string) {
   const topP = use$(() => conversation$?.topP.get());
 
   const messageJustCompleted = useRef(false);
+  // The snapshot has no executing-tool identity. Keep its card until new
+  // execution arrives, then replace it: completion may have been lost offline.
+  const reconcileExecutionRef = useRef(false);
   // Timer ID for the generation_complete 100ms fallback; cleared by step_complete
   const generationCompleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Last completed message content; used by onStepComplete for chime/TTS/notification
@@ -542,10 +545,13 @@ export function useConversation(conversationId: string, serverId?: string) {
               // A delayed completion of the original step is not a Stop
               // acknowledgment. Keep failed-Stop recovery eligible until the
               // interrupt request or a newer server event settles it.
+              // Announced tools (an auto-confirmed one not yet started) also
+              // continue this prompt.
               if (
                 !stopUnsettledRef.current &&
                 !conversation$?.pendingTool.peek() &&
-                !conversation$?.executingTool.peek()
+                !conversation$?.executingTool.peek() &&
+                !conversation$?.announcedTools?.peek()?.length
               ) {
                 conversation$?.disconnectedGenerationPrompt.set(undefined);
                 conversation$?.generationRevision.set((value) => (value ?? 0) + 1);
@@ -652,7 +658,13 @@ export function useConversation(conversationId: string, serverId?: string) {
                 ...announced,
                 { id: toolId, tooluse, auto: auto_confirm },
               ]);
-              if (!shownAwaitsUser) setPendingTool(conversationId, toolId, tooluse);
+              // An auto-confirmed tool needs no answer: an approval card for it
+              // only flashes until tool_executing, and in a batch it would
+              // replace a sibling's card. onToolExecuting finds it in the
+              // announced tools instead (gptme/gptme#5736).
+              if (!auto_confirm && !shownAwaitsUser) {
+                setPendingTool(conversationId, toolId, tooluse);
+              }
 
               if (!auto_confirm) {
                 // Always set generating to false and play chime for manual confirmation
@@ -682,6 +694,8 @@ export function useConversation(conversationId: string, serverId?: string) {
               });
             },
             onToolExecuting: (toolId) => {
+              const reconcileExecution = reconcileExecutionRef.current;
+              reconcileExecutionRef.current = false;
               // A sibling may start while Skip has temporarily hidden the card.
               // Even without a matching card, its event supersedes the HTTP snapshot.
               updateConversation(conversationId, {
@@ -691,13 +705,23 @@ export function useConversation(conversationId: string, serverId?: string) {
               if (conversation$?.pendingElicitation.peek()) {
                 setPendingElicitation(conversationId, null);
               }
-              // Get the pending tool to move it to executing state
+              // Move the tool to executing state. A confirmed tool is the shown
+              // card; an auto-confirmed one was only announced (no card).
               const pendingTool = conversation$?.pendingTool.get();
+              const announced = conversation$?.announcedTools
+                ?.peek()
+                ?.find((tool) => tool.id === toolId);
               dropAnnouncedTool(conversationId, toolId);
               if (pendingTool && pendingTool.id === toolId) {
                 // Move from pending to executing (generating stays false - tools can't be interrupted)
                 setPendingTool(conversationId, null, null);
                 setExecutingTool(conversationId, toolId, pendingTool.tooluse, Date.now());
+              } else if (announced) {
+                // Leave any other card up: it still awaits the user. The view
+                // has one execution slot; a running tool keeps it.
+                if (!conversation$?.executingTool.peek() || reconcileExecution) {
+                  setExecutingTool(conversationId, toolId, { ...announced.tooluse }, Date.now());
+                }
               } else {
                 console.warn(
                   '[useConversation] No matching pending tool found for executing tool:',
@@ -935,7 +959,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               if (stopUnsettledRef.current) return;
               setPendingTool(conversationId, null, null);
               setAnnouncedTools(conversationId, state.pendingTools.map(toAnnouncedTool));
-              const next = state.pendingTools[0];
+              const next = state.pendingTools.find((tool) => !tool.auto_confirm);
               setGenerating(conversationId, state.generating);
               if (next) {
                 setPendingTool(conversationId, next.tool_id, next.tooluse);
@@ -943,6 +967,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onReconnectState: (state) => {
+              reconcileExecutionRef.current = true;
               const recovery = conversation$?.disconnectedGenerationPrompt.peek();
               const log = conversation$?.data.log.peek() ?? [];
               // Timestamp-only identity cannot distinguish colliding prompts.
@@ -976,13 +1001,11 @@ export function useConversation(conversationId: string, serverId?: string) {
               setGenerating(conversationId, state.generating);
               setPendingTool(conversationId, null, null);
               setAnnouncedTools(conversationId, state.pendingTools.map(toAnnouncedTool));
-              // Show the first pending tool (if any); the rest follow as it completes
-              if (state.pendingTools.length > 0) {
-                const pt = state.pendingTools[0];
+              // Auto tools are already scheduled; only restore a manual approval.
+              const pt = state.pendingTools.find((tool) => !tool.auto_confirm);
+              if (pt) {
                 setPendingTool(conversationId, pt.tool_id, pt.tooluse);
-                if (!pt.auto_confirm) {
-                  setGenerating(conversationId, false);
-                }
+                setGenerating(conversationId, false);
               }
               // The server emits elicit_pending once, so a (re)connect while the
               // agent waits would otherwise never show the question.

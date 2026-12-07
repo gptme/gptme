@@ -179,6 +179,32 @@ describe('useConversation', () => {
     expect(conversations$.get('chat-placeholder')!.executingTool.get()?.id).toBe('auto-tool');
   });
 
+  it.each(['onToolState', 'onReconnectState'] as const)(
+    '%s restores auto tools without an approval card and finds a later manual approval',
+    async (handler) => {
+      renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      const state$ = conversations$.get('chat-placeholder')!;
+      const auto = {
+        tool_id: 'auto',
+        tooluse: { tool: 'shell', args: [], content: 'echo ok' },
+        auto_confirm: true,
+      };
+      act(() => eventHandlers![handler]!({ generating: true, pendingTools: [auto] }));
+      expect(state$.pendingTool.get()).toBeNull();
+      expect(state$.isGenerating.get()).toBe(true);
+      expect(state$.announcedTools.get()?.map((tool) => tool.id)).toEqual(['auto']);
+      act(() => eventHandlers!.onToolExecuting!('auto'));
+      expect(state$.executingTool.get()?.id).toBe('auto');
+      act(() => eventHandlers!.onToolComplete!('auto', 20, true));
+      const manual = { ...auto, tool_id: 'manual', auto_confirm: false };
+      act(() => eventHandlers![handler]!({ generating: true, pendingTools: [auto, manual] }));
+      expect(state$.pendingTool.get()?.id).toBe('manual');
+      expect(state$.isGenerating.get()).toBe(false);
+      expect(confirmToolApi).not.toHaveBeenCalled();
+    }
+  );
+
   it('holds an elicit request until answered, then sends the response', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
@@ -948,6 +974,28 @@ describe('useConversation', () => {
     expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('still-pending');
   });
 
+  it('shows no approval card for auto tools and runs each from its announcement', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    const warn = jest.spyOn(console, 'warn');
+    act(() => {
+      eventHandlers!.onToolPending!('auto-1', { tool: 'shell', content: 'pwd' }, true);
+      eventHandlers!.onToolPending!('auto-2', { tool: 'shell', content: 'ls' }, true);
+    });
+    expect(conv$.pendingTool.get()).toBeNull();
+    act(() => eventHandlers!.onToolExecuting!('auto-1'));
+    expect(conv$.executingTool.get()?.tooluse.content).toBe('pwd');
+    act(() => eventHandlers!.onToolComplete!('auto-1', 5, true));
+    act(() => eventHandlers!.onToolExecuting!('auto-2'));
+    expect(conv$.executingTool.get()?.tooluse.content).toBe('ls');
+    act(() => eventHandlers!.onToolComplete!('auto-2', 5, true));
+    expect(conv$.executingTool.get()).toBeNull();
+    expect(conv$.announcedTools.get()).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it('keeps the approval on screen when an auto tool starts', async () => {
     renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
@@ -958,6 +1006,34 @@ describe('useConversation', () => {
       eventHandlers!.onToolExecuting!('auto');
     });
     expect(conv$.pendingTool.get()?.id).toBe('manual');
+  });
+
+  it('replaces execution missed during an outage when the next restored auto tool starts', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    const warn = jest.spyOn(console, 'warn');
+    act(() => {
+      eventHandlers!.onToolPending!('old', { tool: 'shell', args: [], content: 'old' }, true);
+      eventHandlers!.onToolExecuting!('old');
+      // The old tool completed while disconnected; only its successor is pending.
+      eventHandlers!.onReconnectState!({
+        generating: true,
+        pendingTools: [
+          {
+            tool_id: 'next',
+            tooluse: { tool: 'shell', content: 'next' },
+            auto_confirm: true,
+          },
+        ],
+      });
+      eventHandlers!.onToolExecuting!('next');
+    });
+    expect(conv$.executingTool.get()?.id).toBe('next');
+    act(() => eventHandlers!.onToolComplete!('next', 20, true));
+    expect(conv$.executingTool.get()).toBeNull();
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it('keeps a running tool when an announced sibling starts', async () => {
