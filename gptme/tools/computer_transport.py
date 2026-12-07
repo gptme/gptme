@@ -269,6 +269,10 @@ class NativeComputerTransport(ComputerTransport):
                     text=True,
                     timeout=10,
                 )
+            except FileNotFoundError as e:
+                raise RuntimeError(
+                    "cliclick not found. Install with: brew install cliclick"
+                ) from e
             except subprocess.TimeoutExpired as e:
                 raise RuntimeError("cliclick double-click timed out") from e
             except subprocess.CalledProcessError as e:
