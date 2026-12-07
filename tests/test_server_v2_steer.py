@@ -6,7 +6,7 @@ import unittest.mock
 import pytest
 import requests
 
-from gptme.prompt_queue import has_steer_prompts
+from gptme.prompt_queue import drain_steer_prompts
 from gptme.tools import ToolUse
 
 
@@ -158,7 +158,7 @@ def test_interrupt_keeps_undelivered_steer_in_history(setup_conversation, auth_h
     from gptme.dirs import get_logs_dir
 
     assert ("user", "never mind that") in _log(setup_conversation, auth_headers)
-    assert not has_steer_prompts(get_logs_dir() / conversation_id)
+    assert not drain_steer_prompts(get_logs_dir() / conversation_id)
 
 
 @pytest.mark.slow
@@ -183,3 +183,36 @@ def test_failed_turn_keeps_steer_without_replying(setup_conversation, auth_heade
 
     assert len(calls) == 1
     assert ("user", "also do this") in _log(setup_conversation, auth_headers)
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+def test_early_stop_before_the_drain_keeps_steer(setup_conversation, auth_headers):
+    """A STEP_PRE hook can end the next step before it reads the steer queue."""
+    from gptme.hooks import HookType
+    from gptme.server import session_step
+    from gptme.tools.complete import SessionCompleteException
+
+    real_trigger = session_step.trigger_hook
+    steered: list[bool] = []
+
+    def stop_after_steer(hook_type, *args, **kwargs):
+        if hook_type == HookType.STEP_PRE and steered:
+            raise SessionCompleteException("stop")
+        return real_trigger(hook_type, *args, **kwargs)
+
+    def steer():
+        _steer(setup_conversation, auth_headers, "keep me").raise_for_status()
+        steered.append(True)
+
+    tool = ToolUse(tool="shell", args=[], content="echo hi").to_output("markdown")
+    with unittest.mock.patch.object(session_step, "trigger_hook", stop_after_steer):
+        port, conversation_id, _ = setup_conversation
+        _run_turn(setup_conversation, auth_headers, [tool], steer)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if ("user", "keep me") in _log(setup_conversation, auth_headers):
+                break
+            time.sleep(0.05)
+
+    assert ("user", "keep me") in _log(setup_conversation, auth_headers)

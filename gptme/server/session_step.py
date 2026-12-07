@@ -34,7 +34,7 @@ from ..hooks.confirm import ConfirmationResult
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..logmanager import LogManager, prepare_messages
 from ..message import Message, MessageMetadata
-from ..prompt_queue import drain_steer_prompts, has_steer_prompts
+from ..prompt_queue import drain_steer_prompts
 from ..telemetry import trace_function
 from ..tools import ToolUse, get_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
@@ -498,6 +498,25 @@ def _append_steer_prompts(manager: LogManager, session: ConversationSession) -> 
     """Move queued steering messages into the log, in the order they were sent."""
     for msg in drain_steer_prompts(manager.logdir, branch=manager.current_branch):
         _append_and_notify(manager, session, msg)
+
+
+def _keep_steer_prompts(
+    conversation_id: str, session: ConversationSession, branch: str
+) -> bool:
+    """Append waiting steers before a turn is released; True if there were any.
+
+    Hold the conversation lock so this is atomic with ``/steer``. The log is
+    reloaded so a stale manager can't overwrite later appends. Never raises:
+    callers still have a reservation to release.
+    """
+    try:
+        manager = LogManager.load(conversation_id, branch=branch, lock=False)
+        before = len(manager.log.messages)
+        _append_steer_prompts(manager, session)
+        return len(manager.log.messages) > before
+    except Exception:
+        logger.exception("Failed to deliver steering messages")
+        return False
 
 
 def _close_revoked_calls(
@@ -1928,8 +1947,9 @@ def step(
         _persist_generation_error(manager, session, str(e))
         SessionManager.add_event(conversation_id, ws_error_event)
         session.last_error = str(e)
-        with session.step_lock:
+        with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq == my_step_seq:
+                _keep_steer_prompts(conversation_id, session, branch)
                 session.finish_skill_turn("failed")
                 session.generating = False
                 session.generating_since = None
@@ -2033,6 +2053,7 @@ def step(
                     try:
                         _run_turn_post_on_step_pre_complete(manager, session)
                     finally:
+                        _keep_steer_prompts(conversation_id, session, branch)
                         with session.step_lock:
                             session.finish_skill_turn("abandoned")
                             # A checkpoint injected before the budget stopped
@@ -2091,7 +2112,7 @@ def step(
         preparation_error = str(exc)
     if not msgs:
         error_message = preparation_error or "No messages to process"
-        with session.step_lock:
+        with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq != my_step_seq or session.interrupted:
                 return
             session.last_error = error_message
@@ -2102,6 +2123,7 @@ def step(
             finally:
                 error_event: ErrorEvent = {"type": "error", "error": error_message}
                 SessionManager.add_event(conversation_id, error_event)
+                _keep_steer_prompts(conversation_id, session, branch)
                 session.finish_skill_turn("failed")
                 session.checkpoint_needs_continuation = False
                 session.generating = False
@@ -2645,23 +2667,15 @@ def step(
                     and not session.pending_tools
                     and not session._executing_tools
                 ):
-                    try:
-                        if turn_over and skill_outcome != "failed":
-                            if has_steer_prompts(logdir, branch=branch):
-                                session.step_seq += 1
-                                steer_seq = session.step_seq
-                        else:
-                            # The turn failed or was ended: keep the message in
-                            # the log, but don't generate a reply to it. Reload so
-                            # a stale manager can't overwrite later appends.
-                            _append_steer_prompts(
-                                LogManager.load(
-                                    conversation_id, branch=branch, lock=False
-                                ),
-                                session,
-                            )
-                    except Exception:
-                        logger.exception("Failed to deliver steering messages")
+                    # Append now: the message_added event tells clients the turn
+                    # goes on. A failed or ended turn keeps it unanswered.
+                    if (
+                        _keep_steer_prompts(conversation_id, session, branch)
+                        and turn_over
+                        and skill_outcome != "failed"
+                    ):
+                        session.step_seq += 1
+                        steer_seq = session.step_seq
                 if steer_seq is None:
                     session.generating = False
                     session.generating_since = None
@@ -3570,6 +3584,7 @@ def _start_step_thread(
                             _persist_generation_error(manager, session, error_message)
                         except Exception:
                             logger.exception("Failed to persist step thread error")
+                        _keep_steer_prompts(conversation_id, session, branch)
                         session.generating = False
                         session.generating_since = None
                         # No blocking cleanup remains. Publish under step_lock

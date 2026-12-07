@@ -609,7 +609,16 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onMessageAdded: (message) => {
-              if (message.role === 'user') removePendingSteer(conversationId, message.content);
+              if (message.role === 'user') {
+                removePendingSteer(conversationId, message.content);
+                // A steer after the final reply: another step follows, so the
+                // turn-finished fallback must not run.
+                if (messageJustCompleted.current && generationCompleteTimerRef.current !== null) {
+                  clearTimeout(generationCompleteTimerRef.current);
+                  generationCompleteTimerRef.current = null;
+                  messageJustCompleted.current = false;
+                }
+              }
               // A reconnect resync may already have restored this saved row,
               // possibly followed by later rows: match by identity across the log.
               // Timestamp-only identity is too coarse: two prompts or notices
