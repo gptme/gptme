@@ -79,6 +79,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import type { UserMessageSource } from '@/lib/hostAnalytics';
 
 export type PersistenceOutcome = 'saved' | 'rejected' | 'unknown';
 
@@ -101,6 +102,7 @@ export interface ChatOptions {
   temperature?: number;
   /** Nucleus sampling top_p (0–1). Undefined = provider default. */
   topP?: number;
+  sendSource?: UserMessageSource; // What submitted it, for host analytics; set by ChatInput.
 }
 
 export interface ChatInputHandle {
@@ -1208,6 +1210,7 @@ export const ChatInput: FC<Props> = ({
           let persisted: PersistenceOutcome | undefined;
           await onSend(nextMessage.text, {
             ...nextMessage.options,
+            sendSource: 'queue',
             onPersistenceOutcome: (outcome) => {
               persisted = outcome;
             },
@@ -1313,7 +1316,7 @@ export const ChatInput: FC<Props> = ({
     [onEditSave, attachedFiles, message]
   );
 
-  const submitMessage = async () => {
+  const submitMessage = async (sendSource: UserMessageSource = 'composer') => {
     // In edit mode, save instead of send
     if (editMode) {
       if (message.trim() || attachedFiles.length > 0) {
@@ -1444,6 +1447,7 @@ export const ChatInput: FC<Props> = ({
       try {
         await onSend(sentMessage, {
           ...sentOptions,
+          sendSource,
           ...(hasPendingFiles ? { onFilesUploaded: clearSubmittedDraft } : {}),
         });
         // Also support onSend implementations that do not use the upload callback.
@@ -1488,7 +1492,7 @@ export const ChatInput: FC<Props> = ({
   useImperativeHandle(ref, () => ({
     submitSeed: (expectedMessage) => {
       if (message === expectedMessage && isConnected && !isReadOnly && !editMode) {
-        void submitMessage();
+        void submitMessage('seed');
       }
     },
   }));

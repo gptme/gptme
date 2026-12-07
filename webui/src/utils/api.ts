@@ -604,6 +604,8 @@ export interface ToolPendingEvent {
   tool_id: string;
   tooluse: ToolUse;
   auto_confirm: boolean;
+  /** Why no confirmation is needed: a turn grant or the saved session policy. */
+  approval_source?: 'turn' | 'session_policy' | null;
 }
 
 export interface ElicitPendingEvent {
@@ -1361,7 +1363,12 @@ export class ApiClient {
       onToken: (token: string) => void;
       onMessageComplete: (message: Message) => void;
       onMessageAdded: (message: Message) => void;
-      onToolPending: (toolId: string, tooluse: ToolUse, auto_confirm: boolean) => void;
+      onToolPending: (
+        toolId: string,
+        tooluse: ToolUse,
+        auto_confirm: boolean,
+        approval_source?: ToolPendingEvent['approval_source']
+      ) => void;
       onToolExecuting: (toolId: string) => void;
       onToolOutput?: (toolId: string, output: string) => void;
       onToolComplete?: (toolId: string, durationMs: number, success: boolean) => void;
@@ -1635,7 +1642,8 @@ export class ApiClient {
             callbacks.onToolPending(
               pendingToolEvent.tool_id,
               pendingToolEvent.tooluse,
-              pendingToolEvent.auto_confirm
+              pendingToolEvent.auto_confirm,
+              pendingToolEvent.approval_source
             );
             break;
           }
@@ -2331,6 +2339,8 @@ export class ApiClient {
       workspace?: string;
       pendingFiles?: File[];
       onFilesUploaded?: () => void;
+      /** Called once the server has saved the initial message. */
+      onMessageSaved?: (conversationId: string) => void;
       maxTokens?: number;
       temperature?: number;
       topP?: number;
@@ -2455,6 +2465,7 @@ export class ApiClient {
             },
           });
         }
+        if (saved) options.onMessageSaved?.(conversationId);
         if (saved && conversationHasOtherMessages(conversationId, message.timestamp!)) {
           // POST appends at save time, not at the placeholder's original position.
           // Timestamp sorting is wrong too: this message still has its old timestamp.
@@ -2488,6 +2499,7 @@ export class ApiClient {
             workspace: requestWorkspace(options?.workspace),
           },
         });
+        options?.onMessageSaved?.(conversationId);
         // Only a confirmed save permits Retry without risking a duplicate POST.
         replaceMessageByTimestamp(conversationId, message.timestamp!, {
           ...message,

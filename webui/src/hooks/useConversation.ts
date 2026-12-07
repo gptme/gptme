@@ -52,12 +52,31 @@ import {
   sameLogMessage,
 } from '@/utils/api';
 import { toastStepStartError } from '@/utils/stepErrorHandling';
+import {
+  emitToolConfirmationResolved,
+  emitUserMessageSent,
+  type ToolConfirmationDecision,
+  type UserMessageSource,
+} from '@/lib/hostAnalytics';
 
 const MAX_CONNECTED_CONVERSATIONS = 3;
 
 // Delays between step() retries when the server still holds the generating
 // reservation (409) after the message is persisted.
 const STEP_409_BACKOFF_MS = [250, 500, 1000, 2000];
+
+// Host analytics decision for each confirm action. "Execute" (and Enter) runs
+// only this tool; "Accept this turn" and "Auto-confirm N×" are both turn grants
+// (`auto` with a count) that reset when the next message is sent.
+const CONFIRM_ACTION_DECISION: Record<
+  'confirm' | 'edit' | 'skip' | 'auto',
+  ToolConfirmationDecision
+> = {
+  confirm: 'accept_once',
+  edit: 'edit',
+  skip: 'skip',
+  auto: 'accept_turn',
+};
 
 const toAnnouncedTool = (tool: ToolConfirmResult['pendingTools'][number]) => ({
   id: tool.tool_id,
@@ -642,8 +661,22 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
               addMessage(conversationId, message);
             },
-            onToolPending: (toolId, tooluse, auto_confirm) => {
+            onToolPending: (toolId, tooluse, auto_confirm, approval_source) => {
               stopUnsettledRef.current = false;
+              // The server approved this tool without a prompt. Only a tagged
+              // source is reported; older servers do not say which grant applied.
+              if (
+                auto_confirm &&
+                (approval_source === 'turn' || approval_source === 'session_policy')
+              ) {
+                emitToolConfirmationResolved({
+                  conversationId,
+                  toolId,
+                  tool: tooluse?.tool,
+                  decision: approval_source === 'turn' ? 'accept_turn' : 'accept_session',
+                  approvalSource: approval_source,
+                });
+              }
               if (messageJustCompleted.current) {
                 messageJustCompleted.current = false;
                 // Keep generating true as we're continuing with tool execution
@@ -1204,7 +1237,8 @@ export function useConversation(conversationId: string, serverId?: string) {
     options: ChatOptions | undefined,
     epoch: number,
     messageSent: boolean,
-    requeueOnBusy = true
+    requeueOnBusy = true,
+    sendSource: UserMessageSource = options?.sendSource ?? 'composer'
   ) => {
     const resumingSavedMessage = messageSent;
     const checkRetryTurn = () => {
@@ -1279,6 +1313,14 @@ export function useConversation(conversationId: string, serverId?: string) {
         setRetryState('unknown');
         await api.sendMessage(conversationId, userMessage);
         messageSent = true;
+        // A turn the user sent, counted once: when the server saved it. A
+        // resumed (already saved) message and tool continuations are not new.
+        emitUserMessageSent({
+          conversationId,
+          hasFiles: (userMessage.files?.length ?? 0) > 0,
+          newConversation: false,
+          source: sendSource,
+        });
       }
       // Retry appends at save time. If another message already occupies the
       // original placeholder slot, local history stays [retried, newer] while
@@ -1448,7 +1490,12 @@ export function useConversation(conversationId: string, serverId?: string) {
 
   const confirmTool = async (
     action: 'confirm' | 'edit' | 'skip' | 'auto',
-    options?: { content?: string; count?: number }
+    options?: {
+      content?: string;
+      count?: number;
+      /** Analytics decision when it differs from the action's (Accept for this session). */
+      decision?: ToolConfirmationDecision;
+    }
   ) => {
     const pendingTool = conversation$?.pendingTool.get();
     if (!pendingTool) {
@@ -1498,8 +1545,19 @@ export function useConversation(conversationId: string, serverId?: string) {
           conversationId,
           confirmedToolId,
           action,
-          options
+          { content: options?.content, count: options?.count }
         );
+        // Report only the answer that took effect: a duplicate was resolved by
+        // another viewer or an automatic approval, which report themselves.
+        if (!alreadyHandled) {
+          emitToolConfirmationResolved({
+            conversationId,
+            toolId: confirmedToolId,
+            tool: skippedTool.tooluse.tool,
+            decision: options?.decision ?? CONFIRM_ACTION_DECISION[action],
+            approvalSource: 'prompt',
+          });
+        }
         if (alreadyHandled) dropAnnouncedTool(conversationId, confirmedToolId);
         if (!isCurrent()) {
           // Sibling events invalidate the HTTP snapshot, not the turn. A
@@ -1679,7 +1737,8 @@ export function useConversation(conversationId: string, serverId?: string) {
         current._retry.options,
         epoch,
         current._retry.persistence === 'saved',
-        false
+        false,
+        'retry'
       );
     });
   };
