@@ -15,7 +15,7 @@ import { type Observable, observable } from '@legendapp/state';
 import { use$ } from '@legendapp/state/react';
 import { CodeDisplay } from '@/components/CodeDisplay';
 import { MessageAvatar } from './MessageAvatar';
-import { detectToolLanguage } from '@/utils/highlightUtils';
+import { ToolPreview } from './ToolPreview';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -128,6 +128,13 @@ export function InlineToolConfirmation({
   // Add keyboard handler for Enter key
   React.useEffect(() => {
     const handleKeyPress = async (e: KeyboardEvent) => {
+      // Preview controls (copy, disclosure, wrapping) must not approve a tool
+      // when activated from the keyboard.
+      if (
+        e.target instanceof Element &&
+        e.target.closest('[data-tool-preview], button, input, textarea, summary, a')
+      )
+        return;
       if (
         pendingTool &&
         !isEditing &&
@@ -224,11 +231,6 @@ export function InlineToolConfirmation({
 
   if (!pendingTool) return null;
 
-  // Native tool calls have no content, only kwargs: preview those as JSON
-  const previewCode =
-    pendingTool.tooluse.content ||
-    (pendingTool.tooluse.kwargs ? JSON.stringify(pendingTool.tooluse.kwargs, null, 2) : '');
-
   return (
     <div className="role-system mb-2 mt-2">
       <div className="mx-auto max-w-3xl px-4">
@@ -286,20 +288,7 @@ export function InlineToolConfirmation({
                       placeholder="Edit the code to be executed..."
                     />
                   ) : (
-                    <CodeDisplay
-                      code={previewCode}
-                      maxHeight="200px"
-                      showLineNumbers={true}
-                      language={
-                        pendingTool.tooluse.content
-                          ? detectToolLanguage(
-                              pendingTool.tooluse.tool,
-                              pendingTool.tooluse.args ?? undefined,
-                              pendingTool.tooluse.content
-                            )
-                          : 'json'
-                      }
-                    />
+                    <ToolPreview toolUse={pendingTool.tooluse} />
                   )}
                 </div>
 

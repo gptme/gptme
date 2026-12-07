@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom';
 import { customRenderer } from '../markdownRenderer';
+import { act, within } from '@testing-library/react';
 import * as smd from '@/utils/smd';
 
 function parse(markdown: string, streaming: boolean = false, log: boolean = false) {
@@ -438,4 +439,48 @@ describe('link and image URL schemes (#5145)', () => {
       parse('![x](data:image/png;base64,AAAA)').querySelector('img')?.getAttribute('src')
     ).toBe('data:image/png;base64,AAAA');
   });
+});
+
+// History uses the streaming markdown renderer, not RichToolCall.
+describe('shared historical tool previews', () => {
+  it('decodes complete native shell arguments without rewriting heredocs', async () => {
+    const command = "cat <<'EOF'\na; b\nEOF\nprintf done";
+    const div = document.createElement('div');
+    const parser = smd.parser(customRenderer(div, false, true));
+    await act(async () => {
+      smd.parser_write(
+        parser,
+        `\`\`\`tool-call shell\n${JSON.stringify({ command, background: true })}\n\`\`\``
+      );
+      smd.parser_end(parser);
+    });
+    const preview = div.querySelector('[data-tool-preview="shell"]');
+    expect(preview).not.toBeNull();
+    expect(preview?.querySelector('pre')?.textContent).toBe(command);
+    expect(
+      within(preview as HTMLElement).getByRole('button', { name: 'Copy command' })
+    ).toBeTruthy();
+    expect(within(preview as HTMLElement).getByText('Background')).toBeTruthy();
+  });
+
+  it('keeps partial/malformed native JSON visible instead of dropping it', () => {
+    const div = document.createElement('div');
+    const parser = smd.parser(customRenderer(div, false, true));
+    smd.parser_write(parser, '```tool-call shell\n{"command":"echo');
+    expect(div.textContent).toContain('{"command":"echo');
+    smd.parser_end(parser);
+    expect(div.querySelector('[data-tool-preview]')).toBeNull();
+    expect(div.textContent).toContain('{"command":"echo');
+  });
+});
+
+it('preserves a legacy shell command trailing newline in history', async () => {
+  const command = 'printf hi \\\n\n';
+  const div = document.createElement('div');
+  const parser = smd.parser(customRenderer(div, false, true));
+  await act(async () => {
+    smd.parser_write(parser, `\`\`\`shell\n${command}\n\`\`\``);
+    smd.parser_end(parser);
+  });
+  expect(div.querySelector('[data-tool-preview] pre')?.textContent).toBe(command);
 });
