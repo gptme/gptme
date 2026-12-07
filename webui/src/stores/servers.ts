@@ -523,7 +523,7 @@ export function findOrCreateServerByUrl(
 
   if (existing) {
     // A URL fragment is an explicit choice too, even without an auth token.
-    if (isImplicitLocalServer(existing)) {
+    if (isImplicitLocalServer({ ...existing, authToken: defaults?.authToken ?? null })) {
       updateServer(existing.id, { isPreset: false });
     }
     // Update auth if provided

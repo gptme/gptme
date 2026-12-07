@@ -417,6 +417,19 @@ describe('implicit Local preset', () => {
     expect(getConnectedServers()).toEqual([server]);
   });
 
+  it('keeps an explicitly registered Local visible when its old token is cleared', () => {
+    mockIsEmbeddedMode = true;
+    serverRegistry$.servers[0].authToken.set('old');
+
+    const server = findOrCreateServerByUrl(explicit.baseUrl, {
+      authToken: null,
+      useAuthToken: false,
+    });
+
+    expect(server).toMatchObject({ id: 'local', authToken: null, isPreset: false });
+    expect(getConnectedServers()).toEqual([server]);
+  });
+
   it.each([undefined, { authToken: null, useAuthToken: false }])(
     'is claimed when explicitly registered by URL (defaults=%p)',
     (defaults) => {
