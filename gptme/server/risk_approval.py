@@ -168,12 +168,19 @@ def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
     unconfined = "RL" + "".join(
         flags for name, flags in _UNCONFINED_SHORT_FLAGS.items() if name in tokens
     )
+    options_ended = False
     for token in tokens:
+        if token in ("|", "||", "&&", ";"):
+            options_ended = False
+            continue
+        if token == "--":
+            options_ended = True
+            continue
         # Expansions and input redirections hide which path is opened, and
         # ``cd`` changes what every later relative path means.
         if token == "cd" or any(char in token for char in "$~{<"):
             return None
-        if token.startswith("-"):
+        if token.startswith("-") and not options_ended:
             # An attached path (-f/etc/x) or an option reaching further.
             if "/" in token or ".." in token:
                 return None

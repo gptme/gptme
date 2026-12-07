@@ -494,3 +494,14 @@ def test_queued_risk_approval_change_is_published(
     assert pending[0]["tool_id"] == "1"
     assert pending[0]["auto_confirm"] is (not initially_auto)
     assert pending[0]["approval_source"] == (None if initially_auto else "risk_class")
+
+
+@pytest.mark.parametrize("command", ["cat -- -x", "cat a.py | cat -- -x"])
+def test_dash_prefixed_operand_cannot_escape_workspace(workspace, command):
+    (workspace / "-x").symlink_to(workspace.parent / "outside.txt")
+    assert assess_tool_risk(shell(command), workspace) is None
+
+
+def test_dash_prefixed_workspace_file_is_read_only(workspace):
+    (workspace / "-x").write_text("ordinary workspace file\n")
+    assert assess_tool_risk(shell("cat -- -x"), workspace) is not None
