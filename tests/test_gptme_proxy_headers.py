@@ -272,7 +272,7 @@ def _anthropic_wire_requests(base_url: str, monkeypatch: pytest.MonkeyPatch) -> 
     import httpx2
 
     seen: list[httpx2.Request] = []
-    message = {
+    message: dict[str, Any] = {
         "id": "msg_1",
         "type": "message",
         "role": "assistant",
@@ -343,14 +343,14 @@ def _openai_wire_requests(base_url: str, monkeypatch: pytest.MonkeyPatch) -> lis
     import openai
 
     seen: list[httpx.Request] = []
-    chunk = {
+    chunk: dict[str, Any] = {
         "id": "chat-1",
         "object": "chat.completion.chunk",
         "created": 1,
         "model": "gpt-4o-mini",
         "choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": None}],
     }
-    completion = {
+    completion: dict[str, Any] = {
         "id": "chat-1",
         "object": "chat.completion",
         "created": 1,
