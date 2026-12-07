@@ -117,7 +117,7 @@ def is_acceptable_remote_url(url: object) -> bool:
         return False
 
 
-def _substitute_template(value: str, variables: object) -> tuple[str, list[str]]:
+def substitute_template(value: str, variables: object) -> tuple[str, list[str]]:
     """Fill ``{name}`` placeholders from registry variable defaults.
 
     Returns the partially substituted text and the names whose variables have
@@ -136,6 +136,14 @@ def _substitute_template(value: str, variables: object) -> tuple[str, list[str]]
         return match.group(0)
 
     return _TEMPLATE_VARIABLE.sub(replace, value), missing
+
+
+def select_package(packages: list[dict[str, Any]]) -> dict[str, Any]:
+    """The package a server's command is built from: the first stdio one."""
+    return next(
+        (p for p in packages if p.get("transport", {}).get("type") == "stdio"),
+        packages[0],
+    )
 
 
 def _remote_headers(
@@ -167,7 +175,7 @@ def _remote_headers(
             or _CREDENTIAL_HEADER.search(name)
         ):
             origin_bound.add(name.casefold())
-        value, unresolved = _substitute_template(value, definitions)
+        value, unresolved = substitute_template(value, definitions)
         required_variables = {
             variable
             for variable, spec in definitions.items()
@@ -201,7 +209,7 @@ def _resolve_remote(
         or not remote_url
     ):
         return None
-    url, missing_variables = _substitute_template(remote_url, remote.get("variables"))
+    url, missing_variables = substitute_template(remote_url, remote.get("variables"))
     missing = [f"URL variable '{name}'" for name in dict.fromkeys(missing_variables)]
     headers, required, public = _remote_headers(remote)
     present = {name.casefold() for name in headers}
@@ -236,6 +244,8 @@ class MCPServerInfo:
     missing_requirements: list[str] = field(default_factory=list)
     required_headers: dict[str, str] = field(default_factory=dict)
     public_headers: set[str] = field(default_factory=set)
+    # The registry's own "server" object, for callers that need input specs.
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     def remote_load_config(
         self, override: dict[str, Any]
@@ -322,7 +332,7 @@ class MCPRegistry:
     OFFICIAL_REGISTRY_API_VERSION = "v0"
 
     def search_official_registry(
-        self, query: str = "", limit: int = 10
+        self, query: str = "", limit: int = 10, *, latest: bool = False
     ) -> list[MCPServerInfo]:
         """
         Search the official MCP Registry using the v0 API.
@@ -330,6 +340,7 @@ class MCPRegistry:
         Args:
             query: Search query (searches name, description, tags)
             limit: Maximum number of results
+            latest: Only return the latest version of each server
 
         Returns:
             List of MCPServerInfo objects
@@ -340,6 +351,8 @@ class MCPRegistry:
             params: dict[str, str | int] = {"limit": limit}
             if query:
                 params["search"] = query
+            if latest:
+                params["version"] = "latest"
 
             response = requests.get(url, params=params, timeout=10)
             response.raise_for_status()
@@ -380,14 +393,7 @@ class MCPRegistry:
 
                 if packages:
                     # Use the first stdio package if available
-                    stdio_pkg = next(
-                        (
-                            p
-                            for p in packages
-                            if p.get("transport", {}).get("type") == "stdio"
-                        ),
-                        packages[0],
-                    )
+                    stdio_pkg = select_package(packages)
 
                     pkg_id = stdio_pkg.get("identifier", "")
                     registry_type = stdio_pkg.get("registryType", "")
@@ -452,6 +458,7 @@ class MCPRegistry:
                         missing_requirements=missing_requirements,
                         required_headers=required_headers,
                         public_headers=public_headers,
+                        raw=server_data,
                     )
                 )
             return results
@@ -506,6 +513,21 @@ class MCPRegistry:
                 if len(results) >= limit:
                     break
         return results
+
+    def get_exact_server(self, name: str) -> MCPServerInfo | None:
+        """The latest version of the server with exactly this ID, or None.
+
+        Unlike `get_server_details` this never falls back to a partial match,
+        so it is safe to use for writing configuration.
+        """
+        return next(
+            (
+                server
+                for server in self.search_official_registry(name, 100, latest=True)
+                if server.name.lower() == name.lower()
+            ),
+            None,
+        )
 
     def get_server_details(self, name: str) -> MCPServerInfo | None:
         """

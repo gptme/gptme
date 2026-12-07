@@ -4,11 +4,25 @@ import json
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import click
 
 from ..config import Config, MCPServerConfig
+from ..config.user import add_mcp_server, remove_mcp_server
+from ..credentials import delete_stored_mcp_secrets, set_stored_mcp_secrets
 from ..mcp.client import MCPClient
+from ..mcp.connectors import (
+    SERVER_NAME_RE,
+    ConnectorError,
+    ConnectorPlan,
+    Prompt,
+    default_server_name,
+    name_from_url,
+    plan_from_registry,
+    plan_from_url,
+    secret_destination,
+)
 from ..mcp.display import display_target as _display_target
 from ..mcp.display import server_sources
 from ..mcp.imports import (
@@ -21,6 +35,7 @@ from ..mcp.imports import (
     scrub_error,
     url_origin,
 )
+from ..util import path_with_tilde
 
 
 @click.group()
@@ -77,6 +92,17 @@ def _config_for_imported(config: Config, imported: ImportedServer) -> Config:
             config.chat, mcp=replace(config.chat.mcp, enabled=True)
         )
     return client_config
+
+
+def _echo_disabled() -> None:
+    from ..config.user import get_user_config_paths
+
+    click.echo("❌ MCP is disabled in config")
+    click.echo(
+        "   To enable it, set `enabled = true` under `[mcp]` in "
+        f"{path_with_tilde(get_user_config_paths()[0])}"
+    )
+    click.echo("   (a project gptme.toml with `[mcp] enabled = false` also wins)")
 
 
 def _echo_imported(imported: list[ImportedServer]) -> None:
@@ -156,7 +182,7 @@ def mcp_list(as_json: bool) -> None:
     imported = get_imported_servers(config)
 
     if not config.mcp.enabled:
-        click.echo("❌ MCP is disabled in config")
+        _echo_disabled()
         if imported:
             click.echo()
         _echo_imported(imported)
@@ -271,7 +297,7 @@ def mcp_test(server_name: str):
         config = _config_for_imported(config, imported)
         server = next(s for s in config.mcp.servers if s.name == server_name)
     elif not config.mcp.enabled:
-        click.echo("❌ MCP is disabled in config")
+        _echo_disabled()
         sys.exit(1)
 
     if not server:
@@ -287,13 +313,19 @@ def mcp_test(server_name: str):
     if not _confirm_project_connection(config, server):
         raise click.ClickException("Project server connection was not approved")
 
+    if not _connection_test(
+        config, server_name, cwd=imported.project_dir if imported else None
+    ):
+        sys.exit(1)
+
+
+def _connection_test(
+    config: Config, server_name: str, *, cwd: Path | None = None
+) -> bool:
+    """Connect to ``server_name``, print its tools, and say whether it worked."""
     client: MCPClient | None = None
     try:
-        client = (
-            MCPClient(config, cwd=imported.project_dir)
-            if imported is not None and imported.project_dir is not None
-            else MCPClient(config)
-        )
+        client = MCPClient(config, cwd=cwd) if cwd else MCPClient(config)
         tools, session = client.connect(server_name)
         click.echo("✅ Connected successfully!")
         click.echo(f"📋 Available tools ({len(tools.tools)}):")
@@ -301,12 +333,189 @@ def mcp_test(server_name: str):
         for tool in tools.tools:
             click.echo(f"   • {tool.name}: {tool.description or 'No description'}")
 
+        return True
     except Exception as e:
         click.echo(f"❌ Connection failed: {scrub_error(e, server_name)}")
-        sys.exit(1)
+        return False
     finally:
         if client is not None:
             client.close()
+
+
+def _ask(prompt: Prompt) -> str:
+    from ..config.trust import sanitize_for_prompt
+
+    if prompt.description:
+        click.echo(f"   {sanitize_for_prompt(prompt.description)}")
+    suffix = "" if prompt.required else " (optional, Enter to skip)"
+    return click.prompt(
+        sanitize_for_prompt(prompt.label) + suffix,
+        hide_input=prompt.secret,
+        default="",
+        show_default=False,
+    )
+
+
+def _echo_plan(plan: ConnectorPlan) -> None:
+    """Show what will be run or contacted, before anything is asked or written."""
+    from ..config.trust import sanitize_for_prompt
+
+    click.echo(f"➕ MCP server {plan.name!r}")
+    server = MCPServerConfig(**plan.config_entry())
+    label = "URL" if server.is_http else "Command"
+    click.echo(f"   {label}: {sanitize_for_prompt(_display_target(server))}")
+    for kind, values in (("Header", plan.headers), ("Env", plan.env)):
+        for key, value in values.items():
+            click.echo(f"   {kind}: {sanitize_for_prompt(f'{key}={value}')}")
+    if server.is_http and urlsplit(plan.url).query:
+        click.echo("   ⚠️  The URL's query string is saved in config.toml as written.")
+    if plan.url.startswith("http://") and plan.inputs:
+        click.echo("   ⚠️  Plain http: headers are sent unencrypted.")
+
+
+@mcp.command("add")
+@click.argument("registry_id", required=False)
+@click.option("--from-url", "url", help="Add an HTTP server that no registry lists.")
+@click.option(
+    "--header",
+    "headers",
+    multiple=True,
+    metavar="NAME[=VALUE]",
+    help="Header for --from-url; repeatable. Give only NAME to be asked for the "
+    "value, which keeps it out of your shell history.",
+)
+@click.option("--name", help="Local name for the server (default: derived).")
+def mcp_add(
+    registry_id: str | None,
+    url: str | None,
+    headers: tuple[str, ...],
+    name: str | None,
+) -> None:
+    """Add an MCP server to your user config, then test it.
+
+    Takes the exact ID of a registry server (see ``mcp search``), or any HTTP
+    server with --from-url. Values you are asked for, and --header values, are
+    stored in credentials.toml, never in config.toml or gptme.toml.
+
+    \b
+    Examples:
+        gptme-util mcp add dev.served/sqlite
+        gptme-util mcp add --from-url https://example.com/mcp --header Authorization
+    """
+    if bool(registry_id) == bool(url):
+        raise click.UsageError("Give either a registry ID or --from-url")
+    if headers and not url:
+        raise click.UsageError("--header only applies to --from-url")
+    name = name or (
+        default_server_name(registry_id) if registry_id else name_from_url(url or "")
+    )
+    if not SERVER_NAME_RE.fullmatch(name):
+        raise click.UsageError("--name may only contain letters, digits, '-' and '_'")
+
+    config = Config.from_workspace(Path.cwd())
+    if any(s.name == name for s in config.mcp.servers):
+        sources = ", ".join(server_sources(config, name))
+        raise click.ClickException(
+            f"A server named {name!r} already exists in {sources}. "
+            f"Pass --name, or run `gptme-util mcp remove {name}` first."
+        )
+
+    try:
+        if url:
+            plan = plan_from_url(url, headers, name)
+        else:
+            from ..mcp.registry import MCPRegistry
+
+            info = MCPRegistry().get_exact_server(registry_id or "")
+            if info is None:
+                raise ConnectorError(
+                    f"No registry server with the ID {registry_id!r} (or the registry "
+                    "is unreachable). Try `gptme-util mcp search <query>`."
+                )
+            plan = plan_from_registry(info, name, _ask)
+
+        _echo_plan(plan)
+        if not click.confirm("Add this server?", default=False):
+            raise ConnectorError("Nothing was added")
+
+        secrets: dict[str, dict[str, str]] = {"headers": {}, "env": {}}
+        for item in plan.inputs:
+            value = item.resolve(_ask)
+            if value is not None:
+                secrets[item.kind][item.name] = value
+    except ConnectorError as e:
+        raise click.ClickException(str(e)) from None
+
+    user_mcp = config.user.mcp
+    enable = not (user_mcp and user_mcp.enabled)
+    if enable and user_mcp and any(s.enabled for s in user_mcp.servers):
+        # Someone switched MCP off with servers configured: that was a choice.
+        enable = click.confirm(
+            "MCP is disabled. Enable it? This also enables your other servers.",
+            default=False,
+        )
+
+    entry = plan.config_entry()
+    # also clears anything left over from an earlier server of this name
+    delete_stored_mcp_secrets(name)
+    if any(secrets.values()):
+        stored_in = set_stored_mcp_secrets(
+            name, secret_destination(entry), secrets["headers"], secrets["env"]
+        )
+        click.echo(f"🔑 Secrets stored in {path_with_tilde(stored_in)}")
+    try:
+        written = add_mcp_server(entry, enable=enable)
+    except BaseException:
+        delete_stored_mcp_secrets(name)
+        raise
+    click.echo(f"✅ Added {name!r} to {path_with_tilde(written)}")
+
+    config = Config.from_workspace(Path.cwd())
+    if enable and config.mcp.enabled:
+        click.echo("✅ Enabled MCP")
+    if not config.mcp.enabled:
+        _echo_disabled()
+        return
+    click.echo(f"🔌 Testing {name}...")
+    if not _connection_test(config, name):
+        click.echo(
+            f"The server stays configured. Retry with `gptme-util mcp test {name}`, "
+            f"or undo with `gptme-util mcp remove {name}`."
+        )
+        sys.exit(1)
+
+
+@mcp.command("remove")
+@click.argument("name")
+def mcp_remove(name: str) -> None:
+    """Remove an MCP server from your user config, with its stored secrets."""
+    from ..mcp.oauth import token_storage_path
+
+    config = Config.from_workspace(Path.cwd())
+    user_mcp = config.user.mcp
+    server = (
+        next((s for s in user_mcp.servers if s.name == name), None)
+        if user_mcp
+        else None
+    )
+
+    changed = remove_mcp_server(name)
+    forgot = delete_stored_mcp_secrets(name)
+    if server is not None and server.url and changed:
+        token_storage_path(name, server.url).unlink(missing_ok=True)
+    for path in changed:
+        click.echo(f"✅ Removed {name!r} from {path_with_tilde(path)}")
+    if forgot:
+        click.echo(f"🔑 Deleted the stored secrets of {name!r}")
+
+    config = Config.from_workspace(Path.cwd())
+    if any(s.name == name for s in config.mcp.servers):
+        sources = ", ".join(server_sources(config, name)) or "another config layer"
+        raise click.ClickException(
+            f"{name!r} is still defined in {sources}; remove it there"
+        )
+    if not changed and not forgot:
+        raise click.ClickException(f"No server named {name!r} in your user config")
 
 
 @mcp.command("info")

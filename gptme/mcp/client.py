@@ -36,6 +36,7 @@ from gptme.circuit_breaker import CircuitBreaker
 from gptme.config import Config, get_config
 from gptme.dirs import get_state_dir
 
+from .connectors import with_stored_secrets
 from .imports import needs_scrub, scrub_error
 from .oauth import (
     DEFAULT_FLOW_TIMEOUT_S,
@@ -1118,13 +1119,16 @@ class MCPClient:
         """Connect to an MCP server by name"""
         self._server_name = server_name
         if not self.config.mcp.enabled:
-            raise RuntimeError("MCP is not enabled in config")
+            raise RuntimeError(
+                "MCP is not enabled in config (set `enabled = true` under `[mcp]`)"
+            )
 
         server = next(
             (s for s in self.config.mcp.servers if s.name == server_name), None
         )
         if not server:
             raise ValueError(f"No MCP server config found for '{server_name}'")
+        server = with_stored_secrets(self.config, server)
 
         if server.is_http:
             # HTTP MCP server (streamable-HTTP or legacy SSE). A configured

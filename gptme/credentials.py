@@ -1,4 +1,4 @@
-"""Persistent credential storage for provider API keys."""
+"""Persistent credential storage for provider API keys and MCP server secrets."""
 
 from __future__ import annotations
 
@@ -80,6 +80,11 @@ def set_stored_api_key(provider: str, api_key: str) -> Path:
         providers = tomlkit.table()
         doc["providers"] = providers
     providers[provider] = api_key
+    _write_credentials_doc(path, doc)
+    return path
+
+
+def _write_credentials_doc(path: Path, doc: tomlkit.TOMLDocument) -> None:
     # Create with 0o600, then tighten existing files before writing new secrets.
     fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     if hasattr(os, "fchmod"):
@@ -88,7 +93,66 @@ def set_stored_api_key(provider: str, api_key: str) -> Path:
         tomlkit.dump(doc, f)
     if not hasattr(os, "fchmod"):
         path.chmod(0o600)
+
+
+_MCP_SECTION = "mcp_servers"
+
+
+def get_stored_mcp_secrets(
+    name: str,
+) -> tuple[str, dict[str, str], dict[str, str]] | None:
+    """Return ``(destination, headers, env)`` stored for an MCP server, if any."""
+    path = get_credentials_dir() / STORED_CREDENTIALS_SOURCE
+    if not path.exists():
+        return None
+    section = _load_credentials_doc(path).unwrap().get(_MCP_SECTION)
+    entry = section.get(name) if isinstance(section, dict) else None
+    if not isinstance(entry, dict):
+        return None
+    headers, env = (
+        {str(k): v for k, v in values.items() if isinstance(v, str)}
+        if isinstance(values := entry.get(key), dict)
+        else {}
+        for key in ("headers", "env")
+    )
+    return str(entry.get("destination", "")), headers, env
+
+
+def set_stored_mcp_secrets(
+    name: str, destination: str, headers: dict[str, str], env: dict[str, str]
+) -> Path:
+    """Persist the secret headers/env of an MCP server and return the path.
+
+    ``destination`` identifies the server definition the secrets were entered
+    for; they are only ever applied to a server that still matches it.
+    """
+    path = _get_credentials_path()
+    doc = _load_credentials_doc(path, strict=True)
+    section = doc.get(_MCP_SECTION)
+    if section is None or not hasattr(section, "__setitem__"):
+        section = tomlkit.table(is_super_table=True)
+        doc[_MCP_SECTION] = section
+    entry = tomlkit.table()
+    entry["destination"] = destination
+    entry["headers"] = headers
+    entry["env"] = env
+    section[name] = entry
+    _write_credentials_doc(path, doc)
     return path
+
+
+def delete_stored_mcp_secrets(name: str) -> bool:
+    """Forget an MCP server's stored secrets. Returns whether any existed."""
+    path = get_credentials_dir() / STORED_CREDENTIALS_SOURCE
+    if not path.exists():
+        return False
+    doc = _load_credentials_doc(path, strict=True)
+    section = doc.get(_MCP_SECTION)
+    if section is None or name not in section:
+        return False
+    del section[name]
+    _write_credentials_doc(path, doc)
+    return True
 
 
 def mask_secret(secret: str) -> str:
