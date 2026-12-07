@@ -88,8 +88,8 @@ MAX_REPRO = 2000
 
 DEFAULT_POSTHOG_HOST = "https://eu.i.posthog.com"
 GITHUB_NEW_ISSUE_URL = "https://github.com/gptme/gptme/issues/new"
-# Browsers and GitHub reject very long URLs; keep the prefilled body bounded.
-MAX_GITHUB_BODY = 6000
+# Browsers and GitHub reject very long URLs; bound the encoded URL, not characters.
+MAX_GITHUB_URL = 6000
 HTTP_TIMEOUT_S = 10
 
 # Per-turn rate limit, reset before each generation step (same pattern as vent).
@@ -333,9 +333,29 @@ def github_issue_url(report: FeedbackReport) -> str:
         "",
         "_Drafted by the gptme agent with the user's approval (feedback tool)._",
     ]
-    body = _clip("\n".join(body_parts), MAX_GITHUB_BODY)
-    query = urlencode({"title": f"[feedback] {report.title}", "body": body})
-    return f"{GITHUB_NEW_ISSUE_URL}?{query}"
+    body = "\n".join(body_parts)
+    prefix = (
+        f"{GITHUB_NEW_ISSUE_URL}?"
+        + urlencode({"title": f"[feedback] {report.title}"})
+        + "&body="
+    )
+    # Encode whole Unicode characters so truncation never splits a UTF-8 sequence.
+    from urllib.parse import quote_plus
+
+    budget = MAX_GITHUB_URL - len(prefix)
+    encoded = quote_plus(body)
+    if len(encoded) > budget:
+        suffix = quote_plus("…")
+        chunks: list[str] = []
+        remaining = budget - len(suffix)
+        for char in body:
+            chunk = quote_plus(char)
+            if len(chunk) > remaining:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        encoded = "".join(chunks) + suffix
+    return prefix + encoded
 
 
 def _write_local_copy(report: FeedbackReport, sink: str, status: str) -> Path:

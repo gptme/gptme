@@ -429,13 +429,17 @@ class TestGitHubSink:
         (entry,) = local_copies(tmp_path)
         assert (entry["sink"], entry["status"]) == ("github_url", "link_created")
 
-    def test_body_bounded(self):
+    @pytest.mark.parametrize("text", ["s", "中", "😀", "\n/path: #"])
+    def test_body_bounded(self, text):
         report = fb.build_report(
-            {"title": "t", "summary": "s" * 1999, "repro": "r" * 1999}
+            {"title": "中" * 120, "summary": text * 2000, "repro": text * 2000}
         )
         assert isinstance(report, fb.FeedbackReport)
-        body = parse_qs(urlsplit(fb.github_issue_url(report)).query)["body"][0]
-        assert len(body) <= fb.MAX_GITHUB_BODY
+        url = fb.github_issue_url(report)
+        assert len(url) <= 6000
+        query = parse_qs(urlsplit(url).query, encoding="utf-8", errors="strict")
+        assert query["title"] == [f"[feedback] {report.title}"]
+        assert "**Category:**" in query["body"][0]
 
 
 def test_tool_registered():
