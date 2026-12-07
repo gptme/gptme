@@ -733,3 +733,28 @@ def test_endpoint_reports_failed_refresh_with_cached_rows(
     assert data["total"] == 1
     assert data["providers"][0]["status"] == "error"
     assert data["providers"][0]["reason"] == "RuntimeError"
+
+
+def test_endpoint_reports_command_without_live_session(
+    client: FlaskClient, monkeypatch
+):
+    from datetime import datetime, timezone
+
+    from gptme.server.session_models import SessionManager
+
+    _use_provider(monkeypatch, _FakeProvider())
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_user_conversations",
+        lambda **kw: [
+            _native("active", None, modified=datetime.now(timezone.utc).timestamp())
+        ],
+    )
+    monkeypatch.setattr(SessionManager, "get_all_sessions", lambda: [])
+    SessionManager.start_command("active")
+    try:
+        data = client.get("/api/v2/session-catalog").get_json()
+        assert data["sessions"][0]["runtime_state"] == "running"
+    finally:
+        SessionManager.finish_command("active")
+    data = client.get("/api/v2/session-catalog").get_json()
+    assert data["sessions"][0]["runtime_state"] == "unknown"

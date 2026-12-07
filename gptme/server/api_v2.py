@@ -1663,14 +1663,14 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
         conv_id = session.conversation_id
         if not conv_id:
             continue
-        if (
-            session.generating
-            or session._executing_tools
-            or SessionManager.command_is_active(conv_id)
-        ):
+        if session.generating or session._executing_tools:
             live_states[conv_id] = "running"
         else:
             live_states.setdefault(conv_id, "idle")
+    # Commands can reserve a stored conversation without a live session.
+    for native_session in native:
+        if SessionManager.command_is_active(native_session.id):
+            live_states[native_session.id] = "running"
 
     external: list[ExternalSessionInput] = []
     provider = get_external_session_provider()
