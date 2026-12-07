@@ -6,6 +6,7 @@ test('Functions distinguishes native exposure from registration and cold state',
 }) => {
   let initialized = true;
   let acp = false;
+  let toolFormat = 'tool';
   // Demo clients deliberately have a non-network base URL. Redirect only this
   // synthetic palette request to the intercepted same-origin test route.
   await page.addInitScript(() => {
@@ -26,7 +27,7 @@ test('Functions distinguishes native exposure from registration and cold state',
         reason: acp ? 'Tool observations are unavailable for ACP-backed conversations.' : null,
         observed_at: initialized ? '2026-12-07T02:00:00+00:00' : null,
         model: initialized ? 'example/model' : null,
-        tool_format: initialized ? 'tool' : null,
+        tool_format: initialized ? toolFormat : null,
         tools: initialized
           ? [
               {
@@ -39,9 +40,10 @@ test('Functions distinguishes native exposure from registration and cold state',
                 disabled_by_default: false,
                 parameters: [],
                 enabled: true,
-                model_exposed: true,
-                native_name: 'goldfish_search_memory_123456789abc',
-                unavailable_reason: null,
+                model_exposed: toolFormat === 'tool',
+                native_name: toolFormat === 'tool' ? 'goldfish_search_memory_123456789abc' : null,
+                unavailable_reason:
+                  toolFormat === 'tool' ? null : `No native schema sent in ${toolFormat} format.`,
               },
               {
                 name: 'goldfish.get_chronicle',
@@ -74,6 +76,15 @@ test('Functions distinguishes native exposure from registration and cold state',
     panel.getByText("Excluded by the conversation's effective tool allowlist.")
   ).toBeVisible();
   await page.screenshot({ path: 'test-results/function-palette-excluded.png', fullPage: true });
+  for (const format of ['markdown', 'xml']) {
+    toolFormat = format;
+    await panel.getByRole('button', { name: 'Refresh' }).click();
+    await expect(panel.getByText(`Tool format: ${format}`)).toBeVisible();
+    await panel.getByRole('button', { name: /goldfish.search_memory/ }).click();
+    await expect(panel.getByText('no native schema').first()).toBeVisible();
+    await expect(panel.getByText('not model exposed', { exact: true })).toHaveCount(0);
+    await page.screenshot({ path: `test-results/function-palette-${format}.png`, fullPage: true });
+  }
   initialized = false;
   await panel.getByRole('button', { name: 'Refresh' }).click();
   await expect(panel.getByText(/No verified palette yet\. Run a generation/)).toBeVisible();

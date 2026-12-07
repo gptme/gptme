@@ -208,7 +208,7 @@ export function FunctionBrowserPanel({
                         )}
                       </div>
                       <div className="flex shrink-0 flex-col items-end gap-1">
-                        <AvailabilityBadges tool={tool} />
+                        <AvailabilityBadges tool={tool} toolFormat={snapshot?.tool_format} />
                       </div>
                     </div>
                   </button>
@@ -221,7 +221,7 @@ export function FunctionBrowserPanel({
         {/* Tool detail */}
         <div className="min-h-0 w-full flex-1 overflow-auto p-4">
           {selectedTool ? (
-            <ToolDetail tool={selectedTool} />
+            <ToolDetail tool={selectedTool} toolFormat={snapshot?.tool_format} />
           ) : (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
               Select a tool to see details
@@ -233,7 +233,7 @@ export function FunctionBrowserPanel({
   );
 }
 
-function ToolDetail({ tool }: { tool: Tool }) {
+function ToolDetail({ tool, toolFormat }: { tool: Tool; toolFormat?: string | null }) {
   return (
     <div className="space-y-4 text-sm">
       {/* Name + badges */}
@@ -245,7 +245,7 @@ function ToolDetail({ tool }: { tool: Tool }) {
               MCP
             </Badge>
           )}
-          <AvailabilityBadges tool={tool} />
+          <AvailabilityBadges tool={tool} toolFormat={toolFormat} />
           {tool.disabled_by_default && (
             <Badge variant="outline" className="text-xs">
               opt-in
@@ -321,7 +321,10 @@ function ToolDetail({ tool }: { tool: Tool }) {
   );
 }
 
-function AvailabilityBadges({ tool }: { tool: Tool }) {
+function AvailabilityBadges({ tool, toolFormat }: { tool: Tool; toolFormat?: string | null }) {
+  // Text formats send no native schemas, yet the model can still call enabled
+  // tools through code blocks, so "not model exposed" would be wrong there.
+  const notExposed = toolFormat && toolFormat !== 'tool' ? 'no native schema' : 'not model exposed';
   return (
     <>
       <Badge variant={tool.enabled === true ? 'secondary' : 'outline'} className="text-xs">
@@ -335,7 +338,7 @@ function AvailabilityBadges({ tool }: { tool: Tool }) {
         {tool.model_exposed === true
           ? 'model exposed'
           : tool.model_exposed === false
-            ? 'not model exposed'
+            ? notExposed
             : 'model exposure unknown'}
       </Badge>
     </>

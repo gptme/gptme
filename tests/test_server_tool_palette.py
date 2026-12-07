@@ -313,11 +313,12 @@ def test_mcp_defaults_respect_explicit_server_selection(
         assert _default_conversation_tools() == expected
 
 
+@pytest.mark.parametrize("capture_error", [False, True])
 @pytest.mark.parametrize("fingerprint_error", [False, True])
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("stream", [False, True])
 def test_generation_publishes_actual_selected_tools(
-    client, tmp_path, monkeypatch, enabled, stream, fingerprint_error
+    client, tmp_path, monkeypatch, enabled, stream, fingerprint_error, capture_error
 ):
     """The real step must capture the same native list it passes to the provider."""
     from unittest.mock import patch
@@ -325,6 +326,7 @@ def test_generation_publishes_actual_selected_tools(
     from gptme.config import ChatConfig
     from gptme.dirs import get_logs_dir
     from gptme.server.session_step import step
+    from gptme.server.tool_palette import capture_tool_palette, config_revision
     from gptme.tools import _set_available_tools_cache, clear_tools
 
     monkeypatch.chdir(tmp_path)
@@ -352,6 +354,20 @@ def test_generation_publishes_actual_selected_tools(
     clear_tools()
     _set_available_tools_cache([mcp])
     passed: list[str] = []
+    sibling = SessionManager.create_session(conv_id)
+    earlier = capture_tool_palette("earlier", "tool", config_revision(logdir))
+    if not capture_error:
+        # A previous failed observation must not resurrect after a newer
+        # successful generation's session is evicted.
+        earlier.update(state="unavailable", reason="Earlier capture failed", tools=[])
+    sibling.tool_palette = earlier
+    session.tool_palette = earlier
+    if capture_error:
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("Tool could not be serialized")
+
+        monkeypatch.setattr("gptme.server.tool_palette._serialize_tool", broken)
 
     def auto_name(*args, **kwargs):
         saved = ChatConfig.load_or_create(logdir, ChatConfig())
@@ -360,6 +376,8 @@ def test_generation_publishes_actual_selected_tools(
 
     def provider(messages, model, tools, **kwargs):
         passed.extend(tool.name for tool in tools)
+        if capture_error:
+            return iter(["Done."]) if stream else ("Done.", None)
         assert session.tool_palette is not None
         exposed = [
             tool["name"]
@@ -392,10 +410,23 @@ def test_generation_publishes_actual_selected_tools(
         )
     assert passed == ([mcp.name] if enabled else [])
     palette = client.get(f"/api/v2/conversations/{conv_id}/tools").get_json()
+    if capture_error:
+        assert palette["state"] == "unavailable"
+        assert palette["reason"] == "Could not observe tools for the last generation."
+        assert palette["tools"] == []
+        SessionManager.remove_session(session.id)
+        after_removal = client.get(f"/api/v2/conversations/{conv_id}/tools").get_json()
+        assert after_removal["state"] == "not_initialized"
+        assert after_removal["tools"] == []
+        return
     assert palette["state"] == ("stale" if fingerprint_error else "last_generation")
     assert palette["model"] == "mock/model"
     assert palette["tools"][0]["enabled"] is enabled
     assert palette["tools"][0]["model_exposed"] is enabled
+    SessionManager.remove_session(session.id)
+    after_removal = client.get(f"/api/v2/conversations/{conv_id}/tools").get_json()
+    assert after_removal["state"] == "not_initialized"
+    assert after_removal["tools"] == []
 
 
 def test_palette_explains_known_allowlist_exclusion():

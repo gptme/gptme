@@ -2184,11 +2184,36 @@ def step(
 
             # Capture only worker-local, already-initialized tools. In particular,
             # never rediscover MCP servers from an HTTP introspection request.
-            palette = capture_tool_palette(model, tool_format, palette_revision, tools)
-            with session.step_lock:
-                if not retry_allowed():
-                    raise InterruptedError("Step no longer owns generation")
-                session.tool_palette = palette
+            try:
+                palette = capture_tool_palette(
+                    model, tool_format, palette_revision, tools
+                )
+            except Exception as exc:
+                # The last generation can proceed without an observation.
+                logger.warning(
+                    "Could not capture tool palette (%s)", type(exc).__name__
+                )
+                palette = {
+                    "state": "unavailable",
+                    "reason": "Could not observe tools for the last generation.",
+                    "tools": [],
+                    "observed_at": datetime.now(timezone.utc).isoformat(),
+                    "model": None,
+                    "tool_format": None,
+                }
+            with SessionManager.conversation_lock(conversation_id):
+                with session.step_lock:
+                    if not retry_allowed():
+                        raise InterruptedError("Step no longer owns generation")
+                    session.tool_palette = palette
+                # Supersede sibling observations on success and failure alike,
+                # so no older palette reappears if this session is evicted.
+                for sibling in SessionManager.get_sessions_for_conversation(
+                    conversation_id
+                ):
+                    if sibling is not session:
+                        with sibling.step_lock:
+                            sibling.tool_palette = None
 
             try:
                 if stream:

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { FunctionBrowserPanel } from '../FunctionBrowserPanel';
 import { useToolsApi } from '@/utils/toolsApi';
+import { serverRegistry$ } from '@/stores/servers';
 import type { ConversationToolsResponse, Tool } from '@/types/tool';
 
 const mockGetClient = jest.fn();
@@ -54,6 +55,17 @@ const originalFetch = global.fetch;
 beforeEach(() => {
   jest.clearAllMocks();
   global.fetch = mockFetch;
+  serverRegistry$.servers.set(
+    ['primary', 'other', 'one', 'two'].map((id) => ({
+      id,
+      name: id,
+      baseUrl: id === 'other' ? 'https://other.example' : 'http://localhost:5700',
+      authToken: 'first',
+      useAuthToken: true,
+      createdAt: 0,
+      lastUsedAt: 0,
+    }))
+  );
   mockGetClient.mockImplementation((serverId?: string) => ({
     baseUrl: serverId === 'other' ? 'https://other.example' : 'http://localhost:5700',
     authHeader: 'Bearer first',
@@ -155,6 +167,15 @@ it('shows disabled reasons, distinguishes function-only enabled tools and unknow
   expect(screen.getAllByText('model exposure unknown')).toHaveLength(2);
   expect(screen.getAllByText('enabled unknown')).toHaveLength(2);
   expect(screen.getAllByText('disabled')).toHaveLength(1);
+});
+
+it.each(['markdown', 'xml'])('does not call %s tools unexposed to the model', async (format) => {
+  mockFetch.mockResolvedValue(
+    response(snapshot({ tool_format: format, tools: [{ ...tool, model_exposed: false }] }))
+  );
+  render(<FunctionBrowserPanel conversationId="conv-1" />);
+  await waitFor(() => expect(screen.getAllByText('no native schema')).toHaveLength(2));
+  expect(screen.queryByText('not model exposed')).not.toBeInTheDocument();
 });
 
 it('explains no verified palette before initialization and never falls back to the global catalog', async () => {
@@ -290,6 +311,20 @@ it('invalidates server identity even when URL and credentials are identical', as
   rerender(<FunctionBrowserPanel conversationId="conv-1" serverId="two" />);
   expect(screen.queryByText('docs__search')).not.toBeInTheDocument();
   expect(mockFetch).toHaveBeenCalledTimes(2);
+});
+
+it('clears the palette and never reads the primary server after its owner is removed', async () => {
+  render(<FunctionBrowserPanel conversationId="conv-1" serverId="other" />);
+  await screen.findByText('docs__search');
+  mockGetClient.mockReturnValue({ baseUrl: 'http://localhost:5700', authHeader: 'Bearer primary' });
+  const configured = serverRegistry$.servers.peek();
+  act(() => serverRegistry$.servers.set(configured.filter((server) => server.id !== 'other')));
+  expect(
+    await screen.findByText('The server for this conversation is missing.')
+  ).toBeInTheDocument();
+  expect(screen.queryByText('docs__search')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  expect(mockFetch).toHaveBeenCalledTimes(1);
 });
 
 it('bounds polling to one in-flight request instead of continually aborting slow responses', async () => {
