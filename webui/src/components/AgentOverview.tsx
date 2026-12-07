@@ -7,6 +7,8 @@ import type { ConversationSummary } from '@/types/conversation';
 import { extractAgentsFromConversations, matchesAgent } from '@/utils/workspaceUtils';
 import { agentConversationsRoute, appRoute, chatRoute } from '@/utils/routes';
 import { serverRegistry$ } from '@/stores/servers';
+import { getClientForServer } from '@/stores/serverClients';
+import { AgentAvatar } from '@/components/AgentAvatar';
 
 interface Props {
   conversations: ConversationSummary[];
@@ -73,17 +75,17 @@ export const AgentOverview: FC<Props> = ({
           <>
             <header className="rounded-lg border bg-card p-6">
               <div className="flex items-start gap-4">
-                {agent.hasAvatar && server ? (
-                  <img
-                    src={`${server.baseUrl.replace(/\/+$/, '')}/api/v2/agents/avatar?path=${encodeURIComponent(agent.path)}`}
-                    alt=""
-                    className="h-12 w-12 rounded-full object-cover"
-                  />
-                ) : (
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-muted">
-                    <Bot className="h-6 w-6" />
-                  </div>
-                )}
+                <AgentAvatar
+                  client={agent.hasAvatar && server ? getClientForServer(server.id) : null}
+                  path={agent.path}
+                  alt=""
+                  className="h-12 w-12 rounded-full object-cover"
+                  fallback={
+                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-muted">
+                      <Bot className="h-6 w-6" />
+                    </div>
+                  }
+                />
                 <div className="min-w-0">
                   <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                     Agent overview
