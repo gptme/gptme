@@ -77,6 +77,9 @@ export function useConversation(conversationId: string, serverId?: string) {
   const topP = use$(() => conversation$?.topP.get());
 
   const messageJustCompleted = useRef(false);
+  // The snapshot has no executing-tool identity. Keep its card until new
+  // execution arrives, then replace it: completion may have been lost offline.
+  const reconcileExecutionRef = useRef(false);
   // Timer ID for the generation_complete 100ms fallback; cleared by step_complete
   const generationCompleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Last completed message content; used by onStepComplete for chime/TTS/notification
@@ -691,6 +694,8 @@ export function useConversation(conversationId: string, serverId?: string) {
               });
             },
             onToolExecuting: (toolId) => {
+              const reconcileExecution = reconcileExecutionRef.current;
+              reconcileExecutionRef.current = false;
               // A sibling may start while Skip has temporarily hidden the card.
               // Even without a matching card, its event supersedes the HTTP snapshot.
               updateConversation(conversationId, {
@@ -714,7 +719,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               } else if (announced) {
                 // Leave any other card up: it still awaits the user. The view
                 // has one execution slot; a running tool keeps it.
-                if (!conversation$?.executingTool.peek()) {
+                if (!conversation$?.executingTool.peek() || reconcileExecution) {
                   setExecutingTool(conversationId, toolId, { ...announced.tooluse }, Date.now());
                 }
               } else {
@@ -962,6 +967,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onReconnectState: (state) => {
+              reconcileExecutionRef.current = true;
               const recovery = conversation$?.disconnectedGenerationPrompt.peek();
               const log = conversation$?.data.log.peek() ?? [];
               // Timestamp-only identity cannot distinguish colliding prompts.

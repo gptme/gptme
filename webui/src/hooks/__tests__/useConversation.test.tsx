@@ -1008,6 +1008,34 @@ describe('useConversation', () => {
     expect(conv$.pendingTool.get()?.id).toBe('manual');
   });
 
+  it('replaces execution missed during an outage when the next restored auto tool starts', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    const warn = jest.spyOn(console, 'warn');
+    act(() => {
+      eventHandlers!.onToolPending!('old', { tool: 'shell', args: [], content: 'old' }, true);
+      eventHandlers!.onToolExecuting!('old');
+      // The old tool completed while disconnected; only its successor is pending.
+      eventHandlers!.onReconnectState!({
+        generating: true,
+        pendingTools: [
+          {
+            tool_id: 'next',
+            tooluse: { tool: 'shell', content: 'next' },
+            auto_confirm: true,
+          },
+        ],
+      });
+      eventHandlers!.onToolExecuting!('next');
+    });
+    expect(conv$.executingTool.get()?.id).toBe('next');
+    act(() => eventHandlers!.onToolComplete!('next', 20, true));
+    expect(conv$.executingTool.get()).toBeNull();
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it('keeps a running tool when an announced sibling starts', async () => {
     renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
