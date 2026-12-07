@@ -290,19 +290,47 @@ def test_endpoint_distinguishes_missing_provider_from_empty_history(
 def test_endpoint_refresh_reprobes_a_cached_failed_detection(
     client: FlaskClient, monkeypatch
 ):
-    """refresh=1 drops the cached failed detection, as the external-sessions route does."""
-    calls: list[str] = []
-    monkeypatch.setattr(
-        "gptme.server.api_v2.reset_external_session_provider_cache",
-        lambda: calls.append("reset"),
-    )
-    _use_provider(monkeypatch, _FakeProvider())
+    """An install is detected before the cached failure expires only on refresh."""
+    from types import SimpleNamespace
 
-    client.get("/api/v2/session-catalog?kind=external")
-    assert calls == []
-    data = client.get("/api/v2/session-catalog?kind=external&refresh=1").get_json()
-    assert calls == ["reset"]
-    assert data["providers"][0]["status"] == "available"
+    from gptme.server import external_sessions
+
+    # Keep real detection, lookup and reset; simulate installing the Python
+    # provider while freezing the clock inside the failed-detection TTL.
+    monkeypatch.setattr(external_sessions, "_status_cache", None)
+    monkeypatch.setattr(
+        external_sessions, "time", SimpleNamespace(monotonic=lambda: 1000.0)
+    )
+    monkeypatch.setattr(external_sessions.shutil, "which", lambda _: None)
+    installed = False
+    detections = 0
+
+    def construct_provider() -> _FakeProvider:
+        nonlocal detections
+        detections += 1
+        if not installed:
+            raise ModuleNotFoundError(name="gptme_sessions")
+        return _FakeProvider()
+
+    monkeypatch.setattr(
+        external_sessions, "ExternalSessionProvider", construct_provider
+    )
+    url = "/api/v2/session-catalog?kind=external"
+    missing = client.get(url).get_json()["providers"][0]
+    assert missing["status"] == "unavailable"
+    assert missing["reason"] == "not_installed"
+    assert detections == 1
+
+    installed = True
+    assert client.get(url).get_json()["providers"][0]["status"] == "unavailable"
+    assert detections == 1  # ordinary requests reuse the failed detection
+
+    recovered = client.get(f"{url}&refresh=1").get_json()["providers"][0]
+    assert recovered["status"] == "available"
+    assert recovered["reason"] is None
+    assert detections == 2
+    assert client.get(url).get_json()["providers"][0]["status"] == "available"
+    assert detections == 2
 
 
 @pytest.mark.parametrize(

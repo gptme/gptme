@@ -168,7 +168,7 @@ const ProviderNotice: FC<{
       className="flex items-center gap-2 border-b bg-muted/40 px-4 py-2 text-xs text-muted-foreground"
     >
       <span>{text}</span>
-      {provider.status !== 'available' && (
+      {provider.status === 'unavailable' && (
         <Button variant="outline" size="sm" disabled={rechecking} onClick={onRecheck}>
           Check again
         </Button>

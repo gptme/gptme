@@ -557,6 +557,8 @@ describe('ExternalSessionsView', () => {
 
     expect(screen.getByRole('status')).toHaveTextContent(/discovery reported errors: boom/);
     expect(screen.getByRole('button', { name: /Native chat/i })).toBeInTheDocument();
+    // Re-detecting an installed provider is not a scan-cache refresh.
+    expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument();
   });
   it('re-probes an unavailable provider once when Check again is pressed', async () => {
     useCatalog(
