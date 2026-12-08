@@ -18,6 +18,7 @@ function build(open = false) {
     <details class="tool-block"${open ? ' open' : ''}><summary data-langtag="shell">shell</summary><pre><code>line1\nline2\n</code></pre></details>
     <details class="tool-block"><summary data-langtag="result">result</summary><pre><code>output</code></pre></details>
     <details><summary data-langtag="python">python</summary><pre><code>print(1)</code></pre></details>`;
+  root.setAttribute('data-tool-panel-host', '');
   document.body.appendChild(root);
   attachToolBlockPanelOpener(root, () => ({ conversationId: 'c1', messageIndex: 7 }));
   return root;
@@ -104,6 +105,7 @@ describe('tool block side panel opener', () => {
     const root = document.createElement('div');
     root.innerHTML =
       '<details><summary data-langtag="shell">shell</summary><div class="p-3">preview</div></details>';
+    root.setAttribute('data-tool-panel-host', '');
     registerToolPreviewBlock(root.querySelector('details'), 'ls -la\necho done');
     attachToolBlockPanelOpener(root, () => ({ conversationId: 'c1', messageIndex: 3 }));
     const ev = click(root.querySelector('summary')!);
@@ -164,6 +166,50 @@ describe('tool block side panel opener', () => {
     expect(click(open.querySelector('summary')!).defaultPrevented).toBe(false);
     expect(click(plain.querySelector('summary')!).defaultPrevented).toBe(false);
     expect(selectedToolBlock$.get()).toBeNull();
+  });
+
+  it('keeps the native toggle when no details-panel host is available', () => {
+    const root = build();
+    root.removeAttribute('data-tool-panel-host');
+    expect(click(root.querySelector('summary')!).defaultPrevented).toBe(false);
+    expect(selectedToolBlock$.get()).toBeNull();
+    root.setAttribute('data-tool-panel-host', '');
+    // The first click performed the native open; collapse before retrying.
+    root.querySelector('details')!.removeAttribute('open');
+    expect(click(root.querySelector('summary')!).defaultPrevented).toBe(true);
+  });
+
+  it('preserves inline reopening with blocks open by default', () => {
+    const root = document.createElement('div');
+    root.setAttribute('data-tool-panel-host', '');
+    root.innerHTML =
+      '<details class="tool-block" open><summary>shell</summary><pre><code>x</code></pre></details>';
+    attachToolBlockPanelOpener(root, () => ({
+      conversationId: 'c1',
+      blocksDefaultOpen: true,
+    }));
+    const block = root.querySelector('details')!;
+    expect(click(block.querySelector('summary')!).defaultPrevented).toBe(false);
+    block.removeAttribute('open');
+    expect(click(block.querySelector('summary')!).defaultPrevented).toBe(false);
+    expect(selectedToolBlock$.get()).toBeNull();
+  });
+
+  it('highlights both views of the same logical block in a split conversation', async () => {
+    const left = build();
+    const right = build();
+    click(left.querySelector('summary')!);
+    await tick();
+    for (const root of [left, right]) {
+      expect(root.querySelector('details')!.classList.contains(TOOL_BLOCK_SELECTED_CLASS)).toBe(
+        true
+      );
+      expect(root.querySelectorAll(`.${TOOL_BLOCK_SELECTED_CLASS}`)).toHaveLength(1);
+    }
+    rightSidebarVisible$.set(false);
+    await tick();
+    expect(left.querySelector(`.${TOOL_BLOCK_SELECTED_CLASS}`)).toBeNull();
+    expect(right.querySelector(`.${TOOL_BLOCK_SELECTED_CLASS}`)).toBeNull();
   });
 
   it('does not attach twice to the same node', () => {

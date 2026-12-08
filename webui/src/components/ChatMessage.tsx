@@ -298,8 +298,18 @@ const ChatMessageComponent: FC<Props> = ({
 
   const contentRef = useRef<HTMLDivElement | null>(null);
   // The click listener below is attached once per content node; read current props via a ref.
-  const toolBlockCtx = useRef({ conversationId, messageIndex, inlineToolBlocks });
-  toolBlockCtx.current = { conversationId, messageIndex, inlineToolBlocks };
+  const toolBlockCtx = useRef({
+    conversationId,
+    messageIndex,
+    inlineToolBlocks,
+    blocksDefaultOpen: settings.blocksDefaultOpen,
+  });
+  toolBlockCtx.current = {
+    conversationId,
+    messageIndex,
+    inlineToolBlocks,
+    blocksDefaultOpen: settings.blocksDefaultOpen,
+  };
   const detachToolBlockOpener = useRef<(() => void) | null>(null);
   const renderer$ = useObservable<CustomRenderer | null>(null);
   const parser$ = useObservable<smd.Parser | null>(null);

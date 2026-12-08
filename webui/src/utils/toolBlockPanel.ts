@@ -10,6 +10,8 @@ export interface ToolBlockContext {
   messageIndex?: number;
   /** Keep blocks expanding inline (the message already lives in the side panel) */
   inlineToolBlocks?: boolean;
+  /** Respect the preference to expand and collapse tool blocks in the transcript. */
+  blocksDefaultOpen?: boolean;
 }
 
 /** CSS class marking the tool block that is currently shown in the side panel. */
@@ -90,7 +92,10 @@ export function attachToolBlockPanelOpener(
     if (details.hasAttribute('open')) return;
     if (e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
     const ctx = getContext();
-    if (ctx.inlineToolBlocks) return;
+    if (ctx.inlineToolBlocks || ctx.blocksDefaultOpen) return;
+    // A standalone transcript (or a layout without a selected conversation) has
+    // nowhere to display the snapshot. Leave its native disclosure usable.
+    if (!root.closest('[data-tool-panel-host]')) return;
 
     // Cancel the native toggle: the transcript's DOM must not change.
     e.preventDefault();

@@ -479,6 +479,26 @@ for (const viewport of [
   });
 }
 
+test('blocks-open preference keeps plain-click inline collapse and reopening', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'gptme-settings',
+      JSON.stringify({ hasCompletedSetup: true, blocksDefaultOpen: true })
+    );
+  });
+  await openTurn(page, true);
+  await renderDisclosureTurn(page, 'large');
+  await page.getByRole('button', { name: /2 steps/ }).click({ modifiers: ['Shift'] });
+  const block = page.locator('[data-message-index="2"] details.tool-block').first();
+  await expect(block).toHaveAttribute('open');
+  const summary = block.locator('> summary');
+  await summary.click();
+  await expect(block).not.toHaveAttribute('open');
+  await summary.click();
+  await expect(block).toHaveAttribute('open');
+  await expect(page.getByTestId('step-panel')).toBeHidden();
+});
+
 test('step panel follows either split pane and preserves the remaining pane on navigation', async ({
   page,
 }, testInfo) => {

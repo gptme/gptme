@@ -787,7 +787,10 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
 
   if (isMobile) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div
+        className="flex min-h-0 flex-1 flex-col"
+        data-tool-panel-host={currentSection === 'chat' && currentConversation ? '' : undefined}
+      >
         {/* Mobile Layout */}
         <Sheet
           open={leftVisible}
@@ -944,7 +947,10 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
 
   // Desktop Layout
   return (
-    <div className="flex min-h-0 flex-1">
+    <div
+      className="flex min-h-0 flex-1"
+      data-tool-panel-host={currentSection === 'chat' && currentConversation ? '' : undefined}
+    >
       {/* Fixed icon sidebar - always visible */}
       <SidebarIcons tasks={tasks} />
 
