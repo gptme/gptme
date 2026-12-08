@@ -446,7 +446,7 @@ export const WelcomeView = () => {
     <div className="mx-auto flex h-full w-full flex-col overflow-y-auto" style={bgStyle}>
       <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col items-center pt-12 sm:px-6">
         <div
-          className={`my-auto w-full max-w-4xl border p-6 shadow-[0_30px_120px_-48px_rgba(15,23,42,0.45)] sm:rounded-[3em] sm:p-8 ${
+          className={`mb-auto w-full max-w-4xl border p-6 shadow-[0_30px_120px_-48px_rgba(15,23,42,0.45)] sm:rounded-[3em] sm:p-8 ${
             hasCustomBg
               ? 'border-white/20 bg-background/60 backdrop-blur-xl'
               : 'border-border/70 bg-background/90 backdrop-blur'
@@ -465,6 +465,20 @@ export const WelcomeView = () => {
               </div>
             </div>
 
+            <div className="mx-auto w-full max-w-2xl [&_textarea]:min-h-[80px] [&_textarea]:text-base">
+              <ChatInput
+                key={draftKey}
+                ref={chatInputRef}
+                onSend={handleSend}
+                onStartVoice={handleStartVoice}
+                autoFocus$={autoFocus$}
+                value={inputValue}
+                onChange={handleInputChange}
+              />
+            </div>
+
+            {/* Status alerts resolve after first paint. Keep them below the composer
+                so inserting one does not move the heading or the input. */}
             {isConnected && compatibilityWarning && (
               <Alert className="mx-auto w-full max-w-2xl border-amber-500/30 bg-amber-500/10 text-left">
                 <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-300" />
@@ -697,18 +711,6 @@ export const WelcomeView = () => {
                 </AlertDescription>
               </Alert>
             )}
-
-            <div className="mx-auto w-full max-w-2xl [&_textarea]:min-h-[80px] [&_textarea]:text-base">
-              <ChatInput
-                key={draftKey}
-                ref={chatInputRef}
-                onSend={handleSend}
-                onStartVoice={handleStartVoice}
-                autoFocus$={autoFocus$}
-                value={inputValue}
-                onChange={handleInputChange}
-              />
-            </div>
 
             <div className="space-y-3">
               <p className="text-center text-xs font-medium uppercase tracking-[0.2em] text-muted-foreground">
