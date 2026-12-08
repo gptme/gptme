@@ -176,6 +176,38 @@ describe('useConversation', () => {
     jest.clearAllMocks();
   });
 
+  it('keeps the turn busy when a steer follows the final reply before its fallback timer', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    jest.useFakeTimers();
+    try {
+      act(() => eventHandlers!.onMessageStart!());
+      act(() => eventHandlers!.onMessageComplete!({ role: 'assistant', content: 'First reply' }));
+      act(() =>
+        eventHandlers!.onMessageAdded!({
+          role: 'user',
+          content: 'One more thing',
+          timestamp: '2026-12-07T12:00:00Z',
+        })
+      );
+      act(() => jest.advanceTimersByTime(200));
+      expect(conversations$.get('chat-placeholder')!.isGenerating.get()).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each([401, 403])('keeps an HTTP %s steer rejection retryable', async (status) => {
+    primaryClient.steerConversation = jest
+      .fn()
+      .mockRejectedValue(new ApiClientError('Unauthorized', status));
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await act(async () => {
+      await expect(result.current.steerMessage('use the other file')).resolves.toBe(false);
+    });
+    expect(conversations$.get('chat-placeholder')!.pendingSteers.get()).toEqual([]);
+  });
+
   it('leaves auto-confirm scheduling to the server and clears pending on execution', async () => {
     renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());

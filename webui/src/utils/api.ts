@@ -2604,6 +2604,27 @@ export class ApiClient {
     }
   }
 
+  /** Add a user message to the running turn; 409 when there is none to steer. */
+  async steerConversation(logfile: string, content: string): Promise<void> {
+    // Not fetchJson: an older server answers with HTML, and the status must
+    // survive so the message can be queued instead.
+    const url = `${this.baseUrl}/api/v2/conversations/${logfile}/steer`;
+    const response = await fetch(
+      url,
+      withLocalAddressSpace(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(this.authHeader ? { Authorization: this.authHeader } : {}),
+        },
+        body: JSON.stringify({ content }),
+      })
+    );
+    if (!response.ok) {
+      throw new ApiClientError(`Steer failed: HTTP ${response.status}`, response.status);
+    }
+  }
+
   async editMessage(
     logfile: string,
     index: number,

@@ -321,6 +321,7 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
       eventCallbacks.delete(conversationId);
     },
     interruptGeneration: async () => {},
+    steerConversation: async () => {},
 
     // User / server identity — serve demo stubs.
     getUserInfo: async () => DEMO_USER_INFO,

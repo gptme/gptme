@@ -34,6 +34,7 @@ from ..hooks.confirm import ConfirmationResult
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..logmanager import LogManager, prepare_messages
 from ..message import Message, MessageMetadata
+from ..prompt_queue import drain_steer_prompts, get_prompt_queue_path
 from ..telemetry import trace_function
 from ..tools import ToolUse, get_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
@@ -491,6 +492,33 @@ def _append_and_notify(manager: LogManager, session: ConversationSession, msg: M
             "message": msg2dict(msg, manager.workspace, manager.logdir),
         },
     )
+
+
+def _append_steer_prompts(manager: LogManager, session: ConversationSession) -> None:
+    """Move queued steering messages into the log, in the order they were sent."""
+    for msg in drain_steer_prompts(manager.logdir, branch=manager.current_branch):
+        _append_and_notify(manager, session, msg)
+
+
+def _keep_steer_prompts(
+    conversation_id: str, session: ConversationSession, branch: str
+) -> bool:
+    """Append waiting steers before a turn is released; True if there were any.
+
+    Hold the conversation lock so this is atomic with ``/steer``. The log is
+    reloaded so a stale manager can't overwrite later appends. Never raises:
+    callers still have a reservation to release.
+    """
+    try:
+        if not get_prompt_queue_path(get_logs_dir() / conversation_id).exists():
+            return False
+        manager = LogManager.load(conversation_id, branch=branch, lock=False)
+        before = len(manager.log.messages)
+        _append_steer_prompts(manager, session)
+        return len(manager.log.messages) > before
+    except Exception:
+        logger.exception("Failed to deliver steering messages")
+        return False
 
 
 def _close_revoked_calls(
@@ -1921,8 +1949,9 @@ def step(
         _persist_generation_error(manager, session, str(e))
         SessionManager.add_event(conversation_id, ws_error_event)
         session.last_error = str(e)
-        with session.step_lock:
+        with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq == my_step_seq:
+                _keep_steer_prompts(conversation_id, session, branch)
                 session.finish_skill_turn("failed")
                 session.generating = False
                 session.generating_since = None
@@ -2026,6 +2055,7 @@ def step(
                     try:
                         _run_turn_post_on_step_pre_complete(manager, session)
                     finally:
+                        _keep_steer_prompts(conversation_id, session, branch)
                         with session.step_lock:
                             session.finish_skill_turn("abandoned")
                             # A checkpoint injected before the budget stopped
@@ -2065,6 +2095,14 @@ def step(
                 )
             )
 
+    # Steering messages join the turn here: step() is re-entered after every
+    # tool batch, so this is the next tool boundary. A pending compaction
+    # checkpoint must be answered first.
+    if pending_checkpoint is None or pending_checkpoint[1] is not None:
+        with SessionManager.conversation_lock(conversation_id), session.step_lock:
+            if session.step_seq == my_step_seq and not session.interrupted:
+                _append_steer_prompts(manager, session)
+
     # Preparation can reject an oversized request before generation begins.
     # Publish that expected failure and release only this worker's epoch, even
     # if persisting the error fails.
@@ -2076,7 +2114,7 @@ def step(
         preparation_error = str(exc)
     if not msgs:
         error_message = preparation_error or "No messages to process"
-        with session.step_lock:
+        with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq != my_step_seq or session.interrupted:
                 return
             session.last_error = error_message
@@ -2087,6 +2125,7 @@ def step(
             finally:
                 error_event: ErrorEvent = {"type": "error", "error": error_message}
                 SessionManager.add_event(conversation_id, error_event)
+                _keep_steer_prompts(conversation_id, session, branch)
                 session.finish_skill_turn("failed")
                 session.checkpoint_needs_continuation = False
                 session.generating = False
@@ -2108,6 +2147,8 @@ def step(
 
     skill_outcome: SkillPhase | None = None
     skill_error_type = None
+    # Set when the reply has no tools, so there is no later tool boundary.
+    turn_over = False
     try:
         output = ""
         tooluses: list[ToolUse] = []
@@ -2475,6 +2516,7 @@ def step(
         # drained. TURN_POST and generation_complete happen before this boundary.
         if not tooluses and not session.pending_tools and not session._executing_tools:
             skill_outcome = "completed" if output.strip() else "abandoned"
+            turn_over = True
 
         # Start execution for only the first auto-confirm tool.
         # execute_tool_thread will chain remaining auto-confirm tools serially.
@@ -2593,6 +2635,7 @@ def step(
         # off, so the compare-and-clear below is atomic with respect to that
         # handoff.
         released = False
+        steer_seq: int | None = None
         with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq == my_step_seq:
                 # A hook stop or post-generation failure can bypass tool
@@ -2618,15 +2661,39 @@ def step(
                     session.finish_skill_turn(
                         skill_outcome, error_type=skill_error_type
                     )
-                session.generating = False
-                session.generating_since = None
-                # Emit step_complete while still holding step_lock so a
-                # concurrent /step or continuation can't acquire a new
-                # reservation (and start generating) in the gap between the
-                # release and the event — which would make this stale
-                # step_complete announce completion for the wrong epoch.
-                SessionManager.add_event(conversation_id, {"type": "step_complete"})
-                released = True
+                # A steering message can arrive after the last tool boundary.
+                # Holding the conversation lock makes this atomic with /steer.
+                if (
+                    skill_outcome is not None
+                    and not session.interrupted
+                    and not session.pending_tools
+                    # A tool from an older epoch was revoked by an interrupt and
+                    # never continues the turn, so it can't deliver the steer.
+                    and not any(
+                        session._executing_tool_epochs.get(tool_id, session.step_seq)
+                        == session.step_seq
+                        for tool_id in list(session._executing_tools)
+                    )
+                ):
+                    # Append now: the message_added event tells clients the turn
+                    # goes on. A failed or ended turn keeps it unanswered.
+                    if (
+                        _keep_steer_prompts(conversation_id, session, branch)
+                        and turn_over
+                        and skill_outcome != "failed"
+                    ):
+                        session.step_seq += 1
+                        steer_seq = session.step_seq
+                if steer_seq is None:
+                    session.generating = False
+                    session.generating_since = None
+                    # Emit step_complete while still holding step_lock so a
+                    # concurrent /step or continuation can't acquire a new
+                    # reservation (and start generating) in the gap between the
+                    # release and the event — which would make this stale
+                    # step_complete announce completion for the wrong epoch.
+                    SessionManager.add_event(conversation_id, {"type": "step_complete"})
+                    released = True
             else:
                 logger.debug(
                     "step() finally: skipping generating=False — "
@@ -2634,6 +2701,32 @@ def step(
                     my_step_seq,
                     session.step_seq,
                 )
+        if steer_seq is not None:
+            started = False
+            try:
+                started = _start_step_thread(
+                    conversation_id,
+                    session,
+                    model,
+                    chat_config.workspace,
+                    branch=branch,
+                    auto_confirm=auto_confirm,
+                    stream=stream,
+                    reserved=True,
+                    step_seq=steer_seq,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    top_p=top_p,
+                )
+            finally:
+                if not started:
+                    with session.step_lock:
+                        if session.step_seq == steer_seq:
+                            session.generating = False
+                            session.generating_since = None
+                            SessionManager.add_event(
+                                conversation_id, {"type": "step_complete"}
+                            )
         if released:
             if not _drain_pending_tool_continuations(conversation_id):
                 SessionManager.retry_deferred_watch_wakes(conversation_id)
@@ -2674,6 +2767,7 @@ def _drain_pending_tool_continuations(conversation_id: str) -> bool:
                 target.step_seq += 1
                 continuation_seq = target.step_seq
                 target.generating = True
+                target.generating_branch = candidate.branch
                 target.generating_since = datetime.now(tz=timezone.utc)
                 selected = candidate
                 break
@@ -3202,6 +3296,7 @@ def start_tool_execution(
                         session.step_seq += 1
                         continuation_seq = session.step_seq
                         session.generating = True
+                        session.generating_branch = branch
                         session.generating_since = datetime.now(tz=timezone.utc)
                         # Any queued continuation for this same branch is
                         # superseded by the continuation starting now.
@@ -3419,6 +3514,7 @@ def _start_step_thread(
                 # Requires conversation_lock, which this block holds.
                 superseded = _discard_pending_approvals(conversation_id)
             session.generating = True
+            session.generating_branch = branch
             session.generating_since = datetime.now(tz=timezone.utc)
             SessionManager.clear_pending_continuations(conversation_id, branch=branch)
             # Claim a fresh epoch under the lock, like every other reservation
@@ -3499,6 +3595,7 @@ def _start_step_thread(
                             _persist_generation_error(manager, session, error_message)
                         except Exception:
                             logger.exception("Failed to persist step thread error")
+                        _keep_steer_prompts(conversation_id, session, branch)
                         session.generating = False
                         session.generating_since = None
                         # No blocking cleanup remains. Publish under step_lock

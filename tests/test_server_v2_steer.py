@@ -1,0 +1,255 @@
+"""Steering a running turn through the V2 API (gptme/gptme#5743)."""
+
+import time
+import unittest.mock
+
+import pytest
+import requests
+
+from gptme.prompt_queue import drain_steer_prompts
+from gptme.tools import ToolUse
+
+
+def _url(port: int, conversation_id: str, suffix: str = "") -> str:
+    return f"http://localhost:{port}/api/v2/conversations/{conversation_id}{suffix}"
+
+
+def _run_turn(
+    setup_conversation,
+    auth_headers,
+    replies,
+    during_first_reply,
+    step_status=200,
+    branch="main",
+):
+    """Run a turn, calling ``during_first_reply`` while the model streams.
+
+    Returns the history each model call received.
+    """
+    port, conversation_id, session_id = setup_conversation
+    requests.post(
+        _url(port, conversation_id),
+        json={"role": "user", "content": "start the task"},
+        headers=auth_headers,
+    ).raise_for_status()
+    calls: list[list[tuple[str, str]]] = []
+
+    def stream(messages, *args, **kwargs):
+        calls.append([(m.role, m.content) for m in messages])
+        if len(calls) == 1:
+            during_first_reply()
+        # A single chunk, iterated once by the server.
+        yield [replies[min(len(calls), len(replies)) - 1]]
+
+    class Stream:
+        def __init__(self, *args, **kwargs):
+            self.gen = stream(*args, **kwargs)
+
+        def __iter__(self):
+            for chunk in self.gen:
+                yield from chunk
+
+    with unittest.mock.patch("gptme.server.session_step._stream", Stream):
+        response = requests.post(
+            _url(port, conversation_id, "/step"),
+            json={
+                "session_id": session_id,
+                "model": "openai/mock-model",
+                "auto_confirm": True,
+                "branch": branch,
+            },
+            headers=auth_headers,
+        )
+        # /step returns 200 if setup outlasts its startup-error polling window;
+        # the failed-turn test below checks the eventual persisted failure.
+        assert response.status_code in (
+            {200, 500} if step_status == 500 else {step_status}
+        )
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            data = requests.get(
+                _url(port, conversation_id),
+                params={"branch": branch},
+                headers=auth_headers,
+            ).json()
+            replied = sum(m["role"] == "assistant" for m in data["log"])
+            failed = any(m["content"].startswith("Error") for m in data["log"])
+            if (replied >= len(replies) or failed) and not _busy(conversation_id):
+                break
+            time.sleep(0.05)
+    return calls
+
+
+def _busy(conversation_id: str) -> bool:
+    from gptme.server.session_models import SessionManager
+
+    return SessionManager.conversation_generating(conversation_id) or any(
+        session.pending_tools or session._executing_tools
+        for session in SessionManager.get_sessions_for_conversation(conversation_id)
+    )
+
+
+def _steer(setup_conversation, auth_headers, content):
+    port, conversation_id, _ = setup_conversation
+    return requests.post(
+        _url(port, conversation_id, "/steer"),
+        json={"content": content},
+        headers=auth_headers,
+        timeout=5,
+    )
+
+
+def _log(setup_conversation, auth_headers) -> list[tuple[str, str]]:
+    port, conversation_id, _ = setup_conversation
+    data = requests.get(_url(port, conversation_id), headers=auth_headers).json()
+    return [(m["role"], m["content"]) for m in data["log"]]
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+def test_steer_joins_turn_at_next_tool_boundary(setup_conversation, auth_headers):
+    tool = ToolUse(tool="shell", args=[], content="echo boundary").to_output("markdown")
+    statuses: list[int] = []
+
+    def steer():
+        statuses.extend(
+            _steer(setup_conversation, auth_headers, text).status_code
+            for text in ("use the other file", "and be brief")
+        )
+
+    calls = _run_turn(setup_conversation, auth_headers, [tool, "Done."], steer)
+
+    assert statuses == [200, 200]
+    assert len(calls) == 2
+    # The next model call sees both, in order, after the tool's output.
+    # The next model call sees both, in order (consecutive prompts are merged).
+    sent = "\n\n".join(c for r, c in calls[1] if r == "user")
+    assert sent.index("use the other file") < sent.index("and be brief")
+    log = _log(setup_conversation, auth_headers)
+    steered = log.index(("user", "use the other file"))
+    assert any(r == "system" and "boundary" in c for r, c in log[:steered])
+    assert log[-1] == ("assistant", "Done.")
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+def test_steer_during_final_reply_is_answered(setup_conversation, auth_headers):
+    calls = _run_turn(
+        setup_conversation,
+        auth_headers,
+        ["First answer.", "Second answer."],
+        lambda: _steer(setup_conversation, auth_headers, "one more thing"),
+    )
+
+    assert len(calls) == 2
+    log = _log(setup_conversation, auth_headers)
+    # Hooks may add system messages; only the conversation itself matters here.
+    assert [entry for entry in log if entry[0] != "system"][-3:] == [
+        ("assistant", "First answer."),
+        ("user", "one more thing"),
+        ("assistant", "Second answer."),
+    ]
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+def test_interrupt_keeps_undelivered_steer_in_history(setup_conversation, auth_headers):
+    port, conversation_id, session_id = setup_conversation
+
+    def steer_then_stop():
+        _steer(setup_conversation, auth_headers, "never mind that").raise_for_status()
+        requests.post(
+            _url(port, conversation_id, "/interrupt"),
+            json={"session_id": session_id},
+            headers=auth_headers,
+            timeout=5,
+        ).raise_for_status()
+
+    _run_turn(setup_conversation, auth_headers, ["Working on it."], steer_then_stop)
+
+    from gptme.dirs import get_logs_dir
+
+    assert ("user", "never mind that") in _log(setup_conversation, auth_headers)
+    assert not drain_steer_prompts(get_logs_dir() / conversation_id)
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+def test_steer_rejected_for_non_main_turn(setup_conversation, auth_headers):
+    from gptme.logmanager import LogManager
+
+    _, conversation_id, _ = setup_conversation
+    manager = LogManager.load(conversation_id, lock=False)
+    manager.branch("other")
+    manager.write()
+    statuses = []
+    _run_turn(
+        setup_conversation,
+        auth_headers,
+        ["Other branch answer."],
+        lambda: statuses.append(
+            _steer(setup_conversation, auth_headers, "main only").status_code
+        ),
+        branch="other",
+    )
+    assert statuses == [409]
+    assert not drain_steer_prompts(manager.logdir)
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+def test_steer_rejected_without_a_running_turn(setup_conversation, auth_headers):
+    assert _steer(setup_conversation, auth_headers, "hello").status_code == 409
+    assert _steer(setup_conversation, auth_headers, "  ").status_code == 400
+    assert _steer(setup_conversation, auth_headers, "/help").status_code == 400
+    assert ("user", "hello") not in _log(setup_conversation, auth_headers)
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+def test_failed_turn_keeps_steer_without_replying(setup_conversation, auth_headers):
+    def steer_then_fail():
+        _steer(setup_conversation, auth_headers, "also do this").raise_for_status()
+        raise RuntimeError("provider down")
+
+    calls = _run_turn(
+        setup_conversation, auth_headers, [""], steer_then_fail, step_status=500
+    )
+
+    assert len(calls) == 1
+    log = _log(setup_conversation, auth_headers)
+    assert ("user", "also do this") in log
+    assert any(role == "system" and "provider down" in content for role, content in log)
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+def test_early_stop_before_the_drain_keeps_steer(setup_conversation, auth_headers):
+    """A STEP_PRE hook can end the next step before it reads the steer queue."""
+    from gptme.hooks import HookType
+    from gptme.server import session_step
+    from gptme.tools.complete import SessionCompleteException
+
+    real_trigger = session_step.trigger_hook
+    steered: list[bool] = []
+
+    def stop_after_steer(hook_type, *args, **kwargs):
+        if hook_type == HookType.STEP_PRE and steered:
+            raise SessionCompleteException("stop")
+        return real_trigger(hook_type, *args, **kwargs)
+
+    def steer():
+        _steer(setup_conversation, auth_headers, "keep me").raise_for_status()
+        steered.append(True)
+
+    tool = ToolUse(tool="shell", args=[], content="echo hi").to_output("markdown")
+    with unittest.mock.patch.object(session_step, "trigger_hook", stop_after_steer):
+        port, conversation_id, _ = setup_conversation
+        _run_turn(setup_conversation, auth_headers, [tool], steer)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if ("user", "keep me") in _log(setup_conversation, auth_headers):
+                break
+            time.sleep(0.05)
+
+    assert ("user", "keep me") in _log(setup_conversation, auth_headers)

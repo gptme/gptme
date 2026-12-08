@@ -14,6 +14,8 @@ import {
   updateConversation,
   updateConversationData,
   setGenerating,
+  addPendingSteer,
+  removePendingSteer,
   setConnected,
   setConnectionStatus,
   setPendingTool,
@@ -612,6 +614,16 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onMessageAdded: (message) => {
+              if (message.role === 'user') {
+                removePendingSteer(conversationId, message.content);
+                // A steer after the final reply: another step follows, so the
+                // turn-finished fallback must not run.
+                if (messageJustCompleted.current && generationCompleteTimerRef.current !== null) {
+                  clearTimeout(generationCompleteTimerRef.current);
+                  generationCompleteTimerRef.current = null;
+                  messageJustCompleted.current = false;
+                }
+              }
               // A reconnect resync may already have restored this saved row,
               // possibly followed by later rows: match by identity across the log.
               // Timestamp-only identity is too coarse: two prompts or notices
@@ -1022,6 +1034,10 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
               conversation$?.disconnectedGenerationPrompt.set(undefined);
               setGenerating(conversationId, state.generating);
+              // An idle server has delivered everything; the resync shows it.
+              if (!state.generating && state.pendingTools.length === 0) {
+                conversation$?.pendingSteers.set([]);
+              }
               setPendingTool(conversationId, null, null);
               setAnnouncedTools(conversationId, state.pendingTools.map(toAnnouncedTool));
               // Auto tools are already scheduled; only restore a manual approval.
@@ -1408,6 +1424,26 @@ export function useConversation(conversationId: string, serverId?: string) {
         title,
         description,
       });
+    }
+  };
+
+  /** Add to the running turn. False: the server can't steer it, so keep it queued. */
+  const steerMessage = async (message: string): Promise<boolean> => {
+    // Added first: message_added can arrive before the POST response.
+    addPendingSteer(conversationId, message);
+    try {
+      await api.steerConversation(conversationId, message);
+      return true;
+    } catch (error) {
+      removePendingSteer(conversationId, message);
+      // Rejected before queueing: no running turn, a command, or an older server.
+      if (
+        ApiClientError.isApiError(error) &&
+        [400, 401, 403, 404, 405, 409].includes(error.status ?? 0)
+      ) {
+        return false;
+      }
+      throw error;
     }
   };
 
@@ -1982,6 +2018,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     conversation$,
     retryLoad,
     sendMessage,
+    steerMessage,
     retryMessage,
     editMessage,
     deleteMessage,

@@ -99,7 +99,7 @@ from ..logmanager.metadata import (
     validate_metadata_patch,
 )
 from ..message import Message
-from ..prompt_queue import drain_prompt_queue
+from ..prompt_queue import drain_prompt_queue, drain_steer_prompts, queue_prompt
 from ..tools import get_toolchain, get_tools, init_tools
 from ..tools.base import ToolFormat
 from ..util.content import is_message_command
@@ -157,6 +157,7 @@ from .openapi_docs import (
     MessageCreateRequest,
     SessionResponse,
     StatusResponse,
+    SteerRequest,
     SubscriptionConnectRequest,
     SubscriptionConnectStartResponse,
     SubscriptionConnectStatusResponse,
@@ -2752,6 +2753,17 @@ def api_conversation_post(conversation_id: str):
             # than promptly reject concurrent mutations and /step requests.
             SessionManager.start_command(conversation_id)
         else:
+            # A steering message the previous turn never reached was sent
+            # before this one, so it goes into the log first.
+            for steered in drain_steer_prompts(logdir, branch=log.current_branch):
+                log.append(steered)
+                SessionManager.add_event(
+                    conversation_id,
+                    {
+                        "type": "message_added",
+                        "message": msg2dict(steered, log.workspace, log.logdir),
+                    },
+                )
             log.append(msg)
 
             # Notify all sessions that a new message was added
@@ -3142,6 +3154,67 @@ def api_conversation_delete_message(conversation_id: str, index: int):
 
         _invalidate_conversations_cache()
         return flask.jsonify(log_dict)
+
+
+@v2_api.route("/api/v2/conversations/<string:conversation_id>/steer", methods=["POST"])
+@require_auth
+@api_doc(
+    summary="Steer a running turn (V2)",
+    description=(
+        "Queue a user message for the turn in progress. It joins the log at the "
+        "next tool boundary, or is answered right after the current reply. "
+        "Returns 409 when there is no turn to steer; send a normal message then."
+    ),
+    request_body=SteerRequest,
+    responses={
+        200: StatusResponse,
+        400: ErrorResponse,
+        404: ErrorResponse,
+        409: ErrorResponse,
+    },
+    parameters=[CONVERSATION_ID_PARAM],
+    tags=["conversations-v2"],
+)
+def api_conversation_steer(conversation_id: str):
+    """Queue a steering message for the running turn."""
+    if error := _validate_conversation_id(conversation_id):
+        return error
+    req_json = request.get_json(silent=True)
+    if not isinstance(req_json, dict):
+        return flask.jsonify({"error": "JSON body must be an object"}), 400
+    content = req_json.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return flask.jsonify({"error": "content must be a non-empty string"}), 400
+    if is_message_command(content):
+        return flask.jsonify({"error": "Commands cannot steer a running turn"}), 400
+
+    logdir = get_logs_dir() / conversation_id
+    with SessionManager.conversation_lock(conversation_id):
+        if not logdir.exists():
+            return (
+                flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
+                404,
+            )
+        sessions = SessionManager.get_sessions_for_conversation(conversation_id)
+        # The WebUI steers main only. Conversation-wide busy state can belong
+        # to a different branch, which will never drain main's steer queue.
+        busy = any(
+            (session.generating and session.generating_branch == "main")
+            or any(tool.branch == "main" for tool in session.pending_tools.values())
+            or any(
+                session._executing_tool_branches.get(tool_id) == "main"
+                and session._executing_tool_epochs.get(tool_id, session.step_seq)
+                == session.step_seq
+                for tool_id in session._executing_tools
+            )
+            for session in sessions
+            # ACP sessions run their own loop, which never reads the queue.
+            if not session.use_acp
+        )
+        if not busy:
+            return flask.jsonify({"error": "No turn that can be steered"}), 409
+        queue_prompt(logdir, content, steer=True)
+    return flask.jsonify({"status": "ok"})
 
 
 @v2_api.route("/api/v2/conversations/<string:conversation_id>/fork", methods=["POST"])

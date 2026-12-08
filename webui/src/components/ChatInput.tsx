@@ -119,6 +119,11 @@ interface Props {
   /** New-chat view: create a conversation for a voice call; returns its id. */
   onStartVoice?: (options: ChatOptions) => Promise<string>;
   onInterrupt?: () => Promise<void>;
+  /**
+   * Add a message to the turn in progress (delivered at its next tool boundary).
+   * Resolves false when the server cannot steer it; the caller then queues it.
+   */
+  onSteer?: (message: string) => Promise<boolean>;
   isReadOnly?: boolean;
   defaultModel?: string;
   autoFocus$: Observable<boolean>;
@@ -541,14 +546,17 @@ const OptionsButton: FC<{ isDisabled: boolean; children: React.ReactNode }> = ({
   </Popover>
 );
 
-const SubmitButton: FC<{ isBusy: boolean; isDisabled: boolean; hasText: boolean }> = ({
-  isBusy,
-  isDisabled,
-  hasText,
-}) => {
-  // When busy (generating or awaiting a tool): show "Queue" if there's text,
-  // "Stop" if not. When idle: show "Send".
+const SubmitButton: FC<{
+  isBusy: boolean;
+  isDisabled: boolean;
+  hasText: boolean;
+  /** Plain Enter steers the running turn rather than queueing. */
+  steers?: boolean;
+}> = ({ isBusy, isDisabled, hasText, steers }) => {
+  // When busy (generating or awaiting a tool): show "Queue" (or "Steer" when
+  // Enter steers) if there's text, "Stop" if not. When idle: show "Send".
   const showQueue = isBusy && hasText;
+  const label = steers ? 'Steer' : 'Queue';
   const showStop = isBusy && !hasText;
   const canSubmit = !isDisabled && (isBusy || hasText);
 
@@ -563,7 +571,15 @@ const SubmitButton: FC<{ isBusy: boolean; isDisabled: boolean; hasText: boolean 
             : 'w-7 bg-primary p-0 text-primary-foreground hover:bg-primary/90'
       }`}
       disabled={!canSubmit}
-      aria-label={showStop ? 'Stop generation' : showQueue ? 'Queue message' : 'Send message'}
+      aria-label={
+        showStop
+          ? 'Stop generation'
+          : showQueue
+            ? steers
+              ? 'Steer running turn'
+              : 'Queue message'
+            : 'Send message'
+      }
     >
       {showStop ? (
         <div className="flex items-center gap-2">
@@ -573,7 +589,7 @@ const SubmitButton: FC<{ isBusy: boolean; isDisabled: boolean; hasText: boolean 
       ) : showQueue ? (
         <div className="flex items-center gap-2">
           <Clock className="h-3 w-3" />
-          <span>Queue</span>
+          <span>{label}</span>
         </div>
       ) : (
         <Send className="h-3 w-3" />
@@ -768,6 +784,7 @@ export const ChatInput: FC<Props> = ({
   onSend,
   onStartVoice,
   onInterrupt,
+  onSteer,
   isReadOnly,
   defaultModel = '',
   ref,
@@ -1092,6 +1109,15 @@ export const ChatInput: FC<Props> = ({
   // Announced tools cover an auto-confirmed tool the server has yet to start.
   const awaitsTool = !!conversation?.pendingTool || !!conversation?.announcedTools?.length;
   const isBusy = isGenerating || awaitsTool || !!conversation?.pendingElicitation;
+  // Steering joins the running turn at its next tool boundary. While the turn
+  // waits on the user (tool approval, elicitation) there is no boundary coming.
+  const canSteer =
+    !!onSteer &&
+    !editMode &&
+    !!conversation?.isGenerating &&
+    !awaitsTool &&
+    !conversation?.pendingElicitation;
+  const pendingSteers = conversation?.pendingSteers ?? [];
   // A live voice call in this conversation: typed messages go to the call.
   const voiceCall = useOptionalVoiceCall();
   const activeServerId = use$(serverRegistry$.activeServerId);
@@ -1316,7 +1342,10 @@ export const ChatInput: FC<Props> = ({
     [onEditSave, attachedFiles, message]
   );
 
-  const submitMessage = async (sendSource: UserMessageSource = 'composer') => {
+  const submitMessage = async (
+    sendSource: UserMessageSource = 'composer',
+    delivery: 'steer' | 'queue' = 'steer'
+  ) => {
     // In edit mode, save instead of send
     if (editMode) {
       if (message.trim() || attachedFiles.length > 0) {
@@ -1352,6 +1381,40 @@ export const ChatInput: FC<Props> = ({
       attachedFiles.length > 0 ? attachedFiles.filter((f) => f.path).map((f) => f.path) : undefined;
 
     if (isBusy) {
+      // Plain text mid-turn steers the running turn. Attachments, commands and
+      // an explicit Alt+Enter wait in the queue until the turn is done.
+      if (
+        delivery === 'steer' &&
+        canSteer &&
+        message.trim() &&
+        !message.trimStart().startsWith('/') &&
+        attachedFiles.length === 0
+      ) {
+        const steered = message;
+        const owner = conversationEpoch.current;
+        try {
+          if (await onSteer!(steered)) {
+            // Keep a newer draft the user typed while the request was pending.
+            if (conversationEpoch.current === owner) {
+              setMessage((current) => (current === steered ? '' : current));
+              if (typeof window !== 'undefined' && storageKey) {
+                localStorage.removeItem(storageKey);
+              }
+              if (textareaRef.current) textareaRef.current.style.height = '';
+            }
+            return;
+          }
+          // Rejected before it was queued: fall through to the normal queue.
+        } catch (error) {
+          console.error('[ChatInput] Steering failed:', error);
+          toast({
+            variant: 'destructive',
+            title: 'Could not steer the running turn',
+            description: 'Your message is still in the composer. Use Alt+Enter to queue it.',
+          });
+          return;
+        }
+      }
       // If there's a message, queue it instead of interrupting
       if (message.trim() || attachedFiles.length > 0) {
         console.log('[ChatInput] Queueing message for after generation completes', {
@@ -1506,7 +1569,15 @@ export const ChatInput: FC<Props> = ({
   // file autocomplete has fully consumed the keystroke (navigation, or a
   // Tab/Enter selection), so the shell should not also treat it as submit.
   const handleKeyDownCapture = (e: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {
-    if (!fileAutocomplete.state.isOpen) return false;
+    if (!fileAutocomplete.state.isOpen) {
+      // Alt+Enter: wait for the turn to finish instead of steering it.
+      if (e.key === 'Enter' && e.altKey && !e.shiftKey && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        void submitMessage('composer', 'queue');
+        return true;
+      }
+      return false;
+    }
     const handled = fileAutocomplete.handleKeyDown(e);
     if (!handled) return false;
     // If Tab or Enter was pressed with a selection, apply it
@@ -1585,7 +1656,8 @@ export const ChatInput: FC<Props> = ({
     <form onSubmit={handleFormSubmit}>
       <p id={inputHelpId} className="sr-only">
         Press Enter to send, Shift Enter for a new line, and Escape to cancel, stop generation, or
-        leave the message field.
+        leave the message field. While the agent works, Enter steers the running turn and Alt Enter
+        queues the message until it is done.
       </p>
       {/* Hidden file input */}
       <input
@@ -1621,6 +1693,24 @@ export const ChatInput: FC<Props> = ({
                   })
                 }
               />
+            ))}
+          </div>
+        )}
+        {/* Steering messages the server accepted but has not added to the turn yet */}
+        {pendingSteers.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1" data-testid="pending-steers">
+            {pendingSteers.map((text, index) => (
+              <Badge
+                key={`${index}:${text}`}
+                variant="outline"
+                className="flex items-center gap-1.5 border-amber-500 bg-amber-50 dark:bg-amber-950"
+                title={text}
+              >
+                <Clock className="h-3 w-3 text-amber-600" />
+                <span className="text-xs text-amber-700 dark:text-amber-300">
+                  Steering at next tool call: {text.length > 30 ? text.slice(0, 30) + '...' : text}
+                </span>
+              </Badge>
             ))}
           </div>
         )}
@@ -1961,10 +2051,25 @@ export const ChatInput: FC<Props> = ({
                           />
                         )
                       )}
+                      {canSteer && !!message.trim() && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          className="h-7 shrink-0 rounded-full px-2 text-xs"
+                          disabled={isDisabled}
+                          title="Queue until the turn is done (Alt+Enter)"
+                          aria-label="Queue message"
+                          onClick={() => void submitMessage('composer', 'queue')}
+                        >
+                          <Clock className="mr-1 h-3 w-3" />
+                          Queue
+                        </Button>
+                      )}
                       <SubmitButton
                         isBusy={isBusy}
                         isDisabled={isDisabled}
                         hasText={!!message.trim() || attachedFiles.length > 0}
+                        steers={canSteer && !attachedFiles.length}
                       />
                     </div>
                   </div>

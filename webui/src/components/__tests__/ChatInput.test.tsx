@@ -321,6 +321,79 @@ describe('ChatInput', () => {
     confirm.mockRestore();
   });
 
+  describe('mid-turn delivery (gptme#5743)', () => {
+    const renderBusy = (onSteer: jest.Mock, onSend = jest.fn()) => {
+      mockConversation$.isGenerating.set(true);
+      render(
+        <ChatInput
+          conversationId="conv-a"
+          onSend={onSend}
+          onSteer={onSteer}
+          autoFocus$={observable(false)}
+        />
+      );
+      return onSend;
+    };
+
+    it('steers the running turn on Enter instead of queueing', async () => {
+      const onSteer = jest.fn().mockResolvedValue(true);
+      const onSend = renderBusy(onSteer);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'use the other file' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      await waitFor(() => expect(onSteer).toHaveBeenCalledWith('use the other file'));
+      await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue(''));
+      expect(screen.queryByText(/^Queued:/)).not.toBeInTheDocument();
+      expect(onSend).not.toHaveBeenCalled();
+    });
+
+    it('queues until the turn is done on Alt+Enter', async () => {
+      const onSteer = jest.fn().mockResolvedValue(true);
+      const onSend = renderBusy(onSteer);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'after you finish' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', altKey: true });
+      await waitFor(() => expect(screen.getByText('Queued: after you finish')).toBeInTheDocument());
+      expect(onSteer).not.toHaveBeenCalled();
+      expect(onSend).not.toHaveBeenCalled();
+    });
+
+    it('queues the message when the server cannot steer it', async () => {
+      const onSteer = jest.fn().mockResolvedValue(false);
+      renderBusy(onSteer);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'fallback' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      await waitFor(() => expect(screen.getByText('Queued: fallback')).toBeInTheDocument());
+    });
+
+    it('keeps the draft and queues nothing when steering fails ambiguously', async () => {
+      const onSteer = jest.fn().mockRejectedValue(new Error('network'));
+      renderBusy(onSteer);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'maybe sent' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      await waitFor(() => expect(onSteer).toHaveBeenCalled());
+      expect(screen.getByRole('textbox')).toHaveValue('maybe sent');
+      expect(screen.queryByText(/^Queued:/)).not.toBeInTheDocument();
+    });
+
+    it('queues commands rather than steering them', async () => {
+      const onSteer = jest.fn().mockResolvedValue(true);
+      renderBusy(onSteer);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: '/help' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      await waitFor(() => expect(screen.getByText('Queued: /help')).toBeInTheDocument());
+      expect(onSteer).not.toHaveBeenCalled();
+    });
+
+    it('queues instead of steering while a tool awaits approval', async () => {
+      const onSteer = jest.fn().mockResolvedValue(true);
+      mockConversation$.pendingElicitation.set({ id: 'q', type: 'text', prompt: 'Name?' });
+      renderBusy(onSteer);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'later' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      await waitFor(() => expect(screen.getByText('Queued: later')).toBeInTheDocument());
+      expect(onSteer).not.toHaveBeenCalled();
+    });
+  });
+
   it('queues messages while awaiting an elicitation, including the answer submission gap', async () => {
     const onSend = jest.fn().mockResolvedValue(undefined);
     mockConversation$.pendingElicitation.set({ id: 'question', type: 'text', prompt: 'Name?' });
