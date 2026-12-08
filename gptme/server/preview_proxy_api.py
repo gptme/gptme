@@ -64,6 +64,13 @@ Interactive noVNC (websockify on :6080) is proxied via::
 The ``ComputerPreview`` webui component should build this URL from the
 server-relative base path instead of hard-coding ``http://localhost:6080``.
 
+Unreachable targets
+-------------------
+When nothing listens on the target port, browser navigations (``GET``/``HEAD``
+preferring ``text/html``) get a readable 502 page that explains the situation
+and retries for about a minute; API clients keep the JSON ``target unreachable``
+error.
+
 Design reference: gptme/gptme-cloud#910 (Option A — gptme-server sub-path proxy).
 """
 
@@ -228,6 +235,99 @@ def _json_error(message: str, status: int) -> flask.Response:
     response = flask.jsonify({"error": message})
     response.status_code = status
     return response
+
+
+_NOT_LISTENING_CSP = (
+    "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+    "base-uri 'none'; form-action 'none'"
+)
+
+# Retry window of the "nothing is listening" page: poll every
+# ``_RETRY_INTERVAL_MS`` for up to ``_RETRY_WINDOW_MS`` after the first failure.
+_RETRY_INTERVAL_MS = 3000
+_RETRY_WINDOW_MS = 60000
+
+_NOT_LISTENING_TEMPLATE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nothing is listening on port {port}</title>
+<style>
+  body {{ font-family: system-ui, sans-serif; max-width: 36rem; margin: 4rem auto;
+         padding: 0 1rem; line-height: 1.5; color: #222; }}
+  code {{ background: #eee; padding: 0.1em 0.3em; border-radius: 3px; }}
+  #status {{ color: #666; }}
+</style>
+</head>
+<body>
+<h1>Nothing is listening on port {port} in this instance yet</h1>
+<p>The preview route exists, but no app is accepting connections on
+<code>127.0.0.1:{port}</code>.</p>
+<ul>
+  <li>Start the app (it may still be booting).</li>
+  <li>Check that it listens on port <code>{port}</code> and on
+      <code>127.0.0.1</code> or <code>0.0.0.0</code>.</li>
+</ul>
+<p id="status">This page retries automatically for a short while.
+<noscript>Enable JavaScript or reload the page to retry.</noscript></p>
+<script>
+(function () {{
+  var status = document.getElementById("status");
+  var key = "gptme-preview-retry:" + location.pathname;
+  var now = Date.now();
+  var first = now;
+  try {{
+    var saved = JSON.parse(sessionStorage.getItem(key) || "null");
+    // Keep counting only while a previous attempt happened recently, so a
+    // later outage starts a fresh retry window.
+    if (saved && now - saved.last < {interval} * 3) first = saved.first;
+    sessionStorage.setItem(key, JSON.stringify({{first: first, last: now}}));
+  }} catch (e) {{ /* storage unavailable: retry for this load only */ }}
+  if (now - first >= {window}) {{
+    status.textContent = "Gave up retrying. Reload the page once the app is running.";
+    return;
+  }}
+  setTimeout(function () {{ location.reload(); }}, {interval});
+}})();
+</script>
+</body>
+</html>
+"""
+
+
+def _wants_html(request: flask.Request) -> bool:
+    """Return True for browser navigations that prefer HTML over JSON.
+
+    Only idempotent GET/HEAD requests qualify: the page reloads itself, which
+    would not be safe for a request with a body.  ``*/*`` (fetch/XHR/curl
+    defaults) keeps the JSON error.
+    """
+    if request.method not in ("GET", "HEAD"):
+        return False
+    return (
+        request.accept_mimetypes.best_match(["application/json", "text/html"])
+        == "text/html"
+    )
+
+
+def _not_listening_response(port: int) -> flask.Response:
+    """Readable, self-retrying 502 page for browsers when nothing listens on *port*."""
+    body = _NOT_LISTENING_TEMPLATE.format(
+        port=port, interval=_RETRY_INTERVAL_MS, window=_RETRY_WINDOW_MS
+    )
+    response = flask.Response(body, status=502, mimetype="text/html")
+    response.headers["Cache-Control"] = PREVIEW_CACHE_CONTROL
+    response.headers["Content-Security-Policy"] = _NOT_LISTENING_CSP
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+def _unreachable_response(port: int, exc: Exception) -> flask.Response:
+    """502 for a refused/unreachable target: HTML page for browsers, JSON otherwise."""
+    if _wants_html(flask.request):
+        return _not_listening_response(port)
+    return _json_error(f"target unreachable: {exc}", 502)
 
 
 def _sanitize_query_string(qs: str) -> str:
@@ -524,7 +624,7 @@ def _http_stream_proxy(port: int, subpath: str) -> flask.Response:
         )
     except req_lib.exceptions.ConnectionError as exc:
         logger.debug("preview_proxy: upstream %s unreachable: %s", target_url, exc)
-        return _json_error(f"target unreachable: {exc}", 502)
+        return _unreachable_response(port, exc)
     except req_lib.exceptions.Timeout:
         return _json_error("upstream timed out", 504)
 

@@ -192,6 +192,49 @@ class TestPreviewProxyHTTP:
         resp = client.get(f"/preview/{closed_port}/")
         assert resp.status_code == 502
 
+    @staticmethod
+    def _closed_port() -> int:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    def test_unreachable_target_browser_gets_retrying_html_page(
+        self, client: FlaskClient
+    ):
+        """A browser navigation gets a readable, self-retrying page, not JSON."""
+        port = self._closed_port()
+        resp = client.get(
+            f"/preview/{port}/",
+            headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+        )
+        assert resp.status_code == 502
+        assert resp.mimetype == "text/html"
+        body = resp.get_data(as_text=True)
+        assert f"Nothing is listening on port {port} in this instance yet" in body
+        assert "location.reload()" in body
+        assert resp.headers["Cache-Control"] == "private, no-store"
+        assert "default-src 'none'" in resp.headers["Content-Security-Policy"]
+        # Exception details (which could leak internals) are not rendered.
+        assert "Errno" not in body
+
+    @pytest.mark.parametrize("accept", [None, "*/*", "application/json"])
+    def test_unreachable_target_api_clients_keep_json(
+        self, client: FlaskClient, accept: str | None
+    ):
+        port = self._closed_port()
+        headers = {"Accept": accept} if accept else {}
+        resp = client.get(f"/preview/{port}/", headers=headers)
+        assert resp.status_code == 502
+        assert resp.is_json
+        assert resp.get_json()["error"].startswith("target unreachable")
+
+    def test_unreachable_target_non_get_keeps_json(self, client: FlaskClient):
+        """A self-reloading page must not replace the response to a POST."""
+        port = self._closed_port()
+        resp = client.post(f"/preview/{port}/", headers={"Accept": "text/html"})
+        assert resp.status_code == 502
+        assert resp.is_json
+
     def test_proxy_forwards_path_and_query(self, client: FlaskClient):
         """The subpath and query-string are forwarded to the upstream server."""
         received: list[str] = []
