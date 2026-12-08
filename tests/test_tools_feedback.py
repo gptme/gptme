@@ -1,7 +1,9 @@
 """Tests for the feedback tool (user-approved product feedback to the developers)."""
 
 import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -32,11 +34,7 @@ Repro:
 
 class FakeResponse:
     def __init__(self, status: int = 200):
-        self.status = status
-
-    def raise_for_status(self):
-        if self.status >= 400:
-            raise RuntimeError(f"HTTP {self.status}")
+        self.status_code = status
 
 
 @pytest.fixture(autouse=True)
@@ -50,13 +48,13 @@ def isolate(tmp_path, monkeypatch):
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(fb, "_conversation_id", lambda: "conv-1")
-    fb._turn_offered.clear()
+    fb._step_offered.clear()
     fb._offered.clear()
     clear_hooks(HookType.ELICIT)
     clear_hooks(HookType.TOOL_CONFIRM)
     reset_auto_confirm()
     yield
-    fb._turn_offered.clear()
+    fb._step_offered.clear()
     fb._offered.clear()
     clear_hooks(HookType.ELICIT)
     clear_hooks(HookType.TOOL_CONFIRM)
@@ -70,8 +68,15 @@ def posts(monkeypatch):
 
     calls: list[dict] = []
 
-    def fake_post(url, json=None, timeout=None):
-        calls.append({"url": url, "json": json, "timeout": timeout})
+    def fake_post(url, json=None, timeout=None, allow_redirects=True):
+        calls.append(
+            {
+                "url": url,
+                "json": json,
+                "timeout": timeout,
+                "allow_redirects": allow_redirects,
+            }
+        )
         return FakeResponse()
 
     monkeypatch.setattr(requests, "post", fake_post)
@@ -263,6 +268,7 @@ class TestPostHogSink:
         assert len(posts) == 1
         call = posts[0]
         assert call["url"] == "https://eu.i.posthog.com/i/v0/e/"
+        assert call["allow_redirects"] is False
         body = call["json"]
         assert body["api_key"] == PHC_KEY
         assert body["event"] == "feedback_submitted"
@@ -278,6 +284,7 @@ class TestPostHogSink:
         assert props["instance_id"] == "inst-42"
         assert props["gptme_version"]
         assert props["$process_person_profile"] is False
+        assert props["$geoip_disable"] is True
         # The person saw the exact request body that was sent.
         assert len(asked) == 1
         request = asked[0]
@@ -287,6 +294,8 @@ class TestPostHogSink:
         shown = request.description.split("\n\n", 1)[1]
         assert json.loads(shown) == body
         assert request.description.startswith(f"POST {call['url']}")
+        assert "GeoIP enrichment is disabled" in request.description
+        assert "project settings" in request.description
 
     def test_anonymous_distinct_id(self, posts, posthog):
         answer_elicitation("yes")
@@ -387,12 +396,58 @@ class TestPostHogSink:
             assert "github.com/gptme/gptme/issues/new" in out
             assert not posts
 
-    def test_send_failure_keeps_local_copy(self, posthog, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("status", [302, 500])
+    def test_send_failure_keeps_local_copy(
+        self, posthog, monkeypatch, tmp_path, status: int
+    ) -> None:
         import requests
 
-        monkeypatch.setattr(requests, "post", lambda *a, **k: FakeResponse(500))
+        monkeypatch.setattr(requests, "post", lambda *a, **k: FakeResponse(status))
         answer_elicitation("yes")
         out = run()
+        assert "sending failed" in out
+        assert "github.com/gptme/gptme/issues/new" in out
+        (entry,) = local_copies(tmp_path)
+        assert entry["status"] == "send_failed"
+
+    @pytest.mark.slow
+    @pytest.mark.parametrize("status", [307, 308])
+    def test_redirect_is_a_failed_delivery(
+        self, status: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        received: list[tuple[str, bytes]] = []
+
+        class CaptureHandler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                received.append((self.path, body))
+                if self.path == "/i/v0/e/":
+                    self.send_response(status)
+                    self.send_header("Location", "/unexpected")
+                else:
+                    self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), CaptureHandler) as server:
+            host = f"http://127.0.0.1:{server.server_port}"
+            sink = fb.PostHogSink(PHC_KEY, host, "test")
+            monkeypatch.setattr(fb, "_posthog_sink", lambda: (sink, None))
+            monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+            answer_elicitation("yes")
+            thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+            thread.start()
+            try:
+                out = run()
+            finally:
+                server.shutdown()
+                thread.join()
+
+        [(path, body)] = received
+        assert path == "/i/v0/e/"
+        assert json.loads(body)["event"] == "feedback_submitted"
         assert "sending failed" in out
         assert "github.com/gptme/gptme/issues/new" in out
         (entry,) = local_copies(tmp_path)
@@ -456,11 +511,11 @@ class TestApprovalCannotBeBypassed:
 
 
 class TestRateLimit:
-    def test_one_report_per_turn(self, posts, posthog):
+    def test_one_report_per_generation_step(self, posts, posthog):
         asked = answer_elicitation("yes")
         run()
         out = run(BLOCK.replace("patch fails on CRLF files", "another issue"))
-        assert "rate limit" in out
+        assert "one report per generation step" in out
         assert len(posts) == 1 and len(asked) == 1
 
     def test_limit_survives_separate_approval_contexts(self, posts, posthog):
@@ -479,7 +534,7 @@ class TestRateLimit:
         )
         assert len(posts) == 2
 
-    def test_reset_between_turns(self, posts, posthog):
+    def test_reset_between_generation_steps(self, posts, posthog):
         answer_elicitation("yes")
         run()
         list(fb._reset_feedback_limit(None))  # type: ignore[arg-type]
