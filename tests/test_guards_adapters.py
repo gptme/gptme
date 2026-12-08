@@ -220,3 +220,17 @@ def test_hook_latency():
         "-c", "pass"
     )
     assert overhead < 0.15
+
+
+def test_guardrail_hook_enforces_the_shared_rules(monkeypatch, tmp_path):
+    from gptme.hooks.guardrails import guardrail_hook
+    from gptme.tools.base import ToolUse
+
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    denied = guardrail_hook(
+        ToolUse("shell", [], "tmux kill-server"), workspace=tmp_path
+    )
+    assert denied is not None
+    assert "[rule: tmux-kill-server]" in str(denied.message)
+    allowed = ToolUse("shell", [], "tmux -L scratch kill-server")
+    assert guardrail_hook(allowed, workspace=tmp_path) is None
