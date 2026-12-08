@@ -23,12 +23,15 @@ MARKER = "a2a_origin.json"
 # sessions after restart. Durable active rows without a known worker stay held.
 _workers: dict[str, ConversationSession] = {}
 _completions: dict[str, int] = {}
+_acquisitions: dict[str, int] = {}
 _workers_lock = Lock()
 
 
 def register_worker(task_id: str, session: ConversationSession) -> None:
+    generation = PeerTaskStore(get_logs_dir()).generation(task_id)
     with _workers_lock:
         _workers[task_id] = session
+        _acquisitions[task_id] = generation
         _completions.pop(task_id, None)
 
 
@@ -88,7 +91,13 @@ def release_failed_start(task_id: str, owner: str) -> None:
     if not SessionManager._conversation_busy(
         task_id, sessions
     ) and not SessionManager._pending_continuations.get(task_id):
-        PeerTaskStore(get_logs_dir()).release(task_id, owner)
+        with _workers_lock:
+            generation = _acquisitions.get(task_id)
+        PeerTaskStore(get_logs_dir()).release(task_id, owner, generation=generation)
+        with _workers_lock:
+            _workers.pop(task_id, None)
+            _completions.pop(task_id, None)
+            _acquisitions.pop(task_id, None)
 
 
 def on_step_complete(task_id: str) -> None:
@@ -119,6 +128,17 @@ def reconcile_completion(task_id: str) -> None:
     if not lock.acquire(blocking=False):
         return  # Keep capacity until a later completion/read can reconcile it.
     try:
+        # A previous reconciler may already have consumed this completion, or
+        # a later turn may have replaced it while we waited for the lock.
+        with _workers_lock:
+            if (
+                _workers.get(task_id) is not worker
+                or _completions.get(task_id) != epoch
+            ):
+                return
+            generation = _acquisitions.get(task_id)
+        if generation is None:
+            return
         owner = task_owner(task_id)
         if owner is None:
             return
@@ -133,10 +153,11 @@ def reconcile_completion(task_id: str) -> None:
         # finalizer. Pending tools/continuations retain the slot across steps.
         if SessionManager._pending_continuations.get(task_id):
             return
-        PeerTaskStore(get_logs_dir()).release(task_id, owner)
+        PeerTaskStore(get_logs_dir()).release(task_id, owner, generation=generation)
         with _workers_lock:
             _completions.pop(task_id, None)
             _workers.pop(task_id, None)
+            _acquisitions.pop(task_id, None)
     except (OSError, ValueError, RuntimeError, sqlite3.Error):
         logger.exception("Cannot reconcile peer task completion for %s", task_id)
     finally:

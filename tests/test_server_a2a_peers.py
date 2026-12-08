@@ -180,8 +180,13 @@ def test_failed_start_releases_slot(peers, monkeypatch):
         "error"
         in client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()
     )
+    from gptme.server import a2a_peers
+
     for marker in root.glob("*/a2a_origin.json"):
         assert not PeerTaskStore(root).is_active(marker.parent.name)
+        assert marker.parent.name not in a2a_peers._workers
+        assert marker.parent.name not in a2a_peers._completions
+        assert marker.parent.name not in a2a_peers._acquisitions
 
 
 def test_peer_headers_are_opt_in(peers, monkeypatch):

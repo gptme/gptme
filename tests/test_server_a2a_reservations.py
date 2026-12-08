@@ -214,3 +214,33 @@ def test_fresh_execution_claim_cannot_reuse_competing_reservation(
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(reserve, range(2))) == [False, True]
     assert store.reserve("task", "grant", 1, reuse_active=True)
+
+
+def test_old_completion_cannot_release_new_acquisition(tmp_path: Path) -> None:
+    store = PeerTaskStore(tmp_path)
+    assert store.reserve("task", "grant", 1)
+    old = store.generation("task")
+    store.release("task", "grant", generation=old)
+    assert store.reserve("task", "grant", 1, reuse_active=False)
+    current = store.generation("task")
+    assert current > old
+    PeerTaskStore(tmp_path).release("task", "grant", generation=old)
+    assert store.is_active("task")
+    assert not store.reserve("other", "grant", 1)
+    store.release("task", "grant", generation=current)
+    assert not store.is_active("task")
+
+
+def test_older_ledger_adds_acquisition_generation(tmp_path: Path) -> None:
+    database = tmp_path / "a2a-reservations.sqlite3"
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "CREATE TABLE peer_tasks (task_id TEXT PRIMARY KEY, grant_id TEXT NOT NULL, active INTEGER NOT NULL)"
+        )
+        connection.execute("INSERT INTO peer_tasks VALUES ('task', 'grant', 1)")
+    store = PeerTaskStore(tmp_path)
+    assert store.generation("task") == 0
+    assert store.is_active("task")
+    store.release("task", "grant", generation=0)
+    assert store.reserve("task", "grant", 1, reuse_active=False)
+    assert store.generation("task") == 1

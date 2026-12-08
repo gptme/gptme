@@ -28,8 +28,16 @@ class PeerTaskStore:
                 "CREATE TABLE IF NOT EXISTS peer_tasks ("
                 "task_id TEXT PRIMARY KEY NOT NULL, "
                 "grant_id TEXT NOT NULL, "
-                "active INTEGER NOT NULL CHECK (active IN (0, 1)))"
+                "active INTEGER NOT NULL CHECK (active IN (0, 1)), "
+                "generation INTEGER NOT NULL DEFAULT 0)"
             )
+            columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(peer_tasks)")
+            }
+            if "generation" not in columns:
+                connection.execute(
+                    "ALTER TABLE peer_tasks ADD COLUMN generation INTEGER NOT NULL DEFAULT 0"
+                )
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS peer_tasks_active_grant "
                 "ON peer_tasks (grant_id) WHERE active = 1"
@@ -84,12 +92,13 @@ class PeerTaskStore:
 
             if row is None:
                 connection.execute(
-                    "INSERT INTO peer_tasks (task_id, grant_id, active) VALUES (?, ?, 1)",
+                    "INSERT INTO peer_tasks (task_id, grant_id, active, generation) VALUES (?, ?, 1, 1)",
                     (task_id, grant_id),
                 )
             else:
                 connection.execute(
-                    "UPDATE peer_tasks SET active = 1 WHERE task_id = ?", (task_id,)
+                    "UPDATE peer_tasks SET active = 1, generation = generation + 1 WHERE task_id = ?",
+                    (task_id,),
                 )
             return True
 
@@ -101,7 +110,19 @@ class PeerTaskStore:
             ).fetchone()
             return row[0] if row is not None else None
 
-    def release(self, task_id: str, grant_id: str) -> None:
+    def generation(self, task_id: str) -> int:
+        """Identity of the latest acquisition, retained across releases."""
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT generation FROM peer_tasks WHERE task_id = ?", (task_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError("task has no reservation")
+            return int(row[0])
+
+    def release(
+        self, task_id: str, grant_id: str, *, generation: int | None = None
+    ) -> None:
         """Free a slot without removing ownership; unknown tasks are a no-op."""
         with self._connection(write=True) as connection:
             row = connection.execute(
@@ -111,9 +132,15 @@ class PeerTaskStore:
                 return
             if row[0] != grant_id:
                 raise ValueError("task is owned by another grant")
-            connection.execute(
-                "UPDATE peer_tasks SET active = 0 WHERE task_id = ?", (task_id,)
-            )
+            if generation is None:
+                connection.execute(
+                    "UPDATE peer_tasks SET active = 0 WHERE task_id = ?", (task_id,)
+                )
+            else:
+                connection.execute(
+                    "UPDATE peer_tasks SET active = 0 WHERE task_id = ? AND generation = ?",
+                    (task_id, generation),
+                )
 
     def is_active(self, task_id: str) -> bool:
         """Return whether the task currently holds an active reservation."""
