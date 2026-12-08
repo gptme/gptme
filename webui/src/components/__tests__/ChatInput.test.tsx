@@ -335,7 +335,12 @@ describe('ChatInput', () => {
     });
     expect(onSend).not.toHaveBeenCalled();
     act(() => mockConversation$.isGenerating.set(false));
-    await waitFor(() => expect(onSend).toHaveBeenCalledWith('next turn', expect.any(Object)));
+    await waitFor(() =>
+      expect(onSend).toHaveBeenCalledWith(
+        'next turn',
+        expect.objectContaining({ sendSource: 'queue' })
+      )
+    );
   });
 
   it('does not flush a queued message while its edit is open', async () => {
@@ -590,7 +595,7 @@ describe('ChatInput', () => {
     await waitFor(() => {
       expect(onSend).toHaveBeenCalledWith(
         'ship the refresh',
-        expect.objectContaining({ stream: true, workspace: '.' })
+        expect.objectContaining({ stream: true, workspace: '.', sendSource: 'composer' })
       );
     });
   });

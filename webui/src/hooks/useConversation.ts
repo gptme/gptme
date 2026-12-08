@@ -52,6 +52,7 @@ import {
   sameLogMessage,
 } from '@/utils/api';
 import { toastStepStartError } from '@/utils/stepErrorHandling';
+import * as hostAnalytics from '@/lib/hostAnalytics';
 
 const MAX_CONNECTED_CONVERSATIONS = 3;
 
@@ -1204,7 +1205,8 @@ export function useConversation(conversationId: string, serverId?: string) {
     options: ChatOptions | undefined,
     epoch: number,
     messageSent: boolean,
-    requeueOnBusy = true
+    requeueOnBusy = true,
+    sendSource: hostAnalytics.UserMessageSource = options?.sendSource ?? 'composer'
   ) => {
     const resumingSavedMessage = messageSent;
     const checkRetryTurn = () => {
@@ -1279,6 +1281,11 @@ export function useConversation(conversationId: string, serverId?: string) {
         setRetryState('unknown');
         await api.sendMessage(conversationId, userMessage);
         messageSent = true;
+        hostAnalytics.emitUserMessageSent({
+          conversationId,
+          hasFiles: (userMessage.files?.length ?? 0) > 0,
+          source: sendSource,
+        });
       }
       // Retry appends at save time. If another message already occupies the
       // original placeholder slot, local history stays [retried, newer] while
@@ -1448,7 +1455,7 @@ export function useConversation(conversationId: string, serverId?: string) {
 
   const confirmTool = async (
     action: 'confirm' | 'edit' | 'skip' | 'auto',
-    options?: { content?: string; count?: number }
+    options?: { content?: string; count?: number; decision?: 'accept_session' }
   ) => {
     const pendingTool = conversation$?.pendingTool.get();
     if (!pendingTool) {
@@ -1498,8 +1505,17 @@ export function useConversation(conversationId: string, serverId?: string) {
           conversationId,
           confirmedToolId,
           action,
-          options
+          { content: options?.content, count: options?.count }
         );
+        if (!alreadyHandled) {
+          hostAnalytics.emitToolPromptAnswered(
+            conversationId,
+            confirmedToolId,
+            skippedTool.tooluse.tool,
+            action,
+            options?.decision
+          );
+        }
         if (alreadyHandled) dropAnnouncedTool(conversationId, confirmedToolId);
         if (!isCurrent()) {
           // Sibling events invalidate the HTTP snapshot, not the turn. A
@@ -1679,7 +1695,8 @@ export function useConversation(conversationId: string, serverId?: string) {
         current._retry.options,
         epoch,
         current._retry.persistence === 'saved',
-        false
+        false,
+        'retry'
       );
     });
   };

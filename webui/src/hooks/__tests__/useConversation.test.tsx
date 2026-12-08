@@ -11,6 +11,7 @@ import {
   type PendingElicitation,
 } from '@/stores/conversations';
 import { useConversation } from '../useConversation';
+import { HOST_ANALYTICS_EVENT, type HostAnalyticsDetail } from '@/lib/hostAnalytics';
 import { ApiClientError, type ToolConfirmResult } from '@/utils/api';
 import type { Message } from '@/types/conversation';
 import { request } from 'node:http';
@@ -88,7 +89,12 @@ describe('useConversation', () => {
         onMessageComplete?: (message: Message) => void;
         onMessageAdded?: (message: Message) => void;
         onStepComplete?: () => void;
-        onToolPending?: (id: string, tooluse: any, auto: boolean) => void;
+        onToolPending?: (
+          id: string,
+          tooluse: any,
+          auto: boolean,
+          approvalSource?: 'turn' | 'session_policy' | null
+        ) => void;
         onToolExecuting?: (id: string) => void;
         onElicitPending?: (elicitation: PendingElicitation) => void;
         onInterrupted?: () => void;
@@ -3664,6 +3670,158 @@ describe('useConversation', () => {
     expect(conversations$.get('chat-placeholder')!.data.log.get().at(-1)).toMatchObject({
       content: 'Still generating',
       _status: 'sent',
+    });
+  });
+
+  describe('host analytics', () => {
+    let analytics: HostAnalyticsDetail[];
+    const listener = (event: Event) => {
+      analytics.push((event as CustomEvent<HostAnalyticsDetail>).detail);
+    };
+    const toolEvents = () => analytics.filter((a) => a.event === 'tool_confirmation_resolved');
+    const messageEvents = () => analytics.filter((a) => a.event === 'user_message_sent');
+
+    beforeEach(() => {
+      analytics = [];
+      window.addEventListener(HOST_ANALYTICS_EVENT, listener);
+    });
+
+    afterEach(() => {
+      window.removeEventListener(HOST_ANALYTICS_EVENT, listener);
+    });
+
+    // The emitted-once registry is per window, so every test uses its own tool IDs.
+    const showPrompt = async (toolId: string) => {
+      const hook = renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      act(() => eventHandlers!.onToolPending!(toolId, { tool: 'shell', content: 'ls' }, false));
+      return hook;
+    };
+
+    it.each([
+      ['confirm', undefined, 'accept_once'],
+      ['auto', { count: 999999 }, 'accept_turn'],
+      ['auto', { count: 5 }, 'accept_turn'],
+      ['skip', undefined, 'skip'],
+      ['edit', { content: 'pwd' }, 'edit'],
+    ] as const)('reports a %s answer at a prompt as %s', async (action, options, decision) => {
+      const toolId = `analytics-${action}-${JSON.stringify(options ?? {})}`;
+      const { result } = await showPrompt(toolId);
+      expect(toolEvents()).toEqual([]);
+      await act(async () => {
+        await result.current.confirmTool(action, options);
+      });
+      expect(toolEvents()).toEqual([
+        {
+          event: 'tool_confirmation_resolved',
+          properties: {
+            conversation_id: 'chat-placeholder',
+            tool: 'shell',
+            decision,
+            approval_source: 'prompt',
+          },
+        },
+      ]);
+      // The analytics decision is not sent to the server.
+      expect(confirmToolApi.mock.calls[0][3]).not.toHaveProperty('decision');
+    });
+
+    it('reports Accept for this session as accept_session', async () => {
+      const { result } = await showPrompt('analytics-session');
+      await act(async () => {
+        await result.current.confirmTool('confirm', { decision: 'accept_session' });
+      });
+      expect(toolEvents().map((a) => a.properties)).toEqual([
+        expect.objectContaining({ decision: 'accept_session', approval_source: 'prompt' }),
+      ]);
+    });
+
+    it('does not report an approval another viewer already handled', async () => {
+      const { result } = await showPrompt('analytics-duplicate');
+      confirmToolApi.mockResolvedValueOnce(duplicate);
+      await act(async () => {
+        await result.current.confirmTool('confirm');
+      });
+      expect(toolEvents()).toEqual([]);
+    });
+
+    it('does not report a failed approval, then reports its successful retry once', async () => {
+      const { result } = await showPrompt('analytics-failed');
+      confirmToolApi.mockRejectedValueOnce(new ApiClientError('Approval failed', 500));
+      await act(async () => {
+        await expect(result.current.confirmTool('skip')).rejects.toThrow('Approval failed');
+      });
+      expect(toolEvents()).toEqual([]);
+      await act(async () => {
+        await result.current.confirmTool('skip');
+      });
+      expect(toolEvents()).toHaveLength(1);
+    });
+
+    it('reports a sent user message once, with its source and no content', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await act(async () => {
+        await result.current.sendMessage({
+          message: 'secret prompt',
+          options: { sendSource: 'queue', files: ['a.txt'] },
+        });
+      });
+      expect(messageEvents()).toEqual([
+        {
+          event: 'user_message_sent',
+          properties: {
+            conversation_id: 'chat-placeholder',
+            has_files: true,
+            new_conversation: false,
+            source: 'queue',
+          },
+        },
+      ]);
+      expect(JSON.stringify(analytics)).not.toContain('secret prompt');
+    });
+
+    it('defaults the source to the composer', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await act(async () => {
+        await result.current.sendMessage({ message: 'hi' });
+      });
+      expect(messageEvents().map((a) => a.properties)).toEqual([
+        expect.objectContaining({ source: 'composer', has_files: false }),
+      ]);
+    });
+
+    it('does not report a rejected send, and reports its Retry as retry', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      sendMessageApi.mockRejectedValueOnce(new ApiClientError('Bad request', 400));
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await act(async () => {
+        await result.current.sendMessage({ message: 'try again' });
+      });
+      expect(messageEvents()).toEqual([]);
+      const failed = conversations$.get('chat-placeholder')!.data.log.get().at(-1)!;
+      expect(failed._retry?.persistence).toBe('rejected');
+      await act(async () => {
+        await result.current.retryMessage(failed);
+      });
+      expect(messageEvents().map((a) => a.properties)).toEqual([
+        expect.objectContaining({ source: 'retry' }),
+      ]);
+    });
+
+    it('does not report a Retry that only restarts generation for a saved message', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      step.mockRejectedValueOnce(new Error('generation unavailable'));
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await act(async () => {
+        await result.current.sendMessage({ message: 'saved once' });
+      });
+      const failed = conversations$.get('chat-placeholder')!.data.log.get().at(-1)!;
+      await act(async () => {
+        await result.current.retryMessage(failed);
+      });
+      expect(messageEvents()).toHaveLength(1);
     });
   });
 });

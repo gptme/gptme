@@ -816,7 +816,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
 
   const handleAcceptSession = async () => {
     await serverClient.setApprovalPolicy(conversationId, 'session');
-    await confirmTool('confirm');
+    await confirmTool('confirm', { decision: 'accept_session' });
   };
 
   const handleRevokeSession = async () => {

@@ -36,6 +36,7 @@ import { composerDraftKey } from '@/utils/composerDraft';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
 
 import { isDefaultLocalServerUrl } from '@/utils/localServer';
+import { emitUserMessageSent } from '@/lib/hostAnalytics';
 
 export const WelcomeView = () => {
   const { consumeSeedPrompt, hideLocalConnectionHelp } = useEmbeddedContext();
@@ -169,6 +170,13 @@ export const WelcomeView = () => {
         onFilesUploaded: () => {
           if (isCurrent()) options?.onFilesUploaded?.();
         },
+        onMessageSaved: (conversationId) =>
+          emitUserMessageSent({
+            conversationId,
+            hasFiles: !!options?.pendingFiles?.length,
+            newConversation: true,
+            source: options?.sendSource ?? 'composer',
+          }),
         maxTokens: options?.maxTokens,
         temperature: options?.temperature,
         topP: options?.topP,
