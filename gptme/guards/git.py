@@ -330,7 +330,9 @@ def _git_invocation(
                 work_tree = value
             i += 2
             continue
-        if arg.startswith("--git-dir="):
+        if arg.startswith("-C"):
+            c_paths.append(arg[2:])
+        elif arg.startswith("--git-dir="):
             git_dir = arg.split("=", 1)[1]
         elif arg.startswith("--work-tree="):
             work_tree = arg.split("=", 1)[1]
@@ -400,8 +402,12 @@ def _split_args(
 
 def _whole_tree(paths: list[str], base: Path | None = None) -> bool:
     """Whether a pathspec covers the whole tree: `.`, `:/`, ..., or (from
-    *base*) a path that resolves to the repository root or above it."""
-    if any(path in _WHOLE_TREE for path in paths):
+    *base*) a path that resolves to the repository root or above it.
+
+    Magic pathspecs are conservatively broad: filesystem resolution cannot
+    verify their matching or exclusion semantics.
+    """
+    if any(path in _WHOLE_TREE or path.startswith(":") for path in paths):
         return True
     dot_git = (
         _git_dir_marker(base) if base is not None and base != UNKNOWN_DIR else None
@@ -509,7 +515,9 @@ def _classify(
             paths, base
         ):
             return _BROAD_STAGING_ADD, False
-        if ("--update" in longs or "u" in shorts) and not paths:
+        if (
+            any("--update".startswith(flag) for flag in longs) or "u" in shorts
+        ) and not paths:
             return _BROAD_STAGING_ADD, False
         return None, False
     if sub == "commit":
@@ -622,7 +630,7 @@ def detect(
     # Directories to fall back to if a `cd X && ...` chain is broken by a
     # later `;`, `||`, `|` or `&` (the rest then runs where the cd failed).
     fallback: list[Path] = []
-    scopes: list[tuple[list[Path], list[Path]]] = []
+    scopes: list[tuple[list[Path], list[Path], dict[str, str]]] = []
     # Inherited and `export`ed GIT_DIR / GIT_WORK_TREE apply to later commands.
     exported = {k: v for k, v in (env or {}).items() if k in _REPO_ENV}
     dir_stack: list[list[Path]] = []  # pushd/popd
@@ -634,11 +642,11 @@ def detect(
     fresh: set[Path] = set()
     for kind, argv, separator in _split_commands(tokens):
         if kind == "(":  # a subshell: its cd's end with it
-            scopes.append((list(dirs), list(fallback)))
+            scopes.append((list(dirs), list(fallback), dict(exported)))
             continue
         if kind == ")":
             if scopes:
-                dirs, fallback = scopes.pop()
+                dirs, fallback, exported = scopes.pop()
             continue
         argv, env, chdirs = _strip_wrappers(argv)
         if argv and argv[0] == "export":

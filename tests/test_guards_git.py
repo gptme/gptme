@@ -820,3 +820,26 @@ def test_inherited_repo_environment_selects_the_checkout(name):
         broad_staging=lambda p: False,
     )
     assert found
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git -C/repo/shared reset --hard",
+        "git -C/repo -Cshared reset --hard",
+        "(export GIT_DIR=/repo/other/.git); git reset --hard",
+        "(export GIT_WORK_TREE=/repo/other); git restore .",
+        "git restore ':(top)**'",
+        "git checkout -- ':(top,glob)**'",
+        "git reset HEAD -- ':(top)*'",
+    ],
+)
+def test_review_git_target_and_pathspec_regressions(command: str) -> None:
+    cwd = OTHER if command.startswith("git -C") else SHARED
+    assert detect(command, cwd)
+
+
+@pytest.mark.parametrize("option", ["--u", "--up", "--upd", "--upda", "--updat"])
+def test_abbreviated_update_is_broad(option: str) -> None:
+    assert detect(f"git add {option}", OTHER, broad_staging=True)
+    assert detect(f"git add {option} owned.py", OTHER, broad_staging=True) is None
