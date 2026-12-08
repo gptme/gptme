@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import sqlite3
 import threading
 import time
 import uuid
@@ -25,6 +26,7 @@ from ..prompts import get_prompt
 from ..tools import get_toolchain
 from . import a2a_peers
 from .a2a_proxy import endpoint_url
+from .a2a_reservations import PeerTaskStore
 from .api_v2_common import (
     _default_conversation_tools,
     _tools_unset,
@@ -376,7 +378,7 @@ def _write_origin_marker(task_id: str) -> None:
         raise
 
 
-def _require_a2a_origin(task_id: str) -> None:
+def _require_a2a_origin(task_id: str) -> str | None:
     """Reject task IDs for conversations not created via the A2A endpoint.
 
     Without this fence any valid gptme conversation ID would be readable and
@@ -386,7 +388,7 @@ def _require_a2a_origin(task_id: str) -> None:
     peer = _request_peer()
     try:
         owner = a2a_peers.task_owner(task_id)
-    except (OSError, ValueError):
+    except (OSError, ValueError, sqlite3.Error):
         owner = None
         allowed = False
     else:
@@ -398,6 +400,7 @@ def _require_a2a_origin(task_id: str) -> None:
             reason="TASK_NOT_FOUND",
             metadata={"taskId": task_id},
         )
+    return owner
 
 
 def _failure_sentinel_path(task_id: str) -> Path:
@@ -580,7 +583,7 @@ def _task_from_conversation(
     *,
     history_length: int | None = None,
 ) -> dict[str, Any]:
-    _require_a2a_origin(task_id)
+    owner = _require_a2a_origin(task_id)
     try:
         manager = LogManager.load(task_id, lock=False)
     except FileNotFoundError as exc:
@@ -609,7 +612,6 @@ def _task_from_conversation(
     )
 
     failure = _read_failure_sentinel(task_id)
-    owner = a2a_peers.task_owner(task_id)
     if owner is not None:
         a2a_peers.reconcile_completion(task_id)
     if owner is not None and a2a_peers.task_active(task_id):
@@ -712,10 +714,14 @@ def _handle_send_message(params: dict[str, Any]) -> dict[str, Any]:
     # Serialize admission through thread start, not the HTTP wait. Completion
     # takes this same lock, so it cannot free a freshly reacquired reservation.
     if resume:
-        _require_a2a_origin(task_id)
-        owner = a2a_peers.task_owner(task_id)
+        owner = _require_a2a_origin(task_id)
     else:
         owner = _request_peer()
+        if owner is None:
+            # Owner tasks also consult the ownership ledger on reads. Check
+            # storage before dispatch, not after starting potentially billable
+            # work whose response would then fail on an already-broken ledger.
+            PeerTaskStore(get_logs_dir()).owner(task_id)
     # New IDs have no concurrent callers yet. Reject at the durable grant cap
     # before allocating process-local conversation state for an unused UUID.
     if not resume and owner is not None and not a2a_peers.reserve(task_id, owner):

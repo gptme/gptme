@@ -159,10 +159,14 @@ def reconcile_completion(task_id: str) -> None:
         if owner is None:
             return
         sessions = SessionManager.get_sessions_for_conversation(task_id)
-        if (
-            worker.step_seq != epoch
-            or not any(worker is session for session in sessions)
-            or SessionManager._conversation_busy(task_id, sessions)
+        # Idle cleanup may have evicted a completed worker after the first
+        # reconciliation lost the conversation lock. Its recorded epoch and
+        # acquisition remain authoritative; include it in the busy check even
+        # if it is no longer registered with SessionManager.
+        if not any(worker is session for session in sessions):
+            sessions.append(worker)
+        if worker.step_seq != epoch or SessionManager._conversation_busy(
+            task_id, sessions
         ):
             return
         # step_complete is the authoritative end of the worker, including its

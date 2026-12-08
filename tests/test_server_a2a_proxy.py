@@ -107,7 +107,19 @@ def test_invalid_trusted_prefix_fails_closed(
         endpoint_url()
 
 
-@pytest.mark.parametrize("mount", ["/mounted", "/nested/app.v1~", PREFIX])
+@pytest.mark.parametrize(
+    "mount",
+    [
+        "/mounted",
+        "/nested/app.v1~",
+        PREFIX,
+        "/@team/gptme",
+        "/a+b",
+        "/svc:1",
+        "/my%20app",
+        "/!$&'()*+,;=:@",
+    ],
+)
 @pytest.mark.parametrize("trust", [False, True])
 def test_wsgi_script_root_respected(
     app: Flask, monkeypatch: pytest.MonkeyPatch, mount: str, trust: bool
@@ -182,3 +194,10 @@ def test_untrusted_prefix_does_not_override_wsgi_mount(app: Flask) -> None:
         environ_overrides={"SCRIPT_NAME": "/mounted"},
     ):
         assert endpoint_url() == ORIGIN + "/mounted/api/a2a"
+
+
+def test_wsgi_mount_space_is_url_encoded(app: Flask) -> None:
+    with app.test_request_context(
+        "/", base_url=ORIGIN, environ_overrides={"SCRIPT_NAME": "/my app"}
+    ):
+        assert endpoint_url() == ORIGIN + "/my%20app/api/a2a"

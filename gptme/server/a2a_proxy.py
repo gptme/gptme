@@ -2,11 +2,14 @@
 
 import os
 import re
+from urllib.parse import quote
 
 from flask import request
 
 _CLOUD_PREFIX = re.compile(r"/api/v1/instances/[A-Za-z0-9_-]+")
-_SCRIPT_ROOT = re.compile(r"(?:/[A-Za-z0-9._~-]+)+")
+# WSGI mounts are not restricted to the cloud ID alphabet. Allow path-segment
+# punctuation and spaces, but never URL delimiters or encoded separators.
+_SCRIPT_ROOT = re.compile(r"(?:/(?:[A-Za-z0-9._~!$&'()*+,;=:@ -]|%20)+)+")
 
 
 def endpoint_url() -> str:
@@ -34,4 +37,8 @@ def endpoint_url() -> str:
                 raise ValueError("Conflicting WSGI and forwarded mount prefixes")
             mount = prefix
 
-    return request.host_url.rstrip("/") + mount + "/api/a2a"
+    return (
+        request.host_url.rstrip("/")
+        + quote(mount, safe="/!$&'()*+,;=:@%~-._")
+        + "/api/a2a"
+    )

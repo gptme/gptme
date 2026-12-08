@@ -385,6 +385,12 @@ def test_contended_completion_reconciles_on_get(peers):
     finally:
         release.set()
         worker.join(5)
+    # Idle cleanup can evict the worker before a caller retries admission.
+    from datetime import datetime, timedelta, timezone
+
+    session.last_activity = datetime.now(tz=timezone.utc) - timedelta(hours=2)
+    SessionManager.clean_inactive_sessions()
+    assert session not in SessionManager.get_sessions_for_conversation(task_id)
     # The next admission must recover the recorded completion without requiring
     # the caller to poll or resume the old task first.
     response = client.post(
@@ -483,7 +489,9 @@ def test_peer_approval_survives_idle_cleanup_until_owner_finishes(peers):
     )
 
 
-@pytest.mark.parametrize("damage", ["missing-ledger", "invalid-marker"])
+@pytest.mark.parametrize(
+    "damage", ["missing-ledger", "invalid-marker", "corrupt-ledger"]
+)
 def test_owner_retains_normal_api_access_when_a2a_ownership_is_invalid(peers, damage):
     client, starts, root = peers
     task_id = client.post(
@@ -493,6 +501,8 @@ def test_owner_retains_normal_api_access_when_a2a_ownership_is_invalid(peers, da
     before = log_path.read_bytes()
     if damage == "missing-ledger":
         (root / "a2a-reservations.sqlite3").unlink()
+    elif damage == "corrupt-ledger":
+        (root / "a2a-reservations.sqlite3").write_bytes(b"not a SQLite database")
     else:
         (root / task_id / api.A2A_ORIGIN_MARKER).write_text("{}")
     identities: tuple[dict[str, str], ...] = (
@@ -574,3 +584,13 @@ def test_rejected_new_tasks_do_not_allocate_conversation_locks(peers):
         assert response["error"]["data"][0]["reason"] == "PEER_TASK_LIMIT"
     assert set(SessionManager._conversation_locks) == before
     assert len(starts) == 1
+
+
+def test_corrupt_ledger_rejects_new_owner_task_before_dispatch(peers, monkeypatch):
+    client, starts, root = peers
+    monkeypatch.delenv("GPTME_A2A_TRUST_PEER_HEADERS")
+    (root / "a2a-reservations.sqlite3").write_bytes(b"not a SQLite database")
+    response = client.post("/api/a2a", json=send()).get_json()
+    assert "error" in response
+    assert starts == []
+    assert list(root.glob("*/a2a_origin.json")) == []
