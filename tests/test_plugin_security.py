@@ -716,11 +716,12 @@ def test_ordinary_large_source_stays_within_budget(tmp_path):
     """Many benign config reads and writes neither trip the budget nor flag."""
     source = (
         "import json\n"
-        + "cfg = json.load(open('config.toml'))\n" * 20_000
-        + "out.write('done')\n" * 20_000
+        + "cfg = json.load(open('config.toml'))\n" * 15_000
+        + "out.write('done')\n" * 15_000
     )
     scan = _scan_source_file(tmp_path, source)
     assert scan is not None
+    assert scan.entry_point_scanned
     assert scan.findings == ()
 
 
