@@ -265,6 +265,7 @@
 <li class="toctree-l2"><a class="reference internal" href="tools/choice.html">Choice</a></li>
 <li class="toctree-l2"><a class="reference internal" href="tools/elicit.html">Elicit</a></li>
 <li class="toctree-l2"><a class="reference internal" href="tools/form.html">Form</a></li>
+<li class="toctree-l2"><a class="reference internal" href="tools/feedback.html">Feedback</a></li>
 <li class="toctree-l2"><a class="reference internal" href="tools/tmux.html">Tmux</a></li>
 <li class="toctree-l2"><a class="reference internal" href="tools/subagent.html">Subagent</a></li>
 <li class="toctree-l2"><a class="reference internal" href="tools/complete.html">Complete</a></li>
@@ -665,7 +666,11 @@
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#running-mcp-servers">Running MCP Servers</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#managing-mcp-servers">Managing MCP Servers</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#managing-mcp-servers">Managing MCP Servers</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-and-removing-servers">Adding and removing servers</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#checking-servers">Checking servers</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme-as-an-mcp-server">gptme as an MCP Server</a></li>
 </ul>
             </nav>
@@ -1096,7 +1101,33 @@ flow. Generation uses your Kling account’s credits. Kling also publishes a
 </section>
 <section id="managing-mcp-servers">
 <h2>Managing MCP Servers<a class="headerlink" href="#managing-mcp-servers" title="Link to this heading">#</a></h2>
-<p>gptme provides CLI commands to manage and test your MCP servers:</p>
+<section id="adding-and-removing-servers">
+<h3>Adding and removing servers<a class="headerlink" href="#adding-and-removing-servers" title="Link to this heading">#</a></h3>
+<p>You do not need to edit TOML to connect a server:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># By exact registry ID (find one with `gptme-util mcp search &lt;query&gt;`)</span>
+gptme-util<span class="w"> </span>mcp<span class="w"> </span>add<span class="w"> </span>dev.served/sqlite
+
+<span class="c1"># Any HTTP server; `--header NAME` asks for the value without echoing it</span>
+gptme-util<span class="w"> </span>mcp<span class="w"> </span>add<span class="w"> </span>--from-url<span class="w"> </span>https://example.com/mcp<span class="w"> </span>--header<span class="w"> </span>Authorization
+
+<span class="c1"># Remove it again, along with its stored secrets</span>
+gptme-util<span class="w"> </span>mcp<span class="w"> </span>remove<span class="w"> </span>sqlite
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">add</span></code> shows the command or URL and asks before changing anything. It then
+writes the server to your user <code class="docutils literal notranslate"><span class="pre">config.toml</span></code>, enables MCP if needed, and tests
+the connection. The local name is derived from the ID or URL; pass <code class="docutils literal notranslate"><span class="pre">--name</span></code> to
+choose one.</p>
+<p>Values you are asked for, and <code class="docutils literal notranslate"><span class="pre">--header</span></code> values, are stored in
+<code class="docutils literal notranslate"><span class="pre">~/.config/gptme/credentials.toml</span></code>, not in <code class="docutils literal notranslate"><span class="pre">config.toml</span></code>. They are only sent
+to the server definition they were entered for: if you change its URL, command
+or non-secret settings, remove and add it again. A server of the same name in a
+project’s <code class="docutils literal notranslate"><span class="pre">gptme.toml</span></code> does not receive them.</p>
+<p>Some registry entries need command arguments, or put a secret in the URL.
+<code class="docutils literal notranslate"><span class="pre">add</span></code> refuses those and you configure them by hand.</p>
+</section>
+<section id="checking-servers">
+<h3>Checking servers<a class="headerlink" href="#checking-servers" title="Link to this heading">#</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># List all configured MCP servers and check their health</span>
 gptme-util<span class="w"> </span>mcp<span class="w"> </span>list
 
@@ -1111,6 +1142,7 @@ gptme-util<span class="w"> </span>mcp<span class="w"> </span>info<span class="w"
 </pre></div>
 </div>
 <p>These commands help you verify that your MCP servers are properly configured and accessible.</p>
+</section>
 </section>
 <section id="gptme-as-an-mcp-server">
 <h2>gptme as an MCP Server<a class="headerlink" href="#gptme-as-an-mcp-server" title="Link to this heading">#</a></h2>
@@ -1245,7 +1277,11 @@ across multiple tool calls.</p>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#running-mcp-servers">Running MCP Servers</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#managing-mcp-servers">Managing MCP Servers</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#managing-mcp-servers">Managing MCP Servers</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-and-removing-servers">Adding and removing servers</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#checking-servers">Checking servers</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme-as-an-mcp-server">gptme as an MCP Server</a></li>
 </ul>
   </nav></div>

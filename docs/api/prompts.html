@@ -265,6 +265,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../tools/choice.html">Choice</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../tools/elicit.html">Elicit</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../tools/form.html">Form</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/feedback.html">Feedback</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../tools/tmux.html">Tmux</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../tools/subagent.html">Subagent</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../tools/complete.html">Complete</a></li>
@@ -863,7 +864,7 @@ helping the assistant understand context across conversation boundaries.</p>
 </dd>
 </dl>
 <p>Example output (interactive=True, model=’claude-sonnet-5-5’):</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261204+cc2629f49, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261204+42ae8bc67, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
 You are designed to help users with programming tasks, such as writing code, debugging, and learning new concepts.
 You can run code, execute terminal commands, and access the filesystem on the local machine.
 You will help the user with writing code, either from scratch or in existing projects.
@@ -972,7 +973,7 @@ per OpenAI best practices for function calling:
 <p>For text-based formats (markdown/xml), examples are kept even for reasoning models,
 since they serve as documentation in the system prompt rather than few-shot examples.</p>
 </div></blockquote>
-<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7272836ea340&gt;, tool_format=’markdown’):</p>
+<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x79840d52e8e0&gt;, tool_format=’markdown’):</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># Tools Overview</span>
 
 <span class="gu">## append</span>
@@ -1593,6 +1594,52 @@ Use a code block with the language tag: <span class="sb">`elicit`</span> followe
 <span class="s">    }</span>
 <span class="s">  ]</span>
 <span class="s">}</span>
+<span class="sb">```</span>
+
+<span class="gu">## feedback</span>
+
+<span class="gs">**Description:**</span> Report a gptme product problem to the developers, with the user's approval
+
+<span class="gs">**Instructions:**</span> Report a <span class="gs">**gptme product problem**</span> to the gptme developers. The user is always
+asked to approve the exact report before anything is sent.
+
+Be proactive about offering it, in one short sentence ("That looks like a
+gptme bug — want me to report it?"), when:
+<span class="k">-</span><span class="w"> </span>you had to work around a gptme defect (a tool failed or misbehaved);
+<span class="k">-</span><span class="w"> </span>the user is visibly frustrated with gptme itself, not their own code;
+<span class="k">-</span><span class="w"> </span>the user expected gptme to do something it cannot.
+
+Rules:
+<span class="k">-</span><span class="w"> </span>At most once per distinct issue per conversation; never nag. If declined, drop
+  it. Set retry=true only when the user explicitly asks to retry.
+<span class="k">-</span><span class="w"> </span>Write it in your own words: specific title, what happened vs. expected,
+  repro steps if known. Never include secrets, file contents, project code or
+  the conversation transcript.
+<span class="k">-</span><span class="w"> </span>Not for the user's own bugs or your own mistakes (use vent for those).
+
+Categories: bug, ux, gap (missing capability), docs, general.
+Severity: low, medium, high.
+
+Use a <span class="sb">`feedback`</span> code block: <span class="sb">`category:`</span>, <span class="sb">`severity:`</span> and <span class="sb">`title:`</span> lines, then the summary, and optionally a <span class="sb">`Repro:`</span> line followed by steps. An explicit user-requested retry adds <span class="sb">`retry: true`</span> before the summary.
+
+<span class="gu">### Examples</span>
+
+<span class="k">&gt; </span><span class="ge">User: ugh, the patch keeps failing on this file</span>
+<span class="k">&gt; </span><span class="ge">Assistant: The patch tool failed three times on a file with Windows line endings, so I rewrote it with save instead. That looks like a gptme bug — want me to report it to the developers?</span>
+<span class="k">&gt; </span><span class="ge">User: sure</span>
+<span class="k">&gt; </span><span class="ge">Assistant:</span>
+<span class="sb">```feedback</span>
+<span class="s">&gt; category: bug</span>
+<span class="s">&gt; severity: medium</span>
+<span class="s">&gt; title: patch fails on files with CRLF line endings</span>
+
+<span class="s">The patch tool reported "original chunk not found" three times on a file with</span>
+<span class="s">Windows (CRLF) line endings although the chunk was copied verbatim. Rewriting</span>
+<span class="s">the whole file with save worked.</span>
+
+<span class="s">&gt; Repro:</span>
+<span class="s">1. Create a file with CRLF line endings</span>
+<span class="s">2. Ask gptme to change one line with the patch tool</span>
 <span class="sb">```</span>
 
 <span class="gu">## form</span>
@@ -3138,7 +3185,7 @@ state or Python libraries.
 <span class="ge">*End of Tools List.*</span>
 </pre></div>
 </div>
-<p>Tokens: 21175</p>
+<p>Tokens: 21684</p>
 </dd></dl>
 
 <dl class="py function">

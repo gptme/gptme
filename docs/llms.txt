@@ -53,6 +53,7 @@
 - [Choice](https://gptme.org/docs/_sources/tools/choice.rst)
 - [Elicit](https://gptme.org/docs/_sources/tools/elicit.rst)
 - [Form](https://gptme.org/docs/_sources/tools/form.rst)
+- [Feedback](https://gptme.org/docs/_sources/tools/feedback.rst)
 - [Tmux](https://gptme.org/docs/_sources/tools/tmux.rst)
 - [Subagent](https://gptme.org/docs/_sources/tools/subagent.rst)
 - [Complete](https://gptme.org/docs/_sources/tools/complete.rst)

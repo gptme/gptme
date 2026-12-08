@@ -456,7 +456,38 @@ You can find a list of available MCP servers in the `example servers <https://mo
 Managing MCP Servers
 --------------------
 
-gptme provides CLI commands to manage and test your MCP servers:
+Adding and removing servers
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+You do not need to edit TOML to connect a server:
+
+.. code-block:: bash
+
+    # By exact registry ID (find one with `gptme-util mcp search <query>`)
+    gptme-util mcp add dev.served/sqlite
+
+    # Any HTTP server; `--header NAME` asks for the value without echoing it
+    gptme-util mcp add --from-url https://example.com/mcp --header Authorization
+
+    # Remove it again, along with its stored secrets
+    gptme-util mcp remove sqlite
+
+``add`` shows the command or URL and asks before changing anything. It then
+writes the server to your user ``config.toml``, enables MCP if needed, and tests
+the connection. The local name is derived from the ID or URL; pass ``--name`` to
+choose one.
+
+Values you are asked for, and ``--header`` values, are stored in
+``~/.config/gptme/credentials.toml``, not in ``config.toml``. They are only sent
+to the server definition they were entered for: if you change its URL, command
+or non-secret settings, remove and add it again. A server of the same name in a
+project's ``gptme.toml`` does not receive them.
+
+Some registry entries need command arguments, or put a secret in the URL.
+``add`` refuses those and you configure them by hand.
+
+Checking servers
+~~~~~~~~~~~~~~~~
 
 .. code-block:: bash
 

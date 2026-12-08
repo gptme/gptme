@@ -6082,6 +6082,7 @@ Each tool has its own reference page, listed here by category.
 - :doc:`tools/choice` - Present multiple-choice options to the user
 - :doc:`tools/elicit` - Request structured single-field input from the user
 - :doc:`tools/form` - Present a multi-field form for structured user input
+- :doc:`tools/feedback` - Report a gptme problem to the developers, sent only with the user's approval
 
 ⚡ Advanced Workflows
 ~~~~~~~~~~~~~~~~~~~~~
@@ -6132,6 +6133,7 @@ Each tool has its own reference page, listed here by category.
    tools/choice
    tools/elicit
    tools/form
+   tools/feedback
    tools/tmux
    tools/subagent
    tools/complete
@@ -7088,6 +7090,15 @@ Form
 
 .. automodule:: gptme.tools.form
     :members:
+    :noindex:
+
+
+:audience: user
+
+Feedback
+========
+
+.. automodule:: gptme.tools.feedback
     :noindex:
 
 
@@ -16246,7 +16257,38 @@ You can find a list of available MCP servers in the `example servers <https://mo
 Managing MCP Servers
 --------------------
 
-gptme provides CLI commands to manage and test your MCP servers:
+Adding and removing servers
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+You do not need to edit TOML to connect a server:
+
+.. code-block:: bash
+
+    # By exact registry ID (find one with `gptme-util mcp search <query>`)
+    gptme-util mcp add dev.served/sqlite
+
+    # Any HTTP server; `--header NAME` asks for the value without echoing it
+    gptme-util mcp add --from-url https://example.com/mcp --header Authorization
+
+    # Remove it again, along with its stored secrets
+    gptme-util mcp remove sqlite
+
+``add`` shows the command or URL and asks before changing anything. It then
+writes the server to your user ``config.toml``, enables MCP if needed, and tests
+the connection. The local name is derived from the ID or URL; pass ``--name`` to
+choose one.
+
+Values you are asked for, and ``--header`` values, are stored in
+``~/.config/gptme/credentials.toml``, not in ``config.toml``. They are only sent
+to the server definition they were entered for: if you change its URL, command
+or non-secret settings, remove and add it again. A server of the same name in a
+project's ``gptme.toml`` does not receive them.
+
+Some registry entries need command arguments, or put a secret in the URL.
+``add`` refuses those and you configure them by hand.
+
+Checking servers
+~~~~~~~~~~~~~~~~
 
 .. code-block:: bash
 
@@ -21845,7 +21887,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 326,641 source lines · 469,066 test lines · generated 2026-12-07T23:49:22+00:00
+Profile: **monorepo** · 328,107 source lines · 470,375 test lines · generated 2026-12-08T00:18:59+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21863,7 +21905,7 @@ Counts exclude prose and configuration files.
 | 2,962 | `gptme/tools/subagent/api.py` | Tools | 35 |
 | 2,602 | `gptme/tools/shell_background.py` | Tools | 26 |
 | 2,435 | `gptme/acp/agent.py` | Core | 12 |
-| 2,409 | `gptme/cli/doctor.py` | Core | 12 |
+| 2,414 | `gptme/cli/doctor.py` | Core | 13 |
 | 2,356 | `gptme/logmanager/manager.py` | Core | 31 |
 | 2,254 | `gptme/tools/subagent/execution.py` | Tools | 31 |
 | 2,239 | `gptme/llm/llm_anthropic.py` | LLM | 29 |
@@ -21871,7 +21913,7 @@ Counts exclude prose and configuration files.
 
 # Over threshold
 
-- **≥ 1,500 lines** (41): `gptme/tui/app.py` (5,905), `gptme/server/api_v2.py` (5,250), `gptme/tools/shell.py` (4,233), `gptme/server/session_step.py` (3,631), `gptme/llm/llm_openai.py` (3,508), `webui/src/utils/api.ts` (3,196), `gptme/tools/computer.py` (2,968), `gptme/tools/subagent/api.py` (2,962), `gptme/tools/shell_background.py` (2,602), `gptme/acp/agent.py` (2,435), `gptme/cli/doctor.py` (2,409), `gptme/logmanager/manager.py` (2,356), `gptme/tools/subagent/execution.py` (2,254), `gptme/llm/llm_anthropic.py` (2,239), `gptme/cli/util.py` (2,224), `gptme/cli/cmd_computer.py` (2,143), `gptme/hooks/_credential_output.py` (1,985), `webui/src/utils/smd.js` (1,979), `webui/src/components/ChatInput.tsx` (1,971), `webui/src/hooks/useConversation.ts` (1,959), `gptme/server/api_v2_sessions.py` (1,928), `gptme/tools/mcp_adapter.py` (1,921), `gptme/chat.py` (1,909), `gptme/cli/main.py` (1,906), `gptme/util/gh.py` (1,905), `gptme/tools/base.py` (1,862), `gptme/tools/autocompact/resume.py` (1,824), `gptme/codeblock.py` (1,744), `gptme/config/user.py` (1,679), `tauri/src-tauri/src/lib.rs` (1,671), `gptme/server/openapi_docs.py` (1,660), `gptme/hooks/workspace_agents.py` (1,641), `gptme/mcp/client.py` (1,605), `gptme/tools/_browser_playwright.py` (1,583), `gptme/tools/browser.py` (1,550), `gptme/tools/python.py` (1,547), `gptme/mcp/imports.py` (1,544), `gptme/util/review.py` (1,514), `gptme/llm/__init__.py` (1,507), `gptme/tools/complete.py` (1,504), `gptme/tools/gh.py` (1,504)
+- **≥ 1,500 lines** (41): `gptme/tui/app.py` (5,905), `gptme/server/api_v2.py` (5,250), `gptme/tools/shell.py` (4,233), `gptme/server/session_step.py` (3,631), `gptme/llm/llm_openai.py` (3,508), `webui/src/utils/api.ts` (3,196), `gptme/tools/computer.py` (2,968), `gptme/tools/subagent/api.py` (2,962), `gptme/tools/shell_background.py` (2,602), `gptme/acp/agent.py` (2,435), `gptme/cli/doctor.py` (2,414), `gptme/logmanager/manager.py` (2,356), `gptme/tools/subagent/execution.py` (2,254), `gptme/llm/llm_anthropic.py` (2,239), `gptme/cli/util.py` (2,224), `gptme/cli/cmd_computer.py` (2,143), `gptme/hooks/_credential_output.py` (1,985), `webui/src/utils/smd.js` (1,979), `webui/src/components/ChatInput.tsx` (1,971), `webui/src/hooks/useConversation.ts` (1,959), `gptme/server/api_v2_sessions.py` (1,928), `gptme/tools/mcp_adapter.py` (1,921), `gptme/chat.py` (1,909), `gptme/cli/main.py` (1,906), `gptme/util/gh.py` (1,905), `gptme/tools/base.py` (1,862), `gptme/tools/autocompact/resume.py` (1,824), `gptme/config/user.py` (1,777), `gptme/codeblock.py` (1,744), `tauri/src-tauri/src/lib.rs` (1,671), `gptme/server/openapi_docs.py` (1,660), `gptme/hooks/workspace_agents.py` (1,641), `gptme/mcp/client.py` (1,612), `gptme/tools/_browser_playwright.py` (1,583), `gptme/tools/browser.py` (1,550), `gptme/tools/python.py` (1,547), `gptme/mcp/imports.py` (1,544), `gptme/util/review.py` (1,514), `gptme/llm/__init__.py` (1,507), `gptme/tools/complete.py` (1,504), `gptme/tools/gh.py` (1,504)
 - **≥ 3,000 lines** (6): `gptme/tui/app.py` (5,905), `gptme/server/api_v2.py` (5,250), `gptme/tools/shell.py` (4,233), `gptme/server/session_step.py` (3,631), `gptme/llm/llm_openai.py` (3,508), `webui/src/utils/api.ts` (3,196)
 
 # Hotspots (size × churn)
@@ -21898,9 +21940,9 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 118,089 | 11,191 | 9% | 2026-12-07 |
-| Tools | 62,340 | 0 | 0% | 2026-12-07 |
-| Web UI | 54,206 | 50,652 | 48% | 2026-12-07 |
+| Core | 118,887 | 11,191 | 9% | 2026-12-07 |
+| Tools | 63,006 | 0 | 0% | 2026-12-07 |
+| Web UI | 54,208 | 50,652 | 48% | 2026-12-07 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
 | Server | 25,988 | 0 | 0% | 2026-12-07 |
 | LLM | 16,975 | 0 | 0% | 2026-12-07 |
@@ -21909,7 +21951,7 @@ Counts exclude prose and configuration files.
 | site | 3,238 | 130 | 4% | 2026-12-01 |
 | docs | 475 | 0 | 0% | 2026-12-07 |
 | .github | 88 | 0 | 0% | 2026-12-05 |
-| Tests | 0 | 406,673 | 100% | 2026-12-07 |
+| Tests | 0 | 407,982 | 100% | 2026-12-07 |
 
 # Trend (weekly git samples)
 
@@ -21922,7 +21964,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | cc2629f499 | 326,641 | 469,066 | `gptme/tui/app.py` (5,905) |
+| 2026-W50 | 42ae8bc67e | 328,107 | 470,375 | `gptme/tui/app.py` (5,905) |
 
 
    :parser: myst_parser.parsers.docutils_
