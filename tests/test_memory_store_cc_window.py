@@ -94,6 +94,41 @@ class TestLegacyIndexClaudeCodeWindow:
         assert "late-fact.md" in lines[len(header)]
         assert lines[len(header) + 1 :] == old
 
+    @pytest.mark.parametrize("title", ["Docs", r"Escaped \[Docs\]", "Unmatched [Docs"])
+    @pytest.mark.parametrize(
+        "destination",
+        [
+            "https://example.com",
+            "https://example.com/guide.md",
+            "../docs/design.md",
+            "/tmp/design.md",
+            "docs/design.md",
+            "notes.txt",
+        ],
+    )
+    def test_long_index_skips_reference_links_above_pointers(
+        self, tmp_path: Path, title: str, destination: str
+    ) -> None:
+        """References are not memory pointers, including raw-title fallback links."""
+        root = tmp_path / "mem"
+        header = [
+            "# Persistent Memory",
+            "",
+            "## References",
+            f"- [{title}]({destination}) — reference",
+            "",
+            "## Memories",
+        ]
+        old = [f"- [old-{i}](old-{i}.md) — old {i}" for i in range(250)]
+        index = self._write_index(root, [*header, *old])
+
+        MemoryStore([MemoryRoot("explicit", root)]).save("late-fact", "Late")
+
+        lines = index.read_text().splitlines()
+        assert lines[: len(header)] == header
+        assert "late-fact.md" in lines[len(header)]
+        assert lines[len(header) + 1 :] == old
+
     @pytest.mark.parametrize("title", [r"Escaped \[title\]", "Unmatched [title"])
     def test_long_index_anchors_on_raw_title_fallback(
         self, tmp_path: Path, title: str

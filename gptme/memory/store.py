@@ -6,6 +6,7 @@ import errno
 import importlib
 import logging
 import os
+import re
 import stat
 import sys
 from contextlib import contextmanager
@@ -300,8 +301,8 @@ def _legacy_index_text(index_path: Path, entry: MemoryEntry) -> str | None:
 def _is_legacy_pointer(line: str, filename: str | None) -> bool:
     """Match the leading pointer in linear time, including nested title brackets.
 
-    ``filename=None`` matches a pointer to any entry, so a ``- [ ]`` checklist
-    item is not mistaken for one.
+    ``filename=None`` matches a pointer to a local entry filename, not a
+    checklist item or a link to a URL or another directory.
     """
     if not line.startswith("- ["):
         return False
@@ -324,7 +325,10 @@ def _is_legacy_pointer(line: str, filename: str | None) -> bool:
             if depth == 0:
                 # Stop at the outer title boundary; description links are not keys.
                 if filename is None and not has_escape:
-                    return line.startswith("(", pos + 1)
+                    if not line.startswith("(", pos + 1):
+                        return False
+                    destination, separator, _ = line[pos + 2 :].partition(")")
+                    return bool(separator) and _is_memory_filename(destination)
                 if not has_escape and line.startswith("(", pos + 1):
                     return line.startswith(f"({filename})", pos + 1)
                 break
@@ -338,8 +342,13 @@ def _is_legacy_pointer(line: str, filename: str | None) -> bool:
         if separator:
             candidates.append(destination)
     if filename is None:
-        return bool(candidates)
+        return any(_is_memory_filename(candidate) for candidate in candidates)
     return candidates == [filename]
+
+
+def _is_memory_filename(destination: str) -> bool:
+    """Entry pointers name sibling Markdown files, not paths or URLs."""
+    return re.fullmatch(r"[^/\\:?#()\s]+\.md", destination) is not None
 
 
 class MemoryStore:
