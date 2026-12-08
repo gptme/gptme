@@ -70,10 +70,19 @@ class TestLegacyIndexClaudeCodeWindow:
         assert lines[3:] == old  # existing pointers keep their order
         assert MemoryStore([MemoryRoot("explicit", root)]).get("late-fact") is not None
 
-    def test_long_index_skips_checklist_items_above_pointers(self, tmp_path):
-        """A `- [ ]` task line is not a pointer; insert before the real list."""
+    @pytest.mark.parametrize(
+        "task",
+        [
+            "- [ ] follow up",
+            "- [x] done item",
+            "- [ ] review [PR](https://github.com/x/y/pull/1) — before release",
+            "- [x] review [entry](old-0.md) — done",
+        ],
+    )
+    def test_long_index_skips_checklist_items_above_pointers(self, tmp_path, task):
+        """A task line, even with a link, is not a pointer insertion anchor."""
         root = tmp_path / "mem"
-        checklist = ["## Todo", "- [ ] follow up", "- [x] done item", ""]
+        checklist = ["## Todo", task, "- [x] done item", ""]
         old = [f"- [old-{i}](old-{i}.md) — old {i}" for i in range(250)]
         header = ["# Persistent Memory", "", *checklist]
         index = self._write_index(root, [*header, *old])

@@ -323,9 +323,9 @@ def _is_legacy_pointer(line: str, filename: str | None) -> bool:
             depth -= 1
             if depth == 0:
                 # Stop at the outer title boundary; description links are not keys.
+                if filename is None and not has_escape:
+                    return line.startswith("(", pos + 1)
                 if not has_escape and line.startswith("(", pos + 1):
-                    if filename is None:
-                        return True
                     return line.startswith(f"({filename})", pos + 1)
                 break
     # index_line() writes raw titles, including unmatched or mixed escaped
