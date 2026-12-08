@@ -299,7 +299,9 @@ def rag_status(project: str | None = None) -> str:
     return result.stdout.strip()
 
 
-_CONVERSATION_EXPORT_RE = re.compile(r"^\*\*(?:User|Assistant)\*\*: ")
+_CONVERSATION_EXPORT_RE = re.compile(rb"^\*\*(?:User|Assistant)\*\*: ")
+# Long enough to hold the longest export prefix ("**Assistant**: ").
+_CONVERSATION_EXPORT_PREFIX_LEN = 16
 
 
 def _is_conversation_export(path: Path) -> bool:
@@ -309,10 +311,11 @@ def _is_conversation_export(path: Path) -> bool:
     stale file may only be removed when its contents match the export shape.
     """
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        with path.open("rb") as f:
+            head = f.read(_CONVERSATION_EXPORT_PREFIX_LEN)
+    except OSError:
         return False
-    return bool(_CONVERSATION_EXPORT_RE.match(text))
+    return bool(_CONVERSATION_EXPORT_RE.match(head))
 
 
 def rag_index_conversations(
@@ -356,6 +359,7 @@ def rag_index_conversations(
         cleanup = True
 
     exported = 0
+    skipped: list[str] = []
     try:
         for conv_file in conv_files:
             conv_id = conv_file.parent.name
@@ -385,6 +389,17 @@ def rag_index_conversations(
                     lines.append(f"**{role_label}**: {text.strip()}")
 
             if lines:
+                # Conversation ids are user-chosen log directory names, so a
+                # reused output_dir may hold the user's own {conv_id}.md.
+                # Only overwrite files this exporter wrote.
+                if out_file.exists() and not _is_conversation_export(out_file):
+                    logger.warning(
+                        "Not overwriting %s: it exists and is not a gptme "
+                        "conversation export",
+                        out_file,
+                    )
+                    skipped.append(conv_id)
+                    continue
                 out_file.write_text("\n\n".join(lines), encoding="utf-8")
                 exported += 1
             else:
@@ -394,11 +409,19 @@ def rag_index_conversations(
                 if _is_conversation_export(out_file):
                     out_file.unlink(missing_ok=True)
 
+        skipped_note = (
+            f"\nSkipped {len(skipped)} conversation(s) whose export file in "
+            f"{export_path} is not a gptme export: {', '.join(skipped)}"
+            if skipped
+            else ""
+        )
         if exported == 0:
-            return "No conversation content to index."
+            return f"No conversation content to index.{skipped_note}"
 
         result = _run_rag_cmd(["gptme-rag", "index", str(export_path)])
-        return f"Indexed {exported} conversations.\n{result.stdout.strip()}"
+        return (
+            f"Indexed {exported} conversations.{skipped_note}\n{result.stdout.strip()}"
+        )
     finally:
         if cleanup:
             shutil.rmtree(export_path, ignore_errors=True)

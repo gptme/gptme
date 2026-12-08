@@ -248,6 +248,66 @@ def test_rag_index_conversations_preserves_unrelated_user_file(tmp_path):
     assert (export_dir / "normal-conv.md").exists()
 
 
+def test_rag_index_conversations_does_not_overwrite_user_file(tmp_path):
+    """Exporting a conversation must not clobber a user file named like its id."""
+    logs_dir = tmp_path / "logs"
+    _write_conversation(
+        logs_dir / "todo",
+        [
+            {"role": "user", "content": "A question"},
+            {"role": "assistant", "content": "An answer"},
+        ],
+    )
+    _write_conversation(
+        logs_dir / "normal-conv",
+        [
+            {"role": "user", "content": "Another question"},
+            {"role": "assistant", "content": "Another answer"},
+        ],
+    )
+
+    export_dir = tmp_path / "export"
+    export_dir.mkdir()
+    user_file = export_dir / "todo.md"
+    user_content = "# My todos\n\n- buy milk"
+    user_file.write_text(user_content, encoding="utf-8")
+    # An export from an older run is still refreshed.
+    stale_export = export_dir / "normal-conv.md"
+    stale_export.write_text("**User**: old text", encoding="utf-8")
+
+    mock_proc = MagicMock()
+    mock_proc.stdout = "Indexed 1 paths\n"
+
+    with (
+        patch("gptme.tools.rag.get_logs_dir", return_value=logs_dir),
+        patch("gptme.tools.rag._run_rag_cmd", return_value=mock_proc),
+    ):
+        result = rag_index_conversations(output_dir=str(export_dir))
+
+    assert "Indexed 1 conversations" in result
+    assert "Skipped 1 conversation(s)" in result
+    assert "todo" in result
+    assert user_file.read_text(encoding="utf-8") == user_content
+    assert stale_export.read_text(encoding="utf-8") == (
+        "**User**: Another question\n\n**Assistant**: Another answer"
+    )
+
+
+def test_is_conversation_export_reads_only_prefix(tmp_path):
+    """Detection looks at the prefix only, so undecodable tails don't matter."""
+    from gptme.tools.rag import _is_conversation_export
+
+    export = tmp_path / "export.md"
+    export.write_bytes(b"**Assistant**: hi \xff\xfe")
+    assert _is_conversation_export(export)
+
+    other = tmp_path / "other.md"
+    other.write_bytes(b"\xff\xfe**User**: hi")
+    assert not _is_conversation_export(other)
+
+    assert not _is_conversation_export(tmp_path / "missing.md")
+
+
 def test_rag_index_conversations_respects_n_limit(tmp_path):
     """Test that the n parameter limits the number of conversations indexed."""
     logs_dir = tmp_path / "logs"
