@@ -66,6 +66,7 @@ function GlobalMcpForm({ baseUrl, authHeader }: { baseUrl: string; authHeader: s
   const [loading, setLoading] = useState(true);
   const [reloads, setReloads] = useState(0);
   const [adding, setAdding] = useState(false);
+  const [conflicted, setConflicted] = useState(false);
   // Stay locked if a post-add refresh fails: saving the stale list would
   // remove the server just added (and its credentials).
   const [refreshPending, setRefreshPending] = useState(false);
@@ -92,6 +93,7 @@ function GlobalMcpForm({ baseUrl, authHeader }: { baseUrl: string; authHeader: s
         setConfig(data);
         form.reset(toForm(data));
         setRefreshPending(false);
+        setConflicted(false);
       })
       .catch((err) => {
         if (!controller.signal.aborted)
@@ -135,21 +137,22 @@ function GlobalMcpForm({ baseUrl, authHeader }: { baseUrl: string; authHeader: s
             config?.servers.find((saved) => saved.name === server.original_name)?.transport ?? '',
         };
       });
-      const data = await readResponse(
-        await fetch(`${baseUrl}/api/v2/user/config/mcp`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(authHeader ? { Authorization: authHeader } : {}),
-          },
-          body: JSON.stringify({
-            enabled: values.mcp.enabled,
-            auto_start: values.mcp.auto_start,
-            servers,
-            revision: config?.revision,
-          }),
-        })
-      );
+      const response = await fetch(`${baseUrl}/api/v2/user/config/mcp`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authHeader ? { Authorization: authHeader } : {}),
+        },
+        body: JSON.stringify({
+          enabled: values.mcp.enabled,
+          auto_start: values.mcp.auto_start,
+          servers,
+          revision: config?.revision,
+        }),
+      });
+      if (!active.current) return;
+      if (response.status === 409) setConflicted(true);
+      const data = await readResponse(response);
       if (!active.current) return;
       setConfig(data);
       form.reset(toForm(data));
@@ -169,6 +172,17 @@ function GlobalMcpForm({ baseUrl, authHeader }: { baseUrl: string; authHeader: s
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
+      )}
+      {conflicted && !refreshPending && (
+        <Button
+          type="button"
+          onClick={() => {
+            setRefreshPending(true);
+            setReloads((n) => n + 1);
+          }}
+        >
+          Reload MCP settings (discard unsaved edits)
+        </Button>
       )}
       {refreshPending && error && (
         <Button type="button" onClick={() => setReloads((n) => n + 1)}>

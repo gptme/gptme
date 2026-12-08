@@ -266,3 +266,31 @@ it('refreshes before unlocking after an uncertain add response', async () => {
     expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).toBeEnabled()
   );
 });
+
+it('lets a conflicted save reload explicitly before saving with the fresh revision', async () => {
+  const stale = { ...config, revision: 'old-revision' };
+  const fresh = { ...config, revision: 'new-revision' };
+  mockFetch
+    .mockResolvedValueOnce(response(stale))
+    .mockResolvedValueOnce({ ...response({ error: 'Reload before saving' }, false), status: 409 })
+    .mockResolvedValueOnce(response(fresh))
+    .mockResolvedValueOnce(response(fresh));
+  render(<GlobalMcpSettings />);
+  await screen.findByText('/tmp/config.toml');
+  fireEvent.click(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save global MCP settings' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Reload before saving');
+  expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).toBeChecked();
+  expect(mockFetch).toHaveBeenCalledTimes(2);
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Reload MCP settings (discard unsaved edits)' })
+  );
+  await waitFor(() =>
+    expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).not.toBeChecked()
+  );
+  fireEvent.click(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save global MCP settings' }));
+  await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(4));
+  expect(JSON.parse(mockFetch.mock.calls[3][1].body).revision).toBe('new-revision');
+  await waitFor(() => expect(toast.success).toHaveBeenCalled());
+});

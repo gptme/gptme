@@ -1274,6 +1274,10 @@ def test_structured_revision_does_not_expose_secret_digest(client, home):
     ).hexdigest()
     assert before["servers"][0]["headers"]["Authorization"] == "***"
     assert before["revision"] != guessed_digest
+    saved_settings_digest = hashlib.sha256(
+        json.dumps(api_v2._mcp_config_to_toml(config).unwrap(), sort_keys=True).encode()
+    ).hexdigest()
+    assert before["revision"] != saved_settings_digest
     assert client.get(endpoint).get_json()["revision"] == before["revision"]
 
     home.write_text(home.read_text().replace("weak-secret", "changed-secret"))
