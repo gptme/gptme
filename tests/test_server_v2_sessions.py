@@ -362,7 +362,7 @@ class TestStepEndpoint:
             )
             try:
                 connected = json.loads(
-                    next(iter(stream.response)).decode().removeprefix("data: ")
+                    next(stream.iter_encoded()).decode().removeprefix("data: ")
                 )
             finally:
                 stream.close()
