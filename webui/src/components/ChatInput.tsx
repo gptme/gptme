@@ -1,10 +1,7 @@
 import {
-  Send,
-  Loader2,
   Settings,
   X,
   Bot,
-  Folder,
   Clock,
   Paperclip,
   File,
@@ -17,6 +14,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PromptTextarea } from '@/components/PromptTextarea';
+import { SubmitButton, WorkspaceBadge } from '@/components/ChatInputControls';
 import {
   useState,
   useEffect,
@@ -40,6 +38,7 @@ import { composerDraftKey } from '@/utils/composerDraft';
 import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
 import { useMessageQueue, type QueuedMessage } from '@/hooks/useMessageQueue';
+import { useSteerSubmission } from '@/hooks/useSteerSubmission';
 import { AttachmentUploadError } from '@/utils/api';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { Badge } from '@/components/ui/badge';
@@ -546,86 +545,6 @@ const OptionsButton: FC<{ isDisabled: boolean; children: React.ReactNode }> = ({
   </Popover>
 );
 
-const SubmitButton: FC<{
-  isBusy: boolean;
-  isDisabled: boolean;
-  hasText: boolean;
-  /** Plain Enter steers the running turn rather than queueing. */
-  steers?: boolean;
-}> = ({ isBusy, isDisabled, hasText, steers }) => {
-  // When busy (generating or awaiting a tool): show "Queue" (or "Steer" when
-  // Enter steers) if there's text, "Stop" if not. When idle: show "Send".
-  const showQueue = isBusy && hasText;
-  const label = steers ? 'Steer' : 'Queue';
-  const showStop = isBusy && !hasText;
-  const canSubmit = !isDisabled && (isBusy || hasText);
-
-  return (
-    <Button
-      type="submit"
-      className={`h-7 shrink-0 rounded-full text-xs transition-colors ${
-        showStop
-          ? 'animate-[pulse_1s_ease-in-out_infinite] bg-red-600 px-3 text-white hover:bg-red-700'
-          : showQueue
-            ? 'bg-blue-600 px-3 text-white hover:bg-blue-700'
-            : 'w-7 bg-primary p-0 text-primary-foreground hover:bg-primary/90'
-      }`}
-      disabled={!canSubmit}
-      aria-label={
-        showStop
-          ? 'Stop generation'
-          : showQueue
-            ? steers
-              ? 'Steer running turn'
-              : 'Queue message'
-            : 'Send message'
-      }
-    >
-      {showStop ? (
-        <div className="flex items-center gap-2">
-          <span>Stop</span>
-          <Loader2 className="h-3 w-3 animate-spin" />
-        </div>
-      ) : showQueue ? (
-        <div className="flex items-center gap-2">
-          <Clock className="h-3 w-3" />
-          <span>{label}</span>
-        </div>
-      ) : (
-        <Send className="h-3 w-3" />
-      )}
-    </Button>
-  );
-};
-
-const WorkspaceBadge: FC<{ workspace: string; onRemove: () => void }> = ({
-  workspace,
-  onRemove,
-}) => {
-  // Show a shortened version of the workspace path for better UX
-  const displayName = workspace === '.' ? 'Current' : workspace.split('/').pop() || workspace;
-
-  return (
-    <Badge variant="secondary" className="flex items-center gap-1.5 pr-1">
-      <div className="flex items-center gap-1.5">
-        <Folder className="h-3 w-3" />
-        <span className="text-xs" title={workspace}>
-          {displayName}
-        </span>
-      </div>
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={onRemove}
-        className="h-4 w-4 p-0 hover:bg-destructive/20"
-        aria-label={`Remove workspace ${displayName}`}
-      >
-        <X className="h-2.5 w-2.5" />
-      </Button>
-    </Badge>
-  );
-};
-
 const QueuedMessageBadge: FC<{
   message: string;
   onClear: () => void;
@@ -1074,6 +993,11 @@ export const ChatInput: FC<Props> = ({
 
   // Persist text/options under the same server/account owner as composer drafts.
   const [messageQueue, setMessageQueue] = useMessageQueue(storageKey);
+  const { submitSteer, isSteering, steerInFlight } = useSteerSubmission(
+    storageKey,
+    setMessage,
+    setMessageQueue
+  );
   const [editingQueuedMessage, setEditingQueuedMessage] = useState(false);
   // Keyed by queue owner: a pending send must not block another conversation's queue.
   const queueSendInFlight = useRef(new Set<string>());
@@ -1354,7 +1278,7 @@ export const ChatInput: FC<Props> = ({
       return;
     }
 
-    if (!onSend || uploadInFlight.current) return;
+    if (!onSend || uploadInFlight.current || steerInFlight.current) return;
 
     // During a voice call in this conversation, typed text goes to the call
     // (the voice model answers aloud; the turn is added to the chat by the
@@ -1390,30 +1314,20 @@ export const ChatInput: FC<Props> = ({
         !message.trimStart().startsWith('/') &&
         attachedFiles.length === 0
       ) {
-        const steered = message;
-        const owner = conversationEpoch.current;
-        try {
-          if (await onSteer!(steered)) {
-            // Keep a newer draft the user typed while the request was pending.
-            if (conversationEpoch.current === owner) {
-              setMessage((current) => (current === steered ? '' : current));
-              if (typeof window !== 'undefined' && storageKey) {
-                localStorage.removeItem(storageKey);
-              }
-              if (textareaRef.current) textareaRef.current.style.height = '';
-            }
-            return;
-          }
-          // Rejected before it was queued: fall through to the normal queue.
-        } catch (error) {
-          console.error('[ChatInput] Steering failed:', error);
-          toast({
-            variant: 'destructive',
-            title: 'Could not steer the running turn',
-            description: 'Your message is still in the composer. Use Alt+Enter to queue it.',
-          });
-          return;
-        }
+        await submitSteer(
+          message,
+          {
+            model: hasExplicitModelSelection ? effectiveModel : undefined,
+            reasoningEffort,
+            stream: streamingEnabled,
+            workspace: selectedWorkspace || undefined,
+            maxTokens,
+            temperature,
+            topP,
+          },
+          onSteer!
+        );
+        return;
       }
       // If there's a message, queue it instead of interrupting
       if (message.trim() || attachedFiles.length > 0) {
@@ -2056,7 +1970,7 @@ export const ChatInput: FC<Props> = ({
                           type="button"
                           variant="ghost"
                           className="h-7 shrink-0 rounded-full px-2 text-xs"
-                          disabled={isDisabled}
+                          disabled={isDisabled || isSteering}
                           title="Queue until the turn is done (Alt+Enter)"
                           aria-label="Queue message"
                           onClick={() => void submitMessage('composer', 'queue')}
@@ -2067,7 +1981,7 @@ export const ChatInput: FC<Props> = ({
                       )}
                       <SubmitButton
                         isBusy={isBusy}
-                        isDisabled={isDisabled}
+                        isDisabled={isDisabled || isSteering}
                         hasText={!!message.trim() || attachedFiles.length > 0}
                         steers={canSteer && !attachedFiles.length}
                       />

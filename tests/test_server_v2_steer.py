@@ -84,7 +84,12 @@ def _busy(conversation_id: str) -> bool:
     from gptme.server.session_models import SessionManager
 
     return SessionManager.conversation_generating(conversation_id) or any(
-        session.pending_tools or session._executing_tools
+        session.pending_tools
+        or any(
+            session._executing_tool_epochs.get(tool_id, session.step_seq)
+            == session.step_seq
+            for tool_id in session._executing_tools
+        )
         for session in SessionManager.get_sessions_for_conversation(conversation_id)
     )
 
@@ -149,6 +154,37 @@ def test_steer_during_final_reply_is_answered(setup_conversation, auth_headers):
         ("user", "one more thing"),
         ("assistant", "Second answer."),
     ]
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+def test_final_reply_steer_ignores_revoked_tool(setup_conversation, auth_headers):
+    """An interrupted worker cannot deliver a newer turn's accepted steer."""
+    from gptme.server.session_models import SessionManager
+
+    _, conversation_id, session_id = setup_conversation
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    session._executing_tools.add("revoked-worker")
+    session._executing_tool_epochs["revoked-worker"] = session.step_seq - 1
+    try:
+        calls = _run_turn(
+            setup_conversation,
+            auth_headers,
+            ["First answer.", "Steer answered."],
+            lambda: _steer(
+                setup_conversation, auth_headers, "one more thing"
+            ).raise_for_status(),
+        )
+        assert len(calls) == 2
+        assert ("user", "one more thing") in _log(setup_conversation, auth_headers)
+        assert _log(setup_conversation, auth_headers)[-1] == (
+            "assistant",
+            "Steer answered.",
+        )
+    finally:
+        session._executing_tools.discard("revoked-worker")
+        session._executing_tool_epochs.pop("revoked-worker", None)
 
 
 @pytest.mark.slow

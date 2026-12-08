@@ -364,6 +364,56 @@ describe('ChatInput', () => {
       await waitFor(() => expect(screen.getByText('Queued: fallback')).toBeInTheDocument());
     });
 
+    it.each([true, false])('keeps a newer draft when steer resolves %s', async (accepted) => {
+      let settle!: (accepted: boolean) => void;
+      const onSteer = jest.fn(() => new Promise<boolean>((resolve) => (settle = resolve)));
+      renderBusy(onSteer);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'original' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'new draft' } });
+      await act(async () => settle(accepted));
+      expect(screen.getByRole('textbox')).toHaveValue('new draft');
+      const key = composerDraftKey(
+        { baseUrl: mockBaseUrl, useAuthToken: false, authToken: null },
+        'conv-a'
+      );
+      expect(localStorage.getItem(key)).toBe('new draft');
+      if (!accepted) expect(screen.getByText('Queued: original')).toBeInTheDocument();
+    });
+
+    it('submits a pending steer only once while leaving the draft editable', async () => {
+      let settle!: (accepted: boolean) => void;
+      const onSteer = jest.fn(() => new Promise<boolean>((resolve) => (settle = resolve)));
+      renderBusy(onSteer);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'only once' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      fireEvent.submit(screen.getByRole('textbox').closest('form')!);
+      expect(onSteer).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('textbox')).not.toBeDisabled();
+      await act(async () => settle(true));
+    });
+
+    it.each([true, false])(
+      'does not touch a different conversation when steer resolves %s',
+      async (accepted) => {
+        let settle!: (accepted: boolean) => void;
+        const onSteer = jest.fn(() => new Promise<boolean>((resolve) => (settle = resolve)));
+        mockConversation$.isGenerating.set(true);
+        const props = { onSteer, onSend: jest.fn(), autoFocus$: observable(false) };
+        const view = render(<ChatInput {...props} conversationId="conv-a" />);
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'original' } });
+        fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+        view.rerender(<ChatInput {...props} conversationId="conv-b" />);
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'other conversation' } });
+        await act(async () => settle(accepted));
+        expect(screen.getByRole('textbox')).toHaveValue('other conversation');
+        expect(screen.queryByText(/^Queued:/)).not.toBeInTheDocument();
+        view.rerender(<ChatInput {...props} conversationId="conv-a" />);
+        if (!accepted) expect(screen.getByText('Queued: original')).toBeInTheDocument();
+      }
+    );
+
     it('keeps the draft and queues nothing when steering fails ambiguously', async () => {
       const onSteer = jest.fn().mockRejectedValue(new Error('network'));
       renderBusy(onSteer);

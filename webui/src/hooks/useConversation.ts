@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApi } from '@/contexts/ApiContext';
 import { useToast } from '@/components/ui/use-toast';
 import type { Message, StreamingMessage } from '@/types/conversation';
-import type { ElicitationResponse } from '@/utils/api';
+import { conversationTurnActions } from '@/utils/conversationTurnActions';
 import type { ChatOptions } from '@/components/ChatInput';
 import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversations';
 import { isDemoMode } from '@/utils/connectionConfig';
@@ -14,7 +14,6 @@ import {
   updateConversation,
   updateConversationData,
   setGenerating,
-  addPendingSteer,
   removePendingSteer,
   setConnected,
   setConnectionStatus,
@@ -22,7 +21,6 @@ import {
   setAnnouncedTools,
   dropAnnouncedTool,
   showNextApproval,
-  setElicitationSubmitting,
   setPendingElicitation,
   setExecutingTool,
   setToolOutput,
@@ -1427,67 +1425,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     }
   };
 
-  /** Add to the running turn. False: the server can't steer it, so keep it queued. */
-  const steerMessage = async (message: string): Promise<boolean> => {
-    // Added first: message_added can arrive before the POST response.
-    addPendingSteer(conversationId, message);
-    try {
-      await api.steerConversation(conversationId, message);
-      return true;
-    } catch (error) {
-      removePendingSteer(conversationId, message);
-      // Rejected before queueing: no running turn, a command, or an older server.
-      if (
-        ApiClientError.isApiError(error) &&
-        [400, 401, 403, 404, 405, 409].includes(error.status ?? 0)
-      ) {
-        return false;
-      }
-      throw error;
-    }
-  };
-
-  const respondToElicitation = async (response: ElicitationResponse) => {
-    const pending = conversation$?.pendingElicitation.get();
-    if (!pending) {
-      console.warn('No pending elicitation to answer');
-      return;
-    }
-    // Store-level guard: a second pane showing this conversation would
-    // otherwise issue a duplicate POST for the same elicit_id, because its
-    // InlineElicitation has its own local submitting state.
-    if (conversation$?.elicitationSubmitting.peek()) return;
-    setElicitationSubmitting(conversationId, true);
-    // Keep the question mounted during the POST so failures preserve the user's
-    // input. Stream events invalidate this revision, including in split views.
-    const revision = conversation$?.elicitationRevision.peek();
-    const generationRevision = conversation$?.generationRevision.peek();
-    const isCurrent = () =>
-      conversation$?.elicitationRevision.peek() === revision &&
-      conversation$?.generationRevision.peek() === generationRevision &&
-      conversation$?.pendingElicitation.id.peek() === pending.id;
-    // The server resumes the blocked agent step; mark generating so ChatInput
-    // does not flush queued messages into the gap before the next event.
-    setGenerating(conversationId, true);
-    try {
-      await api.respondToElicitation(conversationId, pending.id, response);
-      if (isCurrent()) setPendingElicitation(conversationId, null);
-    } catch (error) {
-      console.error('[useConversation] Elicitation response failed:', error);
-      if (isCurrent()) {
-        setGenerating(conversationId, false);
-        throw error;
-      }
-      // Another viewer answered, or the turn stopped/resumed. This stale
-      // failure must not resurrect the question or alter the current turn.
-    } finally {
-      // A newer question resets the guard and may already have its own POST
-      // in flight. Only this question's revision owns the flag we acquired.
-      if (conversation$?.elicitationRevision.peek() === revision) {
-        setElicitationSubmitting(conversationId, false);
-      }
-    }
-  };
+  const { steerMessage, respondToElicitation } = conversationTurnActions(api, conversationId);
 
   const confirmTool = async (
     action: 'confirm' | 'edit' | 'skip' | 'auto',

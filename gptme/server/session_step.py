@@ -2514,7 +2514,15 @@ def step(
 
         # A tool-free response ends the invocation only after prior tools have
         # drained. TURN_POST and generation_complete happen before this boundary.
-        if not tooluses and not session.pending_tools and not session._executing_tools:
+        if (
+            not tooluses
+            and not session.pending_tools
+            and not any(
+                session._executing_tool_epochs.get(tool_id, session.step_seq)
+                == session.step_seq
+                for tool_id in list(session._executing_tools)
+            )
+        ):
             skill_outcome = "completed" if output.strip() else "abandoned"
             turn_over = True
 
