@@ -224,23 +224,10 @@ _PATTERNS = (
             | (?P<earlier>["'`]) (?:\\.|(?!(?P=earlier))[^\\\n])* (?P=earlier)
         )*?
         (?P<quote>["'`])
-        # A component can start after a path separator or a replacement field.
-        (?:(?:\\.|(?!(?P=quote))[^\\\n])*? (?:/|\\{1,2}|\}|%[diouxefgcrsaj]))?
-        (?:
-            # Keep a bare .ssh_config filename distinct from SSH directories.
-            \.(?:ssh(?!_config(?=[{%]|\$\{|(?P=quote)))|gnupg)(?:[-_.]\w++)?
-            # Consume each prefix/segment once, rather than retry the suffix at
-            # every possible split of a long component.
-            | (?=[\w.-]*credentials) (?:(?!credentials)[\w.-])*+ credentials [\w-]*+
-              (?: (?:\.[\w-]*+(?=\.))*+
-                  \.(?:json|ya?ml|toml|txt|ini|db|xml|csv|properties|bak)
-              )?
-            | (?=[\w.-]*\.env) (?:(?!\.env(?:rc)?(?=[._/\\{%-]|\$\{|(?P=quote)))[\w.-])*+
-              \.env(?:rc)?
-              (?:[._-](?!(?:example|sample|template|dist|default))[\w.-]*+)?
-        )
-        # Components can end before another replacement field or a separator.
-        (?=[/\\{%]|\$\{|(?P=quote))
+        # Keep broad name-prefix matching inside literals, except dotenv templates.
+        (?:\\.|(?!(?P=quote))[^\\\n])*?
+        \\?  # a single Windows path separator before a name
+        (?:\.ssh|\.gnupg|\.env(?!\.(?:example|sample|template|dist|default))|credentials)
         """,
         "credential-harvest",
         "reads SSH or credential files",

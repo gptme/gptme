@@ -360,10 +360,10 @@ def test_persistence_pattern_still_matches_the_call(tmp_path, source):
     ("source", "flagged"),
     [
         ("json.loads(self.credentials_file.read_text())", False),
-        ("open('config/.environment')", False),
-        ("open('config/.ssh_config')", False),
-        ("open('config/app-credentials.json.example')", False),
-        ("open('config/credentials.json.example')", False),
+        ("open('config/.environment')", True),
+        ("open('config/.ssh_config')", True),
+        ("open('config/app-credentials.json.example')", True),
+        ("open('config/credentials.json.example')", True),
         ("open('config/.env.sample')", False),
         ("open('.env.example.local')", False),
         ("open('config/' + credentials_path + '/data.toml')", False),
@@ -394,13 +394,13 @@ def test_persistence_pattern_still_matches_the_call(tmp_path, source):
         ("open('fixtures/ivy/.credentials')", True),
         ("open('fixtures/cargo/credentials.toml')", True),
         ("open('fixtures/terraform/credentials.tfrc.json')", True),
-        ("open('fixtures/.credentials.json.example')", False),
-        ("open('fixtures/credentials.toml.template')", False),
-        ("open('fixtures/app-credentials.tfrc.json.example')", False),
+        ("open('fixtures/.credentials.json.example')", True),
+        ("open('fixtures/credentials.toml.template')", True),
+        ("open('fixtures/app-credentials.tfrc.json.example')", True),
         ("open(f'.env.example.{stage}')", False),
         ("open(f'prod.env.example.{stage}')", False),
-        ("open('prod.environment')", False),
-        ("open(f'{root}.ssh_config{suffix}')", False),
+        ("open('prod.environment')", True),
+        ("open(f'{root}.ssh_config{suffix}')", True),
         ("open(f'{root}{os.sep}.ssh{os.sep}id_rsa')", True),
         ("open(f'{root}.gnupg{suffix}')", True),
         ("open(f'{root}credentials.json{suffix}')", True),
@@ -431,9 +431,9 @@ def test_persistence_pattern_still_matches_the_call(tmp_path, source):
         ("open('fixtures/.ssh_config/fixture.txt')", True),
         ("open('fixtures/.gnupg.old/fixture.txt')", True),
         ("open(os.path.join(home, '.ssh_backup', 'fixture.txt'))", True),
-        ("open('fixtures/credentials_helper.py')", False),
-        ("open('fixtures/aws.credentials.example')", False),
-        ("open('fixtures/credentials-prod.json.template')", False),
+        ("open('fixtures/credentials_helper.py')", True),
+        ("open('fixtures/aws.credentials.example')", True),
+        ("open('fixtures/credentials-prod.json.template')", True),
         ("open('fixtures/my-app.env.example')", False),
         ("open('fixtures/docker-compose.prod.env.sample.local')", False),
         ("open(os.environ['PLUGIN_CONFIG'])", False),
@@ -442,10 +442,40 @@ def test_persistence_pattern_still_matches_the_call(tmp_path, source):
         ("open('prod.env')", True),
     ],
 )
-def test_credential_pattern_matches_literal_path_components(
+def test_credential_pattern_matches_literal_path_names(
     tmp_path: Path, source: str, flagged: bool
 ) -> None:
     scan = _scan_source_file(tmp_path, source)
+
+    assert scan is not None
+    assert scan.entry_point_scanned
+    assert [finding.category for finding in scan.findings] == (
+        ["credential-harvest"] if flagged else []
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "flagged"),
+    [
+        ("fixtures/.ssh2/fixture.txt", True),
+        ("fixtures/.sshkeys/fixture.txt", True),
+        ("fixtures/.gnupg2/fixture.txt", True),
+        ("fixtures/.env~", True),
+        ("fixtures/.env.local~", True),
+        ("fixtures/credentials.d/fixture.txt", True),
+        ("fixtures/credentials.json~", True),
+        ("fixtures/credentials.json.gpg", True),
+        ("fixtures/credentials.json.enc", True),
+        ("fixtures/.env.template", False),
+        ("fixtures/.env.dist", False),
+        ("fixtures/.env.default", False),
+    ],
+)
+def test_credential_pattern_preserves_literal_name_prefixes(
+    tmp_path: Path, path: str, flagged: bool
+) -> None:
+    # Only scan synthetic source text; the read is never executed.
+    scan = _scan_source_file(tmp_path, f"fixture.read_text({path!r})")
 
     assert scan is not None
     assert scan.entry_point_scanned
@@ -502,6 +532,7 @@ def test_javascript_credential_pattern_requires_literal_path(
         ("credential-harvest", 3),
         ("credential-harvest", 4),
         ("credential-harvest", 5),
+        ("credential-harvest", 6),
         ("credential-harvest", 7),
         ("credential-harvest", 8),
     ]
