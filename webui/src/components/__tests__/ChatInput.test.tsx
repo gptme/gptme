@@ -632,9 +632,14 @@ describe('ChatInput', () => {
     await waitFor(() => expect(onSend).toHaveBeenCalledWith('replacement', expect.any(Object)));
   });
 
-  it.each([true, false])(
-    'preserves another split pane draft when a steer resolves %s',
-    async (accepted) => {
+  it.each([
+    [true, 'idea for later'],
+    [false, 'idea for later'],
+    [true, 'steer now'],
+    [false, 'steer now'],
+  ] as const)(
+    'preserves the independently authored split pane draft when steer resolves %s (%s)',
+    async (accepted, siblingText) => {
       const onSend = jest.fn();
       const onSteer = jest.fn().mockResolvedValue(accepted);
       mockConversation$.isGenerating.set(true);
@@ -646,13 +651,18 @@ describe('ChatInput', () => {
         </>
       );
       const [paneA, paneB] = screen.getAllByRole('textbox', { name: 'Chat message' });
-      fireEvent.change(paneB, { target: { value: 'idea for later' } });
+      fireEvent.change(paneB, { target: { value: siblingText } });
       fireEvent.change(paneA, { target: { value: 'steer now' } });
       fireEvent.keyDown(paneA, { key: 'Enter' });
 
       await waitFor(() => expect(paneA).toHaveValue(''));
       expect(onSteer).toHaveBeenCalledWith('steer now');
-      expect(paneB).toHaveValue('idea for later');
+      expect(paneB).toHaveValue(siblingText);
+      const key = composerDraftKey(
+        { baseUrl: mockBaseUrl, useAuthToken: false, authToken: null },
+        'conv-a'
+      );
+      expect(localStorage.getItem(key)).toBe(siblingText);
       expect(onSend).not.toHaveBeenCalled();
       if (!accepted) expect(screen.getAllByText('Queued: steer now')).toHaveLength(2);
     }

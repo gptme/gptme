@@ -12,6 +12,8 @@ const readDraft = (key: string | null) =>
 
 // A revision distinguishes a newly typed draft even when its text is identical.
 const revisions = new Map<string, number>();
+// Storage may retain an older sibling's draft after the latest edit is delivered.
+const storedRevisions = new Map<string, number>();
 const deliveredEvent = 'gptme-draft-delivered';
 
 /**
@@ -29,6 +31,7 @@ type DraftState = {
   owner: string | null;
   memoryIdentity: string;
   text: string;
+  revision: number;
 };
 
 function nextDraft(
@@ -41,15 +44,21 @@ function nextDraft(
     // A null persistence key is not an identity shared by all unknown owners.
     return prev.memoryIdentity === memoryIdentity
       ? { ...prev, key: null }
-      : { key: null, owner: null, memoryIdentity, text: '' };
+      : { key: null, owner: null, memoryIdentity, text: '', revision: 0 };
   }
   if (prev.owner === storageKey) {
     // Same owner returning (e.g. after a registry reload): its text is ours.
-    return { key: storageKey, owner: storageKey, memoryIdentity, text: prev.text };
+    return { ...prev, key: storageKey, memoryIdentity };
   }
   // A different or previously unknown owner: load only its saved draft.
   // Registry hydration alone cannot prove who owned text typed without a key.
-  return { key: storageKey, owner: storageKey, memoryIdentity, text: readDraft(storageKey) };
+  return {
+    key: storageKey,
+    owner: storageKey,
+    memoryIdentity,
+    text: readDraft(storageKey),
+    revision: storedRevisions.get(storageKey) ?? 0,
+  };
 }
 
 /**
@@ -71,6 +80,7 @@ export function useComposerDraft(
     owner: storageKey,
     memoryIdentity,
     text: readDraft(storageKey),
+    revision: storageKey ? (storedRevisions.get(storageKey) ?? 0) : 0,
   }));
   let current = draft;
   if (draft.key !== storageKey || draft.memoryIdentity !== memoryIdentity) {
@@ -89,6 +99,7 @@ export function useComposerDraft(
     if (!draft.key || typeof window === 'undefined') return;
     if (draft.text) {
       localStorage.setItem(draft.key, draft.text);
+      storedRevisions.set(draft.key, draft.revision);
     } else if (
       persisted.current.key === draft.key &&
       (revisions.get(draft.key) ?? 0) === persisted.current.revision &&
@@ -104,11 +115,25 @@ export function useComposerDraft(
     };
   }, [draft]);
 
+  const currentDraft = useRef(current);
+  currentDraft.current = current;
   useEffect(() => {
     const onDelivered = (event: Event) => {
-      const { key, submitted } = (event as CustomEvent<{ key: string; submitted: string }>).detail;
+      const { key, submitted, revision } = (
+        event as CustomEvent<{ key: string; submitted: string; revision: number }>
+      ).detail;
+      const sibling = currentDraft.current;
+      if (sibling.owner === key && sibling.text && sibling.revision !== revision) {
+        // Independently edited panes own separate drafts, even with identical text.
+        // Retain a surviving draft in storage and invalidate the sender's removal effect.
+        localStorage.setItem(key, sibling.text);
+        storedRevisions.set(key, sibling.revision);
+        revisions.set(key, (revisions.get(key) ?? 0) + 1);
+      }
       setDraft((prev) =>
-        prev.owner === key && prev.text === submitted ? { ...prev, text: '' } : prev
+        prev.owner === key && prev.text === submitted && prev.revision === revision
+          ? { ...prev, text: '' }
+          : prev
       );
     };
     window.addEventListener(deliveredEvent, onDelivered);
@@ -120,9 +145,10 @@ export function useComposerDraft(
   const setText: Dispatch<SetStateAction<string>> = useCallback(
     (next) => {
       localRevisions.current.set(revisionKey, (localRevisions.current.get(revisionKey) ?? 0) + 1);
+      const editRevision = revisionKey ? (revisions.get(revisionKey) ?? 0) + 1 : 0;
       if (revisionKey) {
-        const previousRevision = revisions.get(revisionKey) ?? 0;
-        revisions.set(revisionKey, previousRevision + 1);
+        const previousRevision = editRevision - 1;
+        revisions.set(revisionKey, editRevision);
         if (
           persisted.current.key === revisionKey &&
           persisted.current.revision === previousRevision
@@ -133,13 +159,13 @@ export function useComposerDraft(
       setDraft((prev) => ({
         ...prev,
         text: typeof next === 'function' ? next(prev.text) : next,
+        revision: editRevision,
       }));
     },
     [revisionKey]
   );
   // An async delivery owns the captured key even after the composer switches.
   // Clear only matching text; a newer draft belongs to the user, not the POST.
-  const revision = revisionKey ? (revisions.get(revisionKey) ?? 0) : 0;
   const localRevision = localRevisions.current.get(revisionKey) ?? 0;
   const clearSubmitted = useCallback(
     (submitted: string) => {
@@ -147,15 +173,17 @@ export function useComposerDraft(
       if (!revisionKey) return true;
       // The retained owner also owns submissions made during registry loss.
       // A sibling's edit protects shared storage, but not our unchanged composer.
-      if ((revisions.get(revisionKey) ?? 0) !== revision) return true;
+      if ((storedRevisions.get(revisionKey) ?? 0) !== current.revision) return true;
       if (readDraft(revisionKey) !== submitted) return true;
       localStorage.removeItem(revisionKey);
       window.dispatchEvent(
-        new CustomEvent(deliveredEvent, { detail: { key: revisionKey, submitted } })
+        new CustomEvent(deliveredEvent, {
+          detail: { key: revisionKey, submitted, revision: current.revision },
+        })
       );
       return true;
     },
-    [revision, revisionKey, localRevision]
+    [revisionKey, localRevision, current.revision]
   );
   return [current.text, setText, clearSubmitted];
 }
