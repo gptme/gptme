@@ -258,12 +258,12 @@ aliases or venvs. CLI state persists. Inspect files/git; run tests.
 Available programs:
 {shell_programs_str}
 
-Use `background: true` for long work: a separate shell inherits the Python
-parent's cwd/environment, not foreground exports/variables.
+Use `background: true` for long work: a separate shell inherits
+Python parent's cwd and environment, not foreground exports/variables.
 Do not rely on prior foreground `cd`: CLI may change Python cwd;
 workspace/server sessions keep it separate. Each job must `cd` to an absolute
 path with `&&`, set variables and verify its checkout.
-Soft-timeout promotion preserves the running command/state.
+Soft-timeout automatic promotion preserves the running command/state.
 Bash `&` inherits shell state. Managed jobs report exit/output automatically.
 `timeout DURATION` keeps work foreground that long.
 Job controls: `output N`, `wait N [timeout]`, `kill N`, `jobs`.
