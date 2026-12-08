@@ -473,9 +473,10 @@ def _workspace_arg() -> str | None:
 
 
 def _load_error_for_key(ws: WorkspaceTasks, key: str) -> str | None:
-    """Return the parse error recorded for *key*'s file, if it failed to load."""
-    # Compare whole keys: store names may themselves contain ":".
+    """Return a recorded file or owning-store error instead of implying absence."""
     for result in ws.stores:
+        if result.status != "ok" and key.startswith(f"{result.name}:"):
+            return result.error
         for err in result.load_errors or []:
             if f"{result.name}:{Path(err['path']).stem}" == key:
                 return err["error"]

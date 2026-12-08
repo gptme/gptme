@@ -704,6 +704,46 @@ def test_unparseable_task_details_report_error_not_missing(client, tmp_path):
     assert code == 404
 
 
+@pytest.mark.parametrize("failure", ["malformed", "missing", "unreadable"])
+def test_failed_store_details_report_error_not_missing(
+    client, project, tmp_path, plugin_config, failure
+):
+    broken = tmp_path / "broken"
+    if failure != "missing":
+        _task(broken, "bad", "todo", depends=[7] if failure == "malformed" else [])
+    plugin_config["workspaces"] = {
+        str(project): {"healthy": str(project / "tasks"), "broken": str(broken)}
+    }
+    if failure == "unreadable":
+        broken.chmod(0o111)
+    try:
+        if failure == "unreadable":
+            try:
+                list(broken.iterdir())
+            except PermissionError:
+                pass
+            else:
+                pytest.skip("Process can enumerate execute-only directories")
+        code, listing = _get(client, "/api/v2/gptodo/tasks", workspace=str(project))
+        assert code == 200
+        store = next(s for s in listing["stores"] if s["name"] == "broken")
+        assert store["status"] == ("missing" if failure == "missing" else "error")
+        assert store["error"]
+        code, detail = _get(
+            client, "/api/v2/gptodo/task", workspace=str(project), key="broken:bad"
+        )
+        assert code == 500
+        assert detail["error"] == f"Error loading gptodo task: {store['error']}"
+        for key in ("healthy:absent", "broken-other:bad", "unknown:bad"):
+            code, _ = _get(
+                client, "/api/v2/gptodo/task", workspace=str(project), key=key
+            )
+            assert code == 404
+    finally:
+        if failure == "unreadable":
+            broken.chmod(0o700)
+
+
 def test_workspace_path_whitespace_is_not_stripped(client, tmp_path):
     """`<ws>%20` names its own directory, not the unspaced sibling."""
     _task(tmp_path / "proj" / "tasks", "plain", "todo")
