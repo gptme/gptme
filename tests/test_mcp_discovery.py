@@ -441,7 +441,34 @@ def test_require_pinned_package_refuses_command_without_packages(packages) -> No
         info.require_pinned_package()
 
 
-def test_load_refuses_uuid_registry_command_without_package() -> None:
+@pytest.mark.parametrize(
+    ("registry_type", "command"), [("npm", "npx"), ("pypi", "uvx")]
+)
+def test_registry_args_override_still_validates_runner(registry_type, command) -> None:
+    info = MCPServerInfo(
+        name="io.example/unpinned",
+        description="Unpinned package with caller-supplied arguments",
+        command=command,
+        raw={
+            "packages": [
+                {
+                    "registryType": registry_type,
+                    "identifier": "example-server",
+                    "transport": {"type": "stdio"},
+                }
+            ]
+        },
+    )
+    info.require_pinned_package(args_overridden=True)
+    with pytest.raises(ValueError, match="no version to pin"):
+        info.require_pinned_package()
+    info.command = "/bin/false"
+    with pytest.raises(ValueError, match="does not match its package runner"):
+        info.require_pinned_package(args_overridden=True)
+
+
+@pytest.mark.parametrize("override", [None, {"args": []}])
+def test_load_refuses_uuid_registry_command_without_package(override) -> None:
     """The legacy ID fallback must not execute a raw command from the registry."""
     from gptme.config import Config
     from gptme.mcp.client import MCPClient
@@ -468,8 +495,10 @@ def test_load_refuses_uuid_registry_command_without_package() -> None:
         assert info.command == "/bin/false"
         assert info.raw == {}
         resolution = RegistryResolution(name, info)
-        preview = _load_confirm_preview(name, None, resolution)
-        result = load_mcp_server(name, registry_resolution=resolution)
+        preview = _load_confirm_preview(name, override, resolution)
+        result = load_mcp_server(
+            name, config_override=override, registry_resolution=resolution
+        )
 
     assert "This load will be refused: no registry package to pin" in preview
     assert "was not loaded: no registry package to pin" in result
