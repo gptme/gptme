@@ -843,3 +843,33 @@ def test_review_git_target_and_pathspec_regressions(command: str) -> None:
 def test_abbreviated_update_is_broad(option: str) -> None:
     assert detect(f"git add {option}", OTHER, broad_staging=True)
     assert detect(f"git add {option} owned.py", OTHER, broad_staging=True) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'git add -A "$PATHS"',
+        'git restore "$PATHS"',
+        "git clean --for -d",
+        "git checkout --for",
+        "git switch --discard feature",
+    ],
+)
+def test_unverifiable_paths_and_abbreviated_force_are_guarded(command: str) -> None:
+    assert detect(command)
+
+
+def test_failed_cd_classifies_paths_against_every_possible_repo(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    sub = root / "src"
+    sub.mkdir()
+    found = git.detect(
+        f"cd {tmp_path / 'missing'}; git restore ..",
+        sub,
+        shared_checkout=lambda p: p == sub,
+        stash_stack_shared=lambda p: False,
+        broad_staging=lambda p: False,
+        autostash=lambda p, subcommand: False,
+    )
+    assert found

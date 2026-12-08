@@ -407,7 +407,10 @@ def _whole_tree(paths: list[str], base: Path | None = None) -> bool:
     Magic pathspecs are conservatively broad: filesystem resolution cannot
     verify their matching or exclusion semantics.
     """
-    if any(path in _WHOLE_TREE or path.startswith(":") for path in paths):
+    if any(
+        path in _WHOLE_TREE or path.startswith(":") or _unresolvable(path)
+        for path in paths
+    ):
         return True
     dot_git = (
         _git_dir_marker(base) if base is not None and base != UNKNOWN_DIR else None
@@ -483,21 +486,28 @@ def _classify(
         return "git reset (whole index)", False
     if sub == "clean":
         longs, _p, shorts = _split_args(args, "e", ("--exclude",))
-        forced = "--force" in longs or "f" in shorts
+        forced = any("--force".startswith(flag) for flag in longs) or "f" in shorts
         dry = "--dry-run" in longs or "n" in shorts
         return ("git clean -f" if forced and not dry else None), False
     if sub == "checkout":
         longs, positionals, shorts = _split_args(
             args, "bB", ("--orphan", "--conflict", "--pathspec-from-file")
         )
-        if "--force" in longs or "f" in shorts:
+        if any("--force".startswith(flag) for flag in longs) or "f" in shorts:
             return "git checkout/switch -f", False
         if _whole_tree(positionals, base):
             return "git checkout .", False
         return None, False
     if sub == "switch":
         longs, _p, shorts = _split_args(args, "cC", ("--orphan", "--conflict"))
-        if {"--force", "--discard-changes"} & set(longs) or "f" in shorts:
+        if (
+            any(
+                option.startswith(flag)
+                for flag in longs
+                for option in ("--force", "--discard-changes")
+            )
+            or "f" in shorts
+        ):
             return "git checkout/switch -f", False
         return None, False
     if sub == "restore":
@@ -709,7 +719,14 @@ def detect(
                         )
                     ):
                         fresh.add(created)
-                rule, stack_write = _classify(sub, args, configs, base)
+                # A failed cd can leave several possible repositories. A
+                # relative path may cover the whole tree in any one of them.
+                classifications = [
+                    _classify(sub, args, configs, target)
+                    for target in targets or [UNKNOWN_DIR]
+                ]
+                rule = next((r for r, _ in classifications if r), None)
+                stack_write = any(writes for _, writes in classifications)
                 if rule in _BROAD_STAGING and targets and set(targets) <= fresh:
                     rule = None
                 if (
