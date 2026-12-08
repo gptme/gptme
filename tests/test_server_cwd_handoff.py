@@ -214,8 +214,9 @@ def test_non_shell_failure_keeps_successful_shell_state(
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("disown", [False, True])
 def test_plain_background_job_survives_worker_exit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disown: bool
 ) -> None:
     import threading
     import time
@@ -231,10 +232,10 @@ def test_plain_background_job_survives_worker_exit(
         with independent_shell_context():
             start_workspace_context(tmp_path, tmp_path)
             shell = get_shell()
-            assert (
-                shell.run("(sleep 0.6; echo survived > result) > job.log 2>&1 &")[0]
-                == 0
-            )
+            command = "(sleep 0.6; echo survived > result) > job.log 2>&1 &"
+            if disown:
+                command += " disown"
+            assert shell.run(command)[0] == 0
         deadline = time.monotonic() + 5
         while not (tmp_path / "result").exists() and time.monotonic() < deadline:
             time.sleep(0.05)

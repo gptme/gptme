@@ -2397,10 +2397,10 @@ class ShellSession:
             trim_blank_lines("".join(stderr)),
         )
 
-    def _terminate_process(self) -> None:
+    def _terminate_process(self, *, process_group: bool = True) -> None:
         """Terminate the shell process, platform-aware."""
         try:
-            if _is_windows:
+            if _is_windows or not process_group:
                 self.process.terminate()
                 try:
                     self.process.wait(timeout=0.2)
@@ -2418,10 +2418,10 @@ class ShellSession:
         except Exception as e:
             logger.warning(f"Error terminating process: {e}")
 
-    def close(self) -> None:
+    def close(self, *, process_group: bool = True) -> None:
         with self._lifecycle_lock:
             self._closed = True
-            self._close_process()
+            self._close_process(process_group=process_group)
 
         state_path = getattr(self, "_state_path", None)
         if state_path:
@@ -2431,14 +2431,14 @@ class ShellSession:
                 except OSError:
                     pass
 
-    def _close_process(self) -> None:
+    def _close_process(self, *, process_group: bool = True) -> None:
         """Clean up the current process without authorizing or cancelling recovery."""
         # Close stdin to signal no more input
         if self.process.stdin:
             self.process.stdin.close()
 
         # Terminate the process
-        self._terminate_process()
+        self._terminate_process(process_group=process_group)
 
         # Close stdout/stderr AFTER process is terminated to prevent broken pipes
         if self.process.stdout:
@@ -2499,7 +2499,10 @@ def _finish_worker_shell(shell: ShellSession) -> None:
         shell.close()
         return
     if not running:
-        shell.close()
+        # `disown` removes jobs from Bash's table, not its process group.
+        # Normal worker completion must leave these explicitly detached
+        # descendants alive; interruption and job cancellation still kill groups.
+        shell.close(process_group=False)
         return
 
     process = PromotedJobProcess()
@@ -2521,7 +2524,7 @@ def _finish_worker_shell(shell: ShellSession) -> None:
             process.finish(-1)
             complete_background_job(job, "", str(exc))
         finally:
-            shell.close()
+            shell.close(process_group=False)
             job._close_callback = None
 
     ctx = copy_context()
