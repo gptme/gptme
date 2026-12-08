@@ -36,6 +36,9 @@ There are three distinct ways for work to continue in the background:
   command using the explicit-background inheritance rules.
 - **Bash job control** (``command &``) launches from the current shell and inherits
   its state at launch. It is not the structured ``background`` parameter.
+  When a server tool worker ends with Bash jobs still running, their shell is
+  transferred to a managed job until they finish, rather than killed with the
+  worker. This shell cannot publish later background cwd changes.
 
 Make explicit background calls self-contained. Use an absolute directory and
 ``&&`` so a failed ``cd`` cannot run tests in the wrong checkout. Set required

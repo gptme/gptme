@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextvars
 import shlex
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -92,6 +93,229 @@ def test_separate_requests_keep_completed_cd(
         for shell in shells:
             shell.close()
         SessionManager.remove_session(session.id)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("serial", [False, True])
+def test_nonzero_shell_does_not_move_later_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, serial: bool
+) -> None:
+    from gptme.server.session_models import ToolStatus
+
+    (tmp_path / "sub").mkdir()
+    conversation = "cwd-nonzero"
+    session = SessionManager.create_session(conversation)
+    config = ChatConfig(model="mock/model", workspace=tmp_path)
+    manager = MagicMock()
+    manager.workspace = tmp_path
+    manager.log.messages = []
+    manager.master_log.messages = []
+    manager.current_branch = "main"
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+    from gptme.tools import init_tools
+
+    monkeypatch.setattr(
+        session_step,
+        "prepare_execution_environment",
+        lambda **kw: init_tools(allowlist=["shell", "save"]),
+    )
+    monkeypatch.setattr(session_step.LogManager, "load", lambda *a, **kw: manager)
+    monkeypatch.setattr(session_step, "_append_and_notify", lambda *a, **kw: None)
+    monkeypatch.setattr(session_step, "_start_step_thread", lambda *a, **kw: True)
+    monkeypatch.setattr("gptme.server.session_models.trigger_hook", lambda *a, **kw: [])
+    cd = ToolExecution("cd", ToolUse("shell", [], "cd sub; false"), auto_confirm=True)
+    save = ToolExecution(
+        "save", ToolUse("save", ["rel.txt"], "saved"), auto_confirm=True
+    )
+
+    def launch(name: str) -> None:
+        thread = contextvars.Context().run(
+            session_step.start_tool_execution,
+            conversation,
+            session,
+            name,
+            None,
+            "mock/model",
+            config,
+        )
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+
+    try:
+        session.pending_tools["cd"] = cd
+        if serial:
+            session.pending_tools["save"] = save
+        launch("cd")
+        if not serial:
+            session.pending_tools["save"] = save
+            launch("save")
+        assert (tmp_path / "rel.txt").is_file()
+        assert not (tmp_path / "sub" / "rel.txt").exists()
+        assert cd.status == ToolStatus.FAILED
+    finally:
+        SessionManager.remove_session(session.id)
+
+
+@pytest.mark.slow
+def test_non_shell_failure_keeps_successful_shell_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.tools.shell import execute_shell_impl
+
+    session = SessionManager.create_session("cwd-file-failure")
+    config = ChatConfig(model="mock/model", workspace=tmp_path)
+    manager = MagicMock()
+    manager.workspace = tmp_path
+    manager.log.messages = []
+    manager.master_log.messages = []
+    manager.current_branch = "main"
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+    monkeypatch.setattr(
+        session_step, "prepare_execution_environment", lambda **kw: None
+    )
+    monkeypatch.setattr(session_step.LogManager, "load", lambda *a, **kw: manager)
+    monkeypatch.setattr(session_step, "_append_and_notify", lambda *a, **kw: None)
+    monkeypatch.setattr(session_step, "_start_step_thread", lambda *a, **kw: True)
+    monkeypatch.setattr("gptme.server.session_models.trigger_hook", lambda *a, **kw: [])
+
+    def execute(self: ToolUse, **kwargs: Any) -> Any:
+        if self.tool == "save":
+            raise PermissionError("write failed")
+        else:
+            assert self.content is not None
+            yield from execute_shell_impl(self.content, logdir=None)
+
+    monkeypatch.setattr(ToolUse, "execute", execute)
+    for name, tool, content in (
+        ("export", "shell", "export KEEP_ME=kept"),
+        ("fail", "save", "unused"),
+        ("check", "shell", 'printf "%s" "$KEEP_ME" > result'),
+    ):
+        session.pending_tools[name] = ToolExecution(
+            name, ToolUse(tool, [], content), auto_confirm=True
+        )
+    try:
+        thread = contextvars.Context().run(
+            session_step.start_tool_execution,
+            "cwd-file-failure",
+            session,
+            "export",
+            None,
+            "mock/model",
+            config,
+        )
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+        assert (tmp_path / "result").read_text() == "kept"
+    finally:
+        SessionManager.remove_session(session.id)
+
+
+@pytest.mark.slow
+def test_plain_background_job_survives_worker_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    import time
+
+    from gptme.tools.shell import independent_shell_context, reset_background_jobs
+    from gptme.util.workspace import start_workspace_context
+
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+
+    def run() -> None:
+        before = set(threading.enumerate())
+        with independent_shell_context():
+            start_workspace_context(tmp_path, tmp_path)
+            shell = get_shell()
+            assert (
+                shell.run("(sleep 0.6; echo survived > result) > job.log 2>&1 &")[0]
+                == 0
+            )
+        deadline = time.monotonic() + 5
+        while not (tmp_path / "result").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert (tmp_path / "result").read_text().strip() == "survived"
+        deadline = time.monotonic() + 5
+        while shell.process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert shell.process.poll() is not None
+        for thread in set(threading.enumerate()) - before:
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+
+    try:
+        contextvars.Context().run(run)
+    finally:
+        reset_background_jobs()
+
+
+def test_symlink_noop_does_not_consume_publish_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.server import session_cwd
+    from gptme.util.workspace import _shell_var
+
+    workspace = tmp_path / "link"
+    workspace.symlink_to(tmp_path, target_is_directory=True)
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    conversation = "cwd-symlink"
+    session = SessionManager.create_session(conversation)
+    monkeypatch.setattr("gptme.server.session_models.trigger_hook", lambda *a, **kw: [])
+
+    def run() -> None:
+        noop = session_cwd.start_cwd(conversation, "main", workspace)
+        changed = session_cwd.start_cwd(conversation, "main", workspace)
+        shell = MagicMock()
+        shell._cwd = str(tmp_path)
+        shell.get_cwd.return_value = tmp_path
+        _shell_var.set(shell)
+        session_cwd.publish_cwd(conversation, "main", session, 0, noop, "noop")
+        assert noop[0].revision == noop[1]
+        shell._cwd = str(sub)
+        shell.get_cwd.return_value = sub
+        session_cwd.publish_cwd(conversation, "main", session, 0, changed, "cd")
+        assert changed[0].cwd == sub
+
+    try:
+        contextvars.Context().run(run)
+    finally:
+        SessionManager.remove_session(session.id)
+
+
+def test_continuation_does_not_inherit_worker_shell_ownership() -> None:
+    import threading
+
+    from gptme.hooks import current_conversation_id
+    from gptme.tools.shell import (
+        _register_conversation_shell,
+        close_conversation_shell,
+        independent_shell_context,
+    )
+    from gptme.util.workspace import _shell_var
+
+    shell = MagicMock()
+    conversation = "cwd-continuation-owner"
+
+    def run() -> None:
+        with independent_shell_context():
+            current_conversation_id.set(conversation)
+            ctx = contextvars.copy_context()
+            thread = threading.Thread(
+                target=ctx.run, args=(_register_conversation_shell, shell)
+            )
+            thread.start()
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+            _shell_var.set(None)
+        close_conversation_shell(conversation)
+        shell.close.assert_called_once()
+
+    contextvars.Context().run(run)
 
 
 @pytest.mark.parametrize(
@@ -314,15 +538,22 @@ def test_promotion_never_publishes_background_cd(
             session_cwd.publish_cwd(
                 "cwd-promotion", "main", session, 0, snapshot, "next"
             )
-        jobs = list_background_jobs()
-        assert jobs
-        jobs[-1].process.wait(timeout=5)
-        for thread in set(threading.enumerate()) - before:
-            if thread.name.endswith("(publish)"):
-                thread.join(timeout=5)
-                assert not thread.is_alive()
-        session_cwd.publish_cwd("cwd-promotion", "main", session, 0, snapshot, "tool")
-        assert snapshot[0].cwd == tmp_path
+            jobs = list_background_jobs()
+            assert jobs
+            jobs[-1].process.wait(timeout=5)
+            for thread in set(threading.enumerate()) - before:
+                if thread.name.endswith("(publish)"):
+                    thread.join(timeout=5)
+                    assert not thread.is_alive()
+            from gptme.util.workspace import _shell_var
+
+            # Check while the worker is still alive: cleanup must not mask
+            # accidental adoption of the now-completed promoted shell.
+            assert _shell_var.get() is shell
+            session_cwd.publish_cwd(
+                "cwd-promotion", "main", session, 0, snapshot, "tool"
+            )
+            assert snapshot[0].cwd == tmp_path
 
     try:
         contextvars.Context().run(run)

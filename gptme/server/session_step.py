@@ -3158,13 +3158,15 @@ def start_tool_execution(
                             worker_cwd_snapshot,
                             current_tool_id,
                         )
-                    else:
-                        # A failed/denied call cannot donate its cwd to a later
-                        # successful file-only call in this serial chain.
+                    elif tooluse.tool == "shell":
+                        # A failed shell cannot donate its cwd to a later
+                        # file-only call. Non-shell failures leave prior shell
+                        # state intact (exports, aliases and activated venvs).
+                        from ..tools.shell import _finish_worker_shell
                         from ..util.workspace import _shell_var
 
                         if failed_shell := _shell_var.get():
-                            failed_shell.close()
+                            _finish_worker_shell(failed_shell)
                         start_workspace_context(
                             chat_config.workspace, worker_cwd_snapshot[2]
                         )

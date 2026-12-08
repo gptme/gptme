@@ -2465,7 +2465,9 @@ class ShellSession:
 # shells that would otherwise leak when their thread's ContextVar goes out of scope.
 _conversation_shells: dict[str, ShellSession] = {}
 _conv_shell_lock: threading.Lock = threading.Lock()
-_worker_owned_shell: ContextVar[bool] = ContextVar("worker_owned_shell", default=False)
+_worker_owned_shell: ContextVar[threading.Thread | None] = ContextVar(
+    "worker_owned_shell", default=None
+)
 
 
 @contextmanager
@@ -2473,17 +2475,57 @@ def independent_shell_context() -> Generator[None, None, None]:
     """Keep a server tool worker's shell private and close it on worker exit.
 
     Promoted shells detach into background-job ownership and clear _shell_var;
-    their lifetime is not bounded by the tool request that launched them.
+    ordinary Bash jobs transfer to managed ownership at worker exit. Neither
+    lifetime is bounded by the tool request that launched it.
     """
-    token = _worker_owned_shell.set(True)
+    token = _worker_owned_shell.set(threading.current_thread())
     try:
         yield
     finally:
         shell = _shell_var.get()
         if shell is not None:
-            shell.close()
+            _finish_worker_shell(shell)
             _shell_var.set(None)
         _worker_owned_shell.reset(token)
+
+
+def _finish_worker_shell(shell: ShellSession) -> None:
+    """Transfer ordinary Bash jobs to managed ownership before worker cleanup."""
+    try:
+        running = (
+            not _is_windows and shell.run("builtin jobs -pr", output=False)[1].strip()
+        )
+    except Exception:
+        shell.close()
+        return
+    if not running:
+        shell.close()
+        return
+
+    process = PromotedJobProcess()
+    job = register_background_job(
+        "Bash background jobs",
+        process,
+        kill_callback=shell.close,
+        close_callback=shell.close,
+        output_callback=shell.active_output,
+    )
+    shell.detach()
+
+    def finish() -> None:
+        try:
+            returncode, stdout, stderr = shell.run("builtin wait", output=False)
+            process.finish(returncode if returncode is not None else -1)
+            complete_background_job(job, stdout, stderr)
+        except Exception as exc:
+            process.finish(-1)
+            complete_background_job(job, "", str(exc))
+        finally:
+            shell.close()
+            job._close_callback = None
+
+    ctx = copy_context()
+    threading.Thread(target=ctx.run, args=(finish,), daemon=True).start()
 
 
 def get_shell() -> ShellSession:
@@ -2656,7 +2698,10 @@ def _register_conversation_shell(shell: ShellSession) -> None:
         from ..hooks import current_conversation_id
 
         conv_id = current_conversation_id.get()
-        if conv_id is not None and not _worker_owned_shell.get():
+        if (
+            conv_id is not None
+            and _worker_owned_shell.get() is not threading.current_thread()
+        ):
             with _conv_shell_lock:
                 # Close any existing shell for this conversation before replacing
                 old_shell = _conversation_shells.get(conv_id)
@@ -3469,6 +3514,7 @@ def execute_shell_impl(
     yield Message(
         "system",
         msg + workspace_hint_content,
+        metadata={"tool_status": "failed"} if returncode != 0 or interrupted else None,
         terminal_display_content="\n\n".join(terminal_parts),
     )
 

@@ -66,7 +66,7 @@ def publish_cwd(
         return snapshot
     cwd = shell.get_cwd()
     state, revision, initial = snapshot
-    if cwd == initial or not cwd.is_dir():
+    if cwd == initial.resolve() or not cwd.is_dir():
         return snapshot
     with SessionManager.conversation_lock(conversation), session.step_lock:
         current = SessionManager.get_session(session.id) is session
