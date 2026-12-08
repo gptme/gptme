@@ -122,6 +122,46 @@ describe('ApiClient truncating edit handshake', () => {
     jest.restoreAllMocks();
   });
 
+  it('refuses truncation after navigation closes a previously connected stream', async () => {
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ log: [], branches: {} }),
+    });
+    const client = new ApiClient('http://127.0.0.1:5700');
+    client.setConnected(true);
+    try {
+      await client.subscribeToEvents('conv-1', createSseCallbacks());
+      MockEventSource.instances[0].emitMessage({
+        type: 'connected',
+        session_id: 'session-1',
+      });
+      client.closeEventStream('conv-1');
+      // Session ids are cached for reuse, but cannot revive an unwanted stream.
+      expect(client.sessions$.get('conv-1').get()).toBe('session-1');
+      await expect(client.editMessage('conv-1', 0, undefined, true)).rejects.toMatchObject({
+        status: 503,
+      });
+      expect(global.fetch).not.toHaveBeenCalled();
+
+      await client.subscribeToEvents('conv-1', createSseCallbacks());
+      MockEventSource.instances[1].emitMessage({
+        type: 'connected',
+        session_id: 'session-2',
+      });
+      await jest.advanceTimersByTimeAsync(500);
+      expect(global.fetch).not.toHaveBeenCalled();
+      await client.editMessage('conv-1', 0, undefined, true);
+      expect(global.fetch).toHaveBeenCalledWith(
+        'http://127.0.0.1:5700/api/v2/conversations/conv-1/messages/0?truncate=1',
+        expect.objectContaining({ method: 'PATCH' })
+      );
+    } finally {
+      client.closeEventStream('conv-1');
+      global.fetch = originalFetch;
+    }
+  });
+
   it('refuses truncation during the handshake and permits retry once connected', async () => {
     const originalFetch = global.fetch;
     global.fetch = jest.fn().mockResolvedValue({

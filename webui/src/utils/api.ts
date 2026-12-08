@@ -2640,7 +2640,8 @@ export class ApiClient {
     // not remove saved replies until their replacement can use a session.
     // Refuse rather than queue a destructive edit behind a slow handshake:
     // Stop or a newer user action may supersede it while the stream connects.
-    if (truncate && !this.sessions$.get(logfile).get()) {
+    // Cached ids survive navigation; require a subscription that can renew them.
+    if (truncate && (!this.sessions$.get(logfile).get() || !this.eventCallbacks.has(logfile))) {
       throw new ApiClientError('Conversation is still connecting — retry when connected', 503);
     }
     const url = `${this.baseUrl}/api/v2/conversations/${logfile}/messages/${index}${truncate ? '?truncate=1' : ''}`;
