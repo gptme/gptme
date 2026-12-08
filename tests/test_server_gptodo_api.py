@@ -689,3 +689,24 @@ def test_reads_do_not_mutate_or_create_files(client, project, tmp_path, plugin_c
             assert code == 200
             assert detail["body"]
     assert _snapshot(tmp_path) == before
+
+
+def test_unparseable_task_details_report_error_not_missing(client, tmp_path):
+    """A task whose file fails to parse is a load error, not a missing task."""
+    ws = tmp_path / "ws"
+    tasks = ws / "tasks"
+    _task(tasks, "good", "todo")
+    (tasks / "broken.md").write_text("---\nstate: [unclosed\n---\n")
+    code, data = _get(client, "/api/v2/gptodo/task", workspace=str(ws), key="ws:broken")
+    assert code == 500
+    assert "not found" not in data["error"]
+    code, _ = _get(client, "/api/v2/gptodo/task", workspace=str(ws), key="ws:absent")
+    assert code == 404
+
+
+def test_workspace_path_whitespace_is_not_stripped(client, tmp_path):
+    """`<ws>%20` names its own directory, not the unspaced sibling."""
+    _task(tmp_path / "proj" / "tasks", "plain", "todo")
+    _task(tmp_path / "proj " / "tasks", "spaced", "todo")
+    _, data = _get(client, "/api/v2/gptodo/tasks", workspace=str(tmp_path / "proj "))
+    assert [t["id"] for t in data["tasks"]] == ["spaced"]
