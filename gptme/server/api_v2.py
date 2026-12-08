@@ -827,13 +827,18 @@ def _mcp_config_response(mcp: MCPConfig) -> dict:
     from ..credentials import get_stored_mcp_secrets
 
     _redact = _redact_mcp_secret_values
+    stored_secrets = {srv.name: get_stored_mcp_secrets(srv.name) for srv in mcp.servers}
+    revision_state = {
+        "settings": _mcp_config_to_toml(mcp).unwrap(),
+        "stored_secrets": stored_secrets,
+    }
 
     return {
         "enabled": mcp.enabled,
         "auto_start": mcp.auto_start,
         "revision": hmac.new(
             _mcp_revision_key,
-            json.dumps(_mcp_config_to_toml(mcp).unwrap(), sort_keys=True).encode(),
+            json.dumps(revision_state, sort_keys=True).encode(),
             hashlib.sha256,
         ).hexdigest(),
         "servers": [
@@ -841,7 +846,7 @@ def _mcp_config_response(mcp: MCPConfig) -> dict:
                 **asdict(srv),
                 "env": _redact(srv.env),
                 "headers": _redact(srv.headers),
-                "has_stored_secrets": get_stored_mcp_secrets(srv.name) is not None,
+                "has_stored_secrets": stored_secrets[srv.name] is not None,
             }
             for srv in mcp.servers
         ],

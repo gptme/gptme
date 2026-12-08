@@ -1278,6 +1278,16 @@ def test_structured_revision_does_not_expose_secret_digest(client, home):
         json.dumps(api_v2._mcp_config_to_toml(config).unwrap(), sort_keys=True).encode()
     ).hexdigest()
     assert before["revision"] != saved_settings_digest
+    revision_state_digest = hashlib.sha256(
+        json.dumps(
+            {
+                "settings": api_v2._mcp_config_to_toml(config).unwrap(),
+                "stored_secrets": {"example": None},
+            },
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+    assert before["revision"] != revision_state_digest
     assert client.get(endpoint).get_json()["revision"] == before["revision"]
 
     home.write_text(home.read_text().replace("weak-secret", "changed-secret"))
@@ -1286,6 +1296,31 @@ def test_structured_revision_does_not_expose_secret_digest(client, home):
     assert after["revision"] != before["revision"]
     assert client.put(endpoint, json=before).status_code == 409
     assert client.put(endpoint, json=after).status_code == 200
+
+
+def test_stale_editor_cannot_remove_replacement_with_new_credentials(client, home):
+    body = {"name": "example", "url": "https://example.com/mcp", "confirm": True}
+    assert confirmed_add(client, body).status_code == 201
+    endpoint = "/api/v2/user/config/mcp"
+    stale = client.get(endpoint).get_json()
+    assert client.delete(f"{ADD}/example").status_code == 200
+    assert (
+        confirmed_add(
+            client,
+            {
+                **body,
+                "headers": ["Authorization"],
+                "values": {"Header Authorization": "new-secret"},
+            },
+        ).status_code
+        == 201
+    )
+    before = home.read_text()
+    stale["servers"] = []
+    assert client.put(endpoint, json=stale).status_code == 409
+    assert home.read_text() == before
+    stored = get_stored_mcp_secrets("example")
+    assert stored and stored[1] == {"Authorization": "new-secret"}
 
 
 def test_stale_editor_cannot_remove_a_late_committed_add(client, home):
