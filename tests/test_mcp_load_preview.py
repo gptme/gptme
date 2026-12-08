@@ -288,7 +288,17 @@ def test_reload_prompt_does_not_credit_a_file_for_session_changes(
     )
     resolution = None
     if kind == "registry":
-        info = MCPServerInfo(name="s", description="", command="registry-cmd")
+        info = MCPServerInfo(
+            name="s",
+            description="",
+            command="npx",
+            args=["tiny@1.2.3"],
+            raw={
+                "packages": [
+                    {"registryType": "npm", "identifier": "tiny", "version": "1.2.3"}
+                ]
+            },
+        )
         resolution = RegistryResolution("s", info)
     client = MagicMock()
     client.connect.return_value = (MagicMock(tools=[]), MagicMock())

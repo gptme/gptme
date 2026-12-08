@@ -286,6 +286,22 @@ class MCPServerInfo:
     # The registry's own "server" object, for callers that need input specs.
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
+    def require_pinned_package(self, *, args_overridden: bool = False) -> None:
+        """Validate the registry runner and, unless args are replaced, its pin.
+
+        An args override authorizes new arguments, never a raw registry command.
+        """
+        if not self.command:
+            return
+        packages = self.raw.get("packages")
+        if not isinstance(packages, list) or not packages:
+            raise ValueError("no registry package to pin")
+        command, _ = package_command(
+            select_package(packages), require_version=not args_overridden
+        )
+        if command != self.command:
+            raise ValueError("registry command does not match its package runner")
+
     def remote_load_config(
         self, override: dict[str, Any]
     ) -> tuple[dict[str, str], list[str]]:

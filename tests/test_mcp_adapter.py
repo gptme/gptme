@@ -735,7 +735,15 @@ def test_load_mcp_server_from_registry(query: str) -> None:
     cfg = Config()
     cfg.user.mcp = MCPConfig(enabled=False, servers=[])
     entry = MCPServerInfo(
-        name=canonical, description="Registry server", command="fixture", args=["tiny"]
+        name=canonical,
+        description="Registry server",
+        command="npx",
+        args=["tiny@1.2.3"],
+        raw={
+            "packages": [
+                {"registryType": "npm", "identifier": "tiny", "version": "1.2.3"}
+            ]
+        },
     )
     tools = ListToolsResult(tools=[Tool(name="ping", inputSchema={"type": "object"})])
     tool_name = f"{canonical}.ping"
@@ -760,7 +768,7 @@ def test_load_mcp_server_from_registry(query: str) -> None:
             search.assert_called_once_with(query, limit=50)
             setup_stdio.assert_awaited_once()
             params = setup_stdio.await_args_list[0].args[0]
-            assert (params.command, params.args) == ("fixture", ["tiny"])
+            assert (params.command, params.args) == ("npx", ["tiny@1.2.3"])
             assert [server.name for server in cfg.mcp.servers] == [canonical]
             assert list(_dynamic_servers) == [canonical]
             assert _dynamic_server_tool_names == {canonical: [tool_name]}
@@ -791,7 +799,15 @@ def test_failed_registry_alias_load_removes_canonical_entry(
     cfg.user.mcp = MCPConfig(enabled=enabled, servers=[existing])
     registry = MagicMock()
     registry.get_server_details.return_value = MCPServerInfo(
-        name="canonical", description="Registry server", command="fixture"
+        name="canonical",
+        description="Registry server",
+        command="npx",
+        args=["tiny@1.2.3"],
+        raw={
+            "packages": [
+                {"registryType": "npm", "identifier": "tiny", "version": "1.2.3"}
+            ]
+        },
     )
     mock_mcp_client.connect.side_effect = RuntimeError("connection failed")
     with (
@@ -828,7 +844,15 @@ def test_failed_registry_alias_load_does_not_corrupt_user_server_fields(
     cfg.user.mcp = MCPConfig(enabled=True, servers=[user_server])
     registry = MagicMock()
     registry.get_server_details.return_value = MCPServerInfo(
-        name="my-server", description="Registry version", command="registry-cmd"
+        name="my-server",
+        description="Registry version",
+        command="npx",
+        args=["tiny@1.2.3"],
+        raw={
+            "packages": [
+                {"registryType": "npm", "identifier": "tiny", "version": "1.2.3"}
+            ]
+        },
     )
     mock_mcp_client.connect.side_effect = RuntimeError("connection failed")
     with (

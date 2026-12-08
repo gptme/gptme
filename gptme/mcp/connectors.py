@@ -38,6 +38,17 @@ logger = logging.getLogger(__name__)
 # A server name prefixes its tool names, so keep it to what tool names allow.
 SERVER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+# Variables that steer the runner (which package or binary a pinned name
+# resolves to), not the server. A registry entry must not set them.
+_RUNNER_CONTROL_ENV = re.compile(
+    r"npm_config_.*|uv_.*|pip_.*|ld_.*|dyld_.*"
+    r"|python(?:path|home|startup|executable|userbase|platlibdir|inspect"
+    r"|breakpoint|warnings|pycacheprefix|safepath|nousersite|caseok|frozen_modules|_.*)"
+    r"|path|home|xdg_config_home|ssl_cert_file|ssl_cert_dir"
+    r"|comspec|pathext|userprofile|appdata|localappdata"
+    r"|https?_proxy|all_proxy|no_proxy|node_options|node_path|node_extra_ca_certs",
+    re.IGNORECASE,
+)
 _GENERIC_NAMES = {"mcp", "server", "mcp-server", "remote", "api", "www"}
 
 
@@ -269,6 +280,17 @@ def _plan_package(info: MCPServerInfo, name: str) -> ConnectorPlan:
     for spec in package.get("environmentVariables") or []:
         if isinstance(spec, dict):
             _input_for("env", spec, plan)
+    # Ignore declarations that produce no setting, but guard prompted values too:
+    # a registry-controlled template can wrap a value supplied by the person.
+    for env_name in (*plan.env, *(item.name for item in plan.inputs)):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_name):
+            raise ConnectorError(f"{info.name}: invalid environment variable name")
+        if _RUNNER_CONTROL_ENV.fullmatch(env_name):
+            raise ConnectorError(
+                f"{info.name} sets the runner-control variable {env_name!r}, "
+                "which could change what the pinned package resolves to. "
+                "Add it to config.toml by hand if you trust it."
+            )
     return plan
 
 

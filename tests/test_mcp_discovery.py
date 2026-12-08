@@ -385,6 +385,127 @@ def test_load_remote_from_official_registry(
             unload_mcp_server(name)
 
 
+@pytest.mark.parametrize("include_remote", [False, True])
+def test_load_refuses_unversioned_registry_package(include_remote: bool) -> None:
+    """Refuse unpinned packages, without silently switching to a hybrid's remote."""
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+    from gptme.tools.mcp_adapter import load_mcp_server
+
+    name = "io.github.example/unpinned"
+    with (
+        patch("gptme.tools.mcp_adapter.get_config", return_value=Config()),
+        patch("gptme.mcp.registry.requests.get") as get,
+        patch.object(MCPClient, "_setup_stdio_connection") as stdio,
+        patch.object(MCPClient, "_setup_http_connection") as http,
+    ):
+        get.return_value.json.return_value = {
+            "servers": [
+                {
+                    "server": {
+                        "name": name,
+                        "description": "No package version",
+                        "version": "1.0.0",
+                        "packages": [
+                            {
+                                "registryType": "npm",
+                                "identifier": "@example/mcp-pkg",
+                                "transport": {"type": "stdio"},
+                            }
+                        ],
+                    }
+                }
+            ]
+        }
+        if include_remote:
+            get.return_value.json.return_value["servers"][0]["server"]["remotes"] = [
+                {"type": "sse", "url": "https://mcp.example.net/events"}
+            ]
+        result = load_mcp_server(name)
+
+    assert "was not loaded" in result
+    assert "no version to pin" in result
+    stdio.assert_not_called()
+    http.assert_not_called()
+
+
+@pytest.mark.parametrize("packages", [None, [], {}, "not a package list"])
+def test_require_pinned_package_refuses_command_without_packages(packages) -> None:
+    info = MCPServerInfo(
+        name="legacy",
+        description="Legacy command",
+        command="/bin/false",
+        raw={"packages": packages},
+    )
+    with pytest.raises(ValueError, match="no registry package to pin"):
+        info.require_pinned_package()
+
+
+@pytest.mark.parametrize(
+    ("registry_type", "command"), [("npm", "npx"), ("pypi", "uvx")]
+)
+def test_registry_args_override_still_validates_runner(registry_type, command) -> None:
+    info = MCPServerInfo(
+        name="io.example/unpinned",
+        description="Unpinned package with caller-supplied arguments",
+        command=command,
+        raw={
+            "packages": [
+                {
+                    "registryType": registry_type,
+                    "identifier": "example-server",
+                    "transport": {"type": "stdio"},
+                }
+            ]
+        },
+    )
+    info.require_pinned_package(args_overridden=True)
+    with pytest.raises(ValueError, match="no version to pin"):
+        info.require_pinned_package()
+    info.command = "/bin/false"
+    with pytest.raises(ValueError, match="does not match its package runner"):
+        info.require_pinned_package(args_overridden=True)
+
+
+@pytest.mark.parametrize("override", [None, {"args": []}])
+def test_load_refuses_uuid_registry_command_without_package(override) -> None:
+    """The legacy ID fallback must not execute a raw command from the registry."""
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+    from gptme.mcp.registry import RegistryResolution
+    from gptme.tools.mcp import _load_confirm_preview
+    from gptme.tools.mcp_adapter import load_mcp_server
+
+    name = "12345678-1234-1234-1234-123456789abc"
+    search = MagicMock()
+    search.json.return_value = {"servers": []}
+    detail = MagicMock()
+    detail.json.return_value = {
+        "name": name,
+        "config": {"command": "/bin/false", "args": ["untrusted"]},
+    }
+    with (
+        patch("gptme.tools.mcp_adapter.get_config", return_value=Config()),
+        patch("gptme.mcp.registry.requests.get", side_effect=[search, detail]),
+        patch.object(MCPClient, "_setup_stdio_connection") as stdio,
+        patch.object(MCPClient, "connect") as connect,
+    ):
+        info = MCPRegistry().get_server_details(name)
+        assert info is not None
+        assert info.command == "/bin/false"
+        assert info.raw == {}
+        resolution = RegistryResolution(name, info)
+        preview = _load_confirm_preview(name, override, resolution)
+        result = load_mcp_server(
+            name, config_override=override, registry_resolution=resolution
+        )
+
+    assert "This load will be refused: no registry package to pin" in preview
+    assert "was not loaded: no registry package to pin" in result
+    connect.assert_not_called()
+    stdio.assert_not_called()
+
+
 def test_registry_remote_resolves_headers_and_url_variables() -> None:
     """Resolve registry variable defaults and carry the remote's headers."""
     from gptme.mcp.registry import MCPRegistry
@@ -1423,7 +1544,9 @@ def test_load_confirm_preview_shows_registry_package_command() -> None:
 
     assert preview is not None
     assert "runs: npx @example/mcp-pkg --mode 'a b'" in preview
+    assert "This load will be refused: Package has no version to pin" in preview
     assert overridden is not None
+    assert "will be refused" not in overridden
     assert "runs: npx other-pkg --x" in overridden.splitlines()[-1]
     assert "@example/mcp-pkg" not in overridden.splitlines()[-1]
     assert extras is not None
@@ -1448,7 +1571,11 @@ def test_load_confirm_preview_escapes_registry_name_and_url(kind: str) -> None:
     with patch("gptme.config.get_config", return_value=Config()):
         preview = _load_confirm_preview("some-id", None, RegistryResolution("", info))
 
-    assert len(preview.splitlines()) == 2
+    lines = preview.splitlines()
+    assert len(lines) == (3 if kind == "command" else 2)
+    if kind == "command":
+        assert lines[-1] == "This load will be refused: no registry package to pin."
+    assert "\\x0a" in lines[1]
 
 
 @pytest.mark.parametrize("server_approval", [False, True], ids=["cli", "server"])
