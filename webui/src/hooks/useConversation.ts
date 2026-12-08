@@ -80,6 +80,9 @@ export function useConversation(conversationId: string, serverId?: string) {
   // The snapshot has no executing-tool identity. Keep its card until new
   // execution arrives, then replace it: completion may have been lost offline.
   const reconcileExecutionRef = useRef(false);
+  // Auto-confirmed siblings that started while another tool held the single
+  // execution slot. Their completion still updates the completion badge.
+  const runningSiblingsRef = useRef(new Map<string, string>());
   // Timer ID for the generation_complete 100ms fallback; cleared by step_complete
   const generationCompleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Last completed message content; used by onStepComplete for chime/TTS/notification
@@ -721,6 +724,8 @@ export function useConversation(conversationId: string, serverId?: string) {
                 // has one execution slot; a running tool keeps it.
                 if (!conversation$?.executingTool.peek() || reconcileExecution) {
                   setExecutingTool(conversationId, toolId, { ...announced.tooluse }, Date.now());
+                } else {
+                  runningSiblingsRef.current.set(toolId, announced.tooluse.tool);
                 }
               } else {
                 console.warn(
@@ -743,6 +748,21 @@ export function useConversation(conversationId: string, serverId?: string) {
               // so show the next one now that this tool is done.
               showNextApproval(conversationId);
               const executingTool = conversation$?.executingTool.get();
+              const siblingToolName = runningSiblingsRef.current.get(toolId);
+              runningSiblingsRef.current.delete(toolId);
+              if (siblingToolName && executingTool?.id !== toolId) {
+                // A sibling held the execution slot while this tool ran. Record
+                // the completion without clearing the tool that is still running.
+                updateConversation(conversationId, {
+                  lastCompletedTool: {
+                    toolName: siblingToolName,
+                    durationMs,
+                    completedAt: Date.now(),
+                    success,
+                  },
+                });
+                return;
+              }
               if (!executingTool) {
                 console.warn(
                   '[useConversation] tool_complete received with no executing tool — ignoring stale event:',
@@ -967,7 +987,9 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onReconnectState: (state) => {
-              reconcileExecutionRef.current = true;
+              // Successful replay already reconciled execution events. Only a
+              // missed replay (or an older server) can leave a stale card.
+              reconcileExecutionRef.current = state.resumed !== true;
               const recovery = conversation$?.disconnectedGenerationPrompt.peek();
               const log = conversation$?.data.log.peek() ?? [];
               // Timestamp-only identity cannot distinguish colliding prompts.
