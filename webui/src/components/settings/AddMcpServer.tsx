@@ -114,12 +114,14 @@ export function AddMcpServer({
     setBusy(true);
     onBusyChange?.(true);
     setError(null);
+    let added = false;
     try {
       const { ok, data } = await post('', request(true));
       if (!ok) {
         if (data.status === 'preview') setPreview(data);
         throw new Error(data.error || 'Failed to add the server');
       }
+      added = true;
       onAdded();
       setTarget('');
       setHeaders('');
@@ -142,6 +144,9 @@ export function AddMcpServer({
         );
       }
     } catch (err) {
+      // A lost response can follow a committed add. Reload before allowing
+      // the editor to save a server list that may now be stale.
+      if (!added) onAdded();
       setError(err instanceof Error ? err.message : 'Failed to add the server');
     } finally {
       setBusy(false);

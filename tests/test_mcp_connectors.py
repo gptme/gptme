@@ -1216,3 +1216,27 @@ def test_api_remove_reports_remaining_layer(client, home):
     assert "still defined" in response.get_json()["error"]
     assert servers(home) == []
     assert runtime.exists()
+
+
+def test_api_added_credentials_lock_editor_rename(client, home):
+    body = {
+        "url": "https://example.com/mcp",
+        "headers": ["Authorization"],
+        "values": {"Header Authorization": "Bearer test"},
+        "confirm": True,
+    }
+    assert confirmed_add(client, body).status_code == 201
+    config = client.get("/api/v2/user/config/mcp").get_json()
+    assert config["servers"][0]["has_stored_secrets"] is True
+    assert "Bearer test" not in str(config)
+    config["servers"][0].pop("has_stored_secrets")
+    config["servers"][0]["name"] = "renamed"
+    before = home.read_text()
+    result = client.put(
+        "/api/v2/user/config/mcp",
+        json={k: config[k] for k in ("enabled", "auto_start", "servers")},
+    )
+    assert result.status_code == 400
+    assert "Rename" in result.get_json()["error"]
+    assert home.read_text() == before
+    assert get_stored_mcp_secrets("example")

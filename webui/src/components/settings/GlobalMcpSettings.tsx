@@ -11,7 +11,11 @@ import { ToolFormat } from '@/types/api';
 import { toast } from 'sonner';
 
 type GlobalMcpConfig = Omit<McpConfig, 'servers'> & {
-  servers: (McpServerConfig & { url: string; headers: Record<string, string> })[];
+  servers: (McpServerConfig & {
+    url: string;
+    headers: Record<string, string>;
+    has_stored_secrets?: boolean;
+  })[];
   path: string;
 };
 
@@ -26,9 +30,9 @@ function toForm(config: GlobalMcpConfig): FormSchema {
         args: JSON.stringify(server.args),
 
         original_name: server.name,
-        rename_locked: [...Object.values(server.env), ...Object.values(server.headers)].includes(
-          '***'
-        ),
+        rename_locked:
+          server.has_stored_secrets ||
+          [...Object.values(server.env), ...Object.values(server.headers)].includes('***'),
         env: Object.entries(server.env).map(([key, value]) => ({ key, value })),
       })),
     },

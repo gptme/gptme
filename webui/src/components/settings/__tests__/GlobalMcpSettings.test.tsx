@@ -216,3 +216,51 @@ it('locks the editor throughout add and refresh, including a failed refresh', as
     expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).toBeEnabled()
   );
 });
+
+it('prevents renaming when typed credentials live outside config.toml', async () => {
+  mockFetch.mockResolvedValue(
+    response({
+      ...config,
+      servers: [{ ...config.servers[0], env: {}, headers: {}, has_stored_secrets: true }],
+    })
+  );
+  render(<GlobalMcpSettings />);
+  await screen.findByText('/tmp/config.toml');
+  fireEvent.click(screen.getByRole('button', { name: /MCP Servers.*Add or remove/ }));
+  expect(screen.getByLabelText('Server Name')).toBeDisabled();
+});
+
+it('refreshes before unlocking after an uncertain add response', async () => {
+  let finishRefresh!: (value: unknown) => void;
+  mockFetch
+    .mockResolvedValueOnce(response(config))
+    .mockResolvedValueOnce(
+      response({
+        name: 'new',
+        preview_id: 'p',
+        plan: { kind: 'url', target: 'https://new.example/mcp', headers: {}, env: {} },
+        inputs: [],
+        missing: [],
+        warnings: [],
+        enable_needs_confirmation: false,
+      })
+    )
+    .mockRejectedValueOnce(new Error('Connection lost'))
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishRefresh = resolve;
+      })
+    );
+  render(<GlobalMcpSettings />);
+  await screen.findByText('/tmp/config.toml');
+  fireEvent.change(screen.getByLabelText('Registry ID'), { target: { value: 'example/new' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  await screen.findByText('https://new.example/mcp');
+  fireEvent.click(screen.getByRole('button', { name: 'Add and test' }));
+  await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(4));
+  expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).toBeDisabled();
+  await act(async () => finishRefresh(response(config)));
+  await waitFor(() =>
+    expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).toBeEnabled()
+  );
+});

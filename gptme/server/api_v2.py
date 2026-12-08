@@ -819,13 +819,20 @@ def _mcp_secret_override_error(
 
 def _mcp_config_response(mcp: MCPConfig) -> dict:
     """Serialize ``[mcp]`` for the API, redacting secret env/header values."""
+    from ..credentials import get_stored_mcp_secrets
+
     _redact = _redact_mcp_secret_values
 
     return {
         "enabled": mcp.enabled,
         "auto_start": mcp.auto_start,
         "servers": [
-            {**asdict(srv), "env": _redact(srv.env), "headers": _redact(srv.headers)}
+            {
+                **asdict(srv),
+                "env": _redact(srv.env),
+                "headers": _redact(srv.headers),
+                "has_stored_secrets": get_stored_mcp_secrets(srv.name) is not None,
+            }
             for srv in mcp.servers
         ],
         "path": get_user_config_runtime_info()["config_path"],
@@ -1015,7 +1022,15 @@ def _parse_mcp_request(body: dict, current: MCPConfig) -> MCPConfig:
 
     Raises ValueError with a client-facing message on invalid input.
     """
-    mcp = MCPConfig.from_dict(dict(body))
+    data = dict(body)
+    if isinstance(data.get("servers"), list):
+        data["servers"] = [
+            {k: v for k, v in srv.items() if k != "has_stored_secrets"}
+            if isinstance(srv, dict)
+            else srv
+            for srv in data["servers"]
+        ]
+    mcp = MCPConfig.from_dict(data)
     if not isinstance(mcp.enabled, bool) or not isinstance(mcp.auto_start, bool):
         raise ValueError("enabled and auto_start must be booleans")
     on_disk = {srv.name: srv for srv in current.servers}
@@ -5016,6 +5031,19 @@ def api_user_mcp_config_put():
         dropped = {srv.name: srv for srv in current.servers}
         for srv in mcp.servers:
             dropped.pop(srv.name, None)
+        from ..credentials import get_stored_mcp_secrets
+
+        for old in dropped.values():
+            if get_stored_mcp_secrets(old.name) and any(
+                srv.name not in {s.name for s in current.servers}
+                and _mcp_server_signature(srv) == _mcp_server_signature(old)
+                for srv in mcp.servers
+            ):
+                return flask.jsonify(
+                    {
+                        "error": "Rename servers with stored secrets by removing and re-adding them with their credentials."
+                    }
+                ), 400
         doc["mcp"] = _mcp_config_to_toml(mcp)
         config_file, _local_path = get_user_config_paths()
         config_file.parent.mkdir(parents=True, exist_ok=True)
