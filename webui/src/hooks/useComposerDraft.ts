@@ -216,8 +216,8 @@ export function useComposerDraft(
         ...prev,
         text: typeof next === 'function' ? next(prev.text) : next,
         revision: editRevision,
-        // Empty drafts start a new lineage; delivered history is no longer needed.
-        identity: { parent: prev.text ? prev.identity : null },
+        // Deleting and retyping still supersedes loaded copies of this branch.
+        identity: { parent: prev.identity },
       };
       currentDraft.current = edited;
       setDraft(edited);

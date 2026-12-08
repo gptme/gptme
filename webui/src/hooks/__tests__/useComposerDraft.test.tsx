@@ -159,7 +159,7 @@ describe('delivered composer drafts', () => {
     const sender = renderHook(() => useComposerDraft('loaded-sibling'));
     act(() => sender.result.current[1]('original'));
     const sibling = renderHook(() => useComposerDraft('loaded-sibling'));
-    act(() => sender.result.current[1]('changed'));
+    act(() => sender.result.current[1](''));
     act(() => sender.result.current[1]('original'));
 
     act(() => sender.result.current[2]('original'));
