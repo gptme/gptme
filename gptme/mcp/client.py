@@ -84,28 +84,53 @@ def _initialize_timeout(auth: httpx.Auth | None) -> float:
     return MCP_INITIALIZE_TIMEOUT_S if auth is None else MCP_INITIALIZE_OAUTH_TIMEOUT_S
 
 
-async def _list_all_tools(session: ClientSession) -> types.ListToolsResult:
-    """Follow ``nextCursor`` so that tools beyond the first page are not lost."""
+_ResultT = TypeVar("_ResultT", bound=types.PaginatedResult)
+_ItemT = TypeVar("_ItemT")
+
+
+async def _paginate_list(
+    fetch: Callable[..., Awaitable[_ResultT]],
+    attr: str,
+    get_items: Callable[[_ResultT], list[_ItemT]],
+    key: Callable[[_ItemT], str],
+    method: str,
+) -> _ResultT:
+    """Follow ``nextCursor`` so that items beyond the first page are not lost."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _TOOL_LIST_TIMEOUT_S
-    result = await asyncio.wait_for(session.list_tools(), timeout=10.0)
-    tools = list(result.tools)
+    result = await asyncio.wait_for(fetch(), timeout=10.0)
+    items: list[_ItemT] = list(get_items(result))
+    seen_keys = {key(item) for item in items}
     cursor = result.nextCursor
-    seen: set[str] = set()
+    seen_cursors: set[str] = set()
     while cursor is not None:
-        if cursor in seen or len(seen) >= _MAX_TOOL_LIST_PAGES:
-            logger.warning("MCP tools/list pagination did not end, stopping early")
+        if cursor in seen_cursors or len(seen_cursors) >= _MAX_TOOL_LIST_PAGES:
+            logger.warning("MCP %s pagination did not end, stopping early", method)
             break
-        seen.add(cursor)
+        seen_cursors.add(cursor)
         page = await asyncio.wait_for(
-            session.list_tools(params=types.PaginatedRequestParams(cursor=cursor)),
+            fetch(params=types.PaginatedRequestParams(cursor=cursor)),
             timeout=min(10.0, deadline - loop.time()),
         )
-        # A server that ignores the cursor sends the same tools again.
-        names = {tool.name for tool in tools}
-        tools.extend(tool for tool in page.tools if tool.name not in names)
+        # A server that ignores the cursor sends the same items again.
+        for item in get_items(page):
+            item_key = key(item)
+            if item_key not in seen_keys:
+                seen_keys.add(item_key)
+                items.append(item)
         cursor = page.nextCursor
-    return result.model_copy(update={"tools": tools, "nextCursor": None})
+    return result.model_copy(update={attr: items, "nextCursor": None})
+
+
+async def _list_all_tools(session: ClientSession) -> types.ListToolsResult:
+    """Follow ``nextCursor`` so that tools beyond the first page are not lost."""
+    return await _paginate_list(
+        session.list_tools,
+        "tools",
+        lambda r: r.tools,
+        lambda t: t.name,
+        "tools/list",
+    )
 
 
 class MCPInterruptedError(Exception):
@@ -1421,7 +1446,13 @@ class MCPClient:
             if session is None:
                 raise RuntimeError("Should not be None")
 
-            result = await asyncio.wait_for(session.list_resources(), timeout=10.0)
+            result = await _paginate_list(
+                session.list_resources,
+                "resources",
+                lambda res: res.resources,
+                lambda r: str(r.uri),
+                "resources/list",
+            )
             logger.debug(f"Resources: {result}")
             return result
 
@@ -1474,8 +1505,12 @@ class MCPClient:
             if session is None:
                 raise RuntimeError("Should not be None")
 
-            result = await asyncio.wait_for(
-                session.list_resource_templates(), timeout=10.0
+            result = await _paginate_list(
+                session.list_resource_templates,
+                "resourceTemplates",
+                lambda res: res.resourceTemplates,
+                lambda t: t.uriTemplate,
+                "resources/templates/list",
             )
             logger.debug(f"Resource templates: {result}")
             return result
@@ -1499,7 +1534,13 @@ class MCPClient:
             if session is None:
                 raise RuntimeError("Should not be None")
 
-            result = await asyncio.wait_for(session.list_prompts(), timeout=10.0)
+            result = await _paginate_list(
+                session.list_prompts,
+                "prompts",
+                lambda res: res.prompts,
+                lambda p: p.name,
+                "prompts/list",
+            )
             logger.debug(f"Prompts: {result}")
             return result
 
