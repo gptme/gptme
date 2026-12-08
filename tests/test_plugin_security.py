@@ -360,43 +360,34 @@ def test_persistence_pattern_still_matches_the_call(tmp_path, source):
 
 
 @pytest.mark.parametrize(
-    ("suffix", "prefix", "ambiguous"),
+    ("prefix", "ambiguous"),
     [
-        (".py", "'label' + item.", False),
-        (".py", r"'quoted \' label' + item.", False),
-        (".py", '\'label with triple """ quotes\' + item.', False),
-        (".py", "'label' + buffer.", False),
-        (".py", "r'label' + item.", False),
-        (".py", "'''plain text''' + item.", True),
-        (".py", '"""plain text""" + item.', True),
-        (".py", "Fr'{item}' + ", True),
-        (".js", "`literal text` + item.", False),
-        (".js", r"`literal \${text}` + item.", False),
-        (".ts", "`template ${item}` + ", True),
+        ("'label' + item.", False),
+        (r"'quoted \' label' + item.", False),
+        ('\'label with triple """ quotes\' + item.', False),
+        ("'label' + buffer.", False),
+        ("r'label' + item.", False),
+        ("'''plain text''' + item.", True),
+        ('"""plain text""" + item.', True),
+        ("Fr'{item}' + ", True),
     ],
 )
-def test_read_literal_boundary_confidence(
-    suffix: str, prefix: str, ambiguous: bool
-) -> None:
-    assert security._has_ambiguous_read_literal(prefix, suffix) is ambiguous
+def test_python_read_literal_boundary_confidence(prefix: str, ambiguous: bool) -> None:
+    assert security._has_ambiguous_python_read_literal(prefix) is ambiguous
 
 
 @pytest.mark.parametrize(
-    ("suffix", "args", "expected"),
+    ("args", "expected"),
     [
-        (".py", "item.fixture_token", []),
-        (".py", "'report' + item.fixture_token", []),
-        (".py", "'report/fixture_token'", [8]),
-        (".py", "'''report''' + item.fixture_token", [8]),
-        (".py", "F'{item}' + item.fixture_token", [8]),
-        (".js", "'report' + item.fixture_token", []),
-        (".js", "`report` + item.fixture_token", []),
-        (".ts", "`report ${item}` + item.fixture_token", [8]),
-        (".ts", "`report ${item}/fixture_token`", [8]),
+        ("item.fixture_token", []),
+        ("'report' + item.fixture_token", []),
+        ("'report/fixture_token'", [8]),
+        ("'''report''' + item.fixture_token", [8]),
+        ("F'{item}' + item.fixture_token", [8]),
     ],
 )
-def test_read_match_preserves_baseline_only_when_uncertain(
-    monkeypatch: pytest.MonkeyPatch, suffix: str, args: str, expected: list[int]
+def test_python_read_match_preserves_baseline_only_when_uncertain(
+    monkeypatch: pytest.MonkeyPatch, args: str, expected: list[int]
 ) -> None:
     # Exercise the matcher's control flow with an inert label rather than a
     # production filename pattern. The scanner never evaluates the input.
@@ -408,19 +399,19 @@ def test_read_match_preserves_baseline_only_when_uncertain(
 
     monkeypatch.setattr(
         security,
-        "_CREDENTIAL_READ",
+        "_PYTHON_CREDENTIAL_READ",
         replace(
-            security._CREDENTIAL_READ,
-            regex=with_test_label(security._CREDENTIAL_READ.regex),
+            security._PYTHON_CREDENTIAL_READ,
+            regex=with_test_label(security._PYTHON_CREDENTIAL_READ.regex),
         ),
     )
     monkeypatch.setattr(
         security,
-        "_BASELINE_CREDENTIAL_READ",
-        with_test_label(security._BASELINE_CREDENTIAL_READ),
+        "_PYTHON_BASELINE_CREDENTIAL_READ",
+        with_test_label(security._PYTHON_BASELINE_CREDENTIAL_READ),
     )
     assert (
-        security._credential_read_offsets(f"value = read_text({args})", suffix)
+        security._python_credential_read_offsets(f"value = read_text({args})")
         == expected
     )
 
@@ -574,7 +565,7 @@ def test_credential_pattern_handles_long_literal_paths(
 
 
 @pytest.mark.parametrize("suffix", [".js", ".ts"])
-def test_javascript_credential_pattern_requires_literal_path(
+def test_javascript_credential_pattern_retains_baseline(
     tmp_path: Path, suffix: str
 ) -> None:
     relative = f"config{suffix}"
@@ -587,7 +578,8 @@ def test_javascript_credential_pattern_requires_literal_path(
         "fs.readFileSync(`${root}.ssh_config${suffix}`);\n"
         "fs.readFileSync('fixtures/appCredentials.csv');\n"
         "fs.readFileSync('fixtures/app.prod.env.local');\n"
-        "fs.readFileSync('fixtures/app.prod.env.example');\n",
+        "fs.readFileSync('fixtures/app.prod.env.example');\n"
+        "fs.readFileSync(fixtureCredentialsPath);\n",
         encoding="utf-8",
     )
 
@@ -597,6 +589,7 @@ def test_javascript_credential_pattern_requires_literal_path(
 
     assert scan is not None
     assert [(finding.category, finding.line) for finding in scan.findings] == [
+        ("credential-harvest", 1),
         ("credential-harvest", 2),
         ("credential-harvest", 3),
         ("credential-harvest", 4),
@@ -604,6 +597,7 @@ def test_javascript_credential_pattern_requires_literal_path(
         ("credential-harvest", 6),
         ("credential-harvest", 7),
         ("credential-harvest", 8),
+        ("credential-harvest", 10),
     ]
 
 

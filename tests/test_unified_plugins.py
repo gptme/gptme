@@ -380,6 +380,53 @@ class TestEntrypointDiscovery:
         finally:
             sys.modules.pop(module, None)
 
+    @pytest.mark.parametrize("suffix", [".js", ".ts"])
+    def test_entry_point_retains_javascript_baseline(
+        self, tmp_path: Path, suffix: str
+    ) -> None:
+        from gptme.plugins.entrypoints import (
+            clear_entrypoint_cache,
+            discover_entrypoint_plugins,
+        )
+        from gptme.plugins.security import PluginSecurityError
+
+        relative = Path(f"fixtures/config{suffix}")
+        (tmp_path / relative.parent).mkdir()
+        (tmp_path / "fixture_plugin.py").write_text("VALUE = 1\n", encoding="utf-8")
+        # Ordinary fixture names exercise the conservative JS/TS read heuristic.
+        # Discovery only scans the file as text; neither read is executed.
+        (tmp_path / relative).write_text(
+            "fs.readFileSync('fixtures/settings.toml');\n"
+            "fs.readFileSync(fixtureCredentialsPath);\n",
+            encoding="utf-8",
+        )
+        dist = SimpleNamespace(
+            name="fixture-plugin",
+            files=[Path("fixture_plugin.py"), relative],
+            locate_file=lambda path: tmp_path / path,
+        )
+        load = MagicMock(return_value=GptmePlugin(name="fixture_plugin"))
+        ep = SimpleNamespace(
+            name="fixture_plugin", module="fixture_plugin", dist=dist, load=load
+        )
+
+        clear_entrypoint_cache()
+        errors: list[tuple[str, Exception]] = []
+        try:
+            with patch("gptme.plugins.entrypoints.entry_points", return_value=[ep]):
+                assert discover_entrypoint_plugins(errors=errors) == ()
+        finally:
+            clear_entrypoint_cache()
+
+        load.assert_not_called()
+        [(name, error)] = errors
+        assert name == "fixture_plugin"
+        assert isinstance(error, PluginSecurityError)
+        assert str(error) == (
+            f"security scan blocked import: security:error("
+            f"{relative.as_posix()}:2 [credential-harvest] reads SSH or credential files)"
+        )
+
     def test_malicious_entry_point_is_not_imported(self, tmp_path):
         """A flagged third-party entry point is skipped before ep.load() runs."""
         from gptme.plugins.entrypoints import (
