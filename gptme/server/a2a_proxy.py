@@ -37,8 +37,10 @@ def endpoint_url() -> str:
                 raise ValueError("Conflicting WSGI and forwarded mount prefixes")
             mount = prefix
 
+    # WSGI SCRIPT_NAME is already decoded: a literal %20 names a different
+    # mount from a space and must become %2520 in the advertised URL.
     return (
         request.host_url.rstrip("/")
-        + quote(mount, safe="/!$&'()*+,;=:@%~-._")
+        + quote(mount, safe="/!$&'()*+,;=:@~-._")
         + "/api/a2a"
     )

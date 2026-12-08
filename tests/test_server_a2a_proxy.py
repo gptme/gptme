@@ -116,7 +116,6 @@ def test_invalid_trusted_prefix_fails_closed(
         "/@team/gptme",
         "/a+b",
         "/svc:1",
-        "/my%20app",
         "/!$&'()*+,;=:@",
     ],
 )
@@ -196,8 +195,21 @@ def test_untrusted_prefix_does_not_override_wsgi_mount(app: Flask) -> None:
         assert endpoint_url() == ORIGIN + "/mounted/api/a2a"
 
 
-def test_wsgi_mount_space_is_url_encoded(app: Flask) -> None:
+@pytest.mark.parametrize("trust", [False, True])
+@pytest.mark.parametrize(
+    ("mount", "encoded"),
+    [("/my app", "/my%20app"), ("/my%20app", "/my%2520app")],
+)
+def test_wsgi_mount_is_decoded_before_url_encoding(
+    app: Flask,
+    monkeypatch: pytest.MonkeyPatch,
+    mount: str,
+    encoded: str,
+    trust: bool,
+) -> None:
+    if trust:
+        monkeypatch.setenv("GPTME_TRUST_PROXY_HEADERS", "true")
     with app.test_request_context(
-        "/", base_url=ORIGIN, environ_overrides={"SCRIPT_NAME": "/my app"}
+        "/", base_url=ORIGIN, environ_overrides={"SCRIPT_NAME": mount}
     ):
-        assert endpoint_url() == ORIGIN + "/my%20app/api/a2a"
+        assert endpoint_url() == ORIGIN + encoded + "/api/a2a"

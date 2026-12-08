@@ -65,6 +65,12 @@ reachable outside the authenticating proxy. This is not a replacement for
 network isolation, proxy authentication, scopes or grant revocation. Peer work
 uses the instance's existing execution permissions and budget.
 
+All A2A requests consult ``a2a-reservations.sqlite3`` for ownership consistency,
+including instance-owner requests with peer-header trust disabled. Both trust
+switches default off, but this storage requirement is unconditional: the logs
+root must be writable and ledger initialization takes a bounded SQLite write
+lock, even for task reads. Contention can delay or reject owner requests as well
+as peer requests; disabling peer-header trust does not bypass ledger checks.
 Keep the logs root and ``a2a-reservations.sqlite3`` on durable local storage.
 Active reservations survive restart and fail closed when worker completion is
 unknown; creating a viewer session is not completion evidence. Operators must
