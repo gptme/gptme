@@ -1181,10 +1181,8 @@ def test_structured_put_holds_cli_lock_through_cleanup(client, home, monkeypatch
             future = pool.submit(add_replacement)
             futures.append(future)
             assert started.wait(5)
-            try:
+            with pytest.raises(TimeoutError):
                 future.result(timeout=0.2)
-            except TimeoutError:
-                pass
             return forget(name, server)
 
         monkeypatch.setattr(api_v2, "_forget_mcp_server", interleaved_forget)
@@ -1240,6 +1238,50 @@ def test_api_added_credentials_lock_editor_rename(client, home):
     assert "Rename" in result.get_json()["error"]
     assert home.read_text() == before
     assert get_stored_mcp_secrets("example")
+
+
+@pytest.mark.parametrize("settings", [{}, {"enabled": True}, {"auto_start": True}])
+def test_structured_put_revision_matches_saved_config(client, home, settings):
+    endpoint = "/api/v2/user/config/mcp"
+    response = client.put(endpoint, json={**settings, "servers": []})
+    assert response.status_code == 200
+    saved = response.get_json()
+    assert saved["revision"] == client.get(endpoint).get_json()["revision"]
+    assert client.put(endpoint, json=saved).status_code == 200
+
+
+def test_structured_revision_does_not_expose_secret_digest(client, home):
+    import hashlib
+    import json
+    from dataclasses import asdict
+
+    from gptme.config import user
+    from gptme.server import api_v2
+
+    user.add_mcp_server(
+        {
+            "name": "example",
+            "url": "https://example.com/mcp",
+            "headers": {"Authorization": "weak-secret"},
+        },
+        enable=True,
+    )
+    endpoint = "/api/v2/user/config/mcp"
+    before = client.get(endpoint).get_json()
+    _, config = api_v2._read_user_mcp_config()
+    guessed_digest = hashlib.sha256(
+        json.dumps(asdict(config), sort_keys=True).encode()
+    ).hexdigest()
+    assert before["servers"][0]["headers"]["Authorization"] == "***"
+    assert before["revision"] != guessed_digest
+    assert client.get(endpoint).get_json()["revision"] == before["revision"]
+
+    home.write_text(home.read_text().replace("weak-secret", "changed-secret"))
+    after = client.get(endpoint).get_json()
+    assert after["servers"] == before["servers"]
+    assert after["revision"] != before["revision"]
+    assert client.put(endpoint, json=before).status_code == 409
+    assert client.put(endpoint, json=after).status_code == 200
 
 
 def test_stale_editor_cannot_remove_a_late_committed_add(client, home):

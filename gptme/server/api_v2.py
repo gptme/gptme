@@ -6,6 +6,7 @@ Session management, tool execution, and agent creation are handled by separate m
 """
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -730,6 +731,10 @@ def _read_user_config_file_text() -> str:
 
 # Serialises atomic read-modify-write of the user config file.
 _config_write_lock = threading.Lock()
+# Opaque revisions must detect secret edits without exposing an offline
+# password-guessing oracle. Restarting the server invalidates loaded revisions;
+# clients recover by reloading settings, just as for a concurrent edit.
+_mcp_revision_key = os.urandom(32)
 
 
 def _mcp_patch_is_inherit_default(mcp: MCPConfig | None) -> bool:
@@ -826,8 +831,10 @@ def _mcp_config_response(mcp: MCPConfig) -> dict:
     return {
         "enabled": mcp.enabled,
         "auto_start": mcp.auto_start,
-        "revision": hashlib.sha256(
-            json.dumps(asdict(mcp), sort_keys=True).encode()
+        "revision": hmac.new(
+            _mcp_revision_key,
+            json.dumps(_mcp_config_to_toml(mcp).unwrap(), sort_keys=True).encode(),
+            hashlib.sha256,
         ).hexdigest(),
         "servers": [
             {
