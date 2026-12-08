@@ -37,6 +37,9 @@ ALLOWED = [
     "echo 'tmux kill-server'",
     "ls -la # tmux kill-server",
     "find . -name '*.py' -exec grep -l kill {} \\;",
+    "grep -n 'TODO$' src/x.py 2>/dev/null",
+    'grep "^foo$" log > out',
+    r"IFS=$'\n' read -r a < f",
 ]
 
 

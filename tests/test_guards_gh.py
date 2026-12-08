@@ -223,6 +223,11 @@ ALLOWED_NON_GH = [
     "sort -t : input > output",
     "grep -b needle input 2>/dev/null",
     "awk -F : '{print $1}' input > output",
+    "grep -n 'TODO$' src/x.py 2>/dev/null",
+    'grep "^foo$" log > out',
+    r"IFS=$'\n' read -r a < f",
+    r"printf $'hello\n' > out",
+    'printf $"hello" > out',
 ]
 
 

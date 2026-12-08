@@ -33,7 +33,11 @@ def _computed_command_with_text_flag(command: str) -> bool:
     for argv in simple_commands(tokens):
         args = strip_wrappers(argv)
         if args and ("$" in args[0] or "`" in args[0]):
-            if any(_TEXT_FLAG_RE.match(arg) for arg in args[1:]):
+            if (
+                any(_TEXT_FLAG_RE.match(arg) for arg in args[1:])
+                or "$'" in command
+                or '$"' in command
+            ):
                 return True
     return False
 
@@ -42,11 +46,9 @@ def _could_mention_gh(command: str) -> bool:
     # Conservative relevance screen: fragments can spell the executable as
     # g"h", g''h or g\\h. This is not shell decoding; false positives are
     # intentional when the tokenizer cannot classify the actual command.
-    # ANSI-C and locale quotes can encode even the executable's characters.
-    # Do not attempt a second partial decoder after refusing the tokenizer;
-    # conservatively refuse these forms regardless of a literal gh marker.
-    if "$'" in command or '$"' in command:
-        return True
+    # ANSI-C and locale quotes can encode the executable's characters, but
+    # their presence in an argument (or a regex ending in $ before a quote)
+    # is not gh evidence. The computed-command check below inspects the head.
     # Unsupported substitutions can also construct the executable itself.
     # A gh-style long text flag is sufficient relevance evidence in that case;
     # refuse rather than interpret nested programs to recover their output.
