@@ -293,6 +293,105 @@ def test_transferred_background_failure_is_reported(
         reset_background_jobs()
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("noise", ["tick", "999999"])
+@pytest.mark.parametrize("has_job", [False, True])
+def test_background_output_cannot_become_job_pids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, noise: str, has_job: bool
+) -> None:
+    import threading
+
+    from gptme.tools.shell import (
+        independent_shell_context,
+        list_background_jobs,
+        reset_background_jobs,
+    )
+    from gptme.util.workspace import start_workspace_context
+
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+
+    def run() -> None:
+        before = set(threading.enumerate())
+        with independent_shell_context():
+            start_workspace_context(tmp_path, tmp_path)
+            shell = get_shell()
+            if has_job:
+                assert (
+                    shell.run("(sleep 0.6; echo finished > result; exit 7) &")[0] == 0
+                )
+            original_run = shell.run
+
+            def noisy_run(command: str, **kwargs: Any) -> Any:
+                if "builtin jobs -pr" in command:
+                    # Deterministically put descendant-like output on the shared
+                    # stdout during enumeration, including numeric false PIDs.
+                    command += f"; printf '%s\\n' {shlex.quote(noise)}"
+                return original_run(command, **kwargs)
+
+            monkeypatch.setattr(shell, "run", noisy_run)
+        jobs = list_background_jobs()
+        if has_job:
+            assert len(jobs) == 1
+            assert jobs[0].process.wait(timeout=5) == 7
+            assert (tmp_path / "result").read_text().strip() == "finished"
+        else:
+            assert not jobs
+        for thread in set(threading.enumerate()) - before:
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+
+    try:
+        contextvars.Context().run(run)
+    finally:
+        reset_background_jobs()
+
+
+@pytest.mark.slow
+def test_disowned_binary_output_survives_worker_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    import threading
+    import time
+
+    from gptme.tools.shell import independent_shell_context
+    from gptme.util.workspace import start_workspace_context
+
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+    failures: list[threading.ExceptHookArgs] = []
+    monkeypatch.setattr(threading, "excepthook", failures.append)
+    script = (
+        "import os, time; from pathlib import Path; time.sleep(0.5); "
+        "[(os.write(fd, b'\\xff' * 4096), time.sleep(0.01)) "
+        "for _ in range(32) for fd in (1, 2)]; "
+        "Path('result').write_text('finished')"
+    )
+
+    def run() -> None:
+        before = set(threading.enumerate())
+        with independent_shell_context():
+            start_workspace_context(tmp_path, tmp_path)
+            shell = get_shell()
+            assert (
+                shell.run(
+                    f"{shlex.quote(sys.executable)} -c {shlex.quote(script)} & disown"
+                )[0]
+                == 0
+            )
+        deadline = time.monotonic() + 5
+        while not (tmp_path / "result").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        for thread in set(threading.enumerate()) - before:
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+        assert not failures
+        assert (tmp_path / "result").read_text() == "finished"
+
+    contextvars.Context().run(run)
+
+
 def test_symlink_noop_does_not_consume_publish_revision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -2449,7 +2449,7 @@ class ShellSession:
 
             def drain(stream: IO[bytes]) -> None:
                 try:
-                    while stream.read(65536):
+                    while os.read(stream.fileno(), 65536):
                         pass
                 finally:
                     stream.close()
@@ -2510,9 +2510,20 @@ def independent_shell_context() -> Generator[None, None, None]:
 def _finish_worker_shell(shell: ShellSession) -> None:
     """Transfer ordinary Bash jobs to managed ownership before worker cleanup."""
     try:
-        running = (
-            not _is_windows and shell.run("builtin jobs -pr", output=False)[1].strip()
-        )
+        running = ""
+        if not _is_windows:
+            # Descendants share stdout, so even numeric output there cannot be
+            # trusted as a PID. Redirect only the jobs builtin to a private file
+            # in the pinned workspace (sandbox /tmp may be a separate mount).
+            with tempfile.NamedTemporaryFile(
+                prefix=".gptme-shell-jobs-", dir=get_sandbox_root()
+            ) as pid_file:
+                status, _, _ = shell.run(
+                    f"builtin jobs -pr > {shlex.quote(pid_file.name)}", output=False
+                )
+                if status != 0:
+                    raise RuntimeError("Could not enumerate Bash background jobs")
+                running = pid_file.read().decode("ascii").strip()
     except Exception:
         shell.close()
         return
