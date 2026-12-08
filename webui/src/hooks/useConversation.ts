@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApi } from '@/contexts/ApiContext';
 import { useToast } from '@/components/ui/use-toast';
 import type { Message, StreamingMessage } from '@/types/conversation';
-import type { ElicitationResponse } from '@/utils/api';
+import { conversationTurnActions, ownDeliveredSteer } from '@/utils/conversationTurnActions';
 import type { ChatOptions } from '@/components/ChatInput';
 import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversations';
 import { isDemoMode } from '@/utils/connectionConfig';
@@ -14,13 +14,13 @@ import {
   updateConversation,
   updateConversationData,
   setGenerating,
+  removePendingSteer,
   setConnected,
   setConnectionStatus,
   setPendingTool,
   setAnnouncedTools,
   dropAnnouncedTool,
   showNextApproval,
-  setElicitationSubmitting,
   setPendingElicitation,
   setExecutingTool,
   setToolOutput,
@@ -612,6 +612,18 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onMessageAdded: (message) => {
+              if (message.role === 'user') {
+                const wasSteered = conversation$?.pendingSteers.peek()?.includes(message.content);
+                removePendingSteer(conversationId, message.content);
+                if (wasSteered) ownDeliveredSteer(conversationId, message);
+                // A steer after the final reply: another step follows, so the
+                // turn-finished fallback must not run.
+                if (messageJustCompleted.current && generationCompleteTimerRef.current !== null) {
+                  clearTimeout(generationCompleteTimerRef.current);
+                  generationCompleteTimerRef.current = null;
+                  messageJustCompleted.current = false;
+                }
+              }
               // A reconnect resync may already have restored this saved row,
               // possibly followed by later rows: match by identity across the log.
               // Timestamp-only identity is too coarse: two prompts or notices
@@ -1022,6 +1034,10 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
               conversation$?.disconnectedGenerationPrompt.set(undefined);
               setGenerating(conversationId, state.generating);
+              // An idle server has delivered everything; the resync shows it.
+              if (!state.generating && state.pendingTools.length === 0) {
+                conversation$?.pendingSteers.set([]);
+              }
               setPendingTool(conversationId, null, null);
               setAnnouncedTools(conversationId, state.pendingTools.map(toAnnouncedTool));
               // Auto tools are already scheduled; only restore a manual approval.
@@ -1411,47 +1427,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     }
   };
 
-  const respondToElicitation = async (response: ElicitationResponse) => {
-    const pending = conversation$?.pendingElicitation.get();
-    if (!pending) {
-      console.warn('No pending elicitation to answer');
-      return;
-    }
-    // Store-level guard: a second pane showing this conversation would
-    // otherwise issue a duplicate POST for the same elicit_id, because its
-    // InlineElicitation has its own local submitting state.
-    if (conversation$?.elicitationSubmitting.peek()) return;
-    setElicitationSubmitting(conversationId, true);
-    // Keep the question mounted during the POST so failures preserve the user's
-    // input. Stream events invalidate this revision, including in split views.
-    const revision = conversation$?.elicitationRevision.peek();
-    const generationRevision = conversation$?.generationRevision.peek();
-    const isCurrent = () =>
-      conversation$?.elicitationRevision.peek() === revision &&
-      conversation$?.generationRevision.peek() === generationRevision &&
-      conversation$?.pendingElicitation.id.peek() === pending.id;
-    // The server resumes the blocked agent step; mark generating so ChatInput
-    // does not flush queued messages into the gap before the next event.
-    setGenerating(conversationId, true);
-    try {
-      await api.respondToElicitation(conversationId, pending.id, response);
-      if (isCurrent()) setPendingElicitation(conversationId, null);
-    } catch (error) {
-      console.error('[useConversation] Elicitation response failed:', error);
-      if (isCurrent()) {
-        setGenerating(conversationId, false);
-        throw error;
-      }
-      // Another viewer answered, or the turn stopped/resumed. This stale
-      // failure must not resurrect the question or alter the current turn.
-    } finally {
-      // A newer question resets the guard and may already have its own POST
-      // in flight. Only this question's revision owns the flag we acquired.
-      if (conversation$?.elicitationRevision.peek() === revision) {
-        setElicitationSubmitting(conversationId, false);
-      }
-    }
-  };
+  const { steerMessage, respondToElicitation } = conversationTurnActions(api, conversationId);
 
   const confirmTool = async (
     action: 'confirm' | 'edit' | 'skip' | 'auto',
@@ -1982,6 +1958,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     conversation$,
     retryLoad,
     sendMessage,
+    steerMessage,
     retryMessage,
     editMessage,
     deleteMessage,

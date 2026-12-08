@@ -65,6 +65,116 @@ def conv_pair(client: FlaskClient):
     return conv1, conv2
 
 
+class TestSteerValidation:
+    @pytest.mark.parametrize(
+        "body", [[], None, {}, {"content": 7}, {"content": " "}, {"content": "/help"}]
+    )
+    def test_bad_body(self, conv, client: FlaskClient, body):
+        response = client.post(
+            f"/api/v2/conversations/{conv['conversation_id']}/steer", json=body
+        )
+        assert response.status_code == 400
+
+    def test_new_message_keeps_undelivered_steer_first(self, conv, client: FlaskClient):
+        from gptme.dirs import get_logs_dir
+        from gptme.prompt_queue import queue_prompt
+
+        cid = conv["conversation_id"]
+        queue_prompt(get_logs_dir() / cid, "earlier steer", steer=True)
+        response = client.post(
+            f"/api/v2/conversations/{cid}",
+            json={"role": "user", "content": "next message"},
+        )
+        assert response.status_code == 200
+        history = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
+        assert [m["content"] for m in history if m["role"] == "user"][-2:] == [
+            "earlier steer",
+            "next message",
+        ]
+
+    def test_final_reply_delivers_steer_despite_revoked_worker(
+        self, conv, client: FlaskClient, tmp_path, monkeypatch
+    ):
+        """Fast regression: no-api PR CI must exercise the old-epoch path too."""
+        from gptme.dirs import get_logs_dir
+        from gptme.message import Message
+        from gptme.prompt_queue import drain_steer_prompts, queue_prompt
+        from gptme.server import session_step
+
+        monkeypatch.chdir(tmp_path)
+        cid = conv["conversation_id"]
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        session.step_seq = 2
+        session.generating = True
+        session.generating_branch = "main"
+        session._executing_tools.add("revoked-worker")
+        session._executing_tool_epochs["revoked-worker"] = 1
+
+        def reply(*args, **kwargs):
+            queue_prompt(get_logs_dir() / cid, "steer after reply", steer=True)
+            return iter(["First answer."])
+
+        with (
+            patch.object(session_step, "_stream", side_effect=reply),
+            patch.object(session_step, "prepare_execution_environment"),
+            patch.object(session_step, "trigger_hook", return_value=[]),
+            patch.object(
+                session_step,
+                "prepare_messages",
+                return_value=[Message("user", "start")],
+            ),
+            patch.object(session_step, "_try_auto_name_and_notify"),
+            patch.object(session_step, "set_workspace_cwd"),
+            patch.object(
+                session_step, "_start_step_thread", return_value=True
+            ) as start,
+            patch("gptme.llm.models.set_default_model"),
+            patch("gptme.model_attestation.record_runtime_selection"),
+        ):
+            session_step.step(cid, session, "mock/model", tmp_path, step_seq=2)
+        assert start.call_count == 1
+        assert start.call_args.kwargs["step_seq"] == 3
+        assert not drain_steer_prompts(get_logs_dir() / cid)
+        history = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
+        assert history[-1]["content"] == "steer after reply"
+
+    def test_missing_conversation(self, client: FlaskClient):
+        response = client.post(
+            "/api/v2/conversations/not-a-real-conversation/steer",
+            json={"content": "hello"},
+        )
+        assert response.status_code == 404
+
+    def test_invalid_conversation_id(self, client: FlaskClient):
+        response = client.post(
+            "/api/v2/conversations/../steer", json={"content": "hello"}
+        )
+        assert response.status_code == 400
+
+    @pytest.mark.parametrize("current_epoch", [False, True])
+    def test_executing_tool_must_own_epoch(
+        self, conv, client: FlaskClient, current_epoch
+    ):
+        from gptme.dirs import get_logs_dir
+        from gptme.prompt_queue import drain_steer_prompts
+
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        session._executing_tools.add("worker")
+        session._executing_tool_branches["worker"] = "main"
+        session._executing_tool_epochs["worker"] = session.step_seq - int(
+            not current_epoch
+        )
+        response = client.post(
+            f"/api/v2/conversations/{conv['conversation_id']}/steer",
+            json={"content": "hello"},
+        )
+        assert response.status_code == (200 if current_epoch else 409)
+        prompts = drain_steer_prompts(get_logs_dir() / conv["conversation_id"])
+        assert bool(prompts) == current_epoch
+
+
 # --- Cross-conversation ownership tests ---
 
 
@@ -1075,6 +1185,53 @@ class TestInterruptEndpoint:
         assert response.status_code == 200
         assert session.generating is False
         assert len(session.pending_tools) == 0
+
+    def test_idle_acp_sibling_does_not_block_steering(self, conv, client: FlaskClient):
+        cid = conv["conversation_id"]
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        session.use_acp = True
+        sibling = SessionManager.create_session(cid)
+        sibling.generating = True
+        sibling.generating_branch = "main"
+        response = client.post(
+            f"/api/v2/conversations/{cid}/steer", json={"content": "change course"}
+        )
+        assert response.status_code == 200
+
+    def test_interrupt_persists_steer_before_unlocking(self, conv, client: FlaskClient):
+        """A replacement step must not load a snapshot before steer preservation."""
+        from contextlib import contextmanager
+
+        from gptme.dirs import get_logs_dir
+        from gptme.logmanager import LogManager
+        from gptme.prompt_queue import queue_prompt
+
+        cid = conv["conversation_id"]
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        session.generating = True
+        queue_prompt(get_logs_dir() / cid, "keep this steer", steer=True)
+        real_lock = SessionManager.conversation_lock
+        released = []
+
+        @contextmanager
+        def observe_unlock(conversation_id):
+            with real_lock(conversation_id):
+                yield
+                if conversation_id == cid and not session.generating:
+                    log = LogManager.load(cid, lock=False).log.messages
+                    released.append(any(m.content == "keep this steer" for m in log))
+
+        with patch.object(
+            SessionManager, "conversation_lock", side_effect=observe_unlock
+        ):
+            response = client.post(
+                f"/api/v2/conversations/{cid}/interrupt",
+                json={"session_id": session.id},
+            )
+        assert response.status_code == 200
+        assert released and all(released)
 
     @pytest.mark.parametrize("generating", [False, True])
     def test_interrupt_cancels_pending_elicitations(
