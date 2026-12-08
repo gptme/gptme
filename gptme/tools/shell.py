@@ -2420,6 +2420,8 @@ class ShellSession:
 
     def close(self, *, process_group: bool = True) -> None:
         with self._lifecycle_lock:
+            if self._closed:
+                return
             self._closed = True
             self._close_process(process_group=process_group)
 
@@ -2440,11 +2442,27 @@ class ShellSession:
         # Terminate the process
         self._terminate_process(process_group=process_group)
 
-        # Close stdout/stderr AFTER process is terminated to prevent broken pipes
-        if self.process.stdout:
-            self.process.stdout.close()
-        if self.process.stderr:
-            self.process.stderr.close()
+        # Disowned descendants may still write to these pipes after Bash exits.
+        # Drain without retaining output until EOF, rather than delivering
+        # SIGPIPE/BrokenPipeError to a job normal worker cleanup must preserve.
+        if not process_group and not _is_windows:
+
+            def drain(stream: IO[bytes]) -> None:
+                try:
+                    while stream.read(65536):
+                        pass
+                finally:
+                    stream.close()
+
+            for stream in (self.process.stdout, self.process.stderr):
+                if stream is not None:
+                    threading.Thread(target=drain, args=(stream,), daemon=True).start()
+        else:
+            # Close after termination so active descendants cannot race cleanup.
+            if self.process.stdout:
+                self.process.stdout.close()
+            if self.process.stderr:
+                self.process.stderr.close()
 
     def restart(self):
         if getattr(self, "_closed", False):
@@ -2517,7 +2535,16 @@ def _finish_worker_shell(shell: ShellSession) -> None:
 
     def finish() -> None:
         try:
-            returncode, stdout, stderr = shell.run("builtin wait", output=False)
+            # Explicit PIDs retain failure statuses; bare `wait` always returns 0.
+            pids = [str(int(pid)) for pid in str(running).split()]
+            wait_command = (
+                "__gptme_job_status=0; "
+                + " ".join(
+                    f"builtin wait {pid} || __gptme_job_status=$?;" for pid in pids
+                )
+                + ' (exit "$__gptme_job_status")'
+            )
+            returncode, stdout, stderr = shell.run(wait_command, output=False)
             process.finish(returncode if returncode is not None else -1)
             complete_background_job(job, stdout, stderr)
         except Exception as exc:

@@ -215,8 +215,9 @@ def test_non_shell_failure_keeps_successful_shell_state(
 
 @pytest.mark.slow
 @pytest.mark.parametrize("disown", [False, True])
+@pytest.mark.parametrize("redirect", [False, True])
 def test_plain_background_job_survives_worker_exit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disown: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disown: bool, redirect: bool
 ) -> None:
     import threading
     import time
@@ -232,7 +233,12 @@ def test_plain_background_job_survives_worker_exit(
         with independent_shell_context():
             start_workspace_context(tmp_path, tmp_path)
             shell = get_shell()
-            command = "(sleep 0.6; echo survived > result) > job.log 2>&1 &"
+            command = (
+                "(sleep 0.6; echo progress; echo warning >&2; echo survived > result)"
+            )
+            if redirect:
+                command += " > job.log 2>&1"
+            command += " &"
             if disown:
                 command += " disown"
             assert shell.run(command)[0] == 0
@@ -244,6 +250,39 @@ def test_plain_background_job_survives_worker_exit(
         while shell.process.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
         assert shell.process.poll() is not None
+        for thread in set(threading.enumerate()) - before:
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+
+    try:
+        contextvars.Context().run(run)
+    finally:
+        reset_background_jobs()
+
+
+@pytest.mark.slow
+def test_transferred_background_failure_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from gptme.tools.shell import (
+        independent_shell_context,
+        list_background_jobs,
+        reset_background_jobs,
+    )
+    from gptme.util.workspace import start_workspace_context
+
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+
+    def run() -> None:
+        before = set(threading.enumerate())
+        with independent_shell_context():
+            start_workspace_context(tmp_path, tmp_path)
+            assert get_shell().run("(sleep 0.6; exit 7) &")[0] == 0
+        job = list_background_jobs()[-1]
+        assert job.process.wait(timeout=5) == 7
         for thread in set(threading.enumerate()) - before:
             thread.join(timeout=5)
             assert not thread.is_alive()
