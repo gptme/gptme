@@ -1547,6 +1547,20 @@ def _add_provider_to_doc(
         providers.append(provider_table)
 
 
+def mcp_explicitly_disabled() -> bool:
+    """Whether a user layer or operator runtime defaults explicitly disable MCP."""
+    runtime_doc = _load_runtime_config_doc()
+    docs = [runtime_doc] if runtime_doc is not None else []
+    docs.extend(
+        _load_config_doc(str(path)) for path in get_user_config_paths() if path.exists()
+    )
+    return any(
+        isinstance(mcp := doc.get("mcp"), MutableMapping)
+        and mcp.get("enabled") is False
+        for doc in docs
+    )
+
+
 def add_mcp_server(server: dict[str, Any], *, enable: bool) -> Path:
     """Append an ``[[mcp.servers]]`` entry to the user config.toml.
 

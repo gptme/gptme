@@ -8,6 +8,7 @@ import ipaddress
 import json
 import logging
 import re
+import shlex
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import SplitResult, urlsplit
@@ -22,6 +23,44 @@ _CREDENTIAL_HEADER = re.compile(
     r"auth|cookie|token|key|secret|password|credential|^host$|^proxy-",
     re.IGNORECASE,
 )
+
+
+def package_command(
+    package: dict[str, Any], *, require_version: bool = False
+) -> tuple[str, list[str]]:
+    """Build an allowlisted runner command, pinned to the package's version.
+
+    Discovery can describe older entries without a version, but installation
+    must require one. The server listing's version is not a package version.
+    """
+    registry_type = package.get("registryType", "")
+    runtime = {"npm": "npx", "pypi": "uvx"}.get(str(registry_type))
+    if runtime is None:
+        raise ValueError("Only npm and pypi packages are supported")
+    hint = package.get("runtimeHint")
+    if hint and hint != runtime:
+        raise ValueError(f"Unsupported runtimeHint; expected {runtime!r}")
+    identifier = package.get("identifier", "")
+    pattern = (
+        r"(?:@[a-zA-Z0-9_.-]+/)?[a-zA-Z0-9_][a-zA-Z0-9._-]*"
+        if registry_type == "npm"
+        else r"[a-zA-Z0-9][a-zA-Z0-9._-]*"
+    )
+    if not isinstance(identifier, str) or not re.fullmatch(pattern, identifier):
+        raise ValueError("Invalid package identifier")
+    version = package.get("version")
+    if version is not None:
+        version_pattern = (
+            r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?"
+            if registry_type == "npm"
+            else r"[0-9][a-zA-Z0-9.!+_-]*"
+        )
+        if not isinstance(version, str) or not re.fullmatch(version_pattern, version):
+            raise ValueError("Package needs an exact version, not a tag or range")
+        identifier += ("@" if registry_type == "npm" else "==") + version
+    elif require_version:
+        raise ValueError("Package has no version to pin; configure it by hand")
+    return runtime, [identifier]
 
 
 def is_registry_url_override(name: str, override: dict[str, Any]) -> bool:
@@ -382,7 +421,7 @@ class MCPRegistry:
                 # Extract package information (for installation)
                 packages = server_data.get("packages", [])
                 command = ""
-                args = []
+                args: list[str] = []
                 server_url = ""
                 server_transport = ""
                 server_headers: dict[str, str] = {}
@@ -395,19 +434,18 @@ class MCPRegistry:
                     # Use the first stdio package if available
                     stdio_pkg = select_package(packages)
 
-                    pkg_id = stdio_pkg.get("identifier", "")
                     registry_type = stdio_pkg.get("registryType", "")
-                    runtime_hint = stdio_pkg.get("runtimeHint", "")
-
-                    # Build command and install instructions
-                    if registry_type == "npm":
-                        command = runtime_hint or "npx"
-                        args = [pkg_id]
-                        install_command = f"npm install -g {pkg_id}"
-                    elif registry_type == "pypi":
-                        command = runtime_hint or "uvx"
-                        args = [pkg_id]
-                        install_command = f"pip install {pkg_id}"
+                    # Registry metadata must not choose an arbitrary executable.
+                    try:
+                        command, args = package_command(stdio_pkg)
+                    except ValueError as exc:
+                        logger.warning("Cannot run package for %s: %s", name, exc)
+                    if command:
+                        pinned_id = shlex.quote(args[0])
+                        if registry_type == "npm":
+                            install_command = f"npm install -g {pinned_id}"
+                        elif registry_type == "pypi":
+                            install_command = f"pip install {pinned_id}"
 
                     # Add package arguments if needed
                     pkg_args = stdio_pkg.get("packageArguments", [])
