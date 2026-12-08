@@ -1,0 +1,179 @@
+"""Mounted A2A discovery uses explicit proxy trust, not forwarded origins."""
+
+import pytest
+from flask import Flask
+
+from gptme.server.a2a_proxy import endpoint_url
+
+PREFIX = "/api/v1/instances/agent_123-ABC"
+ORIGIN = "https://local.example:8443"
+
+
+@pytest.fixture
+def app(monkeypatch: pytest.MonkeyPatch) -> Flask:
+    monkeypatch.delenv("GPTME_TRUST_PROXY_HEADERS", raising=False)
+    return Flask(__name__)
+
+
+@pytest.mark.parametrize("trust", [None, "", "0", "false", "no", "on", "enabled"])
+@pytest.mark.parametrize("prefix", [PREFIX, "https://evil.example/", "/../evil"])
+def test_untrusted_prefix_ignored(
+    app: Flask, monkeypatch: pytest.MonkeyPatch, trust: str | None, prefix: str
+) -> None:
+    if trust is not None:
+        monkeypatch.setenv("GPTME_TRUST_PROXY_HEADERS", trust)
+    with app.test_request_context(
+        "/.well-known/agent-card.json",
+        base_url=ORIGIN,
+        headers={"X-Forwarded-Prefix": prefix},
+    ):
+        assert endpoint_url() == ORIGIN + "/api/a2a"
+
+
+@pytest.mark.parametrize("trust", ["1", "true", "yes", "TRUE", "Yes"])
+def test_trusted_cloud_prefix(
+    app: Flask, monkeypatch: pytest.MonkeyPatch, trust: str
+) -> None:
+    monkeypatch.setenv("GPTME_TRUST_PROXY_HEADERS", trust)
+    with app.test_request_context(
+        "/.well-known/agent-card.json",
+        base_url=ORIGIN,
+        headers={
+            "X-Forwarded-Prefix": PREFIX,
+            "X-Forwarded-Host": "evil.example",
+            "X-Forwarded-Proto": "http",
+            "Forwarded": "host=evil.example;proto=http",
+        },
+    ):
+        assert endpoint_url() == ORIGIN + PREFIX + "/api/a2a"
+
+
+@pytest.mark.parametrize("trust", [False, True])
+def test_missing_prefix_preserves_local_behavior(
+    app: Flask, monkeypatch: pytest.MonkeyPatch, trust: bool
+) -> None:
+    if trust:
+        monkeypatch.setenv("GPTME_TRUST_PROXY_HEADERS", "true")
+    with app.test_request_context("/", base_url=ORIGIN):
+        assert endpoint_url() == ORIGIN + "/api/a2a"
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "",
+        "/api/v1/instances/",
+        "/api/v1/instances/a/b",
+        "/api/v1/instances/a/",
+        "/api/v1/instances/.",
+        "/api/v1/instances/..",
+        "/api/v1/instances/a.b",
+        "/api/v1/instances/a%2Fb",
+        "/api/v1/instances/%252e%252e",
+        "/api/v1/instances/a,b",
+        PREFIX + "," + PREFIX,
+        PREFIX + "?q=1",
+        PREFIX + "#fragment",
+        PREFIX + "\\evil",
+        PREFIX + "\x00",
+        PREFIX + "\t",
+        PREFIX + "\r\nInjected: yes",
+        PREFIX + "\x7f",
+        PREFIX + " ",
+        " " + PREFIX,
+        "/api/v1/instances/á",
+        "api/v1/instances/a",
+        "//evil.example/api/v1/instances/a",
+        "https://evil.example/api/v1/instances/a",
+        "/other/a",
+    ],
+)
+def test_invalid_trusted_prefix_fails_closed(
+    app: Flask, monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    monkeypatch.setenv("GPTME_TRUST_PROXY_HEADERS", "true")
+    # Raw WSGI input also exercises controls rejected by Flask's header builder.
+    with (
+        app.test_request_context(
+            "/", base_url=ORIGIN, environ_overrides={"HTTP_X_FORWARDED_PREFIX": prefix}
+        ),
+        pytest.raises(ValueError, match="prefix"),
+    ):
+        endpoint_url()
+
+
+@pytest.mark.parametrize("mount", ["/mounted", "/nested/app.v1~", PREFIX])
+@pytest.mark.parametrize("trust", [False, True])
+def test_wsgi_script_root_respected(
+    app: Flask, monkeypatch: pytest.MonkeyPatch, mount: str, trust: bool
+) -> None:
+    if trust:
+        monkeypatch.setenv("GPTME_TRUST_PROXY_HEADERS", "yes")
+    with app.test_request_context(
+        "/", base_url=ORIGIN, environ_overrides={"SCRIPT_NAME": mount}
+    ):
+        assert endpoint_url() == ORIGIN + mount + "/api/a2a"
+
+
+def test_script_root_and_same_forwarded_prefix_not_doubled(
+    app: Flask, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_TRUST_PROXY_HEADERS", "1")
+    with app.test_request_context(
+        "/",
+        base_url=ORIGIN,
+        headers={"X-Forwarded-Prefix": PREFIX},
+        environ_overrides={"SCRIPT_NAME": PREFIX},
+    ):
+        assert endpoint_url() == ORIGIN + PREFIX + "/api/a2a"
+
+
+def test_conflicting_mount_sources_fail_closed(
+    app: Flask, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_TRUST_PROXY_HEADERS", "1")
+    with (
+        app.test_request_context(
+            "/",
+            base_url=ORIGIN,
+            headers={"X-Forwarded-Prefix": PREFIX},
+            environ_overrides={"SCRIPT_NAME": "/other"},
+        ),
+        pytest.raises(ValueError, match="prefix"),
+    ):
+        endpoint_url()
+
+
+@pytest.mark.parametrize(
+    "mount",
+    [
+        "relative",
+        "//evil",
+        "/a/../b",
+        "/a/./b",
+        "/a//b",
+        "/a%2fb",
+        "/a?b",
+        "/a#b",
+        "/a\\b",
+        "/a\x00",
+    ],
+)
+def test_invalid_wsgi_script_root_fails_closed(app: Flask, mount: str) -> None:
+    with (
+        app.test_request_context(
+            "/", base_url=ORIGIN, environ_overrides={"SCRIPT_NAME": mount}
+        ),
+        pytest.raises(ValueError, match="prefix"),
+    ):
+        endpoint_url()
+
+
+def test_untrusted_prefix_does_not_override_wsgi_mount(app: Flask) -> None:
+    with app.test_request_context(
+        "/",
+        base_url=ORIGIN,
+        headers={"X-Forwarded-Prefix": "/../evil"},
+        environ_overrides={"SCRIPT_NAME": "/mounted"},
+    ):
+        assert endpoint_url() == ORIGIN + "/mounted/api/a2a"

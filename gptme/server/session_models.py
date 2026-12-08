@@ -639,6 +639,10 @@ class SessionManager:
             session.append_event(event)
             session.touch()
             session.event_flag.set()
+        if event.get("type") == "step_complete":
+            from .a2a_peers import on_step_complete
+
+            on_step_complete(conversation_id)
 
     @classmethod
     def conversation_pending_call_cleanup(cls, conversation_id: str) -> bool:

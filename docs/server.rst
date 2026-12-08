@@ -26,6 +26,45 @@ frontend process or CORS configuration is required.
 
 For more CLI options, see the :doc:`CLI reference <cli/gptme-server>`.
 
+A2A behind an authenticated proxy
+---------------------------------
+
+The Agent2Agent card is at ``/.well-known/agent-card.json`` and JSON-RPC
+``SendMessage`` / ``GetTask`` at ``/api/a2a``. Local callers retain the normal
+server bearer authentication. Peer headers do not authenticate a caller.
+
+For an isolated ingress that authenticates peers, overwrites their headers,
+and prevents direct access to the server, operators may explicitly enable:
+
+* ``GPTME_TRUST_PROXY_HEADERS=true``: use ``X-Forwarded-Prefix`` for card
+  discovery. It must match ``/api/v1/instances/<id>`` with one ASCII
+  alphanumeric/underscore/hyphen ID segment. Invalid or conflicting mounts
+  return HTTP 400. Genuine WSGI ``SCRIPT_NAME`` mounts work independently.
+  This does not enable forwarded-host or forwarded-protocol trust.
+* ``GPTME_A2A_TRUST_PEER_HEADERS=true``: trust the proxy's
+  ``X-A2A-Peer-Grant-Id`` (1–128 ASCII alphanumeric/underscore/hyphen
+  characters). A peer can read/resume only its own tasks; requests without a
+  peer grant remain instance-owner requests. The proxy must strip peer
+  identity headers from owner requests and overwrite them on peer requests.
+* ``GPTME_A2A_MAX_ACTIVE_TASKS_PER_GRANT``: positive integer, default ``1``.
+  A SQLite ledger in the logs root atomically reserves capacity before work
+  starts. Timeout/disconnect, tool approval and continued background work do
+  not release capacity. A terminal resume reacquires a slot. Completion is
+  reconciled from the worker's terminal event, not an idle HTTP connection.
+
+Both trust switches default off. Never enable peer-header trust on a server
+reachable outside the authenticating proxy. This is not a replacement for
+network isolation, proxy authentication, scopes or grant revocation. Peer work
+uses the instance's existing execution permissions and budget.
+
+Keep the logs root and ``a2a-reservations.sqlite3`` on durable local storage.
+Active reservations survive restart and fail closed when worker completion is
+unknown; creating a viewer session is not completion evidence. Operators must
+verify a stopped task before explicitly repairing its retained reservation;
+there is no automatic TTL release. Missing/corrupt ownership records deny peer
+access rather than exposing another task. This change does not enable any
+platform peer grants or alter egress policy.
+
 .. _server-preview-guidance:
 
 Teaching agents about app previews

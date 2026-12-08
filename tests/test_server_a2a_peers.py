@@ -1,0 +1,385 @@
+"""Peer ingress uses real task logs and durable admission, never billable work."""
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import pytest
+
+from gptme.message import Message
+from gptme.server import a2a_api as api
+from gptme.server.session_models import (
+    PendingToolContinuation,
+    SessionManager,
+    ToolExecution,
+)
+from gptme.tools import ToolUse
+
+
+def send(text="hello", task_id=None):
+    message = {"role": "ROLE_USER", "parts": [{"text": text}]}
+    if task_id:
+        message["taskId"] = task_id
+    return {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "SendMessage",
+        "params": {"message": message},
+    }
+
+
+def get(task_id):
+    return {"jsonrpc": "2.0", "id": 2, "method": "GetTask", "params": {"id": task_id}}
+
+
+def headers(grant):
+    return {"X-A2A-Peer-Grant-Id": grant, "X-A2A-Peer-Label": "test peer"}
+
+
+@pytest.fixture
+def peers(client, monkeypatch, tmp_path):
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+    monkeypatch.setenv("GPTME_A2A_TRUST_PEER_HEADERS", "true")
+    monkeypatch.setenv("GPTME_A2A_MAX_ACTIVE_TASKS_PER_GRANT", "1")
+    monkeypatch.setenv("GPTME_A2A_BLOCKING_TIMEOUT", "0")
+    monkeypatch.setattr(api, "get_prompt", lambda **kw: [Message("system", "test")])
+    monkeypatch.setattr(api, "_resolve_model", lambda config: "openai/gpt-4o-mini")
+    starts = []
+
+    def start(**kw):
+        starts.append(kw["conversation_id"])
+        kw["session"].generating = True
+        return True
+
+    monkeypatch.setattr(api, "_start_step_thread", start)
+    yield client, starts, tmp_path
+    for task_id in starts:
+        SessionManager.remove_all_sessions_for_conversation(task_id)
+
+
+def test_peer_ownership_and_resume_denial(peers):
+    client, starts, root = peers
+    task = client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()[
+        "result"
+    ]["task"]
+    marker = json.loads((root / task["id"] / api.A2A_ORIGIN_MARKER).read_text())
+    assert marker["peer_grant_id"] == "grant-a"
+    before = (root / task["id"] / "conversation.jsonl").read_bytes()
+    for payload in (get(task["id"]), send("forbidden", task["id"])):
+        denied = client.post(
+            "/api/a2a", json=payload, headers=headers("grant-b")
+        ).get_json()
+        assert denied["error"]["code"] == api.A2A_TASK_NOT_FOUND
+    assert (root / task["id"] / "conversation.jsonl").read_bytes() == before
+    assert len(starts) == 1
+    assert (
+        "result"
+        in client.post(
+            "/api/a2a", json=get(task["id"]), headers=headers("grant-a")
+        ).get_json()
+    )
+    assert "result" in client.post("/api/a2a", json=get(task["id"])).get_json()  # owner
+
+
+def test_timeout_keeps_slot_and_other_grant_is_independent(peers):
+    client, starts, _ = peers
+    first = client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()
+    assert first["result"]["task"]["status"]["state"] == "TASK_STATE_WORKING"
+    refused = client.post(
+        "/api/a2a", json=send(), headers=headers("grant-a")
+    ).get_json()
+    assert refused["error"]["data"][0]["reason"] == "PEER_TASK_LIMIT"
+    assert (
+        "result"
+        in client.post("/api/a2a", json=send(), headers=headers("grant-b")).get_json()
+    )
+    assert len(starts) == 2
+
+
+def test_peer_cap_is_atomic(peers):
+    client, starts, _ = peers
+    app = client.application
+    barrier = Barrier(2)
+
+    def request():
+        with app.test_client() as other:
+            barrier.wait(timeout=5)
+            return other.post(
+                "/api/a2a", json=send(), headers=headers("grant-a")
+            ).get_json()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: request(), range(2)))
+    assert sum("result" in item for item in results) == 1
+    assert len(starts) == 1
+
+
+def test_pending_approval_retains_slot_then_terminal_releases(peers):
+    from gptme.logmanager import LogManager
+    from gptme.server.a2a_reservations import PeerTaskStore
+
+    client, starts, root = peers
+    task = client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()[
+        "result"
+    ]["task"]
+    task_id = task["id"]
+    session = SessionManager.get_sessions_for_conversation(task_id)[0]
+    session.generating = False
+    session.pending_tools["approval"] = ToolExecution(
+        "approval", ToolUse("shell", [], "pwd")
+    )
+    SessionManager.add_event(task_id, {"type": "step_complete"})
+    assert PeerTaskStore(root).is_active(task_id)
+    session.pending_tools.clear()
+    manager = LogManager.load(task_id, lock=False)
+    manager.append(Message("assistant", "done"))
+    manager.write()
+    SessionManager.add_event(task_id, {"type": "step_complete"})
+    assert not PeerTaskStore(root).is_active(task_id)
+    assert (
+        "result"
+        in client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()
+    )
+    # Terminal resume must reacquire, and cannot bypass the other task's slot.
+    refused = client.post(
+        "/api/a2a", json=send("resume", task_id), headers=headers("grant-a")
+    ).get_json()
+    assert refused["error"]["data"][0]["reason"] == "PEER_TASK_LIMIT"
+    assert len(starts) == 2
+
+
+def test_restart_unknown_task_stays_reserved(peers):
+    from gptme.server.a2a_reservations import PeerTaskStore
+
+    client, _, root = peers
+    task = client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()[
+        "result"
+    ]["task"]
+    SessionManager.remove_all_sessions_for_conversation(task["id"])
+    assert PeerTaskStore(root).is_active(task["id"])
+    fetched = client.post(
+        "/api/a2a", json=get(task["id"]), headers=headers("grant-a")
+    ).get_json()
+    assert fetched["result"]["task"]["status"]["state"] == "TASK_STATE_WORKING"
+    refused = client.post(
+        "/api/a2a", json=send(), headers=headers("grant-a")
+    ).get_json()
+    assert "error" in refused
+
+
+def test_failed_start_releases_slot(peers, monkeypatch):
+    from gptme.server.a2a_reservations import PeerTaskStore
+
+    client, _, root = peers
+    monkeypatch.setattr(
+        api,
+        "_start_step_thread",
+        lambda **kw: (_ for _ in ()).throw(RuntimeError("failed start")),
+    )
+    assert (
+        "error"
+        in client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()
+    )
+    for marker in root.glob("*/a2a_origin.json"):
+        assert not PeerTaskStore(root).is_active(marker.parent.name)
+
+
+def test_peer_headers_are_opt_in(peers, monkeypatch):
+    client, _, root = peers
+    monkeypatch.delenv("GPTME_A2A_TRUST_PEER_HEADERS")
+    task = client.post("/api/a2a", json=send(), headers=headers("spoofed")).get_json()[
+        "result"
+    ]["task"]
+    marker = json.loads((root / task["id"] / api.A2A_ORIGIN_MARKER).read_text())
+    assert marker.get("peer_grant_id") is None
+
+
+def test_active_followup_reuses_slot_without_second_worker(peers):
+    client, starts, _ = peers
+    task = client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()[
+        "result"
+    ]["task"]
+    response = client.post(
+        "/api/a2a", json=send("followup", task["id"]), headers=headers("grant-a")
+    ).get_json()
+    assert "result" in response
+    assert len(starts) == 1
+
+
+def test_owner_task_is_not_reachable_by_peer(peers):
+    client, _, _ = peers
+    task = client.post("/api/a2a", json=send()).get_json()["result"]["task"]
+    assert (
+        "error"
+        in client.post(
+            "/api/a2a", json=get(task["id"]), headers=headers("grant-a")
+        ).get_json()
+    )
+
+
+def test_missing_or_corrupt_peer_ledger_fails_closed(peers):
+    client, _, root = peers
+    task = client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()[
+        "result"
+    ]["task"]
+    (root / "a2a-reservations.sqlite3").unlink()
+    for payload in (get(task["id"]), send("resume", task["id"])):
+        assert (
+            "error"
+            in client.post(
+                "/api/a2a", json=payload, headers=headers("grant-a")
+            ).get_json()
+        )
+
+
+def test_invalid_peer_identity_is_not_an_owner_fallback(peers):
+    client, starts, _ = peers
+    response = client.post(
+        "/api/a2a", json=send(), headers=headers("bad, grant")
+    ).get_json()
+    assert "error" in response
+    assert not starts
+
+
+def test_mounted_card_integration(peers, monkeypatch):
+    client, _, _ = peers
+    monkeypatch.setenv("GPTME_TRUST_PROXY_HEADERS", "true")
+    response = client.get(
+        "/.well-known/agent-card.json",
+        base_url="https://fleet.test",
+        headers={"X-Forwarded-Prefix": "/api/v1/instances/instance-1"},
+    )
+    assert (
+        response.get_json()["supportedInterfaces"][0]["url"]
+        == "https://fleet.test/api/v1/instances/instance-1/api/a2a"
+    )
+    bad = client.get(
+        "/.well-known/agent-card.json",
+        headers={"X-Forwarded-Prefix": "//attacker.test"},
+    )
+    assert bad.status_code == 400
+
+
+def test_pending_continuation_does_not_free_slot(peers):
+    from gptme.server.a2a_reservations import PeerTaskStore
+
+    client, _, root = peers
+    task = client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()[
+        "result"
+    ]["task"]
+    session = SessionManager.get_sessions_for_conversation(task["id"])[0]
+    session.generating = False
+    SessionManager._pending_continuations[task["id"]]["main"] = PendingToolContinuation(
+        session, "openai/gpt-4o-mini", root, "main", session.step_seq
+    )
+    try:
+        SessionManager.add_event(task["id"], {"type": "step_complete"})
+        assert PeerTaskStore(root).is_active(task["id"])
+    finally:
+        SessionManager._pending_continuations.pop(task["id"], None)
+
+
+def test_terminal_resume_reacquires_and_completed_restart_stays_terminal(peers):
+    from gptme.logmanager import LogManager
+    from gptme.server.a2a_reservations import PeerTaskStore
+
+    client, starts, root = peers
+    task = client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()[
+        "result"
+    ]["task"]
+    task_id = task["id"]
+    session = SessionManager.get_sessions_for_conversation(task_id)[0]
+    session.generating = False
+    manager = LogManager.load(task_id, lock=False)
+    manager.append(Message("assistant", "done"))
+    manager.write()
+    SessionManager.add_event(task_id, {"type": "step_complete"})
+    assert not PeerTaskStore(root).is_active(task_id)
+    SessionManager.remove_all_sessions_for_conversation(task_id)
+    fetched = client.post(
+        "/api/a2a", json=get(task_id), headers=headers("grant-a")
+    ).get_json()
+    assert fetched["result"]["task"]["status"]["state"] == "TASK_STATE_COMPLETED"
+    assert (
+        "result"
+        in client.post(
+            "/api/a2a", json=send("again", task_id), headers=headers("grant-a")
+        ).get_json()
+    )
+    assert PeerTaskStore(root).is_active(task_id)
+    assert len(starts) == 2
+
+
+def test_restart_cannot_be_bypassed_by_unrelated_ui_session(peers):
+    client, starts, _ = peers
+    task = client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()[
+        "result"
+    ]["task"]
+    task_id = task["id"]
+    SessionManager.remove_all_sessions_for_conversation(task_id)
+    SessionManager.create_session(task_id)
+    denied = client.post(
+        "/api/a2a", json=send("resume", task_id), headers=headers("grant-a")
+    ).get_json()
+    assert denied["error"]["data"][0]["reason"] == "TASK_BUSY"
+    assert len(starts) == 1
+
+
+def test_contended_completion_reconciles_on_get(peers):
+    from threading import Event, Thread
+
+    from gptme.server.a2a_reservations import PeerTaskStore
+
+    client, _, root = peers
+    task = client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()[
+        "result"
+    ]["task"]
+    task_id = task["id"]
+    session = SessionManager.get_sessions_for_conversation(task_id)[0]
+    session.generating = False
+    ready, release = Event(), Event()
+
+    def hold():
+        with SessionManager.conversation_lock(task_id):
+            ready.set()
+            release.wait(5)
+
+    worker = Thread(target=hold)
+    worker.start()
+    try:
+        assert ready.wait(5)
+        SessionManager.add_event(task_id, {"type": "step_complete"})
+        assert PeerTaskStore(root).is_active(task_id)
+    finally:
+        release.set()
+        worker.join(5)
+    client.post("/api/a2a", json=get(task_id), headers=headers("grant-a"))
+    assert not PeerTaskStore(root).is_active(task_id)
+
+
+def test_timeout_never_fabricates_terminal_evidence(peers):
+    from gptme.server import a2a_peers
+    from gptme.server.a2a_reservations import PeerTaskStore
+
+    client, _, root = peers
+    task = client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()[
+        "result"
+    ]["task"]
+    task_id = task["id"]
+    assert task_id not in a2a_peers._completions
+    session = SessionManager.get_sessions_for_conversation(task_id)[0]
+    # The stale-session sweep can clear this flag without proving a worker
+    # stopped. No real completion was published, so capacity must stay held.
+    session.generating = False
+    client.post("/api/a2a", json=get(task_id), headers=headers("grant-a"))
+    assert PeerTaskStore(root).is_active(task_id)
+    assert (
+        "error"
+        in client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()
+    )
+    assert (
+        "error"
+        in client.post(
+            "/api/a2a", json=send("resume", task_id), headers=headers("grant-a")
+        ).get_json()
+    )

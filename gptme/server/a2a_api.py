@@ -6,6 +6,7 @@ import os
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,8 @@ from ..logmanager import LogManager
 from ..message import Message
 from ..prompts import get_prompt
 from ..tools import get_toolchain
+from . import a2a_peers
+from .a2a_proxy import endpoint_url
 from .api_v2_common import (
     _default_conversation_tools,
     _tools_unset,
@@ -122,7 +125,7 @@ def _rpc_error(request_id: Any, error: A2AError, status: int = 200) -> flask.Res
 
 
 def _a2a_endpoint_url() -> str:
-    return request.host_url.rstrip("/") + A2A_RPC_PATH
+    return endpoint_url()
 
 
 def _agent_card() -> dict[str, Any]:
@@ -189,7 +192,10 @@ def agent_card() -> flask.Response:
     `agent-card.json` is the A2A 1.0 well-known URI. `agent.json` is kept as a
     cheap legacy alias because early A2A docs and local planning notes used it.
     """
-    return _json_response(_agent_card())
+    try:
+        return _json_response(_agent_card())
+    except ValueError:
+        return _json_response({"error": "Invalid trusted mount prefix"}, status=400)
 
 
 def _request_jsonrpc() -> dict[str, Any] | A2AError:
@@ -350,12 +356,14 @@ def _write_origin_marker(task_id: str) -> None:
             json.dumps(
                 {
                     "a2a_origin": True,
+                    "peer_grant_id": a2a_peers.request_peer(),
                     "ts": datetime.now(tz=timezone.utc).isoformat(),
                 }
             )
         )
     except OSError:
         logger.exception("Failed to write A2A origin marker for %s", task_id)
+        raise
 
 
 def _require_a2a_origin(task_id: str) -> None:
@@ -365,7 +373,15 @@ def _require_a2a_origin(task_id: str) -> None:
     resumable through ``/api/a2a``. A2A clients should only reach the tasks they
     created, so a missing marker surfaces as TASK_NOT_FOUND.
     """
-    if not _origin_marker_path(task_id).exists():
+    peer = a2a_peers.request_peer()
+    try:
+        owner = a2a_peers.task_owner(task_id)
+    except (OSError, ValueError):
+        owner = None
+        allowed = False
+    else:
+        allowed = peer is None or peer == owner
+    if not allowed:
         raise A2AError(
             A2A_TASK_NOT_FOUND,
             "Task not found",
@@ -417,7 +433,8 @@ def _clear_failure_sentinel(task_id: str) -> None:
         logger.exception("Failed to clear A2A failure sentinel for %s", task_id)
 
 
-def _run_task_blocking(task_id: str, session: ConversationSession) -> None:
+def _start_task(task_id: str, session: ConversationSession) -> int:
+    """Start a turn while admission is still serialized; return its event cursor."""
     logdir = get_logs_dir() / task_id
     chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
     model = _resolve_model(chat_config)
@@ -451,6 +468,17 @@ def _run_task_blocking(task_id: str, session: ConversationSession) -> None:
             metadata={"taskId": task_id},
         )
 
+    return initial_event_count
+
+
+def _run_task_blocking(
+    task_id: str,
+    session: ConversationSession,
+    *,
+    initial_event_count: int | None = None,
+) -> None:
+    if initial_event_count is None:
+        initial_event_count = _start_task(task_id, session)
     timeout = float(os.environ.get("GPTME_A2A_BLOCKING_TIMEOUT", "120"))
     deadline = time.monotonic() + timeout
     event_index = initial_event_count
@@ -571,7 +599,13 @@ def _task_from_conversation(
     )
 
     failure = _read_failure_sentinel(task_id)
-    if latest_session and latest_session.generating:
+    owner = a2a_peers.task_owner(task_id)
+    if owner is not None:
+        a2a_peers.reconcile_completion(task_id)
+    if owner is not None and a2a_peers.task_active(task_id):
+        # Includes approval waits and unknown workers after server restart.
+        state = "TASK_STATE_WORKING"
+    elif latest_session and latest_session.generating:
         state = "TASK_STATE_WORKING"
     elif latest_session and latest_session.last_error:
         state = "TASK_STATE_FAILED"
@@ -660,40 +694,70 @@ def _handle_send_message(params: dict[str, Any]) -> dict[str, Any]:
     if task_id and context_id and task_id != context_id:
         raise A2AError(JSONRPC_INVALID_PARAMS, "Invalid parameters")
 
+    resume = bool(task_id)
     if task_id:
         _validate_task_id(task_id)
-        if not (get_logs_dir() / task_id).exists():
-            raise A2AError(
-                A2A_TASK_NOT_FOUND,
-                "Task not found",
-                reason="TASK_NOT_FOUND",
-                metadata={"taskId": task_id},
-            )
-        # Fence resume to A2A-created conversations: reject before appending so a
-        # non-A2A conversation is never mutated via the agent endpoint.
-        _require_a2a_origin(task_id)
-        session = _append_task_message(task_id, user_text)
-
-        # Resuming a task clears any prior failure sentinel: the new message
-        # triggers a fresh run, so the old failure no longer reflects state.
-        _clear_failure_sentinel(task_id)
-
-        # Guard: don't spawn a second step thread if the session is already
-        # generating — the new message is appended and the existing thread
-        # will process it or the client can poll with GetTask.
-        sessions = SessionManager.get_sessions_for_conversation(task_id)
-        latest_session = max(sessions, key=lambda s: s.last_activity, default=session)
-        if latest_session.generating:
-            logger.info(
-                "Task %s is already generating; returning current state",
-                task_id,
-            )
-            return {"task": _task_from_conversation(task_id)}
     else:
         task_id = _new_task_id()
-        session = _create_task_conversation(task_id, user_text)
+    # Serialize admission through thread start, not the HTTP wait. Completion
+    # takes this same lock, so it cannot free a freshly reacquired reservation.
+    if resume:
+        _require_a2a_origin(task_id)
+        owner = a2a_peers.task_owner(task_id)
+    else:
+        owner = a2a_peers.request_peer()
+    admission_lock = (
+        SessionManager.conversation_lock(task_id)
+        if owner is not None
+        else nullcontext()
+    )
+    with admission_lock:
+        if owner is not None:
+            a2a_peers.reconcile_completion(task_id)
+        was_active = owner is not None and a2a_peers.task_active(task_id)
+        sessions = SessionManager.get_sessions_for_conversation(task_id)
+        if was_active and (
+            not a2a_peers.known_worker(task_id)
+            or not SessionManager._conversation_busy(task_id, sessions)
+            and not SessionManager._pending_continuations.get(task_id)
+        ):
+            raise A2AError(
+                JSONRPC_INTERNAL_ERROR,
+                "Task completion is unknown after restart",
+                reason="TASK_BUSY",
+            )
+        if owner is not None and not a2a_peers.reserve(
+            task_id, owner, reuse_active=was_active
+        ):
+            raise A2AError(
+                JSONRPC_INTERNAL_ERROR,
+                "Peer active-task limit reached",
+                reason="PEER_TASK_LIMIT",
+            )
+        try:
+            session = (
+                _append_task_message(task_id, user_text)
+                if resume
+                else _create_task_conversation(task_id, user_text)
+            )
+            if resume:
+                _clear_failure_sentinel(task_id)
+                sessions = SessionManager.get_sessions_for_conversation(task_id)
+                if any(s.generating for s in sessions):
+                    return {"task": _task_from_conversation(task_id)}
+            if owner is not None:
+                a2a_peers.register_worker(task_id, session)
+            event_cursor = _start_task(task_id, session)
+        except Exception:
+            # Never free an existing task's retained approval/unknown slot just
+            # because this new HTTP attempt was refused or failed.
+            if owner is not None and not was_active:
+                a2a_peers.release_failed_start(task_id, owner)
+            raise
 
-    _run_task_blocking(task_id, session)
+    _run_task_blocking(task_id, session, initial_event_count=event_cursor)
+    # Only the actual step_complete publisher can establish terminal evidence.
+    # Returning here can mean HTTP timeout while a worker is still running.
     return {"task": _task_from_conversation(task_id)}
 
 
