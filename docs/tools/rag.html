@@ -865,7 +865,9 @@ prompts) into text files and indexes them with gptme-rag.</p>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>n</strong> – Maximum number of recent conversations to index (default: 100).</p></li>
 <li><p><strong>output_dir</strong> – Directory to write exported conversation files.
-Defaults to a temporary directory managed by gptme-rag.</p></li>
+Defaults to a temporary directory managed by gptme-rag.
+Existing files without a gptme export marker are preserved,
+including legacy exports; use a new directory to regenerate them.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
