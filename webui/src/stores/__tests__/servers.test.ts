@@ -13,6 +13,7 @@ import {
   getConnectedServers,
   disconnectServer,
   removeServer,
+  updateServer,
   serverRegistry$,
 } from '../servers';
 
@@ -428,6 +429,27 @@ describe('implicit Local preset', () => {
 
     expect(server).toMatchObject({ id: 'local', authToken: null, isPreset: false });
     expect(getConnectedServers()).toEqual([server]);
+  });
+
+  it('keeps a token-bearing Local visible when Settings clears its token', () => {
+    mockIsEmbeddedMode = true;
+    serverRegistry$.servers[0].authToken.set('secret');
+    serverRegistry$.servers[0].useAuthToken.set(true);
+    expect(getConnectedServers()).toHaveLength(1);
+
+    updateServer('local', { authToken: null, useAuthToken: false });
+
+    expect(serverRegistry$.get().servers[0]).toMatchObject({ authToken: null, isPreset: false });
+    expect(getConnectedServers()).toHaveLength(1);
+  });
+
+  it('leaves a still-implicit Local untouched by unrelated updates', () => {
+    mockIsEmbeddedMode = true;
+
+    updateServer('local', { lastUsedAt: 5 });
+
+    expect(serverRegistry$.get().servers[0].isPreset).toBe(true);
+    expect(getConnectedServers()).toEqual([]);
   });
 
   it.each([undefined, { authToken: null, useAuthToken: false }])(

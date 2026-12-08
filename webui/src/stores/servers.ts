@@ -468,7 +468,13 @@ export function updateServer(
   }
 
   const current = registry.servers[idx];
-  serverRegistry$.servers[idx].set({ ...current, ...updates });
+  const next = { ...current, ...updates };
+  // A listed Local that an edit would turn implicit (e.g. clearing its token) was
+  // chosen by the user, so keep it listed instead of hiding it again.
+  if (!isImplicitLocalServer(current) && isImplicitLocalServer(next)) {
+    next.isPreset = false;
+  }
+  serverRegistry$.servers[idx].set(next);
 }
 
 export function removeServer(id: string): void {
