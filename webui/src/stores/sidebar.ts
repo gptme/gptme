@@ -48,8 +48,53 @@ export const retainStepGroupView = (conversationId: string) => {
   };
 };
 
+/**
+ * A single tool block (tool-use / tool output) currently shown in the "step" panel.
+ * The text is a snapshot taken when the block was opened.
+ */
+export interface SelectedToolBlock {
+  conversationId: string;
+  /** Absolute log index of the message containing the block, when known */
+  messageIndex?: number;
+  /** Position of the block among the tool blocks of that message */
+  blockIndex: number;
+  /** The fence langtag, e.g. `shell`, `result`, `tool-call read` */
+  lang: string;
+  text: string;
+}
+export const selectedToolBlock$ = observable<SelectedToolBlock | null>(null);
+
+/** CSS class marking the tool block that is currently shown in the side panel. */
+export const TOOL_BLOCK_SELECTED_CLASS = 'tool-block-selected';
+
+/** Highlight state lives in the DOM (blocks are rendered outside React); keep it in sync. */
+export const syncToolBlockHighlight = (selectedEl?: Element | null) => {
+  if (typeof document === 'undefined') return;
+  const active =
+    !!selectedToolBlock$.peek() &&
+    rightSidebarVisible$.peek() &&
+    rightSidebarActiveTab$.peek() === 'step';
+  document.querySelectorAll(`.${TOOL_BLOCK_SELECTED_CLASS}`).forEach((el) => {
+    if (!active || el !== selectedEl) el.classList.remove(TOOL_BLOCK_SELECTED_CLASS);
+  });
+  if (active && selectedEl) selectedEl.classList.add(TOOL_BLOCK_SELECTED_CLASS);
+};
+selectedToolBlock$.onChange(() => syncToolBlockHighlight());
+rightSidebarVisible$.onChange(() => syncToolBlockHighlight());
+rightSidebarActiveTab$.onChange(() => syncToolBlockHighlight());
+
+/** Open one tool block in the right panel instead of expanding it inside the transcript. */
+export const openToolBlockInPanel = (block: SelectedToolBlock, el?: Element | null) => {
+  selectedStep$.set(null);
+  selectedToolBlock$.set(block);
+  rightSidebarVisible$.set(true);
+  rightSidebarActiveTab$.set('step');
+  syncToolBlockHighlight(el);
+};
+
 /** Open a step group in the right panel instead of expanding it inside the transcript. */
 export const openStepInPanel = (conversationId: string, groupId: number) => {
+  selectedToolBlock$.set(null);
   selectedStep$.set({ conversationId, groupId });
   rightSidebarVisible$.set(true);
   rightSidebarActiveTab$.set('step');

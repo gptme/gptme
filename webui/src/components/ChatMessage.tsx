@@ -17,6 +17,7 @@ import { ObservableHint, type Observable } from '@legendapp/state';
 import { Computed, Memo, useObservable, useObserveEffect } from '@legendapp/state/react';
 import * as smd from '@/utils/smd';
 import { customRenderer, type CustomRenderer } from '@/utils/markdownRenderer';
+import { attachToolBlockPanelOpener } from '@/utils/toolBlockPanel';
 import { processNestedCodeBlocks } from '@/utils/markdownUtils';
 import { renderNativeToolCalls } from '@/utils/nativeToolCalls';
 import {
@@ -252,6 +253,11 @@ interface Props {
   hideAvatar?: boolean;
   /** Indent this message under the preceding step (tool result within an expanded turn group) */
   isToolResult?: boolean;
+  /**
+   * Keep tool blocks expanding inline. Set where the message is already shown in the side
+   * panel, so opening a block there doesn't replace the panel's own content.
+   */
+  inlineToolBlocks?: boolean;
 }
 
 const ChatMessageComponent: FC<Props> = ({
@@ -274,6 +280,7 @@ const ChatMessageComponent: FC<Props> = ({
   messageIndex,
   hideAvatar,
   isToolResult,
+  inlineToolBlocks,
 }) => {
   const { getClient, connectionConfig } = useApi();
   const { getCreditPurchaseUrl } = useEmbeddedContext();
@@ -290,6 +297,9 @@ const ChatMessageComponent: FC<Props> = ({
   const editAutoFocus$ = useObservable(true);
 
   const contentRef = useRef<HTMLDivElement | null>(null);
+  // The click listener below is attached once per content node; read current props via a ref.
+  const toolBlockCtx = useRef({ conversationId, messageIndex, inlineToolBlocks });
+  toolBlockCtx.current = { conversationId, messageIndex, inlineToolBlocks };
   const renderer$ = useObservable<CustomRenderer | null>(null);
   const parser$ = useObservable<smd.Parser | null>(null);
 
@@ -300,6 +310,7 @@ const ChatMessageComponent: FC<Props> = ({
     (node: HTMLDivElement | null) => {
       contentRef.current = node;
       if (!node) return;
+      attachToolBlockPanelOpener(node, () => toolBlockCtx.current);
 
       const renderer = customRenderer(node, false, true, settings.blocksDefaultOpen);
       renderer$.set(ObservableHint.opaque(renderer));

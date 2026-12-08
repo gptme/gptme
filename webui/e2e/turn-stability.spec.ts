@@ -336,6 +336,79 @@ async function renderDisclosureTurn(
   await settle(page);
 }
 
+// A plain click on a tool block opens it in the right panel (bottom sheet on
+// mobile) instead of inlining it, so the transcript's scroll height must not
+// change at all (gptme/gptme#5740). Modifier-click keeps the inline toggle.
+for (const viewport of [
+  { name: 'desktop', width: 1280, height: 800 },
+  { name: 'narrow', width: 390, height: 844 },
+]) {
+  test(`tool block opens in the side panel without growing the transcript (${viewport.name})`, async ({
+    page,
+  }, testInfo) => {
+    await openTurn(page, true);
+    const previousViewport = await page
+      .locator('[data-testid="message-scroll-viewport"]')
+      .elementHandle();
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    if (viewport.width < 768) {
+      // Crossing MainLayout's breakpoint remounts the conversation; wait for
+      // the demo log to be restored before injecting the fixture.
+      await expect.poll(() => previousViewport!.evaluate((el) => el.isConnected)).toBe(false);
+      await expect
+        .poll(() =>
+          page.evaluate(async (id) => {
+            const { conversations$ } = await import('/src/stores/conversations.ts');
+            const { getDemoMessages } = await import('/src/democonversations.ts');
+            return (
+              JSON.stringify(conversations$.get(id).data.log.peek()) ===
+              JSON.stringify(getDemoMessages(id))
+            );
+          }, conversationId)
+        )
+        .toBe(true);
+    }
+    await renderDisclosureTurn(page, 'large');
+    await page.getByRole('button', { name: /2 steps/ }).click({ modifiers: ['Shift'] });
+    await expect(page.locator('[data-message-index]')).toHaveCount(6);
+    await settle(page);
+
+    const block = page.locator('[data-message-index="2"] details.tool-block').first();
+    const summary = block.locator('> summary');
+    await summary.scrollIntoViewIfNeeded();
+    await settle(page);
+    const before = await readDisclosureMetrics(page);
+    const anchorBefore = (await summary.boundingBox())!.y;
+
+    const opened = await disclosureStep(page, 'tool-block-panel', () => summary.click());
+    // The transcript is untouched: nothing opened, no height change at any frame.
+    await expect(block).not.toHaveAttribute('open', '');
+    expect(opened.openOutputs).toBe(before.openOutputs);
+    expect(opened.scrollHeight).toBe(before.scrollHeight);
+    expect(opened.peakScrollHeight).toBeLessThanOrEqual(before.scrollHeight);
+    expect(opened.virtualExtent).toBe(before.virtualExtent);
+
+    // The whole output is reachable in the panel, and the row is highlighted.
+    const panel = page.getByTestId('step-panel');
+    await expect(panel).toBeVisible();
+    await expect(panel).toContainText('Tool output');
+    await expect(panel).toContainText('line 0:');
+    await expect(block).toHaveClass(/tool-block-selected/);
+    if (viewport.width < 768) {
+      await expect(page.getByTestId('step-bottom-sheet')).toBeVisible();
+    }
+    await page.screenshot({ path: testInfo.outputPath(`tool-block-panel-${viewport.name}.png`) });
+
+    // Modifier-click keeps the inline toggle (and the bounded pane from #5023).
+    if (viewport.width >= 768) {
+      await summary.click({ modifiers: ['Shift'] });
+      await expect(block).toHaveAttribute('open', '');
+      await summary.click({ modifiers: ['Shift'] });
+      await expect(block).not.toHaveAttribute('open', '');
+    }
+  });
+}
+
 test('step panel follows either split pane and preserves the remaining pane on navigation', async ({
   page,
 }, testInfo) => {
@@ -467,12 +540,16 @@ async function runDisclosureSequence(page: Page): Promise<DisclosureStage[]> {
   const summary = page.locator('[data-message-index="2"] details > summary').first();
   await summary.scrollIntoViewIfNeeded();
   const anchorBefore = (await summary.boundingBox())!.y;
-  stages.push(await disclosureStep(page, 'output-open', () => summary.click()));
+  stages.push(
+    await disclosureStep(page, 'output-open', () => summary.click({ modifiers: ['Shift'] }))
+  );
   const anchorAfter = (await summary.boundingBox())!.y;
   expect(Math.abs(anchorAfter - anchorBefore), 'opened summary must stay put').toBeLessThanOrEqual(
     2
   );
-  stages.push(await disclosureStep(page, 'output-closed', () => summary.click()));
+  stages.push(
+    await disclosureStep(page, 'output-closed', () => summary.click({ modifiers: ['Shift'] }))
+  );
   stages.push(await disclosureStep(page, 'group-collapsed', () => group.click()));
   return stages;
 }
@@ -586,7 +663,7 @@ for (const viewport of [
     const group = page.getByRole('button', { name: /2 steps/ });
     await group.click({ modifiers: ['Shift'] });
     const summary = page.locator('[data-message-index="2"] details > summary').first();
-    await summary.click();
+    await summary.click({ modifiers: ['Shift'] });
     const pane = page.locator('[data-message-index="2"] details[open] pre').first();
     const pane$ = await pane.evaluate(
       (pre, lastLine) => ({
@@ -601,7 +678,7 @@ for (const viewport of [
 
     // Negative control: unbound the pane (as before #5023) and auto-expand
     // every output. The same oracle must report both regressions.
-    await summary.click();
+    await summary.click({ modifiers: ['Shift'] });
     await group.click();
     await settle(page);
     const unboundedStyle = await page.addStyleTag({
@@ -665,7 +742,9 @@ test('rendered result preview stays inside a bounded pane', async ({ page }, tes
   await expect(summary).toBeVisible();
   await settle(page);
   const closed = await readDisclosureMetrics(page);
-  const opened = await disclosureStep(page, 'output-open', () => summary.click());
+  const opened = await disclosureStep(page, 'output-open', () =>
+    summary.click({ modifiers: ['Shift'] })
+  );
   const previewTab = page.locator('[data-message-index="1"]').getByRole('button', {
     name: /Preview/,
   });
