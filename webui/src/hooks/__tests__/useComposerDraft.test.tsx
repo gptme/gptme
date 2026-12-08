@@ -155,6 +155,73 @@ describe('delivered composer drafts', () => {
     expect(replacement.result.current[0]).toBe('');
   });
 
+  it('clears an unedited loaded sibling after the sender retypes the submitted text', () => {
+    const sender = renderHook(() => useComposerDraft('loaded-sibling'));
+    act(() => sender.result.current[1]('original'));
+    const sibling = renderHook(() => useComposerDraft('loaded-sibling'));
+    act(() => sender.result.current[1]('changed'));
+    act(() => sender.result.current[1]('original'));
+
+    act(() => sender.result.current[2]('original'));
+    act(() => sender.result.current[1](''));
+
+    expect(sender.result.current[0]).toBe('');
+    expect(sibling.result.current[0]).toBe('');
+    expect(localStorage.getItem('loaded-sibling')).toBeNull();
+    const replacement = renderHook(() => useComposerDraft('loaded-sibling'));
+    expect(replacement.result.current[0]).toBe('');
+  });
+
+  it('preserves a loaded copy of another independently authored identical sibling draft', () => {
+    const sender = renderHook(() => useComposerDraft('three-panes'));
+    const sibling = renderHook(() => useComposerDraft('three-panes'));
+    act(() => sibling.result.current[1]('original'));
+    const loadedSibling = renderHook(() => useComposerDraft('three-panes'));
+    act(() => sender.result.current[1]('original'));
+
+    act(() => sender.result.current[2]('original'));
+    act(() => sender.result.current[1](''));
+
+    expect(sender.result.current[0]).toBe('');
+    expect(sibling.result.current[0]).toBe('original');
+    expect(loadedSibling.result.current[0]).toBe('original');
+    expect(localStorage.getItem('three-panes')).toBe('original');
+  });
+
+  it('preserves a replacement loaded from a newer identical edit by the sender', () => {
+    const sender = renderHook(() => useComposerDraft('newer-loaded-edit'));
+    act(() => sender.result.current[1]('original'));
+    const clearSubmitted = sender.result.current[2];
+    act(() => sender.result.current[1]('different'));
+    act(() => sender.result.current[1]('original'));
+    sender.unmount();
+    const replacement = renderHook(() => useComposerDraft('newer-loaded-edit'));
+
+    act(() => expect(clearSubmitted('original')).toBe(false));
+
+    expect(replacement.result.current[0]).toBe('original');
+    expect(localStorage.getItem('newer-loaded-edit')).toBe('original');
+  });
+
+  it('removes a preserved replacement draft when its author deletes it after delivery', () => {
+    const sender = renderHook(() => useComposerDraft('deleted-replacement'));
+    act(() => sender.result.current[1]('original'));
+    const clearSubmitted = sender.result.current[2];
+    sender.unmount();
+    const replacement = renderHook(() => useComposerDraft('deleted-replacement'));
+    act(() => replacement.result.current[1]('new idea'));
+
+    act(() => clearSubmitted('original'));
+    expect(replacement.result.current[0]).toBe('new idea');
+    expect(localStorage.getItem('deleted-replacement')).toBe('new idea');
+    act(() => replacement.result.current[1](''));
+
+    expect(localStorage.getItem('deleted-replacement')).toBeNull();
+    replacement.unmount();
+    const remount = renderHook(() => useComposerDraft('deleted-replacement'));
+    expect(remount.result.current[0]).toBe('');
+  });
+
   it('does not resurrect a delivered draft after temporary registry loss', () => {
     const { result, rerender } = renderHook(
       ({ key }: { key: string | null }) => useComposerDraft(key, 'same-server-and-conversation'),

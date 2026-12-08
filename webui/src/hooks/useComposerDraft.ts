@@ -14,6 +14,8 @@ const readDraft = (key: string | null) =>
 const revisions = new Map<string, number>();
 // Storage may retain an older sibling's draft after the latest edit is delivered.
 const storedRevisions = new Map<string, number>();
+// Loaded copies keep the author of the saved draft, even after that author edits it.
+const storedAuthors = new Map<string, symbol | null>();
 const deliveredEvent = 'gptme-draft-delivered';
 
 /**
@@ -32,6 +34,7 @@ type DraftState = {
   memoryIdentity: string;
   text: string;
   revision: number;
+  author: symbol | null;
 };
 
 function nextDraft(
@@ -44,7 +47,7 @@ function nextDraft(
     // A null persistence key is not an identity shared by all unknown owners.
     return prev.memoryIdentity === memoryIdentity
       ? { ...prev, key: null }
-      : { key: null, owner: null, memoryIdentity, text: '', revision: 0 };
+      : { key: null, owner: null, memoryIdentity, text: '', revision: 0, author: null };
   }
   if (prev.owner === storageKey) {
     // Same owner returning (e.g. after a registry reload): its text is ours.
@@ -58,6 +61,7 @@ function nextDraft(
     memoryIdentity,
     text: readDraft(storageKey),
     revision: storedRevisions.get(storageKey) ?? 0,
+    author: storedAuthors.get(storageKey) ?? null,
   };
 }
 
@@ -81,7 +85,9 @@ export function useComposerDraft(
     memoryIdentity,
     text: readDraft(storageKey),
     revision: storageKey ? (storedRevisions.get(storageKey) ?? 0) : 0,
+    author: storageKey ? (storedAuthors.get(storageKey) ?? null) : null,
   }));
+  const author = useRef(Symbol('composer-draft-author'));
   let current = draft;
   if (draft.key !== storageKey || draft.memoryIdentity !== memoryIdentity) {
     // Adjust state during render, not in an effect, so no render or effect
@@ -100,6 +106,7 @@ export function useComposerDraft(
     if (draft.text) {
       localStorage.setItem(draft.key, draft.text);
       storedRevisions.set(draft.key, draft.revision);
+      storedAuthors.set(draft.key, draft.author);
     } else if (
       persisted.current.key === draft.key &&
       (revisions.get(draft.key) ?? 0) === persisted.current.revision &&
@@ -119,18 +126,28 @@ export function useComposerDraft(
   currentDraft.current = current;
   useEffect(() => {
     const onDelivered = (event: Event) => {
-      const { key, submitted, revision } = (
-        event as CustomEvent<{ key: string; submitted: string; revision: number }>
+      const { key, submitted, revision, author } = (
+        event as CustomEvent<{
+          key: string;
+          submitted: string;
+          revision: number;
+          author: symbol | null;
+        }>
       ).detail;
       const sibling = currentDraft.current;
-      if (sibling.owner === key && sibling.text && sibling.revision !== revision) {
+      const sameDraft =
+        sibling.revision === revision || (author !== null && sibling.author === author);
+      if (sibling.owner === key && sibling.text && (!sameDraft || sibling.text !== submitted)) {
         // Independently edited panes own separate drafts, even with identical text.
         // Retain a surviving draft in storage and invalidate the sender's removal effect.
         localStorage.setItem(key, sibling.text);
         storedRevisions.set(key, sibling.revision);
-        revisions.set(key, (revisions.get(key) ?? 0) + 1);
+        storedAuthors.set(key, sibling.author);
+        const savedRevision = (revisions.get(key) ?? 0) + 1;
+        revisions.set(key, savedRevision);
+        persisted.current = { key, text: sibling.text, revision: savedRevision };
       }
-      if (sibling.owner === key && sibling.text === submitted && sibling.revision === revision) {
+      if (sibling.owner === key && sibling.text === submitted && sameDraft) {
         // A second delivery can arrive before React commits this batched update.
         const cleared = { ...sibling, text: '' };
         currentDraft.current = cleared;
@@ -161,6 +178,7 @@ export function useComposerDraft(
         ...prev,
         text: typeof next === 'function' ? next(prev.text) : next,
         revision: editRevision,
+        author: author.current,
       }));
     },
     [revisionKey]
@@ -183,12 +201,17 @@ export function useComposerDraft(
       // Replacement composers still need delivery even if a sibling owns storage.
       window.dispatchEvent(
         new CustomEvent(deliveredEvent, {
-          detail: { key: revisionKey, submitted, revision: current.revision },
+          detail: {
+            key: revisionKey,
+            submitted,
+            revision: current.revision,
+            author: current.author,
+          },
         })
       );
       return true;
     },
-    [revisionKey, localRevision, current.revision]
+    [revisionKey, localRevision, current.revision, current.author]
   );
   return [current.text, setText, clearSubmitted];
 }
