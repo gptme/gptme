@@ -119,6 +119,22 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem('shared-owner')).toBeNull();
   });
 
+  it('clears a remounted submitted draft while preserving a later sibling edit', () => {
+    const sender = renderHook(() => useComposerDraft('shared-owner'));
+    act(() => sender.result.current[1]('original'));
+    const clearSubmitted = sender.result.current[2];
+    sender.unmount();
+    const replacement = renderHook(() => useComposerDraft('shared-owner'));
+    const sibling = renderHook(() => useComposerDraft('shared-owner'));
+    act(() => sibling.result.current[1]('new idea'));
+
+    act(() => expect(clearSubmitted('original')).toBe(true));
+
+    expect(replacement.result.current[0]).toBe('');
+    expect(sibling.result.current[0]).toBe('new idea');
+    expect(localStorage.getItem('shared-owner')).toBe('new idea');
+  });
+
   it('does not resurrect a delivered draft after temporary registry loss', () => {
     const { result, rerender } = renderHook(
       ({ key }: { key: string | null }) => useComposerDraft(key, 'same-server-and-conversation'),

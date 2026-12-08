@@ -173,9 +173,13 @@ export function useComposerDraft(
       if (!revisionKey) return true;
       // The retained owner also owns submissions made during registry loss.
       // A sibling's edit protects shared storage, but not our unchanged composer.
-      if ((storedRevisions.get(revisionKey) ?? 0) !== current.revision) return true;
-      if (readDraft(revisionKey) !== submitted) return true;
-      localStorage.removeItem(revisionKey);
+      if (
+        (storedRevisions.get(revisionKey) ?? 0) === current.revision &&
+        readDraft(revisionKey) === submitted
+      ) {
+        localStorage.removeItem(revisionKey);
+      }
+      // Replacement composers still need delivery even if a sibling owns storage.
       window.dispatchEvent(
         new CustomEvent(deliveredEvent, {
           detail: { key: revisionKey, submitted, revision: current.revision },
