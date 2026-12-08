@@ -460,3 +460,71 @@ def test_prompt_workspace_captures_non_utf8_user_agent_file(
         assert str(copy.resolve()) in restored
     finally:
         _loaded_agent_files_var.reset(token)
+
+
+@pytest.mark.parametrize("fail_on_fallback", [False, True])
+def test_prompt_workspace_unreadable_user_agent_file_keeps_other_instructions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_on_fallback: bool
+) -> None:
+    """An I/O error, including after a decode failure, must not abort startup."""
+    from gptme.prompts import _loaded_agent_files_var, prompt_workspace
+    from gptme.util.context_dedup import _content_hash
+
+    home = tmp_path / "home"
+    config_dir = home / ".config" / "gptme"
+    project = home / "proj"
+    config_dir.mkdir(parents=True)
+    project.mkdir()
+    user_agents = config_dir / "AGENTS.md"
+    user_agents.write_bytes(b"# broken \x81\n")
+    project_agents = project / "AGENTS.md"
+    project_rules = "# Project instructions survive\n"
+    project_agents.write_text(project_rules)
+
+    original_read_text = Path.read_text
+    reads: list[str | None] = []
+
+    def failing_read_text(path, encoding=None, errors=None, **kwargs):
+        if path == user_agents:
+            reads.append(errors)
+            if fail_on_fallback and errors is None:
+                raise UnicodeDecodeError("utf-8", b"\x81", 0, 1, "invalid byte")
+            raise PermissionError("user instruction file became unreadable")
+        return original_read_text(path, encoding=encoding, errors=errors, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", failing_read_text)
+    monkeypatch.setattr("gptme.prompts.workspace.Path.home", lambda: home)
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.config_path", str(config_dir / "config.toml")
+    )
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.get_config",
+        lambda: SimpleNamespace(user=SimpleNamespace(prompt=SimpleNamespace(files=[]))),
+    )
+
+    loaded: set[str] = set()
+    token = _loaded_agent_files_var.set(loaded)
+    try:
+        msgs = list(
+            prompt_workspace(
+                project,
+                include_user_context=True,
+                include_runtime_context=False,
+            )
+        )
+    finally:
+        _loaded_agent_files_var.reset(token)
+
+    assert reads == ([None, "backslashreplace"] if fail_on_fallback else [None])
+    instructions = [
+        msg for msg in msgs if (msg.metadata or {}).get("startup_agent_instructions")
+    ]
+    assert len(instructions) == 1
+    assert project_rules in instructions[0].content
+    assert instructions[0].metadata is not None
+    assert instructions[0].metadata["startup_agent_instructions"] == {
+        str(project_agents.resolve()): _content_hash(project_rules)
+    }
+    assert {item for item in loaded if item.startswith("ch:")} == {
+        f"ch:{_content_hash(project_rules)}"
+    }
