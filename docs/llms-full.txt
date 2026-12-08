@@ -21895,7 +21895,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 329,229 source lines · 472,701 test lines · generated 2026-12-08T06:30:24+00:00
+Profile: **monorepo** · 329,281 source lines · 473,062 test lines · generated 2026-12-08T07:22:25+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21911,7 +21911,7 @@ Counts exclude prose and configuration files.
 | 3,247 | `webui/src/utils/api.ts` | Web UI | 29 |
 | 2,968 | `gptme/tools/computer.py` | Tools | 4 |
 | 2,962 | `gptme/tools/subagent/api.py` | Tools | 35 |
-| 2,602 | `gptme/tools/shell_background.py` | Tools | 26 |
+| 2,602 | `gptme/tools/shell_background.py` | Tools | 25 |
 | 2,435 | `gptme/acp/agent.py` | Core | 11 |
 | 2,414 | `gptme/cli/doctor.py` | Core | 13 |
 | 2,356 | `gptme/logmanager/manager.py` | Core | 31 |
@@ -21921,7 +21921,7 @@ Counts exclude prose and configuration files.
 
 # Over threshold
 
-- **≥ 1,500 lines** (41): `gptme/tui/app.py` (5,925), `gptme/server/api_v2.py` (5,323), `gptme/tools/shell.py` (4,233), `gptme/server/session_step.py` (3,736), `gptme/llm/llm_openai.py` (3,508), `webui/src/utils/api.ts` (3,247), `gptme/tools/computer.py` (2,968), `gptme/tools/subagent/api.py` (2,962), `gptme/tools/shell_background.py` (2,602), `gptme/acp/agent.py` (2,435), `gptme/cli/doctor.py` (2,414), `gptme/logmanager/manager.py` (2,356), `gptme/tools/subagent/execution.py` (2,254), `gptme/llm/llm_anthropic.py` (2,239), `gptme/cli/util.py` (2,224), `gptme/cli/cmd_computer.py` (2,143), `webui/src/components/ChatInput.tsx` (1,993), `gptme/hooks/_credential_output.py` (1,985), `webui/src/utils/smd.js` (1,979), `webui/src/hooks/useConversation.ts` (1,978), `gptme/server/api_v2_sessions.py` (1,948), `gptme/tools/mcp_adapter.py` (1,921), `gptme/chat.py` (1,909), `gptme/cli/main.py` (1,906), `gptme/util/gh.py` (1,905), `gptme/tools/base.py` (1,862), `gptme/tools/autocompact/resume.py` (1,824), `gptme/config/user.py` (1,791), `gptme/codeblock.py` (1,744), `tauri/src-tauri/src/lib.rs` (1,671), `gptme/server/openapi_docs.py` (1,666), `gptme/hooks/workspace_agents.py` (1,641), `gptme/mcp/client.py` (1,612), `gptme/tools/_browser_playwright.py` (1,583), `gptme/tools/browser.py` (1,550), `gptme/tools/python.py` (1,547), `gptme/mcp/imports.py` (1,544), `gptme/util/review.py` (1,514), `gptme/llm/__init__.py` (1,507), `gptme/tools/complete.py` (1,504), `gptme/tools/gh.py` (1,504)
+- **≥ 1,500 lines** (41): `gptme/tui/app.py` (5,925), `gptme/server/api_v2.py` (5,323), `gptme/tools/shell.py` (4,233), `gptme/server/session_step.py` (3,736), `gptme/llm/llm_openai.py` (3,508), `webui/src/utils/api.ts` (3,247), `gptme/tools/computer.py` (2,968), `gptme/tools/subagent/api.py` (2,962), `gptme/tools/shell_background.py` (2,602), `gptme/acp/agent.py` (2,435), `gptme/cli/doctor.py` (2,414), `gptme/logmanager/manager.py` (2,356), `gptme/tools/subagent/execution.py` (2,254), `gptme/llm/llm_anthropic.py` (2,239), `gptme/cli/util.py` (2,224), `gptme/cli/cmd_computer.py` (2,143), `webui/src/components/ChatInput.tsx` (1,993), `gptme/hooks/_credential_output.py` (1,985), `webui/src/utils/smd.js` (1,979), `webui/src/hooks/useConversation.ts` (1,978), `gptme/server/api_v2_sessions.py` (1,948), `gptme/tools/mcp_adapter.py` (1,928), `gptme/chat.py` (1,909), `gptme/cli/main.py` (1,906), `gptme/util/gh.py` (1,905), `gptme/tools/base.py` (1,862), `gptme/tools/autocompact/resume.py` (1,824), `gptme/config/user.py` (1,791), `gptme/codeblock.py` (1,744), `tauri/src-tauri/src/lib.rs` (1,671), `gptme/server/openapi_docs.py` (1,666), `gptme/hooks/workspace_agents.py` (1,641), `gptme/mcp/client.py` (1,612), `gptme/tools/_browser_playwright.py` (1,583), `gptme/tools/browser.py` (1,550), `gptme/tools/python.py` (1,547), `gptme/mcp/imports.py` (1,544), `gptme/util/review.py` (1,514), `gptme/llm/__init__.py` (1,507), `gptme/tools/complete.py` (1,504), `gptme/tools/gh.py` (1,504)
 - **≥ 3,000 lines** (6): `gptme/tui/app.py` (5,925), `gptme/server/api_v2.py` (5,323), `gptme/tools/shell.py` (4,233), `gptme/server/session_step.py` (3,736), `gptme/llm/llm_openai.py` (3,508), `webui/src/utils/api.ts` (3,247)
 
 # Hotspots (size × churn)
@@ -21935,21 +21935,21 @@ Counts exclude prose and configuration files.
 | 24050 | 3,508 | 46 | `gptme/llm/llm_openai.py` |
 | 17785 | 3,247 | 29 | `webui/src/utils/api.ts` |
 | 17772 | 2,962 | 35 | `gptme/tools/subagent/api.py` |
-| 13520 | 2,602 | 26 | `gptme/tools/shell_background.py` |
 | 13328 | 2,356 | 31 | `gptme/logmanager/manager.py` |
+| 13268 | 2,602 | 25 | `gptme/tools/shell_background.py` |
 | 12774 | 1,948 | 42 | `gptme/server/api_v2_sessions.py` |
 | 12751 | 2,254 | 31 | `gptme/tools/subagent/execution.py` |
 | 12264 | 2,239 | 29 | `gptme/llm/llm_anthropic.py` |
 | 12074 | 1,909 | 39 | `gptme/chat.py` |
 | 10612 | 1,906 | 30 | `gptme/cli/main.py` |
-| 10165 | 1,921 | 27 | `gptme/tools/mcp_adapter.py` |
+| 10383 | 1,928 | 28 | `gptme/tools/mcp_adapter.py` |
 
 # By group
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 118,981 | 11,191 | 9% | 2026-12-08 |
-| Tools | 63,022 | 0 | 0% | 2026-12-08 |
+| Core | 119,019 | 11,191 | 9% | 2026-12-08 |
+| Tools | 63,036 | 0 | 0% | 2026-12-08 |
 | Web UI | 54,806 | 51,849 | 49% | 2026-12-08 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
 | Server | 26,319 | 0 | 0% | 2026-12-08 |
@@ -21959,7 +21959,7 @@ Counts exclude prose and configuration files.
 | site | 3,238 | 130 | 4% | 2026-12-01 |
 | docs | 475 | 0 | 0% | 2026-12-08 |
 | .github | 88 | 0 | 0% | 2026-12-08 |
-| Tests | 0 | 409,111 | 100% | 2026-12-08 |
+| Tests | 0 | 409,472 | 100% | 2026-12-08 |
 
 # Trend (weekly git samples)
 
@@ -21972,7 +21972,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | 1dd25befdf | 329,229 | 472,701 | `gptme/tui/app.py` (5,925) |
+| 2026-W50 | 8c72931f8e | 329,281 | 473,062 | `gptme/tui/app.py` (5,925) |
 
 
    :parser: myst_parser.parsers.docutils_
