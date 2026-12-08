@@ -18,6 +18,7 @@ from gptme.llm.llm_gptme import (
     INSTANCE_ID_HEADER,
     gptme_proxy_headers,
     is_gptme_proxy_url,
+    proxy_trace_id,
 )
 from gptme.message import Message
 
@@ -139,7 +140,7 @@ def test_openai_init_preserves_proxy_identity_with_trailing_slash(
         llm_openai.init("openai", get_config())
     base_url = init_client.call_args.kwargs["base_url"]
     assert gptme_proxy_headers(base_url) == {
-        CONVERSATION_ID_HEADER: conversation,
+        CONVERSATION_ID_HEADER: proxy_trace_id(conversation),
         INSTANCE_ID_HEADER: INSTANCE,
     }
     import openai
@@ -163,7 +164,9 @@ def test_unconfigured_or_non_messages_proxy_does_not_match(
 
 
 def test_server_conversation_id_sent_to_proxy(conversation: str) -> None:
-    assert gptme_proxy_headers(MANAGED_PROXY) == {CONVERSATION_ID_HEADER: conversation}
+    assert gptme_proxy_headers(MANAGED_PROXY) == {
+        CONVERSATION_ID_HEADER: proxy_trace_id(conversation)
+    }
 
 
 def test_in_cluster_proxy_gets_headers_on_instance(
@@ -172,7 +175,7 @@ def test_in_cluster_proxy_gets_headers_on_instance(
     assert gptme_proxy_headers(IN_CLUSTER_PROXY) == {}
     monkeypatch.setenv("GPTME_INSTANCE_ID", INSTANCE)
     assert gptme_proxy_headers(IN_CLUSTER_PROXY) == {
-        CONVERSATION_ID_HEADER: conversation,
+        CONVERSATION_ID_HEADER: proxy_trace_id(conversation),
         INSTANCE_ID_HEADER: INSTANCE,
     }
 
@@ -187,7 +190,9 @@ def test_cli_conversation_id_sent_to_proxy() -> None:
             headers = gptme_proxy_headers(MANAGED_PROXY)
     finally:
         current_conversation_id.reset(token)
-    assert headers == {CONVERSATION_ID_HEADER: "2026-12-07-cli-chat"}
+    assert headers == {CONVERSATION_ID_HEADER: proxy_trace_id("2026-12-07-cli-chat")}
+    # The user-chosen log dir name never leaves the machine.
+    assert "cli-chat" not in headers[CONVERSATION_ID_HEADER]
 
 
 def test_no_headers_without_identity() -> None:
@@ -206,7 +211,7 @@ def test_instance_id_sent_when_set(
 ) -> None:
     monkeypatch.setenv("GPTME_INSTANCE_ID", INSTANCE)
     assert gptme_proxy_headers(MANAGED_PROXY) == {
-        CONVERSATION_ID_HEADER: conversation,
+        CONVERSATION_ID_HEADER: proxy_trace_id(conversation),
         INSTANCE_ID_HEADER: INSTANCE,
     }
 
@@ -221,17 +226,17 @@ def test_never_sent_to_other_destinations(
     assert gptme_proxy_headers(url) == {}
 
 
-def test_non_ascii_conversation_id_is_percent_encoded() -> None:
+def test_non_ascii_conversation_id_becomes_ascii_trace_id() -> None:
     token = current_conversation_id.set("räksmörgås chat")
     try:
         value = gptme_proxy_headers(MANAGED_PROXY)[CONVERSATION_ID_HEADER]
     finally:
         current_conversation_id.reset(token)
-    assert value == "r%C3%A4ksm%C3%B6rg%C3%A5s chat"
+    assert value == proxy_trace_id("räksmörgås chat")
     value.encode("ascii")
 
 
-def test_percent_is_encoded_so_ids_stay_distinct() -> None:
+def test_lookalike_ids_stay_distinct() -> None:
     values = []
     for conv in ("a%C3%A4", "a\u00e4", "plain-ascii id_1.2"):
         token = current_conversation_id.set(conv)
@@ -239,7 +244,7 @@ def test_percent_is_encoded_so_ids_stay_distinct() -> None:
             values.append(gptme_proxy_headers(MANAGED_PROXY)[CONVERSATION_ID_HEADER])
         finally:
             current_conversation_id.reset(token)
-    assert values == ["a%25C3%25A4", "a%C3%A4", "plain-ascii id_1.2"]
+    assert len(set(values)) == 3
 
 
 def test_openai_extra_headers_only_for_proxy_client(
@@ -252,7 +257,7 @@ def test_openai_extra_headers_only_for_proxy_client(
     direct = openai.OpenAI(api_key="k", base_url="https://openrouter.ai/api/v1")
 
     proxied = llm_openai.extra_headers("openrouter", proxy)
-    assert proxied[CONVERSATION_ID_HEADER] == conversation
+    assert proxied[CONVERSATION_ID_HEADER] == proxy_trace_id(conversation)
 
     upstream = llm_openai.extra_headers("openrouter", direct)
     assert CONVERSATION_ID_HEADER not in upstream
@@ -408,7 +413,7 @@ def test_chat_and_stream_send_identity_only_to_proxy(
     proxied = wire(IN_CLUSTER_PROXY, monkeypatch)
     assert len(proxied) == 2  # chat + stream
     for request in proxied:
-        assert request.headers[CONVERSATION_ID_HEADER] == conversation
+        assert request.headers[CONVERSATION_ID_HEADER] == proxy_trace_id(conversation)
         assert request.headers[INSTANCE_ID_HEADER] == INSTANCE
 
     for destination in (
@@ -433,10 +438,17 @@ def test_anthropic_headers_merge_with_compaction_beta(conversation: str) -> None
     proxy = MagicMock(base_url=MANAGED_PROXY)
     headers = llm_anthropic._extra_headers_kwargs(msgs, proxy)["extra_headers"]
     assert headers["anthropic-beta"]
-    assert headers[CONVERSATION_ID_HEADER] == conversation
+    assert headers[CONVERSATION_ID_HEADER] == proxy_trace_id(conversation)
 
     direct = MagicMock(base_url="https://api.anthropic.com")
     assert llm_anthropic._extra_headers_kwargs(msgs, direct) == {
         "extra_headers": {"anthropic-beta": headers["anthropic-beta"]}
     }
     assert llm_anthropic._extra_headers_kwargs([], direct) == {}
+
+
+def test_trace_id_is_stable_opaque_uuid() -> None:
+    """Pinned: changing the namespace would split existing PostHog traces."""
+    assert proxy_trace_id("acme-merger-plan") == proxy_trace_id(" acme-merger-plan ")
+    assert proxy_trace_id("a") != proxy_trace_id("b")
+    assert proxy_trace_id("conv-123") == "a8bc1cc7-b814-53e1-aeda-07b20c328a33"
