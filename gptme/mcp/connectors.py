@@ -45,6 +45,7 @@ _RUNNER_CONTROL_ENV = re.compile(
     r"|python(?:path|home|startup|executable|userbase|platlibdir|inspect"
     r"|breakpoint|warnings|pycacheprefix|safepath|nousersite|caseok|frozen_modules|_.*)"
     r"|path|home|xdg_config_home|ssl_cert_file|ssl_cert_dir"
+    r"|comspec|pathext|userprofile|appdata|localappdata"
     r"|https?_proxy|all_proxy|no_proxy|node_options|node_path|node_extra_ca_certs",
     re.IGNORECASE,
 )

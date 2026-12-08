@@ -385,8 +385,9 @@ def test_load_remote_from_official_registry(
             unload_mcp_server(name)
 
 
-def test_load_refuses_unversioned_registry_package() -> None:
-    """`/mcp load` pins like `add`: an entry without a version never starts."""
+@pytest.mark.parametrize("include_remote", [False, True])
+def test_load_refuses_unversioned_registry_package(include_remote: bool) -> None:
+    """Refuse unpinned packages, without silently switching to a hybrid's remote."""
     from gptme.config import Config
     from gptme.mcp.client import MCPClient
     from gptme.tools.mcp_adapter import load_mcp_server
@@ -396,6 +397,7 @@ def test_load_refuses_unversioned_registry_package() -> None:
         patch("gptme.tools.mcp_adapter.get_config", return_value=Config()),
         patch("gptme.mcp.registry.requests.get") as get,
         patch.object(MCPClient, "_setup_stdio_connection") as stdio,
+        patch.object(MCPClient, "_setup_http_connection") as http,
     ):
         get.return_value.json.return_value = {
             "servers": [
@@ -415,11 +417,16 @@ def test_load_refuses_unversioned_registry_package() -> None:
                 }
             ]
         }
+        if include_remote:
+            get.return_value.json.return_value["servers"][0]["server"]["remotes"] = [
+                {"type": "sse", "url": "https://mcp.example.net/events"}
+            ]
         result = load_mcp_server(name)
 
     assert "was not loaded" in result
     assert "no version to pin" in result
     stdio.assert_not_called()
+    http.assert_not_called()
 
 
 @pytest.mark.parametrize("packages", [None, [], {}, "not a package list"])
