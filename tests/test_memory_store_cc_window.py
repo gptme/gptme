@@ -94,6 +94,24 @@ class TestLegacyIndexClaudeCodeWindow:
         assert "late-fact.md" in lines[len(header)]
         assert lines[len(header) + 1 :] == old
 
+    @pytest.mark.parametrize("title", [r"Escaped \[title\]", "Unmatched [title"])
+    def test_long_index_anchors_on_raw_title_fallback(
+        self, tmp_path: Path, title: str
+    ) -> None:
+        """Raw legacy titles still anchor inserts, but malformed prose does not."""
+        root = tmp_path / "mem"
+        header = ["# Persistent Memory", "", "- [unterminated note", ""]
+        old = [f"- [{title}](old-0.md) — old 0"]
+        old += [f"- [old-{i}](old-{i}.md) — old {i}" for i in range(1, 250)]
+        index = self._write_index(root, [*header, *old])
+
+        MemoryStore([MemoryRoot("explicit", root)]).save("late-fact", "Late")
+
+        lines = index.read_text().splitlines()
+        assert lines[: len(header)] == header
+        assert "late-fact.md" in lines[len(header)]
+        assert lines[len(header) + 1 :] == old
+
     def test_long_index_without_early_pointer_inserts_after_title(self, tmp_path):
         root = tmp_path / "mem"
         prose = [f"note line {i}" for i in range(260)]
