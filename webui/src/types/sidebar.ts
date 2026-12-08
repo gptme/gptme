@@ -7,4 +7,5 @@ export type RightSidebarPanelId =
   | 'functions'
   | 'tools'
   | 'browser'
-  | 'computer';
+  | 'computer'
+  | 'step';

@@ -271,3 +271,24 @@ export function buildStepRoles(
 
   return roles;
 }
+
+/**
+ * Invert a step-role map into `groupId -> absolute message indices` (ascending).
+ * Lets the side panel render exactly the messages a collapsed group hides,
+ * without re-deriving visibility rules from settings.
+ */
+export function groupMemberIndices(
+  roles: Iterable<[number, StepRole]> | Record<number, StepRole>
+): Record<number, number[]> {
+  const entries: [number, StepRole][] =
+    Array.isArray(roles) || roles instanceof Map
+      ? Array.from(roles as Iterable<[number, StepRole]>)
+      : Object.entries(roles).map(([k, v]) => [Number(k), v]);
+  const groups: Record<number, number[]> = {};
+  for (const [idx, role] of entries) {
+    if (role.type === 'response') continue;
+    (groups[role.groupId] ??= []).push(idx);
+  }
+  for (const members of Object.values(groups)) members.sort((a, b) => a - b);
+  return groups;
+}

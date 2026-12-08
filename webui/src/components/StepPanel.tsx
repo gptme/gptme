@@ -1,0 +1,85 @@
+import type { FC } from 'react';
+import { use$ } from '@legendapp/state/react';
+import { ListTree, X } from 'lucide-react';
+import { conversations$ } from '@/stores/conversations';
+import {
+  selectedStep$,
+  stepGroupMembers$,
+  rightSidebarActiveTab$,
+  rightSidebarVisible$,
+} from '@/stores/sidebar';
+import { Button } from '@/components/ui/button';
+import { ScrollArea } from '@/components/ui/scroll-area';
+import { ChatMessage } from './ChatMessage';
+
+interface Props {
+  conversationId: string;
+  serverId?: string;
+}
+
+/**
+ * Shows the messages of one collapsed step group in the right sidebar, so
+ * reviewing a long tool output doesn't grow (and scroll) the transcript.
+ */
+export const StepPanel: FC<Props> = ({ conversationId, serverId }) => {
+  const selected = use$(selectedStep$);
+  const members = use$(() =>
+    selected && selected.conversationId === conversationId
+      ? stepGroupMembers$[conversationId]?.[selected.groupId]?.get()
+      : undefined
+  );
+  const conversation = conversations$.get(conversationId);
+  const logOffset = use$(conversation?.logOffset) ?? 0;
+
+  const close = () => {
+    selectedStep$.set(null);
+    rightSidebarVisible$.set(false);
+    rightSidebarActiveTab$.set(null);
+  };
+
+  const header = (title: string) => (
+    <div className="flex items-center justify-between border-b px-3 py-2">
+      <h3 className="text-sm font-medium">{title}</h3>
+      <Button variant="ghost" size="icon" className="h-6 w-6" onClick={close} aria-label="Close">
+        <X className="h-4 w-4" />
+      </Button>
+    </div>
+  );
+
+  if (!members || members.length === 0 || !conversation) {
+    return (
+      <div className="flex h-full flex-col" data-testid="step-panel">
+        {header('Step Details')}
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-muted-foreground">
+          <ListTree className="h-8 w-8 opacity-40" />
+          <p className="text-sm">Select a step in the conversation to see its details here.</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full flex-col" data-testid="step-panel">
+      {header(`Step Details (${members.length} message${members.length !== 1 ? 's' : ''})`)}
+      <ScrollArea className="flex-1">
+        <div className="py-2">
+          {members.map((absIdx) => {
+            const message$ = conversation.data.log[absIdx - logOffset];
+            if (!message$) return null;
+            return (
+              <ChatMessage
+                key={absIdx}
+                message$={message$}
+                conversationId={conversationId}
+                serverId={serverId}
+                messageIndex={absIdx}
+                hideAvatar
+                isToolResult={message$.role.peek() === 'system'}
+              />
+            );
+          })}
+        </div>
+      </ScrollArea>
+    </div>
+  );
+};

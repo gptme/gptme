@@ -25,7 +25,7 @@ export const RightSidebar: FC<Props> = ({ conversationId: _conversationId }) => 
   return (
     <div className="flex h-full w-12 flex-col border-l bg-background p-1">
       <NavigationIcons
-        navItems={rightSidebarPanels}
+        navItems={rightSidebarPanels.filter((panel) => !panel.hidden)}
         activeTab={activeTab || ''}
         onTabSelect={handleTabSelect}
       />

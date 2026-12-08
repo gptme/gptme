@@ -242,7 +242,7 @@ test('multi-step turn has no blank frames or prompt jumps while tokens arrive', 
   await page.screenshot({ path: testInfo.outputPath('collapsed-turn.png') });
 
   // Expansion must retain both tool steps in log order and the final reply.
-  await page.getByRole('button', { name: /2 steps/ }).click();
+  await page.getByRole('button', { name: /2 steps/ }).click({ modifiers: ['Shift'] });
   await expect(page.locator('[data-message-index]')).toHaveCount(6);
   await expect(finalReply).toContainText('All clean.');
   // Each expanded row must carry its own text in log order: counting rows
@@ -561,7 +561,7 @@ for (const viewport of [
     await unboundedStyle.evaluate((el) => el.remove());
     await settle(page);
 
-    await page.getByRole('button', { name: /2 steps/ }).click();
+    await page.getByRole('button', { name: /2 steps/ }).click({ modifiers: ['Shift'] });
     await settle(page);
     const autoExpanded = await disclosureStep(page, 'group-expanded', () =>
       page.evaluate(() => {
@@ -608,7 +608,7 @@ test('rendered result preview stays inside a bounded pane', async ({ page }, tes
     },
     { id: conversationId, items }
   );
-  await page.getByRole('button', { name: /1 step/ }).click();
+  await page.getByRole('button', { name: /1 step/ }).click({ modifiers: ['Shift'] });
   const summary = page.locator('[data-message-index="1"] details > summary').first();
   await expect(summary).toBeVisible();
   await settle(page);

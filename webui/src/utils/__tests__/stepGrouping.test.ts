@@ -1,4 +1,4 @@
-import { buildStepRoles } from '../stepGrouping';
+import { buildStepRoles, groupMemberIndices } from '../stepGrouping';
 import type { Message } from '@/types/conversation';
 
 function msg(role: Message['role'], content = ''): Message {
@@ -530,5 +530,32 @@ describe('buildStepRoles', () => {
         expect(start.isToolOutput).toBeUndefined();
       }
     });
+  });
+});
+
+describe('groupMemberIndices', () => {
+  it('maps each group to its hidden absolute message indices, excluding the response', () => {
+    const roles = buildStepRoles(
+      [
+        msg('user', 'go'),
+        msg('assistant', '```shell\nls\n```'),
+        msg('system', 'Ran command: `ls`\n```stdout\na\n```'),
+        msg('assistant', '```save a.py\nx\n```'),
+        msg('system', 'Saved to a.py'),
+        msg('assistant', 'done'),
+      ],
+      () => false,
+      10
+    );
+    expect(groupMemberIndices(roles)).toEqual({ 11: [11, 12, 13, 14] });
+  });
+
+  it('accepts the plain-record form stored in the step-roles observable', () => {
+    const roles = buildStepRoles(
+      [msg('user', 'go'), msg('assistant', 'a'), msg('system', 'Saved x'), msg('assistant', 'b')],
+      () => false
+    );
+    const record = Object.fromEntries(roles);
+    expect(groupMemberIndices(record)).toEqual(groupMemberIndices(roles));
   });
 });

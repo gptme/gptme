@@ -11,7 +11,8 @@ import { CollapsedStepGroup } from './CollapsedStepGroup';
 import { useConversation } from '@/hooks/useConversation';
 import { BranchIndicator } from './BranchIndicator';
 import { computeForkPoints } from '@/utils/branchUtils';
-import { buildStepRoles, type StepRole } from '@/utils/stepGrouping';
+import { buildStepRoles, groupMemberIndices, type StepRole } from '@/utils/stepGrouping';
+import { openStepInPanel, selectedStep$, stepGroupMembers$ } from '@/stores/sidebar';
 import type { Message } from '@/types/conversation';
 
 import { InlineToolConfirmation } from './InlineToolConfirmation';
@@ -299,6 +300,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
 
     if (!messageCount) {
       stepRoles$.set({});
+      stepGroupMembers$[conversationId].set({});
       return;
     }
 
@@ -306,6 +308,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     const messages = conversation$?.data.log.peek() as Message[] | undefined;
     if (!messages?.length) {
       stepRoles$.set({});
+      stepGroupMembers$[conversationId].set({});
       return;
     }
 
@@ -324,11 +327,21 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // rows subscribe to stepRoles$[absoluteIndex] and only re-render on their key changing.
     if (!doGroupTurns) {
       stepRoles$.set({});
+      stepGroupMembers$[conversationId].set({});
       return;
     }
     const roles = buildStepRoles(messages as Message[], isHidden, logOffset);
     stepRoles$.set(Object.fromEntries(roles) as Record<number, StepRole>);
+    stepGroupMembers$[conversationId].set(groupMemberIndices(roles));
   });
+
+  // Drop this conversation's published group membership when the view goes away
+  useEffect(
+    () => () => {
+      stepGroupMembers$[conversationId].delete();
+    },
+    [conversationId]
+  );
 
   // Create a ref for the scroll container
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -338,6 +351,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const expandedGroups = use$(expandedGroups$);
   const logOffsetValue = use$(() => conversation$?.logOffset?.get() ?? 0);
   const stepRolesValue = use$(stepRoles$);
+  const selectedStepValue = use$(selectedStep$);
 
   // Virtualize only rows that can render content. Hidden messages otherwise
   // reserve their estimate until ResizeObserver measures a zero-height wrapper,
@@ -1190,6 +1204,11 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                   steps={stepRole.steps}
                   isExpanded={expandedGroups.has(stepRole.groupId)}
                   onToggle={() => toggleGroup(stepRole.groupId)}
+                  onOpenInPanel={() => openStepInPanel(conversationId, stepRole.groupId)}
+                  isSelected={
+                    selectedStepValue?.conversationId === conversationId &&
+                    selectedStepValue.groupId === stepRole.groupId
+                  }
                 />
               ) : null;
 

@@ -27,6 +27,18 @@ export const rightSidebarVisible$ = observable(true);
 export const rightSidebarCollapsed$ = observable(false);
 export const rightSidebarActiveTab$ = observable<RightSidebarPanelId | null>(null);
 
+/** The step group currently shown in the right-hand "step" panel. */
+export const selectedStep$ = observable<{ conversationId: string; groupId: number } | null>(null);
+/** Per-conversation `groupId -> absolute message indices`, published by ConversationContent. */
+export const stepGroupMembers$ = observable<Record<string, Record<number, number[]>>>({});
+
+/** Open a step group in the right panel instead of expanding it inside the transcript. */
+export const openStepInPanel = (conversationId: string, groupId: number) => {
+  selectedStep$.set({ conversationId, groupId });
+  rightSidebarVisible$.set(true);
+  rightSidebarActiveTab$.set('step');
+};
+
 // Workspace selection is shared by Tasks/Sessions/chat via useWorkspaceSelection.
 
 // Selected agent for filtering conversations
