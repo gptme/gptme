@@ -216,7 +216,12 @@ export function customRenderer(
           // Keep the full command reachable for the side panel (it opens instead of expanding inline).
           registerToolPreviewBlock(
             data.summary.parentElement,
-            toolUse.kwargs ? JSON.stringify(toolUse.kwargs, null, 2) : data.codeText
+            toolUse.tool === 'shell' && typeof toolUse.kwargs?.command === 'string'
+              ? toolUse.kwargs.command
+              : toolUse.kwargs
+                ? JSON.stringify(toolUse.kwargs, null, 2)
+                : data.codeText,
+            toolUse
           );
           // ToolPreview owns the bounded/expanded height, not the output-pane cap.
           data.summary.parentElement?.classList.remove('tool-block');

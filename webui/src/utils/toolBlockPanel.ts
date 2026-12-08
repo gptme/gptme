@@ -1,3 +1,6 @@
+import { observe } from '@legendapp/state';
+import type { ToolUse } from '@/types/conversation';
+import { conversations$ } from '@/stores/conversations';
 import {
   openToolBlockInPanel,
   rightSidebarActiveTab$,
@@ -21,10 +24,14 @@ export const TOOL_BLOCK_SELECTED_CLASS = 'tool-block-selected';
  * Full text of tool blocks that were upgraded to a ToolPreview. The renderer drops their
  * `tool-block` class (ToolPreview owns the bounded height), so they are tracked here instead.
  */
-const previewText = new WeakMap<Element, string>();
+const previewText = new WeakMap<Element, { text: string; toolUse?: ToolUse }>();
 
-export function registerToolPreviewBlock(details: Element | null | undefined, text: string): void {
-  if (details?.tagName === 'DETAILS') previewText.set(details, text);
+export function registerToolPreviewBlock(
+  details: Element | null | undefined,
+  text: string,
+  toolUse?: ToolUse
+): void {
+  if (details?.tagName === 'DETAILS') previewText.set(details, { text, toolUse });
 }
 
 const isPanelBlock = (el: Element): el is HTMLDetailsElement =>
@@ -62,7 +69,35 @@ function subscribeOnce(): void {
   if (subscribed) return;
   subscribed = true;
   const refresh = () => roots.forEach((getCtx, root) => applyHighlight(root, getCtx()));
-  selectedToolBlock$.onChange(refresh);
+  let stopWatchingSource: (() => void) | undefined;
+  selectedToolBlock$.onChange(() => {
+    stopWatchingSource?.();
+    stopWatchingSource = undefined;
+    const selection = selectedToolBlock$.peek();
+    const conversation = selection && conversations$.get(selection.conversationId);
+    if (selection && conversation?.peek() && selection.messageIndex !== undefined) {
+      const revision = conversation.logRevision.peek();
+      const messageIndex = selection.messageIndex;
+      const sourceContent = () =>
+        conversation.data.log[messageIndex - conversation.logOffset.get()]?.content.get();
+      let previousContent = sourceContent();
+      // A snapshot can stay frozen while streaming appends to its source, but must
+      // not be attributed to a different message after edit, truncate or branch switch.
+      stopWatchingSource = observe(() => {
+        const currentRevision = conversation.logRevision.get();
+        const content = sourceContent();
+        if (
+          currentRevision !== revision ||
+          content === undefined ||
+          (previousContent !== undefined && !content.startsWith(previousContent))
+        ) {
+          selectedToolBlock$.set(null);
+        }
+        previousContent = content;
+      });
+    }
+    refresh();
+  });
   rightSidebarVisible$.onChange(refresh);
   rightSidebarActiveTab$.onChange(refresh);
 }
@@ -99,13 +134,15 @@ export function attachToolBlockPanelOpener(
 
     // Cancel the native toggle: the transcript's DOM must not change.
     e.preventDefault();
-    const text = previewText.get(details) ?? details.querySelector('code')?.textContent ?? '';
+    const preview = previewText.get(details);
+    const text = preview?.text ?? details.querySelector('code')?.textContent ?? '';
     openToolBlockInPanel({
       conversationId: ctx.conversationId,
       messageIndex: ctx.messageIndex,
       blockIndex: panelBlocks(root).indexOf(details),
       lang: (summary as HTMLElement).dataset.langtag || '',
-      text: text.replace(/\n$/, ''),
+      text: preview?.toolUse ? text : text.replace(/\n$/, ''),
+      ...(preview?.toolUse ? { toolUse: preview.toolUse } : {}),
     });
   };
   root.addEventListener('click', onClick);

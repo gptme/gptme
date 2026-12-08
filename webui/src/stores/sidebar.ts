@@ -1,4 +1,5 @@
 import { type Agent } from '@/utils/workspaceUtils';
+import type { ToolUse } from '@/types/conversation';
 import type { RightSidebarPanelId } from '@/types/sidebar';
 import { observable } from '@legendapp/state';
 import type { ImperativePanelHandle } from 'react-resizable-panels';
@@ -45,6 +46,8 @@ export interface SelectedToolBlock {
   /** The fence langtag, e.g. `shell`, `result`, `tool-call read` */
   lang: string;
   text: string;
+  /** Completed tool calls reuse the decoded, copy-safe command preview. */
+  toolUse?: ToolUse;
 }
 export const selectedToolBlock$ = observable<SelectedToolBlock | null>(null);
 

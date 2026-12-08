@@ -4,6 +4,12 @@ import {
   TOOL_BLOCK_SELECTED_CLASS,
 } from '../toolBlockPanel';
 import {
+  conversations$,
+  initConversation,
+  replaceLog,
+  setCurrentBranch,
+} from '@/stores/conversations';
+import {
   rightSidebarActiveTab$,
   rightSidebarVisible$,
   selectedStep$,
@@ -87,6 +93,48 @@ describe('tool block side panel opener', () => {
     root.querySelectorAll('details')[1].replaceWith(fresh);
     await tick();
     expect(fresh.classList.contains(TOOL_BLOCK_SELECTED_CLASS)).toBe(true);
+  });
+
+  it.each(['replace', 'truncate', 'branch', 'content'])(
+    'drops a snapshot after %s changes its source',
+    async (change) => {
+      initConversation('c1');
+      const log = Array.from({ length: 8 }, () => ({
+        role: 'assistant' as const,
+        content: 'original',
+      }));
+      replaceLog('c1', log);
+      const root = build();
+      click(root.querySelector('summary')!);
+      const conv = conversations$.get('c1')!;
+      if (change === 'branch') {
+        conv.data.branches.set({ other: log });
+        setCurrentBranch('c1', 'other');
+      } else if (change === 'content') {
+        conv.data.log[7].content.set('replacement');
+      } else {
+        replaceLog('c1', change === 'truncate' ? [] : log);
+      }
+      await tick();
+      expect(selectedToolBlock$.peek()).toBeNull();
+      expect(root.querySelector(`.${TOOL_BLOCK_SELECTED_CLASS}`)).toBeNull();
+      conversations$.delete('c1');
+    }
+  );
+
+  it('keeps the click-time snapshot while its source streams append-only content', () => {
+    initConversation('c1');
+    replaceLog(
+      'c1',
+      Array.from({ length: 8 }, () => ({ role: 'assistant', content: 'original' }))
+    );
+    const root = build();
+    click(root.querySelector('summary')!);
+    const snapshot = selectedToolBlock$.peek();
+    conversations$.get('c1')!.data.log[7].content.set('original appended');
+    expect(selectedToolBlock$.peek()).toEqual(snapshot);
+    rightSidebarVisible$.set(false);
+    conversations$.delete('c1');
   });
 
   it('only highlights the selected message', async () => {

@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ChatMessage } from './ChatMessage';
 import { CodeDisplay } from './CodeDisplay';
+import { ToolPreview } from './ToolPreview';
 
 interface Props {
   conversationId: string;
@@ -66,7 +67,9 @@ export const StepPanel: FC<Props> = () => {
         {header(toolBlock.lang ? `Tool output — ${toolBlock.lang}` : 'Tool output')}
         <ScrollArea className="flex-1">
           <div className="p-3" data-testid="step-panel-tool-block">
-            {toolBlock.text ? (
+            {toolBlock.toolUse ? (
+              <ToolPreview toolUse={toolBlock.toolUse} />
+            ) : toolBlock.text ? (
               <CodeDisplay
                 code={toolBlock.text}
                 maxHeight="none"

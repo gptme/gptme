@@ -468,6 +468,18 @@ for (const viewport of [
       await expect(block).not.toHaveAttribute('open', '');
       await summary.click();
       await expect(panel).toContainText('line 0:');
+      // Demo reconnects reload their fixture on remount. Keep that fixture equal
+      // to the displayed log, so this tests a layout change, not source replacement.
+      await page.evaluate(async (id) => {
+        const { conversations$ } = await import('/src/stores/conversations.ts');
+        const { getDemoMessages } = await import('/src/democonversations.ts');
+        const fixture = getDemoMessages(id);
+        fixture.splice(
+          0,
+          fixture.length,
+          ...structuredClone(conversations$.get(id).data.log.peek())
+        );
+      }, conversationId);
       // Changing layout remounts the conversation, but is not navigation away.
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(page.getByTestId('step-bottom-sheet')).toBeVisible();
@@ -478,6 +490,43 @@ for (const viewport of [
     }
   });
 }
+
+test('native shell panel preserves heredocs and clears selection after an edit', async ({
+  page,
+}, testInfo) => {
+  await openTurn(page, true);
+  const command = "cat <<'EOF'\na; b\nEOF\nprintf done\n";
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(
+    async ({ id, command }) => {
+      const { replaceLog } = await import('/src/stores/conversations.ts');
+      replaceLog(id, [
+        { role: 'user', content: 'Inspect the command.' },
+        {
+          role: 'assistant',
+          content: `@shell(call_1): ${JSON.stringify({ command, background: true })}`,
+        },
+      ]);
+    },
+    { id: conversationId, command }
+  );
+  const block = page.locator('[data-message-index="1"] details').first();
+  await block.locator('summary').click();
+  const panel = page.getByTestId('step-panel-tool-block');
+  await expect(panel).toBeVisible();
+  await expect(panel.locator('pre').first()).toHaveText(command);
+  await expect(panel.getByText('Background', { exact: true })).toBeVisible();
+  await panel.getByRole('button', { name: 'Copy command', exact: true }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(command);
+  await page.screenshot({ path: testInfo.outputPath('native-shell-tool-panel.png') });
+  await page.evaluate(async (id) => {
+    const { replaceLog } = await import('/src/stores/conversations.ts');
+    replaceLog(id, [{ role: 'user', content: 'Edited prompt, old command removed.' }]);
+  }, conversationId);
+  await expect(panel).toBeHidden();
+  await expect(page.locator('.tool-block-selected')).toHaveCount(0);
+  await expect(page.getByTestId('step-panel')).toContainText('Select a step');
+});
 
 test('blocks-open preference keeps plain-click inline collapse and reopening', async ({ page }) => {
   await page.addInitScript(() => {
