@@ -2250,3 +2250,25 @@ class TestPlaywrightReadLogsIsolation:
             assert "PRIVATE-LOG" in pw.read_logs()
         finally:
             current_conversation_id.reset(token)
+
+
+@pytest.mark.skipif(not has_playwright(), reason="playwright not installed")
+def test_search_duckduckgo_url_encodes_query(monkeypatch):
+    from gptme.tools import _browser_playwright as bp
+
+    managed = MagicMock()
+    managed.page.url = (
+        "https://html.duckduckgo.com/html?q=c%2B%2B+%26+python+%231%3Fa%3Db"
+    )
+    monkeypatch.setattr(bp, "_validate_entry_url", lambda url: None)
+    monkeypatch.setattr(bp, "_validate_page_url", lambda url: None)
+    monkeypatch.setattr(bp, "_create_page", lambda browser, **kwargs: managed)
+    monkeypatch.setattr(bp, "_list_results_duckduckgo", lambda page: "results")
+
+    result = bp._search_duckduckgo(MagicMock(), "c++ & python #1?a=b")
+
+    assert result == "results"
+    managed.page.goto.assert_called_once_with(
+        "https://html.duckduckgo.com/html?q=c%2B%2B+%26+python+%231%3Fa%3Db"
+    )
+    managed.close.assert_called_once()

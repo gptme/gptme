@@ -552,6 +552,7 @@ def search_google(query: str) -> str:
 
 
 def _search_duckduckgo(browser: Browser, query: str) -> str:
+    query = urllib.parse.quote_plus(query)
     url = f"https://html.duckduckgo.com/html?q={query}"
     # Search hits a fixed host, but it is still web access: honour the allowlist.
     _validate_entry_url(url)
