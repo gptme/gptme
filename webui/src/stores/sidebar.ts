@@ -1,4 +1,5 @@
 import { type Agent } from '@/utils/workspaceUtils';
+import type { ToolUse } from '@/types/conversation';
 import type { RightSidebarPanelId } from '@/types/sidebar';
 import { observable } from '@legendapp/state';
 import type { ImperativePanelHandle } from 'react-resizable-panels';
@@ -32,6 +33,24 @@ export const selectedStep$ = observable<{ conversationId: string; groupId: numbe
 /** Per-conversation `groupId -> absolute message indices`, published by ConversationContent. */
 export const stepGroupMembers$ = observable<Record<string, Record<number, number[]>>>({});
 
+/**
+ * A single tool block (tool-use / tool output) currently shown in the "step" panel.
+ * The text is a snapshot taken when the block was opened.
+ */
+export interface SelectedToolBlock {
+  conversationId: string;
+  /** Absolute log index of the message containing the block, when known */
+  messageIndex?: number;
+  /** Position of the block among the tool blocks of that message */
+  blockIndex: number;
+  /** The fence langtag, e.g. `shell`, `result`, `tool-call read` */
+  lang: string;
+  text: string;
+  /** Completed tool calls reuse the decoded, copy-safe command preview. */
+  toolUse?: ToolUse;
+}
+export const selectedToolBlock$ = observable<SelectedToolBlock | null>(null);
+
 const stepGroupViews = new Map<string, number>();
 
 /** Retain shared membership until the last view of this conversation goes away. */
@@ -43,13 +62,44 @@ export const retainStepGroupView = (conversationId: string) => {
       stepGroupViews.set(conversationId, remaining);
     } else {
       stepGroupViews.delete(conversationId);
-      stepGroupMembers$[conversationId].delete();
+      // React can release and re-retain the same conversation in one commit
+      // (StrictMode or crossing the mobile breakpoint). Wait for its effects
+      // to finish before treating it as navigation away from the conversation.
+      queueMicrotask(() => {
+        if (stepGroupViews.has(conversationId)) return;
+        stepGroupMembers$[conversationId].delete();
+        if (selectedToolBlock$.peek()?.conversationId === conversationId) {
+          selectedToolBlock$.set(null);
+        }
+      });
     }
   };
 };
 
+/** True while the "step" panel is actually on screen. */
+const stepPanelShown = () =>
+  rightSidebarVisible$.peek() && rightSidebarActiveTab$.peek() === 'step';
+
+// A snapshot must not outlive the panel: dismissing it (close button, mobile sheet swipe,
+// desktop collapse) or switching tab drops the selection, so reopening never shows stale output.
+const dropToolBlockWhenHidden = () => {
+  if (!stepPanelShown()) selectedToolBlock$.set(null);
+};
+rightSidebarVisible$.onChange(dropToolBlockWhenHidden);
+rightSidebarActiveTab$.onChange(dropToolBlockWhenHidden);
+
+/** Open one tool block in the right panel instead of expanding it inside the transcript. */
+export const openToolBlockInPanel = (block: SelectedToolBlock) => {
+  selectedStep$.set(null);
+  // Show the panel before selecting, so the hidden-panel cleanup above can't drop the selection.
+  rightSidebarActiveTab$.set('step');
+  rightSidebarVisible$.set(true);
+  selectedToolBlock$.set(block);
+};
+
 /** Open a step group in the right panel instead of expanding it inside the transcript. */
 export const openStepInPanel = (conversationId: string, groupId: number) => {
+  selectedToolBlock$.set(null);
   selectedStep$.set({ conversationId, groupId });
   rightSidebarVisible$.set(true);
   rightSidebarActiveTab$.set('step');

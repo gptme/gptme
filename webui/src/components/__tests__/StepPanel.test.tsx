@@ -7,6 +7,7 @@ import {
   rightSidebarActiveTab$,
   rightSidebarVisible$,
   selectedStep$,
+  selectedToolBlock$,
   stepGroupMembers$,
 } from '@/stores/sidebar';
 
@@ -35,6 +36,7 @@ jest.mock('../ChatMessage', () => ({
 describe('StepPanel', () => {
   beforeEach(() => {
     selectedStep$.set(null);
+    selectedToolBlock$.set(null);
     stepGroupMembers$.set({});
     conversations$.set(new Map());
   });
@@ -45,6 +47,21 @@ describe('StepPanel', () => {
     expect(selectedStep$.get()).toEqual({ conversationId: 'c1', groupId: 4 });
     expect(rightSidebarVisible$.get()).toBe(true);
     expect(rightSidebarActiveTab$.get()).toBe('step');
+  });
+
+  it('shows a selected tool block and closing clears it', () => {
+    selectedToolBlock$.set({
+      conversationId: 'c1',
+      blockIndex: 0,
+      lang: 'result',
+      text: 'first\nsecond',
+    });
+    render(<StepPanel conversationId="c1" />);
+    expect(screen.getByText('Tool output — result')).toBeInTheDocument();
+    expect(screen.getByTestId('step-panel-tool-block')).toHaveTextContent('first');
+    expect(screen.getByText('2 lines')).toBeInTheDocument();
+    screen.getByRole('button', { name: 'Close' }).click();
+    expect(selectedToolBlock$.get()).toBeNull();
   });
 
   it('shows an empty state when nothing is selected', () => {

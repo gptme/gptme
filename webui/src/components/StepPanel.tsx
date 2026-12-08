@@ -4,6 +4,7 @@ import { ListTree, X } from 'lucide-react';
 import { conversations$ } from '@/stores/conversations';
 import {
   selectedStep$,
+  selectedToolBlock$,
   stepGroupMembers$,
   rightSidebarActiveTab$,
   rightSidebarVisible$,
@@ -11,6 +12,8 @@ import {
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ChatMessage } from './ChatMessage';
+import { CodeDisplay } from './CodeDisplay';
+import { ToolPreview } from './ToolPreview';
 
 interface Props {
   conversationId: string;
@@ -23,6 +26,7 @@ interface Props {
  */
 export const StepPanel: FC<Props> = () => {
   const selected = use$(selectedStep$);
+  const toolBlock = use$(selectedToolBlock$);
   // The clicked split pane may differ from the URL-selected layout conversation.
   const conversationId = selected?.conversationId;
   const members = use$(() =>
@@ -35,6 +39,7 @@ export const StepPanel: FC<Props> = () => {
 
   const close = () => {
     selectedStep$.set(null);
+    selectedToolBlock$.set(null);
     rightSidebarVisible$.set(false);
     rightSidebarActiveTab$.set(null);
   };
@@ -42,11 +47,52 @@ export const StepPanel: FC<Props> = () => {
   const header = (title: string) => (
     <div className="flex items-center justify-between border-b px-3 py-2">
       <h3 className="text-sm font-medium">{title}</h3>
-      <Button variant="ghost" size="icon" className="h-6 w-6" onClick={close} aria-label="Close">
+      <Button
+        variant="ghost"
+        size="icon"
+        className="h-6 w-6"
+        onClick={close}
+        aria-label="Close"
+        data-step-panel-close
+      >
         <X className="h-4 w-4" />
       </Button>
     </div>
   );
+
+  if (toolBlock) {
+    const lineCount = toolBlock.text ? toolBlock.text.split('\n').length : 0;
+    return (
+      <div className="flex h-full min-h-0 flex-col" data-testid="step-panel">
+        {header(toolBlock.lang ? `Tool output — ${toolBlock.lang}` : 'Tool output')}
+        <ScrollArea className="flex-1">
+          <div className="p-3" data-testid="step-panel-tool-block">
+            {toolBlock.toolUse ? (
+              <ToolPreview toolUse={toolBlock.toolUse} />
+            ) : toolBlock.text ? (
+              <CodeDisplay
+                code={toolBlock.text}
+                maxHeight="none"
+                showLineNumbers={false}
+                wrap
+                language={
+                  toolBlock.lang.startsWith('tool-call') ? 'json' : toolBlock.lang.split('.').pop()
+                }
+                copyLabel="Copy output"
+              />
+            ) : (
+              <p className="text-sm text-muted-foreground">This block is empty.</p>
+            )}
+            {lineCount > 0 && (
+              <p className="mt-2 text-xs text-muted-foreground">
+                {lineCount} line{lineCount !== 1 ? 's' : ''}
+              </p>
+            )}
+          </div>
+        </ScrollArea>
+      </div>
+    );
+  }
 
   if (!members || members.length === 0 || !conversation || !conversationId) {
     return (
@@ -76,6 +122,7 @@ export const StepPanel: FC<Props> = () => {
                 serverId={serverId}
                 messageIndex={absIdx}
                 hideAvatar
+                inlineToolBlocks
                 isToolResult={message$.role.peek() === 'system'}
               />
             );

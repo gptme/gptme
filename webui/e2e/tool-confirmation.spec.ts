@@ -525,7 +525,11 @@ test('running and historical native shell cards share the command preview', asyn
   await expect(previews).toHaveCount(2);
   // History retains the standard collapsed card until explicitly inspected.
   const historical = page.locator('details').filter({ has: previews.first() }).first();
-  await historical.locator('summary').first().click();
+  // Shift-click: a plain click opens the block in the side panel instead (gptme#5740).
+  await historical
+    .locator('summary')
+    .first()
+    .click({ modifiers: ['Shift'] });
   for (const preview of await previews.all()) {
     await expect(preview.locator('pre').first()).toHaveText(command);
     await expect(preview.getByRole('button', { name: 'Copy command', exact: true })).toBeVisible();
@@ -580,7 +584,7 @@ for (const theme of ['light', 'dark']) {
           .filter({ has: previews.first() })
           .first()
           .locator('summary')
-          .click();
+          .click({ modifiers: ['Shift'] });
       }
       for (const preview of await previews.all()) {
         await preview.hover();

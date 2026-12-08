@@ -552,7 +552,7 @@ describe('group turns setting', () => {
     view.unmount();
   });
 
-  it('keeps shared step membership until the last split view unmounts', () => {
+  it('keeps shared step membership until the last split view unmounts', async () => {
     mockStepRoles = new Map([
       [0, { type: 'group-start', groupId: 0, count: 1, tools: [] }],
       [1, { type: 'tool-result', groupId: 0 }],
@@ -567,6 +567,10 @@ describe('group turns setting', () => {
     first.unmount();
     expect(stepGroupMembers$['demo/test'].get()).toEqual({ 0: [0, 1] });
     second.unmount();
+    // Last-view cleanup waits for same-commit responsive/StrictMode remounts.
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(stepGroupMembers$['demo/test'].get()).toBeUndefined();
   });
 
