@@ -8,13 +8,16 @@ far an editable install's importable source reaches. Discovery-level behaviour
 from __future__ import annotations
 
 import json
+import re
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+from gptme.plugins import security
 from gptme.plugins.security import PluginSecurityScan, scan_plugin_entry_point
 
 
@@ -354,6 +357,72 @@ def test_persistence_pattern_still_matches_the_call(tmp_path, source):
 
     assert scan is not None
     assert [f.category for f in scan.findings] == ["persistence"]
+
+
+@pytest.mark.parametrize(
+    ("suffix", "prefix", "ambiguous"),
+    [
+        (".py", "'label' + item.", False),
+        (".py", r"'quoted \' label' + item.", False),
+        (".py", '\'label with triple """ quotes\' + item.', False),
+        (".py", "'label' + buffer.", False),
+        (".py", "r'label' + item.", False),
+        (".py", "'''plain text''' + item.", True),
+        (".py", '"""plain text""" + item.', True),
+        (".py", "Fr'{item}' + ", True),
+        (".js", "`literal text` + item.", False),
+        (".js", r"`literal \${text}` + item.", False),
+        (".ts", "`template ${item}` + ", True),
+    ],
+)
+def test_read_literal_boundary_confidence(
+    suffix: str, prefix: str, ambiguous: bool
+) -> None:
+    assert security._has_ambiguous_read_literal(prefix, suffix) is ambiguous
+
+
+@pytest.mark.parametrize(
+    ("suffix", "args", "expected"),
+    [
+        (".py", "item.fixture_token", []),
+        (".py", "'report' + item.fixture_token", []),
+        (".py", "'report/fixture_token'", [8]),
+        (".py", "'''report''' + item.fixture_token", [8]),
+        (".py", "F'{item}' + item.fixture_token", [8]),
+        (".js", "'report' + item.fixture_token", []),
+        (".js", "`report` + item.fixture_token", []),
+        (".ts", "`report ${item}` + item.fixture_token", [8]),
+        (".ts", "`report ${item}/fixture_token`", [8]),
+    ],
+)
+def test_read_match_preserves_baseline_only_when_uncertain(
+    monkeypatch: pytest.MonkeyPatch, suffix: str, args: str, expected: list[int]
+) -> None:
+    # Exercise the matcher's control flow with an inert label rather than a
+    # production filename pattern. The scanner never evaluates the input.
+    def with_test_label(pattern: re.Pattern[str]) -> re.Pattern[str]:
+        return re.compile(
+            pattern.pattern.replace(security._CREDENTIAL_NAME, "fixture_token"),
+            pattern.flags,
+        )
+
+    monkeypatch.setattr(
+        security,
+        "_CREDENTIAL_READ",
+        replace(
+            security._CREDENTIAL_READ,
+            regex=with_test_label(security._CREDENTIAL_READ.regex),
+        ),
+    )
+    monkeypatch.setattr(
+        security,
+        "_BASELINE_CREDENTIAL_READ",
+        with_test_label(security._BASELINE_CREDENTIAL_READ),
+    )
+    assert (
+        security._credential_read_offsets(f"value = read_text({args})", suffix)
+        == expected
+    )
 
 
 @pytest.mark.parametrize(
