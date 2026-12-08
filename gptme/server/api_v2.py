@@ -6,6 +6,7 @@ Session management, tool execution, and agent creation are handled by separate m
 """
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -731,6 +732,10 @@ def _read_user_config_file_text() -> str:
 
 # Serialises atomic read-modify-write of the user config file.
 _config_write_lock = threading.Lock()
+# Opaque revisions must detect secret edits without exposing an offline
+# password-guessing oracle. Restarting the server invalidates loaded revisions;
+# clients recover by reloading settings, just as for a concurrent edit.
+_mcp_revision_key = os.urandom(32)
 
 
 def _mcp_patch_is_inherit_default(mcp: MCPConfig | None) -> bool:
@@ -820,13 +825,30 @@ def _mcp_secret_override_error(
 
 def _mcp_config_response(mcp: MCPConfig) -> dict:
     """Serialize ``[mcp]`` for the API, redacting secret env/header values."""
+    from ..credentials import get_stored_mcp_secrets
+
     _redact = _redact_mcp_secret_values
+    stored_secrets = {srv.name: get_stored_mcp_secrets(srv.name) for srv in mcp.servers}
+    revision_state = {
+        "settings": _mcp_config_to_toml(mcp).unwrap(),
+        "stored_secrets": stored_secrets,
+    }
 
     return {
         "enabled": mcp.enabled,
         "auto_start": mcp.auto_start,
+        "revision": hmac.new(
+            _mcp_revision_key,
+            json.dumps(revision_state, sort_keys=True).encode(),
+            hashlib.sha256,
+        ).hexdigest(),
         "servers": [
-            {**asdict(srv), "env": _redact(srv.env), "headers": _redact(srv.headers)}
+            {
+                **asdict(srv),
+                "env": _redact(srv.env),
+                "headers": _redact(srv.headers),
+                "has_stored_secrets": stored_secrets[srv.name] is not None,
+            }
             for srv in mcp.servers
         ],
         "path": get_user_config_runtime_info()["config_path"],
@@ -1016,7 +1038,15 @@ def _parse_mcp_request(body: dict, current: MCPConfig) -> MCPConfig:
 
     Raises ValueError with a client-facing message on invalid input.
     """
-    mcp = MCPConfig.from_dict(dict(body))
+    data = dict(body)
+    if isinstance(data.get("servers"), list):
+        data["servers"] = [
+            {k: v for k, v in srv.items() if k != "has_stored_secrets"}
+            if isinstance(srv, dict)
+            else srv
+            for srv in data["servers"]
+        ]
+    mcp = MCPConfig.from_dict(data)
     if not isinstance(mcp.enabled, bool) or not isinstance(mcp.auto_start, bool):
         raise ValueError("enabled and auto_start must be booleans")
     on_disk = {srv.name: srv for srv in current.servers}
@@ -5045,8 +5075,20 @@ def api_user_mcp_config_put():
     if not isinstance(req_json, dict):
         return flask.jsonify({"error": "JSON body must be an object"}), 400
 
-    with _config_write_lock:
+    from ..config import user as user_config
+
+    with (
+        _config_write_lock,
+        user_config._config_write_lock(user_config.config_path),
+    ):
         doc, current = _read_user_mcp_config()
+        if (
+            "revision" in req_json
+            and req_json["revision"] != _mcp_config_response(current)["revision"]
+        ):
+            return flask.jsonify(
+                {"error": "MCP settings changed on the server; reload before saving."}
+            ), 409
 
         # Refuse to overwrite entries the non-strict parser could not represent.
         if "mcp" in doc:
@@ -5081,6 +5123,22 @@ def api_user_mcp_config_put():
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
 
+        dropped = {srv.name: srv for srv in current.servers}
+        for srv in mcp.servers:
+            dropped.pop(srv.name, None)
+        from ..credentials import get_stored_mcp_secrets
+
+        for old in dropped.values():
+            if get_stored_mcp_secrets(old.name) and any(
+                srv.name not in {s.name for s in current.servers}
+                and _mcp_server_signature(srv) == _mcp_server_signature(old)
+                for srv in mcp.servers
+            ):
+                return flask.jsonify(
+                    {
+                        "error": "Rename servers with stored secrets by removing and re-adding them with their credentials."
+                    }
+                ), 400
         doc["mcp"] = _mcp_config_to_toml(mcp)
         config_file, _local_path = get_user_config_paths()
         config_file.parent.mkdir(parents=True, exist_ok=True)
@@ -5088,10 +5146,311 @@ def api_user_mcp_config_put():
         from gptme.config.core import reload_config
 
         reload_config()
+        # A server dropped here must not leave its typed secrets behind.
+        for name, srv in dropped.items():
+            _forget_mcp_server(name, srv)
 
     response = _mcp_config_response(mcp)
     response["status"] = "ok"
     return flask.jsonify(response)
+
+
+def _forget_mcp_server(name: str, server: MCPServerConfig | None) -> bool:
+    """Delete the stored secrets and OAuth token of a server no longer configured.
+
+    Kept when another user config layer (config.local.toml) still defines it.
+    """
+    from ..credentials import delete_stored_mcp_secrets
+    from ..mcp.oauth import token_storage_path
+
+    user_mcp = load_user_config().mcp
+    if user_mcp and any(s.name == name for s in user_mcp.servers):
+        return False
+    forgot = delete_stored_mcp_secrets(name)
+    if server is not None and server.url:
+        token_storage_path(name, server.url).unlink(missing_ok=True)
+    return forgot
+
+
+def _mcp_plan_response(filled, name: str) -> dict:
+    """Describe what adding a server will run or contact, and what it asks."""
+    from ..config import Config
+    from ..mcp.connectors import enable_needs_confirmation
+    from ..mcp.display import display_target
+
+    config = Config(user=load_user_config())
+    enable, needs_confirmation = enable_needs_confirmation(config)
+    response: dict = {
+        "status": "preview",
+        "name": name,
+        "inputs": [
+            {
+                "key": prompt.label,
+                "label": prompt.label,
+                "description": prompt.description,
+                "secret": prompt.secret,
+                "required": prompt.required,
+            }
+            for prompt in filled.prompts
+        ],
+        "missing": filled.missing,
+        "mcp_enabled": not enable,
+        "enable_needs_confirmation": needs_confirmation,
+        "plan": None,
+        "preview_id": None,
+        "warnings": [],
+    }
+    plan = filled.plan
+    if plan is not None:
+        # Bind confirmation to the entire plan, including input templates and
+        # prompts, not just its display target. Typed secret answers are not in
+        # the plan and never returned. URL variables change the plan and need a
+        # fresh preview before confirmation.
+        response["preview_id"] = hashlib.sha256(
+            json.dumps(asdict(plan), sort_keys=True).encode()
+        ).hexdigest()
+        server = MCPServerConfig(**plan.config_entry())
+        response["plan"] = {
+            "kind": "url" if server.is_http else "command",
+            "target": display_target(server),
+            "transport": plan.transport,
+            "headers": plan.headers,
+            "env": plan.env,
+        }
+        if server.is_http and plan.url.split("#")[0].partition("?")[2]:
+            response["warnings"].append(
+                "The URL's query string is saved in config.toml as written."
+            )
+        if plan.url.startswith("http://") and plan.inputs:
+            response["warnings"].append("Plain http: headers are sent unencrypted.")
+    return response
+
+
+@v2_api.route("/api/v2/user/config/mcp/servers", methods=["POST"])
+@require_auth
+@api_doc_simple(tags=["user"])
+def api_user_mcp_server_add():
+    """Add an MCP server from the registry or by URL, without editing TOML.
+
+    The same flow as ``gptme-util mcp add``. Body: ``registry_id`` (exact
+    registry ID) or ``url`` (any HTTP server, with optional ``headers``: a list
+    of ``NAME`` to be asked for, or ``NAME=VALUE``), optional ``name``, and
+    ``values`` answering the listed inputs by ``key``.
+
+    Without ``confirm: true`` nothing is written: the response (status
+    ``preview``) shows the command or URL that would run and lists the inputs
+    to ask for. With it the server is added to the user config.toml, and typed
+    values go to credentials.toml, never to config.toml. MCP is enabled when
+    nothing else would start with it; otherwise only with ``enable: true``
+    (see ``enable_needs_confirmation`` in the preview). Use the ``test``
+    endpoint afterwards to connect.
+    """
+    from ..config import Config
+    from ..config import user as user_config
+    from ..config.user import add_mcp_server
+    from ..credentials import delete_stored_mcp_secrets, set_stored_mcp_secrets
+    from ..mcp.connectors import (
+        SERVER_NAME_RE,
+        ConnectorError,
+        default_server_name,
+        enable_needs_confirmation,
+        fill_plan,
+        name_from_url,
+        secret_destination,
+    )
+
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return flask.jsonify({"error": "JSON body must be an object"}), 400
+    registry_id = body.get("registry_id") or None
+    url = body.get("url") or None
+    headers = body.get("headers") or []
+    values = body.get("values") or {}
+    name = body.get("name") or None
+    if not all(isinstance(v, str | None) for v in (registry_id, url, name)):
+        return flask.jsonify(
+            {"error": "registry_id, url and name must be strings"}
+        ), 400
+    if not isinstance(headers, list) or not all(isinstance(h, str) for h in headers):
+        return flask.jsonify({"error": "headers must be a list of strings"}), 400
+    if not isinstance(values, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in values.items()
+    ):
+        return flask.jsonify({"error": "values must map strings to strings"}), 400
+    if bool(registry_id) == bool(url):
+        return flask.jsonify({"error": "Give either registry_id or url"}), 400
+    name = name or (
+        default_server_name(registry_id) if registry_id else name_from_url(url or "")
+    )
+    if not SERVER_NAME_RE.fullmatch(name):
+        return flask.jsonify(
+            {"error": "name may only contain letters, digits, '-' and '_'"}
+        ), 400
+
+    def exists_error():
+        return flask.jsonify(
+            {
+                "error": (
+                    f"A server named {name!r} already exists; choose another "
+                    "name or remove it first"
+                )
+            }
+        ), 409
+
+    user_mcp = load_user_config().mcp
+    if user_mcp and any(s.name == name for s in user_mcp.servers):
+        return exists_error()
+    try:
+        filled = fill_plan(
+            registry_id=registry_id,
+            url=url,
+            headers=tuple(headers),
+            name=name,
+            values=values,
+        )
+    except ConnectorError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+
+    preview = _mcp_plan_response(filled, name)
+    if body.get("confirm") is not True:
+        return flask.jsonify(preview)
+    if filled.plan is not None and body.get("preview_id") != preview["preview_id"]:
+        preview["error"] = (
+            "The plan changed or was not previewed; review it and confirm again"
+        )
+        return flask.jsonify(preview), 409
+    if filled.plan is None or filled.missing:
+        preview["error"] = "Some required values are missing"
+        return flask.jsonify(preview), 400
+
+    entry = filled.plan.config_entry()
+    secrets = filled.secrets
+    with (
+        _config_write_lock,
+        user_config._config_write_lock(user_config.config_path),
+    ):
+        current = load_user_config().mcp
+        if current and any(s.name == name for s in current.servers):
+            return exists_error()
+        enable, needs_confirmation = enable_needs_confirmation(
+            Config(user=load_user_config())
+        )
+        if needs_confirmation and body.get("enable") is not True:
+            enable = False
+        # also clears anything left over from an earlier server of this name
+        delete_stored_mcp_secrets(name)
+        stored = any(secrets.values())
+        if stored:
+            set_stored_mcp_secrets(
+                name, secret_destination(entry), secrets["headers"], secrets["env"]
+            )
+        try:
+            written = add_mcp_server(entry, enable=enable)
+        except ValueError as exc:
+            delete_stored_mcp_secrets(name)
+            return flask.jsonify({"error": str(exc)}), 409
+        except BaseException:
+            delete_stored_mcp_secrets(name)
+            raise
+
+    final_mcp = load_user_config().mcp
+    mcp_enabled = bool(final_mcp and final_mcp.enabled)
+    return flask.jsonify(
+        {
+            "status": "added",
+            "name": name,
+            "path": str(written),
+            "secrets_stored": stored,
+            "mcp_enabled": mcp_enabled,
+        }
+    ), 201
+
+
+@v2_api.route("/api/v2/user/config/mcp/servers/<string:name>", methods=["DELETE"])
+@require_auth
+@api_doc_simple(tags=["user"])
+def api_user_mcp_server_remove(name: str):
+    """Remove an MCP server from the user config, with its stored secrets.
+
+    The same as ``gptme-util mcp remove``: also deletes the server's typed
+    values in credentials.toml and its OAuth token.
+    """
+    from ..config import user as user_config
+    from ..config.user import remove_mcp_server
+
+    with (
+        _config_write_lock,
+        user_config._config_write_lock(user_config.config_path),
+    ):
+        user_mcp = load_user_config().mcp
+        server = next(
+            (s for s in (user_mcp.servers if user_mcp else []) if s.name == name),
+            None,
+        )
+        changed = remove_mcp_server(name)
+        forgot = _forget_mcp_server(name, server if changed else None)
+        remaining = load_user_config().mcp
+        if remaining and any(s.name == name for s in remaining.servers):
+            return flask.jsonify(
+                {
+                    "error": f"{name!r} is still defined in another user config layer; remove it there"
+                }
+            ), 409
+    if not changed and not forgot:
+        return flask.jsonify(
+            {"error": f"No server named {name!r} in your user config"}
+        ), 404
+    return flask.jsonify(
+        {
+            "status": "removed",
+            "name": name,
+            "paths": [str(p) for p in changed],
+            "secrets_deleted": forgot,
+        }
+    )
+
+
+@v2_api.route("/api/v2/user/config/mcp/servers/<string:name>/test", methods=["POST"])
+@require_auth
+@api_doc_simple(tags=["user"])
+def api_user_mcp_server_test(name: str):
+    """Connect to a server from the user config and list its tools.
+
+    Only the user's own config is used, never a project's gptme.toml, so this
+    cannot start a server a repository defines.
+    """
+    from ..config import Config
+    from ..mcp.client import MCPClient
+    from ..mcp.imports import scrub_error
+
+    config = Config(user=load_user_config())
+    server = next((s for s in config.mcp.servers if s.name == name), None)
+    if server is None:
+        return flask.jsonify(
+            {"error": f"No server named {name!r} in your user config"}
+        ), 404
+    if not config.mcp.enabled:
+        return flask.jsonify({"ok": False, "error": "MCP is disabled"}), 409
+    if not server.enabled:
+        return flask.jsonify({"ok": False, "error": f"{name!r} is disabled"}), 409
+    client: MCPClient | None = None
+    try:
+        client = MCPClient(config)
+        tools, _session = client.connect(name)
+        return flask.jsonify(
+            {
+                "ok": True,
+                "tools": [
+                    {"name": t.name, "description": t.description or ""}
+                    for t in tools.tools
+                ],
+            }
+        )
+    except Exception as exc:
+        return flask.jsonify({"ok": False, "error": scrub_error(exc, name)})
+    finally:
+        if client is not None:
+            client.close()
 
 
 @v2_api.route("/api/v2/audio/transcriptions", methods=["POST"])
