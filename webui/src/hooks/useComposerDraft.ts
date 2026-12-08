@@ -93,15 +93,16 @@ export function useComposerDraft(
     return () => window.removeEventListener(deliveredEvent, onDelivered);
   }, []);
 
+  const revisionKey = storageKey ?? current.owner;
   const setText: Dispatch<SetStateAction<string>> = useCallback(
     (next) => {
-      if (storageKey) revisions.set(storageKey, (revisions.get(storageKey) ?? 0) + 1);
+      if (revisionKey) revisions.set(revisionKey, (revisions.get(revisionKey) ?? 0) + 1);
       setDraft((prev) => ({
         ...prev,
         text: typeof next === 'function' ? next(prev.text) : next,
       }));
     },
-    [storageKey]
+    [revisionKey]
   );
   // An async delivery owns the captured key even after the composer switches.
   // Clear only matching text; a newer draft belongs to the user, not the POST.

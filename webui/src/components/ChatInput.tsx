@@ -997,7 +997,7 @@ export const ChatInput: FC<Props> = ({
     storageKey,
     setMessage,
     setMessageQueue,
-    clearSubmittedDraft
+    value !== undefined ? () => true : clearSubmittedDraft
   );
   const [editingQueuedMessage, setEditingQueuedMessage] = useState(false);
   // Keyed by queue owner: a pending send must not block another conversation's queue.

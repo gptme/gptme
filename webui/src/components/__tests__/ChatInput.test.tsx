@@ -335,6 +335,26 @@ describe('ChatInput', () => {
       return onSend;
     };
 
+    it('clears a controlled composer after a successful steer', async () => {
+      mockConversation$.isGenerating.set(true);
+      let text = 'controlled prompt';
+      const onChange = jest.fn((next) => {
+        text = typeof next === 'function' ? next(text) : next;
+      });
+      render(
+        <ChatInput
+          conversationId="conv-a"
+          value={text}
+          onChange={onChange}
+          onSend={jest.fn()}
+          onSteer={jest.fn().mockResolvedValue(true)}
+          autoFocus$={observable(false)}
+        />
+      );
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      await waitFor(() => expect(text).toBe(''));
+    });
+
     it('steers the running turn on Enter instead of queueing', async () => {
       const onSteer = jest.fn().mockResolvedValue(true);
       const onSend = renderBusy(onSteer);
