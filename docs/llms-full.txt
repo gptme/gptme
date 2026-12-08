@@ -8772,12 +8772,15 @@ server behavior keeps the server user's access to logs, config, server state,
 and installed code.
 
 ``GPTME_SANDBOX`` does not close this either. The ``bwrap`` and ``firejail``
-backends confine only shell commands, which then cannot see the nonce or the
-saved record. File tools such as ``save``, ``append``, ``patch``, and ``read``
-still run inside the gptme process with the server user's access and accept
-absolute paths by default; so does the Python tool under those backends. Any
-of them can forge the record. The ``docker`` and ``wasmtime`` backends
-confine only Python and leave shell commands on the host.
+backends confine only shell commands. With the default mounts, and while the
+logdir and gptme's state directory sit outside the workspace, those commands
+cannot see the nonce or the saved record; ``GPTME_SANDBOX_RO_HOME=1`` exposes
+both read-only. File tools such as ``save``, ``append``, ``patch``, and
+``read`` still run inside the gptme process with the server user's access and
+accept absolute paths by default, and so does the Python tool under those
+backends. The write tools and Python can forge the record; ``read`` can expose
+the nonce. The ``docker`` and ``wasmtime`` backends confine only Python and
+leave shell commands on the host.
 
 What actually keeps you safe
 ----------------------------
@@ -21918,7 +21921,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 331,019 source lines · 476,019 test lines · generated 2026-12-08T18:24:54+00:00
+Profile: **monorepo** · 331,022 source lines · 476,019 test lines · generated 2026-12-08T21:49:22+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21926,11 +21929,11 @@ Counts exclude prose and configuration files.
 
 | Lines | File | Group | Changes |
 |---:|---|---|---:|
-| 5,925 | `gptme/tui/app.py` | Core | 70 |
+| 5,925 | `gptme/tui/app.py` | Core | 69 |
 | 5,682 | `gptme/server/api_v2.py` | Server | 39 |
 | 4,233 | `gptme/tools/shell.py` | Tools | 36 |
-| 3,737 | `gptme/server/session_step.py` | Server | 65 |
-| 3,508 | `gptme/llm/llm_openai.py` | LLM | 43 |
+| 3,737 | `gptme/server/session_step.py` | Server | 64 |
+| 3,508 | `gptme/llm/llm_openai.py` | LLM | 42 |
 | 3,256 | `webui/src/utils/api.ts` | Web UI | 30 |
 | 2,968 | `gptme/tools/computer.py` | Tools | 4 |
 | 2,962 | `gptme/tools/subagent/api.py` | Tools | 35 |
@@ -21951,17 +21954,17 @@ Counts exclude prose and configuration files.
 
 | Score | Lines | Changes | File |
 |---:|---:|---:|---|
-| 49925 | 5,925 | 70 | `gptme/tui/app.py` |
+| 49572 | 5,925 | 69 | `gptme/tui/app.py` |
 | 35936 | 5,682 | 39 | `gptme/server/api_v2.py` |
-| 30360 | 3,737 | 65 | `gptme/server/session_step.py` |
+| 30129 | 3,737 | 64 | `gptme/server/session_step.py` |
 | 25748 | 4,233 | 36 | `gptme/tools/shell.py` |
-| 23269 | 3,508 | 43 | `gptme/llm/llm_openai.py` |
+| 23003 | 3,508 | 42 | `gptme/llm/llm_openai.py` |
 | 18129 | 3,256 | 30 | `webui/src/utils/api.ts` |
 | 17772 | 2,962 | 35 | `gptme/tools/subagent/api.py` |
 | 13328 | 2,356 | 31 | `gptme/logmanager/manager.py` |
 | 13268 | 2,602 | 25 | `gptme/tools/shell_background.py` |
-| 12774 | 1,948 | 42 | `gptme/server/api_v2_sessions.py` |
 | 12751 | 2,254 | 31 | `gptme/tools/subagent/execution.py` |
+| 12624 | 1,948 | 41 | `gptme/server/api_v2_sessions.py` |
 | 12057 | 2,239 | 28 | `gptme/llm/llm_anthropic.py` |
 | 11768 | 1,909 | 37 | `gptme/chat.py` |
 | 10440 | 1,906 | 29 | `gptme/cli/main.py` |
@@ -21975,7 +21978,7 @@ Counts exclude prose and configuration files.
 | Tools | 63,037 | 0 | 0% | 2026-12-08 |
 | Web UI | 55,890 | 53,749 | 49% | 2026-12-08 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
-| Server | 26,679 | 0 | 0% | 2026-12-08 |
+| Server | 26,682 | 0 | 0% | 2026-12-08 |
 | LLM | 16,986 | 0 | 0% | 2026-12-08 |
 | scripts | 9,238 | 0 | 0% | 2026-12-08 |
 | Desktop | 3,341 | 267 | 7% | 2026-12-08 |
@@ -21995,7 +21998,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | a7e017a725 | 331,019 | 476,019 | `gptme/tui/app.py` (5,925) |
+| 2026-W50 | cf30ac7785 | 331,022 | 476,019 | `gptme/tui/app.py` (5,925) |
 
 
    :parser: myst_parser.parsers.docutils_
