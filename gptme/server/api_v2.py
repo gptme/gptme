@@ -94,7 +94,7 @@ from ..logmanager import (
 from ..logmanager import conversations as conversations_module
 from ..logmanager.fork import copy_messages_for_fork as _copy_messages_for_fork
 from ..logmanager.metadata import (
-    METADATA_READ_ERRORS,
+    MetadataUnreadableError,
     read_metadata,
     update_metadata,
     validate_metadata_patch,
@@ -3831,7 +3831,7 @@ def api_conversation_metadata_patch(conversation_id: str):
             return _conversation_not_found(conversation_id)
         try:
             meta = update_metadata(logdir, req_json)
-        except METADATA_READ_ERRORS:
+        except MetadataUnreadableError:
             # The sidecar exists but cannot be read: refuse to overwrite it and
             # tell the client why, instead of escaping as an opaque 500.
             logger.exception("Conversation metadata is unreadable: %s", conversation_id)
