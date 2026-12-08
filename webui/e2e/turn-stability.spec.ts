@@ -379,6 +379,7 @@ for (const viewport of [
     await settle(page);
     const before = await readDisclosureMetrics(page);
     const anchorBefore = (await summary.boundingBox())!.y;
+    await page.screenshot({ path: testInfo.outputPath(`tool-block-before-${viewport.name}.png`) });
 
     const opened = await disclosureStep(page, 'tool-block-panel', () => summary.click());
     // The transcript is untouched: nothing opened, no height change at any frame.
@@ -387,6 +388,7 @@ for (const viewport of [
     expect(opened.scrollHeight).toBe(before.scrollHeight);
     expect(opened.peakScrollHeight).toBeLessThanOrEqual(before.scrollHeight);
     expect(opened.virtualExtent).toBe(before.virtualExtent);
+    expect(Math.abs((await summary.boundingBox())!.y - anchorBefore)).toBeLessThanOrEqual(1);
 
     // The whole output is reachable in the panel, and the row is highlighted.
     const panel = page.getByTestId('step-panel');
@@ -394,6 +396,7 @@ for (const viewport of [
     const closePanel = async () => {
       await page.getByRole('button', { name: 'Close' }).and(page.locator(':visible')).click();
       await expect(panel).toBeHidden();
+      if (viewport.width < 768) await expect(page.getByRole('dialog')).toBeHidden();
     };
     await expect(panel).toBeVisible();
     await expect(panel).toContainText('Tool output');
@@ -424,7 +427,38 @@ for (const viewport of [
     await expect(
       page.locator('[data-message-index="2"] details.tool-block').first()
     ).not.toHaveClass(/tool-block-selected/);
+    if (viewport.width < 768) {
+      // The bottom sheet must retain the panel rail, rather than trapping the
+      // user in Step Details without a route to workspace/settings.
+      await page
+        .getByTestId('step-bottom-sheet')
+        .getByRole('button', { name: 'Workspace', exact: true })
+        .click();
+      await expect(page.getByTestId('step-bottom-sheet')).toBeHidden();
+      await expect(page.getByRole('dialog')).toBeVisible();
+      await page
+        .getByRole('button', { name: 'Close', exact: true })
+        .and(page.locator(':visible'))
+        .click();
+      await expect(page.getByRole('dialog')).toBeHidden();
+      await commandSummary.click();
+      await expect(panel).toBeVisible();
+      // Exercise dismissing a step group as well as a single tool snapshot.
+      await page.evaluate(async (id) => {
+        const { openStepInPanel } = await import('/src/stores/sidebar.ts');
+        openStepInPanel(id, 1);
+      }, conversationId);
+    }
     await closePanel();
+    if (viewport.width < 768) {
+      expect(
+        await page.evaluate(async () => {
+          const { rightSidebarActiveTab$, selectedStep$, selectedToolBlock$ } =
+            await import('/src/stores/sidebar.ts');
+          return [rightSidebarActiveTab$.peek(), selectedStep$.peek(), selectedToolBlock$.peek()];
+        })
+      ).toEqual([null, null, null]);
+    }
 
     // Modifier-click keeps the inline toggle (and the bounded pane from #5023).
     if (viewport.width >= 768) {

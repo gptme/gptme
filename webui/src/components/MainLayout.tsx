@@ -52,6 +52,8 @@ import {
   leftSidebarVisible$,
   rightSidebarVisible$,
   rightSidebarActiveTab$,
+  selectedStep$,
+  selectedToolBlock$,
   leftSidebarCollapsed$,
   setLeftPanelRef,
   setRightPanelRef,
@@ -842,6 +844,11 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
             open={rightVisible && !!rightActiveTab && !!currentConversation}
             onOpenChange={(open) => {
               rightSidebarVisible$.set(open);
+              if (!open && rightSidebarActiveTab$.peek() === 'step') {
+                selectedStep$.set(null);
+                selectedToolBlock$.set(null);
+                rightSidebarActiveTab$.set(null);
+              }
             }}
           >
             {rightActiveTab === 'step' ? (
@@ -852,19 +859,32 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                 data-testid="step-bottom-sheet"
               >
                 <SheetTitle className="sr-only">Step Details</SheetTitle>
-                <div className="min-h-0 flex-1">
-                  <Memo>
-                    {() => {
-                      const conversation = conversation$.get();
-                      return conversation ? (
-                        <RightSidebarContent
-                          conversationId={conversation.id}
-                          serverId={serverParam || conversation.serverId}
-                          activeTab="step"
-                        />
-                      ) : null;
-                    }}
-                  </Memo>
+                <div className="flex min-h-0 flex-1">
+                  <div className="min-w-0 flex-1">
+                    <Memo>
+                      {() => {
+                        const conversation = conversation$.get();
+                        return conversation ? (
+                          <RightSidebarContent
+                            conversationId={conversation.id}
+                            serverId={serverParam || conversation.serverId}
+                            activeTab="step"
+                          />
+                        ) : null;
+                      }}
+                    </Memo>
+                  </div>
+                  {/* Keep panel navigation reachable, below the sheet's close button. */}
+                  <div className="w-12 flex-shrink-0 overflow-y-auto pt-12">
+                    <Memo>
+                      {() => {
+                        const conversation = conversation$.get();
+                        return conversation ? (
+                          <RightSidebar conversationId={conversation.id} />
+                        ) : null;
+                      }}
+                    </Memo>
+                  </div>
                 </div>
               </SheetContent>
             ) : (
