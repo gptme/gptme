@@ -210,12 +210,44 @@ class TestPreviewProxyHTTP:
         assert resp.status_code == 502
         assert resp.mimetype == "text/html"
         body = resp.get_data(as_text=True)
-        assert f"Nothing is listening on port {port} in this instance yet" in body
+        assert f"Preview unavailable on port {port}" in body
+        assert "may not be running" in body
         assert "location.reload()" in body
         assert resp.headers["Cache-Control"] == "private, no-store"
         assert "default-src 'none'" in resp.headers["Content-Security-Policy"]
         # Exception details (which could leak internals) are not rendered.
         assert "Errno" not in body
+
+    @pytest.mark.slow
+    def test_listening_target_disconnect_does_not_claim_nothing_listens(
+        self, client: FlaskClient
+    ):
+        """A listening HTTP service can close the socket without a response."""
+
+        class _DisconnectHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.close_connection = True
+
+            def log_message(self, *args):
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), _DisconnectHandler)
+        port = srv.server_address[1]
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            resp = client.get(f"/preview/{port}/", headers={"Accept": "text/html"})
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            thread.join(timeout=3)
+        assert resp.status_code == 502
+        assert resp.mimetype == "text/html"
+        body = resp.get_data(as_text=True)
+        assert f"Preview unavailable on port {port}" in body
+        assert "not responding correctly" in body
+        assert "Nothing is listening" not in body
+        assert "no app is accepting connections" not in body
 
     @pytest.mark.parametrize("accept", [None, "*/*", "application/json"])
     def test_unreachable_target_api_clients_keep_json(
