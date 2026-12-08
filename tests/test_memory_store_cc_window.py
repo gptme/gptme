@@ -70,6 +70,21 @@ class TestLegacyIndexClaudeCodeWindow:
         assert lines[3:] == old  # existing pointers keep their order
         assert MemoryStore([MemoryRoot("explicit", root)]).get("late-fact") is not None
 
+    def test_long_index_skips_checklist_items_above_pointers(self, tmp_path):
+        """A `- [ ]` task line is not a pointer; insert before the real list."""
+        root = tmp_path / "mem"
+        checklist = ["## Todo", "- [ ] follow up", "- [x] done item", ""]
+        old = [f"- [old-{i}](old-{i}.md) — old {i}" for i in range(250)]
+        header = ["# Persistent Memory", "", *checklist]
+        index = self._write_index(root, [*header, *old])
+
+        MemoryStore([MemoryRoot("explicit", root)]).save("late-fact", "Late")
+
+        lines = index.read_text().splitlines()
+        assert lines[: len(header)] == header  # the checklist is untouched
+        assert "late-fact.md" in lines[len(header)]
+        assert lines[len(header) + 1 :] == old
+
     def test_long_index_without_early_pointer_inserts_after_title(self, tmp_path):
         root = tmp_path / "mem"
         prose = [f"note line {i}" for i in range(260)]

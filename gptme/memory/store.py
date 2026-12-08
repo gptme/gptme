@@ -283,7 +283,7 @@ def _legacy_index_text(index_path: Path, entry: MemoryEntry) -> str | None:
         (
             i
             for i, old_line in enumerate(lines[: CC_INDEX_LINE_LIMIT - 1])
-            if old_line.startswith("- [")
+            if _is_legacy_pointer(old_line, None)
         ),
         min(2, len(lines)),
     )
@@ -297,8 +297,12 @@ def _legacy_index_text(index_path: Path, entry: MemoryEntry) -> str | None:
     return "\n".join(lines) + "\n"
 
 
-def _is_legacy_pointer(line: str, filename: str) -> bool:
-    """Match the leading pointer in linear time, including nested title brackets."""
+def _is_legacy_pointer(line: str, filename: str | None) -> bool:
+    """Match the leading pointer in linear time, including nested title brackets.
+
+    ``filename=None`` matches a pointer to any entry, so a ``- [ ]`` checklist
+    item is not mistaken for one.
+    """
     if not line.startswith("- ["):
         return False
     depth = 1
@@ -320,6 +324,8 @@ def _is_legacy_pointer(line: str, filename: str) -> bool:
             if depth == 0:
                 # Stop at the outer title boundary; description links are not keys.
                 if not has_escape and line.startswith("(", pos + 1):
+                    if filename is None:
+                        return True
                     return line.startswith(f"({filename})", pos + 1)
                 break
     # index_line() writes raw titles, including unmatched or mixed escaped
@@ -331,6 +337,8 @@ def _is_legacy_pointer(line: str, filename: str) -> bool:
         destination, separator, _ = fragment.partition(") — ")
         if separator:
             candidates.append(destination)
+    if filename is None:
+        return bool(candidates)
     return candidates == [filename]
 
 
