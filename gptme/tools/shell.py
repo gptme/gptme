@@ -2423,6 +2423,7 @@ class ShellSession:
             if self._closed:
                 return
             self._closed = True
+            atexit.unregister(self.close)
             self._close_process(process_group=process_group)
 
         state_path = getattr(self, "_state_path", None)
@@ -2511,6 +2512,7 @@ def _finish_worker_shell(shell: ShellSession) -> None:
     """Transfer ordinary Bash jobs to managed ownership before worker cleanup."""
     try:
         running = ""
+        prefix_stdout = prefix_stderr = ""
         if not _is_windows:
             # Descendants share stdout, so even numeric output there cannot be
             # trusted as a PID. Redirect only the jobs builtin to a private file
@@ -2518,7 +2520,7 @@ def _finish_worker_shell(shell: ShellSession) -> None:
             with tempfile.NamedTemporaryFile(
                 prefix=".gptme-shell-jobs-", dir=get_sandbox_root()
             ) as pid_file:
-                status, _, _ = shell.run(
+                status, prefix_stdout, prefix_stderr = shell.run(
                     f"builtin jobs -pr >| {shlex.quote(pid_file.name)}", output=False
                 )
                 if status != 0:
@@ -2540,7 +2542,10 @@ def _finish_worker_shell(shell: ShellSession) -> None:
         process,
         kill_callback=shell.close,
         close_callback=shell.close,
-        output_callback=shell.active_output,
+        output_callback=lambda: (
+            prefix_stdout + shell.active_output()[0],
+            prefix_stderr + shell.active_output()[1],
+        ),
     )
     shell.detach()
 
@@ -2557,10 +2562,10 @@ def _finish_worker_shell(shell: ShellSession) -> None:
             )
             returncode, stdout, stderr = shell.run(wait_command, output=False)
             process.finish(returncode if returncode is not None else -1)
-            complete_background_job(job, stdout, stderr)
+            complete_background_job(job, prefix_stdout + stdout, prefix_stderr + stderr)
         except Exception as exc:
             process.finish(-1)
-            complete_background_job(job, "", str(exc))
+            complete_background_job(job, prefix_stdout, prefix_stderr + str(exc))
         finally:
             shell.close(process_group=False)
             job._close_callback = None

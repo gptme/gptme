@@ -333,7 +333,10 @@ def test_background_output_cannot_become_job_pids(
                 if "builtin jobs -pr" in command:
                     # Deterministically put descendant-like output on the shared
                     # stdout during enumeration, including numeric false PIDs.
-                    command += f"; printf '%s\\n' {shlex.quote(noise)}"
+                    command += (
+                        f"; printf '%s\\n' {shlex.quote(noise)}; "
+                        "printf 'diagnostic\\n' >&2"
+                    )
                 return original_run(command, **kwargs)
 
             monkeypatch.setattr(shell, "run", noisy_run)
@@ -342,6 +345,8 @@ def test_background_output_cannot_become_job_pids(
             assert len(jobs) == 1
             assert jobs[0].process.wait(timeout=5) == 7
             assert (tmp_path / "result").read_text().strip() == "finished"
+            assert noise in "".join(jobs[0].stdout_buffer)
+            assert "diagnostic" in "".join(jobs[0].stderr_buffer)
         else:
             assert not jobs
         for thread in set(threading.enumerate()) - before:
@@ -352,6 +357,32 @@ def test_background_output_cannot_become_job_pids(
         contextvars.Context().run(run)
     finally:
         reset_background_jobs()
+
+
+@pytest.mark.slow
+def test_closed_worker_shell_can_be_collected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import gc
+    import weakref
+
+    from gptme.tools.shell import independent_shell_context
+    from gptme.util.workspace import start_workspace_context
+
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+
+    def run() -> Any:
+        with independent_shell_context():
+            start_workspace_context(tmp_path, tmp_path)
+            shell = get_shell()
+            assert shell.run("echo retained output")[0] == 0
+            reference = weakref.ref(shell)
+        return reference
+
+    reference = contextvars.Context().run(run)
+    gc.collect()
+    assert reference() is None
 
 
 @pytest.mark.slow
