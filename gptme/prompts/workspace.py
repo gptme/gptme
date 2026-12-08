@@ -770,7 +770,20 @@ def prompt_workspace(
                     loaded_agent_files.add(resolved)
                     try:
                         user_hash = _content_hash(user_file.read_text())
-                    except (OSError, UnicodeDecodeError):
+                    except UnicodeDecodeError:
+                        # The attachment reader cannot decode it either, so it
+                        # would never reach the model. Embed it escaped, as the
+                        # tree walk does, so its hash is recorded and server
+                        # mode does not inject it a second time.
+                        try:
+                            content = user_file.read_text(
+                                encoding="utf-8", errors="backslashreplace"
+                            )
+                        except OSError:
+                            continue
+                        captured_instructions[user_file] = content
+                        user_hash = _content_hash(content)
+                    except OSError:
                         continue
                     loaded_agent_files.add(f"{_HASH_PREFIX}{user_hash}")
                     # Server mode rebuilds the loaded set from this metadata;

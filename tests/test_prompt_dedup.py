@@ -352,3 +352,62 @@ def test_get_prompt_dedup_preserves_explicit_context_roots(
         for root in (msg.metadata or {}).get("startup_agent_roots", [])
     }
     assert roots == {str(parent.resolve()), str(child.resolve())}
+
+
+def test_prompt_workspace_captures_non_utf8_user_agent_file(tmp_path, monkeypatch):
+    """A non-UTF-8 user-level AGENTS.md still records its path and content hash.
+
+    Server mode rebuilds the loaded set from ``startup_agent_instructions``; a
+    strict decode skipped the capture, so the file was injected again later.
+    """
+    from gptme.prompts import _loaded_agent_files_var, prompt_workspace
+    from gptme.prompts.workspace import _HASH_PREFIX
+    from gptme.util.context_dedup import _content_hash
+
+    home = tmp_path / "home"
+    config_dir = home / ".config" / "gptme"
+    project = home / "proj"
+    config_dir.mkdir(parents=True)
+    project.mkdir()
+    user_agents = config_dir / "AGENTS.md"
+    raw = "# r\xe9gles\n".encode("latin-1")
+    user_agents.write_bytes(raw)
+
+    monkeypatch.setattr("gptme.prompts.workspace.Path.home", lambda: home)
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.config_path", str(config_dir / "config.toml")
+    )
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.get_config",
+        lambda: SimpleNamespace(user=SimpleNamespace(prompt=SimpleNamespace(files=[]))),
+    )
+
+    loaded: set[str] = set()
+    token = _loaded_agent_files_var.set(loaded)
+    try:
+        msgs = list(
+            prompt_workspace(
+                project,
+                include_user_context=True,
+                include_runtime_context=False,
+            )
+        )
+    finally:
+        _loaded_agent_files_var.reset(token)
+
+    # Same decoding as read_agent_file and the agents_md_inject hook.
+    expected = _content_hash(raw.decode("utf-8", errors="backslashreplace"))
+    assert f"{_HASH_PREFIX}{expected}" in loaded
+    sources = [
+        msg.metadata.get("startup_agent_instructions")
+        for msg in msgs
+        if msg.metadata and msg.metadata.get("startup_agent_instructions")
+    ]
+    assert sources == [{str(user_agents.resolve()): expected}]
+    # Neither attachment reader can decode it, so it is embedded escaped
+    # instead of attached by path (where it would never reach the model).
+    instructions = [
+        m for m in msgs if m.metadata and "startup_agent_instructions" in m.metadata
+    ]
+    assert "# r\\xe9gles" in instructions[0].content
+    assert user_agents not in instructions[0].files
