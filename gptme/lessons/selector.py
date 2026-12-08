@@ -19,6 +19,8 @@ import time
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
+from .._startup_env import selector_env
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -31,24 +33,9 @@ _MAX_BYTES = 1_048_576
 _last_intent: ContextVar[tuple[str, int] | None] = ContextVar(
     "lesson_selector_intent", default=None
 )
-_SELECTOR_ENV_KEYS = (
-    "GPTME_LESSONS_SELECTOR_COMMAND",
-    "GPTME_LESSONS_SELECTOR_GUARDS",
-    "GPTME_LESSONS_SELECTOR_MODEL",
-    "GPTME_LESSONS_SELECTOR_MAX_CALLS",
-    "GPTME_LESSONS_SELECTOR_TIMEOUT",
-    "GPTME_LESSONS_ITEM_RECEIPTS_DIR",
-)
-# Snapshot taken before any workspace `.env` is loaded (see gptme/__init__.py).
+# Snapshot taken before any workspace `.env` is loaded (see gptme/_startup_env.py).
 # Repositories cannot enable command execution by writing selector keys to .env.
-_trusted_env: dict[str, str | None] | None = None
-
-
-def capture_trusted_selector_env() -> None:
-    """Record selector settings from the process environment, once, pre-.env."""
-    global _trusted_env
-    if _trusted_env is None:
-        _trusted_env = {key: os.environ.get(key) for key in _SELECTOR_ENV_KEYS}
+_trusted_env: dict[str, str | None] | None = dict(selector_env)
 
 
 def _selector_env(key: str) -> str | None:

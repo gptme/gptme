@@ -766,8 +766,19 @@ def _rag_index_secret_path_reason(
     return None
 
 
+def _shell_cwd(workspace: Path | None) -> Path | None:
+    """Where the ``shell`` tool will run: its persistent shell may have moved."""
+    from ..tools.shell import _shell_var
+
+    shell = _shell_var.get(None)
+    return shell.get_cwd() if shell is not None else workspace
+
+
 def _shell_text_block_reason(
-    cmd: str, subject: str, workspace: Path | None = None
+    cmd: str,
+    subject: str,
+    workspace: Path | None = None,
+    cwd: Path | None = None,
 ) -> str | None:
     """Return the block reason for shell text, or None if it is allowed.
 
@@ -795,6 +806,13 @@ def _shell_text_block_reason(
             f"Secret path access blocked: {subject} references {secret!r}. "
             "Use a dedicated secrets manager or explicit user approval."
         )
+
+    # Rules shared with other harnesses (``gptme-util guard check``).
+    from ..guards import check
+
+    decision = check(cmd, cwd=cwd or workspace)
+    if decision.action != "allow":
+        return f"{decision.reason} [rule: {decision.rule}]"
     return None
 
 
@@ -913,7 +931,9 @@ def _tool_block_reason(
     if tool_use.tool == "shell":
         cmd = (preview or tool_use.preview_content or "").strip()
         if cmd:
-            block_reason = _shell_text_block_reason(cmd, "shell command", workspace)
+            block_reason = _shell_text_block_reason(
+                cmd, "shell command", workspace, _shell_cwd(workspace)
+            )
 
     elif tool_use.tool == "read":
         # Not dead code: reads dispatched by ToolUse.execute() are policed at

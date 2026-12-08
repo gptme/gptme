@@ -1,0 +1,199 @@
+"""Rule for gh text arguments that shell quoting mangles.
+
+Ported from gptme-contrib's ``gh-body-quoting-guard.py``. A gh command is denied
+when a word would be expanded by the shell, when it uses syntax the strict
+tokenizer does not model, when gh runs behind a wrapper, or when a text flag has
+no value. Single-quoted text and ``--body-file`` stay allowed. Reasons never echo
+the command, since it may carry sensitive text.
+"""
+
+from __future__ import annotations
+
+import re
+
+from .shell import Word, split_commands
+
+# A standalone ``gh`` word, not part of a longer name (``ghost``, ``gh-cli``).
+GH_MARKER = re.compile(r"(?<![\w.\-])gh(?![\w.\-])")
+_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _could_mention_gh(command: str) -> bool:
+    # Conservative relevance screen: fragments can spell the executable as
+    # g"h", g''h or g\\h. This is not shell decoding; false positives are
+    # intentional when the tokenizer cannot classify the actual command.
+    # ANSI-C and locale quotes can encode even the executable's characters.
+    # Do not attempt a second partial decoder after refusing the tokenizer;
+    # conservatively refuse these forms regardless of a literal gh marker.
+    if "$'" in command or '$"' in command:
+        return True
+    # Unsupported substitutions can also construct the executable itself.
+    # A gh-style long text flag is sufficient relevance evidence in that case;
+    # refuse rather than interpret nested programs to recover their output.
+    # Short flags alone are not evidence: -n/-f/-t/-b/-F are common on unrelated
+    # commands, including commands with redirections and substitutions.
+    if re.search(r"--(?:body|comment|title|notes)\b", command):
+        return True
+    normalized = command.replace("\\\n", "").translate(str.maketrans("", "", "'\"\\"))
+    return GH_MARKER.search(normalized) is not None
+
+
+_TEXT_LONG = frozenset({"--body", "--comment", "--title", "--notes"})
+_TEXT_SHORT = frozenset({"-b", "-t", "-n"})
+_API_FIELD_LONG = frozenset({"--field", "--raw-field"})
+_API_FIELD_SHORT = frozenset({"-f", "-F"})
+_API_TEXT_KEYS = frozenset({"body", "title", "message"})
+
+# Programs and shell keywords that run their arguments as a command.
+_TRANSPARENT = frozenset(
+    {
+        "env", "command", "builtin", "exec", "time", "nohup", "sudo", "doas",
+        "timeout", "nice", "ionice", "stdbuf", "chrt", "taskset", "xargs",
+        "eval", "watch", "sh", "bash", "zsh", "dash", "ksh",
+        "if", "then", "elif", "else", "while", "until", "do", "for", "case",
+        "select", "function", "coproc", "!", "{", "}", "[[",
+    },
+)  # fmt: skip
+
+UNSUPPORTED_REASON = (
+    "Blocked: this gh command uses shell syntax the guard cannot verify "
+    "(substitution, variable or glob expansion, grouping, redirection, or "
+    "unbalanced quoting). Pass the text as a single-quoted literal, or write "
+    "it to a file and use --body-file FILE."
+)
+MALFORMED_REASON = (
+    "Blocked: a gh text flag (--body, --title, --notes, -b, -t, -n) or a gh api "
+    "text field (body, title, message) is missing its value. Give it a value, "
+    "or use --body-file FILE."
+)
+WRAPPER_REASON = (
+    "Blocked: gh runs behind a wrapper, assignment or keyword the guard does not "
+    "interpret. Run gh as its own command, with its text as a single-quoted "
+    "literal or a --body-file FILE."
+)
+
+
+def _basename(word: Word) -> str:
+    return word.value.rsplit("/", 1)[-1]
+
+
+def _is_assignment(word: Word) -> bool:
+    first = word.fragments[0] if word.fragments else None
+    return (
+        first is not None
+        and first.kind == "unquoted"
+        and bool(_ASSIGNMENT_RE.match(first.text))
+    )
+
+
+def _mentions_gh(word: Word) -> bool:
+    return _basename(word) == "gh" or GH_MARKER.search(word.value) is not None
+
+
+def _match_flag(
+    arg: str, long_names: frozenset[str], short_names: frozenset[str]
+) -> tuple[bool, str | None]:
+    """Return (is this flag, inline value). ``None`` means the value is the next word."""
+    if arg.startswith("--"):
+        name, eq, value = arg.partition("=")
+        if name in long_names:
+            return True, (value if eq else None)
+        return False, None
+    if len(arg) > 2 and arg[:2] in short_names:
+        rest = arg[2:]
+        return True, (rest.removeprefix("="))
+    if arg in short_names:
+        return True, None
+    return False, None
+
+
+def _gh_reason(words: tuple[Word, ...]) -> str | None:
+    """Judge one gh invocation (``words[0]`` is the gh executable)."""
+    if any(word.dynamic for word in words):
+        return UNSUPPORTED_REASON
+    args = [word.value for word in words[1:]]
+    subcommand: str | None = None
+    api = False
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            break
+        if subcommand is None:
+            if arg in ("-R", "--repo"):
+                i += 2  # global repo selector takes a value
+                continue
+            if not arg.startswith("-"):
+                subcommand = arg
+                api = arg == "api"
+                i += 1
+                continue
+        # These options consume data, which must not be reinterpreted as a
+        # text flag (for example --template '--body'). Active expansion has
+        # already been rejected across every word above.
+        if arg in {
+            "--template", "--json", "--jq", "-q", "--repo", "-R", "--body-file",
+            "--description",
+        }:  # fmt: skip
+            i += 2
+            continue
+        # Short flags and --comment have subcommand-specific meanings.
+        # All dynamic words are already refused, so only check value arity
+        # where this spelling is actually a text argument.
+        if arg == "--comment" and subcommand == "pr" and "review" in args[:i]:
+            i += 1
+            continue
+        if arg == "-n" and subcommand != "release":
+            i += 1
+            continue
+        matched, inline = _match_flag(arg, _TEXT_LONG, _TEXT_SHORT)
+        if matched:
+            if inline is None:
+                if i + 1 >= len(args):
+                    return MALFORMED_REASON
+                i += 1
+        elif api:
+            matched, spec = _match_flag(arg, _API_FIELD_LONG, _API_FIELD_SHORT)
+            if matched:
+                if spec is None:
+                    if i + 1 >= len(args):
+                        return MALFORMED_REASON
+                    i += 1
+                    spec = args[i]
+                key, eq, _ = spec.partition("=")
+                if key in _API_TEXT_KEYS and not eq:
+                    return MALFORMED_REASON
+        i += 1
+    return None
+
+
+def _segment_reason(words: tuple[Word, ...]) -> str | None:
+    """Judge one simple command (words separated by operators)."""
+    lead = 0
+    while lead < len(words) and _is_assignment(words[lead]):
+        lead += 1
+    if lead == len(words):
+        return None
+    head = words[lead]
+    if _basename(head) == "gh":
+        return WRAPPER_REASON if lead else _gh_reason(words[lead:])
+    if not any(_mentions_gh(word) for word in words):
+        return None
+    if lead or head.dynamic or _basename(head) in _TRANSPARENT:
+        return WRAPPER_REASON
+    return None
+
+
+def evaluate(command: str) -> str | None:
+    """Return a generic deny reason for *command*, or None to allow it."""
+    try:
+        commands = split_commands(command)
+    except Exception:
+        # Unsupported syntax, or a tokenizer fault. Fail closed only where a gh
+        # executable could be involved; other commands are out of scope.
+        return UNSUPPORTED_REASON if _could_mention_gh(command) else None
+    for words in commands:
+        reason = _segment_reason(words)
+        if reason is not None:
+            return reason
+    return None
