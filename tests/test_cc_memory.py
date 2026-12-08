@@ -858,6 +858,30 @@ class TestAutoMemoryDirectory:
         self._write(config / "settings.json", {"autoMemoryDirectory": str(custom)})
         assert get_cc_memory_dir(ws) == custom
 
+    @pytest.mark.parametrize("value", ["", "   ", "rel-claude", " relative-claude"])
+    def test_unusable_config_directory_falls_back_to_home(
+        self, tmp_path, monkeypatch, value
+    ):
+        ws = self._workspace(tmp_path)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
+        monkeypatch.chdir(tmp_path)
+        assert (
+            get_cc_memory_dir(ws)
+            == Path.home()
+            / ".claude"
+            / "projects"
+            / _claude_project_dirname(str(ws.resolve()))
+            / "memory"
+        )
+
+    def test_padded_config_directory_is_stripped(self, tmp_path, monkeypatch):
+        ws = self._workspace(tmp_path)
+        config = Path.home() / "custom-claude"
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", f"  {config}  ")
+        assert get_cc_memory_dir(ws) == (
+            config / "projects" / _claude_project_dirname(str(ws.resolve())) / "memory"
+        )
+
     def test_deeply_nested_settings_fall_back_to_default(self, tmp_path):
         ws = self._workspace(tmp_path)
         default = get_cc_memory_dir(ws)
