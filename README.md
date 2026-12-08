@@ -45,6 +45,9 @@
   <a href="https://doi.org/10.5281/zenodo.22816651">
     <img src="https://zenodo.org/badge/DOI/10.5281/zenodo.22816651.svg" alt="DOI" />
   </a>
+  <a href="https://www.byoaik.com/tools/gptme">
+    <img src="https://api.byoaik.com/tools/gptme/badge.svg" alt="BYOAIK key handling" />
+  </a>
   <br>
   <a href="https://discord.gg/NMaCmmkxWv">
     <img src="https://img.shields.io/discord/1271539422017618012?logo=discord&style=social" alt="Discord" />
