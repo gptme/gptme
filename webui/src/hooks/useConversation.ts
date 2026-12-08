@@ -616,7 +616,9 @@ export function useConversation(conversationId: string, serverId?: string) {
             },
             onMessageAdded: (message) => {
               if (message.role === 'user') {
-                const wasSteered = conversation$?.pendingSteers.peek()?.includes(message.content);
+                const wasSteered = conversation$?.pendingSteers
+                  .peek()
+                  ?.some((item) => item.trim() === message.content.trim());
                 removePendingSteer(conversationId, message.content);
                 if (wasSteered) ownDeliveredSteer(conversationId, message);
                 // A steer after the final reply: another step follows, so the

@@ -1,0 +1,171 @@
+import { act, renderHook } from '@testing-library/react';
+import { useComposerDraft } from '../useComposerDraft';
+
+describe('delivered composer drafts', () => {
+  beforeEach(() => localStorage.clear());
+
+  it('keeps edits made during temporary registry loss when an earlier steer settles', () => {
+    const { result, rerender } = renderHook(
+      ({ key }: { key: string | null }) => useComposerDraft(key, 'same-server-and-conversation'),
+      { initialProps: { key: 'owner-a' as string | null } }
+    );
+    act(() => result.current[1]('original'));
+    const clearSubmitted = result.current[2];
+    rerender({ key: null });
+    act(() => result.current[1]('new idea'));
+    act(() => clearSubmitted('original'));
+    expect(result.current[0]).toBe('new idea');
+    rerender({ key: 'owner-a' });
+    expect(result.current[0]).toBe('new idea');
+    expect(localStorage.getItem('owner-a')).toBe('new idea');
+  });
+
+  it('removes a delivered draft submitted during temporary registry loss before remount', () => {
+    const { result, rerender, unmount } = renderHook(
+      ({ key }: { key: string | null }) => useComposerDraft(key, 'same-server-and-conversation'),
+      { initialProps: { key: 'owner-a' as string | null } }
+    );
+    act(() => result.current[1]('original'));
+    rerender({ key: null });
+    const clearSubmitted = result.current[2];
+
+    act(() => expect(clearSubmitted('original')).toBe(true));
+
+    expect(localStorage.getItem('owner-a')).toBeNull();
+    expect(result.current[0]).toBe('');
+    unmount();
+    const replacement = renderHook(() =>
+      useComposerDraft('owner-a', 'same-server-and-conversation')
+    );
+    expect(replacement.result.current[0]).toBe('');
+  });
+
+  it('protects edits made after a submission captured during registry loss', () => {
+    const { result, rerender } = renderHook(
+      ({ key }: { key: string | null }) => useComposerDraft(key, 'same-server-and-conversation'),
+      { initialProps: { key: 'owner-a' as string | null } }
+    );
+    act(() => result.current[1]('original'));
+    rerender({ key: null });
+    const clearSubmitted = result.current[2];
+    act(() => result.current[1]('new idea'));
+    act(() => expect(clearSubmitted('original')).toBe(false));
+    expect(result.current[0]).toBe('new idea');
+    rerender({ key: 'owner-a' });
+    expect(localStorage.getItem('owner-a')).toBe('new idea');
+  });
+
+  it('protects an identical sibling edit after submission during registry loss', () => {
+    const paneA = renderHook(
+      ({ key }: { key: string | null }) => useComposerDraft(key, 'same-server-and-conversation'),
+      { initialProps: { key: 'owner-a' as string | null } }
+    );
+    act(() => paneA.result.current[1]('original'));
+    paneA.rerender({ key: null });
+    const clearSubmitted = paneA.result.current[2];
+    const paneB = renderHook(() => useComposerDraft('owner-a'));
+    act(() => paneB.result.current[1]('original'));
+    act(() => expect(clearSubmitted('original')).toBe(true));
+    act(() => paneA.result.current[1](''));
+    expect(paneB.result.current[0]).toBe('original');
+    expect(localStorage.getItem('owner-a')).toBe('original');
+  });
+
+  it('keeps a different unsent draft in another pane when a steer is delivered', () => {
+    const paneA = renderHook(() => useComposerDraft('shared-owner'));
+    const paneB = renderHook(() => useComposerDraft('shared-owner'));
+    act(() => paneB.result.current[1]('idea for later'));
+    act(() => paneA.result.current[1]('steer now'));
+
+    act(() => expect(paneA.result.current[2]('steer now')).toBe(true));
+
+    expect(paneA.result.current[0]).toBe('');
+    expect(paneB.result.current[0]).toBe('idea for later');
+  });
+
+  it('preserves an independently authored identical sibling draft, including persistence', () => {
+    const paneA = renderHook(() => useComposerDraft('shared-owner'));
+    const paneB = renderHook(() => useComposerDraft('shared-owner'));
+    act(() => paneB.result.current[1]('original'));
+    act(() => paneA.result.current[1]('original'));
+
+    act(() => expect(paneA.result.current[2]('original')).toBe(true));
+    act(() => paneA.result.current[1](''));
+
+    expect(paneA.result.current[0]).toBe('');
+    expect(paneB.result.current[0]).toBe('original');
+    expect(localStorage.getItem('shared-owner')).toBe('original');
+    paneA.unmount();
+    paneB.unmount();
+    const replacement = renderHook(() => useComposerDraft('shared-owner'));
+    expect(replacement.result.current[0]).toBe('original');
+  });
+
+  it('clears a replacement loaded from a surviving sibling draft when that sibling submits', () => {
+    const paneA = renderHook(() => useComposerDraft('shared-owner'));
+    const paneB = renderHook(() => useComposerDraft('shared-owner'));
+    act(() => paneB.result.current[1]('original'));
+    act(() => paneA.result.current[1]('original'));
+    act(() => paneA.result.current[2]('original'));
+    act(() => paneA.result.current[1](''));
+    paneA.unmount();
+    const replacement = renderHook(() => useComposerDraft('shared-owner'));
+    expect(replacement.result.current[0]).toBe('original');
+
+    act(() => paneB.result.current[2]('original'));
+    act(() => paneB.result.current[1](''));
+
+    expect(replacement.result.current[0]).toBe('');
+    expect(localStorage.getItem('shared-owner')).toBeNull();
+  });
+
+  it('clears a remounted submitted draft while preserving a later sibling edit', () => {
+    const sender = renderHook(() => useComposerDraft('shared-owner'));
+    act(() => sender.result.current[1]('original'));
+    const clearSubmitted = sender.result.current[2];
+    sender.unmount();
+    const replacement = renderHook(() => useComposerDraft('shared-owner'));
+    const sibling = renderHook(() => useComposerDraft('shared-owner'));
+    act(() => sibling.result.current[1]('new idea'));
+
+    act(() => expect(clearSubmitted('original')).toBe(true));
+
+    expect(replacement.result.current[0]).toBe('');
+    expect(sibling.result.current[0]).toBe('new idea');
+    expect(localStorage.getItem('shared-owner')).toBe('new idea');
+  });
+
+  it('does not restore delivered text when two panes settle in the same batch', () => {
+    const paneA = renderHook(() => useComposerDraft('shared-owner'));
+    const paneB = renderHook(() => useComposerDraft('shared-owner'));
+    act(() => paneA.result.current[1]('first'));
+    const clearA = paneA.result.current[2];
+    act(() => paneB.result.current[1]('second'));
+    const clearB = paneB.result.current[2];
+
+    act(() => {
+      clearA('first');
+      clearB('second');
+    });
+
+    expect(paneA.result.current[0]).toBe('');
+    expect(paneB.result.current[0]).toBe('');
+    expect(localStorage.getItem('shared-owner')).toBeNull();
+    const replacement = renderHook(() => useComposerDraft('shared-owner'));
+    expect(replacement.result.current[0]).toBe('');
+  });
+
+  it('does not resurrect a delivered draft after temporary registry loss', () => {
+    const { result, rerender } = renderHook(
+      ({ key }: { key: string | null }) => useComposerDraft(key, 'same-server-and-conversation'),
+      { initialProps: { key: 'owner-a' as string | null } }
+    );
+    act(() => result.current[1]('original'));
+    const clearSubmitted = result.current[2];
+    rerender({ key: null });
+    act(() => clearSubmitted('original'));
+    rerender({ key: 'owner-a' });
+    expect(result.current[0]).toBe('');
+    expect(localStorage.getItem('owner-a')).toBeNull();
+  });
+});

@@ -7,7 +7,8 @@ import { useToast } from '@/components/ui/use-toast';
 export function useSteerSubmission(
   storageKey: string | null,
   setMessage: Dispatch<SetStateAction<string>>,
-  setQueue: ReturnType<typeof useMessageQueue>[1]
+  setQueue: ReturnType<typeof useMessageQueue>[1],
+  clearSubmittedDraft: (text: string) => boolean
 ) {
   const { toast } = useToast();
   const owner = useRef(0);
@@ -44,9 +45,9 @@ export function useSteerSubmission(
           throw new Error('Queue storage unavailable');
         }
       }
-      if (owner.current === epoch) {
-        // useComposerDraft persists this change. Do not separately remove the
-        // storage key: it may already hold a newer draft, even if text is equal.
+      const cleared = clearSubmittedDraft(text);
+      if (cleared && owner.current === epoch) {
+        // Also support a controlled composer; never erase its newer text.
         setMessage((current) => (current === text ? '' : current));
       }
     } catch (error) {
