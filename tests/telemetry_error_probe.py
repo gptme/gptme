@@ -257,9 +257,9 @@ def run(source: Path | None) -> dict:
         expected_type = (
             "ValueError" if name == "offline.function.failure" else "BadRequestError"
         )
+        assert event_attrs["exception.escaped"] == {"stringValue": "False"}
         if not expected_content:
             assert event_attrs["exception.type"] == {"stringValue": expected_type}
-            assert event_attrs["exception.escaped"] == {"boolValue": False}
             assert "exception.message" not in event_attrs
             assert "exception.stacktrace" not in event_attrs
     for _signal, body in wire_requests:

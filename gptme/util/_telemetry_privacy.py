@@ -4,9 +4,11 @@ import os
 from collections.abc import Sequence
 from typing import Any
 
+from opentelemetry.attributes import BoundedAttributes
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.trace import Event, ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExportResult
+from opentelemetry.sdk.util import BoundedList
 from opentelemetry.trace import Status
 from opentelemetry.util.types import Attributes
 
@@ -64,7 +66,7 @@ def error_type_label(value: str) -> str:
     return "Error"
 
 
-def _error_attributes(attributes: Attributes) -> Attributes:
+def _error_attributes(attributes: Attributes, dropped: int = 0) -> Attributes:
     result = {}
     for key, value in (attributes or {}).items():
         parts = key.replace("_", ".").split(".")
@@ -74,22 +76,24 @@ def _error_attributes(attributes: Attributes) -> Attributes:
             elif parts[-1] == "escaped" and (
                 isinstance(value, bool) or value in ("True", "False")
             ):
-                value = value is True or value == "True"
+                # Preserve the SDK's wire type; only validated bool markers
+                # (not arbitrary caller-controlled text) may pass through.
+                pass
             else:
                 continue
         result[key] = value
-    return result
+    # Do not impose fresh limits or count deliberate privacy removals as SDK
+    # overflow. OTLP reads drop counts from these bounded containers.
+    filtered = BoundedAttributes(attributes=result)
+    filtered.dropped = dropped
+    return filtered
 
 
 def _without_error_content(span: ReadableSpan) -> ReadableSpan:
     """Copy the export view; never mutate spans seen by other processors."""
-    return ReadableSpan(
-        name=span.name,
-        context=span.context,
-        parent=span.parent,
-        resource=span.resource,
-        attributes=_error_attributes(span.attributes),
-        events=[
+    events = BoundedList.from_seq(
+        None,
+        [
             Event(
                 event.name,
                 # Exception events have an explicit safe schema. Do not forward
@@ -100,16 +104,28 @@ def _without_error_content(span: ReadableSpan) -> ReadableSpan:
                             key: value
                             for key, value in (event.attributes or {}).items()
                             if key in {"exception.type", "exception.escaped"}
-                        }
+                        },
+                        event.dropped_attributes,
                     )
                     if event.name == "exception"
-                    else _error_attributes(event.attributes)
+                    else _error_attributes(event.attributes, event.dropped_attributes)
                 ),
                 timestamp=event.timestamp,
             )
             for event in span.events
         ],
-        links=span.links,
+    )
+    events.dropped = span.dropped_events
+    links = BoundedList.from_seq(None, span.links)
+    links.dropped = span.dropped_links
+    return ReadableSpan(
+        name=span.name,
+        context=span.context,
+        parent=span.parent,
+        resource=span.resource,
+        attributes=_error_attributes(span.attributes, span.dropped_attributes),
+        events=events,
+        links=links,
         kind=span.kind,
         status=Status(span.status.status_code),
         start_time=span.start_time,
