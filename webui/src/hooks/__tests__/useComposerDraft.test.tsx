@@ -516,6 +516,38 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem(key)).toBe('other tab draft');
   });
 
+  it.each(['mount', 'navigate'])(
+    'does not adopt a delivered identity for identical cross-tab text on %s',
+    (mode) => {
+      const key = `cross-tab-identical-${mode}`;
+      const sender = renderHook(() => useComposerDraft(key));
+      act(() => sender.result.current[1]('hello'));
+      act(() => expect(sender.result.current[2]('hello')).toBe(true));
+      expect(localStorage.getItem(key)).toBeNull();
+      const sibling =
+        mode === 'navigate'
+          ? renderHook(({ storageKey }) => useComposerDraft(storageKey), {
+              initialProps: { storageKey: 'other-conversation' },
+            })
+          : null;
+      // Another tab retypes the same text after the delivered draft was removed.
+      localStorage.setItem(key, 'hello');
+      const loaded =
+        sibling ??
+        renderHook(({ storageKey }) => useComposerDraft(storageKey), {
+          initialProps: { storageKey: key },
+        });
+      if (sibling) sibling.rerender({ storageKey: key });
+      expect(loaded.result.current[0]).toBe('hello');
+
+      act(() => sender.result.current[1]('hello'));
+      act(() => expect(sender.result.current[2]('hello')).toBe(true));
+
+      expect(loaded.result.current[0]).toBe('hello');
+      expect(localStorage.getItem(key)).toBe('hello');
+    }
+  );
+
   it('removes the saved draft after multiple surviving siblings delete their text', () => {
     const key = 'multiple-preserved-deletions';
     const sender = renderHook(() => useComposerDraft(key));

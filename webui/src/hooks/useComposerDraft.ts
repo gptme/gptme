@@ -21,6 +21,15 @@ const storedTexts = new Map<string, string>();
 type DraftRevision = { readonly parent: DraftRevision | null };
 const storedIdentities = new Map<string, DraftRevision>();
 
+// Removing a draft also forgets its in-window provenance: identical text written
+// later (e.g. by another tab) is a new lineage, not the delivered revision.
+function removeStoredDraft(key: string) {
+  localStorage.removeItem(key);
+  storedTexts.delete(key);
+  storedIdentities.delete(key);
+  storedRevisions.delete(key);
+}
+
 function includesRevision(current: DraftRevision, candidate: DraftRevision): boolean {
   for (let revision: DraftRevision | null = current; revision; revision = revision.parent) {
     if (revision === candidate) return true;
@@ -140,7 +149,7 @@ export function useComposerDraft(
       readDraft(draft.key) === persisted.current.text
     ) {
       // Another pane may have saved a different draft while this one sent.
-      localStorage.removeItem(draft.key);
+      removeStoredDraft(draft.key);
     }
     persisted.current = {
       key: draft.key,
@@ -243,7 +252,7 @@ export function useComposerDraft(
         includesRevision(current.identity, storedIdentity) &&
         readDraft(revisionKey) === storedTexts.get(revisionKey)
       ) {
-        localStorage.removeItem(revisionKey);
+        removeStoredDraft(revisionKey);
       }
       // Replacement composers still need delivery even if a sibling owns storage.
       window.dispatchEvent(
