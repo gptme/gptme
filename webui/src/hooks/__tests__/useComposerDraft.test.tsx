@@ -203,6 +203,22 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem('newer-loaded-edit')).toBe('original');
   });
 
+  it('preserves a newer author edit when a loaded pane delivers an older revision', () => {
+    const author = renderHook(() => useComposerDraft('older-loaded-submission'));
+    act(() => author.result.current[1]('original'));
+    const loaded = renderHook(() => useComposerDraft('older-loaded-submission'));
+    const clearSubmitted = loaded.result.current[2];
+    act(() => author.result.current[1]('different'));
+    act(() => author.result.current[1]('original'));
+
+    act(() => clearSubmitted('original'));
+    act(() => loaded.result.current[1](''));
+
+    expect(loaded.result.current[0]).toBe('');
+    expect(author.result.current[0]).toBe('original');
+    expect(localStorage.getItem('older-loaded-submission')).toBe('original');
+  });
+
   it('removes a preserved replacement draft when its author deletes it after delivery', () => {
     const sender = renderHook(() => useComposerDraft('deleted-replacement'));
     act(() => sender.result.current[1]('original'));

@@ -136,7 +136,8 @@ export function useComposerDraft(
       ).detail;
       const sibling = currentDraft.current;
       const sameDraft =
-        sibling.revision === revision || (author !== null && sibling.author === author);
+        sibling.revision === revision ||
+        (author !== null && sibling.author === author && sibling.revision < revision);
       if (sibling.owner === key && sibling.text && (!sameDraft || sibling.text !== submitted)) {
         // Independently edited panes own separate drafts, even with identical text.
         // Retain a surviving draft in storage and invalidate the sender's removal effect.
