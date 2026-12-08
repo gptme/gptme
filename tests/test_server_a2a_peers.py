@@ -400,6 +400,32 @@ def test_contended_completion_reconciles_on_get(peers):
     assert not PeerTaskStore(root).is_active(task_id)
 
 
+def test_other_session_completion_cannot_release_removed_generating_peer(peers):
+    from gptme.server.a2a_reservations import PeerTaskStore
+
+    client, starts, root = peers
+    task_id = client.post(
+        "/api/a2a", json=send(), headers=headers("grant-a")
+    ).get_json()["result"]["task"]["id"]
+    worker = SessionManager.get_sessions_for_conversation(task_id)[0]
+    SessionManager.remove_session(worker.id)
+    assert worker.generating
+    viewer = SessionManager.create_session(task_id)
+    assert not viewer.generating
+    # An owner turn on the replacement session publishes a conversation-wide
+    # event. It is not proof that the removed peer worker has stopped.
+    SessionManager.add_event(task_id, {"type": "step_complete"})
+    assert PeerTaskStore(root).is_active(task_id)
+    refused = client.post(
+        "/api/a2a", json=send(), headers=headers("grant-a")
+    ).get_json()
+    assert refused["error"]["data"][0]["reason"] == "PEER_TASK_LIMIT"
+    assert len(starts) == 1
+    worker.generating = False
+    SessionManager.add_event(task_id, {"type": "step_complete"})
+    assert not PeerTaskStore(root).is_active(task_id)
+
+
 def test_timeout_never_fabricates_terminal_evidence(peers):
     from gptme.server import a2a_peers
     from gptme.server.a2a_reservations import PeerTaskStore

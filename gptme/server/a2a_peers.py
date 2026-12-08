@@ -165,8 +165,15 @@ def reconcile_completion(task_id: str) -> None:
         # if it is no longer registered with SessionManager.
         if not any(worker is session for session in sessions):
             sessions.append(worker)
-        if worker.step_seq != epoch or SessionManager._conversation_busy(
-            task_id, sessions
+        # Conversation-wide generation checks only see registered sessions.
+        # An unrelated viewer's completion must not release a removed worker
+        # that still owns generation or unfinished native-call cleanup.
+        if (
+            worker.step_seq != epoch
+            or worker.generating
+            or worker._unregistered_tool_branch is not None
+            or worker._failed_cleanup_branches
+            or SessionManager._conversation_busy(task_id, sessions)
         ):
             return
         # step_complete is the authoritative end of the worker, including its
