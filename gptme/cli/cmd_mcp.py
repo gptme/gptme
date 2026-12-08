@@ -454,6 +454,7 @@ def mcp_add(
 
     user_mcp = config.user.mcp
     enable = not (user_mcp and user_mcp.enabled)
+    enable_declined = False
     if enable and (
         user_config.mcp_explicitly_disabled()
         or (user_mcp and any(s.enabled for s in user_mcp.servers))
@@ -464,6 +465,7 @@ def mcp_add(
             "servers, including trusted project servers in other workspaces.",
             default=False,
         )
+        enable_declined = not enable
 
     entry = plan.config_entry()
     # Serialize the name check, credentials and config save together. A second
@@ -485,6 +487,12 @@ def mcp_add(
             delete_stored_mcp_secrets(name)
             raise
     click.echo(f"✅ Added {name!r} to {path_with_tilde(written)}")
+
+    if enable_declined:
+        click.echo(
+            "MCP global enablement declined; the server was saved but not started."
+        )
+        return
 
     config = Config.from_workspace(Path.cwd())
     if enable and config.mcp.enabled:

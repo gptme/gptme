@@ -696,6 +696,37 @@ def test_explicit_disable_requires_global_consent(
     assert [s["name"] for s in servers(home)] == ["example"]
 
 
+@pytest.mark.parametrize("layer", ["config.toml", "config.local.toml"])
+@pytest.mark.parametrize("consent", [True, False])
+def test_global_consent_controls_connection_with_project_enabled(
+    home, connections, monkeypatch, layer, consent
+):
+    from pathlib import Path
+
+    path = home.parent / layer
+    path.write_text("[mcp]\nenabled = false\n")
+    monkeypatch.setattr("gptme.config.trust._launcher_trusts_all", True)
+    Path("gptme.toml").write_text("[mcp]\nenabled = true\n")
+    reload_config()
+    assert Config.from_workspace(Path.cwd()).mcp.enabled
+
+    result = run(
+        "add",
+        "--from-url",
+        "https://example.com/mcp",
+        input="y\n" + ("y\n" if consent else "n\n"),
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "including trusted project servers" in result.output
+    assert tomlkit.loads(path.read_text())["mcp"]["enabled"] is consent
+    assert [s["name"] for s in servers(home)] == ["example"]
+    assert bool(connections) is consent
+    if not consent:
+        assert "not started" in result.output
+        assert "Testing example" not in result.output
+
+
 @pytest.mark.parametrize(
     ("registry_type", "identifier", "version", "expected"),
     [
