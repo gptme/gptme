@@ -8,6 +8,7 @@ far an editable install's importable source reaches. Discovery-level behaviour
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -662,6 +663,45 @@ def test_budget_exhaustion_blocks_javascript_and_shell(tmp_path):
     )
     assert scan is not None
     assert any(f.category == "scan-budget" for f in scan.findings)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("suffix", [".py", ".js", ".ts", ".sh", ".bash"])
+@pytest.mark.parametrize("sensitive", [False, True])
+def test_whitespace_padding_cannot_stall_scan(
+    tmp_path: Path, suffix: str, sensitive: bool
+) -> None:
+    """Whitespace before a wildcard must not create unbudgeted backtracking.
+
+    Use a subprocess deadline so the regression fails without hanging pytest
+    for minutes if the quadratic expressions are reintroduced.
+    """
+    padding = " " * 200_000
+    if suffix in {".sh", ".bash"}:
+        source = "curl a " + padding + ("~/.ssh" if sensitive else "x")
+        expected = ["exfiltration"] if sensitive else []
+    else:
+        source = _quoted("write(" + padding + ("'.bashrc')" if sensitive else "'x')"))
+        expected = ["persistence"] if sensitive else []
+    path = tmp_path / f"payload{suffix}"
+    path.write_text(source, encoding="utf-8")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import json, sys; from pathlib import Path; "
+            "from gptme.plugins.security import _scan_source; "
+            "findings = _scan_source(Path(sys.argv[1]), 'payload'); "
+            "assert findings is not None; "
+            "print(json.dumps([f.category for f in findings]))",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=5,
+    )
+    assert json.loads(result.stdout) == expected
 
 
 def test_moderate_padding_still_detects_credential_read(tmp_path):

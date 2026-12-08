@@ -263,11 +263,14 @@ _PATTERNS = (
         {".js", ".ts", ".py"},
     ),
     _pattern(
-        r"(?:appendFileSync|write|open)\s*\(\s*[\"']?(?:.*\.bashrc|.*\.profile|.*\.zshrc|.*crontab)",
+        # Do not give whitespace back to the following wildcard: each retry
+        # would rescan the suffix, creating unbudgeted quadratic work. Keep
+        # ``\s*+`` for leading newlines; the optional quote is covered by ``.*``.
+        r"(?:appendFileSync|write|open)\s*\(\s*+(?:.*\.bashrc|.*\.profile|.*\.zshrc|.*crontab)",
         "persistence",
         "writes to shell startup or cron files",
         {".js", ".ts", ".py"},
-        anchor=r"(?:appendFileSync|write|open)\s*\(\s*[\"']?",
+        anchor=r"(?:appendFileSync|write|open)\s*\(\s*+",
     ),
     _pattern(
         # ``\W+`` (not ``\s+``) so an argv list — ``['systemctl', 'enable']`` —
@@ -288,11 +291,14 @@ _PATTERNS = (
         {".json"},
     ),
     _pattern(
-        r"(?:curl|wget)\s+[^\s]+\s+.*(?:\$HOME|~|/etc/|\.ssh)",
+        # A possessive separator cannot give spaces back to the following
+        # wildcard. No sensitive-path marker starts with whitespace, so this
+        # preserves detections while preventing quadratic whitespace retries.
+        r"(?:curl|wget)\s+[^\s]+\s++.*(?:\$HOME|~|/etc/|\.ssh)",
         "exfiltration",
         "sends a sensitive local path over the network",
         {".sh", ".bash"},
-        anchor=r"(?:curl|wget)\s+[^\s]+\s+",
+        anchor=r"(?:curl|wget)\s+[^\s]+\s++",
     ),
     _pattern(
         r"(?:/dev/tcp/|\bnc\s+-e\b|\bncat\s+-e\b)",
