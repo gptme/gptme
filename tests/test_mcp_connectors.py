@@ -737,6 +737,7 @@ def test_global_consent_controls_connection_with_project_enabled(
     ("registry_type", "identifier", "version", "expected"),
     [
         ("npm", "@example/files", "2.3.4-beta.1", "@example/files@2.3.4-beta.1"),
+        ("npm", "@example.org/files", "1.2.3", "@example.org/files@1.2.3"),
         ("pypi", "example-files", "2.3.4rc1", "example-files==2.3.4rc1"),
     ],
 )

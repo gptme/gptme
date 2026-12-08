@@ -42,7 +42,7 @@ def package_command(
         raise ValueError(f"Unsupported runtimeHint; expected {runtime!r}")
     identifier = package.get("identifier", "")
     pattern = (
-        r"(?:@[a-zA-Z0-9_-]+/)?[a-zA-Z0-9_][a-zA-Z0-9._-]*"
+        r"(?:@[a-zA-Z0-9_.-]+/)?[a-zA-Z0-9_][a-zA-Z0-9._-]*"
         if registry_type == "npm"
         else r"[a-zA-Z0-9][a-zA-Z0-9._-]*"
     )
