@@ -94,6 +94,9 @@ class TestLegacyIndexClaudeCodeWindow:
         assert "late-fact.md" in lines[len(header)]
         assert lines[len(header) + 1 :] == old
 
+    @pytest.mark.parametrize(
+        "description", ["reference", "see [entry](old-0.md) — details"]
+    )
     @pytest.mark.parametrize("title", ["Docs", r"Escaped \[Docs\]", "Unmatched [Docs"])
     @pytest.mark.parametrize(
         "destination",
@@ -107,7 +110,7 @@ class TestLegacyIndexClaudeCodeWindow:
         ],
     )
     def test_long_index_skips_reference_links_above_pointers(
-        self, tmp_path: Path, title: str, destination: str
+        self, tmp_path: Path, title: str, destination: str, description: str
     ) -> None:
         """References are not memory pointers, including raw-title fallback links."""
         root = tmp_path / "mem"
@@ -115,7 +118,7 @@ class TestLegacyIndexClaudeCodeWindow:
             "# Persistent Memory",
             "",
             "## References",
-            f"- [{title}]({destination}) — reference",
+            f"- [{title}]({destination}) — {description}",
             "",
             "## Memories",
         ]

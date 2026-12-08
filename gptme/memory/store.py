@@ -342,7 +342,7 @@ def _is_legacy_pointer(line: str, filename: str | None) -> bool:
         if separator:
             candidates.append(destination)
     if filename is None:
-        return any(_is_memory_filename(candidate) for candidate in candidates)
+        return len(candidates) == 1 and _is_memory_filename(candidates[0])
     return candidates == [filename]
 
 
