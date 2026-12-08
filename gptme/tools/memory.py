@@ -153,45 +153,47 @@ def prepare_pending_memory(call: ToolUse, workspace: Path | None = None) -> Tool
     )
 
 
+_MEMORY_FLAGS = ("--scope", "--type")
+_MEMORY_USAGE = "Error: expected `memory <name> [--scope <scope>] [--type <type>]`."
+
+
+def _is_memory_flag(token: str) -> bool:
+    """Whether *token* is a reserved memory flag, bare or as ``--flag=value``."""
+    return token.split("=", 1)[0] in _MEMORY_FLAGS
+
+
 def _parse_memory_flags(
     args: list[str],
     *,
     scope: str | None,
     type: str | None,
 ) -> tuple[str, str | None, str | None]:
-    """Parse `name [--scope <scope>] [--type <type>]` in either flag order."""
+    """Parse `name [--scope <scope>] [--type <type>]` in either flag order.
+
+    Each flag also accepts the ``--flag=value`` form.
+    """
     if not args:
         raise ValueError(
             "Error: memory tool requires a name argument, e.g. `memory my-memory-name`"
         )
     name, rest = args[0], args[1:]
+    values: dict[str, str | None] = {"--scope": scope, "--type": type}
     i = 0
     while i < len(rest):
-        token = rest[i]
-        if token == "--scope":
-            if scope is not None:
-                raise ValueError(
-                    "Error: expected `memory <name> [--scope <scope>] [--type <type>]`."
-                )
-            if i + 1 >= len(rest):
-                raise ValueError("Error: --scope requires a value.")
-            scope = rest[i + 1]
-            i += 2
+        flag, eq, inline = rest[i].partition("=")
+        if flag not in values or values[flag] is not None:
+            raise ValueError(_MEMORY_USAGE)
+        if eq:
+            if not inline:
+                raise ValueError(f"Error: {flag} requires a value.")
+            values[flag] = inline
+            i += 1
             continue
-        if token == "--type":
-            if type is not None:
-                raise ValueError(
-                    "Error: expected `memory <name> [--scope <scope>] [--type <type>]`."
-                )
-            if i + 1 >= len(rest):
-                raise ValueError("Error: --type requires a value.")
-            type = rest[i + 1]
-            i += 2
-            continue
-        raise ValueError(
-            "Error: expected `memory <name> [--scope <scope>] [--type <type>]`."
-        )
-    return name, scope, type
+        if i + 1 >= len(rest):
+            raise ValueError(f"Error: {flag} requires a value.")
+        values[flag] = rest[i + 1]
+        i += 2
+    return name, values["--scope"], values["--type"]
 
 
 def _parse_memory_call(
@@ -215,7 +217,7 @@ def _parse_memory_call(
         code = code or kwargs.get("content", "")
     if xml and args and len(args) == 1:
         tokens = args[0].split()
-        if any(tok.lstrip("\"'") in ("--scope", "--type") for tok in tokens):
+        if any(_is_memory_flag(tok.lstrip("\"'")) for tok in tokens):
             try:
                 args = shlex.split(args[0])
             except ValueError as e:

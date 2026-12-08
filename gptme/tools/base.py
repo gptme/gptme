@@ -1680,24 +1680,19 @@ class ToolUse:
         wrapper_tag = "tool-use"
         # Use quoteattr for args attribute to handle quotes and special chars safely
         args = " ".join(self.args)
-        if (
-            self.tool == "memory"
-            and self._format != "xml"
-            and self.args
-            and (
-                any(a in ("--scope", "--type") for a in self.args)
-                or (
-                    len(self.args) == 1
-                    and any(
-                        tok.lstrip("\"'") in ("--scope", "--type")
-                        for tok in self.args[0].split()
-                    )
+        if self.tool == "memory" and self._format != "xml" and self.args:
+            from .memory import _is_memory_flag
+
+            if any(_is_memory_flag(a) for a in self.args) or (
+                len(self.args) == 1
+                and any(
+                    _is_memory_flag(tok.lstrip("\"'")) for tok in self.args[0].split()
                 )
-            )
-        ):
-            # Parsed XML already contains the complete quoted attribute. Quote
-            # only tokenized calls, not that attribute again on each round trip.
-            args = shlex.join(self.args)
+            ):
+                # Parsed XML already contains the complete quoted attribute.
+                # Quote only tokenized calls, not that attribute again on each
+                # round trip.
+                args = shlex.join(self.args)
         args_str = "" if not args else f" args={quoteattr(args)}"
         # Use xml_escape for content to handle <, >, & characters
         escaped_content = xml_escape(self.content) if self.content else ""

@@ -96,6 +96,25 @@ def test_xml_scope_failure_never_falls_back(tmp_path, monkeypatch, scope):
     assert not (tmp_path / "only-root").exists()
 
 
+@pytest.mark.parametrize("parser", ["_iter_from_xml_lxml", "_iter_from_xml_etree"])
+def test_xml_equals_form_flags_parse_as_flags(parser):
+    """`--type=user` in an XML args attribute is a flag, not part of the name."""
+    if parser.endswith("_lxml"):
+        pytest.importorskip("lxml")
+    call = list(
+        getattr(ToolUse, parser)(
+            '<tool-use><memory args="pref --type=user --scope=user">'
+            "Summary.</memory></tool-use>"
+        )
+    )[0]
+    assert call._to_params() == {
+        "name": "pref",
+        "content": "Summary.",
+        "scope": "user",
+        "type": "user",
+    }
+
+
 def test_xml_bad_quoting_never_writes(tmp_path, monkeypatch):
     monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "only-root"))
     call = list(
@@ -169,7 +188,9 @@ def test_native_confirmation_hook_sees_frozen_destination_on_edit(
         "Erik's preference",
         "deployment --scope user",
         "deployment --type user",
+        "deployment --type=user",
         "--type user",
+        "--scope=user",
         "--scope user",
         "guide '--scope user' usage",
         'guide "--type user" usage',
