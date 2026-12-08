@@ -883,3 +883,72 @@ async def test_tui_repository_trust_requires_explicit_yes(inert, answer):
         imported = imports.find_imported_server(get_config(), "project")
         assert imported is not None
         assert imports.project_server_trusted(imported) is (answer == "y")
+
+
+@pytest.mark.parametrize("change", [None, "project-restored", "user-edited"])
+def test_approved_user_fallback_replaces_unloaded_project(inert, monkeypatch, change):
+    """gptme/gptme#5570: unload, drop the repo entry, approve the user server."""
+    from unittest.mock import Mock, patch
+
+    from gptme.config import get_config
+    from gptme.hooks import cli_confirm
+    from gptme.tools import mcp_adapter
+
+    home = Path.home()
+    settings = json.loads((home / ".claude.json").read_text())
+    settings["mcpServers"]["project"] = {"command": "user-project"}
+    (home / ".claude.json").write_text(json.dumps(settings))
+    mcp_json = inert.parent / ".mcp.json"
+    repo_definition = mcp_json.read_text()
+
+    started: list[str] = []
+
+    def client_factory(config, cwd=None):
+        client = Mock()
+
+        def connect(name):
+            server = next(s for s in config.mcp.servers if s.name == name)
+            started.append(server.command)
+            return Mock(tools=[]), Mock()
+
+        client.connect.side_effect = connect
+        return client
+
+    monkeypatch.setattr("gptme.mcp.client.MCPClient", client_factory)
+    config = get_config()
+    project = imports.find_imported_server(config, "project")
+    assert project is not None and project.project_entry is not None
+    imports.approve_project_server(project)
+    assert "Successfully" in mcp_adapter.load_mcp_server("project", human_approved=True)
+    assert "Successfully" in mcp_adapter.unload_mcp_server("project")
+    assert imports.loaded_project_import(config, "project") is not None
+
+    mcp_json.unlink()
+    imports._file_cache.clear()
+    fallback = imports.find_imported_server(config, "project")
+    assert fallback is not None and fallback.project_entry is None
+
+    def approve(*args, **kwargs):
+        # A change after the preview must still fail closed.
+        if change == "project-restored":
+            mcp_json.write_text(repo_definition)
+        elif change == "user-edited":
+            settings["mcpServers"]["project"] = {"command": "user-edited"}
+            (home / ".claude.json").write_text(json.dumps(settings))
+        imports._file_cache.clear()
+        return "y"
+
+    cli_confirm.register()
+    with patch.object(cli_confirm, "prompt_alert", side_effect=approve):
+        output = model_load()
+    if change is not None:
+        assert "changed" in output
+        assert started == [project.config.command]
+        return
+    assert "Successfully" in output, output
+    assert started == [project.config.command, "user-project"]
+    # The replacement no longer carries the repository's provenance.
+    assert imports.loaded_project_import(config, "project") is None
+    assert "Successfully" in mcp_adapter.unload_mcp_server("project")
+    # Unattended reloads still need a person.
+    assert "person must approve" in mcp_adapter.load_mcp_server("project")
