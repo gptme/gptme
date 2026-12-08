@@ -221,6 +221,8 @@ def test_native_confirmation_hook_sees_frozen_destination_on_edit(
         "deployment --scope user",
         "deployment --type user",
         "deployment --type=user",
+        "deployment '--type' user",
+        'deployment "--scope" explicit',
         "--type",
         "--scope",
         "--type user",

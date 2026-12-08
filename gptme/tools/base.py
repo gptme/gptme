@@ -1686,7 +1686,7 @@ class ToolUse:
             if any(_is_memory_flag(a) for a in self.args) or (
                 len(self.args) == 1
                 and any(
-                    _is_memory_flag(tok.lstrip("\"'")) for tok in self.args[0].split()
+                    _is_memory_flag(tok.strip("\"'")) for tok in self.args[0].split()
                 )
             ):
                 # Parsed XML already contains the complete quoted attribute.
