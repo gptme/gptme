@@ -84,9 +84,9 @@ export function useComposerDraft(
 
   useEffect(() => {
     const onDelivered = (event: Event) => {
-      const deliveredKey = (event as CustomEvent<string>).detail;
+      const { key, submitted } = (event as CustomEvent<{ key: string; submitted: string }>).detail;
       setDraft((prev) =>
-        prev.owner === deliveredKey ? { ...prev, text: readDraft(deliveredKey) } : prev
+        prev.owner === key && prev.text === submitted ? { ...prev, text: '' } : prev
       );
     };
     window.addEventListener(deliveredEvent, onDelivered);
@@ -113,7 +113,9 @@ export function useComposerDraft(
       if ((revisions.get(storageKey) ?? 0) !== revision) return false;
       if (readDraft(storageKey) !== submitted) return false;
       localStorage.removeItem(storageKey);
-      window.dispatchEvent(new CustomEvent(deliveredEvent, { detail: storageKey }));
+      window.dispatchEvent(
+        new CustomEvent(deliveredEvent, { detail: { key: storageKey, submitted } })
+      );
       return true;
     },
     [storageKey, revision]

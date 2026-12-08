@@ -20,6 +20,18 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem('owner-a')).toBe('new idea');
   });
 
+  it('keeps a different unsent draft in another pane when a steer is delivered', () => {
+    const paneA = renderHook(() => useComposerDraft('shared-owner'));
+    const paneB = renderHook(() => useComposerDraft('shared-owner'));
+    act(() => paneB.result.current[1]('idea for later'));
+    act(() => paneA.result.current[1]('steer now'));
+
+    act(() => expect(paneA.result.current[2]('steer now')).toBe(true));
+
+    expect(paneA.result.current[0]).toBe('');
+    expect(paneB.result.current[0]).toBe('idea for later');
+  });
+
   it('does not resurrect a delivered draft after temporary registry loss', () => {
     const { result, rerender } = renderHook(
       ({ key }: { key: string | null }) => useComposerDraft(key, 'same-server-and-conversation'),

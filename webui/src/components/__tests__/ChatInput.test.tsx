@@ -632,6 +632,32 @@ describe('ChatInput', () => {
     await waitFor(() => expect(onSend).toHaveBeenCalledWith('replacement', expect.any(Object)));
   });
 
+  it.each([true, false])(
+    'preserves another split pane draft when a steer resolves %s',
+    async (accepted) => {
+      const onSend = jest.fn();
+      const onSteer = jest.fn().mockResolvedValue(accepted);
+      mockConversation$.isGenerating.set(true);
+      const props = { conversationId: 'conv-a', onSend, onSteer, autoFocus$: observable(false) };
+      render(
+        <>
+          <ChatInput {...props} />
+          <ChatInput {...props} />
+        </>
+      );
+      const [paneA, paneB] = screen.getAllByRole('textbox', { name: 'Chat message' });
+      fireEvent.change(paneB, { target: { value: 'idea for later' } });
+      fireEvent.change(paneA, { target: { value: 'steer now' } });
+      fireEvent.keyDown(paneA, { key: 'Enter' });
+
+      await waitFor(() => expect(paneA).toHaveValue(''));
+      expect(onSteer).toHaveBeenCalledWith('steer now');
+      expect(paneB).toHaveValue('idea for later');
+      expect(onSend).not.toHaveBeenCalled();
+      if (!accepted) expect(screen.getAllByText('Queued: steer now')).toHaveLength(2);
+    }
+  );
+
   it('sends a shared queued head only once when split panes become idle together', async () => {
     let finishSend!: () => void;
     const onSend = jest.fn(
