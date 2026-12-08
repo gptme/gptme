@@ -286,6 +286,16 @@ class MCPServerInfo:
     # The registry's own "server" object, for callers that need input specs.
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
+    def require_pinned_package(self) -> None:
+        """Raise ValueError if the package this entry runs has no exact version.
+
+        Search lists unversioned entries, but starting one would run whatever
+        the runner resolves at launch.
+        """
+        packages = self.raw.get("packages")
+        if self.command and isinstance(packages, list) and packages:
+            package_command(select_package(packages), require_version=True)
+
     def remote_load_config(
         self, override: dict[str, Any]
     ) -> tuple[dict[str, str], list[str]]:

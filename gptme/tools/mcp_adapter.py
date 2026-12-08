@@ -1000,6 +1000,12 @@ def load_mcp_server(
         name = server_info.name
         if name in _dynamic_servers or name in _mcp_clients:
             return f"Server '{name}' is already loaded."
+        # An args override replaces the registry's arguments, pinned or not.
+        if not (config_override and "args" in config_override):
+            try:
+                server_info.require_pinned_package()
+            except ValueError as exc:
+                return f"Server '{name}' was not loaded: {exc}."
 
         headers = server_info.headers
         if server_info.url:

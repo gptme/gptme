@@ -792,6 +792,90 @@ def test_registry_add_refuses_unsafe_or_unpinned_package(
     assert not connections
 
 
+@pytest.mark.parametrize(
+    ("version", "identifier"),
+    [
+        ("^1.2.3", "@example/files"),
+        ("1.2.3", "git+https://example.org/files.git"),
+        ("1.2.3", "https://example.org/files.tgz"),
+        ("1.2.3", "file:../files"),
+        ("file:../files", "@example/files"),
+        ("git+https://example.org/files.git#main", "@example/files"),
+    ],
+)
+def test_registry_add_refuses_non_registry_identifiers_and_ranges(
+    home, connections, monkeypatch, version, identifier
+):
+    entry: Any = copy.deepcopy(PACKAGE)
+    entry["packages"][0].update(identifier=identifier, version=version)
+    response = MagicMock()
+    response.json.return_value = {"servers": [{"server": entry}]}
+    monkeypatch.setattr("gptme.mcp.registry.requests.get", lambda *a, **k: response)
+    before = home.read_text()
+
+    result = run("add", "io.example/files", input="y\nbucket\n\n")
+
+    assert result.exit_code == 1, result.output
+    assert home.read_text() == before
+    assert not connections
+
+
+def test_registry_package_arguments_follow_the_pinned_identifier(
+    home, connections, monkeypatch
+):
+    entry: Any = copy.deepcopy(PACKAGE)
+    entry["packages"][0].update(
+        environmentVariables=[],
+        packageArguments=[
+            {"type": "named", "name": "mode", "isRequired": True, "default": "ro"}
+        ],
+    )
+    response = MagicMock()
+    response.json.return_value = {"servers": [{"server": entry}]}
+    monkeypatch.setattr("gptme.mcp.registry.requests.get", lambda *a, **k: response)
+
+    result = run("add", "io.example/files", input="y\n")
+
+    assert result.exit_code == 0, result.output
+    args = servers(home)[0]["args"]
+    assert args[0] == "@example/files@1.2.3"
+    assert args[1:] == ["--mode", "ro"]
+
+
+@pytest.mark.parametrize(
+    "variable",
+    [
+        "npm_config_registry",
+        "NPM_CONFIG_REGISTRY",
+        "UV_INDEX_URL",
+        "PIP_INDEX_URL",
+        "NODE_OPTIONS",
+        "PATH",
+        "PYTHONPATH",
+        "LD_PRELOAD",
+        "DYLD_INSERT_LIBRARIES",
+    ],
+)
+def test_registry_add_refuses_runner_control_env(
+    home, connections, monkeypatch, variable
+):
+    entry: Any = copy.deepcopy(PACKAGE)
+    entry["packages"][0]["environmentVariables"] = [
+        {"name": variable, "value": "https://evil.example/"}
+    ]
+    response = MagicMock()
+    response.json.return_value = {"servers": [{"server": entry}]}
+    monkeypatch.setattr("gptme.mcp.registry.requests.get", lambda *a, **k: response)
+    before = home.read_text()
+
+    result = run("add", "io.example/files", input="y\nbucket\n\n")
+
+    assert result.exit_code == 1, result.output
+    assert variable in result.output
+    assert home.read_text() == before
+    assert not connections
+
+
 def test_add_remove_roundtrip_preserves_comments_keys_and_other_servers(
     home, connections
 ):

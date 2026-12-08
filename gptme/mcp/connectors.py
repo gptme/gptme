@@ -38,6 +38,13 @@ logger = logging.getLogger(__name__)
 # A server name prefixes its tool names, so keep it to what tool names allow.
 SERVER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+# Variables that steer the runner (which package or binary a pinned name
+# resolves to), not the server. A registry entry must not set them.
+_RUNNER_CONTROL_ENV = re.compile(
+    r"npm_config_.*|uv_.*|pip_.*|python.*|ld_.*|dyld_.*"
+    r"|path|node_options|node_path|node_extra_ca_certs",
+    re.IGNORECASE,
+)
 _GENERIC_NAMES = {"mcp", "server", "mcp-server", "remote", "api", "www"}
 
 
@@ -268,6 +275,13 @@ def _plan_package(info: MCPServerInfo, name: str) -> ConnectorPlan:
     plan = ConnectorPlan(name=name, command=command, args=[*args, *info.args[1:]])
     for spec in package.get("environmentVariables") or []:
         if isinstance(spec, dict):
+            env_name = spec.get("name")
+            if isinstance(env_name, str) and _RUNNER_CONTROL_ENV.fullmatch(env_name):
+                raise ConnectorError(
+                    f"{info.name} sets the runner-control variable {env_name!r}, "
+                    "which could change what the pinned package resolves to. "
+                    "Add it to config.toml by hand if you trust it."
+                )
             _input_for("env", spec, plan)
     return plan
 

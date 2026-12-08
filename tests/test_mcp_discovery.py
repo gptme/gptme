@@ -385,6 +385,43 @@ def test_load_remote_from_official_registry(
             unload_mcp_server(name)
 
 
+def test_load_refuses_unversioned_registry_package() -> None:
+    """`/mcp load` pins like `add`: an entry without a version never starts."""
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+    from gptme.tools.mcp_adapter import load_mcp_server
+
+    name = "io.github.example/unpinned"
+    with (
+        patch("gptme.tools.mcp_adapter.get_config", return_value=Config()),
+        patch("gptme.mcp.registry.requests.get") as get,
+        patch.object(MCPClient, "_setup_stdio_connection") as stdio,
+    ):
+        get.return_value.json.return_value = {
+            "servers": [
+                {
+                    "server": {
+                        "name": name,
+                        "description": "No package version",
+                        "version": "1.0.0",
+                        "packages": [
+                            {
+                                "registryType": "npm",
+                                "identifier": "@example/mcp-pkg",
+                                "transport": {"type": "stdio"},
+                            }
+                        ],
+                    }
+                }
+            ]
+        }
+        result = load_mcp_server(name)
+
+    assert "was not loaded" in result
+    assert "no version to pin" in result
+    stdio.assert_not_called()
+
+
 def test_registry_remote_resolves_headers_and_url_variables() -> None:
     """Resolve registry variable defaults and carry the remote's headers."""
     from gptme.mcp.registry import MCPRegistry
@@ -1423,7 +1460,9 @@ def test_load_confirm_preview_shows_registry_package_command() -> None:
 
     assert preview is not None
     assert "runs: npx @example/mcp-pkg --mode 'a b'" in preview
+    assert "This load will be refused: Package has no version to pin" in preview
     assert overridden is not None
+    assert "will be refused" not in overridden
     assert "runs: npx other-pkg --x" in overridden.splitlines()[-1]
     assert "@example/mcp-pkg" not in overridden.splitlines()[-1]
     assert extras is not None
