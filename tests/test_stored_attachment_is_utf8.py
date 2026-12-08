@@ -1,5 +1,6 @@
-"""Stored conversation text is UTF-8, not whatever the machine locale says."""
+"""Stored conversation text is read as UTF-8 first, not as the machine locale."""
 
+import locale
 from pathlib import Path
 
 from gptme.util.file_storage import read_stored_content, store_file
@@ -30,12 +31,32 @@ def test_stored_text_is_read_as_utf8_on_a_non_utf8_locale(tmp_path, monkeypatch)
     assert (tmp_path / "files" / name).read_bytes() == source.read_bytes()
 
 
-def test_unreadable_stored_bytes_still_return_none(tmp_path):
+def test_unreadable_stored_bytes_still_return_none(tmp_path, monkeypatch):
     # Keep the existing contract: a file that is not decodable is not served
-    # as a half-mangled conversation attachment.
+    # as a half-mangled conversation attachment. Pin the fallback locale,
+    # because under cp1252 these bytes decode and the case is not reachable.
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda *a, **k: "utf-8")
     (tmp_path / "files").mkdir()
     (tmp_path / "files" / ("0" * 6)).write_bytes(b"\xff" * 8)
     assert read_stored_content(tmp_path, "0" * 6) is None
+
+
+def test_a_locale_encoded_workspace_file_still_reads_as_text(tmp_path, monkeypatch):
+    """The capped reader also serves the user's own prompt/workspace files.
+
+    Preferring UTF-8 must not demote a file that legitimately is in the
+    locale encoding to "Binary file" — the reader falls back instead.
+    """
+    from gptme.util import context
+
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda *a, **k: "cp1252")
+
+    f = tmp_path / "notes.txt"
+    f.write_bytes(b"caf\xe9 au lait\n")  # 0xe9 is 'é' in cp1252, invalid UTF-8
+
+    block = context.textfile_as_codeblock(f)
+    assert block is not None
+    assert "café au lait" in block
 
 
 def test_stored_attachment_reaches_the_model_as_utf8(tmp_path, monkeypatch):
