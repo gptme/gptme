@@ -1,5 +1,6 @@
 import errno
 import json
+import locale
 import logging
 import mimetypes
 import os
@@ -188,6 +189,14 @@ def _check_content_size(content: str, source: str) -> str:
     return content
 
 
+def _read_head(f: Path, encoding: str) -> tuple[str, int]:
+    with f.open(encoding=encoding) as fh:
+        head = fh.read(CONTENT_SIZE_WARN_THRESHOLD + 1)
+        # fstat the open handle: the path may be rotated/deleted after the read
+        size = os.fstat(fh.fileno()).st_size
+    return head, size
+
+
 def _read_text_capped(f: Path) -> str:
     """Read a text file, reading at most ``CONTENT_SIZE_WARN_THRESHOLD`` characters.
 
@@ -206,10 +215,20 @@ def _read_text_capped(f: Path) -> str:
     if mime in ("application/octet-stream", "application/pdf"):
         raise UnicodeDecodeError("utf-8", b"", 0, 1, f"binary MIME type: {mime}")
 
-    with f.open() as fh:
-        head = fh.read(CONTENT_SIZE_WARN_THRESHOLD + 1)
-        # fstat the open handle: the path may be rotated/deleted after the read
-        size = os.fstat(fh.fileno()).st_size
+    # UTF-8 first, whatever the machine locale: a cp936 box reads a UTF-8
+    # attachment as GBK, which succeeds and yields plausible mojibake. This
+    # reader also serves the user's own workspace files, and a stored
+    # attachment is a raw byte copy (``store_file`` uses ``copy2``), so the
+    # file really may be in the locale encoding — hence the fallback rather
+    # than a hard-coded UTF-8.
+    try:
+        head, size = _read_head(f, "utf-8")
+    except UnicodeDecodeError:
+        head, size = _read_head(f, locale.getpreferredencoding(False))
+        if "\x00" in head:
+            # cp1252 and friends decode nearly any byte, so the codec stops
+            # telling text from binary; a NUL still does.
+            raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte") from None
     if len(head) <= CONTENT_SIZE_WARN_THRESHOLD:
         return head
     if "\x00" in head:

@@ -5,6 +5,7 @@ ensuring that file versions are preserved in conversation history.
 """
 
 import hashlib
+import locale
 import shutil
 import tempfile
 from pathlib import Path
@@ -123,6 +124,14 @@ def read_stored_content(logdir: Path, file_hash: str, suffix: str = "") -> str |
         return None
 
     try:
-        return stored_path.read_text()
+        # Read as UTF-8 first: that is how conversation text reaches this
+        # module, and Path.read_text() without an encoding would use the
+        # machine locale (cp936 on a Chinese Windows box), mangling it into
+        # silent mojibake. A stored file is still a raw byte copy, so fall
+        # back to the locale for a source that genuinely was in it.
+        try:
+            return stored_path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            return stored_path.read_text(encoding=locale.getpreferredencoding(False))
     except (UnicodeDecodeError, OSError):
         return None
