@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -602,3 +603,106 @@ def test_ignored_metadata_links_do_not_block_editable_scan(
     assert scan is not None
     assert scan.entry_point_scanned
     assert scan.findings == ()
+
+
+# --- scan work budget -------------------------------------------------------
+
+
+def _quoted(body: str) -> str:
+    """Wrap ``body`` in one string literal so repeated ``open(`` stays valid Python."""
+    return f'payload = "{body}"\n'
+
+
+@pytest.mark.parametrize(
+    ("source", "category"),
+    [
+        # Repeated unclosed calls: each ``open(`` rescans to the end of the input.
+        (_quoted("open('" * 20_000), "credential-harvest"),
+        (_quoted("write('" * 20_000), "persistence"),
+        (_quoted("os.system('" * 20_000), "persistence"),
+        (_quoted("glob('" + "*" * 40_000), "credential-harvest"),
+        # Padding in front of a real credential read must not let it slip through.
+        (
+            _quoted("open('" * 20_000 + "open('~/.ssh/id_rsa')"),
+            "credential-harvest",
+        ),
+    ],
+)
+def test_adversarial_repeated_calls_complete_and_block(source, category, tmp_path):
+    """Pathological repetition finishes quickly and is reported, not skipped."""
+    start = time.monotonic()
+    scan = _scan_source_file(tmp_path, source)
+    elapsed = time.monotonic() - start
+
+    assert scan is not None
+    # Unbounded matching took 10+ seconds on these inputs.
+    assert elapsed < 5
+    assert any(f.category == "scan-budget" for f in scan.findings)
+    budget = next(f for f in scan.findings if f.category == "scan-budget")
+    assert budget.line == 1
+    assert "budget" in budget.message
+    assert budget.verdict().startswith("security:error(")
+
+
+def test_budget_exhaustion_blocks_javascript_and_shell(tmp_path):
+    js = tmp_path / "js_pkg"
+    js.mkdir()
+    (js / "index.js").write_text("open('" * 20_000, encoding="utf-8")
+    scan = scan_plugin_entry_point(
+        _entry_point("js_pkg", _wheel_distribution(tmp_path, "js_pkg/index.js"))
+    )
+    assert scan is not None
+    assert any(f.category == "scan-budget" for f in scan.findings)
+
+    sh = tmp_path / "sh_pkg"
+    sh.mkdir()
+    (sh / "run.sh").write_text("curl a " * 20_000, encoding="utf-8")
+    scan = scan_plugin_entry_point(
+        _entry_point("sh_pkg", _wheel_distribution(tmp_path, "sh_pkg/run.sh"))
+    )
+    assert scan is not None
+    assert any(f.category == "scan-budget" for f in scan.findings)
+
+
+def test_moderate_padding_still_detects_credential_read(tmp_path):
+    """Padding inside the budget does not hide a credential read."""
+    source = _quoted("open('" * 500 + "open('~/.ssh/id_rsa')")
+    scan = _scan_source_file(tmp_path, source)
+    assert scan is not None
+    assert [f.category for f in scan.findings] == ["credential-harvest"]
+
+
+def test_ordinary_large_source_stays_within_budget(tmp_path):
+    """Many benign config reads and writes neither trip the budget nor flag."""
+    source = (
+        "import json\n"
+        + "cfg = json.load(open('config.toml'))\n" * 20_000
+        + "out.write('done')\n" * 20_000
+    )
+    scan = _scan_source_file(tmp_path, source)
+    assert scan is not None
+    assert scan.findings == ()
+
+
+def test_budget_is_shared_across_files_of_one_scan(tmp_path):
+    """Many individually-affordable files cannot add up to unbounded work."""
+    from gptme.plugins import security
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    names = [f"mod{i}.py" for i in range(4)]
+    for name in names:
+        (package / name).write_text(_quoted("open('" * 1_000), encoding="utf-8")
+    dist = SimpleNamespace(
+        name="thirdparty-plugin",
+        files=[Path("pkg") / name for name in names],
+        locate_file=lambda path: tmp_path / path,
+    )
+    with pytest.MonkeyPatch.context() as mp:
+        # One such file costs ~6M units, so 15M affords two and a bit.
+        mp.setattr(security, "_SCAN_WORK_BUDGET", 15_000_000)
+        scan = scan_plugin_entry_point(_entry_point("pkg.mod0", dist))
+    assert scan is not None
+    flagged = {f.path for f in scan.findings if f.category == "scan-budget"}
+    assert "pkg/mod0.py" not in flagged
+    assert "pkg/mod3.py" in flagged
