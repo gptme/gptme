@@ -83,9 +83,18 @@ def task_owner(task_id: str) -> str | None:
 
 def reserve(task_id: str, owner: str, *, reuse_active: bool = False) -> bool:
     limit = int(os.environ.get("GPTME_A2A_MAX_ACTIVE_TASKS_PER_GRANT", "1"))
-    return PeerTaskStore(get_logs_dir()).reserve(
-        task_id, owner, limit, reuse_active=reuse_active
-    )
+    store = PeerTaskStore(get_logs_dir())
+    if store.reserve(task_id, owner, limit, reuse_active=reuse_active):
+        return True
+    # A completion may have lost a nonblocking lock attempt after HTTP timeout.
+    # Retry recorded evidence on admission too, not only reads of the old task.
+    # Unknown/restarted workers have no completion and are never released here.
+    with _workers_lock:
+        completed = list(_completions)
+    for completed_id in completed:
+        if store.owner(completed_id) == owner:
+            reconcile_completion(completed_id)
+    return store.reserve(task_id, owner, limit, reuse_active=reuse_active)
 
 
 def task_active(task_id: str) -> bool:

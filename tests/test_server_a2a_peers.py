@@ -176,22 +176,28 @@ def test_failed_start_releases_slot(peers, monkeypatch):
     from gptme.server.a2a_reservations import PeerTaskStore
 
     client, _, root = peers
-    monkeypatch.setattr(
-        api,
-        "_start_step_thread",
-        lambda **kw: (_ for _ in ()).throw(RuntimeError("failed start")),
-    )
+    attempted = []
+
+    def fail_start(**kw):
+        attempted.append(kw["conversation_id"])
+        raise RuntimeError("failed start")
+
+    monkeypatch.setattr(api, "_start_step_thread", fail_start)
     assert (
         "error"
         in client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()
     )
     from gptme.server import a2a_peers
 
-    for marker in root.glob("*/a2a_origin.json"):
-        assert not PeerTaskStore(root).is_active(marker.parent.name)
-        assert marker.parent.name not in a2a_peers._workers
-        assert marker.parent.name not in a2a_peers._completions
-        assert marker.parent.name not in a2a_peers._acquisitions
+    assert len(attempted) == 1
+    task_id = attempted[0]
+    assert (root / task_id / api.A2A_ORIGIN_MARKER).is_file()
+    store = PeerTaskStore(root)
+    assert store.owner(task_id) == "grant-a"
+    assert not store.is_active(task_id)
+    assert task_id not in a2a_peers._workers
+    assert task_id not in a2a_peers._completions
+    assert task_id not in a2a_peers._acquisitions
 
 
 def test_peer_headers_are_opt_in(peers, monkeypatch):
@@ -379,7 +385,12 @@ def test_contended_completion_reconciles_on_get(peers):
     finally:
         release.set()
         worker.join(5)
-    client.post("/api/a2a", json=get(task_id), headers=headers("grant-a"))
+    # The next admission must recover the recorded completion without requiring
+    # the caller to poll or resume the old task first.
+    response = client.post(
+        "/api/a2a", json=send(), headers=headers("grant-a")
+    ).get_json()
+    assert "result" in response
     assert not PeerTaskStore(root).is_active(task_id)
 
 
