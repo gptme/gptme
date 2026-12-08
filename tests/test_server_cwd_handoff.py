@@ -1,0 +1,423 @@
+"""Server requests inherit completed cwd changes, never a shared Bash object."""
+
+from __future__ import annotations
+
+import contextvars
+import shlex
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+pytest.importorskip("flask")
+
+from gptme.config import ChatConfig
+from gptme.server import session_step
+from gptme.server.session_models import SessionManager, ToolExecution
+from gptme.tools import ToolUse
+from gptme.tools.save import execute_save_impl
+from gptme.tools.shell import get_shell
+from gptme.util.workspace import current_workspace, get_sandbox_root
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("failed_first", [False, True])
+def test_separate_requests_keep_completed_cd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_first: bool
+) -> None:
+    root = tmp_path / "workspace"
+    sub = root / "sub"
+    sub.mkdir(parents=True)
+    conversation = "cwd-handoff-test"
+    session = SessionManager.create_session(conversation)
+    config = ChatConfig(model="mock/model", workspace=root)
+    manager = MagicMock()
+    manager.workspace = root
+    manager.log.messages = []
+    manager.master_log.messages = []
+    manager.current_branch = "main"
+    shells = []
+    seen = []
+
+    def execute(self: ToolUse, **kwargs: object) -> list:
+        seen.append((current_workspace(), get_sandbox_root()))
+        if self.content == "cd":
+            shell = get_shell()
+            shells.append(shell)
+            status, _, error = shell.run("cd -- " + shlex.quote(str(sub)))
+            assert status == 0, error
+            if failed_first:
+                raise RuntimeError("tool failed after cd")
+        else:
+            list(execute_save_impl("saved in the second request", Path("rel.txt")))
+        return []
+
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+    monkeypatch.setattr(
+        session_step, "prepare_execution_environment", lambda **kw: None
+    )
+    monkeypatch.setattr(session_step.LogManager, "load", lambda *a, **kw: manager)
+    monkeypatch.setattr(session_step, "_append_and_notify", lambda *a, **kw: None)
+    monkeypatch.setattr(session_step, "_start_step_thread", lambda *a, **kw: True)
+    monkeypatch.setattr(ToolUse, "execute", execute)
+    monkeypatch.setattr("gptme.server.session_models.trigger_hook", lambda *a, **kw: [])
+    try:
+        if failed_first:
+            # Both calls execute serially in the same worker after the failure.
+            session.pending_tools["save"] = ToolExecution(
+                "save", ToolUse("shell", [], "save"), auto_confirm=True
+            )
+        for name in ("cd",) if failed_first else ("cd", "save"):
+            session.pending_tools[name] = ToolExecution(
+                name, ToolUse("shell", [], name)
+            )
+            thread = contextvars.Context().run(
+                session_step.start_tool_execution,
+                conversation,
+                session,
+                name,
+                None,
+                "mock/model",
+                config,
+            )
+            thread.join(timeout=10)
+            assert not thread.is_alive()
+        expected = root if failed_first else sub
+        other = sub if failed_first else root
+        assert (expected / "rel.txt").is_file()
+        assert not (other / "rel.txt").exists()
+        assert seen == [(root, root), (expected, root)]
+    finally:
+        for shell in shells:
+            shell.close()
+        SessionManager.remove_session(session.id)
+
+
+@pytest.mark.parametrize(
+    "revoke", ["epoch", "interrupt", "tool", "removed", "superseded"]
+)
+def test_stale_worker_cannot_publish(
+    tmp_path: Path, revoke: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.server import session_cwd
+    from gptme.util.workspace import _shell_var
+
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    conversation = "cwd-stale-" + revoke
+    session = SessionManager.create_session(conversation)
+    snapshot = session_cwd.start_cwd(conversation, "main", tmp_path, bind=False)
+    shell = MagicMock()
+    shell._cwd = str(sub)
+    shell.get_cwd.return_value = sub
+    monkeypatch.setattr("gptme.server.session_models.trigger_hook", lambda *a, **kw: [])
+
+    def run() -> None:
+        _shell_var.set(shell)
+        if revoke == "epoch":
+            session.step_seq += 1
+        elif revoke == "interrupt":
+            session.interrupted = True
+        elif revoke == "tool":
+            session._revoked_tools.add("tool")
+        elif revoke == "removed":
+            SessionManager.remove_session(session.id)
+        else:
+            snapshot[0].revision += 1
+        session_cwd.publish_cwd(conversation, "main", session, 0, snapshot, "tool")
+        assert snapshot[0].cwd == tmp_path
+
+    try:
+        contextvars.Context().run(run)
+    finally:
+        SessionManager.remove_session(session.id)
+        session_cwd.clear_cwd(conversation)
+
+
+def test_cwd_is_branch_and_conversation_scoped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.server import session_cwd
+    from gptme.util.workspace import _shell_var
+
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    session = SessionManager.create_session("cwd-scoped")
+    monkeypatch.setattr("gptme.server.session_models.trigger_hook", lambda *a, **kw: [])
+
+    def run() -> None:
+        snapshot = session_cwd.start_cwd("cwd-scoped", "main", tmp_path)
+        shell = MagicMock()
+        shell._cwd = str(sub)
+        shell.get_cwd.return_value = sub
+        _shell_var.set(shell)
+        session_cwd.publish_cwd("cwd-scoped", "main", session, 0, snapshot, "tool")
+        assert session_cwd.start_cwd("cwd-scoped", "main", tmp_path)[2] == sub
+        assert session_cwd.start_cwd("cwd-scoped", "other", tmp_path)[2] == tmp_path
+        assert session_cwd.start_cwd("cwd-other", "main", tmp_path)[2] == tmp_path
+        # A reconfigured workspace invalidates the old handoff.
+        assert session_cwd.start_cwd("cwd-scoped", "main", sub)[2] == sub
+        assert session_cwd.start_cwd("cwd-scoped", "main", tmp_path)[2] == tmp_path
+
+    try:
+        contextvars.Context().run(run)
+    finally:
+        SessionManager.remove_session(session.id)
+        session_cwd.clear_cwd("cwd-other")
+
+
+def test_deleted_cwd_falls_back_to_fixed_workspace(tmp_path: Path) -> None:
+    from gptme.server import session_cwd
+
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    try:
+        snapshot = session_cwd.start_cwd("cwd-deleted", "main", tmp_path, bind=False)
+        snapshot[0].cwd = sub
+        sub.rmdir()
+        fresh = session_cwd.start_cwd("cwd-deleted", "main", tmp_path, bind=False)
+        assert fresh[2] == tmp_path
+        assert fresh[1] > snapshot[1]
+    finally:
+        session_cwd.clear_cwd("cwd-deleted")
+
+
+def test_new_worker_drops_inherited_shell_and_promoted_cwd(tmp_path: Path) -> None:
+    from gptme.server import session_cwd
+    from gptme.util.workspace import (
+        _promoted_next_cwd,
+        _promoted_next_state,
+        _shell_var,
+        _workspace_override,
+    )
+
+    def run() -> None:
+        _shell_var.set(MagicMock())
+        _promoted_next_cwd.set("/not-this-workspace")
+        _workspace_override.set("/not-this-workspace")
+        _promoted_next_state.set("cd /not-this-workspace; export BAD_INHERIT=1")
+        session_cwd.start_cwd("cwd-inherited", "main", tmp_path)
+        assert _shell_var.get() is None
+        assert _promoted_next_cwd.get() is None
+        assert _promoted_next_state.get() is None
+        assert current_workspace() == tmp_path
+        assert get_sandbox_root() == tmp_path
+
+    try:
+        contextvars.Context().run(run)
+    finally:
+        session_cwd.clear_cwd("cwd-inherited")
+
+
+@pytest.mark.slow
+def test_overlapping_shells_are_private_and_first_publish_wins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from gptme.server import session_cwd
+    from gptme.tools.shell import independent_shell_context
+
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+    monkeypatch.setattr("gptme.server.session_models.trigger_hook", lambda *a, **kw: [])
+    session = SessionManager.create_session("cwd-overlap")
+    ready = threading.Barrier(2)
+    published = threading.Event()
+    shells = []
+    failures = []
+
+    def run(name: str) -> None:
+        try:
+            with independent_shell_context():
+                snapshot = session_cwd.start_cwd("cwd-overlap", "main", tmp_path)
+                shell = get_shell()
+                shells.append(shell)
+                dest = tmp_path / name
+                dest.mkdir()
+                ready.wait(timeout=5)
+                assert shell.run("cd -- " + shlex.quote(str(dest)))[0] == 0
+                if name == "late":
+                    assert published.wait(timeout=5)
+                session_cwd.publish_cwd(
+                    "cwd-overlap", "main", session, 0, snapshot, name
+                )
+                if name == "first":
+                    published.set()
+                assert shell.get_cwd() == dest
+        except BaseException as exc:
+            failures.append(exc)
+
+    threads = [
+        threading.Thread(target=contextvars.Context().run, args=(run, name))
+        for name in ("first", "late")
+    ]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+            assert not thread.is_alive()
+        assert not failures
+        assert len(shells) == 2 and shells[0] is not shells[1]
+        assert all(shell.process.poll() is not None for shell in shells)
+        assert (
+            session_cwd.start_cwd("cwd-overlap", "main", tmp_path, bind=False)[2]
+            == tmp_path / "first"
+        )
+    finally:
+        SessionManager.remove_session(session.id)
+
+
+@pytest.mark.slow
+def test_promotion_never_publishes_background_cd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from gptme.server import session_cwd
+    from gptme.tools.shell import (
+        execute_shell_impl,
+        independent_shell_context,
+        list_background_jobs,
+        reset_background_jobs,
+    )
+
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0.05")
+    monkeypatch.setattr("gptme.server.session_models.trigger_hook", lambda *a, **kw: [])
+    session = SessionManager.create_session("cwd-promotion")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+
+    def run() -> None:
+        with independent_shell_context():
+            snapshot = session_cwd.start_cwd("cwd-promotion", "main", tmp_path)
+            before = set(threading.enumerate())
+            outputs = list(
+                execute_shell_impl(
+                    "cd -- " + shlex.quote(str(sub)) + "; sleep 0.5",
+                    logdir=None,
+                    timeout=3,
+                )
+            )
+            assert "Promoted to background shell job" in outputs[-1].content
+            session_cwd.publish_cwd(
+                "cwd-promotion", "main", session, 0, snapshot, "tool"
+            )
+            assert current_workspace() == tmp_path
+            # A serial follow-on must not launder a promoted prefix cd.
+            shell = get_shell()
+            assert shell.run("pwd")[1] == str(tmp_path)
+            session_cwd.publish_cwd(
+                "cwd-promotion", "main", session, 0, snapshot, "next"
+            )
+        jobs = list_background_jobs()
+        assert jobs
+        jobs[-1].process.wait(timeout=5)
+        for thread in set(threading.enumerate()) - before:
+            if thread.name.endswith("(publish)"):
+                thread.join(timeout=5)
+                assert not thread.is_alive()
+        session_cwd.publish_cwd("cwd-promotion", "main", session, 0, snapshot, "tool")
+        assert snapshot[0].cwd == tmp_path
+
+    try:
+        contextvars.Context().run(run)
+    finally:
+        reset_background_jobs()
+        SessionManager.remove_session(session.id)
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(40)
+def test_http_turns_save_relative_to_completed_cd(
+    setup_conversation,
+    event_listener,
+    wait_for_event,
+    mock_generation,
+    auth_headers,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import requests
+
+    from gptme.logmanager import LogManager
+
+    port, conversation, session_id = setup_conversation
+    root = LogManager.load(conversation, lock=False).workspace
+    sub = root / "sub"
+    sub.mkdir()
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+    url = f"http://localhost:{port}/api/v2/conversations/{conversation}"
+    cd = ToolUse("shell", [], "cd -- " + shlex.quote(str(sub)))
+    save = ToolUse("save", ["rel.txt"], "saved by the second HTTP turn")
+    stream = mock_generation(
+        [
+            cd.to_output("markdown"),
+            "Directory changed.",
+            save.to_output("markdown"),
+            "File saved.",
+        ]
+    )
+    monkeypatch.setattr(session_step, "_stream", stream)
+    for prompt in ("Enter sub", "Save rel.txt"):
+        response = requests.post(
+            url, headers=auth_headers, json={"role": "user", "content": prompt}
+        )
+        assert response.status_code == 200
+        response = requests.post(
+            url + "/step",
+            headers=auth_headers,
+            json={
+                "session_id": session_id,
+                "model": "openai/mock-model",
+                "auto_confirm": 1,
+            },
+        )
+        assert response.status_code == 200
+        assert wait_for_event(event_listener, "tool_complete")
+        assert wait_for_event(event_listener, "step_complete")
+    assert (sub / "rel.txt").read_text().strip() == "saved by the second HTTP turn"
+    assert not (root / "rel.txt").exists()
+
+
+def test_last_owner_cleanup_does_not_survive_reconnect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.server import session_cwd
+    from gptme.util.workspace import _shell_var
+
+    monkeypatch.setattr("gptme.server.session_models.trigger_hook", lambda *a, **kw: [])
+    first = SessionManager.create_session("cwd-lifecycle")
+    second = SessionManager.create_session("cwd-lifecycle")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    snapshot = session_cwd.start_cwd("cwd-lifecycle", "main", tmp_path, bind=False)
+    snapshot[0].cwd = sub
+    SessionManager.remove_session(first.id)
+    assert (
+        session_cwd.start_cwd("cwd-lifecycle", "main", tmp_path, bind=False)[2] == sub
+    )
+    SessionManager.remove_session(second.id)
+    replacement = SessionManager.create_session("cwd-lifecycle")
+    try:
+        fresh = session_cwd.start_cwd("cwd-lifecycle", "main", tmp_path, bind=False)
+        assert fresh[2] == tmp_path
+        assert fresh[0] is not snapshot[0]
+
+        def late_publish() -> None:
+            shell = MagicMock()
+            shell._cwd = str(sub)
+            shell.get_cwd.return_value = sub
+            _shell_var.set(shell)
+            session_cwd.publish_cwd(
+                "cwd-lifecycle", "main", second, 0, snapshot, "late"
+            )
+
+        contextvars.Context().run(late_publish)
+        assert fresh[0].cwd == tmp_path
+    finally:
+        SessionManager.remove_session(replacement.id)

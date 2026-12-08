@@ -78,6 +78,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Generator
+from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -102,6 +103,9 @@ from ..util.terminal import strip_csi_sequences
 from ..util.tokens import get_tokenizer, len_tokens
 from ..util.workspace import (
     _promoted_next_cwd as _promoted_next_cwd,
+)
+from ..util.workspace import (
+    _promoted_next_state as _promoted_next_state,
 )
 from ..util.workspace import (
     _shell_var as _shell_var,
@@ -2456,15 +2460,30 @@ class ShellSession:
             self._restarting = False
 
 
-_promoted_next_state: ContextVar[str | None] = ContextVar(
-    "promoted_next_state", default=None
-)
-
 # Conversation-level shell registry for server-side cleanup.
 # Maps conversation_id -> ShellSession so SESSION_END hooks can find and close
 # shells that would otherwise leak when their thread's ContextVar goes out of scope.
 _conversation_shells: dict[str, ShellSession] = {}
 _conv_shell_lock: threading.Lock = threading.Lock()
+_worker_owned_shell: ContextVar[bool] = ContextVar("worker_owned_shell", default=False)
+
+
+@contextmanager
+def independent_shell_context() -> Generator[None, None, None]:
+    """Keep a server tool worker's shell private and close it on worker exit.
+
+    Promoted shells detach into background-job ownership and clear _shell_var;
+    their lifetime is not bounded by the tool request that launched them.
+    """
+    token = _worker_owned_shell.set(True)
+    try:
+        yield
+    finally:
+        shell = _shell_var.get()
+        if shell is not None:
+            shell.close()
+            _shell_var.set(None)
+        _worker_owned_shell.reset(token)
 
 
 def get_shell() -> ShellSession:
@@ -2637,7 +2656,7 @@ def _register_conversation_shell(shell: ShellSession) -> None:
         from ..hooks import current_conversation_id
 
         conv_id = current_conversation_id.get()
-        if conv_id is not None:
+        if conv_id is not None and not _worker_owned_shell.get():
             with _conv_shell_lock:
                 # Close any existing shell for this conversation before replacing
                 old_shell = _conversation_shells.get(conv_id)

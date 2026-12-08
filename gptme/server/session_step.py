@@ -43,7 +43,7 @@ from ..tools.base import toolcall_re, unanswered_call_ids
 from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
-from ..util.workspace import set_workspace_cwd
+from ..util.workspace import start_workspace_context
 from .acp_session_runtime import (
     AcpPromptNotSent,
 )
@@ -61,6 +61,7 @@ from .approval_policy import (
     SOURCE_TURN,
     session_policy_allows,
 )
+from .session_cwd import publish_cwd, start_cwd
 from .session_models import (
     ConversationSession,
     PendingToolContinuation,
@@ -1993,7 +1994,7 @@ def step(
     # when multiple sessions are being served concurrently. File tools, Python,
     # and other workspace-aware code resolve through current_workspace() /
     # get_workspace_cwd() instead of a process-wide os.chdir (gptme/gptme#4951).
-    set_workspace_cwd(str(workspace))
+    start_cwd(conversation_id, branch, workspace)
 
     # Trigger TURN_PRE once per submitted user prompt before the step starts.
     # Guard against tool-continuation calls: step() is re-entered after every
@@ -2852,6 +2853,9 @@ def start_tool_execution(
         )
         if preclaimed:
             session._executing_tools.add(tool_id)
+        cwd_snapshot = start_cwd(
+            conversation_id, branch, chat_config.workspace, bind=False
+        )
 
     # This function would ideally run asynchronously to not block the request
     # For simplicity, we'll run it in a thread
@@ -2877,7 +2881,8 @@ def start_tool_execution(
         # Relative file paths must resolve in this conversation's workspace, not
         # the process cwd another conversation may have changed. Only ``step``
         # sets this, and this worker runs in its own context.
-        set_workspace_cwd(str(chat_config.workspace))
+        worker_cwd_snapshot = cwd_snapshot
+        start_workspace_context(chat_config.workspace, worker_cwd_snapshot[2])
 
         preclaimed_tool_id: str | None = tool_id if preclaimed else None
         # Read by the failure handler below, which also runs when startup fails
@@ -3143,6 +3148,26 @@ def start_tool_execution(
                                 session,
                                 _mark_if_revoked(session, current_tool_id, msg),
                             )
+
+                    if tool_exec.status == ToolStatus.COMPLETED:
+                        worker_cwd_snapshot = publish_cwd(
+                            conversation_id,
+                            branch,
+                            session,
+                            my_seq,
+                            worker_cwd_snapshot,
+                            current_tool_id,
+                        )
+                    else:
+                        # A failed/denied call cannot donate its cwd to a later
+                        # successful file-only call in this serial chain.
+                        from ..util.workspace import _shell_var
+
+                        if failed_shell := _shell_var.get():
+                            failed_shell.close()
+                        start_workspace_context(
+                            chat_config.workspace, worker_cwd_snapshot[2]
+                        )
 
                     # The event and persisted result report the same execution duration.
                     if tool_exec.started_at is not None:
@@ -3419,7 +3444,14 @@ def start_tool_execution(
 
     # Propagate ContextVars from the request context into the execution thread.
     ctx = contextvars.copy_context()
-    worker, release_writer = _pin_writer_worker(session, execute_tool_thread)
+
+    def execute_with_private_shell() -> None:
+        from ..tools.shell import independent_shell_context
+
+        with independent_shell_context():
+            execute_tool_thread()
+
+    worker, release_writer = _pin_writer_worker(session, execute_with_private_shell)
     try:
         thread = threading.Thread(target=ctx.run, args=(worker,))
         thread.daemon = True

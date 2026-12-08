@@ -10,8 +10,18 @@ Shell
 Shell State and Background Jobs
 -------------------------------
 
-Foreground calls share a persistent Bash session: directory changes, exported
-variables and shell-local variables remain available to later foreground calls.
+CLI foreground calls share a persistent Bash session: directory changes,
+exported variables and shell-local variables remain available to later calls.
+Server requests use independent shells. A completed foreground directory change
+is passed to later requests on the same conversation branch, including relative
+file tools; exported variables and other Bash state are not passed between
+requests. The configured workspace and sandbox root do not change. Runtime cwd
+resets when the last conversation session ends, the server restarts, the
+workspace changes, or the directory disappears. Concurrent cwd changes use
+first-publish-wins; interrupted, failed and promoted calls do not publish cwd.
+Automatic promotion also leaves serial follow-on tools at the last completed
+foreground cwd, rather than adopting the running command's prefix directory.
+
 There are three distinct ways for work to continue in the background:
 
 - **Explicit background calls** (the structured ``background: true`` parameter)
