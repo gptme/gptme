@@ -97,9 +97,14 @@ def is_same_registry_origin(original: str, override: str) -> bool:
 
 def _header_defaults_scope(original: str, override: str) -> str:
     """Classify whether defaults may go to this override's origin."""
-    source, target = urlsplit(original), urlsplit(override)
-    source_scheme, source_host, source_port = _remote_origin(source)
-    target_scheme, target_host, target_port = _remote_origin(target)
+    try:
+        source, target = urlsplit(original), urlsplit(override)
+        source_scheme, source_host, source_port = _remote_origin(source)
+        target_scheme, target_host, target_port = _remote_origin(target)
+    except ValueError:
+        # Raw templates can have non-numeric ports such as {port}. They
+        # cannot establish an origin for inheriting header defaults.
+        return "none"
     if (
         not source_host
         or not target_host
