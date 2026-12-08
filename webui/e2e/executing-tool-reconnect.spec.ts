@@ -11,8 +11,10 @@ test('reconnect retains running A after sibling B starts and finishes (#5764)', 
   let streams = 0;
   let reconnect!: () => void;
   let complete!: () => void;
+  let idle!: () => void;
   const reconnectGate = new Promise<void>((resolve) => (reconnect = resolve));
   const completionGate = new Promise<void>((resolve) => (complete = resolve));
+  const idleGate = new Promise<void>((resolve) => (idle = resolve));
   await page.route('**/api/**', async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -36,7 +38,8 @@ test('reconnect retains running A after sibling B starts and finishes (#5764)', 
     if (path.endsWith('/events')) {
       const stream = ++streams;
       if (stream === 2) await reconnectGate;
-      if (stream >= 3) await completionGate;
+      if (stream === 3) await completionGate;
+      if (stream >= 4) await idleGate;
       const events =
         stream === 1
           ? [
@@ -58,16 +61,17 @@ test('reconnect retains running A after sibling B starts and finishes (#5764)', 
                 { type: 'tool_complete', tool_id: 'b', duration_ms: 5, success: true },
                 { type: 'tool_output', tool_id: 'a', output: '\nafter sibling B completed' },
               ]
-            : [
-                { type: 'tool_complete', tool_id: 'a', duration_ms: 20, success: true },
-                {
-                  type: 'connected',
-                  session_id: 'reconnect-session',
-                  generating: false,
-                  executing_tools: [],
-                  pending_tools: [],
-                },
-              ];
+            : stream === 3
+              ? [{ type: 'tool_complete', tool_id: 'a', duration_ms: 20, success: true }]
+              : [
+                  {
+                    type: 'connected',
+                    session_id: 'reconnect-session',
+                    generating: false,
+                    executing_tools: [],
+                    pending_tools: [],
+                  },
+                ];
       return route.fulfill({
         headers: { ...headers, 'Content-Type': 'text/event-stream' },
         body: events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''),
@@ -91,5 +95,12 @@ test('reconnect retains running A after sibling B starts and finishes (#5764)', 
   await expect(preview).not.toContainText('sibling-tool-B');
   await page.screenshot({ path: 'test-results/reconnect-retains-tool-a.png', fullPage: true });
   complete();
+  // The idle snapshot must not mask a dropped completion event.
+  await expect(preview).toHaveCount(0);
+  const idleResponse = page.waitForResponse((response) =>
+    new URL(response.url()).pathname.endsWith('/events')
+  );
+  idle();
+  await idleResponse;
   await expect(preview).toHaveCount(0);
 });
