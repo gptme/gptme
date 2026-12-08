@@ -249,6 +249,32 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem(key)).toBe('independent branch');
   });
 
+  it('preserves a separate branch when a further loaded editor delivers after navigation', () => {
+    const key = 'same-author-further-loaded-branch';
+    const author = renderHook(({ storageKey }) => useComposerDraft(storageKey), {
+      initialProps: { storageKey: key },
+    });
+    act(() => author.result.current[1]('original'));
+    const older = renderHook(() => useComposerDraft(key));
+    act(() => author.result.current[1]('independent branch'));
+    const independent = renderHook(() => useComposerDraft(key));
+    act(() => older.result.current[1]('older branch edit'));
+    author.rerender({ storageKey: 'other-conversation' });
+    author.rerender({ storageKey: key });
+    act(() => author.result.current[1]('delivered branch'));
+    const loaded = renderHook(() => useComposerDraft(key));
+    act(() => loaded.result.current[1]('final delivery'));
+
+    act(() => expect(loaded.result.current[2]('final delivery')).toBe(true));
+
+    expect(author.result.current[0]).toBe('');
+    expect(older.result.current[0]).toBe('');
+    expect(loaded.result.current[0]).toBe('');
+    expect(independent.result.current[0]).toBe('independent branch');
+    expect(localStorage.getItem(key)).toBe('independent branch');
+    expect(renderHook(() => useComposerDraft(key)).result.current[0]).toBe('independent branch');
+  });
+
   it('preserves a sibling edit queued in the same batch as delivery', () => {
     const key = 'batched-sibling-edit';
     const sender = renderHook(() => useComposerDraft(key));
@@ -306,6 +332,28 @@ describe('delivered composer drafts', () => {
     const replacement = renderHook(() => useComposerDraft(key));
     expect(replacement.result.current[0]).toBe('');
   });
+
+  it.each([false, true])(
+    'shares loaded provenance before simultaneous mount effects (edited: %s)',
+    (edited) => {
+      const key = `simultaneous-reload-${edited}`;
+      localStorage.setItem(key, 'saved before reload');
+      const panes = renderHook(() => ({
+        sender: useComposerDraft(key),
+        sibling: useComposerDraft(key),
+      }));
+      if (edited) act(() => panes.result.current.sender[1]('edited after reload'));
+      const submitted = panes.result.current.sender[0];
+
+      act(() => expect(panes.result.current.sender[2](submitted)).toBe(true));
+
+      expect(panes.result.current.sender[0]).toBe('');
+      expect(panes.result.current.sibling[0]).toBe('');
+      expect(localStorage.getItem(key)).toBeNull();
+      panes.unmount();
+      expect(renderHook(() => useComposerDraft(key)).result.current[0]).toBe('');
+    }
+  );
 
   it('clears superseded loaded siblings across successive changes of author', () => {
     const key = 'successive-loaded-authors';
