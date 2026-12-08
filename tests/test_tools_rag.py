@@ -190,9 +190,11 @@ def test_rag_index_conversations_removes_stale_export(tmp_path):
 
     export_dir = tmp_path / "export"
     export_dir.mkdir()
-    # Left by an older gptme that exported the context-only advert.
+    # A marked export from a previous run can be safely removed.
     (export_dir / "context-only.md").write_text(
-        '**User**: [{"name": "metadata-only-server"}]', encoding="utf-8"
+        '<!-- gptme:conversation-export:v1 -->\n\n**User**: [{"name": "metadata-only-server"}]',
+        encoding="utf-8",
+        newline="\n",
     )
     unrelated = export_dir / "notes.md"
     unrelated.write_text("user file", encoding="utf-8")
@@ -212,7 +214,10 @@ def test_rag_index_conversations_removes_stale_export(tmp_path):
     assert unrelated.read_text(encoding="utf-8") == "user file"
 
 
-def test_rag_index_conversations_preserves_unrelated_user_file(tmp_path):
+@pytest.mark.parametrize(
+    "user_content", ["# My todos", "**User**: buy milk", "**Assistant**: my notes"]
+)
+def test_rag_index_conversations_preserves_unrelated_user_file(tmp_path, user_content):
     """A reused output dir must keep user-written files, even if named like a log id."""
     logs_dir = tmp_path / "logs"
     _write_conversation(
@@ -230,7 +235,6 @@ def test_rag_index_conversations_preserves_unrelated_user_file(tmp_path):
     export_dir = tmp_path / "export"
     export_dir.mkdir()
     user_file = export_dir / "todo.md"
-    user_content = "# My todos\n\n- buy milk\n- walk the dog"
     user_file.write_text(user_content, encoding="utf-8")
 
     mock_proc = MagicMock()
@@ -246,6 +250,130 @@ def test_rag_index_conversations_preserves_unrelated_user_file(tmp_path):
     assert user_file.exists()
     assert user_file.read_text(encoding="utf-8") == user_content
     assert (export_dir / "normal-conv.md").exists()
+
+
+@pytest.mark.parametrize(
+    "user_content", ["# My todos", "**User**: buy milk", "**Assistant**: my notes"]
+)
+def test_rag_index_conversations_does_not_overwrite_user_file(tmp_path, user_content):
+    """Exporting a conversation must not clobber a user file named like its id."""
+    logs_dir = tmp_path / "logs"
+    _write_conversation(
+        logs_dir / "todo",
+        [
+            {"role": "user", "content": "A question"},
+            {"role": "assistant", "content": "An answer"},
+        ],
+    )
+    _write_conversation(
+        logs_dir / "normal-conv",
+        [
+            {"role": "user", "content": "Another question"},
+            {"role": "assistant", "content": "Another answer"},
+        ],
+    )
+
+    export_dir = tmp_path / "export"
+    export_dir.mkdir()
+    user_file = export_dir / "todo.md"
+    user_file.write_text(user_content, encoding="utf-8")
+    # An export from an older run is still refreshed.
+    stale_export = export_dir / "normal-conv.md"
+    stale_export.write_text(
+        "<!-- gptme:conversation-export:v1 -->\n\n**User**: old text",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    mock_proc = MagicMock()
+    mock_proc.stdout = "Indexed 1 paths\n"
+
+    with (
+        patch("gptme.tools.rag.get_logs_dir", return_value=logs_dir),
+        patch("gptme.tools.rag._run_rag_cmd", return_value=mock_proc),
+    ):
+        result = rag_index_conversations(output_dir=str(export_dir))
+
+    assert "Indexed 1 conversations" in result
+    assert "Skipped 1 conversation(s)" in result
+    assert "todo" in result
+    assert user_file.read_text(encoding="utf-8") == user_content
+    assert stale_export.read_text(encoding="utf-8") == (
+        "<!-- gptme:conversation-export:v1 -->\n\n"
+        "**User**: Another question\n\n**Assistant**: Another answer"
+    )
+
+
+def test_is_conversation_export_reads_only_prefix(tmp_path):
+    """Detection looks at the prefix only, so undecodable tails don't matter."""
+    from gptme.tools.rag import _is_conversation_export
+
+    export = tmp_path / "export.md"
+    export.write_bytes(
+        b"<!-- gptme:conversation-export:v1 -->\n\n**Assistant**: hi \xff\xfe"
+    )
+    assert _is_conversation_export(export)
+
+    other = tmp_path / "other.md"
+    other.write_bytes(b"\xff\xfe**User**: hi")
+    assert not _is_conversation_export(other)
+
+    assert not _is_conversation_export(tmp_path / "missing.md")
+
+
+def test_rag_index_conversations_export_lifecycle(tmp_path):
+    """Real exports are recognised on later refresh and cleanup runs."""
+    logs_dir = tmp_path / "logs"
+    conv_dir = logs_dir / "dialogue"
+    export_dir = tmp_path / "export"
+    export = export_dir / "dialogue.md"
+    mock_proc = MagicMock(stdout="Indexed 1 paths")
+
+    with (
+        patch("gptme.tools.rag.get_logs_dir", return_value=logs_dir),
+        patch("gptme.tools.rag._run_rag_cmd", return_value=mock_proc) as index,
+    ):
+        _write_conversation(conv_dir, [{"role": "user", "content": "original"}])
+        assert "Indexed 1 conversations" in rag_index_conversations(
+            output_dir=str(export_dir)
+        )
+        assert export.read_text().startswith("<!-- gptme:conversation-export:v1 -->\n")
+
+        _write_conversation(conv_dir, [{"role": "assistant", "content": "updated"}])
+        assert "Indexed 1 conversations" in rag_index_conversations(
+            output_dir=str(export_dir)
+        )
+        assert "**Assistant**: updated" in export.read_text()
+        assert "original" not in export.read_text()
+
+        _write_conversation(conv_dir, [{"role": "system", "content": "no dialogue"}])
+        assert rag_index_conversations(output_dir=str(export_dir)) == (
+            "No conversation content to index."
+        )
+        assert not export.exists()
+        assert index.call_count == 2
+
+
+def test_rag_index_conversations_all_exports_collide(tmp_path):
+    """Report skipped legacy/unowned exports even when there is nothing to index."""
+    logs_dir = tmp_path / "logs"
+    _write_conversation(logs_dir / "todo", [{"role": "user", "content": "new"}])
+    export_dir = tmp_path / "export"
+    export_dir.mkdir()
+    export = export_dir / "todo.md"
+    export.write_text("**User**: legacy or handwritten transcript", encoding="utf-8")
+
+    with (
+        patch("gptme.tools.rag.get_logs_dir", return_value=logs_dir),
+        patch("gptme.tools.rag._run_rag_cmd") as index,
+    ):
+        result = rag_index_conversations(output_dir=str(export_dir))
+
+    assert "No conversation content to index." in result
+    assert "Skipped 1 conversation(s)" in result
+    assert "todo" in result
+    assert export.read_text() == "**User**: legacy or handwritten transcript"
+    index.assert_not_called()
 
 
 def test_rag_index_conversations_respects_n_limit(tmp_path):
@@ -313,8 +441,10 @@ def test_rag_index_conversations_writes_utf8_exports(tmp_path):
     assert "Indexed 1 conversations" in result
     mock_write_text.assert_called_once_with(
         export_dir / "unicode-conv.md",
+        "<!-- gptme:conversation-export:v1 -->\n\n"
         "**User**: Hej 👋\n\n**Assistant**: Hallå världen",
         encoding="utf-8",
+        newline="\n",
     )
 
 
