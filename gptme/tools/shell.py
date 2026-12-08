@@ -2519,7 +2519,7 @@ def _finish_worker_shell(shell: ShellSession) -> None:
                 prefix=".gptme-shell-jobs-", dir=get_sandbox_root()
             ) as pid_file:
                 status, _, _ = shell.run(
-                    f"builtin jobs -pr > {shlex.quote(pid_file.name)}", output=False
+                    f"builtin jobs -pr >| {shlex.quote(pid_file.name)}", output=False
                 )
                 if status != 0:
                     raise RuntimeError("Could not enumerate Bash background jobs")

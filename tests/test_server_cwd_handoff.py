@@ -296,8 +296,13 @@ def test_transferred_background_failure_is_reported(
 @pytest.mark.slow
 @pytest.mark.parametrize("noise", ["tick", "999999"])
 @pytest.mark.parametrize("has_job", [False, True])
+@pytest.mark.parametrize("noclobber", [False, True])
 def test_background_output_cannot_become_job_pids(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, noise: str, has_job: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    noise: str,
+    has_job: bool,
+    noclobber: bool,
 ) -> None:
     import threading
 
@@ -316,6 +321,8 @@ def test_background_output_cannot_become_job_pids(
         with independent_shell_context():
             start_workspace_context(tmp_path, tmp_path)
             shell = get_shell()
+            if noclobber:
+                assert shell.run("set -C")[0] == 0
             if has_job:
                 assert (
                     shell.run("(sleep 0.6; echo finished > result; exit 7) &")[0] == 0
