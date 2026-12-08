@@ -210,6 +210,48 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem('newer-loaded-edit')).toBe('original');
   });
 
+  it('preserves a sibling edit queued in the same batch as delivery', () => {
+    const key = 'batched-sibling-edit';
+    const sender = renderHook(() => useComposerDraft(key));
+    act(() => sender.result.current[1]('original'));
+    const sibling = renderHook(() => useComposerDraft(key));
+    act(() => sender.result.current[1]('foo'));
+    const clearSubmitted = sender.result.current[2];
+
+    act(() => {
+      sibling.result.current[1]('new idea');
+      clearSubmitted('foo');
+    });
+
+    expect(sender.result.current[0]).toBe('');
+    expect(sibling.result.current[0]).toBe('new idea');
+    expect(localStorage.getItem(key)).toBe('new idea');
+  });
+
+  it('removes a superseded saved ancestor during registry loss after its sender unmounts', () => {
+    const key = 'ancestor-registry-loss';
+    const original = renderHook(
+      ({ storageKey }: { storageKey: string | null }) => useComposerDraft(storageKey, key),
+      { initialProps: { storageKey: key as string | null } }
+    );
+    act(() => original.result.current[1]('original'));
+    const sender = renderHook(() => useComposerDraft(key));
+    act(() => sender.result.current[1]('foo'));
+    const clearSubmitted = sender.result.current[2];
+    sender.unmount();
+    original.rerender({ storageKey: null });
+    original.rerender({ storageKey: key });
+    original.rerender({ storageKey: null });
+    expect(localStorage.getItem(key)).toBe('original');
+
+    act(() => expect(clearSubmitted('foo')).toBe(true));
+
+    expect(original.result.current[0]).toBe('');
+    expect(localStorage.getItem(key)).toBeNull();
+    const replacement = renderHook(() => useComposerDraft(key));
+    expect(replacement.result.current[0]).toBe('');
+  });
+
   it('clears unedited saved siblings when a loaded pane edits and delivers after reload', () => {
     const key = 'reload-loaded-siblings';
     localStorage.setItem(key, 'saved before reload');

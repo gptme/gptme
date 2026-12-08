@@ -170,7 +170,13 @@ export function useComposerDraft(
         // A second delivery can arrive before React commits this batched update.
         const cleared = { ...sibling, text: '' };
         currentDraft.current = cleared;
-        setDraft(cleared);
+        setDraft((prev) =>
+          prev.owner === sibling.owner &&
+          prev.revision === sibling.revision &&
+          prev.author === sibling.author
+            ? { ...prev, text: '' }
+            : prev
+        );
       }
     };
     window.addEventListener(deliveredEvent, onDelivered);
@@ -212,9 +218,11 @@ export function useComposerDraft(
       if (!revisionKey) return true;
       // The retained owner also owns submissions made during registry loss.
       // A sibling's edit protects shared storage, but not our unchanged composer.
+      const storedRevision = storedRevisions.get(revisionKey) ?? 0;
+      const storedAuthor = storedAuthors.get(revisionKey) ?? null;
       if (
-        (storedRevisions.get(revisionKey) ?? 0) === current.revision &&
-        readDraft(revisionKey) === submitted
+        (storedRevision === current.revision && readDraft(revisionKey) === submitted) ||
+        (current.ancestors.get(storedAuthor) ?? -1) >= storedRevision
       ) {
         localStorage.removeItem(revisionKey);
       }
