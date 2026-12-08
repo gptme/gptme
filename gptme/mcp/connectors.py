@@ -22,6 +22,7 @@ from ..config.user import load_user_config
 from ..credentials import get_stored_mcp_secrets
 from .registry import (
     is_concrete_registry_url,
+    package_command,
     select_package,
     substitute_template,
 )
@@ -260,7 +261,11 @@ def _plan_package(info: MCPServerInfo, name: str) -> ConnectorPlan:
             f"({', '.join(unfillable)}). Add it to config.toml by hand; "
             f"`gptme-util mcp info {info.name}` shows the starting block."
         )
-    plan = ConnectorPlan(name=name, command=info.command, args=list(info.args))
+    try:
+        command, args = package_command(package, require_version=True)
+    except ValueError as exc:
+        raise ConnectorError(f"{info.name}: {exc}") from exc
+    plan = ConnectorPlan(name=name, command=command, args=[*args, *info.args[1:]])
     for spec in package.get("environmentVariables") or []:
         if isinstance(spec, dict):
             _input_for("env", spec, plan)

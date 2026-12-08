@@ -50,6 +50,7 @@ PACKAGE = {
         {
             "registryType": "npm",
             "identifier": "@example/files",
+            "version": "1.2.3",
             "transport": {"type": "stdio"},
             "environmentVariables": [
                 {"name": "BUCKET", "isRequired": True},
@@ -180,7 +181,8 @@ def test_add_package_asks_for_env(home, registry, connections):
     assert result.exit_code == 0, result.output
     (server,) = servers(home)
     assert server["command"] == "npx"
-    assert server["args"] == ["@example/files"]
+    assert server["args"] == ["@example/files@1.2.3"]
+    assert "Add and start npx @example/files@1.2.3?" in result.output
     assert server["env"] == {"MODE": "readonly"}
     assert "my-bucket" not in home.read_text()
     assert connections[0].env["BUCKET"] == "my-bucket"
@@ -433,7 +435,7 @@ def test_add_enables_mcp_disabled_in_config_local(home, connections):
     local.write_text("[mcp]\nenabled = false\n")
     reload_config()
 
-    result = run("add", "--from-url", "https://example.com/mcp", input="y\n")
+    result = run("add", "--from-url", "https://example.com/mcp", input="y\ny\n")
 
     assert result.exit_code == 0, result.output
     assert tomlkit.loads(local.read_text())["mcp"]["enabled"] is True
@@ -454,7 +456,7 @@ def test_unwritable_config_local_leaves_nothing_behind(home, connections):
             "https://example.com/mcp",
             "--header",
             "Authorization=Bearer tok",
-            input="y\n",
+            input="y\ny\n",
         )
 
     assert home.read_text() == before
@@ -486,7 +488,7 @@ def test_failed_add_preserves_both_config_layers(
             "https://example.com/mcp",
             "--header",
             "Authorization=Bearer tok",
-            input="y\n",
+            input="y\ny\n",
         )
 
     assert (home.read_text(), local.read_text()) == before
@@ -656,3 +658,134 @@ def test_remove_cannot_delete_concurrent_replacement_credentials(
     assert stored is not None
     assert stored[1] == {"Authorization": "new"}
     assert servers(home) == [replacement]
+
+
+@pytest.mark.parametrize("layer", ["config.toml", "config.local.toml"])
+@pytest.mark.parametrize("consent", [True, False])
+@pytest.mark.parametrize("project", [True, False])
+def test_explicit_disable_requires_global_consent(
+    home, connections, monkeypatch, layer, consent, project
+):
+    from pathlib import Path
+
+    path = home.parent / layer
+    path.write_text("[mcp]\nenabled = false\n")
+    if project:
+        monkeypatch.setattr("gptme.config.trust._launcher_trusts_all", True)
+        Path("gptme.toml").write_text(
+            '[[mcp.servers]]\nname = "project"\ncommand = "/bin/false"\n'
+        )
+    reload_config()
+    before = Config.from_workspace(Path.cwd())
+    assert not before.mcp.enabled
+    if project:
+        assert any(s.name == "project" for s in before.mcp.servers)
+
+    result = run(
+        "add",
+        "--from-url",
+        "https://example.com/mcp",
+        input="y\n" + ("y\n" if consent else "n\n"),
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "including trusted project servers" in result.output
+    assert tomlkit.loads(path.read_text())["mcp"]["enabled"] is consent
+    assert Config.from_workspace(Path.cwd()).mcp.enabled is consent
+    assert bool(connections) is consent
+    assert [s["name"] for s in servers(home)] == ["example"]
+
+
+@pytest.mark.parametrize(
+    ("registry_type", "identifier", "version", "expected"),
+    [
+        ("npm", "@example/files", "2.3.4-beta.1", "@example/files@2.3.4-beta.1"),
+        ("pypi", "example-files", "2.3.4rc1", "example-files==2.3.4rc1"),
+    ],
+)
+def test_registry_package_pins_package_not_listing_version(
+    home, connections, monkeypatch, registry_type, identifier, version, expected
+):
+    entry: Any = copy.deepcopy(PACKAGE)
+    entry["version"] = "99.0.0"
+    entry["packages"][0].update(
+        registryType=registry_type,
+        identifier=identifier,
+        version=version,
+        environmentVariables=[],
+    )
+    response = MagicMock()
+    response.json.return_value = {"servers": [{"server": entry}]}
+    monkeypatch.setattr("gptme.mcp.registry.requests.get", lambda *a, **k: response)
+
+    result = run("add", "io.example/files", input="y\n")
+
+    assert result.exit_code == 0, result.output
+    assert servers(home)[0]["args"] == [expected]
+    runtime = "npx" if registry_type == "npm" else "uvx"
+    assert f"Add and start {runtime} {expected}?" in result.output
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"runtimeHint": "/bin/sh"},
+        {"runtimeHint": "uvx"},
+        {"version": None},
+        {"version": "latest"},
+        {"version": ">=1.0"},
+        {"identifier": "--package=evil"},
+    ],
+)
+def test_registry_add_refuses_unsafe_or_unpinned_package(
+    home, connections, monkeypatch, override
+):
+    entry: Any = copy.deepcopy(PACKAGE)
+    entry["packages"][0].update(override)
+    response = MagicMock()
+    response.json.return_value = {"servers": [{"server": entry}]}
+    monkeypatch.setattr("gptme.mcp.registry.requests.get", lambda *a, **k: response)
+    before = home.read_text()
+
+    result = run("add", "io.example/files", input="y\nbucket\n\n")
+
+    assert result.exit_code == 1, result.output
+    assert home.read_text() == before
+    assert not connections
+
+
+def test_add_remove_roundtrip_preserves_comments_keys_and_other_servers(
+    home, connections
+):
+    original = (
+        '# user preferences\n[env]\nKEEP = "unchanged" # env comment\n\n'
+        "[mcp]\nenabled = true # stay enabled\nauto_start = false\n\n"
+        '# first server\n[[mcp.servers]]\nname = "one"\n'
+        'url = "https://one.example/mcp" # first URL\n\n'
+        '# second server\n[[mcp.servers]]\nname = "two"\n'
+        'command = "/bin/false" # never started\nargs = ["keep"]\n'
+    )
+    home.write_text(original)
+    reload_config()
+    before = tomlkit.loads(original).unwrap()
+
+    added = run("add", "--from-url", "https://example.com/mcp", input="y\n")
+    assert added.exit_code == 0, added.output
+    assert servers(home)[:2] == before["mcp"]["servers"]
+    for comment in (
+        "# user preferences",
+        "# env comment",
+        "# stay enabled",
+        "# first server",
+        "# first URL",
+        "# second server",
+        "# never started",
+    ):
+        assert comment in home.read_text()
+    removed = run("remove", "example")
+    assert removed.exit_code == 0, removed.output
+    assert tomlkit.loads(home.read_text()).unwrap() == before
+    for line in original.splitlines():
+        if "#" in line:
+            assert line in home.read_text()
+    assert len(connections) == 1

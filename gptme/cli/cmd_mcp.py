@@ -436,7 +436,12 @@ def mcp_add(
             plan = plan_from_registry(info, name, _ask)
 
         _echo_plan(plan)
-        if not click.confirm("Add this server?", default=False):
+        from ..config.trust import sanitize_for_prompt
+
+        target = _display_target(MCPServerConfig(**plan.config_entry()))
+        if not click.confirm(
+            f"Add and start {sanitize_for_prompt(target)}?", default=False
+        ):
             raise ConnectorError("Nothing was added")
 
         secrets: dict[str, dict[str, str]] = {"headers": {}, "env": {}}
@@ -449,10 +454,14 @@ def mcp_add(
 
     user_mcp = config.user.mcp
     enable = not (user_mcp and user_mcp.enabled)
-    if enable and user_mcp and any(s.enabled for s in user_mcp.servers):
-        # Someone switched MCP off with servers configured: that was a choice.
+    if enable and (
+        user_config.mcp_explicitly_disabled()
+        or (user_mcp and any(s.enabled for s in user_mcp.servers))
+    ):
+        # A global disable also covers trusted projects outside this workspace.
         enable = click.confirm(
-            "MCP is disabled. Enable it? This also enables your other servers.",
+            "MCP is disabled. Enable it globally? This also enables your other "
+            "servers, including trusted project servers in other workspaces.",
             default=False,
         )
 

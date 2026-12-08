@@ -472,10 +472,17 @@ You do not need to edit TOML to connect a server:
     # Remove it again, along with its stored secrets
     gptme-util mcp remove sqlite
 
-``add`` shows the command or URL and asks before changing anything. It then
-writes the server to your user ``config.toml``, enables MCP if needed, and tests
-the connection. The local name is derived from the ID or URL; pass ``--name`` to
-choose one.
+``add`` asks "Add and start <command or URL>?" before changing anything.
+Registry packages use only ``npx`` (npm) or ``uvx`` (PyPI), pinned to the
+package version declared by the registry; entries without an exact package
+version or with another runtime must be configured by hand.
+
+It then writes the server to your user ``config.toml``, enables MCP if needed,
+and tests the connection. If either user ``config.toml`` or
+``config.local.toml`` explicitly disables MCP, it asks separately before enabling
+it globally, including trusted project servers in other workspaces. Declining
+that prompt keeps MCP disabled and saves the new server without starting it.
+The local name is derived from the ID or URL; pass ``--name`` to choose one.
 
 Values you are asked for, and ``--header`` values, are stored in
 ``~/.config/gptme/credentials.toml``, not in ``config.toml``. They are only sent
