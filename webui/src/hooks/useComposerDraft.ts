@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
 
 const readDraft = (key: string | null) =>
   key && typeof window !== 'undefined' ? localStorage.getItem(key) || '' : '';
@@ -73,13 +80,19 @@ export function useComposerDraft(
     setDraft(current);
   }
 
+  const persisted = useRef({ key: storageKey, text: current.text });
   useEffect(() => {
     if (!draft.key || typeof window === 'undefined') return;
     if (draft.text) {
       localStorage.setItem(draft.key, draft.text);
-    } else {
+    } else if (
+      persisted.current.key === draft.key &&
+      readDraft(draft.key) === persisted.current.text
+    ) {
+      // Another pane may have saved a different draft while this one sent.
       localStorage.removeItem(draft.key);
     }
+    persisted.current = { key: draft.key, text: draft.text };
   }, [draft]);
 
   useEffect(() => {
@@ -94,8 +107,10 @@ export function useComposerDraft(
   }, []);
 
   const revisionKey = storageKey ?? current.owner;
+  const localRevisions = useRef(new Map<string | null, number>());
   const setText: Dispatch<SetStateAction<string>> = useCallback(
     (next) => {
+      localRevisions.current.set(revisionKey, (localRevisions.current.get(revisionKey) ?? 0) + 1);
       if (revisionKey) revisions.set(revisionKey, (revisions.get(revisionKey) ?? 0) + 1);
       setDraft((prev) => ({
         ...prev,
@@ -107,18 +122,21 @@ export function useComposerDraft(
   // An async delivery owns the captured key even after the composer switches.
   // Clear only matching text; a newer draft belongs to the user, not the POST.
   const revision = storageKey ? (revisions.get(storageKey) ?? 0) : 0;
+  const localRevision = localRevisions.current.get(revisionKey) ?? 0;
   const clearSubmitted = useCallback(
     (submitted: string) => {
+      if ((localRevisions.current.get(revisionKey) ?? 0) !== localRevision) return false;
       if (!storageKey) return true;
-      if ((revisions.get(storageKey) ?? 0) !== revision) return false;
-      if (readDraft(storageKey) !== submitted) return false;
+      // A sibling's edit protects shared storage, but not our unchanged composer.
+      if ((revisions.get(storageKey) ?? 0) !== revision) return true;
+      if (readDraft(storageKey) !== submitted) return true;
       localStorage.removeItem(storageKey);
       window.dispatchEvent(
         new CustomEvent(deliveredEvent, { detail: { key: storageKey, submitted } })
       );
       return true;
     },
-    [storageKey, revision]
+    [storageKey, revision, revisionKey, localRevision]
   );
   return [current.text, setText, clearSubmitted];
 }
