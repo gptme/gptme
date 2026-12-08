@@ -96,6 +96,8 @@ class TestSteerValidation:
         self, conv, client: FlaskClient, tmp_path, monkeypatch
     ):
         """Fast regression: no-api PR CI must exercise the old-epoch path too."""
+        from datetime import datetime, timedelta, timezone
+
         from gptme.dirs import get_logs_dir
         from gptme.message import Message
         from gptme.prompt_queue import drain_steer_prompts, queue_prompt
@@ -105,8 +107,11 @@ class TestSteerValidation:
         cid = conv["conversation_id"]
         session = SessionManager.get_session(conv["session_id"])
         assert session is not None
+        started_before = datetime.now(timezone.utc)
+        old_generation = started_before - timedelta(hours=1)
         session.step_seq = 2
         session.generating = True
+        session.generating_since = old_generation
         session.generating_branch = "main"
         session._executing_tools.add("revoked-worker")
         session._executing_tool_epochs["revoked-worker"] = 1
@@ -135,6 +140,8 @@ class TestSteerValidation:
             session_step.step(cid, session, "mock/model", tmp_path, step_seq=2)
         assert start.call_count == 1
         assert start.call_args.kwargs["step_seq"] == 3
+        assert session.generating_since is not None
+        assert session.generating_since >= started_before
         assert not drain_steer_prompts(get_logs_dir() / cid)
         history = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
         assert history[-1]["content"] == "steer after reply"

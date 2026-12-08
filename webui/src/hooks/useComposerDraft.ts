@@ -3,6 +3,10 @@ import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } 
 const readDraft = (key: string | null) =>
   key && typeof window !== 'undefined' ? localStorage.getItem(key) || '' : '';
 
+// A revision distinguishes a newly typed draft even when its text is identical.
+const revisions = new Map<string, number>();
+const deliveredEvent = 'gptme-draft-delivered';
+
 /**
  * The draft text plus who it belongs to.
  *
@@ -54,7 +58,7 @@ function nextDraft(
 export function useComposerDraft(
   storageKey: string | null,
   memoryIdentity = ''
-): [string, Dispatch<SetStateAction<string>>] {
+): [string, Dispatch<SetStateAction<string>>, (submitted: string) => boolean] {
   const [draft, setDraft] = useState<DraftState>(() => ({
     key: storageKey,
     owner: storageKey,
@@ -78,13 +82,40 @@ export function useComposerDraft(
     }
   }, [draft]);
 
+  useEffect(() => {
+    const onDelivered = (event: Event) => {
+      const deliveredKey = (event as CustomEvent<string>).detail;
+      setDraft((prev) =>
+        prev.owner === deliveredKey ? { ...prev, text: readDraft(deliveredKey) } : prev
+      );
+    };
+    window.addEventListener(deliveredEvent, onDelivered);
+    return () => window.removeEventListener(deliveredEvent, onDelivered);
+  }, []);
+
   const setText: Dispatch<SetStateAction<string>> = useCallback(
-    (next) =>
+    (next) => {
+      if (storageKey) revisions.set(storageKey, (revisions.get(storageKey) ?? 0) + 1);
       setDraft((prev) => ({
         ...prev,
         text: typeof next === 'function' ? next(prev.text) : next,
-      })),
-    []
+      }));
+    },
+    [storageKey]
   );
-  return [current.text, setText];
+  // An async delivery owns the captured key even after the composer switches.
+  // Clear only matching text; a newer draft belongs to the user, not the POST.
+  const revision = storageKey ? (revisions.get(storageKey) ?? 0) : 0;
+  const clearSubmitted = useCallback(
+    (submitted: string) => {
+      if (!storageKey) return true;
+      if ((revisions.get(storageKey) ?? 0) !== revision) return false;
+      if (readDraft(storageKey) !== submitted) return false;
+      localStorage.removeItem(storageKey);
+      window.dispatchEvent(new CustomEvent(deliveredEvent, { detail: storageKey }));
+      return true;
+    },
+    [storageKey, revision]
+  );
+  return [current.text, setText, clearSubmitted];
 }

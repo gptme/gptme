@@ -2691,6 +2691,7 @@ def step(
                         and skill_outcome != "failed"
                     ):
                         session.step_seq += 1
+                        session.generating_since = datetime.now(tz=timezone.utc)
                         steer_seq = session.step_seq
                 if steer_seq is None:
                     session.generating = False

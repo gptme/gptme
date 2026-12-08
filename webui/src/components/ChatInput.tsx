@@ -770,7 +770,7 @@ export const ChatInput: FC<Props> = ({
   const draftOwner = serverId ? servers.find((s) => s.id === serverId) : connectionConfig;
   const storageKey = draftOwner ? composerDraftKey(draftOwner, conversationId) : null;
   // Edit mode skips localStorage — its content comes from the message being edited.
-  const [internalMessage, setInternalMessage] = useComposerDraft(
+  const [internalMessage, setInternalMessage, clearSubmittedDraft] = useComposerDraft(
     editMode ? null : storageKey,
     JSON.stringify([serverId ?? null, conversationId ?? null])
   );
@@ -996,7 +996,8 @@ export const ChatInput: FC<Props> = ({
   const { submitSteer, isSteering, steerInFlight, wasBusy } = useSteerSubmission(
     storageKey,
     setMessage,
-    setMessageQueue
+    setMessageQueue,
+    clearSubmittedDraft
   );
   const [editingQueuedMessage, setEditingQueuedMessage] = useState(false);
   // Keyed by queue owner: a pending send must not block another conversation's queue.
