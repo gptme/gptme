@@ -1114,10 +1114,17 @@ gptme-util<span class="w"> </span>mcp<span class="w"> </span>add<span class="w">
 gptme-util<span class="w"> </span>mcp<span class="w"> </span>remove<span class="w"> </span>sqlite
 </pre></div>
 </div>
-<p><code class="docutils literal notranslate"><span class="pre">add</span></code> shows the command or URL and asks before changing anything. It then
-writes the server to your user <code class="docutils literal notranslate"><span class="pre">config.toml</span></code>, enables MCP if needed, and tests
-the connection. The local name is derived from the ID or URL; pass <code class="docutils literal notranslate"><span class="pre">--name</span></code> to
-choose one.</p>
+<p><code class="docutils literal notranslate"><span class="pre">add</span></code> asks “Add and start &lt;command or URL&gt;?” before changing anything.
+Registry packages use only <code class="docutils literal notranslate"><span class="pre">npx</span></code> (npm) or <code class="docutils literal notranslate"><span class="pre">uvx</span></code> (PyPI), pinned to the
+package version declared by the registry; entries without an exact package
+version or with another runtime must be configured by hand.</p>
+<p>It then writes the server to your user <code class="docutils literal notranslate"><span class="pre">config.toml</span></code>, enables MCP if needed,
+and tests the connection. If user <code class="docutils literal notranslate"><span class="pre">config.toml</span></code>, <code class="docutils literal notranslate"><span class="pre">config.local.toml</span></code>, or
+operator <code class="docutils literal notranslate"><span class="pre">config.runtime.toml</span></code> defaults explicitly disable MCP, it asks
+separately before enabling it globally, including trusted project servers in
+other workspaces. Declining that prompt preserves the global disable and saves
+the new server without starting it, even if the current project enables MCP.
+The local name is derived from the ID or URL; pass <code class="docutils literal notranslate"><span class="pre">--name</span></code> to choose one.</p>
 <p>Values you are asked for, and <code class="docutils literal notranslate"><span class="pre">--header</span></code> values, are stored in
 <code class="docutils literal notranslate"><span class="pre">~/.config/gptme/credentials.toml</span></code>, not in <code class="docutils literal notranslate"><span class="pre">config.toml</span></code>. They are only sent
 to the server definition they were entered for: if you change its URL, command

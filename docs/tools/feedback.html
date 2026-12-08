@@ -665,9 +665,13 @@ the tool-confirmation hook. Auto-confirm, <code class="docutils literal notransl
 confirmations only, so none of them can answer it. Where no person can be
 asked (a non-interactive run without a terminal), nothing is sent.</p>
 <p><strong>What is sent.</strong> Only what the agent wrote in the report fields, after secret
-redaction and length limits, plus environment metadata: gptme version, OS,
-Python version, model, <code class="docutils literal notranslate"><span class="pre">GPTME_INSTANCE_ID</span></code> when set, and the conversation id.
-Never the conversation transcript, file contents or credentials.</p>
+redaction and length limits, plus environment metadata. The PostHog payload
+includes the gptme version, OS, model, instance id and conversation id when
+available. The GitHub draft includes the gptme and Python versions, OS and
+model. The conversation transcript, file contents and credentials stay local.
+PostHog receives the connection IP address. Feedback events disable GeoIP
+enrichment. Whether the IP is stored with the event depends on the destination
+project’s IP data capture setting.</p>
 <p><strong>Where it goes:</strong></p>
 <ul class="simple">
 <li><p>If <code class="docutils literal notranslate"><span class="pre">GPTME_FEEDBACK_POSTHOG_KEY</span></code> is set to a public PostHog project key
@@ -681,7 +685,7 @@ GitHub, which is the approval in that case.</p></li>
 </ul>
 <p>Either way a local copy is appended to <code class="docutils literal notranslate"><span class="pre">feedback-reports.jsonl</span></code> in the gptme
 data directory.</p>
-<p>Rate limits: one report per agent turn, and one offer per distinct issue
+<p>Rate limits: one report per generation step, and one offer per distinct issue
 (by title) per conversation, whether the user accepted or declined.</p>
 <p class="rubric">Instructions</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>Report a <span class="gs">**gptme product problem**</span> to the gptme developers. The user is always
