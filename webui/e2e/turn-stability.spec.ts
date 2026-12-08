@@ -390,6 +390,11 @@ for (const viewport of [
 
     // The whole output is reachable in the panel, and the row is highlighted.
     const panel = page.getByTestId('step-panel');
+    // Desktop: the panel's own X; mobile: the bottom sheet's built-in X (the panel's is hidden).
+    const closePanel = async () => {
+      await page.getByRole('button', { name: 'Close' }).and(page.locator(':visible')).click();
+      await expect(panel).toBeHidden();
+    };
     await expect(panel).toBeVisible();
     await expect(panel).toContainText('Tool output');
     await expect(panel).toContainText('line 0:');
@@ -398,6 +403,28 @@ for (const viewport of [
       await expect(page.getByTestId('step-bottom-sheet')).toBeVisible();
     }
     await page.screenshot({ path: testInfo.outputPath(`tool-block-panel-${viewport.name}.png`) });
+
+    // A completed shell command (rendered as a ToolPreview, not a `tool-block`) opens there too.
+    await closePanel();
+    await expect(block).not.toHaveClass(/tool-block-selected/);
+    const command = page.locator('[data-message-index="1"] details').first();
+    const commandSummary = command.locator('> summary');
+    await commandSummary.scrollIntoViewIfNeeded();
+    // Closing the panel leaves the pointer over a message, whose hover action bar adds height.
+    await page.mouse.move(0, 0);
+    await settle(page);
+    const beforeCommand = await readDisclosureMetrics(page);
+    const commandOpened = await disclosureStep(page, 'shell-command-panel', () =>
+      commandSummary.click()
+    );
+    await expect(command).not.toHaveAttribute('open', '');
+    expect(commandOpened.scrollHeight).toBe(beforeCommand.scrollHeight);
+    await expect(panel).toContainText('find . -type f');
+    await expect(command).toHaveClass(/tool-block-selected/);
+    await expect(
+      page.locator('[data-message-index="2"] details.tool-block').first()
+    ).not.toHaveClass(/tool-block-selected/);
+    await closePanel();
 
     // Modifier-click keeps the inline toggle (and the bounded pane from #5023).
     if (viewport.width >= 768) {
@@ -806,7 +833,7 @@ test('native tool payload streams collapsed without losing the preceding reply t
   }, conversationId);
   await expect(details).toHaveCount(1);
   await expect(details).not.toHaveAttribute('open', '');
-  await details.locator('summary').click();
+  await details.locator('summary').click({ modifiers: ['Shift'] });
   await expect(details).toContainText('echo hello');
   await expect(message).toContainText('The complete reply tail.');
   await page.screenshot({ path: testInfo.outputPath('native-tool-stream.png') });
@@ -870,7 +897,7 @@ test('backticks in a streamed native save preserve the painted reply on every fr
   const details = message.locator('details');
   await expect(details).toHaveCount(1);
   await expect(details).not.toHaveAttribute('open', '');
-  await details.locator('summary').click();
+  await details.locator('summary').click({ modifiers: ['Shift'] });
   await expect(details).toContainText('PAYLOAD_SENTINEL ```python');
   await expect(message).toContainText(tail);
   await testInfo.attach('native-save-frames', {
@@ -1157,7 +1184,7 @@ for (const viewport of [
       }
       // Expanding the call reveals the payload without displacing the tail.
       const message = page.locator('[data-message-index="1"]');
-      await message.locator('details summary').click();
+      await message.locator('details summary').click({ modifiers: ['Shift'] });
       await expect(message.locator('details')).toContainText(fixture.argMarker.slice(2, -1));
       await expect(message).toContainText(NATIVE_TAIL);
       await page.screenshot({ path: testInfo.outputPath(`native-${fixture.name}-expanded.png`) });

@@ -9,6 +9,7 @@ import { createRemoteImagePlaceholder, isRemoteImageUrl } from '@/utils/remoteIm
 import { TabbedCodeBlock } from '@/components/TabbedCodeBlock';
 import { ToolPreview } from '@/components/ToolPreview';
 import type { ToolUse } from '@/types/conversation';
+import { registerToolPreviewBlock } from '@/utils/toolBlockPanel';
 
 /**
  * Langtags whose blocks are collapsed by default: actual tool-use (executing
@@ -212,6 +213,11 @@ export function customRenderer(
         if (toolUse) {
           const preview = document.createElement('div');
           preview.className = 'p-3';
+          // Keep the full command reachable for the side panel (it opens instead of expanding inline).
+          registerToolPreviewBlock(
+            data.summary.parentElement,
+            toolUse.kwargs ? JSON.stringify(toolUse.kwargs, null, 2) : data.codeText
+          );
           // ToolPreview owns the bounded/expanded height, not the output-pane cap.
           data.summary.parentElement?.classList.remove('tool-block');
           data.code.parentElement?.replaceWith(preview);

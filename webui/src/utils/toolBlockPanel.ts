@@ -1,35 +1,92 @@
-import { openToolBlockInPanel } from '@/stores/sidebar';
+import {
+  openToolBlockInPanel,
+  rightSidebarActiveTab$,
+  rightSidebarVisible$,
+  selectedToolBlock$,
+} from '@/stores/sidebar';
 
-interface ToolBlockContext {
+export interface ToolBlockContext {
   conversationId: string;
   messageIndex?: number;
   /** Keep blocks expanding inline (the message already lives in the side panel) */
   inlineToolBlocks?: boolean;
 }
 
-const attached = new WeakSet<HTMLElement>();
+/** CSS class marking the tool block that is currently shown in the side panel. */
+export const TOOL_BLOCK_SELECTED_CLASS = 'tool-block-selected';
+
+/**
+ * Full text of tool blocks that were upgraded to a ToolPreview. The renderer drops their
+ * `tool-block` class (ToolPreview owns the bounded height), so they are tracked here instead.
+ */
+const previewText = new WeakMap<Element, string>();
+
+export function registerToolPreviewBlock(details: Element | null | undefined, text: string): void {
+  if (details?.tagName === 'DETAILS') previewText.set(details, text);
+}
+
+const isPanelBlock = (el: Element): el is HTMLDetailsElement =>
+  el.tagName === 'DETAILS' && (el.classList.contains('tool-block') || previewText.has(el));
+
+/** The blocks of one message that can open in the panel, in document order. */
+const panelBlocks = (root: HTMLElement) =>
+  Array.from(root.querySelectorAll('details')).filter(isPanelBlock);
+
+const roots = new Map<HTMLElement, () => ToolBlockContext>();
+
+/**
+ * Derive the highlight from the selection (not from a held element), so it survives the
+ * virtualized transcript remounting a row and ChatMessage rebuilding its content.
+ */
+function applyHighlight(root: HTMLElement, ctx: ToolBlockContext): void {
+  const sel =
+    rightSidebarVisible$.peek() && rightSidebarActiveTab$.peek() === 'step'
+      ? selectedToolBlock$.peek()
+      : null;
+  const mine =
+    !!sel &&
+    !ctx.inlineToolBlocks &&
+    sel.conversationId === ctx.conversationId &&
+    sel.messageIndex === ctx.messageIndex;
+  const marked = root.querySelectorAll(`.${TOOL_BLOCK_SELECTED_CLASS}`);
+  if (!mine && marked.length === 0) return;
+  panelBlocks(root).forEach((el, i) =>
+    el.classList.toggle(TOOL_BLOCK_SELECTED_CLASS, mine && i === sel!.blockIndex)
+  );
+}
+
+let subscribed = false;
+function subscribeOnce(): void {
+  if (subscribed) return;
+  subscribed = true;
+  const refresh = () => roots.forEach((getCtx, root) => applyHighlight(root, getCtx()));
+  selectedToolBlock$.onChange(refresh);
+  rightSidebarVisible$.onChange(refresh);
+  rightSidebarActiveTab$.onChange(refresh);
+}
 
 /**
  * Plain-click on a collapsed tool block's summary opens its content in the right
  * panel, so reviewing a long output doesn't grow the transcript (gptme/gptme#5740).
  * Modifier-click (and an already-open block) keeps the native inline toggle.
  *
- * Tool blocks are plain `<details class="tool-block">` nodes built by the markdown
- * renderer, so this is a delegated listener on the message content node.
+ * Tool blocks are plain `<details>` nodes built by the markdown renderer, so this is
+ * a delegated listener on the message content node. Returns a disposer.
  */
 export function attachToolBlockPanelOpener(
   root: HTMLElement,
   getContext: () => ToolBlockContext
-): void {
-  if (attached.has(root)) return;
-  attached.add(root);
-  root.addEventListener('click', (e: MouseEvent) => {
+): () => void {
+  if (roots.has(root)) return () => {};
+  roots.set(root, getContext);
+  subscribeOnce();
+
+  const onClick = (e: MouseEvent) => {
     const target = e.target;
     if (!(target instanceof Element)) return;
     const summary = target.closest('summary');
     const details = summary?.parentElement;
-    if (!summary || !details || details.tagName !== 'DETAILS') return;
-    if (!details.classList.contains('tool-block') || !root.contains(details)) return;
+    if (!summary || !details || !isPanelBlock(details) || !root.contains(details)) return;
     if (details.hasAttribute('open')) return;
     if (e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
     const ctx = getContext();
@@ -37,16 +94,28 @@ export function attachToolBlockPanelOpener(
 
     // Cancel the native toggle: the transcript's DOM must not change.
     e.preventDefault();
-    const blocks = Array.from(root.querySelectorAll('details.tool-block'));
-    openToolBlockInPanel(
-      {
-        conversationId: ctx.conversationId,
-        messageIndex: ctx.messageIndex,
-        blockIndex: blocks.indexOf(details),
-        lang: (summary as HTMLElement).dataset.langtag || '',
-        text: (details.querySelector('code')?.textContent ?? '').replace(/\n$/, ''),
-      },
-      details
-    );
-  });
+    const text = previewText.get(details) ?? details.querySelector('code')?.textContent ?? '';
+    openToolBlockInPanel({
+      conversationId: ctx.conversationId,
+      messageIndex: ctx.messageIndex,
+      blockIndex: panelBlocks(root).indexOf(details),
+      lang: (summary as HTMLElement).dataset.langtag || '',
+      text: text.replace(/\n$/, ''),
+    });
+  };
+  root.addEventListener('click', onClick);
+
+  // Blocks appear while streaming and when the content is rebuilt: re-apply the highlight.
+  const observer =
+    typeof MutationObserver === 'undefined'
+      ? null
+      : new MutationObserver(() => applyHighlight(root, getContext()));
+  observer?.observe(root, { childList: true, subtree: true });
+  applyHighlight(root, getContext());
+
+  return () => {
+    root.removeEventListener('click', onClick);
+    observer?.disconnect();
+    roots.delete(root);
+  };
 }

@@ -46,7 +46,14 @@ export const StepPanel: FC<Props> = () => {
   const header = (title: string) => (
     <div className="flex items-center justify-between border-b px-3 py-2">
       <h3 className="text-sm font-medium">{title}</h3>
-      <Button variant="ghost" size="icon" className="h-6 w-6" onClick={close} aria-label="Close">
+      <Button
+        variant="ghost"
+        size="icon"
+        className="h-6 w-6"
+        onClick={close}
+        aria-label="Close"
+        data-step-panel-close
+      >
         <X className="h-4 w-4" />
       </Button>
     </div>
@@ -65,7 +72,9 @@ export const StepPanel: FC<Props> = () => {
                 maxHeight="none"
                 showLineNumbers={false}
                 wrap
-                language={toolBlock.lang.split('.').pop()?.split(' ')[0]}
+                language={
+                  toolBlock.lang.startsWith('tool-call') ? 'json' : toolBlock.lang.split('.').pop()
+                }
                 copyLabel="Copy output"
               />
             ) : (

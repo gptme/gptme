@@ -134,7 +134,7 @@
 }
 
 /* The tool block currently shown in the side panel (gptme/gptme#5740). */
-.chat-message details.tool-block.tool-block-selected {
+.chat-message details.tool-block-selected {
   @apply rounded-lg ring-1 ring-primary/50;
 }
 

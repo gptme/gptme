@@ -300,6 +300,7 @@ const ChatMessageComponent: FC<Props> = ({
   // The click listener below is attached once per content node; read current props via a ref.
   const toolBlockCtx = useRef({ conversationId, messageIndex, inlineToolBlocks });
   toolBlockCtx.current = { conversationId, messageIndex, inlineToolBlocks };
+  const detachToolBlockOpener = useRef<(() => void) | null>(null);
   const renderer$ = useObservable<CustomRenderer | null>(null);
   const parser$ = useObservable<smd.Parser | null>(null);
 
@@ -309,8 +310,10 @@ const ChatMessageComponent: FC<Props> = ({
   const contentCallbackRef = useCallback(
     (node: HTMLDivElement | null) => {
       contentRef.current = node;
+      detachToolBlockOpener.current?.();
+      detachToolBlockOpener.current = null;
       if (!node) return;
-      attachToolBlockPanelOpener(node, () => toolBlockCtx.current);
+      detachToolBlockOpener.current = attachToolBlockPanelOpener(node, () => toolBlockCtx.current);
 
       const renderer = customRenderer(node, false, true, settings.blocksDefaultOpen);
       renderer$.set(ObservableHint.opaque(renderer));

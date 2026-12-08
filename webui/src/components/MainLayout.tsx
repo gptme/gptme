@@ -847,7 +847,8 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
             {rightActiveTab === 'step' ? (
               <SheetContent
                 side="bottom"
-                className="flex h-[75dvh] max-h-[75dvh] flex-col rounded-t-xl p-0"
+                // The sheet brings its own close button; hide the panel's to avoid two overlapping X's.
+                className="flex h-[75dvh] max-h-[75dvh] flex-col rounded-t-xl p-0 [&_[data-step-panel-close]]:hidden"
                 data-testid="step-bottom-sheet"
               >
                 <SheetTitle className="sr-only">Step Details</SheetTitle>

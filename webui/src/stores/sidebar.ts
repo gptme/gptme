@@ -32,22 +32,6 @@ export const selectedStep$ = observable<{ conversationId: string; groupId: numbe
 /** Per-conversation `groupId -> absolute message indices`, published by ConversationContent. */
 export const stepGroupMembers$ = observable<Record<string, Record<number, number[]>>>({});
 
-const stepGroupViews = new Map<string, number>();
-
-/** Retain shared membership until the last view of this conversation goes away. */
-export const retainStepGroupView = (conversationId: string) => {
-  stepGroupViews.set(conversationId, (stepGroupViews.get(conversationId) ?? 0) + 1);
-  return () => {
-    const remaining = (stepGroupViews.get(conversationId) ?? 1) - 1;
-    if (remaining > 0) {
-      stepGroupViews.set(conversationId, remaining);
-    } else {
-      stepGroupViews.delete(conversationId);
-      stepGroupMembers$[conversationId].delete();
-    }
-  };
-};
-
 /**
  * A single tool block (tool-use / tool output) currently shown in the "step" panel.
  * The text is a snapshot taken when the block was opened.
@@ -64,32 +48,45 @@ export interface SelectedToolBlock {
 }
 export const selectedToolBlock$ = observable<SelectedToolBlock | null>(null);
 
-/** CSS class marking the tool block that is currently shown in the side panel. */
-export const TOOL_BLOCK_SELECTED_CLASS = 'tool-block-selected';
+const stepGroupViews = new Map<string, number>();
 
-/** Highlight state lives in the DOM (blocks are rendered outside React); keep it in sync. */
-export const syncToolBlockHighlight = (selectedEl?: Element | null) => {
-  if (typeof document === 'undefined') return;
-  const active =
-    !!selectedToolBlock$.peek() &&
-    rightSidebarVisible$.peek() &&
-    rightSidebarActiveTab$.peek() === 'step';
-  document.querySelectorAll(`.${TOOL_BLOCK_SELECTED_CLASS}`).forEach((el) => {
-    if (!active || el !== selectedEl) el.classList.remove(TOOL_BLOCK_SELECTED_CLASS);
-  });
-  if (active && selectedEl) selectedEl.classList.add(TOOL_BLOCK_SELECTED_CLASS);
+/** Retain shared membership until the last view of this conversation goes away. */
+export const retainStepGroupView = (conversationId: string) => {
+  stepGroupViews.set(conversationId, (stepGroupViews.get(conversationId) ?? 0) + 1);
+  return () => {
+    const remaining = (stepGroupViews.get(conversationId) ?? 1) - 1;
+    if (remaining > 0) {
+      stepGroupViews.set(conversationId, remaining);
+    } else {
+      stepGroupViews.delete(conversationId);
+      stepGroupMembers$[conversationId].delete();
+      // Output from a conversation that is no longer displayed must not follow the user around.
+      if (selectedToolBlock$.peek()?.conversationId === conversationId) {
+        selectedToolBlock$.set(null);
+      }
+    }
+  };
 };
-selectedToolBlock$.onChange(() => syncToolBlockHighlight());
-rightSidebarVisible$.onChange(() => syncToolBlockHighlight());
-rightSidebarActiveTab$.onChange(() => syncToolBlockHighlight());
+
+/** True while the "step" panel is actually on screen. */
+const stepPanelShown = () =>
+  rightSidebarVisible$.peek() && rightSidebarActiveTab$.peek() === 'step';
+
+// A snapshot must not outlive the panel: dismissing it (close button, mobile sheet swipe,
+// desktop collapse) or switching tab drops the selection, so reopening never shows stale output.
+const dropToolBlockWhenHidden = () => {
+  if (!stepPanelShown()) selectedToolBlock$.set(null);
+};
+rightSidebarVisible$.onChange(dropToolBlockWhenHidden);
+rightSidebarActiveTab$.onChange(dropToolBlockWhenHidden);
 
 /** Open one tool block in the right panel instead of expanding it inside the transcript. */
-export const openToolBlockInPanel = (block: SelectedToolBlock, el?: Element | null) => {
+export const openToolBlockInPanel = (block: SelectedToolBlock) => {
   selectedStep$.set(null);
-  selectedToolBlock$.set(block);
-  rightSidebarVisible$.set(true);
+  // Show the panel before selecting, so the hidden-panel cleanup above can't drop the selection.
   rightSidebarActiveTab$.set('step');
-  syncToolBlockHighlight(el);
+  rightSidebarVisible$.set(true);
+  selectedToolBlock$.set(block);
 };
 
 /** Open a step group in the right panel instead of expanding it inside the transcript. */
