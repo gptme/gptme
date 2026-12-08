@@ -299,23 +299,22 @@ def rag_status(project: str | None = None) -> str:
     return result.stdout.strip()
 
 
-_CONVERSATION_EXPORT_RE = re.compile(rb"^\*\*(?:User|Assistant)\*\*: ")
-# Long enough to hold the longest export prefix ("**Assistant**: ").
-_CONVERSATION_EXPORT_PREFIX_LEN = 16
+_CONVERSATION_EXPORT_MARKER = "<!-- gptme:conversation-export:v1 -->\n"
 
 
 def _is_conversation_export(path: Path) -> bool:
-    """Return True if path looks like a file written by this exporter.
+    """Recognise marked exports without claiming unmarked user transcripts.
 
-    Old exports and user files share the ``{conv_id}.md`` naming scheme, so a
-    stale file may only be removed when its contents match the export shape.
+    Legacy exports have no ownership marker and cannot be distinguished from
+    user-written Markdown. Preserve them rather than guessing ownership.
     """
+    marker = _CONVERSATION_EXPORT_MARKER.encode("utf-8")
     try:
         with path.open("rb") as f:
-            head = f.read(_CONVERSATION_EXPORT_PREFIX_LEN)
+            head = f.read(len(marker))
     except OSError:
         return False
-    return bool(_CONVERSATION_EXPORT_RE.match(head))
+    return head == marker
 
 
 def rag_index_conversations(
@@ -331,6 +330,8 @@ def rag_index_conversations(
         n: Maximum number of recent conversations to index (default: 100).
         output_dir: Directory to write exported conversation files.
             Defaults to a temporary directory managed by gptme-rag.
+            Existing files without a gptme export marker are preserved,
+            including legacy exports; use a new directory to regenerate them.
 
     Returns:
         Status message from the indexing operation.
@@ -400,11 +401,14 @@ def rag_index_conversations(
                     )
                     skipped.append(conv_id)
                     continue
-                out_file.write_text("\n\n".join(lines), encoding="utf-8")
+                out_file.write_text(
+                    _CONVERSATION_EXPORT_MARKER + "\n" + "\n\n".join(lines),
+                    encoding="utf-8",
+                )
                 exported += 1
             else:
-                # A reused output_dir may hold an export from an older run
-                # (e.g. one that still included context-only messages). Only
+                # A reused output_dir may hold an export from a previous run
+                # (e.g. a conversation that now has no dialogue). Only
                 # remove it if gptme wrote it; the user's own files must survive.
                 if _is_conversation_export(out_file):
                     out_file.unlink(missing_ok=True)
