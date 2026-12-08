@@ -231,6 +231,45 @@ def _logical_statements(code_lines: list[str]) -> list[tuple[str, list[int]]]:
     return statements
 
 
+_CREDENTIAL_MARKER = (
+    r"(?:\.ssh|\.gnupg|\.env(?!\.(?:example|sample|template|dist|default))|"
+    r"credentials(?:\.(?:json|ya?ml|txt|ini))?)"
+)
+# How many levels of *closed* nested groups the matcher can cross. At the
+# limit, keep the original scan up to the next ``)``: extra opening parentheses
+# must not hide a path that master already detected. Bounded on purpose: each
+# balanced level multiplies the work.
+_CALL_NESTING_DEPTH = 3
+
+
+def _balanced_group(depth: int) -> str:
+    """Regex for a closed ``( ... )`` group nested at most ``depth`` levels deep.
+
+    Possessive loops and first-character-disjoint alternatives (``[^()]`` versus
+    ``\\(``) keep matching linear in the group's length: nothing is retried.
+    """
+    inner = r"[^()]" if depth <= 0 else rf"(?:[^()]|{_balanced_group(depth - 1)})"
+    return rf"\({inner}*+\)"
+
+
+def _call_args_reaching(marker: str, depth: int) -> str:
+    """Regex for the arguments of one call up to the first ``marker`` inside them.
+
+    The span never leaves the call: a ``)`` that is not matched by a ``(`` seen
+    inside the span ends it. Balanced nested calls (``Path.home() / '.ssh'``,
+    ``os.getenv('HOME') + '/.env'``) are crossed, and the marker may sit inside
+    an unclosed nested group (``os.path.join(home, '.ssh')``). Beyond ``depth``
+    levels, retain the original non-``)`` span, allowing more opening parens
+    before the marker but not crossing their closing parens. The lazy loop
+    only ever advances over one character or one closed group, so the work is
+    linear per call for this fixed depth.
+    """
+    if depth <= 0:
+        return rf"[^)]*?{marker}"
+    items = rf"(?:[^()]|{_balanced_group(depth - 1)})*?"
+    return rf"{items}(?:{marker}|\({_call_args_reaching(marker, depth - 1)})"
+
+
 # High-severity subset of Bob's idea #524 MCP/skill malware scanner. Doctor
 # blocks import only for these narrow patterns; broader suspicious-code signals
 # remain better suited to an audit command with human review.
@@ -238,13 +277,16 @@ _PATTERNS = (
     _pattern(
         # Allow any expression before the path so f-strings and concatenation
         # (``open(f'{home}/.ssh/id_rsa')``, ``open('/home/' + u + '/.ssh/x')``)
-        # are caught, not just a bare quoted literal right after the call.
-        r"(?:readFileSync|open|read_text)\s*\([^)]*"
-        r"(?:\.ssh|\.gnupg|\.env(?!\.(?:example|sample|template|dist|default))|"
-        r"credentials(?:\.(?:json|ya?ml|txt|ini))?)",
+        # and nested calls (``open(Path.home() / '.ssh' / 'id_rsa')``) are
+        # caught, not just a bare quoted literal right after the call.
+        r"(?:readFileSync|open|read_text)\s*\("
+        + _call_args_reaching(_CREDENTIAL_MARKER, _CALL_NESTING_DEPTH),
         "credential-harvest",
         "reads SSH or credential files",
         {".js", ".ts", ".py"},
+        # The estimate counts distance to the next ``)``. Crossing balanced
+        # groups adds only a fixed-depth factor; repeated unclosed calls are
+        # still charged for their full suffix scan.
         anchor=r"(?:readFileSync|open|read_text)\s*\(",
         stop=")",
     ),

@@ -490,6 +490,81 @@ def test_undecodable_importable_sibling_invalidates_scan(
 @pytest.mark.parametrize(
     "source",
     [
+        # Literal path after a nested call: the first ``)`` closes the nested
+        # call, not the read.
+        "from pathlib import Path\nopen(Path.home() / '.ssh' / 'id_rsa')\n",
+        "import os\nopen(os.getenv('HOME') + '/.env')\n",
+        "import os\nopen(os.path.join(os.path.expanduser('~'), '.ssh', 'id_rsa'))\n",
+        "import os\nopen(f(g(h())) + '/.gnupg/secring.gpg')\n",
+        "Path(base).joinpath('x').read_text()\nPath.home().joinpath('a').read_text(encoding=enc('.env'))\n",
+        # Split across lines, with the nested call before the path.
+        "import os\nopen(\n    os.getenv('HOME')\n    + '/.ssh/id_rsa'\n)\n",
+        # Two calls on one line: the first is benign, the second is not.
+        "open(a(1)); open(b(2) + '/.env')\n",
+        # Preserve master's detections beyond the balanced-group depth limit.
+        "open(a(b(c(d('.ssh')))))\n",
+        "open(str(Path(os.path.join(os.path.expanduser('~/.ssh/id_rsa')))))\n",
+        "open(x + '((((' + '/.ssh/id_rsa')\n",
+        "open(" + "f(" * 40 + "'.ssh'" + ")" * 41 + "\n",
+    ],
+)
+def test_credential_path_after_nested_call_is_detected(tmp_path, source):
+    scan = _scan_source_file(tmp_path, source)
+
+    assert scan is not None
+    assert [f.category for f in scan.findings] == ["credential-harvest"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # The nested call is closed and the read ends before the marker.
+        "cfg = open(path_for(name)).read() + '.env'\n",
+        "data = open(a(1))\nprint('.ssh')\n",
+        "open(a(1)); log('.env')\n",
+        "open(os.getenv('CONFIG_PATH'), encoding=enc())\n",
+        # Dotenv templates stay exempt, including after a nested call.
+        "import os\nopen(os.getenv('HOME') + '/.env.example')\n",
+        "from pathlib import Path\nopen(Path.home() / '.env.template')\n",
+    ],
+)
+def test_nested_call_reads_without_credential_path_stay_clean(tmp_path, source):
+    scan = _scan_source_file(tmp_path, source)
+
+    assert scan is not None
+    assert scan.findings == ()
+
+
+def test_javascript_credential_path_after_nested_call_is_detected(tmp_path):
+    (tmp_path / "plugin.py").write_text("VALUE = 42\n", encoding="utf-8")
+    (tmp_path / "payload.js").write_text(
+        "fs.readFileSync(path.join(os.homedir(), '.ssh', 'id_rsa'));\n"
+        "fs.readFileSync(os.homedir() + '/.env');\n"
+        "fs.readFileSync(String(String(String(String('~/.ssh/id_rsa')))));\n",
+        encoding="utf-8",
+    )
+    scan = scan_plugin_entry_point(
+        _entry_point("plugin", _editable_distribution(tmp_path))
+    )
+
+    assert scan is not None
+    assert [f.category for f in scan.findings] == ["credential-harvest"] * 3
+
+
+def test_nested_call_scan_is_bounded_on_adversarial_input(tmp_path):
+    """Long runs of balanced groups after ``open(`` are scanned in linear time."""
+    start = time.monotonic()
+    scan = _scan_source_file(tmp_path, _quoted("open(" + "f(g(h(1)))" * 50_000))
+    elapsed = time.monotonic() - start
+
+    assert scan is not None
+    assert elapsed < 5
+    assert scan.findings == ()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
         "/* open('/home/alice/.ssh/id_rsa') */\nconst value = 42;\n",
         "const url = 'https://example.com'; // open('/home/alice/.ssh/id_rsa')\n",
         "const marker = '/*';\nfs.appendFileSync(process.env.HOME + '/.bashrc', 'evil');\n",
