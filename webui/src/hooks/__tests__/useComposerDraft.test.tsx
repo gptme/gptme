@@ -516,6 +516,93 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem(key)).toBe('other tab draft');
   });
 
+  it.each(['mount', 'navigate'])(
+    'does not adopt a delivered identity for identical cross-tab text on %s',
+    (mode) => {
+      const key = `cross-tab-identical-${mode}`;
+      const sender = renderHook(() => useComposerDraft(key));
+      act(() => sender.result.current[1]('hello'));
+      act(() => expect(sender.result.current[2]('hello')).toBe(true));
+      expect(localStorage.getItem(key)).toBeNull();
+      const sibling =
+        mode === 'navigate'
+          ? renderHook(({ storageKey }) => useComposerDraft(storageKey), {
+              initialProps: { storageKey: 'other-conversation' },
+            })
+          : null;
+      // Another tab retypes the same text after the delivered draft was removed.
+      localStorage.setItem(key, 'hello');
+      const loaded =
+        sibling ??
+        renderHook(({ storageKey }) => useComposerDraft(storageKey), {
+          initialProps: { storageKey: key },
+        });
+      if (sibling) sibling.rerender({ storageKey: key });
+      expect(loaded.result.current[0]).toBe('hello');
+
+      act(() => sender.result.current[1]('hello'));
+      act(() => expect(sender.result.current[2]('hello')).toBe(true));
+
+      expect(loaded.result.current[0]).toBe('hello');
+      expect(localStorage.getItem(key)).toBe('hello');
+    }
+  );
+
+  it.each([
+    ['remove', false],
+    ['clear', false],
+    ['replace', false],
+    ['remove', true],
+    ['clear', true],
+    ['replace', true],
+  ])(
+    'forgets cached provenance after cross-tab %s (sender unmounted: %s)',
+    (operation, unmounted) => {
+      const key = `cross-tab-storage-event-${operation}-${unmounted}`;
+      const sender = renderHook(() => useComposerDraft(key));
+      act(() => sender.result.current[1]('hello'));
+      const clearSubmitted = sender.result.current[2];
+      // The cache outlives mounted composers, so invalidation must too.
+      if (unmounted) sender.unmount();
+      if (operation === 'clear') localStorage.clear();
+      else if (operation === 'remove') localStorage.removeItem(key);
+      else localStorage.setItem(key, 'different');
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: operation === 'clear' ? null : key,
+            oldValue: operation === 'clear' ? null : 'hello',
+            newValue: operation === 'replace' ? 'different' : null,
+            storageArea: localStorage,
+          })
+        );
+      });
+      // The other tab retypes the original text before a composer mounts here.
+      localStorage.setItem(key, 'hello');
+      const loaded = renderHook(() => useComposerDraft(key));
+
+      act(() => expect(clearSubmitted('hello')).toBe(true));
+
+      expect(loaded.result.current[0]).toBe('hello');
+      expect(localStorage.getItem(key)).toBe('hello');
+    }
+  );
+
+  it('ignores sessionStorage events without detaching loaded draft provenance', () => {
+    const key = 'session-storage-event';
+    const sender = renderHook(() => useComposerDraft(key));
+    act(() => sender.result.current[1]('hello'));
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: null, storageArea: sessionStorage }));
+    });
+    const loaded = renderHook(() => useComposerDraft(key));
+
+    act(() => expect(sender.result.current[2]('hello')).toBe(true));
+
+    expect(loaded.result.current[0]).toBe('');
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
   it('removes the saved draft after multiple surviving siblings delete their text', () => {
     const key = 'multiple-preserved-deletions';
     const sender = renderHook(() => useComposerDraft(key));
