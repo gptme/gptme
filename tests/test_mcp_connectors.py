@@ -660,7 +660,9 @@ def test_remove_cannot_delete_concurrent_replacement_credentials(
     assert servers(home) == [replacement]
 
 
-@pytest.mark.parametrize("layer", ["config.toml", "config.local.toml"])
+@pytest.mark.parametrize(
+    "layer", ["config.toml", "config.local.toml", "config.runtime.toml"]
+)
 @pytest.mark.parametrize("consent", [True, False])
 @pytest.mark.parametrize("project", [True, False])
 def test_explicit_disable_requires_global_consent(
@@ -690,7 +692,11 @@ def test_explicit_disable_requires_global_consent(
 
     assert result.exit_code == 0, result.output
     assert "including trusted project servers" in result.output
-    assert tomlkit.loads(path.read_text())["mcp"]["enabled"] is consent
+    if layer == "config.runtime.toml":
+        assert path.read_text() == "[mcp]\nenabled = false\n"
+        assert tomlkit.loads(home.read_text())["mcp"].get("enabled", False) is consent
+    else:
+        assert tomlkit.loads(path.read_text())["mcp"]["enabled"] is consent
     assert Config.from_workspace(Path.cwd()).mcp.enabled is consent
     assert bool(connections) is consent
     assert [s["name"] for s in servers(home)] == ["example"]

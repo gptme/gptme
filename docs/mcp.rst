@@ -478,10 +478,11 @@ package version declared by the registry; entries without an exact package
 version or with another runtime must be configured by hand.
 
 It then writes the server to your user ``config.toml``, enables MCP if needed,
-and tests the connection. If either user ``config.toml`` or
-``config.local.toml`` explicitly disables MCP, it asks separately before enabling
-it globally, including trusted project servers in other workspaces. Declining
-that prompt keeps MCP disabled and saves the new server without starting it.
+and tests the connection. If user ``config.toml``, ``config.local.toml``, or
+operator ``config.runtime.toml`` defaults explicitly disable MCP, it asks
+separately before enabling it globally, including trusted project servers in
+other workspaces. Declining that prompt preserves the global disable and saves
+the new server without starting it, even if the current project enables MCP.
 The local name is derived from the ID or URL; pass ``--name`` to choose one.
 
 Values you are asked for, and ``--header`` values, are stored in
