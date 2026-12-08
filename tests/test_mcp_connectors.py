@@ -857,7 +857,19 @@ def test_registry_package_arguments_follow_the_pinned_identifier(
         "PYTHONEXECUTABLE",
         "PYTHONUSERBASE",
         "PYTHONPLATLIBDIR",
+        "PYTHONINSPECT",
+        "PYTHONBREAKPOINT",
+        "PYTHONWARNINGS",
+        "PYTHONPYCACHEPREFIX",
         "PYTHON_PRESITE",
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
         "LD_PRELOAD",
         "DYLD_INSERT_LIBRARIES",
     ],
@@ -878,6 +890,34 @@ def test_registry_add_refuses_runner_control_env(
 
     assert result.exit_code == 1, result.output
     assert variable in result.output
+    assert home.read_text() == before
+    assert not connections
+
+
+@pytest.mark.parametrize(
+    "variable",
+    ["npm_config_\nregistry", "BAD=NAME", "9BAD", "UNICODE_é", "BAD\x00NAME"],
+)
+@pytest.mark.parametrize("prompted", [False, True])
+def test_registry_add_refuses_invalid_env_names(
+    home, connections, monkeypatch, variable, prompted
+):
+    entry: Any = copy.deepcopy(PACKAGE)
+    spec: dict[str, Any] = {"name": variable}
+    if prompted:
+        spec["isRequired"] = True
+    else:
+        spec["value"] = "1"
+    entry["packages"][0]["environmentVariables"] = [spec]
+    response = MagicMock()
+    response.json.return_value = {"servers": [{"server": entry}]}
+    monkeypatch.setattr("gptme.mcp.registry.requests.get", lambda *a, **k: response)
+    before = home.read_text()
+
+    result = run("add", "io.example/files", input="y\n1\n")
+
+    assert result.exit_code == 1, result.output
+    assert "invalid environment variable name" in result.output
     assert home.read_text() == before
     assert not connections
 

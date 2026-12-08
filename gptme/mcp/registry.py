@@ -292,9 +292,12 @@ class MCPServerInfo:
         Search lists unversioned entries, but starting one would run whatever
         the runner resolves at launch.
         """
+        if not self.command:
+            return
         packages = self.raw.get("packages")
-        if self.command and isinstance(packages, list) and packages:
-            package_command(select_package(packages), require_version=True)
+        if not isinstance(packages, list) or not packages:
+            raise ValueError("no registry package to pin")
+        package_command(select_package(packages), require_version=True)
 
     def remote_load_config(
         self, override: dict[str, Any]

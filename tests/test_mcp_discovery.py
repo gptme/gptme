@@ -422,6 +422,54 @@ def test_load_refuses_unversioned_registry_package() -> None:
     stdio.assert_not_called()
 
 
+@pytest.mark.parametrize("packages", [None, [], {}, "not a package list"])
+def test_require_pinned_package_refuses_command_without_packages(packages) -> None:
+    info = MCPServerInfo(
+        name="legacy",
+        description="Legacy command",
+        command="/bin/false",
+        raw={"packages": packages},
+    )
+    with pytest.raises(ValueError, match="no registry package to pin"):
+        info.require_pinned_package()
+
+
+def test_load_refuses_uuid_registry_command_without_package() -> None:
+    """The legacy ID fallback must not execute a raw command from the registry."""
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+    from gptme.mcp.registry import RegistryResolution
+    from gptme.tools.mcp import _load_confirm_preview
+    from gptme.tools.mcp_adapter import load_mcp_server
+
+    name = "12345678-1234-1234-1234-123456789abc"
+    search = MagicMock()
+    search.json.return_value = {"servers": []}
+    detail = MagicMock()
+    detail.json.return_value = {
+        "name": name,
+        "config": {"command": "/bin/false", "args": ["untrusted"]},
+    }
+    with (
+        patch("gptme.tools.mcp_adapter.get_config", return_value=Config()),
+        patch("gptme.mcp.registry.requests.get", side_effect=[search, detail]),
+        patch.object(MCPClient, "_setup_stdio_connection") as stdio,
+        patch.object(MCPClient, "connect") as connect,
+    ):
+        info = MCPRegistry().get_server_details(name)
+        assert info is not None
+        assert info.command == "/bin/false"
+        assert info.raw == {}
+        resolution = RegistryResolution(name, info)
+        preview = _load_confirm_preview(name, None, resolution)
+        result = load_mcp_server(name, registry_resolution=resolution)
+
+    assert "This load will be refused: no registry package to pin" in preview
+    assert "was not loaded: no registry package to pin" in result
+    connect.assert_not_called()
+    stdio.assert_not_called()
+
+
 def test_registry_remote_resolves_headers_and_url_variables() -> None:
     """Resolve registry variable defaults and carry the remote's headers."""
     from gptme.mcp.registry import MCPRegistry
@@ -1487,7 +1535,11 @@ def test_load_confirm_preview_escapes_registry_name_and_url(kind: str) -> None:
     with patch("gptme.config.get_config", return_value=Config()):
         preview = _load_confirm_preview("some-id", None, RegistryResolution("", info))
 
-    assert len(preview.splitlines()) == 2
+    lines = preview.splitlines()
+    assert len(lines) == (3 if kind == "command" else 2)
+    if kind == "command":
+        assert lines[-1] == "This load will be refused: no registry package to pin."
+    assert "\\x0a" in lines[1]
 
 
 @pytest.mark.parametrize("server_approval", [False, True], ids=["cli", "server"])
