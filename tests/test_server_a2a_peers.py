@@ -586,6 +586,79 @@ def test_rejected_new_tasks_do_not_allocate_conversation_locks(peers):
     assert len(starts) == 1
 
 
+@pytest.mark.parametrize("trust_peers", [False, True])
+@pytest.mark.parametrize("operation", ["get", "resume"])
+def test_locked_ledger_is_internal_error_not_task_not_found(
+    peers, monkeypatch, trust_peers, operation
+):
+    import sqlite3
+
+    from gptme.server import a2a_reservations
+
+    client, starts, root = peers
+    task_id = client.post(
+        "/api/a2a", json=send(), headers=headers("grant-a")
+    ).get_json()["result"]["task"]["id"]
+    before = (root / task_id / "conversation.jsonl").read_bytes()
+    if not trust_peers:
+        monkeypatch.delenv("GPTME_A2A_TRUST_PEER_HEADERS")
+    # Exercise real SQLite contention without waiting the production 5 seconds.
+    connect = sqlite3.connect
+
+    def quick_connect(*args, **kwargs):
+        kwargs["timeout"] = 0.01
+        return connect(*args, **kwargs)
+
+    with connect(root / "a2a-reservations.sqlite3") as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        with monkeypatch.context() as patch:
+            patch.setattr(a2a_reservations.sqlite3, "connect", quick_connect)
+            payload = get(task_id) if operation == "get" else send("resume", task_id)
+            response = client.post("/api/a2a", json=payload).get_json()
+        assert response["error"]["code"] == api.JSONRPC_INTERNAL_ERROR
+        assert response["id"] == payload["id"]
+        assert (root / task_id / "conversation.jsonl").read_bytes() == before
+        assert len(starts) == 1
+    assert "result" in client.post("/api/a2a", json=get(task_id)).get_json()
+
+
+def test_owner_a2a_resume_preserves_peer_task_accounting(peers):
+    from gptme.logmanager import LogManager
+    from gptme.server.a2a_reservations import PeerTaskStore
+
+    client, starts, root = peers
+    task_id = client.post(
+        "/api/a2a", json=send(), headers=headers("grant-a")
+    ).get_json()["result"]["task"]["id"]
+    session = SessionManager.get_sessions_for_conversation(task_id)[0]
+    session.generating = False
+    manager = LogManager.load(task_id, lock=False)
+    manager.append(Message("assistant", "done"))
+    manager.write()
+    SessionManager.add_event(task_id, {"type": "step_complete"})
+    store = PeerTaskStore(root)
+    assert not store.is_active(task_id)
+    other_id = client.post(
+        "/api/a2a", json=send(), headers=headers("grant-a")
+    ).get_json()["result"]["task"]["id"]
+    before = (root / task_id / "conversation.jsonl").read_bytes()
+    response = client.post("/api/a2a", json=send("owner resume", task_id)).get_json()
+    assert response["error"]["data"][0]["reason"] == "PEER_TASK_LIMIT"
+    assert not store.is_active(task_id)
+    assert (root / task_id / "conversation.jsonl").read_bytes() == before
+    assert len(starts) == 2
+    other = SessionManager.get_sessions_for_conversation(other_id)[0]
+    other.generating = False
+    SessionManager.add_event(other_id, {"type": "step_complete"})
+    assert (
+        "result"
+        in client.post("/api/a2a", json=send("owner resume", task_id)).get_json()
+    )
+    assert store.owner(task_id) == "grant-a"
+    assert store.is_active(task_id)
+    assert len(starts) == 3
+
+
 def test_corrupt_ledger_rejects_new_owner_task_before_dispatch(peers, monkeypatch):
     client, starts, root = peers
     monkeypatch.delenv("GPTME_A2A_TRUST_PEER_HEADERS")

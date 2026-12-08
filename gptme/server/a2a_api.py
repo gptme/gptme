@@ -388,6 +388,10 @@ def _require_a2a_origin(task_id: str) -> str | None:
     peer = _request_peer()
     try:
         owner = a2a_peers.task_owner(task_id)
+    except sqlite3.OperationalError as exc:
+        # Unavailable storage is not evidence that a task does not exist.
+        # Still fail closed, but do not give clients a terminal not-found result.
+        raise A2AError(JSONRPC_INTERNAL_ERROR, "Task storage unavailable") from exc
     except (OSError, ValueError, sqlite3.Error):
         owner = None
         allowed = False

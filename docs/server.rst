@@ -44,8 +44,11 @@ and prevents direct access to the server, operators may explicitly enable:
 * ``GPTME_A2A_TRUST_PEER_HEADERS=true``: trust the proxy's
   ``X-A2A-Peer-Grant-Id`` (1–128 ASCII alphanumeric/underscore/hyphen
   characters). A peer can read/resume only its own tasks; requests without a
-  peer grant remain instance-owner requests. The proxy must strip peer
-  identity headers from owner requests and overwrite them on peer requests.
+  peer grant remain instance-owner requests. Owner authorization does not
+  reassign a peer-owned task: resuming that task through A2A still acquires
+  capacity against its original grant, including when the owner resumes it.
+  The proxy must strip peer identity headers from owner requests and overwrite
+  them on peer requests.
 * ``GPTME_A2A_MAX_ACTIVE_TASKS_PER_GRANT``: positive integer, default ``1``.
   A SQLite ledger in the logs root atomically reserves capacity before work
   starts. Timeout/disconnect, tool approval and continued background work do
@@ -69,7 +72,10 @@ verify a stopped task before explicitly repairing its retained reservation;
 there is no automatic TTL release. Missing/corrupt ownership records deny A2A
 access for both peers and the instance owner rather than exposing another task
 or bypassing reservation accounting. The owner retains normal conversation
-access through the non-A2A API for inspection and repair. An invalid/nonpositive
+access through the non-A2A API for inspection and repair. SQLite operational
+failures (such as a busy or read-only ledger) instead return an internal error;
+callers must not treat storage unavailability as proof that a task is missing.
+An invalid/nonpositive
 active-task limit fails peer admission closed with an internal error; operators
 must correct that environment setting before retrying. This change does not
 enable any platform peer grants or alter egress policy.
