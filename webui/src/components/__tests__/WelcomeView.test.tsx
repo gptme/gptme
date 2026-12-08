@@ -694,6 +694,30 @@ describe('WelcomeView', () => {
     expect(mockConnect).not.toHaveBeenCalled();
   });
 
+  // Status alerts appear after first paint; anything rendered after them moves.
+  it.each([
+    ['disconnected', false, 'No gptme server connected'],
+    ['provider-required', true, 'Provider setup required'],
+  ])('renders the %s alert below the composer', async (_name, connected, title) => {
+    isConnected$.set(connected);
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ provider_configured: false }),
+    });
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    const alertTitle = await screen.findByText(title);
+    expect(
+      screen.getByTestId('chat-input').compareDocumentPosition(alertTitle) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
+
   it('shows a finish-setup banner when the server has no provider configured', async () => {
     let resolveFetch:
       | ((value: { ok: boolean; json: () => Promise<{ provider_configured: boolean }> }) => void)
