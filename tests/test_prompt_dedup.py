@@ -354,14 +354,24 @@ def test_get_prompt_dedup_preserves_explicit_context_roots(
     assert roots == {str(parent.resolve()), str(child.resolve())}
 
 
-def test_prompt_workspace_captures_non_utf8_user_agent_file(tmp_path, monkeypatch):
-    """A non-UTF-8 user-level AGENTS.md still records its path and content hash.
+@pytest.mark.parametrize("encoding", ["utf-8", "cp1252", "latin-1"])
+def test_prompt_workspace_captures_non_utf8_user_agent_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, encoding: str
+) -> None:
+    """A legacy user-level AGENTS.md records its locale-decoded content hash.
 
     Server mode rebuilds the loaded set from ``startup_agent_instructions``; a
     strict decode skipped the capture, so the file was injected again later.
     """
+    import os
+
+    from gptme.hooks.agents_md_inject import (
+        _derive_loaded_files_from_log,
+        inject_agent_instruction_files,
+    )
+    from gptme.logmanager import Log
     from gptme.prompts import _loaded_agent_files_var, prompt_workspace
-    from gptme.prompts.workspace import _HASH_PREFIX
+    from gptme.prompts.workspace import _HASH_PREFIX, read_agent_file
     from gptme.util.context_dedup import _content_hash
 
     home = tmp_path / "home"
@@ -370,9 +380,30 @@ def test_prompt_workspace_captures_non_utf8_user_agent_file(tmp_path, monkeypatc
     config_dir.mkdir(parents=True)
     project.mkdir()
     user_agents = config_dir / "AGENTS.md"
-    raw = "# r\xe9gles\n".encode("latin-1")
+    # UTF-8 text plus a byte undefined in both UTF-8 and cp1252. Latin-1
+    # decodes every byte and must keep the existing attachment path.
+    raw = b"# r\xc3\xa9gles \x81\n"
     user_agents.write_bytes(raw)
+    copy = project / "AGENTS.md"
 
+    # Simulate the default encoding at both real reader boundaries, without
+    # depending on installed locales or changing the process-wide locale.
+    original_read_text = Path.read_text
+    original_fdopen = os.fdopen
+    locale_encoding = encoding
+
+    def locale_read_text(path, encoding=None, errors=None, **kwargs):
+        if path == user_agents and encoding is None:
+            encoding = locale_encoding
+        return original_read_text(path, encoding=encoding, errors=errors, **kwargs)
+
+    def locale_fdopen(fd, mode="r", buffering=-1, encoding=None, **kwargs):
+        if "b" not in mode and encoding is None:
+            encoding = locale_encoding
+        return original_fdopen(fd, mode, buffering, encoding=encoding, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", locale_read_text)
+    monkeypatch.setattr(os, "fdopen", locale_fdopen)
     monkeypatch.setattr("gptme.prompts.workspace.Path.home", lambda: home)
     monkeypatch.setattr(
         "gptme.prompts.workspace.config_path", str(config_dir / "config.toml")
@@ -396,7 +427,8 @@ def test_prompt_workspace_captures_non_utf8_user_agent_file(tmp_path, monkeypatc
         _loaded_agent_files_var.reset(token)
 
     # Same decoding as read_agent_file and the agents_md_inject hook.
-    expected = _content_hash(raw.decode("utf-8", errors="backslashreplace"))
+    captured = raw.decode(encoding, errors="backslashreplace")
+    expected = _content_hash(captured)
     assert f"{_HASH_PREFIX}{expected}" in loaded
     sources = [
         msg.metadata.get("startup_agent_instructions")
@@ -404,10 +436,27 @@ def test_prompt_workspace_captures_non_utf8_user_agent_file(tmp_path, monkeypatc
         if msg.metadata and msg.metadata.get("startup_agent_instructions")
     ]
     assert sources == [{str(user_agents.resolve()): expected}]
-    # Neither attachment reader can decode it, so it is embedded escaped
-    # instead of attached by path (where it would never reach the model).
     instructions = [
         m for m in msgs if m.metadata and "startup_agent_instructions" in m.metadata
     ]
-    assert "# r\\xe9gles" in instructions[0].content
-    assert user_agents not in instructions[0].files
+    if encoding == "latin-1":
+        assert user_agents in instructions[0].files
+    else:
+        # An undecodable file is embedded escaped rather than attached by path.
+        assert captured in instructions[0].content
+        assert user_agents not in instructions[0].files
+
+    # An identical file encountered later must use the same text/hash, including
+    # after server mode rebuilds the loaded set from startup metadata.
+    copy.write_bytes(raw)
+    assert read_agent_file(copy) == captured
+    restored = _derive_loaded_files_from_log(Log(messages=msgs))
+    assert f"{_HASH_PREFIX}{expected}" in restored
+    token = _loaded_agent_files_var.set(restored)
+    try:
+        assert (
+            list(inject_agent_instruction_files(None, [copy], workspace=project)) == []
+        )
+        assert str(copy.resolve()) in restored
+    finally:
+        _loaded_agent_files_var.reset(token)

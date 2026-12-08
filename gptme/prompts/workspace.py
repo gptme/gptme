@@ -776,9 +776,7 @@ def prompt_workspace(
                         # tree walk does, so its hash is recorded and server
                         # mode does not inject it a second time.
                         try:
-                            content = user_file.read_text(
-                                encoding="utf-8", errors="backslashreplace"
-                            )
+                            content = user_file.read_text(errors="backslashreplace")
                         except OSError:
                             continue
                         captured_instructions[user_file] = content

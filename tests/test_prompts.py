@@ -881,7 +881,7 @@ def test_get_prompt_with_legacy_encoded_agent_file(
     except UnicodeDecodeError:
         # No reader can decode it, so it is embedded escaped at load instead
         # of attached by path, and its hash is recorded (gptme#5811).
-        captured = legacy_agent.read_text(encoding="utf-8", errors="backslashreplace")
+        captured = legacy_agent.read_text(errors="backslashreplace")
         assert instructions[0].files == [valid_agent]
         assert embedded.files == []
         assert captured in embedded.content
