@@ -252,7 +252,7 @@ _NOT_LISTENING_TEMPLATE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nothing is listening on port {port}</title>
+<title>Preview unavailable on port {port}</title>
 <style>
   body {{ font-family: system-ui, sans-serif; max-width: 36rem; margin: 4rem auto;
          padding: 0 1rem; line-height: 1.5; color: #222; }}
@@ -261,11 +261,11 @@ _NOT_LISTENING_TEMPLATE = """<!doctype html>
 </style>
 </head>
 <body>
-<h1>Nothing is listening on port {port} in this instance yet</h1>
-<p>The preview route exists, but no app is accepting connections on
-<code>127.0.0.1:{port}</code>.</p>
+<h1>Preview unavailable on port {port}</h1>
+<p>The preview route exists, but the app at <code>127.0.0.1:{port}</code>
+may not be running or is not responding correctly.</p>
 <ul>
-  <li>Start the app (it may still be booting).</li>
+  <li>Start the app (it may still be booting), or check its logs for errors.</li>
   <li>Check that it listens on port <code>{port}</code> and on
       <code>127.0.0.1</code> or <code>0.0.0.0</code>.</li>
 </ul>
@@ -283,7 +283,12 @@ _NOT_LISTENING_TEMPLATE = """<!doctype html>
     // later outage starts a fresh retry window.
     if (saved && now - saved.last < {interval} * 3) first = saved.first;
     sessionStorage.setItem(key, JSON.stringify({{first: first, last: now}}));
-  }} catch (e) {{ /* storage unavailable: retry for this load only */ }}
+  }} catch (e) {{
+    // Without persistent state, reloading would restart the deadline forever
+    // (for example in an opaque-origin preview iframe).
+    status.textContent = "Automatic retries unavailable. Reload the page once the app is running.";
+    return;
+  }}
   if (now - first >= {window}) {{
     status.textContent = "Gave up retrying. Reload the page once the app is running.";
     return;
@@ -312,7 +317,7 @@ def _wants_html(request: flask.Request) -> bool:
 
 
 def _not_listening_response(port: int) -> flask.Response:
-    """Readable, self-retrying 502 page for browsers when nothing listens on *port*."""
+    """Readable, self-retrying 502 page for an unavailable preview on *port*."""
     body = _NOT_LISTENING_TEMPLATE.format(
         port=port, interval=_RETRY_INTERVAL_MS, window=_RETRY_WINDOW_MS
     )
