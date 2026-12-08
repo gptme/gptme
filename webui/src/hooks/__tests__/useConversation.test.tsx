@@ -1018,6 +1018,41 @@ describe('useConversation', () => {
     warn.mockRestore();
   });
 
+  it.each(['running', 'sibling'])(
+    'preserves both completions after replayed reconnect when %s finishes first',
+    async (first) => {
+      renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      const conv$ = conversations$.get('chat-placeholder')!;
+      act(() => {
+        eventHandlers!.onToolPending!('running', { tool: 'shell', content: 'sleep 9' }, true);
+        eventHandlers!.onToolExecuting!('running');
+        eventHandlers!.onReconnectState!({
+          generating: true,
+          resumed: true,
+          reconnectAttempt: 1,
+          pendingTools: [
+            {
+              tool_id: 'sibling',
+              tooluse: { tool: 'read', content: 'a.txt' },
+              auto_confirm: true,
+            },
+          ],
+        });
+        eventHandlers!.onToolExecuting!('sibling');
+      });
+      expect(conv$.executingTool.get()?.id).toBe('running');
+      const second = first === 'running' ? 'sibling' : 'running';
+      for (const id of [first, second]) {
+        act(() => eventHandlers!.onToolComplete!(id, 700, true));
+        expect(conv$.lastCompletedTool.get()?.toolName).toBe(id === 'running' ? 'shell' : 'read');
+        expect(conv$.executingTool.get()?.id ?? null).toBe(
+          id === 'sibling' && first === 'sibling' ? 'running' : null
+        );
+      }
+    }
+  );
+
   it('keeps the approval on screen when an auto tool starts', async () => {
     renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());

@@ -987,7 +987,9 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onReconnectState: (state) => {
-              reconcileExecutionRef.current = true;
+              // Successful replay already reconciled execution events. Only a
+              // missed replay (or an older server) can leave a stale card.
+              reconcileExecutionRef.current = state.resumed !== true;
               const recovery = conversation$?.disconnectedGenerationPrompt.peek();
               const log = conversation$?.data.log.peek() ?? [];
               // Timestamp-only identity cannot distinguish colliding prompts.
