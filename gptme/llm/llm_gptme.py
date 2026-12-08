@@ -47,6 +47,7 @@ import os
 import stat
 import tempfile
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -124,6 +125,11 @@ def is_supabase_service_url(url: str) -> bool:
 # Sent only to the gptme proxy (see ``gptme_proxy_headers``), never upstream.
 CONVERSATION_ID_HEADER = "X-Gptme-Conversation-Id"
 INSTANCE_ID_HEADER = "X-Gptme-Instance-Id"
+# The CLI conversation id is the log dir name, which ``--name`` makes free user
+# text. Trace grouping only needs a stable, unique value, so send a UUIDv5 of
+# the id: the readable name stays on the machine, and anyone who knows it can
+# still recompute the trace id.
+TRACE_ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://gptme.ai/ai-trace-id")
 
 # Path of the gptme-cloud messages edge function. Managed pods reach it at the
 # Supabase URL the fleet operator injects as LLM_PROXY_URL, which can be an
@@ -179,6 +185,11 @@ def _header_value(value: str) -> str:
     return quote(value.strip(), safe=_HEADER_SAFE_CHARS)
 
 
+def proxy_trace_id(conversation_id: str) -> str:
+    """Opaque, stable trace id the proxy records as PostHog ``$ai_trace_id``."""
+    return str(uuid.uuid5(TRACE_ID_NAMESPACE, conversation_id.strip()))
+
+
 def gptme_proxy_headers(base_url: object) -> dict[str, str]:
     """Identity headers for a request to ``base_url``, if it is the gptme proxy.
 
@@ -203,7 +214,7 @@ def gptme_proxy_headers(base_url: object) -> dict[str, str]:
     # telemetry context from the log dir name.
     conversation_id = current_conversation_id.get() or get_conversation_context()[0]
     if conversation_id and conversation_id.strip():
-        headers[CONVERSATION_ID_HEADER] = _header_value(conversation_id)
+        headers[CONVERSATION_ID_HEADER] = proxy_trace_id(conversation_id)
     if instance_id:
         headers[INSTANCE_ID_HEADER] = _header_value(instance_id)
     return headers
