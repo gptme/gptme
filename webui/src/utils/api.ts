@@ -620,6 +620,12 @@ export interface ElicitPendingEvent {
   description?: string;
 }
 
+/** Executing tool IDs from a snapshot; undefined when an older server omits them. */
+function toExecutingToolIds(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((id): id is string => typeof id === 'string');
+}
+
 function toPendingElicitation(event: ElicitPendingEvent): PendingElicitation {
   return {
     id: event.elicit_id,
@@ -1377,6 +1383,9 @@ export class ApiClient {
       onToolState?: (state: {
         generating: boolean;
         pendingTools: ToolConfirmResult['pendingTools'];
+        /** IDs of every tool executing now. Undefined on older servers (unknown);
+         *  an empty list means authoritatively nothing is running. */
+        executingTools?: string[];
       }) => void;
       onReconnectState?: (state: {
         generating: boolean;
@@ -1393,6 +1402,9 @@ export class ApiClient {
           tooluse: ToolUse;
           auto_confirm: boolean;
         }>;
+        /** IDs of every tool executing now. Undefined on older servers (unknown);
+         *  an empty list means authoritatively nothing is running. */
+        executingTools?: string[];
         /** Unanswered ``elicit_pending`` requests, oldest first (undefined on older servers). */
         pendingElicitations?: PendingElicitation[];
       }) => void;
@@ -1694,6 +1706,7 @@ export class ApiClient {
             callbacks.onToolState?.({
               generating: data.generating ?? false,
               pendingTools: data.pending_tools ?? [],
+              executingTools: toExecutingToolIds(data.executing_tools),
             });
             break;
 
@@ -1726,6 +1739,7 @@ export class ApiClient {
                 reconnectAttempt: Math.max(reconnectAttempt, resumeAttempt),
                 resumed: data.resumed,
                 pendingTools: data.pending_tools ?? [],
+                executingTools: toExecutingToolIds(data.executing_tools),
                 // Absent on servers that predate the replay: leave state alone.
                 pendingElicitations: Array.isArray(data.pending_elicitations)
                   ? (data.pending_elicitations as ElicitPendingEvent[]).map(toPendingElicitation)

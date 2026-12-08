@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApi } from '@/contexts/ApiContext';
 import { useToast } from '@/components/ui/use-toast';
 import type { Message, StreamingMessage } from '@/types/conversation';
-import type { ElicitationResponse, ToolConfirmResult } from '@/utils/api';
+import type { ElicitationResponse } from '@/utils/api';
 import type { ChatOptions } from '@/components/ChatInput';
 import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversations';
 import { isDemoMode } from '@/utils/connectionConfig';
@@ -53,18 +53,13 @@ import {
 } from '@/utils/api';
 import { toastStepStartError } from '@/utils/stepErrorHandling';
 import * as hostAnalytics from '@/lib/hostAnalytics';
+import { reconcileExecutingTool, toAnnouncedTool } from '@/lib/toolSnapshots';
 
 const MAX_CONNECTED_CONVERSATIONS = 3;
 
 // Delays between step() retries when the server still holds the generating
 // reservation (409) after the message is persisted.
 const STEP_409_BACKOFF_MS = [250, 500, 1000, 2000];
-
-const toAnnouncedTool = (tool: ToolConfirmResult['pendingTools'][number]) => ({
-  id: tool.tool_id,
-  tooluse: tool.tooluse,
-  auto: tool.auto_confirm,
-});
 
 export function useConversation(conversationId: string, serverId?: string) {
   const { getClient, isConnected$ } = useApi();
@@ -78,8 +73,8 @@ export function useConversation(conversationId: string, serverId?: string) {
   const topP = use$(() => conversation$?.topP.get());
 
   const messageJustCompleted = useRef(false);
-  // The snapshot has no executing-tool identity. Keep its card until new
-  // execution arrives, then replace it: completion may have been lost offline.
+  // Replace a possibly stale card only without executing IDs or successful replay.
+  // Authoritative snapshots reconcile exactly instead.
   const reconcileExecutionRef = useRef(false);
   // Auto-confirmed siblings that started while another tool held the single
   // execution slot. Their completion still updates the completion badge.
@@ -978,6 +973,8 @@ export function useConversation(conversationId: string, serverId?: string) {
             },
             onToolState: (state) => {
               if (stopUnsettledRef.current) return;
+              if (state.executingTools)
+                reconcileExecutingTool(conversationId, state.executingTools);
               setPendingTool(conversationId, null, null);
               setAnnouncedTools(conversationId, state.pendingTools.map(toAnnouncedTool));
               const next = state.pendingTools.find((tool) => !tool.auto_confirm);
@@ -988,9 +985,12 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onReconnectState: (state) => {
-              // Successful replay already reconciled execution events. Only a
-              // missed replay (or an older server) can leave a stale card.
-              reconcileExecutionRef.current = state.resumed !== true;
+              // An explicit list lets the snapshot decide exactly. Without one,
+              // successful replay already reconciled execution; only a missed
+              // replay can leave a stale card for the next execution to replace.
+              reconcileExecutionRef.current = !state.executingTools && state.resumed !== true;
+              if (state.executingTools)
+                reconcileExecutingTool(conversationId, state.executingTools);
               const recovery = conversation$?.disconnectedGenerationPrompt.peek();
               const log = conversation$?.data.log.peek() ?? [];
               // Timestamp-only identity cannot distinguish colliding prompts.

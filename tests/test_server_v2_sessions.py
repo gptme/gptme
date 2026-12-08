@@ -337,6 +337,55 @@ class TestStepEndpoint:
         assert [tool["tool_id"] for tool in snapshot["pending_tools"]] == ["approval"]
         assert snapshot["generating"] is True
 
+    def test_snapshots_list_executing_tools_across_sessions(
+        self, conv, client: FlaskClient
+    ):
+        """Both snapshots name every executing tool, whichever session runs it."""
+        conversation_id = conv["conversation_id"]
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        peer = SessionManager.create_session(conversation_id)
+        session._executing_tools.add("run-a")
+        peer._executing_tools.update({"run-b", "revoked"})
+        peer._revoked_tools.add("revoked")
+        try:
+            cursor = session.events_count
+            client.post(f"/api/v2/conversations/{conversation_id}/events/refresh")
+            events, _ = session.read_events(cursor)
+            (snapshot,) = [e for e in events if e["type"] == "tool_state"]
+            assert cast("dict", snapshot)["executing_tools"] == ["run-a", "run-b"]
+
+            stream = client.get(
+                f"/api/v2/conversations/{conversation_id}/events"
+                f"?session_id={session.id}",
+                buffered=False,
+            )
+            try:
+                connected = json.loads(
+                    next(stream.iter_encoded()).decode().removeprefix("data: ")
+                )
+            finally:
+                stream.close()
+            assert connected["type"] == "connected"
+            assert connected["executing_tools"] == ["run-a", "run-b"]
+        finally:
+            session._executing_tools.clear()
+            peer._executing_tools.clear()
+            peer._revoked_tools.clear()
+
+    def test_snapshots_report_empty_executing_set_when_idle(
+        self, conv, client: FlaskClient
+    ):
+        """An empty list is authoritative: nothing is running."""
+        conversation_id = conv["conversation_id"]
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        cursor = session.events_count
+        client.post(f"/api/v2/conversations/{conversation_id}/events/refresh")
+        events, _ = session.read_events(cursor)
+        (snapshot,) = [e for e in events if e["type"] == "tool_state"]
+        assert cast("dict", snapshot)["executing_tools"] == []
+
     def test_missing_session_id(self, conv, client: FlaskClient):
         """Step without session_id returns 400."""
         response = client.post(

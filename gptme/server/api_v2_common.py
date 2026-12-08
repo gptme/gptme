@@ -338,6 +338,7 @@ class ConnectedEvent(BaseEvent):
     generating: NotRequired[bool]
     latest_user_timestamp: NotRequired[str | None]
     pending_tools: NotRequired[list]
+    executing_tools: NotRequired[list[str]]
     pending_elicitations: NotRequired[list["ElicitPendingEvent"]]
 
 
@@ -346,6 +347,7 @@ class ToolStateEvent(BaseEvent):
 
     generating: bool
     pending_tools: list
+    executing_tools: NotRequired[list[str]]
 
 
 class PingEvent(BaseEvent):
