@@ -71,3 +71,27 @@ def test_fixture_removes_retained_worktrees(
         ).stdout
         assert f"worktree {worktree}\n" not in registered
         assert f"worktree {repo}\n" in registered
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("broken_gitdir", [False, True])
+def test_fixture_removes_partial_or_orphaned_worktrees(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+    broken_gitdir: bool,
+) -> None:
+    import conftest
+
+    with monkeypatch.context() as patch:
+        fixture = conftest.isolate_worktree_base
+        generator = fixture._get_wrapped_function()(patch, tmp_path_factory)
+        next(generator)
+        base = git_worktree.DEFAULT_WORKTREE_BASE
+        partial = base / "partial"
+        partial.mkdir()
+        if broken_gitdir:
+            (partial / ".git").write_text(f"gitdir: {base / 'missing-admin-dir'}\n")
+        (partial / "output.txt").write_text("failed worktree setup\n")
+        with pytest.raises(StopIteration):
+            next(generator)
+        assert not base.exists()

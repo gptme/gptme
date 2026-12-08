@@ -583,19 +583,32 @@ def isolate_worktree_base(
     finally:
         # Tests may retain worktrees or mock the execution layer's cleanup.
         # Remove git registrations as well as directories, but only in our base.
-        for worktree in base.iterdir():
-            if worktree.is_dir():
-                common_dir = subprocess.run(
-                    ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                    cwd=worktree,
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                ).stdout.strip()
-                # The worktree itself disappears before branch deletion; use
-                # its stable common Git directory for both cleanup operations.
-                git_worktree.cleanup_worktree(worktree, repo_path=Path(common_dir))
-        shutil.rmtree(base, ignore_errors=True)
+        try:
+            for worktree in base.iterdir():
+                # Failed creation can leave a plain directory; don't let Git
+                # walk up and mistake an enclosing checkout for its owner.
+                if not (worktree / ".git").is_file():
+                    continue
+                try:
+                    common_dir = subprocess.run(
+                        ["git", "rev-parse", "--git-common-dir"],
+                        cwd=worktree,
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                        timeout=10,
+                    ).stdout.strip()
+                    # The worktree disappears before branch deletion; use its
+                    # stable common Git directory for both cleanup operations.
+                    repo_path = (worktree / common_dir).resolve()
+                    git_worktree.cleanup_worktree(worktree, repo_path=repo_path)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    logger.warning(
+                        "Could not unregister test worktree %s: %s", worktree, exc
+                    )
+        finally:
+            # Orphaned worktrees can point to an already-deleted temporary repo.
+            shutil.rmtree(base, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)
