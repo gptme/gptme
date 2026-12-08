@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApi } from '@/contexts/ApiContext';
 import { useToast } from '@/components/ui/use-toast';
 import type { Message, StreamingMessage } from '@/types/conversation';
-import type { ElicitationResponse, ToolConfirmResult } from '@/utils/api';
+import type { ElicitationResponse } from '@/utils/api';
 import type { ChatOptions } from '@/components/ChatInput';
 import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversations';
 import { isDemoMode } from '@/utils/connectionConfig';
@@ -53,29 +53,13 @@ import {
 } from '@/utils/api';
 import { toastStepStartError } from '@/utils/stepErrorHandling';
 import * as hostAnalytics from '@/lib/hostAnalytics';
+import { reconcileExecutingTool, toAnnouncedTool } from '@/lib/toolSnapshots';
 
 const MAX_CONNECTED_CONVERSATIONS = 3;
 
 // Delays between step() retries when the server still holds the generating
 // reservation (409) after the message is persisted.
 const STEP_409_BACKOFF_MS = [250, 500, 1000, 2000];
-
-// Reconcile the visible execution card with an authoritative executing-ID list.
-// Retain the card when its tool is still running; retire it when the tool
-// finished while we were away. An id with no visible card is left unavailable
-// (no tool name can be derived from an ID alone).
-const reconcileExecutingTool = (conversationId: string, executingTools: string[]) => {
-  const visible = conversations$.get(conversationId)?.executingTool.peek();
-  if (visible && !executingTools.includes(visible.id)) {
-    setExecutingTool(conversationId, null, null);
-  }
-};
-
-const toAnnouncedTool = (tool: ToolConfirmResult['pendingTools'][number]) => ({
-  id: tool.tool_id,
-  tooluse: tool.tooluse,
-  auto: tool.auto_confirm,
-});
 
 export function useConversation(conversationId: string, serverId?: string) {
   const { getClient, isConnected$ } = useApi();
@@ -89,10 +73,8 @@ export function useConversation(conversationId: string, serverId?: string) {
   const topP = use$(() => conversation$?.topP.get());
 
   const messageJustCompleted = useRef(false);
-  // Only for servers whose snapshot omits `executing_tools` (no executing-tool
-  // identity): keep the card until new execution arrives, then replace it, since
-  // completion may have been lost offline. Snapshots that list the executing
-  // IDs reconcile exactly, so this stays false for them.
+  // Replace a possibly stale card only without executing IDs or successful replay.
+  // Authoritative snapshots reconcile exactly instead.
   const reconcileExecutionRef = useRef(false);
   // Auto-confirmed siblings that started while another tool held the single
   // execution slot. Their completion still updates the completion badge.
