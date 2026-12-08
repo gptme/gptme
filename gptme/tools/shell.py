@@ -252,19 +252,18 @@ is_macos = sys.platform == "darwin"
 
 
 instructions = f"""
-Stateful Bash within a request: foreground `cd`, exports and variables persist.
-Server requests use independent shells: only completed cwd changes carry to the
-next request, not exports, functions, aliases or activated venvs. CLI Bash persists.
-Inspect files/git; run tests/commands. Prefer repo evidence.
+Stateful Bash: foreground `cd`, exports and variables persist within a request.
+Between server requests, only completed cwd carries over, not exports/functions,
+aliases or venvs. CLI state persists. Inspect files/git; run tests.
 Available programs:
 {shell_programs_str}
 
-Use `background: true` for known long work: a separate shell inherits the
-Python parent's cwd and environment, not foreground exports/variables.
+Use `background: true` for long work: a separate shell inherits the Python
+parent's cwd/environment, not foreground exports/variables.
 Do not rely on prior foreground `cd`: CLI may change Python cwd;
 workspace/server sessions keep it separate. Each job must `cd` to an absolute
 path with `&&`, set variables and verify its checkout.
-At the soft timeout, foreground automatic promotion keeps the running command/state.
+Soft-timeout promotion preserves the running command/state.
 Bash `&` inherits shell state. Managed jobs report exit/output automatically.
 `timeout DURATION` keeps work foreground that long.
 Job controls: `output N`, `wait N [timeout]`, `kill N`, `jobs`.
