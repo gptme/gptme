@@ -12,6 +12,7 @@ export function useSteerSubmission(
   const { toast } = useToast();
   const owner = useRef(0);
   const inFlight = useRef(false);
+  const wasBusy = useRef(false);
   const [isSteering, setIsSteering] = useState(false);
   useEffect(() => {
     owner.current++;
@@ -33,8 +34,13 @@ export function useSteerSubmission(
     const epoch = owner.current;
     try {
       const accepted = await onSteer(text);
-      if (!accepted && !setQueue((prev) => [...prev, { text, options }])) {
-        throw new Error('Queue storage unavailable');
+      if (!accepted) {
+        // step_complete can precede this rejection. Re-arm before enqueueing,
+        // or the already-idle composer never observes a busy-to-idle edge.
+        if (owner.current === epoch) wasBusy.current = true;
+        if (!setQueue((prev) => [...prev, { text, options }])) {
+          throw new Error('Queue storage unavailable');
+        }
       }
       if (owner.current === epoch) {
         // useComposerDraft persists this change. Do not separately remove the
@@ -57,5 +63,5 @@ export function useSteerSubmission(
       }
     }
   };
-  return { submitSteer, isSteering, steerInFlight: inFlight };
+  return { submitSteer, isSteering, steerInFlight: inFlight, wasBusy };
 }

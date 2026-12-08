@@ -381,6 +381,24 @@ describe('ChatInput', () => {
       if (!accepted) expect(screen.getByText('Queued: original')).toBeInTheDocument();
     });
 
+    it('flushes a rejected steer when the turn ended before its response', async () => {
+      let settle!: (accepted: boolean) => void;
+      const onSteer = jest.fn(() => new Promise<boolean>((resolve) => (settle = resolve)));
+      const onSend = jest.fn().mockResolvedValue(undefined);
+      renderBusy(onSteer, onSend);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'too late to steer' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      act(() => mockConversation$.isGenerating.set(false));
+      await act(async () => settle(false));
+      await waitFor(() =>
+        expect(onSend).toHaveBeenCalledWith(
+          'too late to steer',
+          expect.objectContaining({ sendSource: 'queue' })
+        )
+      );
+      expect(screen.queryByText(/^Queued:/)).not.toBeInTheDocument();
+    });
+
     it('submits a pending steer only once while leaving the draft editable', async () => {
       let settle!: (accepted: boolean) => void;
       const onSteer = jest.fn(() => new Promise<boolean>((resolve) => (settle = resolve)));

@@ -993,7 +993,7 @@ export const ChatInput: FC<Props> = ({
 
   // Persist text/options under the same server/account owner as composer drafts.
   const [messageQueue, setMessageQueue] = useMessageQueue(storageKey);
-  const { submitSteer, isSteering, steerInFlight } = useSteerSubmission(
+  const { submitSteer, isSteering, steerInFlight, wasBusy } = useSteerSubmission(
     storageKey,
     setMessage,
     setMessageQueue
@@ -1077,7 +1077,6 @@ export const ChatInput: FC<Props> = ({
 
   // Track previous busy state to detect when the whole step (generation +
   // tool execution/confirmation) completes.
-  const wasBusy = useRef(false);
   const previousStorageKey = useRef(storageKey);
 
   // Conversation change disarms wasBusy so A's queue cannot flush through B.
