@@ -306,6 +306,27 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem(key)).toBe('new idea');
   });
 
+  it('persists the surviving pane when another sibling deletes in the delivery batch', () => {
+    const key = 'batched-sibling-delete';
+    const sender = renderHook(() => useComposerDraft(key));
+    const survivor = renderHook(() => useComposerDraft(key));
+    const deleting = renderHook(() => useComposerDraft(key));
+    act(() => sender.result.current[1]('send'));
+    act(() => survivor.result.current[1]('keep'));
+    act(() => deleting.result.current[1]('delete'));
+
+    act(() => {
+      deleting.result.current[1]('');
+      sender.result.current[2]('send');
+    });
+
+    expect(sender.result.current[0]).toBe('');
+    expect(deleting.result.current[0]).toBe('');
+    expect(survivor.result.current[0]).toBe('keep');
+    expect(localStorage.getItem(key)).toBe('keep');
+    expect(renderHook(() => useComposerDraft(key)).result.current[0]).toBe('keep');
+  });
+
   it('removes a superseded saved ancestor during registry loss after its sender unmounts', () => {
     const key = 'ancestor-registry-loss';
     const original = renderHook(

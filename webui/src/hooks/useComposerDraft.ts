@@ -209,13 +209,18 @@ export function useComposerDraft(
           persisted.current.revision = previousRevision + 1;
         }
       }
-      setDraft((prev) => ({
+      // Delivery listeners run synchronously, before React commits queued edits.
+      // Publish the pending draft now so they never preserve text just deleted.
+      const prev = currentDraft.current;
+      const edited: DraftState = {
         ...prev,
         text: typeof next === 'function' ? next(prev.text) : next,
         revision: editRevision,
         // Empty drafts start a new lineage; delivered history is no longer needed.
         identity: { parent: prev.text ? prev.identity : null },
-      }));
+      };
+      currentDraft.current = edited;
+      setDraft(edited);
     },
     [revisionKey]
   );
