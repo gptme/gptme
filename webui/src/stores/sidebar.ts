@@ -32,6 +32,22 @@ export const selectedStep$ = observable<{ conversationId: string; groupId: numbe
 /** Per-conversation `groupId -> absolute message indices`, published by ConversationContent. */
 export const stepGroupMembers$ = observable<Record<string, Record<number, number[]>>>({});
 
+const stepGroupViews = new Map<string, number>();
+
+/** Retain shared membership until the last view of this conversation goes away. */
+export const retainStepGroupView = (conversationId: string) => {
+  stepGroupViews.set(conversationId, (stepGroupViews.get(conversationId) ?? 0) + 1);
+  return () => {
+    const remaining = (stepGroupViews.get(conversationId) ?? 1) - 1;
+    if (remaining > 0) {
+      stepGroupViews.set(conversationId, remaining);
+    } else {
+      stepGroupViews.delete(conversationId);
+      stepGroupMembers$[conversationId].delete();
+    }
+  };
+};
+
 /** Open a step group in the right panel instead of expanding it inside the transcript. */
 export const openStepInPanel = (conversationId: string, groupId: number) => {
   selectedStep$.set({ conversationId, groupId });

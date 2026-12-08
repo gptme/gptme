@@ -1,5 +1,5 @@
 import { writeFileSync } from 'node:fs';
-import { test, expect, type BrowserContext, type Page } from '@playwright/test';
+import { test, expect, type BrowserContext, type Page, type Locator } from '@playwright/test';
 import {
   injectFault,
   installFrameOracle,
@@ -297,7 +297,11 @@ function syntheticOutput(size: 'short' | 'large'): string {
   return lines.join('\n');
 }
 
-async function renderDisclosureTurn(page: Page, size: 'short' | 'large') {
+async function renderDisclosureTurn(
+  page: Page,
+  size: 'short' | 'large',
+  scope: Page | Locator = page
+) {
   const output = syntheticOutput(size);
   await page.evaluate(
     async ({ id, output }) => {
@@ -327,10 +331,56 @@ async function renderDisclosureTurn(page: Page, size: 'short' | 'large') {
     },
     { id: conversationId, output }
   );
-  await expect(page.locator('[data-message-index="5"]')).toContainText('looks healthy');
-  await expect(page.getByRole('button', { name: /2 steps/ })).toBeVisible();
+  await expect(scope.locator('[data-message-index="5"]')).toContainText('looks healthy');
+  await expect(scope.getByRole('button', { name: /2 steps/ })).toBeVisible();
   await settle(page);
 }
+
+test('step panel follows either split pane and preserves the remaining pane on navigation', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto('/?demo=1&stress-test=1');
+  await page.getByText('Introduction to gptme').click();
+  await page.getByRole('button', { name: 'Split', exact: true }).click();
+  const left = page.getByTestId('split-pane-left');
+  const right = page.getByTestId('split-pane-right');
+  // Demo views reload their fixture on mount. Inject only after both loaded.
+  await expect(left.getByText('How do I use the web UI?', { exact: true })).toBeVisible();
+  await expect(right.getByText('How do I use the web UI?', { exact: true })).toBeVisible();
+  await renderDisclosureTurn(page, 'short', left);
+  await page.screenshot({ path: testInfo.outputPath('step-before.png') });
+  await expect(right.getByRole('button', { name: /2 steps/ })).toBeVisible();
+
+  // Both views initially publish the same map. Switching only the right view
+  // must not remove the membership still used by the left view.
+  await right.getByRole('button', { name: 'Introduction to gptme' }).click();
+  await page.getByRole('option', { name: /stress test/i }).click();
+  await left.getByRole('button', { name: /2 steps/ }).click();
+  const panel = page.getByTestId('step-panel');
+  await expect(panel).toContainText('Step Details (4 messages)');
+  await expect(panel).toContainText('Let me look around.');
+  await expect(left.locator('[data-message-index]')).toHaveCount(2);
+
+  // The URL still selects introduction. The panel must follow a click in the
+  // other pane, using its own messages rather than the layout's conversation.
+  await page.evaluate(async () => {
+    const { replaceLog } = await import('/src/stores/conversations.ts');
+    replaceLog('stress-test', [
+      { role: 'user', content: 'Inspect the second pane.' },
+      { role: 'assistant', content: 'Second pane command\n\n```shell\npwd\n```' },
+      { role: 'system', content: 'Second pane result' },
+      { role: 'assistant', content: 'Second pane finished.' },
+    ]);
+  });
+  await right.getByRole('button', { name: /1 step/ }).click();
+  await expect(panel).toContainText('Step Details (2 messages)');
+  await expect(panel).toContainText('Second pane command');
+  await expect(panel).toContainText('Second pane result');
+  await expect(panel).not.toContainText('Let me look around.');
+  await expect(right.locator('[data-message-index]')).toHaveCount(2);
+  await page.screenshot({ path: testInfo.outputPath('step-after.png') });
+});
 
 /** Wait until the viewport's scroll extent is unchanged for several frames. */
 async function settle(page: Page) {
@@ -409,7 +459,9 @@ async function runDisclosureSequence(page: Page): Promise<DisclosureStage[]> {
   const stages: DisclosureStage[] = [];
   stages.push(await disclosureStep(page, 'default', async () => {}));
   const group = page.getByRole('button', { name: /2 steps/ });
-  stages.push(await disclosureStep(page, 'group-expanded', () => group.click()));
+  stages.push(
+    await disclosureStep(page, 'group-expanded', () => group.click({ modifiers: ['Shift'] }))
+  );
   await expect(page.locator('[data-message-index]')).toHaveCount(6);
   // Open the first command's output (message 2), keep the reading anchor.
   const summary = page.locator('[data-message-index="2"] details > summary').first();
@@ -532,7 +584,7 @@ for (const viewport of [
 
     // The full output stays reachable inside the bounded pane.
     const group = page.getByRole('button', { name: /2 steps/ });
-    await group.click();
+    await group.click({ modifiers: ['Shift'] });
     const summary = page.locator('[data-message-index="2"] details > summary').first();
     await summary.click();
     const pane = page.locator('[data-message-index="2"] details[open] pre').first();
@@ -1092,7 +1144,7 @@ test('native tool call inside a grouped step keeps the tail visible when expande
   const toggle = page.getByRole('button', { name: /\d+ steps?/ });
   await expect(toggle).toBeVisible();
   // Collapsed group hides the step; expanding must restore the full tail, collapsed.
-  await toggle.click();
+  await toggle.click({ modifiers: ['Shift'] });
   const message = page.locator('[data-message-index="1"]');
   await expect(message).toContainText(NATIVE_TAIL);
   await expect(message).not.toContainText('@shell(');

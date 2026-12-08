@@ -14,10 +14,22 @@ jest.mock('../ChatMessage', () => ({
   ChatMessage: ({
     message$,
     messageIndex,
+    conversationId,
+    serverId,
   }: {
     message$: { content: { get: () => string } };
     messageIndex: number;
-  }) => <div data-testid={`msg-${messageIndex}`}>{message$.content.get()}</div>,
+    conversationId: string;
+    serverId?: string;
+  }) => (
+    <div
+      data-testid={`msg-${messageIndex}`}
+      data-conversation={conversationId}
+      data-server={serverId}
+    >
+      {message$.content.get()}
+    </div>
+  ),
 }));
 
 describe('StepPanel', () => {
@@ -61,10 +73,17 @@ describe('StepPanel', () => {
     expect(screen.queryByTestId('msg-13')).not.toBeInTheDocument();
   });
 
-  it('ignores a selection that belongs to another conversation', () => {
+  it('follows the clicked split-pane conversation and its server, not the layout conversation', () => {
+    conversations$.set('c2', {
+      data: { id: 'c2', log: [{ role: 'assistant', content: 'Second pane step' }] },
+      logOffset: 1,
+      serverId: 'secondary',
+    } as never);
     stepGroupMembers$['c2'].set({ 1: [1] });
-    selectedStep$.set({ conversationId: 'c2', groupId: 1 });
+    openStepInPanel('c2', 1);
     render(<StepPanel conversationId="c1" />);
-    expect(screen.getByText(/Select a step/)).toBeInTheDocument();
+    expect(screen.getByTestId('msg-1')).toHaveTextContent('Second pane step');
+    expect(screen.getByTestId('msg-1')).toHaveAttribute('data-conversation', 'c2');
+    expect(screen.getByTestId('msg-1')).toHaveAttribute('data-server', 'secondary');
   });
 });

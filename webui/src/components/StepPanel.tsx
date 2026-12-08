@@ -21,15 +21,17 @@ interface Props {
  * Shows the messages of one collapsed step group in the right sidebar, so
  * reviewing a long tool output doesn't grow (and scroll) the transcript.
  */
-export const StepPanel: FC<Props> = ({ conversationId, serverId }) => {
+export const StepPanel: FC<Props> = () => {
   const selected = use$(selectedStep$);
+  // The clicked split pane may differ from the URL-selected layout conversation.
+  const conversationId = selected?.conversationId;
   const members = use$(() =>
-    selected && selected.conversationId === conversationId
-      ? stepGroupMembers$[conversationId]?.[selected.groupId]?.get()
-      : undefined
+    selected ? stepGroupMembers$[selected.conversationId]?.[selected.groupId]?.get() : undefined
   );
-  const conversation = conversations$.get(conversationId);
+  const conversation = conversationId ? conversations$.get(conversationId) : undefined;
   const logOffset = use$(conversation?.logOffset) ?? 0;
+  const logRevision = use$(conversation?.logRevision) ?? 0;
+  const serverId = use$(conversation?.serverId);
 
   const close = () => {
     selectedStep$.set(null);
@@ -46,7 +48,7 @@ export const StepPanel: FC<Props> = ({ conversationId, serverId }) => {
     </div>
   );
 
-  if (!members || members.length === 0 || !conversation) {
+  if (!members || members.length === 0 || !conversation || !conversationId) {
     return (
       <div className="flex h-full flex-col" data-testid="step-panel">
         {header('Step Details')}
@@ -68,7 +70,7 @@ export const StepPanel: FC<Props> = ({ conversationId, serverId }) => {
             if (!message$) return null;
             return (
               <ChatMessage
-                key={absIdx}
+                key={`${conversationId}:${logRevision}:${absIdx}`}
                 message$={message$}
                 conversationId={conversationId}
                 serverId={serverId}

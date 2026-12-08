@@ -10,7 +10,12 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import type { Message } from '@/types/conversation';
 import type { ExecutingTool, PendingElicitation } from '@/stores/conversations';
-import { rightSidebarActiveTab$, selectedStep$ } from '@/stores/sidebar';
+import {
+  rightSidebarActiveTab$,
+  rightSidebarVisible$,
+  selectedStep$,
+  stepGroupMembers$,
+} from '@/stores/sidebar';
 import { ConversationContent } from '../ConversationContent';
 import { EXECUTING_CARD_DELAY_MS } from '../InlineToolExecution';
 import { CONNECTION_GRACE_MS } from '@/hooks/useConnectionStatus';
@@ -544,6 +549,46 @@ describe('group turns setting', () => {
     expect(rightSidebarActiveTab$.get()).toBe('step');
     expect(document.querySelectorAll('[data-index]')).toHaveLength(1);
 
+    view.unmount();
+  });
+
+  it('keeps shared step membership until the last split view unmounts', () => {
+    mockStepRoles = new Map([
+      [0, { type: 'group-start', groupId: 0, count: 1, tools: [] }],
+      [1, { type: 'tool-result', groupId: 0 }],
+    ]);
+    mockConversation$.data.log.set([
+      message('assistant', 'Working'),
+      message('system', 'Tool result'),
+    ]);
+    const first = renderComponent();
+    const second = renderComponent();
+    expect(stepGroupMembers$['demo/test'].get()).toEqual({ 0: [0, 1] });
+    first.unmount();
+    expect(stepGroupMembers$['demo/test'].get()).toEqual({ 0: [0, 1] });
+    second.unmount();
+    expect(stepGroupMembers$['demo/test'].get()).toBeUndefined();
+  });
+
+  it('only marks the step pressed while its panel is visible', () => {
+    mockStepRoles = new Map([
+      [0, { type: 'group-start', groupId: 0, count: 1, tools: [] }],
+      [1, { type: 'tool-result', groupId: 0 }],
+    ]);
+    mockConversation$.data.log.set([
+      message('assistant', 'Working'),
+      message('system', 'Tool result'),
+    ]);
+    const view = renderComponent();
+    const button = screen.getByRole('button', { name: /step/i });
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    act(() => rightSidebarActiveTab$.set('workspace'));
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    act(() => rightSidebarActiveTab$.set('step'));
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    act(() => rightSidebarVisible$.set(false));
+    expect(button).toHaveAttribute('aria-pressed', 'false');
     view.unmount();
   });
 
