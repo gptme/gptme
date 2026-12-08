@@ -220,7 +220,7 @@ def _parse_memory_call(
         code = code or kwargs.get("content", "")
     if xml and args and len(args) == 1:
         tokens = args[0].split()
-        if any(_is_memory_flag(tok.lstrip("\"'")) for tok in tokens):
+        if any(_is_memory_flag(tok.strip("\"'")) for tok in tokens):
             try:
                 literal_name = args[0].lstrip().startswith(("'", '"'))
                 args = shlex.split(args[0])
