@@ -197,6 +197,32 @@ describe('useConversation', () => {
     }
   });
 
+  it('attributes a refused automatic continuation to the delivered steer and retries it', async () => {
+    conversations$.get('chat-placeholder')!.needsInitialStep.set(false);
+    primaryClient.steerConversation = jest.fn().mockResolvedValue(undefined);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Original prompt' });
+      await result.current.steerMessage('Steered prompt');
+      eventHandlers!.onMessageAdded!({
+        role: 'user',
+        content: 'Steered prompt',
+        timestamp: 'steered-ts',
+      });
+      eventHandlers!.onMessageStart!();
+      eventHandlers!.onError!('Error code: 401 - Unauthorized');
+    });
+    const log = conversations$.get('chat-placeholder')!.data.log.get();
+    const steered = log.find((message) => message.content === 'Steered prompt')!;
+    expect(steered._status).toBe('failed');
+    expect(steered._retry?.persistence).toBe('saved');
+    expect(log.find((message) => message.content === 'Original prompt')?._status).toBe('sent');
+    await act(async () => result.current.retryMessage(steered));
+    expect(sendMessageApi).toHaveBeenCalledTimes(1);
+    expect(step).toHaveBeenCalledTimes(2);
+  });
+
   it.each([401, 403])('keeps an HTTP %s steer rejection retryable', async (status) => {
     primaryClient.steerConversation = jest
       .fn()

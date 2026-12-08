@@ -8,6 +8,32 @@ import {
   setPendingElicitation,
 } from '@/stores/conversations';
 
+/** Make an actually delivered steer the owner of any subsequent refusal/Retry. */
+export function ownDeliveredSteer(
+  conversationId: string,
+  message: import('@/types/conversation').Message
+) {
+  const conversation$ = conversations$.get(conversationId);
+  const previous = conversation$?.data.log
+    .peek()
+    .find((entry) => entry.timestamp === conversation$?.generationPrompt.peek());
+  const config = conversation$?.chatConfig.peek()?.chat;
+  message._status = 'sent';
+  message._retry = {
+    persistence: 'saved',
+    options: previous?._retry?.options ?? {
+      model: config?.model ?? undefined,
+      reasoningEffort: config?.reasoning_effort ?? undefined,
+      stream: true,
+      maxTokens: conversation$?.maxTokens.peek(),
+      temperature: conversation$?.temperature.peek(),
+      topP: conversation$?.topP.peek(),
+    },
+  };
+  conversation$?.generationPrompt.set(message.timestamp);
+  conversation$?.pendingGenerationPrompt.set(undefined);
+}
+
 /** Mid-turn actions capture the client and conversation that own the request. */
 export function conversationTurnActions(api: IApiClient, conversationId: string) {
   const conversation$ = conversations$.get(conversationId);

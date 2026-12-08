@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApi } from '@/contexts/ApiContext';
 import { useToast } from '@/components/ui/use-toast';
 import type { Message, StreamingMessage } from '@/types/conversation';
-import { conversationTurnActions } from '@/utils/conversationTurnActions';
+import { conversationTurnActions, ownDeliveredSteer } from '@/utils/conversationTurnActions';
 import type { ChatOptions } from '@/components/ChatInput';
 import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversations';
 import { isDemoMode } from '@/utils/connectionConfig';
@@ -613,7 +613,9 @@ export function useConversation(conversationId: string, serverId?: string) {
             },
             onMessageAdded: (message) => {
               if (message.role === 'user') {
+                const wasSteered = conversation$?.pendingSteers.peek()?.includes(message.content);
                 removePendingSteer(conversationId, message.content);
+                if (wasSteered) ownDeliveredSteer(conversationId, message);
                 // A steer after the final reply: another step follows, so the
                 // turn-finished fallback must not run.
                 if (messageJustCompleted.current && generationCompleteTimerRef.current !== null) {

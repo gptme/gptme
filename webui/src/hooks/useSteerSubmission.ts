@@ -13,6 +13,8 @@ export function useSteerSubmission(
   const owner = useRef(0);
   const inFlight = useRef(false);
   const wasBusy = useRef(false);
+  const currentKey = useRef(storageKey);
+  currentKey.current = storageKey;
   const [isSteering, setIsSteering] = useState(false);
   useEffect(() => {
     owner.current++;
@@ -37,7 +39,7 @@ export function useSteerSubmission(
       if (!accepted) {
         // step_complete can precede this rejection. Re-arm before enqueueing,
         // or the already-idle composer never observes a busy-to-idle edge.
-        if (owner.current === epoch) wasBusy.current = true;
+        if (currentKey.current === storageKey) wasBusy.current = true;
         if (!setQueue((prev) => [...prev, { text, options }])) {
           throw new Error('Queue storage unavailable');
         }

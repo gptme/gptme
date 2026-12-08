@@ -1036,11 +1036,7 @@ export const ChatInput: FC<Props> = ({
   // Steering joins the running turn at its next tool boundary. While the turn
   // waits on the user (tool approval, elicitation) there is no boundary coming.
   const canSteer =
-    !!onSteer &&
-    !editMode &&
-    !!conversation?.isGenerating &&
-    !awaitsTool &&
-    !conversation?.pendingElicitation;
+    !!onSteer && !editMode && isGenerating && !awaitsTool && !conversation?.pendingElicitation;
   const pendingSteers = conversation?.pendingSteers ?? [];
   // A live voice call in this conversation: typed messages go to the call.
   const voiceCall = useOptionalVoiceCall();

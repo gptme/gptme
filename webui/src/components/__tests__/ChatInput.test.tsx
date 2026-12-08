@@ -21,7 +21,7 @@ let mockBaseUrl = 'http://localhost:5700';
 type MockChatConfig = { chat: { model?: string; reasoning_effort?: string } } | null | undefined;
 const mockConversation$ = observable<{
   isGenerating: boolean;
-  executingTool: null;
+  executingTool: { toolId: string; tooluse: { tool: string } } | null;
   chatConfig: MockChatConfig;
   pendingModel?: string;
   pendingElicitation?: PendingElicitation | null;
@@ -397,6 +397,39 @@ describe('ChatInput', () => {
         )
       );
       expect(screen.queryByText(/^Queued:/)).not.toBeInTheDocument();
+    });
+
+    it('steers while a manually approved tool executes without the generating flag', async () => {
+      const onSteer = jest.fn().mockResolvedValue(true);
+      renderBusy(onSteer);
+      act(() => {
+        mockConversation$.isGenerating.set(false);
+        mockConversation$.executingTool.set({ toolId: 'approved', tooluse: { tool: 'shell' } });
+      });
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'change direction' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      await waitFor(() => expect(onSteer).toHaveBeenCalledWith('change direction'));
+    });
+
+    it('flushes a late rejected steer after returning to its original conversation', async () => {
+      let settle!: (accepted: boolean) => void;
+      const onSteer = jest.fn(() => new Promise<boolean>((resolve) => (settle = resolve)));
+      const onSend = jest.fn().mockResolvedValue(undefined);
+      mockConversation$.isGenerating.set(true);
+      const props = { onSteer, onSend, autoFocus$: observable(false) };
+      const view = render(<ChatInput {...props} conversationId="conv-a" />);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'late original' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      view.rerender(<ChatInput {...props} conversationId="conv-b" />);
+      act(() => mockConversation$.isGenerating.set(false));
+      view.rerender(<ChatInput {...props} conversationId="conv-a" />);
+      await act(async () => settle(false));
+      await waitFor(() =>
+        expect(onSend).toHaveBeenCalledWith(
+          'late original',
+          expect.objectContaining({ sendSource: 'queue' })
+        )
+      );
     });
 
     it('submits a pending steer only once while leaving the draft editable', async () => {
