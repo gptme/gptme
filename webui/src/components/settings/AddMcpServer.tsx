@@ -17,6 +17,7 @@ interface PlanInput {
 
 interface Preview {
   name: string;
+  preview_id: string | null;
   plan: {
     kind: 'url' | 'command';
     target: string;
@@ -35,6 +36,7 @@ interface AddMcpServerProps {
   /** Unsaved edits in the editor would overwrite the added server on save. */
   disabled?: boolean;
   onAdded: () => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 /**
@@ -43,7 +45,13 @@ interface AddMcpServerProps {
  * The server shows what will run before anything is written; typed values are
  * stored in credentials.toml on the server, never in config.toml.
  */
-export function AddMcpServer({ baseUrl, authHeader, disabled, onAdded }: AddMcpServerProps) {
+export function AddMcpServer({
+  baseUrl,
+  authHeader,
+  disabled,
+  onAdded,
+  onBusyChange,
+}: AddMcpServerProps) {
   const [source, setSource] = useState<Source>('registry');
   const [target, setTarget] = useState('');
   const [headers, setHeaders] = useState('');
@@ -85,7 +93,7 @@ export function AddMcpServer({ baseUrl, authHeader, disabled, onAdded }: AddMcpS
       : {}),
     ...(name.trim() ? { name: name.trim() } : {}),
     values,
-    ...(confirm ? { confirm: true, enable } : {}),
+    ...(confirm ? { confirm: true, enable, preview_id: preview?.preview_id } : {}),
   });
 
   const showPreview = async () => {
@@ -104,6 +112,7 @@ export function AddMcpServer({ baseUrl, authHeader, disabled, onAdded }: AddMcpS
 
   const add = async () => {
     setBusy(true);
+    onBusyChange?.(true);
     setError(null);
     try {
       const { ok, data } = await post('', request(true));
@@ -136,6 +145,7 @@ export function AddMcpServer({ baseUrl, authHeader, disabled, onAdded }: AddMcpS
       setError(err instanceof Error ? err.message : 'Failed to add the server');
     } finally {
       setBusy(false);
+      onBusyChange?.(false);
     }
   };
 
@@ -152,155 +162,163 @@ export function AddMcpServer({ baseUrl, authHeader, disabled, onAdded }: AddMcpS
           Save or discard your changes below before adding a server.
         </p>
       )}
-      <div className="flex gap-2">
-        <Button
-          type="button"
-          size="sm"
-          variant={source === 'registry' ? 'default' : 'outline'}
-          onClick={() => changeSource('registry')}
-        >
-          From registry
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant={source === 'url' ? 'default' : 'outline'}
-          onClick={() => changeSource('url')}
-        >
-          By URL
-        </Button>
-      </div>
-      <div className="space-y-1">
-        <Label htmlFor="mcp-add-target">
-          {source === 'registry' ? 'Registry ID' : 'Server URL'}
-        </Label>
-        <Input
-          id="mcp-add-target"
-          value={target}
-          placeholder={source === 'registry' ? 'e.g. dev.served/sqlite' : 'https://example.com/mcp'}
-          onChange={(e) => {
-            setTarget(e.target.value);
-            reset();
-          }}
-        />
-        {source === 'registry' && (
-          <p className="text-xs text-muted-foreground">
-            The exact ID, as shown by <code>gptme-util mcp search</code>.
-          </p>
-        )}
-      </div>
-      {source === 'url' && (
+      <fieldset disabled={busy || disabled} className="space-y-3">
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant={source === 'registry' ? 'default' : 'outline'}
+            onClick={() => changeSource('registry')}
+          >
+            From registry
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={source === 'url' ? 'default' : 'outline'}
+            onClick={() => changeSource('url')}
+          >
+            By URL
+          </Button>
+        </div>
         <div className="space-y-1">
-          <Label htmlFor="mcp-add-headers">Headers to ask for (optional)</Label>
+          <Label htmlFor="mcp-add-target">
+            {source === 'registry' ? 'Registry ID' : 'Server URL'}
+          </Label>
           <Input
-            id="mcp-add-headers"
-            value={headers}
-            placeholder="Authorization, X-Api-Key"
+            id="mcp-add-target"
+            value={target}
+            placeholder={
+              source === 'registry' ? 'e.g. dev.served/sqlite' : 'https://example.com/mcp'
+            }
             onChange={(e) => {
-              setHeaders(e.target.value);
+              setTarget(e.target.value);
+              reset();
+            }}
+          />
+          {source === 'registry' && (
+            <p className="text-xs text-muted-foreground">
+              The exact ID, as shown by <code>gptme-util mcp search</code>.
+            </p>
+          )}
+        </div>
+        {source === 'url' && (
+          <div className="space-y-1">
+            <Label htmlFor="mcp-add-headers">Headers to ask for (optional)</Label>
+            <Input
+              id="mcp-add-headers"
+              value={headers}
+              placeholder="Authorization, X-Api-Key"
+              onChange={(e) => {
+                setHeaders(e.target.value);
+                reset();
+              }}
+            />
+          </div>
+        )}
+        <div className="space-y-1">
+          <Label htmlFor="mcp-add-name">Name (optional)</Label>
+          <Input
+            id="mcp-add-name"
+            value={name}
+            placeholder="derived from the ID or URL"
+            onChange={(e) => {
+              setName(e.target.value);
               reset();
             }}
           />
         </div>
-      )}
-      <div className="space-y-1">
-        <Label htmlFor="mcp-add-name">Name (optional)</Label>
-        <Input
-          id="mcp-add-name"
-          value={name}
-          placeholder="derived from the ID or URL"
-          onChange={(e) => {
-            setName(e.target.value);
-            reset();
-          }}
-        />
-      </div>
 
-      {preview && (
-        <div className="space-y-3 rounded-md bg-muted/50 p-3 text-sm">
-          {preview.plan ? (
-            <>
-              <p>
-                {preview.plan.kind === 'url' ? 'Connects to' : 'Runs'}{' '}
-                <code className="break-all">{preview.plan.target}</code> as{' '}
-                <strong>{preview.name}</strong>
-              </p>
-              {[
-                ...Object.entries(preview.plan.headers).map(([k, v]) => `Header: ${k}=${v}`),
-                ...Object.entries(preview.plan.env).map(([k, v]) => `Env: ${k}=${v}`),
-              ].map((line) => (
-                <p key={line} className="text-xs text-muted-foreground">
-                  <code>{line}</code>
+        {preview && (
+          <div className="space-y-3 rounded-md bg-muted/50 p-3 text-sm">
+            {preview.plan ? (
+              <>
+                <p>
+                  {preview.plan.kind === 'url' ? 'Connects to' : 'Runs'}{' '}
+                  <code className="break-all">{preview.plan.target}</code> as{' '}
+                  <strong>{preview.name}</strong>
                 </p>
-              ))}
-            </>
+                {[
+                  ...Object.entries(preview.plan.headers).map(([k, v]) => `Header: ${k}=${v}`),
+                  ...Object.entries(preview.plan.env).map(([k, v]) => `Env: ${k}=${v}`),
+                ].map((line) => (
+                  <p key={line} className="text-xs text-muted-foreground">
+                    <code>{line}</code>
+                  </p>
+                ))}
+              </>
+            ) : (
+              <p>Fill in the URL variables, then continue.</p>
+            )}
+            {preview.warnings.map((warning) => (
+              <p key={warning} className="text-xs text-amber-600">
+                ⚠️ {warning}
+              </p>
+            ))}
+            {preview.inputs.map((input) => (
+              <div key={input.key} className="space-y-1">
+                <Label htmlFor={`mcp-add-input-${input.key}`}>
+                  {input.label}
+                  {!input.required && ' (optional)'}
+                </Label>
+                <Input
+                  id={`mcp-add-input-${input.key}`}
+                  type={input.secret ? 'password' : 'text'}
+                  autoComplete="off"
+                  value={values[input.key] ?? ''}
+                  onChange={(e) => setValues({ ...values, [input.key]: e.target.value })}
+                />
+                {input.description && (
+                  <p className="text-xs text-muted-foreground">{input.description}</p>
+                )}
+              </div>
+            ))}
+            {preview.inputs.some((input) => input.secret) && (
+              <p className="text-xs text-muted-foreground">
+                Secret values are stored in credentials.toml, not in config.toml.
+              </p>
+            )}
+            {preview.enable_needs_confirmation && (
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id="mcp-add-enable"
+                  checked={enable}
+                  onCheckedChange={(checked) => setEnable(checked === true)}
+                />
+                <Label htmlFor="mcp-add-enable" className="font-normal">
+                  MCP is disabled. Enable it globally? Your other servers start too.
+                </Label>
+              </div>
+            )}
+          </div>
+        )}
+
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        <div className="flex gap-2">
+          {preview?.plan ? (
+            <Button type="button" onClick={add} disabled={busy || disabled}>
+              {busy ? 'Adding…' : 'Add and test'}
+            </Button>
           ) : (
-            <p>Fill in the URL variables, then continue.</p>
+            <Button
+              type="button"
+              onClick={showPreview}
+              disabled={busy || disabled || !target.trim()}
+            >
+              {busy ? 'Checking…' : preview ? 'Continue' : 'Preview'}
+            </Button>
           )}
-          {preview.warnings.map((warning) => (
-            <p key={warning} className="text-xs text-amber-600">
-              ⚠️ {warning}
-            </p>
-          ))}
-          {preview.inputs.map((input) => (
-            <div key={input.key} className="space-y-1">
-              <Label htmlFor={`mcp-add-input-${input.key}`}>
-                {input.label}
-                {!input.required && ' (optional)'}
-              </Label>
-              <Input
-                id={`mcp-add-input-${input.key}`}
-                type={input.secret ? 'password' : 'text'}
-                autoComplete="off"
-                value={values[input.key] ?? ''}
-                onChange={(e) => setValues({ ...values, [input.key]: e.target.value })}
-              />
-              {input.description && (
-                <p className="text-xs text-muted-foreground">{input.description}</p>
-              )}
-            </div>
-          ))}
-          {preview.inputs.some((input) => input.secret) && (
-            <p className="text-xs text-muted-foreground">
-              Secret values are stored in credentials.toml, not in config.toml.
-            </p>
-          )}
-          {preview.enable_needs_confirmation && (
-            <div className="flex items-center gap-2">
-              <Checkbox
-                id="mcp-add-enable"
-                checked={enable}
-                onCheckedChange={(checked) => setEnable(checked === true)}
-              />
-              <Label htmlFor="mcp-add-enable" className="font-normal">
-                MCP is disabled. Enable it globally? Your other servers start too.
-              </Label>
-            </div>
+          {preview && (
+            <Button type="button" variant="outline" onClick={reset} disabled={busy}>
+              Cancel
+            </Button>
           )}
         </div>
-      )}
-
-      {error && (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
-        </p>
-      )}
-      <div className="flex gap-2">
-        {preview?.plan ? (
-          <Button type="button" onClick={add} disabled={busy || disabled}>
-            {busy ? 'Adding…' : 'Add and test'}
-          </Button>
-        ) : (
-          <Button type="button" onClick={showPreview} disabled={busy || disabled || !target.trim()}>
-            {busy ? 'Checking…' : preview ? 'Continue' : 'Preview'}
-          </Button>
-        )}
-        {preview && (
-          <Button type="button" variant="outline" onClick={reset} disabled={busy}>
-            Cancel
-          </Button>
-        )}
-      </div>
+      </fieldset>
     </section>
   );
 }

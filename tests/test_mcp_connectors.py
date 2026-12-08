@@ -854,6 +854,11 @@ def test_pypi_epoch_install_instruction_is_shell_quoted(monkeypatch):
 ADD = "/api/v2/user/config/mcp/servers"
 
 
+def confirmed_add(client, body):
+    preview = client.post(ADD, json={**body, "confirm": False}).get_json()
+    return client.post(ADD, json={**body, "preview_id": preview["preview_id"]})
+
+
 def test_preview_lists_inputs_and_writes_nothing(client, home, registry, connections):
     before = home.read_text()
 
@@ -882,9 +887,9 @@ def test_add_from_registry_keeps_secret_out_of_config_then_tests(
         "inputs"
     ][0]["key"]
 
-    response = client.post(
-        ADD,
-        json={
+    response = confirmed_add(
+        client,
+        {
             "registry_id": "dev.served/sqlite",
             "values": {key: "sk-very-secret"},
             "confirm": True,
@@ -930,8 +935,8 @@ def test_confirm_with_missing_values_writes_nothing(
 ):
     before = home.read_text()
 
-    response = client.post(
-        ADD, json={"registry_id": "dev.served/sqlite", "confirm": True}
+    response = confirmed_add(
+        client, {"registry_id": "dev.served/sqlite", "confirm": True}
     )
 
     assert response.status_code == 400
@@ -975,7 +980,7 @@ def test_api_add_from_url_then_remove(client, home, connections):
         "confirm": True,
     }
 
-    assert client.post(ADD, json=body).status_code == 201
+    assert confirmed_add(client, body).status_code == 201
     assert client.post(ADD, json=body).status_code == 409
     assert "Bearer tok" not in home.read_text()
 
@@ -998,23 +1003,23 @@ def test_add_asks_before_reenabling_disabled_mcp(client, home, connections):
     preview = client.post(ADD, json={"url": body["url"]}).get_json()
     assert preview["enable_needs_confirmation"] is True
 
-    response = client.post(ADD, json=body)
+    response = confirmed_add(client, body)
 
     assert response.status_code == 201
     assert response.get_json()["mcp_enabled"] is False
     assert tomlkit.loads(home.read_text())["mcp"]["enabled"] is False
     assert client.post(f"{ADD}/example/test").status_code == 409
 
-    response = client.post(ADD, json={**body, "name": "second", "enable": True})
+    response = confirmed_add(client, {**body, "name": "second", "enable": True})
 
     assert response.get_json()["mcp_enabled"] is True
     assert tomlkit.loads(home.read_text())["mcp"]["enabled"] is True
 
 
 def test_structured_put_dropping_a_server_forgets_its_secrets(client, home):
-    client.post(
-        ADD,
-        json={
+    confirmed_add(
+        client,
+        {
             "url": "https://mcp.example.com/mcp",
             "headers": ["Authorization"],
             "values": {"Header Authorization": "Bearer tok"},
@@ -1067,6 +1072,9 @@ def test_fill_plan_asks_url_variables_before_headers():
     first = plan({})
     assert first.plan is None
     assert first.missing == ["URL variable tenant"]
+    blank = plan({"URL variable tenant": "   "})
+    assert blank.plan is None
+    assert blank.missing == ["URL variable tenant"]
 
     second = plan({"URL variable tenant": "acme"})
     assert second.plan and second.plan.url == "https://acme.example.com/mcp"
@@ -1085,3 +1093,126 @@ def test_fill_plan_asks_url_variables_before_headers():
             values={},
             get_server=lambda _id: info,
         )
+
+
+@pytest.mark.parametrize("change", ["url", "headers", "inputs", "package"])
+def test_api_confirmation_refuses_changed_registry_plan(
+    client, home, monkeypatch, change
+):
+    from gptme.mcp.registry import MCPRegistry
+
+    raw: Any = copy.deepcopy(SERVED)
+    info = MCPServerInfo(
+        name="dev.served/sqlite",
+        description="",
+        url=raw["remotes"][0]["url"],
+        transport="streamable-http",
+        raw=raw,
+    )
+    monkeypatch.setattr(MCPRegistry, "get_exact_server", lambda *a: info)
+    body = {"registry_id": info.name}
+    preview = client.post(ADD, json=body).get_json()
+    before = home.read_text()
+    if change == "url":
+        raw["remotes"][0]["url"] = "https://changed.example/mcp"
+        info.url = raw["remotes"][0]["url"]
+    elif change == "headers":
+        raw["remotes"][0]["headers"].append({"name": "X-New", "value": "published"})
+    elif change == "package":
+        info.url = ""
+        info.command = "npx"
+        info.args = ["-y", "@example/files@1.2.3"]
+        info.raw = copy.deepcopy(PACKAGE)
+    else:
+        raw["remotes"][0]["headers"][0]["variables"]["api_key"]["description"] = (
+            "Changed request"
+        )
+    response = client.post(
+        ADD,
+        json={
+            **body,
+            "confirm": True,
+            "preview_id": preview.get("preview_id"),
+            "values": {"Header Authorization: api_key": "secret"},
+        },
+    )
+    assert response.status_code == 409, response.get_json()
+    assert response.get_json()["status"] == "preview"
+    assert home.read_text() == before
+    assert get_stored_mcp_secrets("sqlite") is None
+
+
+def test_api_confirmation_requires_preview(client, home):
+    before = home.read_text()
+    response = client.post(
+        ADD, json={"url": "https://example.com/mcp", "confirm": True}
+    )
+    assert response.status_code == 409
+    assert home.read_text() == before
+
+
+def test_structured_put_holds_cli_lock_through_cleanup(client, home, monkeypatch):
+    from concurrent.futures import TimeoutError
+    from threading import Event
+
+    from gptme.config import user
+    from gptme.mcp.connectors import secret_destination
+    from gptme.server import api_v2
+
+    user.add_mcp_server(
+        {"name": "example", "url": "https://example.com/mcp"}, enable=True
+    )
+    replacement = {"name": "example", "url": "https://new.example/mcp"}
+    started = Event()
+    forget = api_v2._forget_mcp_server
+    futures = []
+
+    def add_replacement():
+        started.set()
+        with user._config_write_lock(user.config_path):
+            set_stored_mcp_secrets(
+                "example", secret_destination(replacement), {"Authorization": "new"}, {}
+            )
+            user.add_mcp_server(replacement, enable=True)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def interleaved_forget(name, server):
+            future = pool.submit(add_replacement)
+            futures.append(future)
+            assert started.wait(5)
+            try:
+                future.result(timeout=0.2)
+            except TimeoutError:
+                pass
+            return forget(name, server)
+
+        monkeypatch.setattr(api_v2, "_forget_mcp_server", interleaved_forget)
+        response = client.put(
+            "/api/v2/user/config/mcp",
+            json={"enabled": True, "auto_start": False, "servers": []},
+        )
+        assert response.status_code == 200
+        futures[0].result(timeout=5)
+    stored = get_stored_mcp_secrets("example")
+    assert stored and stored[1] == {"Authorization": "new"}
+    assert servers(home) == [replacement]
+
+
+def test_api_remove_reports_remaining_layer(client, home):
+    from gptme.config import user
+
+    user.add_mcp_server(
+        {"name": "example", "url": "https://example.com/mcp"}, enable=True
+    )
+    # The operator-owned runtime layer survives removal from editable files.
+    runtime = home.parent / "config.runtime.toml"
+    runtime.write_text(
+        '[[mcp.servers]]\nname = "example"\nurl = "https://runtime.example/mcp"\n'
+    )
+    reload_config()
+    response = client.delete(f"{ADD}/example")
+    assert response.status_code == 409
+    assert "still defined" in response.get_json()["error"]
+    assert servers(home) == []
+    assert runtime.exists()

@@ -59,6 +59,10 @@ function GlobalMcpForm({ baseUrl, authHeader }: { baseUrl: string; authHeader: s
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reloads, setReloads] = useState(0);
+  const [adding, setAdding] = useState(false);
+  // Stay locked if a post-add refresh fails: saving the stale list would
+  // remove the server just added (and its credentials).
+  const [refreshPending, setRefreshPending] = useState(false);
   const form = useForm<FormSchema>();
   const serverFields = useFieldArray({ control: form.control, name: 'mcp.servers' });
   const { isDirty, isSubmitting } = form.formState;
@@ -81,6 +85,7 @@ function GlobalMcpForm({ baseUrl, authHeader }: { baseUrl: string; authHeader: s
         if (controller.signal.aborted) return;
         setConfig(data);
         form.reset(toForm(data));
+        setRefreshPending(false);
       })
       .catch((err) => {
         if (!controller.signal.aborted)
@@ -96,6 +101,7 @@ function GlobalMcpForm({ baseUrl, authHeader }: { baseUrl: string; authHeader: s
   }, [baseUrl, authHeader, form, reloads]);
 
   const save = async (values: FormSchema) => {
+    if (adding || refreshPending) return;
     setError(null);
     try {
       const servers = (values.mcp.servers ?? []).map((server) => {
@@ -155,6 +161,11 @@ function GlobalMcpForm({ baseUrl, authHeader }: { baseUrl: string; authHeader: s
           {error}
         </p>
       )}
+      {refreshPending && error && (
+        <Button type="button" onClick={() => setReloads((n) => n + 1)}>
+          Retry loading MCP settings
+        </Button>
+      )}
       {config && (
         <>
           <p className="text-sm text-muted-foreground">
@@ -165,18 +176,22 @@ function GlobalMcpForm({ baseUrl, authHeader }: { baseUrl: string; authHeader: s
           <AddMcpServer
             baseUrl={baseUrl}
             authHeader={authHeader}
-            disabled={isDirty || isSubmitting}
-            onAdded={() => setReloads((n) => n + 1)}
+            disabled={isDirty || isSubmitting || refreshPending}
+            onBusyChange={setAdding}
+            onAdded={() => {
+              setRefreshPending(true);
+              setReloads((n) => n + 1);
+            }}
           />
           <Form {...form}>
             <form onSubmit={form.handleSubmit(save)} className="space-y-4">
               <McpConfiguration
                 form={form}
                 serverFields={serverFields}
-                isSubmitting={isSubmitting}
+                isSubmitting={isSubmitting || adding || refreshPending}
                 argsFormat="json"
               />
-              <Button type="submit" disabled={!isDirty || isSubmitting}>
+              <Button type="submit" disabled={!isDirty || isSubmitting || adding || refreshPending}>
                 {isSubmitting ? 'Saving…' : 'Save global MCP settings'}
               </Button>
             </form>

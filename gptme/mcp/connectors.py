@@ -414,6 +414,8 @@ def fill_plan(
     def answer(prompt: Prompt) -> str:
         prompts.append(prompt)
         value = values.get(prompt.label, "")
+        if prompt.label.startswith("URL variable "):
+            value = value.strip()
         if not value and prompt.required:
             missing.append(prompt.label)
         return value

@@ -509,7 +509,9 @@ Other clients can use the API behind it:
   (plus optional ``headers``, ``name``). Without ``confirm: true`` nothing is
   written: the response shows the command or URL and lists ``inputs``. Send the
   answers as ``values`` (keyed by each input's ``key``) with ``confirm: true``
-  to add the server. If MCP was disabled on purpose, it is only enabled with
+  and the preview's ``preview_id`` to add the server. Confirmation returns
+  HTTP 409 with a new preview if the plan changed (including URL variables);
+  review that preview and confirm again with its ID. If MCP was disabled on purpose, it is only enabled with
   ``enable: true`` (the preview reports ``enable_needs_confirmation``).
 - ``POST /api/v2/user/config/mcp/servers/<name>/test`` connects and lists the
   server's tools. It uses only the user config, never a project's servers.

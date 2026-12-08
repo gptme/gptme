@@ -167,3 +167,52 @@ it.each(['broken', '{}', '[1]'])('rejects invalid argument arrays: %s', async (a
   expect(await screen.findByRole('alert')).toHaveTextContent('JSON array of strings');
   expect(mockFetch).toHaveBeenCalledTimes(1);
 });
+
+it('locks the editor throughout add and refresh, including a failed refresh', async () => {
+  let finishAdd!: (value: unknown) => void;
+  let finishRefresh!: (value: unknown) => void;
+  mockFetch
+    .mockResolvedValueOnce(response(config))
+    .mockResolvedValueOnce(
+      response({
+        name: 'new',
+        preview_id: 'reviewed',
+        plan: { kind: 'url', target: 'https://new.example/mcp', headers: {}, env: {} },
+        inputs: [],
+        missing: [],
+        warnings: [],
+        enable_needs_confirmation: false,
+      })
+    )
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishAdd = resolve;
+      })
+    )
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishRefresh = resolve;
+      })
+    );
+  render(<GlobalMcpSettings />);
+  await screen.findByText('/tmp/config.toml');
+  fireEvent.change(screen.getByLabelText('Registry ID'), { target: { value: 'example/new' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  await screen.findByText('https://new.example/mcp');
+  fireEvent.click(screen.getByRole('button', { name: 'Add and test' }));
+  expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).toBeDisabled();
+  await act(async () => finishAdd(response({ status: 'added', name: 'new', mcp_enabled: false })));
+  await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(4));
+  expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).toBeDisabled();
+  await act(async () => finishRefresh(response({ error: 'Refresh unavailable' }, false)));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Refresh unavailable');
+  expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Save global MCP settings' })).toBeDisabled();
+  mockFetch.mockResolvedValueOnce(
+    response({ ...config, servers: [...config.servers, { ...config.servers[0], name: 'new' }] })
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Retry loading MCP settings' }));
+  await waitFor(() =>
+    expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).toBeEnabled()
+  );
+});

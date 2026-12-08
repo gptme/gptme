@@ -4972,7 +4972,12 @@ def api_user_mcp_config_put():
     if not isinstance(req_json, dict):
         return flask.jsonify({"error": "JSON body must be an object"}), 400
 
-    with _config_write_lock:
+    from ..config import user as user_config
+
+    with (
+        _config_write_lock,
+        user_config._config_write_lock(user_config.config_path),
+    ):
         doc, current = _read_user_mcp_config()
 
         # Refuse to overwrite entries the non-strict parser could not represent.
@@ -5069,10 +5074,18 @@ def _mcp_plan_response(filled, name: str) -> dict:
         "mcp_enabled": not enable,
         "enable_needs_confirmation": needs_confirmation,
         "plan": None,
+        "preview_id": None,
         "warnings": [],
     }
     plan = filled.plan
     if plan is not None:
+        # Bind confirmation to the entire plan, including input templates and
+        # prompts, not just its display target. Typed secret answers are not in
+        # the plan and never returned. URL variables change the plan and need a
+        # fresh preview before confirmation.
+        response["preview_id"] = hashlib.sha256(
+            json.dumps(asdict(plan), sort_keys=True).encode()
+        ).hexdigest()
         server = MCPServerConfig(**plan.config_entry())
         response["plan"] = {
             "kind": "url" if server.is_http else "command",
@@ -5178,6 +5191,11 @@ def api_user_mcp_server_add():
     preview = _mcp_plan_response(filled, name)
     if body.get("confirm") is not True:
         return flask.jsonify(preview)
+    if filled.plan is not None and body.get("preview_id") != preview["preview_id"]:
+        preview["error"] = (
+            "The plan changed or was not previewed; review it and confirm again"
+        )
+        return flask.jsonify(preview), 409
     if filled.plan is None or filled.missing:
         preview["error"] = "Some required values are missing"
         return flask.jsonify(preview), 400
@@ -5248,6 +5266,13 @@ def api_user_mcp_server_remove(name: str):
         )
         changed = remove_mcp_server(name)
         forgot = _forget_mcp_server(name, server if changed else None)
+        remaining = load_user_config().mcp
+        if remaining and any(s.name == name for s in remaining.servers):
+            return flask.jsonify(
+                {
+                    "error": f"{name!r} is still defined in another user config layer; remove it there"
+                }
+            ), 409
     if not changed and not forgot:
         return flask.jsonify(
             {"error": f"No server named {name!r} in your user config"}
