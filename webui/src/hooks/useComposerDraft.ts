@@ -126,7 +126,7 @@ export function useComposerDraft(
   currentDraft.current = current;
   useEffect(() => {
     const onDelivered = (event: Event) => {
-      const { key, submitted, revision, author } = (
+      const { key, revision, author } = (
         event as CustomEvent<{
           key: string;
           submitted: string;
@@ -138,7 +138,7 @@ export function useComposerDraft(
       const sameDraft =
         sibling.revision === revision ||
         (author !== null && sibling.author === author && sibling.revision < revision);
-      if (sibling.owner === key && sibling.text && (!sameDraft || sibling.text !== submitted)) {
+      if (sibling.owner === key && sibling.text && !sameDraft) {
         // Independently edited panes own separate drafts, even with identical text.
         // Retain a surviving draft in storage and invalidate the sender's removal effect.
         localStorage.setItem(key, sibling.text);
@@ -148,7 +148,8 @@ export function useComposerDraft(
         revisions.set(key, savedRevision);
         persisted.current = { key, text: sibling.text, revision: savedRevision };
       }
-      if (sibling.owner === key && sibling.text === submitted && sameDraft) {
+      if (sibling.owner === key && sameDraft) {
+        // Unedited loaded copies are superseded even if the author changed the text.
         // A second delivery can arrive before React commits this batched update.
         const cleared = { ...sibling, text: '' };
         currentDraft.current = cleared;

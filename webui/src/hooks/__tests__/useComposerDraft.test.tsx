@@ -188,7 +188,7 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem('three-panes')).toBe('original');
   });
 
-  it('preserves a replacement loaded from a newer identical edit by the sender', () => {
+  it('rejects a stale sender callback before dispatching delivery after newer edits', () => {
     const sender = renderHook(() => useComposerDraft('newer-loaded-edit'));
     act(() => sender.result.current[1]('original'));
     const clearSubmitted = sender.result.current[2];
@@ -197,10 +197,58 @@ describe('delivered composer drafts', () => {
     sender.unmount();
     const replacement = renderHook(() => useComposerDraft('newer-loaded-edit'));
 
-    act(() => expect(clearSubmitted('original')).toBe(false));
+    const onDelivered = jest.fn();
+    window.addEventListener('gptme-draft-delivered', onDelivered);
+    try {
+      act(() => expect(clearSubmitted('original')).toBe(false));
+      expect(onDelivered).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('gptme-draft-delivered', onDelivered);
+    }
 
     expect(replacement.result.current[0]).toBe('original');
     expect(localStorage.getItem('newer-loaded-edit')).toBe('original');
+  });
+
+  it('clears a superseded loaded sibling even when the delivered text differs', () => {
+    const sender = renderHook(() => useComposerDraft('superseded-loaded-sibling'));
+    act(() => sender.result.current[1]('original'));
+    const sibling = renderHook(() => useComposerDraft('superseded-loaded-sibling'));
+    act(() => sender.result.current[1]('foo'));
+
+    act(() => expect(sender.result.current[2]('foo')).toBe(true));
+    act(() => sender.result.current[1](''));
+
+    expect(sibling.result.current[0]).toBe('');
+    expect(localStorage.getItem('superseded-loaded-sibling')).toBeNull();
+    sibling.unmount();
+    const replacement = renderHook(() => useComposerDraft('superseded-loaded-sibling'));
+    expect(replacement.result.current[0]).toBe('');
+  });
+
+  it('preserves a remounted newer identical edit when a loaded pane delivers an older revision', () => {
+    const author = renderHook(() => useComposerDraft('remounted-newer-edit'));
+    act(() => author.result.current[1]('original'));
+    const loaded = renderHook(() => useComposerDraft('remounted-newer-edit'));
+    const clearSubmitted = loaded.result.current[2];
+    act(() => author.result.current[1]('different'));
+    act(() => author.result.current[1]('original'));
+    author.unmount();
+    const replacement = renderHook(() => useComposerDraft('remounted-newer-edit'));
+
+    const onDelivered = jest.fn();
+    window.addEventListener('gptme-draft-delivered', onDelivered);
+    try {
+      act(() => expect(clearSubmitted('original')).toBe(true));
+      expect(onDelivered).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('gptme-draft-delivered', onDelivered);
+    }
+    act(() => loaded.result.current[1](''));
+
+    expect(loaded.result.current[0]).toBe('');
+    expect(replacement.result.current[0]).toBe('original');
+    expect(localStorage.getItem('remounted-newer-edit')).toBe('original');
   });
 
   it('preserves a newer author edit when a loaded pane delivers an older revision', () => {
