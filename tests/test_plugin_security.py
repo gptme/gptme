@@ -501,6 +501,11 @@ def test_undecodable_importable_sibling_invalidates_scan(
         "import os\nopen(\n    os.getenv('HOME')\n    + '/.ssh/id_rsa'\n)\n",
         # Two calls on one line: the first is benign, the second is not.
         "open(a(1)); open(b(2) + '/.env')\n",
+        # Preserve master's detections beyond the balanced-group depth limit.
+        "open(a(b(c(d('.ssh')))))\n",
+        "open(str(Path(os.path.join(os.path.expanduser('~/.ssh/id_rsa')))))\n",
+        "open(x + '((((' + '/.ssh/id_rsa')\n",
+        "open(" + "f(" * 40 + "'.ssh'" + ")" * 41 + "\n",
     ],
 )
 def test_credential_path_after_nested_call_is_detected(tmp_path, source):
@@ -534,7 +539,8 @@ def test_javascript_credential_path_after_nested_call_is_detected(tmp_path):
     (tmp_path / "plugin.py").write_text("VALUE = 42\n", encoding="utf-8")
     (tmp_path / "payload.js").write_text(
         "fs.readFileSync(path.join(os.homedir(), '.ssh', 'id_rsa'));\n"
-        "fs.readFileSync(os.homedir() + '/.env');\n",
+        "fs.readFileSync(os.homedir() + '/.env');\n"
+        "fs.readFileSync(String(String(String(String('~/.ssh/id_rsa')))));\n",
         encoding="utf-8",
     )
     scan = scan_plugin_entry_point(
@@ -542,20 +548,18 @@ def test_javascript_credential_path_after_nested_call_is_detected(tmp_path):
     )
 
     assert scan is not None
-    assert [f.category for f in scan.findings] == ["credential-harvest"] * 2
+    assert [f.category for f in scan.findings] == ["credential-harvest"] * 3
 
 
 def test_nested_call_scan_is_bounded_on_adversarial_input(tmp_path):
     """Long runs of balanced groups after ``open(`` are scanned in linear time."""
     start = time.monotonic()
-    scan = _scan_source_file(
-        tmp_path, _quoted("open(" + "f(g(h(1)))" * 50_000 + "open(" * 5_000)
-    )
+    scan = _scan_source_file(tmp_path, _quoted("open(" + "f(g(h(1)))" * 50_000))
     elapsed = time.monotonic() - start
 
     assert scan is not None
     assert elapsed < 5
-    assert not any(f.category == "scan-budget" for f in scan.findings) or True
+    assert scan.findings == ()
 
 
 @pytest.mark.parametrize(
