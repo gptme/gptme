@@ -71,12 +71,14 @@ describe('useConversation', () => {
         onToolState?: (state: {
           generating: boolean;
           pendingTools: ToolConfirmResult['pendingTools'];
+          executingTools?: string[];
         }) => void;
         onReconnectState?: (state: {
           generating: boolean;
           latestUserTimestamp?: string;
           reconnectAttempt?: number;
           resumed?: boolean;
+          executingTools?: string[];
           pendingTools: {
             tool_id: string;
             tooluse: { tool: string; content: string };
@@ -96,6 +98,7 @@ describe('useConversation', () => {
           approvalSource?: 'turn' | 'session_policy' | null
         ) => void;
         onToolExecuting?: (id: string) => void;
+        onToolOutput?: (id: string, output: string) => void;
         onElicitPending?: (elicitation: PendingElicitation) => void;
         onInterrupted?: () => void;
         onToolComplete?: (id: string, duration: number, success: boolean) => void;
@@ -1099,6 +1102,123 @@ describe('useConversation', () => {
     warn.mockRestore();
   });
 
+  describe('reconnect snapshot with executing tools', () => {
+    const autoTool = (tool_id: string) => ({
+      tool_id,
+      tooluse: { tool: 'shell', content: tool_id },
+      auto_confirm: true,
+    });
+
+    it.each([undefined, false, true])(
+      'keeps a running tool when an overlapping sibling finishes first with resumed=%s (#5764)',
+      async (resumed) => {
+        renderHook(() => useConversation('chat-placeholder'));
+        await waitFor(() => expect(eventHandlers).toBeDefined());
+        const conv$ = conversations$.get('chat-placeholder')!;
+        act(() => {
+          eventHandlers!.onToolPending!('a', { tool: 'shell', content: 'a' }, false);
+          eventHandlers!.onToolExecuting!('a');
+          eventHandlers!.onReconnectState!({
+            generating: true,
+            pendingTools: [autoTool('b')],
+            executingTools: ['a'],
+            resumed,
+          });
+          eventHandlers!.onToolExecuting!('b');
+        });
+        expect(conv$.executingTool.get()?.id).toBe('a');
+        act(() => {
+          eventHandlers!.onToolOutput!('a', 'still going');
+          eventHandlers!.onToolComplete!('b', 5, true);
+        });
+        // B finishing must not clear A's card, and A's own completion is accepted.
+        expect(conv$.executingTool.get()?.id).toBe('a');
+        act(() => eventHandlers!.onToolComplete!('a', 20, true));
+        expect(conv$.executingTool.get()).toBeNull();
+      }
+    );
+
+    it('retires a card whose tool finished while offline (explicit empty set)', async () => {
+      renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      const conv$ = conversations$.get('chat-placeholder')!;
+      act(() => {
+        eventHandlers!.onToolPending!('a', { tool: 'shell', content: 'a' }, true);
+        eventHandlers!.onToolExecuting!('a');
+      });
+      expect(conv$.executingTool.get()?.id).toBe('a');
+      act(() =>
+        eventHandlers!.onReconnectState!({
+          generating: false,
+          pendingTools: [],
+          executingTools: [],
+        })
+      );
+      expect(conv$.executingTool.get()).toBeNull();
+    });
+
+    it('does not invent a card for an executing tool it never saw', async () => {
+      renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      const conv$ = conversations$.get('chat-placeholder')!;
+      act(() =>
+        eventHandlers!.onReconnectState!({
+          generating: true,
+          pendingTools: [],
+          executingTools: ['unseen'],
+        })
+      );
+      expect(conv$.executingTool.get()).toBeNull();
+    });
+
+    it('lets replayed execution and completion settle against the snapshot', async () => {
+      renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      const conv$ = conversations$.get('chat-placeholder')!;
+      act(() => {
+        eventHandlers!.onToolPending!('a', { tool: 'shell', content: 'a' }, true);
+        eventHandlers!.onToolPending!('b', { tool: 'shell', content: 'b' }, true);
+        // Replay precedes the snapshot: a is replayed as started, then b.
+        eventHandlers!.onToolExecuting!('a');
+        eventHandlers!.onToolExecuting!('b');
+        eventHandlers!.onReconnectState!({
+          generating: true,
+          pendingTools: [],
+          executingTools: ['a'],
+        });
+      });
+      // b was never shown over a, and the snapshot confirms a is still running.
+      expect(conv$.executingTool.get()?.id).toBe('a');
+    });
+
+    it('reconciles from a tool_state snapshot too', async () => {
+      renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      const conv$ = conversations$.get('chat-placeholder')!;
+      act(() => {
+        eventHandlers!.onToolPending!('a', { tool: 'shell', content: 'a' }, true);
+        eventHandlers!.onToolExecuting!('a');
+        eventHandlers!.onToolState!({ generating: true, pendingTools: [], executingTools: ['a'] });
+      });
+      expect(conv$.executingTool.get()?.id).toBe('a');
+      act(() =>
+        eventHandlers!.onToolState!({ generating: false, pendingTools: [], executingTools: [] })
+      );
+      expect(conv$.executingTool.get()).toBeNull();
+    });
+
+    it('leaves the card alone when a tool_state snapshot omits the field', async () => {
+      renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      const conv$ = conversations$.get('chat-placeholder')!;
+      act(() => {
+        eventHandlers!.onToolPending!('a', { tool: 'shell', content: 'a' }, true);
+        eventHandlers!.onToolExecuting!('a');
+        eventHandlers!.onToolState!({ generating: true, pendingTools: [] });
+      });
+      expect(conv$.executingTool.get()?.id).toBe('a');
+    });
+  });
   it('keeps a running tool when an announced sibling starts', async () => {
     renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());

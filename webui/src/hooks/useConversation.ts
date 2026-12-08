@@ -60,6 +60,17 @@ const MAX_CONNECTED_CONVERSATIONS = 3;
 // reservation (409) after the message is persisted.
 const STEP_409_BACKOFF_MS = [250, 500, 1000, 2000];
 
+// Reconcile the visible execution card with an authoritative executing-ID list.
+// Retain the card when its tool is still running; retire it when the tool
+// finished while we were away. An id with no visible card is left unavailable
+// (no tool name can be derived from an ID alone).
+const reconcileExecutingTool = (conversationId: string, executingTools: string[]) => {
+  const visible = conversations$.get(conversationId)?.executingTool.peek();
+  if (visible && !executingTools.includes(visible.id)) {
+    setExecutingTool(conversationId, null, null);
+  }
+};
+
 const toAnnouncedTool = (tool: ToolConfirmResult['pendingTools'][number]) => ({
   id: tool.tool_id,
   tooluse: tool.tooluse,
@@ -78,8 +89,10 @@ export function useConversation(conversationId: string, serverId?: string) {
   const topP = use$(() => conversation$?.topP.get());
 
   const messageJustCompleted = useRef(false);
-  // The snapshot has no executing-tool identity. Keep its card until new
-  // execution arrives, then replace it: completion may have been lost offline.
+  // Only for servers whose snapshot omits `executing_tools` (no executing-tool
+  // identity): keep the card until new execution arrives, then replace it, since
+  // completion may have been lost offline. Snapshots that list the executing
+  // IDs reconcile exactly, so this stays false for them.
   const reconcileExecutionRef = useRef(false);
   // Auto-confirmed siblings that started while another tool held the single
   // execution slot. Their completion still updates the completion badge.
@@ -978,6 +991,8 @@ export function useConversation(conversationId: string, serverId?: string) {
             },
             onToolState: (state) => {
               if (stopUnsettledRef.current) return;
+              if (state.executingTools)
+                reconcileExecutingTool(conversationId, state.executingTools);
               setPendingTool(conversationId, null, null);
               setAnnouncedTools(conversationId, state.pendingTools.map(toAnnouncedTool));
               const next = state.pendingTools.find((tool) => !tool.auto_confirm);
@@ -988,9 +1003,12 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onReconnectState: (state) => {
-              // Successful replay already reconciled execution events. Only a
-              // missed replay (or an older server) can leave a stale card.
-              reconcileExecutionRef.current = state.resumed !== true;
+              // An explicit list lets the snapshot decide exactly. Without one,
+              // successful replay already reconciled execution; only a missed
+              // replay can leave a stale card for the next execution to replace.
+              reconcileExecutionRef.current = !state.executingTools && state.resumed !== true;
+              if (state.executingTools)
+                reconcileExecutingTool(conversationId, state.executingTools);
               const recovery = conversation$?.disconnectedGenerationPrompt.peek();
               const log = conversation$?.data.log.peek() ?? [];
               // Timestamp-only identity cannot distinguish colliding prompts.

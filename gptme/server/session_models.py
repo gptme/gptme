@@ -544,6 +544,22 @@ class SessionManager:
         )
 
     @classmethod
+    def conversation_executing_tool_ids(cls, conversation_id: str) -> list[str]:
+        """Return the IDs of every tool the conversation is actively executing.
+
+        Spans all sessions: a reconnecting viewer sits on a different session
+        than the one running the tool. Revoked tools are left out, because an
+        interrupt already answered their call. Caller holds
+        ``conversation_lock``; the result is sorted for a stable payload.
+        """
+        return sorted(
+            tool_id
+            for session in cls.get_sessions_for_conversation(conversation_id)
+            for tool_id in list(session._executing_tools)
+            if tool_id not in session._revoked_tools
+        )
+
+    @classmethod
     def conversation_executing_current_tools(cls, conversation_id: str) -> bool:
         """Return whether a tool that can still start a reply is executing.
 

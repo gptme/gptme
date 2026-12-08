@@ -335,6 +335,11 @@ def api_conversation_events(conversation_id: str):
                         for te in list(owner.pending_tools.values())
                         if te.status == ToolStatus.PENDING
                     ],
+                    # Which tools are running right now, so a viewer can tell a
+                    # completion it missed from a sibling that is still going.
+                    "executing_tools": SessionManager.conversation_executing_tool_ids(
+                        conversation_id
+                    ),
                     # elicit_pending is emitted once; replay unanswered ones.
                     "pending_elicitations": list_pending_elicitations(conversation_id),
                 }
@@ -434,6 +439,9 @@ def _publish_tool_state(conversation_id: str) -> None:
                     and not tool.auto_confirm
                     and tool.tool_id not in owner.handled_tools
                 ],
+                "executing_tools": SessionManager.conversation_executing_tool_ids(
+                    conversation_id
+                ),
             },
         )
 
