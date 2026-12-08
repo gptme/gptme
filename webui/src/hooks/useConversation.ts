@@ -292,11 +292,15 @@ export function useConversation(conversationId: string, serverId?: string) {
             const data = await api.getConversation(conversationId, { limit: 50 });
             if (cancelled) return;
 
+            // Paint history as soon as it arrives; optional model/config loading
+            // must not add another network round trip to the visible transcript.
+            updateConversationData(conversationId, data);
+            updateConversation(conversationId, { loadError: null });
+
             // Also load the chat config
             try {
               const chatConfig = await api.getChatConfig(conversationId);
               if (cancelled) return;
-              updateConversationData(conversationId, data);
               updateConversation(conversationId, { chatConfig, loadError: null });
             } catch (error) {
               if (cancelled) return;
@@ -304,10 +308,9 @@ export function useConversation(conversationId: string, serverId?: string) {
                 `[useConversation] Failed to load chat config for ${conversationId}:`,
                 error
               );
-              // Still update with conversation data even if config fails.
+              // History is already visible even if config fails.
               // Set chatConfig: null (not undefined) so the model selector skeleton
               // clears — null means "fetch attempted, no config", not "still loading".
-              updateConversationData(conversationId, data);
               updateConversation(conversationId, { chatConfig: null, loadError: null });
             }
           } catch (error) {

@@ -1844,6 +1844,39 @@ describe('useConversation', () => {
     30000
   );
 
+  it('publishes loaded messages while optional chat config is still pending', async () => {
+    const data = {
+      id: 'chat-loading',
+      name: 'Synthetic history',
+      log: [
+        {
+          role: 'assistant',
+          content: 'Synthetic visible history',
+          timestamp: '2026-12-08T00:00:00Z',
+        },
+      ],
+      logfile: 'chat-loading',
+      branches: {},
+      workspace: '.',
+    };
+    (primaryClient.getConversation as jest.Mock).mockResolvedValue(data);
+    let resolveConfig!: (value: null) => void;
+    getChatConfig.mockReturnValueOnce(
+      new Promise<null>((resolve) => {
+        resolveConfig = resolve;
+      })
+    );
+    renderHook(() => useConversation('chat-loading'));
+    await waitFor(() => expect(getChatConfig).toHaveBeenCalledWith('chat-loading'));
+    const publishedBeforeConfig = conversations$
+      .get('chat-loading')
+      ?.data.log.peek()
+      ?.some((message) => message.content === 'Synthetic visible history');
+    await act(async () => resolveConfig(null));
+    expect(publishedBeforeConfig).toBe(true);
+    expect(conversations$.get('chat-loading')?.chatConfig.peek()).toBeNull();
+  });
+
   it('does not apply chat config after switching conversations', async () => {
     let resolveChatConfig: (value: null) => void = () => {};
     getChatConfig.mockReturnValueOnce(
