@@ -20,9 +20,13 @@ confirmations only, so none of them can answer it. Where no person can be
 asked (a non-interactive run without a terminal), nothing is sent.
 
 **What is sent.** Only what the agent wrote in the report fields, after secret
-redaction and length limits, plus environment metadata: gptme version, OS,
-Python version, model, ``GPTME_INSTANCE_ID`` when set, and the conversation id.
-Never the conversation transcript, file contents or credentials.
+redaction and length limits, plus environment metadata. The PostHog payload
+includes the gptme version, OS, model, instance id and conversation id when
+available. The GitHub draft includes the gptme and Python versions, OS and
+model. The conversation transcript, file contents and credentials stay local.
+PostHog receives the connection IP address. Feedback events disable GeoIP
+enrichment. Whether the IP is stored with the event depends on the destination
+project's IP data capture setting.
 
 **Where it goes:**
 
@@ -38,7 +42,7 @@ Never the conversation transcript, file contents or credentials.
 Either way a local copy is appended to ``feedback-reports.jsonl`` in the gptme
 data directory.
 
-Rate limits: one report per agent turn, and one offer per distinct issue
+Rate limits: one report per generation step, and one offer per distinct issue
 (by title) per conversation, whether the user accepted or declined.
 """
 
@@ -94,7 +98,7 @@ HTTP_TIMEOUT_S = 10
 
 # Shared across the separate request contexts used for web tool approvals.
 # STEP_PRE clears the conversation's slot before its next generation step.
-_turn_offered: OrderedDict[str, None] = OrderedDict()
+_step_offered: OrderedDict[str, None] = OrderedDict()
 _limit_lock = Lock()
 
 # Issues already offered per conversation: conversation id -> normalized titles.
@@ -278,6 +282,7 @@ class PostHogSink:
             "model": report.environment.get("model"),
             # The sender is an install, not a person: never create a profile.
             "$process_person_profile": False,
+            "$geoip_disable": True,
         }
         return {
             "api_key": self.key,
@@ -293,8 +298,14 @@ class PostHogSink:
     def send(self, payload: dict) -> None:
         import requests
 
-        response = requests.post(self.url, json=payload, timeout=HTTP_TIMEOUT_S)
-        response.raise_for_status()
+        response = requests.post(
+            self.url, json=payload, timeout=HTTP_TIMEOUT_S, allow_redirects=False
+        )
+        if not 200 <= response.status_code < 300:
+            raise requests.HTTPError(
+                f"Feedback endpoint returned HTTP {response.status_code}",
+                response=response,
+            )
 
 
 def _posthog_sink() -> tuple[PostHogSink | None, str | None]:
@@ -463,8 +474,8 @@ def execute_feedback(
     # worker threads inherit different Contexts from different HTTP requests.
     conversation = report.conversation_id or ""
     with _limit_lock:
-        if conversation in _turn_offered:
-            problem = "rate limit — one report per turn; nothing sent."
+        if conversation in _step_offered:
+            problem = "rate limit — one report per generation step; nothing sent."
         elif fields.get("retry", "").strip().lower() != "true" and _already_offered(
             report.conversation_id, report.title
         ):
@@ -475,9 +486,9 @@ def execute_feedback(
             )
         else:
             problem = None
-            _turn_offered[conversation] = None
-            while len(_turn_offered) > _MAX_TRACKED_CONVERSATIONS:
-                _turn_offered.popitem(last=False)
+            _step_offered[conversation] = None
+            while len(_step_offered) > _MAX_TRACKED_CONVERSATIONS:
+                _step_offered.popitem(last=False)
             _mark_offered(report.conversation_id, report.title)
     if problem:
         yield Message("system", f"feedback: {problem}")
@@ -499,7 +510,12 @@ def execute_feedback(
         return
 
     payload = sink.payload(report)
-    preview = f"POST {sink.url}\n\n{json.dumps(payload, indent=2, ensure_ascii=False)}"
+    preview = (
+        f"POST {sink.url}\n"
+        "PostHog receives the connection IP address. GeoIP enrichment is disabled. "
+        "Whether the IP is stored with the event depends on the project settings.\n\n"
+        f"{json.dumps(payload, indent=2, ensure_ascii=False)}"
+    )
 
     approved = ask_user_approval(preview)
     if approved is None:
@@ -541,12 +557,12 @@ def execute_feedback(
 
 
 def _reset_feedback_limit(manager: LogManager) -> Generator[Message, None, None]:
-    """Reset the per-turn rate limit before each generation step."""
+    """Release the conversation's feedback slot before its next generation step."""
     conversation = (
         Path(manager.logdir).name if manager and manager.logdir else _conversation_id()
     )
     with _limit_lock:
-        _turn_offered.pop(conversation or "", None)
+        _step_offered.pop(conversation or "", None)
     yield from ()
 
 
