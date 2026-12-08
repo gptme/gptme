@@ -281,7 +281,7 @@ export function groupMemberIndices(
   roles: Iterable<[number, StepRole]> | Record<number, StepRole>
 ): Record<number, number[]> {
   const entries: [number, StepRole][] =
-    Array.isArray(roles) || roles instanceof Map
+    Symbol.iterator in roles
       ? Array.from(roles as Iterable<[number, StepRole]>)
       : Object.entries(roles).map(([k, v]) => [Number(k), v]);
   const groups: Record<number, number[]> = {};

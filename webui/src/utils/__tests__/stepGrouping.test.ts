@@ -558,4 +558,12 @@ describe('groupMemberIndices', () => {
     const record = Object.fromEntries(roles);
     expect(groupMemberIndices(record)).toEqual(groupMemberIndices(roles));
   });
+
+  it('accepts iterators as declared by its iterable input type', () => {
+    const roles = buildStepRoles(
+      [msg('user', 'go'), msg('assistant', 'a'), msg('system', 'Saved x'), msg('assistant', 'b')],
+      () => false
+    );
+    expect(groupMemberIndices(roles.entries())).toEqual({ 1: [1, 2] });
+  });
 });
