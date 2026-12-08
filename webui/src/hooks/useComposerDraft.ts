@@ -16,10 +16,17 @@ const revisions = new Map<string, number>();
 const storedRevisions = new Map<string, number>();
 // Bind in-window provenance to the value actually written, not another tab's edit.
 const storedTexts = new Map<string, string>();
-// Each immutable draft revision has its own identity, shared by loaded copies.
-const storedIdentities = new Map<string, symbol>();
-// Exact revision identities distinguish forks, including edits from the same pane.
-const storedAncestors = new Map<string, ReadonlySet<symbol>>();
+// Immutable revision nodes share history without copying it on every keystroke.
+// Object identity distinguishes exact revisions, including forks from the same pane.
+type DraftRevision = { readonly parent: DraftRevision | null };
+const storedIdentities = new Map<string, DraftRevision>();
+
+function includesRevision(current: DraftRevision, candidate: DraftRevision): boolean {
+  for (let revision: DraftRevision | null = current; revision; revision = revision.parent) {
+    if (revision === candidate) return true;
+  }
+  return false;
+}
 const deliveredEvent = 'gptme-draft-delivered';
 
 /**
@@ -38,17 +45,13 @@ type DraftState = {
   memoryIdentity: string;
   text: string;
   revision: number;
-  identity: symbol;
-  ancestors: ReadonlySet<symbol>;
+  identity: DraftRevision;
 };
 
 function loadDraft(storageKey: string | null, memoryIdentity: string): DraftState {
   const text = readDraft(storageKey);
   const known = storageKey !== null && storedTexts.get(storageKey) === text;
-  const identity = (known && storedIdentities.get(storageKey)) || Symbol('loaded-draft-revision');
-  const ancestors = known
-    ? (storedAncestors.get(storageKey) ?? new Set<symbol>())
-    : new Set<symbol>();
+  const identity = (known && storedIdentities.get(storageKey)) || { parent: null };
   if (storageKey !== null && !known) {
     // Cache the observed storage value's identity before effects: sibling mounts
     // in the same commit must load the same revision. This does not write storage.
@@ -56,7 +59,6 @@ function loadDraft(storageKey: string | null, memoryIdentity: string): DraftStat
     storedTexts.set(storageKey, text);
     storedIdentities.set(storageKey, identity);
     storedRevisions.set(storageKey, 0);
-    storedAncestors.set(storageKey, ancestors);
   }
   return {
     key: storageKey,
@@ -65,7 +67,6 @@ function loadDraft(storageKey: string | null, memoryIdentity: string): DraftStat
     text,
     revision: known ? (storedRevisions.get(storageKey) ?? 0) : 0,
     identity,
-    ancestors,
   };
 }
 
@@ -85,8 +86,7 @@ function nextDraft(
           memoryIdentity,
           text: '',
           revision: 0,
-          identity: Symbol('empty-draft-revision'),
-          ancestors: new Set(),
+          identity: { parent: null },
         };
   }
   if (prev.owner === storageKey) {
@@ -134,7 +134,6 @@ export function useComposerDraft(
       storedRevisions.set(draft.key, draft.revision);
       storedTexts.set(draft.key, draft.text);
       storedIdentities.set(draft.key, draft.identity);
-      storedAncestors.set(draft.key, draft.ancestors);
     } else if (
       persisted.current.key === draft.key &&
       (revisions.get(draft.key) ?? 0) === persisted.current.revision &&
@@ -154,16 +153,15 @@ export function useComposerDraft(
   currentDraft.current = current;
   useEffect(() => {
     const onDelivered = (event: Event) => {
-      const { key, identity, ancestors } = (
+      const { key, identity } = (
         event as CustomEvent<{
           key: string;
           submitted: string;
-          identity: symbol;
-          ancestors: ReadonlySet<symbol>;
+          identity: DraftRevision;
         }>
       ).detail;
       const sibling = currentDraft.current;
-      const sameDraft = sibling.identity === identity || ancestors.has(sibling.identity);
+      const sameDraft = includesRevision(identity, sibling.identity);
       if (sibling.owner === key && sibling.text && !sameDraft) {
         // Independently edited panes own separate drafts, even with identical text.
         // Retain a surviving draft in storage and invalidate the sender's removal effect.
@@ -171,7 +169,7 @@ export function useComposerDraft(
         storedRevisions.set(key, sibling.revision);
         storedTexts.set(key, sibling.text);
         storedIdentities.set(key, sibling.identity);
-        storedAncestors.set(key, sibling.ancestors);
+
         const savedRevision = (revisions.get(key) ?? 0) + 1;
         revisions.set(key, savedRevision);
         persisted.current = { key, text: sibling.text, revision: savedRevision };
@@ -211,13 +209,12 @@ export function useComposerDraft(
           persisted.current.revision = previousRevision + 1;
         }
       }
-      const identity = Symbol('edited-draft-revision');
       setDraft((prev) => ({
         ...prev,
         text: typeof next === 'function' ? next(prev.text) : next,
         revision: editRevision,
-        identity,
-        ancestors: new Set(prev.ancestors).add(prev.identity),
+        // Empty drafts start a new lineage; delivered history is no longer needed.
+        identity: { parent: prev.text ? prev.identity : null },
       }));
     },
     [revisionKey]
@@ -227,14 +224,18 @@ export function useComposerDraft(
   const localRevision = localRevisions.current.get(revisionKey) ?? 0;
   const clearSubmitted = useCallback(
     (submitted: string) => {
-      if ((localRevisions.current.get(revisionKey) ?? 0) !== localRevision) return false;
+      if (
+        submitted !== current.text ||
+        (localRevisions.current.get(revisionKey) ?? 0) !== localRevision
+      )
+        return false;
       if (!revisionKey) return true;
       // The retained owner also owns submissions made during registry loss.
       // A sibling's edit protects shared storage, but not our unchanged composer.
       const storedIdentity = storedIdentities.get(revisionKey);
       if (
         storedIdentity &&
-        (storedIdentity === current.identity || current.ancestors.has(storedIdentity)) &&
+        includesRevision(current.identity, storedIdentity) &&
         readDraft(revisionKey) === storedTexts.get(revisionKey)
       ) {
         localStorage.removeItem(revisionKey);
@@ -246,13 +247,12 @@ export function useComposerDraft(
             key: revisionKey,
             submitted,
             identity: current.identity,
-            ancestors: current.ancestors,
           },
         })
       );
       return true;
     },
-    [revisionKey, localRevision, current.identity, current.ancestors]
+    [revisionKey, localRevision, current.text, current.identity]
   );
   return [current.text, setText, clearSubmitted];
 }

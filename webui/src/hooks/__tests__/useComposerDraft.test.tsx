@@ -188,6 +188,19 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem('three-panes')).toBe('original');
   });
 
+  it('rejects a current callback invoked with text from a different submission', () => {
+    const key = 'mismatched-submitted-text';
+    const sender = renderHook(() => useComposerDraft(key));
+    act(() => sender.result.current[1]('new idea'));
+    const sibling = renderHook(() => useComposerDraft(key));
+
+    act(() => expect(sender.result.current[2]('original')).toBe(false));
+
+    expect(sender.result.current[0]).toBe('new idea');
+    expect(sibling.result.current[0]).toBe('new idea');
+    expect(localStorage.getItem(key)).toBe('new idea');
+  });
+
   it('rejects a stale sender callback before dispatching delivery after newer edits', () => {
     const sender = renderHook(() => useComposerDraft('newer-loaded-edit'));
     act(() => sender.result.current[1]('original'));
