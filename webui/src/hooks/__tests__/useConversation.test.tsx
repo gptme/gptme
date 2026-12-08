@@ -12,7 +12,7 @@ import {
 } from '@/stores/conversations';
 import { useConversation } from '../useConversation';
 import { HOST_ANALYTICS_EVENT, type HostAnalyticsDetail } from '@/lib/hostAnalytics';
-import { ApiClientError, type ToolConfirmResult } from '@/utils/api';
+import { ApiClient, ApiClientError, type ToolConfirmResult } from '@/utils/api';
 import type { Message } from '@/types/conversation';
 import { request } from 'node:http';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -1876,6 +1876,64 @@ describe('useConversation', () => {
     expect(publishedBeforeConfig).toBe(true);
     expect(conversations$.get('chat-loading')?.chatConfig.peek()).toBeNull();
   });
+
+  it.each(['edit', 'rerun', 'regenerate'])(
+    'preserves visible history when %s is clicked before config permits subscription',
+    async (action) => {
+      const log: Message[] = [
+        { role: 'user', content: 'Original prompt', timestamp: 'prompt' },
+        { role: 'assistant', content: 'Saved reply', timestamp: 'reply' },
+        { role: 'system', content: 'Saved tool output', timestamp: 'output' },
+      ];
+      (primaryClient.getConversation as jest.Mock).mockResolvedValue({
+        id: 'chat-loading',
+        name: 'History',
+        log,
+        logfile: 'chat-loading',
+        branches: {},
+        workspace: '.',
+      });
+      let resolveConfig!: (value: null) => void;
+      getChatConfig.mockReturnValueOnce(
+        new Promise<null>((resolve) => {
+          resolveConfig = resolve;
+        })
+      );
+      // Exercise the real transport preflight rather than a permissive edit mock.
+      const client = new ApiClient('http://127.0.0.1:5700');
+      client.setConnected(true);
+      primaryClient.editMessage = client.editMessage.bind(client);
+      const originalFetch = global.fetch;
+      const fetchMock = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ log: [log[0]], branches: {} }),
+      });
+      global.fetch = fetchMock;
+      const { result } = renderHook(() => useConversation('chat-loading'));
+      try {
+        await waitFor(() => expect(getChatConfig).toHaveBeenCalledWith('chat-loading'));
+        expect(conversations$.get('chat-loading')!.data.log.peek()).toEqual(log);
+        expect(subscribeToEvents).not.toHaveBeenCalled();
+        await act(async () => {
+          if (action === 'edit') await result.current.editMessage(0, 'Revised prompt', true);
+          else if (action === 'rerun') await result.current.rerunFromMessage(1);
+          else await result.current.regenerateMessage(1);
+        });
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(step).not.toHaveBeenCalled();
+        expect(rerunTools).not.toHaveBeenCalled();
+        expect(conversations$.get('chat-loading')!.data.log.peek()).toEqual(log);
+        expect(mockToast).toHaveBeenCalledWith(
+          expect.objectContaining({
+            description: 'Conversation is still connecting — retry when connected',
+          })
+        );
+      } finally {
+        await act(async () => resolveConfig(null));
+        global.fetch = originalFetch;
+      }
+    }
+  );
 
   it('does not apply chat config after switching conversations', async () => {
     let resolveChatConfig: (value: null) => void = () => {};

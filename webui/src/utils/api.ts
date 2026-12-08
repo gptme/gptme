@@ -2635,6 +2635,14 @@ export class ApiClient {
     if (!this.isConnected) {
       throw new ApiClientError('Not connected to API');
     }
+
+    // Truncation precedes Regenerate / edit-and-regenerate / tool reruns. Do
+    // not remove saved replies until their replacement can use a session.
+    // Refuse rather than queue a destructive edit behind a slow handshake:
+    // Stop or a newer user action may supersede it while the stream connects.
+    if (truncate && !this.sessions$.get(logfile).get()) {
+      throw new ApiClientError('Conversation is still connecting — retry when connected', 503);
+    }
     const url = `${this.baseUrl}/api/v2/conversations/${logfile}/messages/${index}${truncate ? '?truncate=1' : ''}`;
     const body: Record<string, unknown> = {};
     if (content !== undefined) body.content = content;
