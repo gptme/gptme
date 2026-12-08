@@ -19,6 +19,7 @@ const config = {
       env: { API_TOKEN: '***' },
       url: 'https://example.com/mcp',
       headers: { Authorization: '***' },
+      transport: 'sse',
     },
   ],
 };
@@ -101,6 +102,7 @@ it('adds servers through the reused form', async () => {
       env: {},
       url: '',
       headers: {},
+      transport: '',
     },
   ]);
 });

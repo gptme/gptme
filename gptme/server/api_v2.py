@@ -826,6 +826,9 @@ def _mcp_config_response(mcp: MCPConfig) -> dict:
     return {
         "enabled": mcp.enabled,
         "auto_start": mcp.auto_start,
+        "revision": hashlib.sha256(
+            json.dumps(asdict(mcp), sort_keys=True).encode()
+        ).hexdigest(),
         "servers": [
             {
                 **asdict(srv),
@@ -4994,6 +4997,13 @@ def api_user_mcp_config_put():
         user_config._config_write_lock(user_config.config_path),
     ):
         doc, current = _read_user_mcp_config()
+        if (
+            "revision" in req_json
+            and req_json["revision"] != _mcp_config_response(current)["revision"]
+        ):
+            return flask.jsonify(
+                {"error": "MCP settings changed on the server; reload before saving."}
+            ), 409
 
         # Refuse to overwrite entries the non-strict parser could not represent.
         if "mcp" in doc:

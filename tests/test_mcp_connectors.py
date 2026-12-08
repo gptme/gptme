@@ -1240,3 +1240,20 @@ def test_api_added_credentials_lock_editor_rename(client, home):
     assert "Rename" in result.get_json()["error"]
     assert home.read_text() == before
     assert get_stored_mcp_secrets("example")
+
+
+def test_stale_editor_cannot_remove_a_late_committed_add(client, home):
+    stale = client.get("/api/v2/user/config/mcp").get_json()
+    assert (
+        confirmed_add(
+            client, {"url": "https://example.com/events", "confirm": True}
+        ).status_code
+        == 201
+    )
+    before = home.read_text()
+    stale["auto_start"] = True
+    response = client.put("/api/v2/user/config/mcp", json=stale)
+    assert response.status_code == 409
+    assert home.read_text() == before
+    fresh = client.get("/api/v2/user/config/mcp").get_json()
+    assert client.put("/api/v2/user/config/mcp", json=fresh).status_code == 200

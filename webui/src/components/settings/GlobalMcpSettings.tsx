@@ -15,8 +15,10 @@ type GlobalMcpConfig = Omit<McpConfig, 'servers'> & {
     url: string;
     headers: Record<string, string>;
     has_stored_secrets?: boolean;
+    transport?: string;
   })[];
   path: string;
+  revision?: string;
 };
 
 function toForm(config: GlobalMcpConfig): FormSchema {
@@ -129,6 +131,8 @@ function GlobalMcpForm({ baseUrl, authHeader }: { baseUrl: string; authHeader: s
           env: Object.fromEntries((server.env ?? []).map(({ key, value }) => [key, value])),
           url: server.url ?? '',
           headers: server.headers ?? {},
+          transport:
+            config?.servers.find((saved) => saved.name === server.original_name)?.transport ?? '',
         };
       });
       const data = await readResponse(
@@ -142,6 +146,7 @@ function GlobalMcpForm({ baseUrl, authHeader }: { baseUrl: string; authHeader: s
             enabled: values.mcp.enabled,
             auto_start: values.mcp.auto_start,
             servers,
+            revision: config?.revision,
           }),
         })
       );
