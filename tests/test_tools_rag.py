@@ -212,6 +212,42 @@ def test_rag_index_conversations_removes_stale_export(tmp_path):
     assert unrelated.read_text(encoding="utf-8") == "user file"
 
 
+def test_rag_index_conversations_preserves_unrelated_user_file(tmp_path):
+    """A reused output dir must keep user-written files, even if named like a log id."""
+    logs_dir = tmp_path / "logs"
+    _write_conversation(
+        logs_dir / "todo",
+        [{"role": "system", "content": "System only conversation"}],
+    )
+    _write_conversation(
+        logs_dir / "normal-conv",
+        [
+            {"role": "user", "content": "A question"},
+            {"role": "assistant", "content": "An answer"},
+        ],
+    )
+
+    export_dir = tmp_path / "export"
+    export_dir.mkdir()
+    user_file = export_dir / "todo.md"
+    user_content = "# My todos\n\n- buy milk\n- walk the dog"
+    user_file.write_text(user_content, encoding="utf-8")
+
+    mock_proc = MagicMock()
+    mock_proc.stdout = "Indexed 1 paths\n"
+
+    with (
+        patch("gptme.tools.rag.get_logs_dir", return_value=logs_dir),
+        patch("gptme.tools.rag._run_rag_cmd", return_value=mock_proc),
+    ):
+        result = rag_index_conversations(output_dir=str(export_dir))
+
+    assert "Indexed 1 conversations" in result
+    assert user_file.exists()
+    assert user_file.read_text(encoding="utf-8") == user_content
+    assert (export_dir / "normal-conv.md").exists()
+
+
 def test_rag_index_conversations_respects_n_limit(tmp_path):
     """Test that the n parameter limits the number of conversations indexed."""
     logs_dir = tmp_path / "logs"
