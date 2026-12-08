@@ -167,12 +167,13 @@ def _parse_memory_flags(
     *,
     scope: str | None,
     type: str | None,
+    literal_name: bool = False,
 ) -> tuple[str, str | None, str | None]:
     """Parse `name [--scope <scope>] [--type <type>]` in either flag order.
 
     Each flag also accepts the ``--flag=value`` form.
     """
-    if not args:
+    if not args or (not literal_name and _is_memory_flag(args[0])):
         raise ValueError(
             "Error: memory tool requires a name argument, e.g. `memory my-memory-name`"
         )
@@ -210,7 +211,9 @@ def _parse_memory_call(
         raise ValueError("Error: memory name, content, scope and type must be strings.")
     scope = kwargs.get("scope") if kwargs else None
     type_ = kwargs.get("type") if kwargs else None
+    literal_name = False
     if not args and kwargs:
+        literal_name = True
         name = kwargs.get("name", "").strip()
         if name:
             args = [name]
@@ -219,6 +222,7 @@ def _parse_memory_call(
         tokens = args[0].split()
         if any(_is_memory_flag(tok.lstrip("\"'")) for tok in tokens):
             try:
+                literal_name = args[0].lstrip().startswith(("'", '"'))
                 args = shlex.split(args[0])
             except ValueError as e:
                 raise ValueError(f"Error parsing memory arguments: {e}") from e
@@ -226,7 +230,9 @@ def _parse_memory_call(
         raise ValueError(
             "Error: memory tool requires a name argument, e.g. `memory my-memory-name`"
         )
-    name, scope, type_ = _parse_memory_flags(args, scope=scope, type=type_)
+    name, scope, type_ = _parse_memory_flags(
+        args, scope=scope, type=type_, literal_name=literal_name
+    )
     if type_ is not None and type_ not in TYPE_ORDER:
         raise ValueError(
             "Error: unknown memory type "

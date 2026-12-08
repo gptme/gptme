@@ -115,6 +115,38 @@ def test_xml_equals_form_flags_parse_as_flags(parser):
     }
 
 
+@pytest.mark.parametrize("tool_format", ["markdown", "xml"])
+@pytest.mark.parametrize("flags", ["--type=user", "--scope=explicit", "--type user"])
+def test_flag_only_call_rejected_before_confirmation(
+    tmp_path, monkeypatch, tool_format, flags
+):
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "only-root"))
+    text = (
+        f'<tool-use><memory args="{flags}">Summary.</memory></tool-use>'
+        if tool_format == "xml"
+        else f"```memory {flags}\nSummary.\n```"
+    )
+    call = list(ToolUse.iter_from_content(text, tool_format_override=tool_format))[0]
+    with patch("gptme.hooks.get_confirmation") as confirm:
+        messages = list(call.execute())
+    assert "requires a name argument" in messages[-1].content
+    confirm.assert_not_called()
+    assert not (tmp_path / "only-root").exists()
+
+
+def test_native_flag_looking_name_is_literal(tmp_path, monkeypatch):
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path))
+    call = ToolUse(
+        "memory", None, None, kwargs={"name": "--type=user", "content": "Summary."}
+    )
+    with patch(
+        "gptme.hooks.get_confirmation", return_value=ConfirmationResult.confirm()
+    ):
+        messages = list(call.execute())
+    assert (tmp_path / "type-user.md").is_file(), [m.content for m in messages]
+    assert parse_entry(tmp_path / "type-user.md").type == "general"
+
+
 def test_xml_bad_quoting_never_writes(tmp_path, monkeypatch):
     monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "only-root"))
     call = list(

@@ -1693,6 +1693,11 @@ class ToolUse:
                 # Quote only tokenized calls, not that attribute again on each
                 # round trip.
                 args = shlex.join(self.args)
+                if len(self.args) == 1 and _is_memory_flag(self.args[0]):
+                    # shlex.join leaves shell-safe flag-looking names unquoted.
+                    # Force a literal name marker so parsing can reject a bare
+                    # flag-only call without breaking legacy name round trips.
+                    args = "'" + self.args[0].replace("'", "'\"'\"'") + "'"
         args_str = "" if not args else f" args={quoteattr(args)}"
         # Use xml_escape for content to handle <, >, & characters
         escaped_content = xml_escape(self.content) if self.content else ""
