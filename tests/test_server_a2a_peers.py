@@ -7,6 +7,11 @@ from threading import Barrier
 import pytest
 
 from gptme.message import Message
+
+pytest.importorskip(
+    "flask", reason="flask not installed, install server extras (-E server)"
+)
+
 from gptme.server import a2a_api as api
 from gptme.server.session_models import (
     PendingToolContinuation,
@@ -237,13 +242,29 @@ def test_missing_or_corrupt_peer_ledger_fails_closed(peers):
         )
 
 
-def test_invalid_peer_identity_is_not_an_owner_fallback(peers):
-    client, starts, _ = peers
+@pytest.mark.parametrize("operation", ["new", "get", "resume"])
+def test_invalid_peer_identity_is_not_an_owner_fallback(peers, caplog, operation):
+    client, starts, root = peers
+    task = client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()[
+        "result"
+    ]["task"]
+    log_path = root / task["id"] / "conversation.jsonl"
+    before = log_path.read_bytes()
+    payload = {
+        "new": send(),
+        "get": get(task["id"]),
+        "resume": send("forbidden", task["id"]),
+    }[operation]
+    caplog.clear()
     response = client.post(
-        "/api/a2a", json=send(), headers=headers("bad, grant")
+        "/api/a2a", json=payload, headers=headers("bad, grant")
     ).get_json()
-    assert "error" in response
-    assert not starts
+    assert response["error"]["code"] == api.JSONRPC_INVALID_PARAMS
+    assert response["id"] == payload["id"]
+    assert not any(record.exc_info for record in caplog.records)
+    assert log_path.read_bytes() == before
+    assert len(starts) == 1
+    assert len(list(root.glob("*/a2a_origin.json"))) == 1
 
 
 def test_mounted_card_integration(peers, monkeypatch):

@@ -343,6 +343,16 @@ def _resolve_model(chat_config: ChatConfig) -> str:
     raise A2AError(JSONRPC_INVALID_PARAMS, "No model specified")
 
 
+def _request_peer() -> str | None:
+    """Report malformed trusted identity as a request error, never owner access."""
+    try:
+        return a2a_peers.request_peer()
+    except ValueError as exc:
+        raise A2AError(
+            JSONRPC_INVALID_PARAMS, "Invalid verified peer grant ID"
+        ) from exc
+
+
 def _origin_marker_path(task_id: str) -> Path:
     return get_logs_dir() / task_id / A2A_ORIGIN_MARKER
 
@@ -356,7 +366,7 @@ def _write_origin_marker(task_id: str) -> None:
             json.dumps(
                 {
                     "a2a_origin": True,
-                    "peer_grant_id": a2a_peers.request_peer(),
+                    "peer_grant_id": _request_peer(),
                     "ts": datetime.now(tz=timezone.utc).isoformat(),
                 }
             )
@@ -373,7 +383,7 @@ def _require_a2a_origin(task_id: str) -> None:
     resumable through ``/api/a2a``. A2A clients should only reach the tasks they
     created, so a missing marker surfaces as TASK_NOT_FOUND.
     """
-    peer = a2a_peers.request_peer()
+    peer = _request_peer()
     try:
         owner = a2a_peers.task_owner(task_id)
     except (OSError, ValueError):
@@ -705,7 +715,7 @@ def _handle_send_message(params: dict[str, Any]) -> dict[str, Any]:
         _require_a2a_origin(task_id)
         owner = a2a_peers.task_owner(task_id)
     else:
-        owner = a2a_peers.request_peer()
+        owner = _request_peer()
     admission_lock = (
         SessionManager.conversation_lock(task_id)
         if owner is not None

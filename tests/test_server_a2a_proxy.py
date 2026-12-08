@@ -1,6 +1,11 @@
 """Mounted A2A discovery uses explicit proxy trust, not forwarded origins."""
 
 import pytest
+
+pytest.importorskip(
+    "flask", reason="flask not installed, install server extras (-E server)"
+)
+
 from flask import Flask
 
 from gptme.server.a2a_proxy import endpoint_url
