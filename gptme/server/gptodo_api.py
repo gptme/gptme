@@ -459,8 +459,10 @@ def _unavailable(reason: str | None):
 
 
 def _workspace_arg() -> str | None:
-    workspace = flask.request.args.get("workspace", "").strip()
-    if not workspace:
+    # Only reject blank input: a path may legitimately end in whitespace, and
+    # stripping it would resolve to a different (unspaced) directory.
+    workspace = flask.request.args.get("workspace", "")
+    if not workspace.strip():
         return None
     try:
         if not Path(workspace).expanduser().is_absolute():
@@ -468,6 +470,17 @@ def _workspace_arg() -> str | None:
     except (RuntimeError, ValueError):
         return None
     return workspace
+
+
+def _load_error_for_key(ws: WorkspaceTasks, key: str) -> str | None:
+    """Return a recorded file or owning-store error instead of implying absence."""
+    for result in ws.stores:
+        if result.status != "ok" and key.startswith(f"{result.name}:"):
+            return result.error
+        for err in result.load_errors or []:
+            if f"{result.name}:{Path(err['path']).stem}" == key:
+                return err["error"]
+    return None
 
 
 @gptodo_api.route("/api/v2/gptodo/status")
@@ -595,6 +608,10 @@ def api_gptodo_task() -> flask.Response | tuple[flask.Response, int]:
         ws = load_workspace_tasks(workspace, only_key=key)
         task = ws.raw.get(key)
         if task is None:
+            if error := _load_error_for_key(ws, key):
+                return flask.jsonify(
+                    {"error": f"Error loading gptodo task: {error}"}
+                ), 500
             return flask.jsonify({"error": f"Task {key!r} not found"}), 404
         from gptodo.utils import load_task
 
