@@ -143,9 +143,8 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         "claude-haiku-5-5": {
             "context": 1_000_000,
             "max_output": 128_000,
-            # $0.10/$0.50 below 100k prompt tokens, $0.50/$2.50 at that
-            # threshold. Cache-read prices match the OpenRouter catalog entry
-            # (anthropic/claude-haiku-5.5); confirm against Anthropic pricing.
+            # Direct API limits and prices (not the OpenRouter routing cap):
+            # https://platform.claude.com/docs/en/models/haiku-5-5/overview
             "price_input": 0.1,
             "price_output": 0.5,
             "price_cache_read": 0.01,

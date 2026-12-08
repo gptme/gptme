@@ -553,7 +553,9 @@ def _build_thinking_param(
     if not use_thinking:
         return None
     if _requires_adaptive_thinking(model):
-        if _matches_model(model, _ALWAYS_THINKING_MODELS):
+        if _matches_model(
+            model, _ALWAYS_THINKING_MODELS | frozenset({"claude-haiku-5-5"})
+        ):
             return {"type": "adaptive", "display": "summarized"}
         return {"type": "adaptive"}
     return {"type": "enabled", "budget_tokens": thinking_budget}
