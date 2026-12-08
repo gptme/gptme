@@ -494,6 +494,27 @@ project's ``gptme.toml`` does not receive them.
 Some registry entries need command arguments, or put a secret in the URL.
 ``add`` refuses those and you configure them by hand.
 
+From the web UI or the server API
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The web UI's server settings (**Global MCP settings**) has an **Add a server**
+form for the same flow: enter a registry ID or a URL, review the command or URL
+it shows, fill in the values it asks for, then **Add and test**. Typed values
+go to the server's ``credentials.toml`` as above. Removing a server in the
+editor and saving also deletes its stored values and OAuth token.
+
+Other clients can use the API behind it:
+
+- ``POST /api/v2/user/config/mcp/servers`` with ``registry_id`` or ``url``
+  (plus optional ``headers``, ``name``). Without ``confirm: true`` nothing is
+  written: the response shows the command or URL and lists ``inputs``. Send the
+  answers as ``values`` (keyed by each input's ``key``) with ``confirm: true``
+  to add the server. If MCP was disabled on purpose, it is only enabled with
+  ``enable: true`` (the preview reports ``enable_needs_confirmation``).
+- ``POST /api/v2/user/config/mcp/servers/<name>/test`` connects and lists the
+  server's tools. It uses only the user config, never a project's servers.
+- ``DELETE /api/v2/user/config/mcp/servers/<name>`` is ``mcp remove``.
+
 Checking servers
 ~~~~~~~~~~~~~~~~
 

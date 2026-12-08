@@ -362,3 +362,96 @@ def with_stored_secrets(config: Config, server: MCPServerConfig) -> MCPServerCon
         )
     logger.warning(f"{server.name}: not using stored credentials, {reason}")
     return server
+
+
+def enable_needs_confirmation(config: Config) -> tuple[bool, bool]:
+    """``(enable, needs_confirmation)`` for turning MCP on when adding a server.
+
+    Enabling is automatic when MCP is off only because nothing was set up yet.
+    When MCP was switched off on purpose, or other servers would start too,
+    the person has to agree first.
+    """
+    from ..config import user as user_config
+
+    user_mcp = config.user.mcp
+    enable = not (user_mcp and user_mcp.enabled)
+    needs_confirmation = enable and (
+        user_config.mcp_explicitly_disabled()
+        or bool(user_mcp and any(s.enabled for s in user_mcp.servers))
+    )
+    return enable, needs_confirmation
+
+
+@dataclass
+class FilledPlan:
+    """A plan whose inputs were answered from a mapping instead of prompts.
+
+    For frontends that cannot prompt (the server API): a first call without
+    values lists ``prompts``; a second call passes the answers keyed by
+    `Prompt.label`. ``plan`` is None while URL variables are still missing,
+    since the URL (and so the headers the registry asks for) is not known yet.
+    """
+
+    plan: ConnectorPlan | None
+    prompts: list[Prompt]
+    missing: list[str]  # labels of required prompts without a value
+    secrets: dict[str, dict[str, str]]  # complete only when ``missing`` is empty
+
+
+def fill_plan(
+    *,
+    registry_id: str | None,
+    url: str | None,
+    headers: tuple[str, ...],
+    name: str,
+    values: dict[str, str],
+    get_server: Callable[[str], MCPServerInfo | None] | None = None,
+) -> FilledPlan:
+    """Plan like ``gptme-util mcp add``, taking answers from ``values``."""
+    prompts: list[Prompt] = []
+    missing: list[str] = []
+
+    def answer(prompt: Prompt) -> str:
+        prompts.append(prompt)
+        value = values.get(prompt.label, "")
+        if not value and prompt.required:
+            missing.append(prompt.label)
+        return value
+
+    if bool(registry_id) == bool(url):
+        raise ConnectorError("Give either a registry ID or a URL")
+    if url:
+        plan: ConnectorPlan | None = plan_from_url(url, headers, name)
+    else:
+        if headers:
+            raise ConnectorError("Headers only apply to a server added by URL")
+        if get_server is None:
+            from .registry import MCPRegistry
+
+            get_server = MCPRegistry().get_exact_server
+        info = get_server(registry_id or "")
+        if info is None:
+            raise ConnectorError(
+                f"No registry server with the ID {registry_id!r} (or the registry "
+                "is unreachable)."
+            )
+        try:
+            plan = plan_from_registry(info, name, answer)
+        except ConnectorError:
+            if not missing:
+                raise
+            plan = None
+        if missing:  # the URL needs the variables that are still missing
+            plan = None
+    secrets: dict[str, dict[str, str]] = {"headers": {}, "env": {}}
+    if plan is None:
+        return FilledPlan(None, prompts, missing, secrets)
+    for item in plan.inputs:
+        before = len(missing)
+        for prompt in item.prompts.values():
+            answer(prompt)
+        if len(missing) == before:
+            value = item.resolve(lambda p: values.get(p.label, ""))
+            if value is not None:
+                secrets[item.kind][item.name] = value
+    return FilledPlan(plan, prompts, missing, secrets)

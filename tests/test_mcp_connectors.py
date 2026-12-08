@@ -1,4 +1,4 @@
-"""Tests for ``gptme-util mcp add`` / ``remove``."""
+"""Tests for ``gptme-util mcp add`` / ``remove`` and the matching server API."""
 
 import copy
 from concurrent.futures import ThreadPoolExecutor
@@ -18,10 +18,13 @@ from gptme.config import Config, MCPConfig, MCPServerConfig, reload_config
 from gptme.credentials import get_stored_mcp_secrets, set_stored_mcp_secrets
 from gptme.mcp.client import MCPClient
 from gptme.mcp.connectors import (
+    ConnectorError,
     default_server_name,
+    fill_plan,
     name_from_url,
     with_stored_secrets,
 )
+from gptme.mcp.registry import MCPServerInfo
 
 SERVED = {
     "name": "dev.served/sqlite",
@@ -844,3 +847,241 @@ def test_pypi_epoch_install_instruction_is_shell_quoted(monkeypatch):
 
     assert info.args == ["example-files==1!2.0"]
     assert info.install_command == "pip install 'example-files==1!2.0'"
+
+
+# --- Server API (the same flow for the webui and hosted users) ---
+
+ADD = "/api/v2/user/config/mcp/servers"
+
+
+def test_preview_lists_inputs_and_writes_nothing(client, home, registry, connections):
+    before = home.read_text()
+
+    response = client.post(ADD, json={"registry_id": "dev.served/sqlite"})
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["status"] == "preview"
+    assert data["name"] == "sqlite"
+    assert data["plan"]["kind"] == "url"
+    assert data["plan"]["target"] == "https://api.served.dev/mcp"
+    [prompt] = data["inputs"]
+    assert prompt["secret"] is True and prompt["required"] is True
+    assert data["missing"] == [prompt["key"]]
+    assert data["mcp_enabled"] is False
+    assert data["enable_needs_confirmation"] is False
+    assert home.read_text() == before
+    assert get_stored_mcp_secrets("sqlite") is None
+    assert not connections
+
+
+def test_add_from_registry_keeps_secret_out_of_config_then_tests(
+    client, home, registry, connections
+):
+    key = client.post(ADD, json={"registry_id": "dev.served/sqlite"}).get_json()[
+        "inputs"
+    ][0]["key"]
+
+    response = client.post(
+        ADD,
+        json={
+            "registry_id": "dev.served/sqlite",
+            "values": {key: "sk-very-secret"},
+            "confirm": True,
+        },
+    )
+
+    assert response.status_code == 201, response.get_json()
+    data = response.get_json()
+    assert data == {
+        "status": "added",
+        "name": "sqlite",
+        "path": str(home),
+        "secrets_stored": True,
+        "mcp_enabled": True,
+    }
+    assert "sk-very-secret" not in home.read_text()
+    assert servers(home) == [
+        {
+            "name": "sqlite",
+            "enabled": True,
+            "url": "https://api.served.dev/mcp",
+            "transport": "streamable-http",
+        }
+    ]
+    stored = get_stored_mcp_secrets("sqlite")
+    assert stored and stored[1] == {"Authorization": "Bearer sk-very-secret"}
+    # the structured config endpoint never shows the typed value
+    assert "sk-very-secret" not in client.get("/api/v2/user/config/mcp").get_data(
+        as_text=True
+    )
+
+    response = client.post(f"{ADD}/sqlite/test")
+
+    assert response.get_json() == {
+        "ok": True,
+        "tools": [{"name": "query", "description": "SQL"}],
+    }
+    assert connections[0].headers == {"Authorization": "Bearer sk-very-secret"}
+
+
+def test_confirm_with_missing_values_writes_nothing(
+    client, home, registry, connections
+):
+    before = home.read_text()
+
+    response = client.post(
+        ADD, json={"registry_id": "dev.served/sqlite", "confirm": True}
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["missing"]
+    assert home.read_text() == before
+    assert get_stored_mcp_secrets("sqlite") is None
+
+
+def test_unknown_registry_id_is_refused(client, home, registry):
+    response = client.post(ADD, json={"registry_id": "served/sqlite"})
+
+    assert response.status_code == 400
+    assert "No registry server" in response.get_json()["error"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"registry_id": "dev.served/sqlite", "url": "https://example.com/mcp"},
+        {"url": "https://example.com/mcp", "name": "bad name"},
+        {"url": "https://example.com/mcp", "values": {"a": 1}},
+        {"url": "https://example.com/mcp", "headers": "Authorization"},
+        {"url": "https://user:pw@example.com/mcp"},
+    ],
+)
+def test_invalid_requests_are_refused(client, home, body):
+    before = home.read_text()
+
+    response = client.post(ADD, json=body)
+
+    assert response.status_code == 400
+    assert home.read_text() == before
+
+
+def test_api_add_from_url_then_remove(client, home, connections):
+    body = {
+        "url": "https://mcp.example.com/mcp",
+        "headers": ["Authorization"],
+        "values": {"Header Authorization": "Bearer tok"},
+        "confirm": True,
+    }
+
+    assert client.post(ADD, json=body).status_code == 201
+    assert client.post(ADD, json=body).status_code == 409
+    assert "Bearer tok" not in home.read_text()
+
+    response = client.delete(f"{ADD}/example")
+
+    assert response.status_code == 200
+    assert response.get_json()["secrets_deleted"] is True
+    assert servers(home) == []
+    assert get_stored_mcp_secrets("example") is None
+    assert client.delete(f"{ADD}/example").status_code == 404
+
+
+def test_add_asks_before_reenabling_disabled_mcp(client, home, connections):
+    home.write_text(
+        '[mcp]\nenabled = false\n\n[[mcp.servers]]\nname = "old"\ncommand = "x"\n'
+    )
+    reload_config()
+    body = {"url": "https://example.com/mcp", "confirm": True}
+
+    preview = client.post(ADD, json={"url": body["url"]}).get_json()
+    assert preview["enable_needs_confirmation"] is True
+
+    response = client.post(ADD, json=body)
+
+    assert response.status_code == 201
+    assert response.get_json()["mcp_enabled"] is False
+    assert tomlkit.loads(home.read_text())["mcp"]["enabled"] is False
+    assert client.post(f"{ADD}/example/test").status_code == 409
+
+    response = client.post(ADD, json={**body, "name": "second", "enable": True})
+
+    assert response.get_json()["mcp_enabled"] is True
+    assert tomlkit.loads(home.read_text())["mcp"]["enabled"] is True
+
+
+def test_structured_put_dropping_a_server_forgets_its_secrets(client, home):
+    client.post(
+        ADD,
+        json={
+            "url": "https://mcp.example.com/mcp",
+            "headers": ["Authorization"],
+            "values": {"Header Authorization": "Bearer tok"},
+            "confirm": True,
+        },
+    )
+    assert get_stored_mcp_secrets("example")
+
+    response = client.put(
+        "/api/v2/user/config/mcp",
+        json={"enabled": True, "auto_start": False, "servers": []},
+    )
+
+    assert response.status_code == 200, response.get_json()
+    assert get_stored_mcp_secrets("example") is None
+
+
+def test_fill_plan_asks_url_variables_before_headers():
+    raw = {
+        "name": "io.example/tenant",
+        "remotes": [
+            {
+                "type": "streamable-http",
+                "url": "https://{tenant}.example.com/mcp",
+                "variables": {"tenant": {"description": "Your tenant"}},
+                "headers": [
+                    {"name": "Authorization", "isRequired": True, "isSecret": True}
+                ],
+            }
+        ],
+    }
+    info = MCPServerInfo(
+        name="io.example/tenant",
+        description="",
+        url="https://{tenant}.example.com/mcp",
+        transport="streamable-http",
+        raw=raw,
+    )
+
+    def plan(values):
+        return fill_plan(
+            registry_id=info.name,
+            url=None,
+            headers=(),
+            name="tenant",
+            values=values,
+            get_server=lambda _id: info,
+        )
+
+    first = plan({})
+    assert first.plan is None
+    assert first.missing == ["URL variable tenant"]
+
+    second = plan({"URL variable tenant": "acme"})
+    assert second.plan and second.plan.url == "https://acme.example.com/mcp"
+    assert second.missing == ["Header Authorization"]
+
+    done = plan({"URL variable tenant": "acme", "Header Authorization": "k"})
+    assert not done.missing
+    assert done.secrets == {"headers": {"Authorization": "k"}, "env": {}}
+
+    with pytest.raises(ConnectorError):
+        fill_plan(
+            registry_id=info.name,
+            url=None,
+            headers=("X=1",),
+            name="tenant",
+            values={},
+            get_server=lambda _id: info,
+        )

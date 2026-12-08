@@ -4,6 +4,7 @@ import { useApi } from '@/contexts/ApiContext';
 import { Form } from '@/components/ui/form';
 import { Button } from '@/components/ui/button';
 import { McpConfiguration } from './McpConfiguration';
+import { AddMcpServer } from './AddMcpServer';
 import type { FormSchema } from '@/schemas/conversationSettings';
 import type { McpConfig, McpServerConfig } from '@/types/api';
 import { ToolFormat } from '@/types/api';
@@ -57,6 +58,7 @@ function GlobalMcpForm({ baseUrl, authHeader }: { baseUrl: string; authHeader: s
   const [config, setConfig] = useState<GlobalMcpConfig | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [reloads, setReloads] = useState(0);
   const form = useForm<FormSchema>();
   const serverFields = useFieldArray({ control: form.control, name: 'mcp.servers' });
   const { isDirty, isSubmitting } = form.formState;
@@ -64,8 +66,11 @@ function GlobalMcpForm({ baseUrl, authHeader }: { baseUrl: string; authHeader: s
   useEffect(() => {
     const controller = new AbortController();
     active.current = true;
-    setLoading(true);
-    setConfig(null);
+    // A reload after adding a server keeps the editor on screen.
+    if (reloads === 0) {
+      setLoading(true);
+      setConfig(null);
+    }
     setError(null);
     fetch(`${baseUrl}/api/v2/user/config/mcp`, {
       headers: authHeader ? { Authorization: authHeader } : {},
@@ -88,7 +93,7 @@ function GlobalMcpForm({ baseUrl, authHeader }: { baseUrl: string; authHeader: s
       active.current = false;
       controller.abort();
     };
-  }, [baseUrl, authHeader, form]);
+  }, [baseUrl, authHeader, form, reloads]);
 
   const save = async (values: FormSchema) => {
     setError(null);
@@ -157,6 +162,12 @@ function GlobalMcpForm({ baseUrl, authHeader }: { baseUrl: string; authHeader: s
             override these. HTTP URLs and headers are preserved; edit them using Config files below.
             Secret values shown as *** are kept unchanged on save.
           </p>
+          <AddMcpServer
+            baseUrl={baseUrl}
+            authHeader={authHeader}
+            disabled={isDirty || isSubmitting}
+            onAdded={() => setReloads((n) => n + 1)}
+          />
           <Form {...form}>
             <form onSubmit={form.handleSubmit(save)} className="space-y-4">
               <McpConfiguration

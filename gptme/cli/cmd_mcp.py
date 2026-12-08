@@ -19,6 +19,7 @@ from ..mcp.connectors import (
     ConnectorPlan,
     Prompt,
     default_server_name,
+    enable_needs_confirmation,
     name_from_url,
     plan_from_registry,
     plan_from_url,
@@ -452,13 +453,9 @@ def mcp_add(
     except ConnectorError as e:
         raise click.ClickException(str(e)) from None
 
-    user_mcp = config.user.mcp
-    enable = not (user_mcp and user_mcp.enabled)
+    enable, needs_confirmation = enable_needs_confirmation(config)
     enable_declined = False
-    if enable and (
-        user_config.mcp_explicitly_disabled()
-        or (user_mcp and any(s.enabled for s in user_mcp.servers))
-    ):
+    if needs_confirmation:
         # A global disable also covers trusted projects outside this workspace.
         enable = click.confirm(
             "MCP is disabled. Enable it globally? This also enables your other "
