@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import threading
 import time
 import uuid
@@ -3159,17 +3160,16 @@ def start_tool_execution(
                             current_tool_id,
                         )
                     elif tooluse.tool == "shell":
-                        # A failed shell cannot donate its cwd to a later
-                        # file-only call. Non-shell failures leave prior shell
-                        # state intact (exports, aliases and activated venvs).
-                        from ..tools.shell import _finish_worker_shell
+                        # Roll back only cwd: a normal nonzero exit (grep, diff,
+                        # pytest) must not discard earlier exports/functions.
                         from ..util.workspace import _shell_var
 
                         if failed_shell := _shell_var.get():
-                            _finish_worker_shell(failed_shell)
-                        start_workspace_context(
-                            chat_config.workspace, worker_cwd_snapshot[2]
-                        )
+                            failed_shell.run(
+                                "builtin cd -- "
+                                + shlex.quote(str(worker_cwd_snapshot[2])),
+                                output=False,
+                            )
 
                     # The event and persisted result report the same execution duration.
                     if tool_exec.started_at is not None:

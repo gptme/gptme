@@ -158,8 +158,9 @@ def test_nonzero_shell_does_not_move_later_save(
 
 
 @pytest.mark.slow
-def test_non_shell_failure_keeps_successful_shell_state(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("failed_tool", ["save", "shell"])
+def test_failure_keeps_successful_shell_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_tool: str
 ) -> None:
     from gptme.tools.shell import execute_shell_impl
 
@@ -185,13 +186,20 @@ def test_non_shell_failure_keeps_successful_shell_state(
             raise PermissionError("write failed")
         else:
             assert self.content is not None
-            yield from execute_shell_impl(self.content, logdir=None)
+            for message in execute_shell_impl(self.content, logdir=None):
+                kwargs["on_result_message"](message)
+                yield message
 
     monkeypatch.setattr(ToolUse, "execute", execute)
+    (tmp_path / "sub").mkdir()
     for name, tool, content in (
-        ("export", "shell", "export KEEP_ME=kept"),
-        ("fail", "save", "unused"),
-        ("check", "shell", 'printf "%s" "$KEEP_ME" > result'),
+        ("export", "shell", "export KEEP_ME=kept; kept_function() { echo kept; }"),
+        ("fail", failed_tool, "cd sub; false"),
+        (
+            "check",
+            "shell",
+            'printf "%s" "$KEEP_ME" > result; kept_function > alias-result',
+        ),
     ):
         session.pending_tools[name] = ToolExecution(
             name, ToolUse(tool, [], content), auto_confirm=True
@@ -209,6 +217,8 @@ def test_non_shell_failure_keeps_successful_shell_state(
         thread.join(timeout=10)
         assert not thread.is_alive()
         assert (tmp_path / "result").read_text() == "kept"
+        assert (tmp_path / "alias-result").read_text().strip() == "kept"
+        assert not (tmp_path / "sub" / "result").exists()
     finally:
         SessionManager.remove_session(session.id)
 
@@ -349,6 +359,60 @@ def test_background_output_cannot_become_job_pids(
             assert "diagnostic" in "".join(jobs[0].stderr_buffer)
         else:
             assert not jobs
+        for thread in set(threading.enumerate()) - before:
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+
+    try:
+        contextvars.Context().run(run)
+    finally:
+        reset_background_jobs()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("enumeration_fails", [False, True])
+def test_job_handoff_needs_no_writable_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enumeration_fails: bool
+) -> None:
+    import threading
+
+    from gptme.tools.shell import (
+        independent_shell_context,
+        list_background_jobs,
+        reset_background_jobs,
+    )
+    from gptme.util.workspace import start_workspace_context
+
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+
+    def run() -> None:
+        before = set(threading.enumerate())
+        with independent_shell_context():
+            start_workspace_context(tmp_path, tmp_path)
+            shell = get_shell()
+            assert shell.run("(sleep 0.6; echo survived > result; exit 7) &")[0] == 0
+            original_run = shell.run
+
+            def enumerate_jobs(command: str, **kwargs: Any) -> Any:
+                if enumeration_fails and "builtin jobs -pr" in command:
+                    raise OSError("job enumeration unavailable")
+                return original_run(command, **kwargs)
+
+            monkeypatch.setattr(shell, "run", enumerate_jobs)
+            # Bash can write its result but the configured root is not writable.
+            # Deny temp-file creation explicitly, also when tests run as root.
+            monkeypatch.setattr(
+                "gptme.tools.shell.tempfile.NamedTemporaryFile",
+                lambda **kw: (_ for _ in ()).throw(PermissionError("read-only root")),
+            )
+        jobs = list_background_jobs()
+        assert len(jobs) == 1
+        status = jobs[0].process.wait(timeout=5)
+        assert status == (-1 if enumeration_fails else 7)
+        assert (tmp_path / "result").read_text().strip() == "survived"
+        if enumeration_fails:
+            assert "enumeration" in "".join(jobs[0].stderr_buffer)
         for thread in set(threading.enumerate()) - before:
             thread.join(timeout=5)
             assert not thread.is_alive()
@@ -816,16 +880,22 @@ def test_last_owner_cleanup_does_not_survive_reconnect(
         assert fresh[2] == tmp_path
         assert fresh[0] is not snapshot[0]
 
+        late_cwd = tmp_path / "late"
+        late_cwd.mkdir()
+        stale_cwd, stale_revision = snapshot[0].cwd, snapshot[0].revision
+
         def late_publish() -> None:
             shell = MagicMock()
-            shell._cwd = str(sub)
-            shell.get_cwd.return_value = sub
+            shell._cwd = str(late_cwd)
+            shell.get_cwd.return_value = late_cwd
             _shell_var.set(shell)
             session_cwd.publish_cwd(
                 "cwd-lifecycle", "main", second, 0, snapshot, "late"
             )
 
         contextvars.Context().run(late_publish)
+        assert snapshot[0].cwd == stale_cwd
+        assert snapshot[0].revision == stale_revision
         assert fresh[0].cwd == tmp_path
     finally:
         SessionManager.remove_session(replacement.id)

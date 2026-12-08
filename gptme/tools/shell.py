@@ -252,7 +252,9 @@ is_macos = sys.platform == "darwin"
 
 
 instructions = f"""
-Stateful Bash: foreground `cd`, exports and variables persist.
+Stateful Bash within a request: foreground `cd`, exports and variables persist.
+Server requests use independent shells: only completed cwd changes carry to the
+next request, not exports, functions, aliases or activated venvs. CLI Bash persists.
 Inspect files/git; run tests/commands. Prefer repo evidence.
 Available programs:
 {shell_programs_str}
@@ -2510,26 +2512,37 @@ def independent_shell_context() -> Generator[None, None, None]:
 
 def _finish_worker_shell(shell: ShellSession) -> None:
     """Transfer ordinary Bash jobs to managed ownership before worker cleanup."""
+    running: str | None = ""
+    prefix_stdout = prefix_stderr = ""
     try:
-        running = ""
-        prefix_stdout = prefix_stderr = ""
         if not _is_windows:
-            # Descendants share stdout, so even numeric output there cannot be
-            # trusted as a PID. Redirect only the jobs builtin to a private file
-            # in the pinned workspace (sandbox /tmp may be a separate mount).
-            with tempfile.NamedTemporaryFile(
-                prefix=".gptme-shell-jobs-", dir=get_sandbox_root()
-            ) as pid_file:
-                status, prefix_stdout, prefix_stderr = shell.run(
-                    f"builtin jobs -pr >| {shlex.quote(pid_file.name)}", output=False
-                )
-                if status != 0:
-                    raise RuntimeError("Could not enumerate Bash background jobs")
-                running = pid_file.read().decode("ascii").strip()
-    except Exception:
-        shell.close()
-        return
-    if not running:
+            # Command substitution captures only the builtin, not descendant
+            # output. Frame its whitespace-normalized result with a fresh token
+            # so shared-pipe logs (even numeric ones) cannot become job PIDs.
+            from uuid import uuid4
+
+            marker = "GPTME_JOBS_" + uuid4().hex
+            status, prefix_stdout, prefix_stderr = shell.run(
+                "__gptme_jobs=$(builtin jobs -pr); "
+                f"builtin printf '\\n{marker}:%s:{marker}\\n' "
+                "\"${__gptme_jobs//$'\\n'/ }\"",
+                output=False,
+            )
+            match = re.search(rf"{marker}:([0-9 ]*):{marker}", prefix_stdout)
+            if status != 0 or match is None:
+                raise RuntimeError("Could not enumerate Bash background jobs")
+            running = match.group(1).strip()
+            prefix_stdout = (
+                prefix_stdout[: match.start()] + prefix_stdout[match.end() :]
+            )
+    except Exception as exc:
+        # Retain Bash ownership and wait for all children if enumeration failed.
+        # Bare wait cannot report their statuses, so report unknown as failure,
+        # not success; never silently terminate accepted background work.
+        running = None
+        prefix_stderr += f"Background job enumeration failed: {exc}\n"
+        logger.warning("%s", prefix_stderr)
+    if running == "":
         # `disown` removes jobs from Bash's table, not its process group.
         # Normal worker completion must leave these explicitly detached
         # descendants alive; interruption and job cancellation still kill groups.
@@ -2552,15 +2565,21 @@ def _finish_worker_shell(shell: ShellSession) -> None:
     def finish() -> None:
         try:
             # Explicit PIDs retain failure statuses; bare `wait` always returns 0.
-            pids = [str(int(pid)) for pid in str(running).split()]
+            pids = [str(int(pid)) for pid in running.split()] if running else []
             wait_command = (
-                "__gptme_job_status=0; "
-                + " ".join(
-                    f"builtin wait {pid} || __gptme_job_status=$?;" for pid in pids
+                (
+                    "__gptme_job_status=0; "
+                    + " ".join(
+                        f"builtin wait {pid} || __gptme_job_status=$?;" for pid in pids
+                    )
+                    + ' (exit "$__gptme_job_status")'
                 )
-                + ' (exit "$__gptme_job_status")'
+                if running is not None
+                else "builtin wait; (exit 1)"
             )
             returncode, stdout, stderr = shell.run(wait_command, output=False)
+            if running is None:
+                returncode = -1
             process.finish(returncode if returncode is not None else -1)
             complete_background_job(job, prefix_stdout + stdout, prefix_stderr + stderr)
         except Exception as exc:
