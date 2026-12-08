@@ -74,12 +74,10 @@ def task_owner(task_id: str) -> str | None:
     if not isinstance(marker, dict) or marker.get("a2a_origin") is not True:
         raise ValueError("Invalid A2A origin marker")
     owner = marker.get("peer_grant_id")
-    if owner is not None:
-        if (
-            not isinstance(owner, str)
-            or PeerTaskStore(get_logs_dir()).owner(task_id) != owner
-        ):
-            raise ValueError("Peer task ownership is inconsistent")
+    if owner is not None and not isinstance(owner, str):
+        raise ValueError("Invalid peer task owner")
+    if PeerTaskStore(get_logs_dir()).owner(task_id) != owner:
+        raise ValueError("Peer task ownership is inconsistent")
     return owner
 
 

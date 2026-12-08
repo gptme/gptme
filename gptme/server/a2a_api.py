@@ -716,6 +716,14 @@ def _handle_send_message(params: dict[str, Any]) -> dict[str, Any]:
         owner = a2a_peers.task_owner(task_id)
     else:
         owner = _request_peer()
+    # New IDs have no concurrent callers yet. Reject at the durable grant cap
+    # before allocating process-local conversation state for an unused UUID.
+    if not resume and owner is not None and not a2a_peers.reserve(task_id, owner):
+        raise A2AError(
+            JSONRPC_INTERNAL_ERROR,
+            "Peer active-task limit reached",
+            reason="PEER_TASK_LIMIT",
+        )
     admission_lock = (
         SessionManager.conversation_lock(task_id)
         if owner is not None
@@ -724,7 +732,7 @@ def _handle_send_message(params: dict[str, Any]) -> dict[str, Any]:
     with admission_lock:
         if owner is not None:
             a2a_peers.reconcile_completion(task_id)
-        was_active = owner is not None and a2a_peers.task_active(task_id)
+        was_active = resume and owner is not None and a2a_peers.task_active(task_id)
         sessions = SessionManager.get_sessions_for_conversation(task_id)
         if was_active and (
             not a2a_peers.known_worker(task_id)
@@ -734,6 +742,14 @@ def _handle_send_message(params: dict[str, Any]) -> dict[str, Any]:
             raise A2AError(
                 JSONRPC_INTERNAL_ERROR,
                 "Task completion is unknown after restart",
+                reason="TASK_BUSY",
+            )
+        if was_active and not any(s.generating for s in sessions):
+            # Approval/continuation waits belong to the registered worker, not
+            # whichever viewer _append_task_message would select most recently.
+            raise A2AError(
+                JSONRPC_INTERNAL_ERROR,
+                "Task is awaiting owner approval or continuation",
                 reason="TASK_BUSY",
             )
         if (
@@ -751,8 +767,10 @@ def _handle_send_message(params: dict[str, Any]) -> dict[str, Any]:
                 "Conversation is busy with another turn",
                 reason="TASK_BUSY",
             )
-        if owner is not None and not a2a_peers.reserve(
-            task_id, owner, reuse_active=was_active
+        if (
+            resume
+            and owner is not None
+            and not a2a_peers.reserve(task_id, owner, reuse_active=was_active)
         ):
             raise A2AError(
                 JSONRPC_INTERNAL_ERROR,

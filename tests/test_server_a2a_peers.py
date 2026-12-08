@@ -512,3 +512,54 @@ def test_invalid_peer_limit_fails_closed_before_creating_task(
     assert response["error"]["code"] == api.JSONRPC_INTERNAL_ERROR
     assert not starts
     assert not list(root.glob("*/a2a_origin.json"))
+
+
+def test_approval_followup_cannot_replace_worker_with_newer_viewer(peers):
+    from gptme.server import a2a_peers
+
+    client, starts, root = peers
+    task_id = client.post(
+        "/api/a2a", json=send(), headers=headers("grant-a")
+    ).get_json()["result"]["task"]["id"]
+    worker = SessionManager.get_sessions_for_conversation(task_id)[0]
+    worker.generating = False
+    worker.pending_tools["approval"] = ToolExecution(
+        "approval", ToolUse("shell", [], "pwd")
+    )
+    SessionManager.add_event(task_id, {"type": "step_complete"})
+    SessionManager.create_session(task_id)
+    log_path = root / task_id / "conversation.jsonl"
+    before = log_path.read_bytes()
+    response = client.post(
+        "/api/a2a", json=send("followup", task_id), headers=headers("grant-a")
+    ).get_json()
+    assert response["error"]["data"][0]["reason"] == "TASK_BUSY"
+    assert a2a_peers._workers[task_id] is worker
+    assert a2a_peers.awaiting_approval(worker)
+    assert log_path.read_bytes() == before
+    assert len(starts) == 1
+
+
+def test_owner_marker_cannot_contradict_peer_ledger(peers):
+    client, starts, root = peers
+    task_id = client.post(
+        "/api/a2a", json=send(), headers=headers("grant-a")
+    ).get_json()["result"]["task"]["id"]
+    (root / task_id / api.A2A_ORIGIN_MARKER).write_text('{"a2a_origin": true}')
+    for payload in (get(task_id), send("resume", task_id)):
+        response = client.post("/api/a2a", json=payload).get_json()
+        assert response["error"]["code"] == api.A2A_TASK_NOT_FOUND
+    assert len(starts) == 1
+
+
+def test_rejected_new_tasks_do_not_allocate_conversation_locks(peers):
+    client, starts, _ = peers
+    client.post("/api/a2a", json=send(), headers=headers("grant-a"))
+    before = set(SessionManager._conversation_locks)
+    for _ in range(5):
+        response = client.post(
+            "/api/a2a", json=send(), headers=headers("grant-a")
+        ).get_json()
+        assert response["error"]["data"][0]["reason"] == "PEER_TASK_LIMIT"
+    assert set(SessionManager._conversation_locks) == before
+    assert len(starts) == 1
