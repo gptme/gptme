@@ -299,6 +299,22 @@ def rag_status(project: str | None = None) -> str:
     return result.stdout.strip()
 
 
+_CONVERSATION_EXPORT_RE = re.compile(r"^\*\*(?:User|Assistant)\*\*: ")
+
+
+def _is_conversation_export(path: Path) -> bool:
+    """Return True if path looks like a file written by this exporter.
+
+    Old exports and user files share the ``{conv_id}.md`` naming scheme, so a
+    stale file may only be removed when its contents match the export shape.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return bool(_CONVERSATION_EXPORT_RE.match(text))
+
+
 def rag_index_conversations(
     n: int = 100,
     output_dir: str | None = None,
@@ -373,8 +389,10 @@ def rag_index_conversations(
                 exported += 1
             else:
                 # A reused output_dir may hold an export from an older run
-                # (e.g. one that still included context-only messages).
-                out_file.unlink(missing_ok=True)
+                # (e.g. one that still included context-only messages). Only
+                # remove it if gptme wrote it; the user's own files must survive.
+                if _is_conversation_export(out_file):
+                    out_file.unlink(missing_ok=True)
 
         if exported == 0:
             return "No conversation content to index."
