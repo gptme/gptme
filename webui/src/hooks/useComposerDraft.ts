@@ -139,22 +139,23 @@ export function useComposerDraft(
   );
   // An async delivery owns the captured key even after the composer switches.
   // Clear only matching text; a newer draft belongs to the user, not the POST.
-  const revision = storageKey ? (revisions.get(storageKey) ?? 0) : 0;
+  const revision = revisionKey ? (revisions.get(revisionKey) ?? 0) : 0;
   const localRevision = localRevisions.current.get(revisionKey) ?? 0;
   const clearSubmitted = useCallback(
     (submitted: string) => {
       if ((localRevisions.current.get(revisionKey) ?? 0) !== localRevision) return false;
-      if (!storageKey) return true;
+      if (!revisionKey) return true;
+      // The retained owner also owns submissions made during registry loss.
       // A sibling's edit protects shared storage, but not our unchanged composer.
-      if ((revisions.get(storageKey) ?? 0) !== revision) return true;
-      if (readDraft(storageKey) !== submitted) return true;
-      localStorage.removeItem(storageKey);
+      if ((revisions.get(revisionKey) ?? 0) !== revision) return true;
+      if (readDraft(revisionKey) !== submitted) return true;
+      localStorage.removeItem(revisionKey);
       window.dispatchEvent(
-        new CustomEvent(deliveredEvent, { detail: { key: storageKey, submitted } })
+        new CustomEvent(deliveredEvent, { detail: { key: revisionKey, submitted } })
       );
       return true;
     },
-    [storageKey, revision, revisionKey, localRevision]
+    [revision, revisionKey, localRevision]
   );
   return [current.text, setText, clearSubmitted];
 }
