@@ -210,6 +210,45 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem('newer-loaded-edit')).toBe('original');
   });
 
+  it('preserves a different cross-tab storage value while delivering during registry loss', () => {
+    const key = 'cross-tab-ancestor';
+    const sender = renderHook(
+      ({ storageKey }: { storageKey: string | null }) => useComposerDraft(storageKey, key),
+      { initialProps: { storageKey: key as string | null } }
+    );
+    act(() => sender.result.current[1]('saved ancestor'));
+    sender.rerender({ storageKey: null });
+    act(() => sender.result.current[1]('replacement'));
+    // Another tab writes storage without updating this window's provenance maps.
+    localStorage.setItem(key, 'other tab unsent text');
+
+    act(() => expect(sender.result.current[2]('replacement')).toBe(true));
+
+    expect(sender.result.current[0]).toBe('');
+    expect(localStorage.getItem(key)).toBe('other tab unsent text');
+  });
+
+  it('preserves a separate branch by the same author after navigation', () => {
+    const key = 'same-author-separate-branch';
+    const author = renderHook(({ storageKey }) => useComposerDraft(storageKey), {
+      initialProps: { storageKey: key },
+    });
+    act(() => author.result.current[1]('original'));
+    const older = renderHook(() => useComposerDraft(key));
+    act(() => author.result.current[1]('independent branch'));
+    const independent = renderHook(() => useComposerDraft(key));
+    act(() => older.result.current[1]('older branch edit'));
+    author.rerender({ storageKey: 'other-conversation' });
+    author.rerender({ storageKey: key });
+    act(() => author.result.current[1]('delivered branch'));
+
+    act(() => expect(author.result.current[2]('delivered branch')).toBe(true));
+
+    expect(older.result.current[0]).toBe('');
+    expect(independent.result.current[0]).toBe('independent branch');
+    expect(localStorage.getItem(key)).toBe('independent branch');
+  });
+
   it('preserves a sibling edit queued in the same batch as delivery', () => {
     const key = 'batched-sibling-edit';
     const sender = renderHook(() => useComposerDraft(key));

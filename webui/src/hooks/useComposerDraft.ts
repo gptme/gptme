@@ -14,6 +14,8 @@ const readDraft = (key: string | null) =>
 const revisions = new Map<string, number>();
 // Storage may retain an older sibling's draft after the latest edit is delivered.
 const storedRevisions = new Map<string, number>();
+// Bind in-window provenance to the value actually written, not another tab's edit.
+const storedTexts = new Map<string, string>();
 // Loaded copies keep the author of the saved draft, even after that author edits it.
 const storedAuthors = new Map<string, symbol | null>();
 // Editing a loaded draft supersedes its ancestors, not independent sibling edits.
@@ -119,6 +121,7 @@ export function useComposerDraft(
     if (draft.text) {
       localStorage.setItem(draft.key, draft.text);
       storedRevisions.set(draft.key, draft.revision);
+      storedTexts.set(draft.key, draft.text);
       storedAuthors.set(draft.key, draft.author);
       storedAncestors.set(draft.key, draft.ancestors);
     } else if (
@@ -151,14 +154,14 @@ export function useComposerDraft(
       ).detail;
       const sibling = currentDraft.current;
       const sameDraft =
-        sibling.revision === revision ||
-        (author !== null && sibling.author === author && sibling.revision < revision) ||
+        (sibling.revision === revision && sibling.author === author) ||
         (ancestors.get(sibling.author) ?? -1) >= sibling.revision;
       if (sibling.owner === key && sibling.text && !sameDraft) {
         // Independently edited panes own separate drafts, even with identical text.
         // Retain a surviving draft in storage and invalidate the sender's removal effect.
         localStorage.setItem(key, sibling.text);
         storedRevisions.set(key, sibling.revision);
+        storedTexts.set(key, sibling.text);
         storedAuthors.set(key, sibling.author);
         storedAncestors.set(key, sibling.ancestors);
         const savedRevision = (revisions.get(key) ?? 0) + 1;
@@ -222,7 +225,8 @@ export function useComposerDraft(
       const storedAuthor = storedAuthors.get(revisionKey) ?? null;
       if (
         (storedRevision === current.revision && readDraft(revisionKey) === submitted) ||
-        (current.ancestors.get(storedAuthor) ?? -1) >= storedRevision
+        ((current.ancestors.get(storedAuthor) ?? -1) >= storedRevision &&
+          readDraft(revisionKey) === storedTexts.get(revisionKey))
       ) {
         localStorage.removeItem(revisionKey);
       }
