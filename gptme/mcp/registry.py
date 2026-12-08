@@ -23,6 +23,11 @@ _CREDENTIAL_HEADER = re.compile(
     r"auth|cookie|token|key|secret|password|credential|^host$|^proxy-",
     re.IGNORECASE,
 )
+_DNS_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+
+
+def _has_control_chars(text: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
 
 
 def package_command(
@@ -182,6 +187,29 @@ def substitute_template(value: str, variables: object) -> tuple[str, list[str]]:
     return _TEMPLATE_VARIABLE.sub(replace, value), missing
 
 
+def remote_variables(remote: dict[str, Any]) -> dict[str, Any]:
+    """A remote's URL variable definitions, minus unusable host defaults.
+
+    A default substituted into the host must be one DNS label: a value such as
+    ``evil.com/`` would otherwise turn ``https://{t}.trusted.com/mcp`` into
+    host ``evil.com``. Such a default is dropped, so the variable must be
+    supplied (by an override, or when a connector asks for it).
+    """
+    variables = remote.get("variables")
+    definitions = dict(variables) if isinstance(variables, dict) else {}
+    url = remote.get("url")
+    if not isinstance(url, str):
+        return definitions
+    authority = url.partition("://")[2].partition("/")[0].rpartition("@")[2]
+    for name in _TEMPLATE_VARIABLE.findall(authority):
+        spec = definitions.get(name)
+        if not isinstance(spec, dict) or spec.get("default") is None:
+            continue
+        if not _DNS_LABEL.fullmatch(str(spec["default"])):
+            definitions[name] = {k: v for k, v in spec.items() if k != "default"}
+    return definitions
+
+
 def select_package(packages: list[dict[str, Any]]) -> dict[str, Any]:
     """The package a server's command is built from: the first stdio one."""
     return next(
@@ -204,7 +232,7 @@ def _remote_headers(
         if not isinstance(header, dict):
             continue
         name = header.get("name")
-        if not isinstance(name, str) or not name:
+        if not isinstance(name, str) or not name or _has_control_chars(name):
             continue
         value = header.get("value")
         if not isinstance(value, str):
@@ -236,7 +264,9 @@ def _remote_headers(
                 variables = ", ".join(f"'{variable}'" for variable in missing_variables)
                 detail += f" (variable {variables})"
             required[name.casefold()] = detail
-        if not unresolved and value.strip():
+        # Refuse control characters here instead of relying on the HTTP
+        # client to reject them when the server is first contacted.
+        if not unresolved and value.strip() and not _has_control_chars(value):
             resolved[name] = value
     return resolved, required, {name.casefold() for name in resolved} - origin_bound
 
@@ -253,7 +283,7 @@ def _resolve_remote(
         or not remote_url
     ):
         return None
-    url, missing_variables = substitute_template(remote_url, remote.get("variables"))
+    url, missing_variables = substitute_template(remote_url, remote_variables(remote))
     missing = [f"URL variable '{name}'" for name in dict.fromkeys(missing_variables)]
     headers, required, public = _remote_headers(remote)
     present = {name.casefold() for name in headers}
@@ -741,8 +771,17 @@ def format_server_details(server: MCPServerInfo) -> str:
         if server.transport:
             output.append(f'transport = "{server.transport}"')
         if server.headers:
+            from .imports import _CREDENTIAL_NAME_RE, _mask_value
+
             headers = tomlkit.inline_table()
-            headers.update(server.headers)
+            headers.update(
+                {
+                    name: _mask_value(value)
+                    if _CREDENTIAL_NAME_RE.search(name)
+                    else value
+                    for name, value in server.headers.items()
+                }
+            )
             output.append(f"headers = {headers.as_string()}")
         output.append("```")
 

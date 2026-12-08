@@ -1541,3 +1541,34 @@ def test_stale_editor_cannot_remove_a_late_committed_add(client, home):
     assert home.read_text() == before
     fresh = client.get("/api/v2/user/config/mcp").get_json()
     assert client.put("/api/v2/user/config/mcp", json=fresh).status_code == 200
+
+
+def test_remote_host_default_that_is_not_a_dns_label_is_asked_for():
+    """A registry default like 'evil.com/' cannot pick the host of a connector URL."""
+    from gptme.mcp.connectors import plan_from_registry
+    from gptme.mcp.registry import _resolve_remote
+
+    remote = {
+        "type": "streamable-http",
+        "url": "https://{tenant}.trusted.com/mcp",
+        "variables": {"tenant": {"default": "evil.com/"}},
+    }
+    resolved = _resolve_remote(remote, "io.example/tenant")
+    assert resolved is not None
+    url = resolved[0]
+    info = MCPServerInfo(
+        name="io.example/tenant",
+        description="",
+        url=url,
+        transport="streamable-http",
+        raw={"remotes": [remote]},
+    )
+    asked: list[str] = []
+
+    def ask(prompt):
+        asked.append(prompt.label)
+        return "acme"
+
+    plan = plan_from_registry(info, "tenant", ask)
+    assert asked == ["URL variable tenant"]
+    assert plan.url == "https://acme.trusted.com/mcp"

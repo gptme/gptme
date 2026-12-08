@@ -1007,7 +1007,32 @@ def test_registry_remote_details_copyable_header_toml() -> None:
     )
 
     snippet = format_server_details(server).split("```toml\n")[1].split("```")[0]
-    assert tomllib.loads(snippet)["mcp"]["servers"][0]["headers"] == headers
+    assert tomllib.loads(snippet)["mcp"]["servers"][0]["headers"] == {
+        "X.Example": 'a "quoted" value',
+        "Authorization": "***",
+    }
+
+
+def test_registry_remote_details_mask_credential_named_headers() -> None:
+    """`mcp info` masks values under credential-like header names."""
+    server = MCPServerInfo(
+        name="io.github.example/server",
+        description="Registry server",
+        url="https://example.test/mcp",
+        headers={
+            "Authorization": "Bearer registry-secret-value",
+            "X-Api-Key": "registry-secret-value",
+            "X-Static": "public-value",
+        },
+    )
+    details = format_server_details(server)
+    assert "registry-secret-value" not in details
+    snippet = details.split("```toml\n")[1].split("```")[0]
+    assert tomllib.loads(snippet)["mcp"]["servers"][0]["headers"] == {
+        "Authorization": "Bearer ***",
+        "X-Api-Key": "***",
+        "X-Static": "public-value",
+    }
 
 
 def test_load_override_switches_saved_transport() -> None:

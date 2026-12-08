@@ -23,6 +23,7 @@ from ..credentials import get_stored_mcp_secrets
 from .registry import (
     is_concrete_registry_url,
     package_command,
+    remote_variables,
     select_package,
     substitute_template,
 )
@@ -307,10 +308,9 @@ def _plan_remote(
         if isinstance(r, dict)
         and r.get("type") == info.transport
         and isinstance(r.get("url"), str)
-        and substitute_template(r["url"], r.get("variables"))[0] == info.url
+        and substitute_template(r["url"], remote_variables(r))[0] == info.url
     )
-    definitions = remote.get("variables")
-    definitions = definitions if isinstance(definitions, dict) else {}
+    definitions = remote_variables(remote)
     values: dict[str, str] = {}
     url = remote["url"]
     for variable in dict.fromkeys(_PLACEHOLDER.findall(url)):
