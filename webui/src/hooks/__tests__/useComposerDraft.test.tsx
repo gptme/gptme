@@ -210,6 +210,47 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem('newer-loaded-edit')).toBe('original');
   });
 
+  it('clears unedited saved siblings when a loaded pane edits and delivers after reload', () => {
+    const key = 'reload-loaded-siblings';
+    localStorage.setItem(key, 'saved before reload');
+    const sender = renderHook(() => useComposerDraft(key));
+    const sibling = renderHook(() => useComposerDraft(key));
+    act(() => sender.result.current[1]('edited after reload'));
+
+    act(() => expect(sender.result.current[2]('edited after reload')).toBe(true));
+
+    expect(sender.result.current[0]).toBe('');
+    expect(sibling.result.current[0]).toBe('');
+    expect(localStorage.getItem(key)).toBeNull();
+    const replacement = renderHook(() => useComposerDraft(key));
+    expect(replacement.result.current[0]).toBe('');
+  });
+
+  it('clears superseded loaded siblings across successive changes of author', () => {
+    const key = 'successive-loaded-authors';
+    const original = renderHook(() => useComposerDraft(key));
+    act(() => original.result.current[1]('original'));
+    const firstLoaded = renderHook(() => useComposerDraft(key));
+    const originalCopy = renderHook(() => useComposerDraft(key));
+    act(() => firstLoaded.result.current[1]('first loaded edit'));
+    const secondLoaded = renderHook(() => useComposerDraft(key));
+    const firstCopy = renderHook(() => useComposerDraft(key));
+    act(() => secondLoaded.result.current[1]('second loaded edit'));
+    // An independent edit forks the draft and must survive another branch's delivery.
+    act(() => original.result.current[1]('independent replacement'));
+
+    act(() => expect(secondLoaded.result.current[2]('second loaded edit')).toBe(true));
+
+    expect(originalCopy.result.current[0]).toBe('');
+    expect(firstLoaded.result.current[0]).toBe('');
+    expect(firstCopy.result.current[0]).toBe('');
+    expect(secondLoaded.result.current[0]).toBe('');
+    expect(original.result.current[0]).toBe('independent replacement');
+    expect(localStorage.getItem(key)).toBe('independent replacement');
+    const replacement = renderHook(() => useComposerDraft(key));
+    expect(replacement.result.current[0]).toBe('independent replacement');
+  });
+
   it('clears a superseded loaded sibling even when the delivered text differs', () => {
     const sender = renderHook(() => useComposerDraft('superseded-loaded-sibling'));
     act(() => sender.result.current[1]('original'));

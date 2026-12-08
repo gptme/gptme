@@ -16,6 +16,8 @@ const revisions = new Map<string, number>();
 const storedRevisions = new Map<string, number>();
 // Loaded copies keep the author of the saved draft, even after that author edits it.
 const storedAuthors = new Map<string, symbol | null>();
+// Editing a loaded draft supersedes its ancestors, not independent sibling edits.
+const storedAncestors = new Map<string, ReadonlyMap<symbol | null, number>>();
 const deliveredEvent = 'gptme-draft-delivered';
 
 /**
@@ -35,6 +37,7 @@ type DraftState = {
   text: string;
   revision: number;
   author: symbol | null;
+  ancestors: ReadonlyMap<symbol | null, number>;
 };
 
 function nextDraft(
@@ -47,7 +50,15 @@ function nextDraft(
     // A null persistence key is not an identity shared by all unknown owners.
     return prev.memoryIdentity === memoryIdentity
       ? { ...prev, key: null }
-      : { key: null, owner: null, memoryIdentity, text: '', revision: 0, author: null };
+      : {
+          key: null,
+          owner: null,
+          memoryIdentity,
+          text: '',
+          revision: 0,
+          author: null,
+          ancestors: new Map(),
+        };
   }
   if (prev.owner === storageKey) {
     // Same owner returning (e.g. after a registry reload): its text is ours.
@@ -62,6 +73,7 @@ function nextDraft(
     text: readDraft(storageKey),
     revision: storedRevisions.get(storageKey) ?? 0,
     author: storedAuthors.get(storageKey) ?? null,
+    ancestors: storedAncestors.get(storageKey) ?? new Map(),
   };
 }
 
@@ -86,6 +98,7 @@ export function useComposerDraft(
     text: readDraft(storageKey),
     revision: storageKey ? (storedRevisions.get(storageKey) ?? 0) : 0,
     author: storageKey ? (storedAuthors.get(storageKey) ?? null) : null,
+    ancestors: (storageKey && storedAncestors.get(storageKey)) || new Map(),
   }));
   const author = useRef(Symbol('composer-draft-author'));
   let current = draft;
@@ -107,6 +120,7 @@ export function useComposerDraft(
       localStorage.setItem(draft.key, draft.text);
       storedRevisions.set(draft.key, draft.revision);
       storedAuthors.set(draft.key, draft.author);
+      storedAncestors.set(draft.key, draft.ancestors);
     } else if (
       persisted.current.key === draft.key &&
       (revisions.get(draft.key) ?? 0) === persisted.current.revision &&
@@ -126,24 +140,27 @@ export function useComposerDraft(
   currentDraft.current = current;
   useEffect(() => {
     const onDelivered = (event: Event) => {
-      const { key, revision, author } = (
+      const { key, revision, author, ancestors } = (
         event as CustomEvent<{
           key: string;
           submitted: string;
           revision: number;
           author: symbol | null;
+          ancestors: ReadonlyMap<symbol | null, number>;
         }>
       ).detail;
       const sibling = currentDraft.current;
       const sameDraft =
         sibling.revision === revision ||
-        (author !== null && sibling.author === author && sibling.revision < revision);
+        (author !== null && sibling.author === author && sibling.revision < revision) ||
+        (ancestors.get(sibling.author) ?? -1) >= sibling.revision;
       if (sibling.owner === key && sibling.text && !sameDraft) {
         // Independently edited panes own separate drafts, even with identical text.
         // Retain a surviving draft in storage and invalidate the sender's removal effect.
         localStorage.setItem(key, sibling.text);
         storedRevisions.set(key, sibling.revision);
         storedAuthors.set(key, sibling.author);
+        storedAncestors.set(key, sibling.ancestors);
         const savedRevision = (revisions.get(key) ?? 0) + 1;
         revisions.set(key, savedRevision);
         persisted.current = { key, text: sibling.text, revision: savedRevision };
@@ -181,6 +198,7 @@ export function useComposerDraft(
         text: typeof next === 'function' ? next(prev.text) : next,
         revision: editRevision,
         author: author.current,
+        ancestors: new Map(prev.ancestors).set(prev.author, prev.revision),
       }));
     },
     [revisionKey]
@@ -208,12 +226,13 @@ export function useComposerDraft(
             submitted,
             revision: current.revision,
             author: current.author,
+            ancestors: current.ancestors,
           },
         })
       );
       return true;
     },
-    [revisionKey, localRevision, current.revision, current.author]
+    [revisionKey, localRevision, current.revision, current.author, current.ancestors]
   );
   return [current.text, setText, clearSubmitted];
 }
