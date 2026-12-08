@@ -667,7 +667,10 @@
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#running-mcp-servers">Running MCP Servers</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#managing-mcp-servers">Managing MCP Servers</a><ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-and-removing-servers">Adding and removing servers</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-and-removing-servers">Adding and removing servers</a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#from-the-web-ui-or-the-server-api">From the web UI or the server API</a></li>
+</ul>
+</li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#checking-servers">Checking servers</a></li>
 </ul>
 </li>
@@ -1132,6 +1135,28 @@ or non-secret settings, remove and add it again. A server of the same name in a
 project’s <code class="docutils literal notranslate"><span class="pre">gptme.toml</span></code> does not receive them.</p>
 <p>Some registry entries need command arguments, or put a secret in the URL.
 <code class="docutils literal notranslate"><span class="pre">add</span></code> refuses those and you configure them by hand.</p>
+<section id="from-the-web-ui-or-the-server-api">
+<h4>From the web UI or the server API<a class="headerlink" href="#from-the-web-ui-or-the-server-api" title="Link to this heading">#</a></h4>
+<p>The web UI’s server settings (<strong>Global MCP settings</strong>) has an <strong>Add a server</strong>
+form for the same flow: enter a registry ID or a URL, review the command or URL
+it shows, fill in the values it asks for, then <strong>Add and test</strong>. Typed values
+go to the server’s <code class="docutils literal notranslate"><span class="pre">credentials.toml</span></code> as above. Removing a server in the
+editor and saving also deletes its stored values and OAuth token.</p>
+<p>Other clients can use the API behind it:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/v2/user/config/mcp/servers</span></code> with <code class="docutils literal notranslate"><span class="pre">registry_id</span></code> or <code class="docutils literal notranslate"><span class="pre">url</span></code>
+(plus optional <code class="docutils literal notranslate"><span class="pre">headers</span></code>, <code class="docutils literal notranslate"><span class="pre">name</span></code>). Without <code class="docutils literal notranslate"><span class="pre">confirm:</span> <span class="pre">true</span></code> nothing is
+written: the response shows the command or URL and lists <code class="docutils literal notranslate"><span class="pre">inputs</span></code>. Send the
+answers as <code class="docutils literal notranslate"><span class="pre">values</span></code> (keyed by each input’s <code class="docutils literal notranslate"><span class="pre">key</span></code>) with <code class="docutils literal notranslate"><span class="pre">confirm:</span> <span class="pre">true</span></code>
+and the preview’s <code class="docutils literal notranslate"><span class="pre">preview_id</span></code> to add the server. Confirmation returns
+HTTP 409 with a new preview if the plan changed (including URL variables);
+review that preview and confirm again with its ID. If MCP was disabled on purpose, it is only enabled with
+<code class="docutils literal notranslate"><span class="pre">enable:</span> <span class="pre">true</span></code> (the preview reports <code class="docutils literal notranslate"><span class="pre">enable_needs_confirmation</span></code>).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/v2/user/config/mcp/servers/&lt;name&gt;/test</span></code> connects and lists the
+server’s tools. It uses only the user config, never a project’s servers.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">DELETE</span> <span class="pre">/api/v2/user/config/mcp/servers/&lt;name&gt;</span></code> is <code class="docutils literal notranslate"><span class="pre">mcp</span> <span class="pre">remove</span></code>.</p></li>
+</ul>
+</section>
 </section>
 <section id="checking-servers">
 <h3>Checking servers<a class="headerlink" href="#checking-servers" title="Link to this heading">#</a></h3>
@@ -1285,7 +1310,10 @@ across multiple tool calls.</p>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#running-mcp-servers">Running MCP Servers</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#managing-mcp-servers">Managing MCP Servers</a><ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-and-removing-servers">Adding and removing servers</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-and-removing-servers">Adding and removing servers</a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#from-the-web-ui-or-the-server-api">From the web UI or the server API</a></li>
+</ul>
+</li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#checking-servers">Checking servers</a></li>
 </ul>
 </li>
