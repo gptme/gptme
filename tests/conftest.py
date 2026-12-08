@@ -6,7 +6,9 @@ import json
 import logging
 import os
 import queue
+import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -565,6 +567,51 @@ def isolate_logs_home(
 
 
 @pytest.fixture(autouse=True)
+def isolate_worktree_base(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[None]:
+    """Keep even retained or mock-cleaned test worktrees out of the live base."""
+    from gptme.util import git_worktree
+
+    # Separate from tmp_path: some tests inspect all entries in that directory.
+    root = tmp_path_factory.getbasetemp() / "worktree-bases"
+    root.mkdir(exist_ok=True)
+    base = Path(tempfile.mkdtemp(dir=root))
+    monkeypatch.setattr(git_worktree, "DEFAULT_WORKTREE_BASE", base)
+    try:
+        yield
+    finally:
+        # Tests may retain worktrees or mock the execution layer's cleanup.
+        # Remove git registrations as well as directories, but only in our base.
+        try:
+            for worktree in base.iterdir():
+                # Failed creation can leave a plain directory; don't let Git
+                # walk up and mistake an enclosing checkout for its owner.
+                if not (worktree / ".git").is_file():
+                    continue
+                try:
+                    common_dir = subprocess.run(
+                        ["git", "rev-parse", "--git-common-dir"],
+                        cwd=worktree,
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                        timeout=10,
+                    ).stdout.strip()
+                    # The worktree disappears before branch deletion; use its
+                    # stable common Git directory for both cleanup operations.
+                    repo_path = (worktree / common_dir).resolve()
+                    git_worktree.cleanup_worktree(worktree, repo_path=repo_path)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    logger.warning(
+                        "Could not unregister test worktree %s: %s", worktree, exc
+                    )
+        finally:
+            # Orphaned worktrees can point to an already-deleted temporary repo.
+            shutil.rmtree(base, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
 def clear_tools_before(isolate_user_config):
     # Clear all tools and cache to prevent test conflicts
     clear_tools()
@@ -671,7 +718,7 @@ def cleanup_session_health_monitor(detect_leaked_threads):
 
 
 @pytest.fixture(autouse=True)
-def cleanup_subagents_after():
+def cleanup_subagents_after(isolate_worktree_base):
     """Clean up subagent threads and subprocesses after each test.
 
     Subagent threads are daemon threads that should die with the parent,
