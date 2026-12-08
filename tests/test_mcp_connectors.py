@@ -789,3 +789,20 @@ def test_add_remove_roundtrip_preserves_comments_keys_and_other_servers(
         if "#" in line:
             assert line in home.read_text()
     assert len(connections) == 1
+
+
+def test_pypi_epoch_install_instruction_is_shell_quoted(monkeypatch):
+    from gptme.mcp.registry import MCPRegistry
+
+    entry: Any = copy.deepcopy(PACKAGE)
+    entry["packages"][0].update(
+        registryType="pypi", identifier="example-files", version="1!2.0"
+    )
+    response = MagicMock()
+    response.json.return_value = {"servers": [{"server": entry}]}
+    monkeypatch.setattr("gptme.mcp.registry.requests.get", lambda *a, **k: response)
+
+    (info,) = MCPRegistry().search_official_registry("io.example/files")
+
+    assert info.args == ["example-files==1!2.0"]
+    assert info.install_command == "pip install 'example-files==1!2.0'"

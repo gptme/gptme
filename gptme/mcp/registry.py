@@ -8,6 +8,7 @@ import ipaddress
 import json
 import logging
 import re
+import shlex
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import SplitResult, urlsplit
@@ -440,7 +441,7 @@ class MCPRegistry:
                     except ValueError as exc:
                         logger.warning("Cannot run package for %s: %s", name, exc)
                     if command:
-                        pinned_id = args[0]
+                        pinned_id = shlex.quote(args[0])
                         if registry_type == "npm":
                             install_command = f"npm install -g {pinned_id}"
                         elif registry_type == "pypi":
