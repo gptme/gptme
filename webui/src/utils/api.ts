@@ -23,6 +23,7 @@ import type { ConversationSummary, Message, ToolUse } from '@/types/conversation
 import type { PendingElicitation } from '@/stores/conversations';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
 import { isLocalUrl, withLocalAddressSpace } from '@/utils/addressSpace';
+import { emitServerApprovedTool } from '@/lib/hostAnalytics';
 import { type Observable } from '@legendapp/state';
 import { batch, observable } from '@legendapp/state';
 import {
@@ -1363,12 +1364,7 @@ export class ApiClient {
       onToken: (token: string) => void;
       onMessageComplete: (message: Message) => void;
       onMessageAdded: (message: Message) => void;
-      onToolPending: (
-        toolId: string,
-        tooluse: ToolUse,
-        auto_confirm: boolean,
-        approval_source?: ToolPendingEvent['approval_source']
-      ) => void;
+      onToolPending: (toolId: string, tooluse: ToolUse, auto_confirm: boolean) => void;
       onToolExecuting: (toolId: string) => void;
       onToolOutput?: (toolId: string, output: string) => void;
       onToolComplete?: (toolId: string, durationMs: number, success: boolean) => void;
@@ -1639,11 +1635,17 @@ export class ApiClient {
           case 'tool_pending': {
             console.log(`[ApiClient] Tool pending:`, data);
             const pendingToolEvent = data as ToolPendingEvent;
+            emitServerApprovedTool(
+              conversationId,
+              pendingToolEvent.tool_id,
+              pendingToolEvent.tooluse?.tool,
+              pendingToolEvent.auto_confirm,
+              pendingToolEvent.approval_source
+            );
             callbacks.onToolPending(
               pendingToolEvent.tool_id,
               pendingToolEvent.tooluse,
-              pendingToolEvent.auto_confirm,
-              pendingToolEvent.approval_source
+              pendingToolEvent.auto_confirm
             );
             break;
           }

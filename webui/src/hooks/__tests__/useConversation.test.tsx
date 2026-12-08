@@ -3758,34 +3758,6 @@ describe('useConversation', () => {
       expect(toolEvents()).toHaveLength(1);
     });
 
-    it('reports server auto-approvals by their source, once per tool', async () => {
-      renderHook(() => useConversation('chat-placeholder'));
-      await waitFor(() => expect(eventHandlers).toBeDefined());
-      act(() => {
-        eventHandlers!.onToolPending!('analytics-turn', { tool: 'shell' }, true, 'turn');
-        eventHandlers!.onToolPending!('analytics-policy', { tool: 'save' }, true, 'session_policy');
-        // A replay after reconnect redelivers the same event.
-        eventHandlers!.onToolPending!('analytics-turn', { tool: 'shell' }, true, 'turn');
-        // Untagged (older server) and manual approvals are not auto-approvals.
-        eventHandlers!.onToolPending!('analytics-untagged', { tool: 'shell' }, true, null);
-        eventHandlers!.onToolPending!('analytics-manual', { tool: 'shell' }, false, null);
-      });
-      expect(toolEvents().map((a) => a.properties)).toEqual([
-        {
-          conversation_id: 'chat-placeholder',
-          tool: 'shell',
-          decision: 'accept_turn',
-          approval_source: 'turn',
-        },
-        {
-          conversation_id: 'chat-placeholder',
-          tool: 'save',
-          decision: 'accept_session',
-          approval_source: 'session_policy',
-        },
-      ]);
-    });
-
     it('reports a sent user message once, with its source and no content', async () => {
       conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
       const { result } = renderHook(() => useConversation('chat-placeholder'));

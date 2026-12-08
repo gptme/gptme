@@ -111,16 +111,66 @@ export function emitToolConfirmationResolved({
   });
 }
 
+// Analytics decision for each confirm action. "Execute" (and Enter) runs only
+// this tool; "Accept this turn" and "Auto-confirm N×" are both turn grants
+// (`auto` with a count) that reset when the next message is sent.
+const CONFIRM_ACTION_DECISION = {
+  confirm: 'accept_once',
+  edit: 'edit',
+  skip: 'skip',
+  auto: 'accept_turn',
+} as const satisfies Record<string, ToolConfirmationDecision>;
+
+/** Report the answer to a tool prompt once the server accepted it. */
+export function emitToolPromptAnswered(
+  conversationId: string,
+  toolId: string,
+  tool: string | undefined,
+  action: keyof typeof CONFIRM_ACTION_DECISION,
+  /** Overrides the action's decision (Accept for this session). */
+  decision?: ToolConfirmationDecision
+): void {
+  emitToolConfirmationResolved({
+    conversationId,
+    toolId,
+    tool,
+    decision: decision ?? CONFIRM_ACTION_DECISION[action],
+    approvalSource: 'prompt',
+  });
+}
+
+/**
+ * Report a tool the server approved without a prompt. Only a tagged source is
+ * reported; older servers do not say which grant applied.
+ */
+export function emitServerApprovedTool(
+  conversationId: string,
+  toolId: string,
+  tool: string | undefined,
+  autoConfirm: boolean | undefined,
+  approvalSource: string | null | undefined
+): void {
+  if (!autoConfirm) return;
+  if (approvalSource !== 'turn' && approvalSource !== 'session_policy') return;
+  emitToolConfirmationResolved({
+    conversationId,
+    toolId,
+    tool,
+    decision: approvalSource === 'turn' ? 'accept_turn' : 'accept_session',
+    approvalSource,
+  });
+}
+
 /** Report one user-authored message that the server saved. */
 export function emitUserMessageSent({
   conversationId,
   hasFiles,
-  newConversation,
+  newConversation = false,
   source,
 }: {
   conversationId: string;
   hasFiles: boolean;
-  newConversation: boolean;
+  newConversation?: boolean;
   source: UserMessageSource;
 }): void {
   emitHostAnalytics('user_message_sent', {

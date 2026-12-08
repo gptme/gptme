@@ -104,33 +104,66 @@ describe('createConversationWithPlaceholder onMessageSaved', () => {
 });
 
 describe('tool_pending approval source', () => {
-  it('passes the approval source of a tool_pending event through', async () => {
-    const client = new ApiClient('http://127.0.0.1:5700');
-    client.setConnected(true);
-    const onToolPending = jest.fn();
-    await client.subscribeToEvents('conv-1', {
-      onMessageStart: jest.fn(),
-      onToken: jest.fn(),
-      onMessageComplete: jest.fn(),
-      onMessageAdded: jest.fn(),
-      onToolPending,
-      onToolExecuting: jest.fn(),
-      onInterrupted: jest.fn(),
-      onError: jest.fn(),
-    });
-    const stream = MockEventSource.instances[0];
-    stream.emitMessage({ type: 'connected', session_id: 's1' });
-    const tooluse = { tool: 'shell', content: 'ls' };
-    stream.emitMessage({
-      type: 'tool_pending',
-      tool_id: 't1',
-      tooluse,
-      auto_confirm: true,
-      approval_source: 'session_policy',
-    });
-    // Older servers omit the field.
-    stream.emitMessage({ type: 'tool_pending', tool_id: 't2', tooluse, auto_confirm: false });
-    expect(onToolPending).toHaveBeenNthCalledWith(1, 't1', tooluse, true, 'session_policy');
-    expect(onToolPending).toHaveBeenNthCalledWith(2, 't2', tooluse, false, undefined);
+  it('reports server auto-approvals by their source, once per tool', async () => {
+    const analytics: Array<{ event: string; properties: Record<string, unknown> }> = [];
+    const listener = (e: Event) => analytics.push((e as CustomEvent).detail);
+    window.addEventListener('gptme:analytics', listener);
+    try {
+      const client = new ApiClient('http://127.0.0.1:5700');
+      client.setConnected(true);
+      const onToolPending = jest.fn();
+      await client.subscribeToEvents('conv-approvals', {
+        onMessageStart: jest.fn(),
+        onToken: jest.fn(),
+        onMessageComplete: jest.fn(),
+        onMessageAdded: jest.fn(),
+        onToolPending,
+        onToolExecuting: jest.fn(),
+        onInterrupted: jest.fn(),
+        onError: jest.fn(),
+      });
+      const stream = MockEventSource.instances[0];
+      stream.emitMessage({ type: 'connected', session_id: 's1' });
+      const pending = (tool_id: string, tool: string, auto_confirm: boolean, source?: string) =>
+        stream.emitMessage({
+          type: 'tool_pending',
+          tool_id,
+          tooluse: { tool, content: 'secret' },
+          auto_confirm,
+          approval_source: source,
+        });
+      pending('turn-1', 'shell', true, 'turn');
+      pending('policy-1', 'save', true, 'session_policy');
+      // A replay after reconnect redelivers the same event.
+      pending('turn-1', 'shell', true, 'turn');
+      // Untagged (older server) and manual approvals are not auto-approvals.
+      pending('untagged', 'shell', true);
+      pending('manual', 'shell', false);
+      expect(analytics.map((a) => a.properties)).toEqual([
+        {
+          conversation_id: 'conv-approvals',
+          tool: 'shell',
+          decision: 'accept_turn',
+          approval_source: 'turn',
+        },
+        {
+          conversation_id: 'conv-approvals',
+          tool: 'save',
+          decision: 'accept_session',
+          approval_source: 'session_policy',
+        },
+      ]);
+      expect(JSON.stringify(analytics)).not.toContain('secret');
+      // The hook callback keeps its original arguments.
+      expect(onToolPending).toHaveBeenCalledTimes(5);
+      expect(onToolPending).toHaveBeenNthCalledWith(
+        1,
+        'turn-1',
+        { tool: 'shell', content: 'secret' },
+        true
+      );
+    } finally {
+      window.removeEventListener('gptme:analytics', listener);
+    }
   });
 });
