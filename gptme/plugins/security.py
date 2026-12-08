@@ -210,20 +210,88 @@ def _logical_statements(code_lines: list[str]) -> list[tuple[str, list[int]]]:
     return statements
 
 
+_READ_CALL = r"(?:readFileSync|open|read_text)\s*\("
+# Keep broad name-prefix matching, except dotenv templates.
+_CREDENTIAL_NAME = (
+    r"(?:\.ssh|\.gnupg|\.env(?!\.(?:example|sample|template|dist|default))|credentials)"
+)
+_PYTHON_CREDENTIAL_READ = _pattern(
+    # Skip earlier literals as a unit so their closing quotes cannot start
+    # a path match. Allow literal path fragments in composed expressions.
+    rf"""(?x)
+    {_READ_CALL}
+    (?:
+        [^)"'\n]
+        | (?P<earlier>["']) (?:\\.|(?!(?P=earlier))[^\\\n])* (?P=earlier)
+    )*?
+    (?P<quote>["'])
+    (?:\\.|(?!(?P=quote))[^\\\n])*?
+    \\?  # a single Windows path separator before a name
+    {_CREDENTIAL_NAME}
+    """,
+    "credential-harvest",
+    "reads SSH or credential files",
+    {".py"},
+)
+_PYTHON_BASELINE_CREDENTIAL_READ = re.compile(
+    rf"{_READ_CALL}(?P<prefix>[^)\n]*){_CREDENTIAL_NAME}", re.IGNORECASE
+)
+_PYTHON_INTERPOLATED_PREFIX = re.compile(r"(?:r?[ft]|[ft]r)(?=[\"'])", re.IGNORECASE)
+
+
+def _has_ambiguous_python_read_literal(prefix: str) -> bool:
+    """Return whether a candidate has passed a complex literal opener.
+
+    Ordinary Python strings have simple boundaries. Keep baseline matches
+    for triple-quoted and interpolated strings rather than trying to parse
+    their contents with a second lexer.
+    """
+    quote: str | None = None
+    i = 0
+    while i < len(prefix):
+        char = prefix[i]
+        if quote is not None:
+            if char == "\\":
+                i += 2
+                continue
+            if char == quote:
+                quote = None
+        elif (char in "\"'" and prefix.startswith(char * 3, i)) or (
+            (i == 0 or not (prefix[i - 1].isalnum() or prefix[i - 1] == "_"))
+            and _PYTHON_INTERPOLATED_PREFIX.match(prefix, i)
+        ):
+            return True
+        elif char in "\"'":
+            quote = char
+        i += 1
+    return False
+
+
+def _python_credential_read_offsets(text: str) -> list[int]:
+    """Narrow simple Python reads and retain baseline matches in complex ones."""
+    offsets = {match.start() for match in _PYTHON_CREDENTIAL_READ.regex.finditer(text)}
+    for match in _PYTHON_BASELINE_CREDENTIAL_READ.finditer(text):
+        if match.start() not in offsets and _has_ambiguous_python_read_literal(
+            match["prefix"]
+        ):
+            offsets.add(match.start())
+    return sorted(offsets)
+
+
 # High-severity subset of Bob's idea #524 MCP/skill malware scanner. Doctor
 # blocks import only for these narrow patterns; broader suspicious-code signals
 # remain better suited to an audit command with human review.
 _PATTERNS = (
+    _PYTHON_CREDENTIAL_READ,
     _pattern(
-        # Allow any expression before the path so f-strings and concatenation
-        # (``open(f'{home}/.ssh/id_rsa')``, ``open('/home/' + u + '/.ssh/x')``)
-        # are caught, not just a bare quoted literal right after the call.
+        # Preserve the existing JS/TS heuristic. The Python-only literal
+        # matcher is not a parser for JavaScript strings, templates or regexes.
         r"(?:readFileSync|open|read_text)\s*\([^)]*"
         r"(?:\.ssh|\.gnupg|\.env(?!\.(?:example|sample|template|dist|default))|"
         r"credentials(?:\.(?:json|ya?ml|txt|ini))?)",
         "credential-harvest",
         "reads SSH or credential files",
-        {".js", ".ts", ".py"},
+        {".js", ".ts"},
     ),
     _pattern(
         r"glob\s*\(\s*[\"'].*\*.*(?:id_rsa|id_ed25519|\.pem|\.key)[\"']",
@@ -416,14 +484,19 @@ def _scan_source(path: Path, display: str) -> list[PluginSecurityFinding] | None
     for pattern in _PATTERNS:
         if suffix not in pattern.suffixes:
             continue
+        offsets = (
+            _python_credential_read_offsets(haystack)
+            if pattern is _PYTHON_CREDENTIAL_READ
+            else (match.start() for match in pattern.regex.finditer(haystack))
+        )
         findings.extend(
             PluginSecurityFinding(
                 path=display,
-                line=physical_lines[match.start()],
+                line=physical_lines[offset],
                 category=pattern.category,
                 message=pattern.message,
             )
-            for match in pattern.regex.finditer(haystack)
+            for offset in offsets
         )
     return findings
 
