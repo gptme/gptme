@@ -736,6 +736,21 @@ def _handle_send_message(params: dict[str, Any]) -> dict[str, Any]:
                 "Task completion is unknown after restart",
                 reason="TASK_BUSY",
             )
+        if (
+            owner is not None
+            and not was_active
+            and (
+                SessionManager._conversation_busy(task_id, sessions)
+                or SessionManager._pending_continuations.get(task_id)
+            )
+        ):
+            # Never acquire a peer slot for unrelated owner-driven work: there
+            # is no registered peer worker whose completion could release it.
+            raise A2AError(
+                JSONRPC_INTERNAL_ERROR,
+                "Conversation is busy with another turn",
+                reason="TASK_BUSY",
+            )
         if owner is not None and not a2a_peers.reserve(
             task_id, owner, reuse_active=was_active
         ):

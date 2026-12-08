@@ -409,3 +409,106 @@ def test_timeout_never_fabricates_terminal_evidence(peers):
             "/api/a2a", json=send("resume", task_id), headers=headers("grant-a")
         ).get_json()
     )
+
+
+def test_terminal_resume_during_owner_generation_does_not_reserve_or_append(peers):
+    from gptme.server.a2a_reservations import PeerTaskStore
+
+    client, starts, root = peers
+    task_id = client.post(
+        "/api/a2a", json=send(), headers=headers("grant-a")
+    ).get_json()["result"]["task"]["id"]
+    session = SessionManager.get_sessions_for_conversation(task_id)[0]
+    session.generating = False
+    SessionManager.add_event(task_id, {"type": "step_complete"})
+    store = PeerTaskStore(root)
+    assert not store.is_active(task_id)
+    generation = store.generation(task_id)
+    # The owner starts a new turn independently after the peer turn completed.
+    session.generating = True
+    log_path = root / task_id / "conversation.jsonl"
+    before = log_path.read_bytes()
+    response = client.post(
+        "/api/a2a", json=send("peer followup", task_id), headers=headers("grant-a")
+    ).get_json()
+    assert response["error"]["data"][0]["reason"] == "TASK_BUSY"
+    assert not store.is_active(task_id)
+    assert store.generation(task_id) == generation
+    assert log_path.read_bytes() == before
+    assert (
+        "result"
+        in client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()
+    )
+    assert len(starts) == 2
+
+
+def test_peer_approval_survives_idle_cleanup_until_owner_finishes(peers):
+    from datetime import datetime, timedelta, timezone
+
+    from gptme.server.a2a_reservations import PeerTaskStore
+
+    client, _, root = peers
+    task_id = client.post(
+        "/api/a2a", json=send(), headers=headers("grant-a")
+    ).get_json()["result"]["task"]["id"]
+    session = SessionManager.get_sessions_for_conversation(task_id)[0]
+    session.generating = False
+    session.pending_tools["approval"] = ToolExecution(
+        "approval", ToolUse("shell", [], "pwd")
+    )
+    SessionManager.add_event(task_id, {"type": "step_complete"})
+    session.last_activity = datetime.now(tz=timezone.utc) - timedelta(hours=2)
+    SessionManager.clean_inactive_sessions()
+    assert session in SessionManager.get_sessions_for_conversation(task_id)
+    assert session.pending_tools
+    assert PeerTaskStore(root).is_active(task_id)
+    # Approval is owner-controlled: no peer endpoint silently executes tools.
+    session.pending_tools.clear()
+    SessionManager.add_event(task_id, {"type": "step_complete"})
+    assert not PeerTaskStore(root).is_active(task_id)
+    assert (
+        "result"
+        in client.post("/api/a2a", json=send(), headers=headers("grant-a")).get_json()
+    )
+
+
+@pytest.mark.parametrize("damage", ["missing-ledger", "invalid-marker"])
+def test_owner_retains_normal_api_access_when_a2a_ownership_is_invalid(peers, damage):
+    client, starts, root = peers
+    task_id = client.post(
+        "/api/a2a", json=send(), headers=headers("grant-a")
+    ).get_json()["result"]["task"]["id"]
+    log_path = root / task_id / "conversation.jsonl"
+    before = log_path.read_bytes()
+    if damage == "missing-ledger":
+        (root / "a2a-reservations.sqlite3").unlink()
+    else:
+        (root / task_id / api.A2A_ORIGIN_MARKER).write_text("{}")
+    identities: tuple[dict[str, str], ...] = (
+        {},
+        headers("grant-a"),
+        headers("grant-b"),
+    )
+    for identity in identities:
+        for payload in (get(task_id), send("resume", task_id)):
+            response = client.post(
+                "/api/a2a", json=payload, headers=identity
+            ).get_json()
+            assert response["error"]["code"] == api.A2A_TASK_NOT_FOUND
+    assert client.get(f"/api/v2/conversations/{task_id}").status_code == 200
+    assert log_path.read_bytes() == before
+    assert len(starts) == 1
+
+
+@pytest.mark.parametrize("limit", ["abc", "2.5", "0", "-1"])
+def test_invalid_peer_limit_fails_closed_before_creating_task(
+    peers, monkeypatch, limit
+):
+    client, starts, root = peers
+    monkeypatch.setenv("GPTME_A2A_MAX_ACTIVE_TASKS_PER_GRANT", limit)
+    response = client.post(
+        "/api/a2a", json=send(), headers=headers("grant-a")
+    ).get_json()
+    assert response["error"]["code"] == api.JSONRPC_INTERNAL_ERROR
+    assert not starts
+    assert not list(root.glob("*/a2a_origin.json"))

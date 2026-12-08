@@ -44,6 +44,15 @@ def known_worker(task_id: str) -> bool:
     )
 
 
+def awaiting_approval(session: ConversationSession) -> bool:
+    """Keep a registered peer worker reachable for owner tool approval."""
+    with _workers_lock:
+        return (
+            bool(session.pending_tools)
+            and _workers.get(session.conversation_id or "") is session
+        )
+
+
 def request_peer() -> str | None:
     """Ignore caller identity headers unless the ingress is explicitly trusted."""
     if not has_request_context() or os.environ.get(

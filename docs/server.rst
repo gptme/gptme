@@ -51,6 +51,11 @@ and prevents direct access to the server, operators may explicitly enable:
   starts. Timeout/disconnect, tool approval and continued background work do
   not release capacity. A terminal resume reacquires a slot. Completion is
   reconciled from the worker's terminal event, not an idle HTTP connection.
+  Tool execution is not auto-approved: the instance owner must approve waiting
+  tools through the normal server UI/API. Registered peer sessions awaiting
+  approval are retained by idle cleanup so owner approval can finish the task.
+  Peers cannot approve their own tools through A2A. A terminal task that is busy
+  with an unrelated owner turn rejects peer resume before reserving capacity.
 
 Both trust switches default off. Never enable peer-header trust on a server
 reachable outside the authenticating proxy. This is not a replacement for
@@ -61,9 +66,13 @@ Keep the logs root and ``a2a-reservations.sqlite3`` on durable local storage.
 Active reservations survive restart and fail closed when worker completion is
 unknown; creating a viewer session is not completion evidence. Operators must
 verify a stopped task before explicitly repairing its retained reservation;
-there is no automatic TTL release. Missing/corrupt ownership records deny peer
-access rather than exposing another task. This change does not enable any
-platform peer grants or alter egress policy.
+there is no automatic TTL release. Missing/corrupt ownership records deny A2A
+access for both peers and the instance owner rather than exposing another task
+or bypassing reservation accounting. The owner retains normal conversation
+access through the non-A2A API for inspection and repair. An invalid/nonpositive
+active-task limit fails peer admission closed with an internal error; operators
+must correct that environment setting before retrying. This change does not
+enable any platform peer grants or alter egress policy.
 
 .. _server-preview-guidance:
 
