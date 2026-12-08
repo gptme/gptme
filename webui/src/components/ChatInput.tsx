@@ -38,7 +38,7 @@ import { composerDraftKey } from '@/utils/composerDraft';
 import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
 import { useMessageQueue, type QueuedMessage } from '@/hooks/useMessageQueue';
-import { useSteerSubmission } from '@/hooks/useSteerSubmission';
+import { useControlledDraftRevision, useSteerSubmission } from '@/hooks/useSteerSubmission';
 import { AttachmentUploadError } from '@/utils/api';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { Badge } from '@/components/ui/badge';
@@ -989,7 +989,9 @@ export const ChatInput: FC<Props> = ({
   });
 
   const message = value !== undefined ? value : internalMessage;
-  const setMessage = value !== undefined ? onChange || (() => {}) : setInternalMessage;
+  const { revision: controlledRevision, setMessage: setControlledMessage } =
+    useControlledDraftRevision(value, onChange);
+  const setMessage = value !== undefined ? setControlledMessage : setInternalMessage;
 
   // Persist text/options under the same server/account owner as composer drafts.
   const [messageQueue, setMessageQueue] = useMessageQueue(storageKey);
@@ -997,7 +999,8 @@ export const ChatInput: FC<Props> = ({
     storageKey,
     setMessage,
     setMessageQueue,
-    value !== undefined ? () => true : clearSubmittedDraft
+    value !== undefined ? () => true : clearSubmittedDraft,
+    controlledRevision
   );
   const [editingQueuedMessage, setEditingQueuedMessage] = useState(false);
   // Keyed by queue owner: a pending send must not block another conversation's queue.

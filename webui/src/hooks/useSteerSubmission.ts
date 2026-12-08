@@ -1,14 +1,44 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+  type RefObject,
+} from 'react';
 import type { ChatOptions } from '@/components/ChatInput';
 import { type useMessageQueue } from '@/hooks/useMessageQueue';
 import { useToast } from '@/components/ui/use-toast';
+
+/** Track parent updates and edit events, including batched identical retypes. */
+export function useControlledDraftRevision(
+  value: string | undefined,
+  onChange: Dispatch<SetStateAction<string>> | undefined
+) {
+  const revision = useRef(0);
+  const previous = useRef(value);
+  if (previous.current !== value) {
+    previous.current = value;
+    revision.current++;
+  }
+  const setMessage = useCallback(
+    (next: SetStateAction<string>) => {
+      revision.current++;
+      onChange?.(next);
+    },
+    [onChange]
+  );
+  return { revision, setMessage };
+}
 
 /** A pending POST owns its original queue, never a later conversation's draft. */
 export function useSteerSubmission(
   storageKey: string | null,
   setMessage: Dispatch<SetStateAction<string>>,
   setQueue: ReturnType<typeof useMessageQueue>[1],
-  clearSubmittedDraft: (text: string) => boolean
+  clearSubmittedDraft: (text: string) => boolean,
+  editRevision: RefObject<number>
 ) {
   const { toast } = useToast();
   const owner = useRef(0);
@@ -35,6 +65,7 @@ export function useSteerSubmission(
     inFlight.current = true;
     setIsSteering(true);
     const epoch = owner.current;
+    const submittedRevision = editRevision.current;
     try {
       const accepted = await onSteer(text);
       if (!accepted) {
@@ -46,7 +77,7 @@ export function useSteerSubmission(
         }
       }
       const cleared = clearSubmittedDraft(text);
-      if (cleared && owner.current === epoch) {
+      if (cleared && owner.current === epoch && editRevision.current === submittedRevision) {
         // Also support a controlled composer; never erase its newer text.
         setMessage((current) => (current === text ? '' : current));
       }

@@ -355,6 +355,39 @@ describe('ChatInput', () => {
       await waitFor(() => expect(text).toBe(''));
     });
 
+    it.each([true, false])(
+      'preserves a controlled identical retype when steer resolves %s',
+      async (accepted) => {
+        mockConversation$.isGenerating.set(true);
+        let settle!: (accepted: boolean) => void;
+        const onSteer = jest.fn(() => new Promise<boolean>((resolve) => (settle = resolve)));
+        let text = 'original';
+        const onChange = jest.fn((next) => {
+          text = typeof next === 'function' ? next(text) : next;
+        });
+        const composer = () => (
+          <ChatInput
+            conversationId="conv-a"
+            value={text}
+            onChange={onChange}
+            onSend={jest.fn()}
+            onSteer={onSteer}
+            autoFocus$={observable(false)}
+          />
+        );
+        const { rerender } = render(composer());
+        fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'different' } });
+        rerender(composer());
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'original' } });
+        rerender(composer());
+        await act(async () => settle(accepted));
+        rerender(composer());
+        expect(text).toBe('original');
+        expect(screen.getByRole('textbox')).toHaveValue('original');
+      }
+    );
+
     it('steers the running turn on Enter instead of queueing', async () => {
       const onSteer = jest.fn().mockResolvedValue(true);
       const onSend = renderBusy(onSteer);
