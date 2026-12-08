@@ -123,9 +123,15 @@ def on_step_complete(task_id: str) -> None:
     survive restart; absence of an in-memory worker is never proof of completion.
     Storage errors keep the reservation instead of silently admitting more work.
     """
+    from ..hooks import current_session_id
+
+    producer = current_session_id.get()
     with _workers_lock:
         worker = _workers.get(task_id)
-        if worker is None:
+        # Cleanup can clear flags without stopping execution. A completion
+        # from a replacement viewer (or without provenance) proves nothing
+        # about the retained worker, even when it now appears idle.
+        if worker is None or producer != worker.id:
             return
         _completions[task_id] = worker.step_seq
     reconcile_completion(task_id)

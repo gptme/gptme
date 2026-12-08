@@ -41,6 +41,16 @@ def headers(grant):
     return {"X-A2A-Peer-Grant-Id": grant, "X-A2A-Peer-Label": "test peer"}
 
 
+def complete(session):
+    from gptme.hooks import current_session_id
+
+    token = current_session_id.set(session.id)
+    try:
+        SessionManager.add_event(session.conversation_id, {"type": "step_complete"})
+    finally:
+        current_session_id.reset(token)
+
+
 @pytest.fixture
 def peers(client, monkeypatch, tmp_path):
     monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
@@ -133,13 +143,13 @@ def test_pending_approval_retains_slot_then_terminal_releases(peers):
     session.pending_tools["approval"] = ToolExecution(
         "approval", ToolUse("shell", [], "pwd")
     )
-    SessionManager.add_event(task_id, {"type": "step_complete"})
+    complete(session)
     assert PeerTaskStore(root).is_active(task_id)
     session.pending_tools.clear()
     manager = LogManager.load(task_id, lock=False)
     manager.append(Message("assistant", "done"))
     manager.write()
-    SessionManager.add_event(task_id, {"type": "step_complete"})
+    complete(session)
     assert not PeerTaskStore(root).is_active(task_id)
     assert (
         "result"
@@ -305,7 +315,7 @@ def test_pending_continuation_does_not_free_slot(peers):
         session, "openai/gpt-4o-mini", root, "main", session.step_seq
     )
     try:
-        SessionManager.add_event(task["id"], {"type": "step_complete"})
+        complete(session)
         assert PeerTaskStore(root).is_active(task["id"])
     finally:
         SessionManager._pending_continuations.pop(task["id"], None)
@@ -325,7 +335,7 @@ def test_terminal_resume_reacquires_and_completed_restart_stays_terminal(peers):
     manager = LogManager.load(task_id, lock=False)
     manager.append(Message("assistant", "done"))
     manager.write()
-    SessionManager.add_event(task_id, {"type": "step_complete"})
+    complete(session)
     assert not PeerTaskStore(root).is_active(task_id)
     SessionManager.remove_all_sessions_for_conversation(task_id)
     fetched = client.post(
@@ -380,7 +390,7 @@ def test_contended_completion_reconciles_on_get(peers):
     worker.start()
     try:
         assert ready.wait(5)
-        SessionManager.add_event(task_id, {"type": "step_complete"})
+        complete(session)
         assert PeerTaskStore(root).is_active(task_id)
     finally:
         release.set()
@@ -397,6 +407,42 @@ def test_contended_completion_reconciles_on_get(peers):
         "/api/a2a", json=send(), headers=headers("grant-a")
     ).get_json()
     assert "result" in response
+    assert not PeerTaskStore(root).is_active(task_id)
+
+
+def test_cleanup_then_other_session_completion_keeps_peer_slot(peers):
+    from datetime import datetime, timedelta, timezone
+
+    from gptme.hooks import current_session_id
+    from gptme.server.a2a_reservations import PeerTaskStore
+
+    client, starts, root = peers
+    task_id = client.post(
+        "/api/a2a", json=send(), headers=headers("grant-a")
+    ).get_json()["result"]["task"]["id"]
+    worker = SessionManager.get_sessions_for_conversation(task_id)[0]
+    worker.generating_since = datetime.now(tz=timezone.utc) - timedelta(hours=2)
+    SessionManager.clean_inactive_sessions()
+    assert not worker.generating
+    assert worker not in SessionManager.get_sessions_for_conversation(task_id)
+    viewer = SessionManager.create_session(task_id)
+    token = current_session_id.set(viewer.id)
+    try:
+        SessionManager.add_event(task_id, {"type": "step_complete"})
+    finally:
+        current_session_id.reset(token)
+    assert PeerTaskStore(root).is_active(task_id)
+    refused = client.post(
+        "/api/a2a", json=send(), headers=headers("grant-a")
+    ).get_json()
+    assert refused["error"]["data"][0]["reason"] == "PEER_TASK_LIMIT"
+    assert len(starts) == 1
+    # Only the original worker's terminal publisher can now release its slot.
+    token = current_session_id.set(worker.id)
+    try:
+        SessionManager.add_event(task_id, {"type": "step_complete"})
+    finally:
+        current_session_id.reset(token)
     assert not PeerTaskStore(root).is_active(task_id)
 
 
@@ -422,7 +468,7 @@ def test_other_session_completion_cannot_release_removed_generating_peer(peers):
     assert refused["error"]["data"][0]["reason"] == "PEER_TASK_LIMIT"
     assert len(starts) == 1
     worker.generating = False
-    SessionManager.add_event(task_id, {"type": "step_complete"})
+    complete(worker)
     assert not PeerTaskStore(root).is_active(task_id)
 
 
@@ -463,7 +509,7 @@ def test_terminal_resume_during_owner_generation_does_not_reserve_or_append(peer
     ).get_json()["result"]["task"]["id"]
     session = SessionManager.get_sessions_for_conversation(task_id)[0]
     session.generating = False
-    SessionManager.add_event(task_id, {"type": "step_complete"})
+    complete(session)
     store = PeerTaskStore(root)
     assert not store.is_active(task_id)
     generation = store.generation(task_id)
@@ -499,7 +545,7 @@ def test_peer_approval_survives_idle_cleanup_until_owner_finishes(peers):
     session.pending_tools["approval"] = ToolExecution(
         "approval", ToolUse("shell", [], "pwd")
     )
-    SessionManager.add_event(task_id, {"type": "step_complete"})
+    complete(session)
     session.last_activity = datetime.now(tz=timezone.utc) - timedelta(hours=2)
     SessionManager.clean_inactive_sessions()
     assert session in SessionManager.get_sessions_for_conversation(task_id)
@@ -507,7 +553,7 @@ def test_peer_approval_survives_idle_cleanup_until_owner_finishes(peers):
     assert PeerTaskStore(root).is_active(task_id)
     # Approval is owner-controlled: no peer endpoint silently executes tools.
     session.pending_tools.clear()
-    SessionManager.add_event(task_id, {"type": "step_complete"})
+    complete(session)
     assert not PeerTaskStore(root).is_active(task_id)
     assert (
         "result"
@@ -573,7 +619,7 @@ def test_approval_followup_cannot_replace_worker_with_newer_viewer(peers):
     worker.pending_tools["approval"] = ToolExecution(
         "approval", ToolUse("shell", [], "pwd")
     )
-    SessionManager.add_event(task_id, {"type": "step_complete"})
+    complete(worker)
     SessionManager.create_session(task_id)
     log_path = root / task_id / "conversation.jsonl"
     before = log_path.read_bytes()
@@ -661,7 +707,7 @@ def test_owner_a2a_resume_preserves_peer_task_accounting(peers):
     manager = LogManager.load(task_id, lock=False)
     manager.append(Message("assistant", "done"))
     manager.write()
-    SessionManager.add_event(task_id, {"type": "step_complete"})
+    complete(session)
     store = PeerTaskStore(root)
     assert not store.is_active(task_id)
     other_id = client.post(
@@ -675,7 +721,7 @@ def test_owner_a2a_resume_preserves_peer_task_accounting(peers):
     assert len(starts) == 2
     other = SessionManager.get_sessions_for_conversation(other_id)[0]
     other.generating = False
-    SessionManager.add_event(other_id, {"type": "step_complete"})
+    complete(other)
     assert (
         "result"
         in client.post("/api/a2a", json=send("owner resume", task_id)).get_json()
