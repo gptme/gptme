@@ -313,3 +313,16 @@ def test_trailing_comment_is_dropped() -> None:
 def test_unsupported_syntax_raises(command: str) -> None:
     with pytest.raises(shell_tokens.Unsupported):
         shell_tokens.split_commands(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat > notes.md <<'EOF'\nuse --body-file FILE\nEOF",
+        "cat > notes.md <<'EOF'\nuse --title X\nEOF",
+        "git commit -m 'docs: explain --title' 2>&1",
+        "mytool --body-file x > out",
+    ],
+)
+def test_text_flags_in_data_do_not_mean_gh(command: str) -> None:
+    assert gh.evaluate(command) is None

@@ -779,3 +779,44 @@ def test_not_yet_created_directory_uses_its_parent_repo(tmp_path):
         ["git", "-C", str(repo), "config", "safety.sharedCheckout", "true"], check=True
     )
     assert guard.is_shared_checkout(repo / "sub" / "deeper") is True
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "/usr/bin/env git reset --hard",
+        "setsid git stash",
+        "echo | xargs git clean -f",
+        "env -C /repo/shared git reset --hard",
+        "env --chdir=/repo/shared git reset --hard",
+        "timeout 5 sudo -D /repo/shared git clean -f",
+        "git restore --pathspec-from-file=paths",
+        "git checkout --pathspec-from-file paths",
+        "git reset --pathspec-from=-",
+    ],
+)
+def test_wrappers_and_pathspec_files_are_followed(command):
+    cwd = OTHER if "/repo/shared" in command else SHARED
+    assert detect(command, cwd)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["git add --pathspec-from-file=p", "git commit --pathspec-from-file=p"],
+)
+def test_staging_from_a_pathspec_file_is_broad(command):
+    assert detect(command, OTHER, broad_staging=True)
+
+
+@pytest.mark.parametrize("name", ["GIT_DIR", "GIT_WORK_TREE"])
+def test_inherited_repo_environment_selects_the_checkout(name):
+    found = git.detect(
+        "git restore .",
+        OTHER,
+        env={name: str(SHARED)},
+        shared_checkout=lambda p: SHARED in (p, *p.parents),
+        stash_stack_shared=lambda p: False,
+        autostash=lambda p, sub: False,
+        broad_staging=lambda p: False,
+    )
+    assert found

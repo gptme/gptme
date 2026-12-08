@@ -11,11 +11,31 @@ from __future__ import annotations
 
 import re
 
-from .shell import Word, split_commands
+from .shell import Word, simple_commands, split_commands, strip_wrappers, tokenize
 
 # A standalone ``gh`` word, not part of a longer name (``ghost``, ``gh-cli``).
 GH_MARKER = re.compile(r"(?<![\w.\-])gh(?![\w.\-])")
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+_TEXT_FLAG_RE = re.compile(r"--(?:body|comment|title|notes)(?![\w-])")
+
+
+def _computed_command_with_text_flag(command: str) -> bool:
+    """True if a text flag is passed to a command whose name is substituted.
+
+    Flags that only appear in data (a heredoc, a commit message) or on a
+    command with a literal name say nothing about gh.
+    """
+    tokens = tokenize(command)
+    if tokens is None:
+        return _TEXT_FLAG_RE.search(command) is not None
+    for argv in simple_commands(tokens):
+        args = strip_wrappers(argv)
+        if args and ("$" in args[0] or "`" in args[0]):
+            if any(_TEXT_FLAG_RE.match(arg) for arg in args[1:]):
+                return True
+    return False
 
 
 def _could_mention_gh(command: str) -> bool:
@@ -32,7 +52,7 @@ def _could_mention_gh(command: str) -> bool:
     # refuse rather than interpret nested programs to recover their output.
     # Short flags alone are not evidence: -n/-f/-t/-b/-F are common on unrelated
     # commands, including commands with redirections and substitutions.
-    if re.search(r"--(?:body|comment|title|notes)\b", command):
+    if _computed_command_with_text_flag(command):
         return True
     normalized = command.replace("\\\n", "").translate(str.maketrans("", "", "'\"\\"))
     return GH_MARKER.search(normalized) is not None

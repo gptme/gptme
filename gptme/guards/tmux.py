@@ -121,7 +121,8 @@ def _pattern_targets_tmux(pattern: str, tmux_env: str | None = None) -> bool:
     # Only flags after "tmux" belong to it (``pkill -SIGTERM tmux`` names no socket).
     after = pattern[hit.start() :]
     named = re.search(r"(?:^|\s)-[A-Za-z0-9]*([LS])\s*(\S+)", after)
-    if not named:
+    # Alternation or an optional part can match the user's server despite the flag.
+    if not named or re.search(r"[|?*({]", pattern):
         return True
     return _socket_is_default(named.group(1), named.group(2), tmux_env)
 

@@ -20,7 +20,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .shell import Op, tokenize
+from .shell import WRAPPERS, Op, tokenize
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -38,12 +38,20 @@ UNKNOWN_DIR = Path("<unresolvable>")
 _WHOLE_TREE = {".", "./", ":/", ":", "*"}
 # Leading words that run the rest of the command as a program, and shell
 # keywords that can precede a command (`if true; then git ...; fi`).
-_WRAPPERS = {
-    "command", "builtin", "exec", "time", "nohup", "env", "sudo", "doas",
-    "timeout", "nice", "ionice", "stdbuf", "chrt", "taskset",
-}  # fmt: skip
+_WRAPPERS = frozenset(WRAPPERS) | {"chrt", "taskset"}
+# Wrapper options that change the directory the wrapped command runs in.
+_CHDIR_OPTS = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}
 _ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 _KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{"}
+
+
+_REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE")
+
+
+def _query_env() -> dict[str, str]:
+    """Environment for the guard's own git queries, which name their repo."""
+    drop = (*_REPO_ENV, "GIT_COMMON_DIR")
+    return {k: v for k, v in os.environ.items() if k not in drop}
 
 
 def _git_dir_marker(start: Path) -> Path | None:
@@ -96,6 +104,7 @@ def is_shared_checkout(cwd: Path) -> bool:
             text=True,
             timeout=5,
             check=False,
+            env=_query_env(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return True  # inside a repo but can't read its config: fail closed
@@ -122,6 +131,7 @@ def broad_staging_guarded(cwd: Path) -> bool:
             text=True,
             timeout=5,
             check=False,
+            env=_query_env(),
         )
         # Any commit reachable from any ref (HEAD included)? A corrupt or
         # dangling ref makes this fail, which must not read as "no commits".
@@ -131,6 +141,7 @@ def broad_staging_guarded(cwd: Path) -> bool:
             text=True,
             timeout=5,
             check=False,
+            env=_query_env(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return True  # inside a repo but can't ask git: fail closed
@@ -168,6 +179,7 @@ def autostash_enabled(cwd: Path, subcommand: str) -> bool:
                 text=True,
                 timeout=5,
                 check=False,
+                env=_query_env(),
             )
         except (OSError, subprocess.TimeoutExpired):
             return True
@@ -203,15 +215,36 @@ def _split_commands(tokens: list[str]) -> list[tuple[str, list[str], str]]:
     return items
 
 
-def _strip_wrappers(argv: list[str]) -> tuple[list[str], dict[str, str]]:
+def _wrapper_chdirs(words: list[str]) -> list[str]:
+    """Directories that ``env -C`` / ``sudo -D`` in *words* change into."""
+    chdirs: list[str] = []
+    options: tuple[str, ...] = ()
+    for i, word in enumerate(words):
+        name = os.path.basename(word)
+        if name in _WRAPPERS:
+            options = _CHDIR_OPTS.get(name, ())
+            continue
+        for option in options:
+            if word == option:
+                chdirs += words[i + 1 : i + 2]
+            elif option.startswith("--") and word.startswith(option + "="):
+                chdirs.append(word.split("=", 1)[1])
+            elif not option.startswith("--") and word.startswith(option):
+                chdirs.append(word[len(option) :])
+    return chdirs
+
+
+def _strip_wrappers(argv: list[str]) -> tuple[list[str], dict[str, str], list[str]]:
     """The command without leading assignments, keywords and wrappers.
 
     Also returns the ``NAME=value`` assignments passed over (``GIT_DIR=...
-    git``, ``env GIT_DIR=... git``). A wrapper's own options and arguments
-    (``timeout 10``, ``nice -n 5``, ``env -u NAME``) end where the wrapped
-    command starts, so after a wrapper this jumps to the next ``git`` word.
+    git``, ``env GIT_DIR=... git``) and the directories wrappers change into.
+    A wrapper's own options and arguments (``timeout 10``, ``nice -n 5``) end
+    where the wrapped command starts, so after a wrapper this jumps to the next
+    ``git`` word.
     """
     env: dict[str, str] = {}
+    chdirs: list[str] = []
     i = 0
     while i < len(argv):
         word = argv[i]
@@ -221,7 +254,7 @@ def _strip_wrappers(argv: list[str]) -> tuple[list[str], dict[str, str]]:
             i += 1
         elif word in _KEYWORDS:
             i += 1
-        elif word in _WRAPPERS:
+        elif os.path.basename(word) in _WRAPPERS:
             rest = argv[i + 1 :]
             git_at = next(
                 (k for k, tok in enumerate(rest) if os.path.basename(tok) == "git"),
@@ -232,6 +265,7 @@ def _strip_wrappers(argv: list[str]) -> tuple[list[str], dict[str, str]]:
                 while i < len(argv) and argv[i].startswith("-"):
                     i += 1
             else:
+                chdirs += _wrapper_chdirs(argv[i : i + 1 + git_at])
                 for tok in rest[:git_at]:
                     assignment = _ASSIGNMENT_RE.match(tok)
                     if assignment:
@@ -239,7 +273,7 @@ def _strip_wrappers(argv: list[str]) -> tuple[list[str], dict[str, str]]:
                 i += 1 + git_at
         else:
             break
-    return argv[i:], env
+    return argv[i:], env, chdirs
 
 
 def _unresolvable(text: str) -> bool:
@@ -403,6 +437,13 @@ def _classify(
     base: Path | None = None,
 ) -> tuple[str | None, bool]:
     """``(shared-checkout rule it breaks, whether it writes the stash stack)``."""
+    # Git accepts unambiguous prefixes of long options.
+    if any(arg.startswith("--pathspec-fr") for arg in args):
+        if sub in ("add", "commit"):
+            rule = _BROAD_STAGING_ADD if sub == "add" else _BROAD_STAGING_COMMIT
+            return rule, False
+        if sub in ("checkout", "restore", "reset"):
+            return f"git {sub} --pathspec-from-file (paths not verifiable)", False
     if sub == "stash":
         op = args[0] if args else "push"
         if op in ("list", "show", "create"):
@@ -557,6 +598,7 @@ def detect(
     command: str,
     cwd: Path,
     *,
+    env: Mapping[str, str] | None = None,
     shared_checkout: Callable[[Path], bool] = is_shared_checkout,
     stash_stack_shared: Callable[[Path], bool] = shares_stash_stack,
     autostash: Callable[[Path, str], bool] = autostash_enabled,
@@ -581,7 +623,8 @@ def detect(
     # later `;`, `||`, `|` or `&` (the rest then runs where the cd failed).
     fallback: list[Path] = []
     scopes: list[tuple[list[Path], list[Path]]] = []
-    exported: dict[str, str] = {}  # `export GIT_DIR=...` for later commands
+    # Inherited and `export`ed GIT_DIR / GIT_WORK_TREE apply to later commands.
+    exported = {k: v for k, v in (env or {}).items() if k in _REPO_ENV}
     dir_stack: list[list[Path]] = []  # pushd/popd
     # Every known directory the command passes through: an unresolvable
     # path reached from any of them may be inside it.
@@ -597,7 +640,7 @@ def detect(
             if scopes:
                 dirs, fallback = scopes.pop()
             continue
-        argv, env = _strip_wrappers(argv)
+        argv, env, chdirs = _strip_wrappers(argv)
         if argv and argv[0] == "export":
             for word in argv[1:]:
                 assignment = _ASSIGNMENT_RE.match(word)
@@ -621,8 +664,12 @@ def detect(
             elif word == "popd":
                 dirs = dir_stack.pop() if dir_stack else dirs + [UNKNOWN_DIR]
             elif os.path.basename(word) == "git":
+                here = dirs
+                for chdir in chdirs:
+                    here = [_resolve(chdir, d) for d in here]
+                    seen.update(d for d in here if d != UNKNOWN_DIR)
                 targets, sub, args, configs = _git_invocation(
-                    argv, dirs, {**exported, **env}, seen
+                    argv, here, {**exported, **env}, seen
                 )
                 base = next((t for t in targets if t != UNKNOWN_DIR), None)
                 if sub == "init" and len(targets) == 1 and base is not None:

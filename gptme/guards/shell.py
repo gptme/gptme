@@ -230,7 +230,7 @@ class _Scanner:
 
 # Programs that run their remaining arguments as a command:
 # name -> (options that take a separate argument, positionals before the command).
-_WRAPPERS: dict[str, tuple[frozenset[str], int]] = {
+WRAPPERS: dict[str, tuple[frozenset[str], int]] = {
     "env": (frozenset({"-u", "--unset", "-C", "--chdir"}), 0),
     "sudo": (
         frozenset(
@@ -310,9 +310,9 @@ def strip_wrappers(argv: Sequence[str]) -> list[str]:
         if _ASSIGNMENT_RE.match(word) or word in _KEYWORDS:
             args.pop(0)
             continue
-        if head not in _WRAPPERS:
+        if head not in WRAPPERS:
             break
-        with_arg, positionals = _WRAPPERS[head]
+        with_arg, positionals = WRAPPERS[head]
         args.pop(0)
         while args and args[0].startswith("-") and args[0] != "-":
             opt = args.pop(0)

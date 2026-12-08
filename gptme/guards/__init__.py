@@ -68,7 +68,7 @@ def _tmux_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | No
 def _git_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
     if "git" not in command.translate(str.maketrans("", "", "'\"\\\n")):
         return None
-    found = git.detect(command, cwd.resolve())
+    found = git.detect(command, cwd.resolve(), env=env)
     return Decision("deny", found[1], found[0]) if found else None
 
 

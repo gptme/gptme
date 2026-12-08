@@ -137,6 +137,9 @@ from gptme.guards import tmux as guard
         "bash <<'EOF' && echo ok\ntmux kill-server\nEOF",
         "bash <<'EOF' \"$(date)\"\ntmux kill-server\nEOF",
         "coproc tmux kill-server",
+        # A socket flag in part of a pattern does not exclude the real server.
+        "pkill -f 'tmux| -L scratch'",
+        "pkill -f 'tmux( -L scratch)?'",
     ],
 )
 def test_denied(command: str) -> None:
