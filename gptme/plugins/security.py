@@ -231,6 +231,42 @@ def _logical_statements(code_lines: list[str]) -> list[tuple[str, list[int]]]:
     return statements
 
 
+_CREDENTIAL_MARKER = (
+    r"(?:\.ssh|\.gnupg|\.env(?!\.(?:example|sample|template|dist|default))|"
+    r"credentials(?:\.(?:json|ya?ml|txt|ini))?)"
+)
+# How many parentheses deep a credential path may sit inside a read call's
+# arguments (``open(a(b(c('.ssh'))))`` is three deep). Bounded on purpose: each
+# level multiplies the work, and a regex cannot count to arbitrary depth anyway.
+_CALL_NESTING_DEPTH = 3
+
+
+def _balanced_group(depth: int) -> str:
+    """Regex for a closed ``( ... )`` group nested at most ``depth`` levels deep.
+
+    Possessive loops and first-character-disjoint alternatives (``[^()]`` versus
+    ``\\(``) keep matching linear in the group's length: nothing is retried.
+    """
+    inner = r"[^()]" if depth <= 0 else rf"(?:[^()]|{_balanced_group(depth - 1)})"
+    return rf"\({inner}*+\)"
+
+
+def _call_args_reaching(marker: str, depth: int) -> str:
+    """Regex for the arguments of one call up to the first ``marker`` inside them.
+
+    The span never leaves the call: a ``)`` that is not matched by a ``(`` seen
+    inside the span ends it. Balanced nested calls (``Path.home() / '.ssh'``,
+    ``os.getenv('HOME') + '/.env'``) are crossed, and the marker may sit inside
+    an unclosed nested group (``os.path.join(home, '.ssh')``) up to ``depth``
+    levels down. The lazy loop only ever advances over one character or one
+    closed group, so the work is linear per call.
+    """
+    if depth <= 0:
+        return rf"[^()]*?{marker}"
+    items = rf"(?:[^()]|{_balanced_group(depth - 1)})*?"
+    return rf"{items}(?:{marker}|\({_call_args_reaching(marker, depth - 1)})"
+
+
 # High-severity subset of Bob's idea #524 MCP/skill malware scanner. Doctor
 # blocks import only for these narrow patterns; broader suspicious-code signals
 # remain better suited to an audit command with human review.
@@ -238,13 +274,16 @@ _PATTERNS = (
     _pattern(
         # Allow any expression before the path so f-strings and concatenation
         # (``open(f'{home}/.ssh/id_rsa')``, ``open('/home/' + u + '/.ssh/x')``)
-        # are caught, not just a bare quoted literal right after the call.
-        r"(?:readFileSync|open|read_text)\s*\([^)]*"
-        r"(?:\.ssh|\.gnupg|\.env(?!\.(?:example|sample|template|dist|default))|"
-        r"credentials(?:\.(?:json|ya?ml|txt|ini))?)",
+        # and nested calls (``open(Path.home() / '.ssh' / 'id_rsa')``) are
+        # caught, not just a bare quoted literal right after the call.
+        r"(?:readFileSync|open|read_text)\s*\("
+        + _call_args_reaching(_CREDENTIAL_MARKER, _CALL_NESTING_DEPTH),
         "credential-harvest",
         "reads SSH or credential files",
         {".js", ".ts", ".py"},
+        # The estimate counts distance to the next ``)``. A nested call can be
+        # crossed, but only up to ``_CALL_NESTING_DEPTH`` unclosed levels deep,
+        # so repeated unclosed calls still cannot rescan the input quadratically.
         anchor=r"(?:readFileSync|open|read_text)\s*\(",
         stop=")",
     ),
