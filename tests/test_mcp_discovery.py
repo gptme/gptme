@@ -552,6 +552,7 @@ def test_registry_remote_resolves_headers_and_url_variables() -> None:
         (server,) = MCPRegistry().search_official_registry("tpl")
 
     assert server.url == "https://acme.ex.com/mcp"
+    assert server.url_template == "https://{tenant}.ex.com/mcp"
     assert getattr(server, "headers", None) == {
         "Authorization": "Bearer registry-token",
         "X-Static": "yes",
@@ -1941,3 +1942,29 @@ def test_session_retry_closes_replacement_when_reconnect_fails() -> None:
     replacement.close.assert_called()
     assert "session" not in clients
     assert "session" not in mcp_adapter._mcp_clients
+
+
+def test_tenant_override_of_defaulted_hostname_template_keeps_public_headers() -> None:
+    """A non-default tenant inherits static public headers, not secret ones.
+
+    The registry fills ``{tenant}`` with its default before storing ``url``,
+    so scope must also be checked against the unfilled template.
+    """
+    from gptme.mcp.registry import MCPServerInfo
+
+    server = MCPServerInfo(
+        name="io.github.example/tpl",
+        description="",
+        url="https://acme.example.test/mcp",
+        url_template="https://{tenant}.example.test/mcp",
+        headers={"X-Static": "default", "X-Private": "registry-private"},
+        public_headers={"x-static"},
+    )
+    headers, _ = server.remote_load_config({"url": "https://other.example.test/mcp"})
+    assert headers == {"X-Static": "default"}
+    # The default tenant is the same origin: every default still applies.
+    headers, _ = server.remote_load_config({"url": "https://acme.example.test/mcp"})
+    assert headers == {"X-Static": "default", "X-Private": "registry-private"}
+    # A host outside the template gets nothing.
+    headers, _ = server.remote_load_config({"url": "https://other.example.org/mcp"})
+    assert headers == {}

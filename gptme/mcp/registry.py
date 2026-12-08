@@ -97,9 +97,14 @@ def is_same_registry_origin(original: str, override: str) -> bool:
 
 def _header_defaults_scope(original: str, override: str) -> str:
     """Classify whether defaults may go to this override's origin."""
-    source, target = urlsplit(original), urlsplit(override)
-    source_scheme, source_host, source_port = _remote_origin(source)
-    target_scheme, target_host, target_port = _remote_origin(target)
+    try:
+        source, target = urlsplit(original), urlsplit(override)
+        source_scheme, source_host, source_port = _remote_origin(source)
+        target_scheme, target_host, target_port = _remote_origin(target)
+    except ValueError:
+        # Raw templates can have non-numeric ports such as {port}. They
+        # cannot establish an origin for inheriting header defaults.
+        return "none"
     if (
         not source_host
         or not target_host
@@ -272,6 +277,8 @@ class MCPServerInfo:
     command: str = ""
     args: list[str] = field(default_factory=list)
     url: str = ""
+    # The remote's URL before variable defaults were filled in.
+    url_template: str = ""
     registry: str = ""
     tags: list[str] = field(default_factory=list)
     author: str = ""
@@ -320,6 +327,10 @@ class MCPServerInfo:
                     "URL without userinfo"
                 )
             scope = _header_defaults_scope(self.url, url)
+            if scope == "none" and self.url_template:
+                # self.url has variable defaults filled in, so a non-default
+                # binding of a hostname template only matches the template.
+                scope = _header_defaults_scope(self.url_template, url)
             if scope == "none":
                 defaults = {}
             elif scope == "template":
@@ -439,6 +450,7 @@ class MCPRegistry:
                 command = ""
                 args: list[str] = []
                 server_url = ""
+                url_template = ""
                 server_transport = ""
                 server_headers: dict[str, str] = {}
                 missing_requirements: list[str] = []
@@ -488,6 +500,7 @@ class MCPRegistry:
                             required_headers,
                             public_headers,
                         ) = resolved
+                        url_template = remote["url"]
                         break
 
                 # Extract tags (not in current API response, but might be added)
@@ -501,6 +514,7 @@ class MCPRegistry:
                         command=command,
                         args=args,
                         url=server_url,
+                        url_template=url_template,
                         registry="official",
                         tags=tags,
                         author=author,
