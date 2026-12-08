@@ -408,6 +408,53 @@ describe('delivered composer drafts', () => {
     expect(remount.result.current[0]).toBe('');
   });
 
+  it.each(['mount', 'navigate'])('does not inherit stale provenance on cross-tab %s', (mode) => {
+    const key = `cross-tab-load-${mode}`;
+    const sender = renderHook(() => useComposerDraft(key));
+    act(() => sender.result.current[1]('delivered original'));
+    act(() => sender.result.current[2]('delivered original'));
+    const sibling =
+      mode === 'navigate'
+        ? renderHook(({ storageKey }) => useComposerDraft(storageKey), {
+            initialProps: { storageKey: 'other-conversation' },
+          })
+        : null;
+    localStorage.setItem(key, 'other tab draft');
+    const loaded =
+      sibling ??
+      renderHook(({ storageKey }) => useComposerDraft(storageKey), {
+        initialProps: { storageKey: key },
+      });
+    if (sibling) sibling.rerender({ storageKey: key });
+
+    act(() => sender.result.current[1]('next delivery'));
+    act(() => expect(sender.result.current[2]('next delivery')).toBe(true));
+
+    expect(loaded.result.current[0]).toBe('other tab draft');
+    expect(localStorage.getItem(key)).toBe('other tab draft');
+  });
+
+  it('removes the saved draft after multiple surviving siblings delete their text', () => {
+    const key = 'multiple-preserved-deletions';
+    const sender = renderHook(() => useComposerDraft(key));
+    const first = renderHook(() => useComposerDraft(key));
+    const last = renderHook(() => useComposerDraft(key));
+    act(() => first.result.current[1]('first survivor'));
+    act(() => last.result.current[1]('last survivor'));
+    act(() => sender.result.current[1]('send now'));
+    act(() => sender.result.current[2]('send now'));
+    expect(localStorage.getItem(key)).toBe('last survivor');
+
+    act(() => first.result.current[1](''));
+    expect(localStorage.getItem(key)).toBe('last survivor');
+    act(() => last.result.current[1](''));
+
+    expect(localStorage.getItem(key)).toBeNull();
+    first.unmount();
+    last.unmount();
+    expect(renderHook(() => useComposerDraft(key)).result.current[0]).toBe('');
+  });
+
   it('does not resurrect a delivered draft after temporary registry loss', () => {
     const { result, rerender } = renderHook(
       ({ key }: { key: string | null }) => useComposerDraft(key, 'same-server-and-conversation'),

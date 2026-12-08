@@ -42,6 +42,21 @@ type DraftState = {
   ancestors: ReadonlyMap<symbol | null, number>;
 };
 
+function loadDraft(storageKey: string | null, memoryIdentity: string): DraftState {
+  const text = readDraft(storageKey);
+  const known = storageKey !== null && storedTexts.get(storageKey) === text;
+  return {
+    key: storageKey,
+    owner: storageKey,
+    memoryIdentity,
+    text,
+    revision: known ? (storedRevisions.get(storageKey) ?? 0) : 0,
+    // A different storage value has no relationship to this window's old lineage.
+    author: known ? (storedAuthors.get(storageKey) ?? null) : Symbol('loaded-draft-author'),
+    ancestors: known ? (storedAncestors.get(storageKey) ?? new Map()) : new Map(),
+  };
+}
+
 function nextDraft(
   prev: DraftState,
   storageKey: string | null,
@@ -68,15 +83,7 @@ function nextDraft(
   }
   // A different or previously unknown owner: load only its saved draft.
   // Registry hydration alone cannot prove who owned text typed without a key.
-  return {
-    key: storageKey,
-    owner: storageKey,
-    memoryIdentity,
-    text: readDraft(storageKey),
-    revision: storedRevisions.get(storageKey) ?? 0,
-    author: storedAuthors.get(storageKey) ?? null,
-    ancestors: storedAncestors.get(storageKey) ?? new Map(),
-  };
+  return loadDraft(storageKey, memoryIdentity);
 }
 
 /**
@@ -93,15 +100,7 @@ export function useComposerDraft(
   storageKey: string | null,
   memoryIdentity = ''
 ): [string, Dispatch<SetStateAction<string>>, (submitted: string) => boolean] {
-  const [draft, setDraft] = useState<DraftState>(() => ({
-    key: storageKey,
-    owner: storageKey,
-    memoryIdentity,
-    text: readDraft(storageKey),
-    revision: storageKey ? (storedRevisions.get(storageKey) ?? 0) : 0,
-    author: storageKey ? (storedAuthors.get(storageKey) ?? null) : null,
-    ancestors: (storageKey && storedAncestors.get(storageKey)) || new Map(),
-  }));
+  const [draft, setDraft] = useState<DraftState>(() => loadDraft(storageKey, memoryIdentity));
   const author = useRef(Symbol('composer-draft-author'));
   let current = draft;
   if (draft.key !== storageKey || draft.memoryIdentity !== memoryIdentity) {
@@ -197,7 +196,10 @@ export function useComposerDraft(
         revisions.set(revisionKey, editRevision);
         if (
           persisted.current.key === revisionKey &&
-          persisted.current.revision === previousRevision
+          (persisted.current.revision === previousRevision ||
+            (storedRevisions.get(revisionKey) === currentDraft.current.revision &&
+              storedAuthors.get(revisionKey) === currentDraft.current.author &&
+              readDraft(revisionKey) === persisted.current.text))
         ) {
           persisted.current.revision = previousRevision + 1;
         }
