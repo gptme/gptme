@@ -80,7 +80,7 @@ _ALWAYS_THINKING_MODELS: frozenset[str] = frozenset(
     {"claude-opus-5-5", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2"}
 )
 _ADAPTIVE_THINKING_MODELS: frozenset[str] = _ALWAYS_THINKING_MODELS | frozenset(
-    {"claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5-5"}
+    {"claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5-5", "claude-haiku-5-5"}
 )
 
 if TYPE_CHECKING:

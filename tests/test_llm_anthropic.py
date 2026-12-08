@@ -1219,6 +1219,8 @@ class TestRequiresAdaptiveThinking:
             "claude-opus-5-5",
             "claude-fable-5",
             "claude-fable-5-1",
+            "claude-haiku-5-5",
+            "anthropic/claude-haiku-5-5",
         ],
     )
     def test_adaptive_required(self, model):
@@ -1267,6 +1269,12 @@ class TestBuildThinkingParam:
         assert _build_thinking_param(
             model, use_thinking=True, thinking_budget=8000
         ) == {"type": "adaptive", "display": "summarized"}
+
+    def test_haiku_55_never_sends_budget_tokens(self):
+        # Haiku 5.5 rejects budget_tokens with HTTP 400.
+        assert _build_thinking_param(
+            "anthropic/claude-haiku-5-5", use_thinking=True, thinking_budget=8000
+        ) == {"type": "adaptive"}
 
 
 @pytest.mark.parametrize("reasoning", ["0", "1"])
