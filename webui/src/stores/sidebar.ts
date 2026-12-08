@@ -59,11 +59,16 @@ export const retainStepGroupView = (conversationId: string) => {
       stepGroupViews.set(conversationId, remaining);
     } else {
       stepGroupViews.delete(conversationId);
-      stepGroupMembers$[conversationId].delete();
-      // Output from a conversation that is no longer displayed must not follow the user around.
-      if (selectedToolBlock$.peek()?.conversationId === conversationId) {
-        selectedToolBlock$.set(null);
-      }
+      // React can release and re-retain the same conversation in one commit
+      // (StrictMode or crossing the mobile breakpoint). Wait for its effects
+      // to finish before treating it as navigation away from the conversation.
+      queueMicrotask(() => {
+        if (stepGroupViews.has(conversationId)) return;
+        stepGroupMembers$[conversationId].delete();
+        if (selectedToolBlock$.peek()?.conversationId === conversationId) {
+          selectedToolBlock$.set(null);
+        }
+      });
     }
   };
 };

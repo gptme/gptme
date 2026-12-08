@@ -115,12 +115,27 @@ describe('tool block side panel opener', () => {
     });
   });
 
-  it('drops the selection when its conversation is no longer displayed', () => {
+  it('preserves the selection when the same conversation remounts during a layout change', async () => {
+    const release = retainStepGroupView('c1');
+    const root = build();
+    click(root.querySelector('summary')!);
+    const selection = selectedToolBlock$.peek();
+    release();
+    const releaseRemounted = retainStepGroupView('c1');
+    await tick();
+    expect(selectedToolBlock$.peek()).toEqual(selection);
+    releaseRemounted();
+    await tick();
+    expect(selectedToolBlock$.peek()).toBeNull();
+  });
+
+  it('drops the selection when its conversation is no longer displayed', async () => {
     const release = retainStepGroupView('c1');
     const root = build();
     click(root.querySelector('summary')!);
     expect(selectedToolBlock$.get()).not.toBeNull();
     release();
+    await tick();
     expect(selectedToolBlock$.get()).toBeNull();
   });
 

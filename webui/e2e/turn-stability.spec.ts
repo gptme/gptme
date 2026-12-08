@@ -466,6 +466,15 @@ for (const viewport of [
       await expect(block).toHaveAttribute('open', '');
       await summary.click({ modifiers: ['Shift'] });
       await expect(block).not.toHaveAttribute('open', '');
+      await summary.click();
+      await expect(panel).toContainText('line 0:');
+      // Changing layout remounts the conversation, but is not navigation away.
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(page.getByTestId('step-bottom-sheet')).toBeVisible();
+      await expect(panel).toContainText('line 0:');
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await expect(page.getByTestId('step-bottom-sheet')).toBeHidden();
+      await expect(panel).toContainText('line 0:');
     }
   });
 }
