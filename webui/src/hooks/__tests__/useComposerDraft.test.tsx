@@ -135,6 +135,26 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem('shared-owner')).toBe('new idea');
   });
 
+  it('does not restore delivered text when two panes settle in the same batch', () => {
+    const paneA = renderHook(() => useComposerDraft('shared-owner'));
+    const paneB = renderHook(() => useComposerDraft('shared-owner'));
+    act(() => paneA.result.current[1]('first'));
+    const clearA = paneA.result.current[2];
+    act(() => paneB.result.current[1]('second'));
+    const clearB = paneB.result.current[2];
+
+    act(() => {
+      clearA('first');
+      clearB('second');
+    });
+
+    expect(paneA.result.current[0]).toBe('');
+    expect(paneB.result.current[0]).toBe('');
+    expect(localStorage.getItem('shared-owner')).toBeNull();
+    const replacement = renderHook(() => useComposerDraft('shared-owner'));
+    expect(replacement.result.current[0]).toBe('');
+  });
+
   it('does not resurrect a delivered draft after temporary registry loss', () => {
     const { result, rerender } = renderHook(
       ({ key }: { key: string | null }) => useComposerDraft(key, 'same-server-and-conversation'),

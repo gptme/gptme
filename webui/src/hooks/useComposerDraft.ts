@@ -130,11 +130,12 @@ export function useComposerDraft(
         storedRevisions.set(key, sibling.revision);
         revisions.set(key, (revisions.get(key) ?? 0) + 1);
       }
-      setDraft((prev) =>
-        prev.owner === key && prev.text === submitted && prev.revision === revision
-          ? { ...prev, text: '' }
-          : prev
-      );
+      if (sibling.owner === key && sibling.text === submitted && sibling.revision === revision) {
+        // A second delivery can arrive before React commits this batched update.
+        const cleared = { ...sibling, text: '' };
+        currentDraft.current = cleared;
+        setDraft(cleared);
+      }
     };
     window.addEventListener(deliveredEvent, onDelivered);
     return () => window.removeEventListener(deliveredEvent, onDelivered);
