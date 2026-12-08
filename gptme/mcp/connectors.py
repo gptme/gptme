@@ -44,7 +44,10 @@ _RUNNER_CONTROL_ENV = re.compile(
     r"npm_config_.*|uv_.*|pip_.*|ld_.*|dyld_.*"
     r"|python(?:path|home|startup|executable|userbase|platlibdir|inspect"
     r"|breakpoint|warnings|pycacheprefix|safepath|nousersite|caseok|frozen_modules|_.*)"
-    r"|path|home|xdg_config_home|ssl_cert_file|ssl_cert_dir"
+    r"|path|home|ssl_cert_file|ssl_cert_dir"
+    # uv reads uv.toml from XDG_CONFIG_DIRS and keeps tools, Pythons and its
+    # cache under the others, so each can steer what a pinned name runs.
+    r"|xdg_config_home|xdg_config_dirs|xdg_data_home|xdg_cache_home"
     r"|comspec|pathext|userprofile|appdata|localappdata"
     r"|https?_proxy|all_proxy|no_proxy|node_options|node_path|node_extra_ca_certs",
     re.IGNORECASE,
