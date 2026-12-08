@@ -70,6 +70,86 @@ class TestLegacyIndexClaudeCodeWindow:
         assert lines[3:] == old  # existing pointers keep their order
         assert MemoryStore([MemoryRoot("explicit", root)]).get("late-fact") is not None
 
+    @pytest.mark.parametrize(
+        "task",
+        [
+            "- [ ] follow up",
+            "- [x] done item",
+            "- [ ] review [PR](https://github.com/x/y/pull/1) — before release",
+            "- [x] review [entry](old-0.md) — done",
+        ],
+    )
+    def test_long_index_skips_checklist_items_above_pointers(self, tmp_path, task):
+        """A task line, even with a link, is not a pointer insertion anchor."""
+        root = tmp_path / "mem"
+        checklist = ["## Todo", task, "- [x] done item", ""]
+        old = [f"- [old-{i}](old-{i}.md) — old {i}" for i in range(250)]
+        header = ["# Persistent Memory", "", *checklist]
+        index = self._write_index(root, [*header, *old])
+
+        MemoryStore([MemoryRoot("explicit", root)]).save("late-fact", "Late")
+
+        lines = index.read_text().splitlines()
+        assert lines[: len(header)] == header  # the checklist is untouched
+        assert "late-fact.md" in lines[len(header)]
+        assert lines[len(header) + 1 :] == old
+
+    @pytest.mark.parametrize(
+        "description", ["reference", "see [entry](old-0.md) — details"]
+    )
+    @pytest.mark.parametrize("title", ["Docs", r"Escaped \[Docs\]", "Unmatched [Docs"])
+    @pytest.mark.parametrize(
+        "destination",
+        [
+            "https://example.com",
+            "https://example.com/guide.md",
+            "../docs/design.md",
+            "/tmp/design.md",
+            "docs/design.md",
+            "notes.txt",
+        ],
+    )
+    def test_long_index_skips_reference_links_above_pointers(
+        self, tmp_path: Path, title: str, destination: str, description: str
+    ) -> None:
+        """References are not memory pointers, including raw-title fallback links."""
+        root = tmp_path / "mem"
+        header = [
+            "# Persistent Memory",
+            "",
+            "## References",
+            f"- [{title}]({destination}) — {description}",
+            "",
+            "## Memories",
+        ]
+        old = [f"- [old-{i}](old-{i}.md) — old {i}" for i in range(250)]
+        index = self._write_index(root, [*header, *old])
+
+        MemoryStore([MemoryRoot("explicit", root)]).save("late-fact", "Late")
+
+        lines = index.read_text().splitlines()
+        assert lines[: len(header)] == header
+        assert "late-fact.md" in lines[len(header)]
+        assert lines[len(header) + 1 :] == old
+
+    @pytest.mark.parametrize("title", [r"Escaped \[title\]", "Unmatched [title"])
+    def test_long_index_anchors_on_raw_title_fallback(
+        self, tmp_path: Path, title: str
+    ) -> None:
+        """Raw legacy titles still anchor inserts, but malformed prose does not."""
+        root = tmp_path / "mem"
+        header = ["# Persistent Memory", "", "- [unterminated note", ""]
+        old = [f"- [{title}](old-0.md) — old 0"]
+        old += [f"- [old-{i}](old-{i}.md) — old {i}" for i in range(1, 250)]
+        index = self._write_index(root, [*header, *old])
+
+        MemoryStore([MemoryRoot("explicit", root)]).save("late-fact", "Late")
+
+        lines = index.read_text().splitlines()
+        assert lines[: len(header)] == header
+        assert "late-fact.md" in lines[len(header)]
+        assert lines[len(header) + 1 :] == old
+
     def test_long_index_without_early_pointer_inserts_after_title(self, tmp_path):
         root = tmp_path / "mem"
         prose = [f"note line {i}" for i in range(260)]
