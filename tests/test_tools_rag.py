@@ -194,6 +194,7 @@ def test_rag_index_conversations_removes_stale_export(tmp_path):
     (export_dir / "context-only.md").write_text(
         '<!-- gptme:conversation-export:v1 -->\n\n**User**: [{"name": "metadata-only-server"}]',
         encoding="utf-8",
+        newline="\n",
     )
     unrelated = export_dir / "notes.md"
     unrelated.write_text("user file", encoding="utf-8")
@@ -281,6 +282,7 @@ def test_rag_index_conversations_does_not_overwrite_user_file(tmp_path, user_con
     stale_export.write_text(
         "<!-- gptme:conversation-export:v1 -->\n\n**User**: old text",
         encoding="utf-8",
+        newline="\n",
     )
 
     mock_proc = MagicMock()
@@ -442,6 +444,7 @@ def test_rag_index_conversations_writes_utf8_exports(tmp_path):
         "<!-- gptme:conversation-export:v1 -->\n\n"
         "**User**: Hej 👋\n\n**Assistant**: Hallå världen",
         encoding="utf-8",
+        newline="\n",
     )
 
 

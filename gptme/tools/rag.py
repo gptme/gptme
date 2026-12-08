@@ -404,6 +404,7 @@ def rag_index_conversations(
                 out_file.write_text(
                     _CONVERSATION_EXPORT_MARKER + "\n" + "\n\n".join(lines),
                     encoding="utf-8",
+                    newline="\n",
                 )
                 exported += 1
             else:
