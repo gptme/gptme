@@ -658,35 +658,38 @@ describe('ChatInput', () => {
     }
   );
 
-  it('clears a delivered steer without removing edits made in another pane while pending', async () => {
-    let settle!: (accepted: boolean) => void;
-    const onSteer = jest.fn(() => new Promise<boolean>((resolve) => (settle = resolve)));
-    mockConversation$.isGenerating.set(true);
-    const props = {
-      conversationId: 'conv-a',
-      onSend: jest.fn(),
-      onSteer,
-      autoFocus$: observable(false),
-    };
-    render(
-      <>
-        <ChatInput {...props} />
-        <ChatInput {...props} />
-      </>
-    );
-    const [paneA, paneB] = screen.getAllByRole('textbox', { name: 'Chat message' });
-    fireEvent.change(paneA, { target: { value: 'steer now' } });
-    fireEvent.keyDown(paneA, { key: 'Enter' });
-    fireEvent.change(paneB, { target: { value: 'idea for later' } });
-    await act(async () => settle(true));
-    expect(paneA).toHaveValue('');
-    expect(paneB).toHaveValue('idea for later');
-    const key = composerDraftKey(
-      { baseUrl: mockBaseUrl, useAuthToken: false, authToken: null },
-      'conv-a'
-    );
-    expect(localStorage.getItem(key)).toBe('idea for later');
-  });
+  it.each(['idea for later', 'steer now'])(
+    'clears a delivered steer without removing the sibling draft %j typed while pending',
+    async (siblingText) => {
+      let settle!: (accepted: boolean) => void;
+      const onSteer = jest.fn(() => new Promise<boolean>((resolve) => (settle = resolve)));
+      mockConversation$.isGenerating.set(true);
+      const props = {
+        conversationId: 'conv-a',
+        onSend: jest.fn(),
+        onSteer,
+        autoFocus$: observable(false),
+      };
+      render(
+        <>
+          <ChatInput {...props} />
+          <ChatInput {...props} />
+        </>
+      );
+      const [paneA, paneB] = screen.getAllByRole('textbox', { name: 'Chat message' });
+      fireEvent.change(paneA, { target: { value: 'steer now' } });
+      fireEvent.keyDown(paneA, { key: 'Enter' });
+      fireEvent.change(paneB, { target: { value: siblingText } });
+      await act(async () => settle(true));
+      expect(paneA).toHaveValue('');
+      expect(paneB).toHaveValue(siblingText);
+      const key = composerDraftKey(
+        { baseUrl: mockBaseUrl, useAuthToken: false, authToken: null },
+        'conv-a'
+      );
+      expect(localStorage.getItem(key)).toBe(siblingText);
+    }
+  );
 
   it('sends a shared queued head only once when split panes become idle together', async () => {
     let finishSend!: () => void;

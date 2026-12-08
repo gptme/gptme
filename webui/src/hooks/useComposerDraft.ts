@@ -80,19 +80,28 @@ export function useComposerDraft(
     setDraft(current);
   }
 
-  const persisted = useRef({ key: storageKey, text: current.text });
+  const persisted = useRef({
+    key: storageKey,
+    text: current.text,
+    revision: storageKey ? (revisions.get(storageKey) ?? 0) : 0,
+  });
   useEffect(() => {
     if (!draft.key || typeof window === 'undefined') return;
     if (draft.text) {
       localStorage.setItem(draft.key, draft.text);
     } else if (
       persisted.current.key === draft.key &&
+      (revisions.get(draft.key) ?? 0) === persisted.current.revision &&
       readDraft(draft.key) === persisted.current.text
     ) {
       // Another pane may have saved a different draft while this one sent.
       localStorage.removeItem(draft.key);
     }
-    persisted.current = { key: draft.key, text: draft.text };
+    persisted.current = {
+      key: draft.key,
+      text: draft.text,
+      revision: revisions.get(draft.key) ?? 0,
+    };
   }, [draft]);
 
   useEffect(() => {
@@ -111,7 +120,16 @@ export function useComposerDraft(
   const setText: Dispatch<SetStateAction<string>> = useCallback(
     (next) => {
       localRevisions.current.set(revisionKey, (localRevisions.current.get(revisionKey) ?? 0) + 1);
-      if (revisionKey) revisions.set(revisionKey, (revisions.get(revisionKey) ?? 0) + 1);
+      if (revisionKey) {
+        const previousRevision = revisions.get(revisionKey) ?? 0;
+        revisions.set(revisionKey, previousRevision + 1);
+        if (
+          persisted.current.key === revisionKey &&
+          persisted.current.revision === previousRevision
+        ) {
+          persisted.current.revision = previousRevision + 1;
+        }
+      }
       setDraft((prev) => ({
         ...prev,
         text: typeof next === 'function' ? next(prev.text) : next,
