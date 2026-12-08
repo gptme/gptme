@@ -716,6 +716,10 @@ describe('WelcomeView', () => {
       screen.getByTestId('chat-input').compareDocumentPosition(alertTitle) &
         Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
+    // jsdom has no layout, so guard the top anchor by class: a vertically
+    // centred card would move the composer again when the alert appears.
+    expect(screen.getByTestId('chat-input').closest('.mb-auto')).not.toBeNull();
+    expect(screen.getByTestId('chat-input').closest('.my-auto')).toBeNull();
   });
 
   it('shows a finish-setup banner when the server has no provider configured', async () => {
