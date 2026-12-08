@@ -907,14 +907,15 @@ def mark_loaded(
             _forget_loaded_import(key, ref)
 
         _loaded_import_entries[key] = (weakref.ref(server_config, forget), source)
-    if (
-        project_import is not None
-        and project_import.project_entry is not None
-        and server_config is not None
-    ):
-        # Retain the actual owning entry, not its name or value equality. This
-        # also holds a reference so an unrelated entry cannot reuse its id.
-        _loaded_project_imports[id(server_config)] = (server_config, project_import)
+    if project_import is not None and server_config is not None:
+        if project_import.project_entry is not None:
+            # Retain the actual owning entry, not its name or value equality.
+            # This also holds a reference so an unrelated entry cannot reuse its id.
+            _loaded_project_imports[id(server_config)] = (server_config, project_import)
+        else:
+            # A user-scope definition now owns this entry: drop the repository
+            # provenance (and its working directory) it may have retained.
+            _loaded_project_imports.pop(id(server_config), None)
 
 
 def was_imported(name: str) -> bool:

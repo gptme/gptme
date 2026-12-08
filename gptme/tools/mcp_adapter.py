@@ -873,10 +873,15 @@ def load_mcp_server(
     if not server_config or retained is not None:
         imported = find_imported_server(config, name)
         # Never silently fall back to a different definition after approval, or
-        # use a retained copy when its repository definition disappeared.
+        # use a retained copy when its repository definition disappeared. A
+        # user-scope fallback may replace it only when that exact definition
+        # was the one shown for approval (gptme/gptme#5570).
         if (expected_import is not None and imported != expected_import) or (
             retained is not None
-            and (imported is None or imported.project_entry is None)
+            and (
+                imported is None
+                or (imported.project_entry is None and expected_import is None)
+            )
         ):
             return f"Server '{name}' was not loaded: imported definition changed; review it again."
         if imported is not None and not project_server_trusted(imported):
