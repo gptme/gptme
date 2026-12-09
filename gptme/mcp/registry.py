@@ -798,6 +798,14 @@ def format_server_details(server: MCPServerInfo) -> str:
         if server.headers:
             from .imports import _CREDENTIAL_NAME_RE, _mask_value
 
+            if any(
+                _CREDENTIAL_NAME_RE.search(name)
+                or name.casefold() not in server.public_headers
+                for name in server.headers
+            ):
+                output.append(
+                    "# Replace masked header values (*** or Bearer ***) before use."
+                )
             headers = tomlkit.inline_table()
             headers.update(
                 {
