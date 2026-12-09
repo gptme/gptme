@@ -497,6 +497,37 @@ class TestStuckDetectHook:
         results = list(stuck_detect_hook(manager, interactive=False, prompt_queue=None))
         assert results == []
 
+    def test_changing_output_poll_is_not_stuck(self, monkeypatch):
+        """The same call returning different output each time is progress."""
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_ESCALATE_MAX", "1")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        msgs: list[Message] = []
+        for n in range(8):
+            msgs.append(Message("assistant", "```shell\nsleep 60; gh pr checks 1\n```"))
+            msgs.append(Message("system", f"{n} of 10 checks passed", call_id=f"c{n}"))
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = msgs
+        assert (
+            list(stuck_detect_hook(manager, interactive=False, prompt_queue=None)) == []
+        )
+
+    def test_poll_that_stops_changing_is_stuck(self, monkeypatch):
+        """Once the output stops changing, the identical repeats count again."""
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        msgs: list[Message] = []
+        for n in (1, 2, 3, 3, 3, 3):
+            msgs.append(Message("assistant", "```shell\nsleep 60; gh pr checks 1\n```"))
+            msgs.append(Message("system", f"{n} of 10 checks passed"))
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = msgs
+        results = list(stuck_detect_hook(manager, interactive=False, prompt_queue=None))
+        assert len(results) == 1
+        nudge = results[0]
+        assert isinstance(nudge, Message)
+        assert "repeated 4 times" in nudge.content
+
     def test_disabled_via_env_var(self, monkeypatch):
         """GPTME_STUCK_DETECT=0 disables the hook entirely."""
         monkeypatch.setenv("GPTME_STUCK_DETECT", "0")
