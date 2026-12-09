@@ -206,12 +206,38 @@ def test_dash_named_operands_after_separator(secret_tree: Path, command: str) ->
         "ssh -F-notes host",
         "ssh '-F-notes' host # it's",
         "xargs -a-notes",
+        "xargs -ra-notes",
+        "xargs -0a-notes",
+        "tar -xf-notes",
     ],
 )
 def test_dash_named_link_as_option_value(secret_tree: Path, command: str) -> None:
     """Redirects and attached short options must not hide a file value."""
     (secret_tree / "-notes").symlink_to(".env")
     assert _find_secret_path_in_cmd(command) == "-notes"
+
+
+@pytest.mark.parametrize("command", ["xargs -a-notes=backup", "xargs -ra-notes=backup"])
+def test_attached_option_filename_containing_equals(
+    secret_tree: Path, command: str
+) -> None:
+    """The ``--key=value`` split must not hide an attached name containing '='."""
+    (secret_tree / "-notes=backup").symlink_to(".env")
+    assert _find_secret_path_in_cmd(command) == "-notes=backup"
+
+
+@pytest.mark.parametrize("filename", ["-notes\n", "-no\ntes", "-\n"])
+@pytest.mark.parametrize("option", ["-a", "-ra", "-0a"])
+def test_attached_option_preserves_newlines(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch, filename: str, option: str
+) -> None:
+    import shlex
+
+    (secret_tree / filename).symlink_to(".env")
+    command = f"xargs {shlex.quote(option + filename)}"
+    assert _find_secret_path_in_cmd(command) == filename
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
 
 
 @pytest.mark.parametrize("quote", ["'", '"'])
@@ -259,6 +285,8 @@ def test_quoted_attached_option_does_not_shift_filename(secret_tree: Path) -> No
         "openssl base64 -in 2>/dev/null README.md",
         "ssh -FREADME.md host",
         "xargs -aREADME.md",
+        "xargs -raREADME.md",
+        "tar -xfREADME.md",
         "openssl base64 -in README.md 2>/dev/null; ls -notes",
         "openssl base64 -in README.md 2>/dev/null | ls -notes",
         "openssl base64 -in README.md 2>/dev/null && ls -notes",
