@@ -25,6 +25,7 @@ PROMPT = Message("user", "list the files")
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
+    previous_format = get_tool_format()
     clear_hooks()
     for var in (
         "HOOK_ALLOWLIST",
@@ -35,6 +36,7 @@ def _clean(monkeypatch):
         monkeypatch.delenv(var, raising=False)
     yield
     clear_hooks()
+    set_tool_format(previous_format)
 
 
 def _session(monkeypatch, tools: list[str], interactive: bool) -> None:
