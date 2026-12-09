@@ -21,7 +21,7 @@ from ..config.trust import sanitize_for_prompt
 from ..config.user import load_user_config
 from ..credentials import get_stored_mcp_secrets
 from .registry import (
-    _has_control_chars,
+    _HEADER_NAME,
     is_concrete_registry_url,
     package_command,
     remote_variables,
@@ -172,7 +172,7 @@ def plan_from_url(url: str, headers: tuple[str, ...], name: str) -> ConnectorPla
     for header in headers:
         key, sep, value = header.partition("=")
         key = key.strip()
-        if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key):
+        if not _HEADER_NAME.fullmatch(key):
             # not echoed back: a mistyped option may hold the secret itself
             raise ConnectorError("--header expects NAME=VALUE (or NAME to be asked)")
         # A value given on the command line is already known: ask nothing.
@@ -200,7 +200,7 @@ def _input_for(kind: str, spec: dict[str, Any], plan: ConnectorPlan) -> None:
     name = spec.get("name")
     if not isinstance(name, str) or not name:
         return
-    if kind == "headers" and _has_control_chars(name):
+    if kind == "headers" and not _HEADER_NAME.fullmatch(name):
         raise ConnectorError("Header name has characters not allowed there")
     definitions = spec.get("variables")
     definitions = definitions if isinstance(definitions, dict) else {}

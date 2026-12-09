@@ -1597,6 +1597,9 @@ def test_remote_whole_host_and_port_defaults_are_preserved(
         {"name": "X-Split", "default": "a\x00", "isSecret": False},
         {"name": "X-Bad\nName", "value": "fine", "isSecret": False},
         {"name": "X-Bad\x7fName", "isRequired": True},
+        {"name": "X Bad", "value": "fine", "isSecret": False},
+        {"name": "X:Bad", "isRequired": True},
+        {"name": "X-é", "value": "{key}", "isRequired": True},
         {"name": "X-Key", "value": "prefix\r\n{key}", "isRequired": True},
         {
             "name": "X-Key",
@@ -1605,7 +1608,7 @@ def test_remote_whole_host_and_port_defaults_are_preserved(
         },
     ],
 )
-def test_registry_connector_rejects_control_character_headers(
+def test_registry_connector_rejects_invalid_headers(
     header: dict[str, Any],
 ) -> None:
     from gptme.mcp.connectors import plan_from_registry

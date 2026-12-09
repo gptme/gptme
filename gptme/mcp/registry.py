@@ -24,6 +24,7 @@ _CREDENTIAL_HEADER = re.compile(
     re.IGNORECASE,
 )
 _DNS_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 
 
 def _has_control_chars(text: str) -> bool:
@@ -203,15 +204,16 @@ def remote_variables(remote: dict[str, Any]) -> dict[str, Any]:
         return definitions
     # The authority ends at the first "/", "?" or "#".
     after_scheme = url.partition("://")[2]
-    authority = re.split(r"[/?#]", after_scheme, maxsplit=1)[0].rpartition("@")[2]
+    authority = re.split(r"[/?#]", after_scheme, maxsplit=1)[0]
+    host_port = authority.rpartition("@")[2]
     host = (
-        authority[1:].partition("]")[0]
-        if authority.startswith("[")
-        else authority.partition(":")[0]
+        host_port[1:].partition("]")[0]
+        if host_port.startswith("[")
+        else host_port.partition(":")[0]
     )
     whole_host = _TEMPLATE_VARIABLE.fullmatch(host)
     for name in _TEMPLATE_VARIABLE.findall(authority):
-        if whole_host and name == whole_host.group(1):
+        if whole_host and name == whole_host.group(1) and "@" not in authority:
             continue
         spec = definitions.get(name)
         if not isinstance(spec, dict) or spec.get("default") is None:
@@ -244,7 +246,7 @@ def _remote_headers(
         if not isinstance(header, dict):
             continue
         name = header.get("name")
-        if not isinstance(name, str) or not name or _has_control_chars(name):
+        if not isinstance(name, str) or not _HEADER_NAME.fullmatch(name):
             continue
         value = header.get("value")
         if not isinstance(value, str):

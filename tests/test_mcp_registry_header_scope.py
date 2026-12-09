@@ -63,6 +63,21 @@ def test_host_template_default_must_be_one_dns_label(default: str) -> None:
     assert resolved[3] == []
 
 
+@pytest.mark.parametrize("default", ["evil.com/", "evil.com?", "evil.com#"])
+def test_userinfo_template_default_cannot_replace_the_host(default: str) -> None:
+    from gptme.mcp.registry import _resolve_remote, remote_variables
+
+    remote = {
+        "type": "streamable-http",
+        "url": "https://{t}@trusted.com/mcp",
+        "variables": {"t": {"default": default}},
+    }
+    assert "default" not in remote_variables(remote)["t"]
+    # Userinfo is not supported, and substituting its default must not turn
+    # an otherwise rejected template into an acceptable URL on another host.
+    assert _resolve_remote(remote, "io.github.example/userinfo") is None
+
+
 @pytest.mark.parametrize("separator", ["?tenant=", "#"])
 def test_pathless_query_or_fragment_default_is_not_a_host_variable(
     separator: str,
@@ -98,6 +113,15 @@ def test_remote_headers_with_control_characters_are_not_defaults() -> None:
     assert resolved == {"X-Ok": "fine"}
     assert public == {"x-ok"}
     assert required == {"x-key": "header 'X-Key'"}
+
+
+@pytest.mark.parametrize("name", ["X Bad", "X:Bad", "X-é"])
+def test_remote_headers_reject_non_token_names(name: str) -> None:
+    from gptme.mcp.registry import _remote_headers
+
+    assert _remote_headers(
+        {"headers": [{"name": name, "value": "fine", "isRequired": True}]}
+    ) == ({}, {}, set())
 
 
 def test_registry_remote_details_mask_credential_named_headers() -> None:
