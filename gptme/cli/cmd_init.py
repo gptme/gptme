@@ -225,7 +225,16 @@ def _write_file_atomic(path: Path, content: str, *, newline: str | None = None) 
         mode = None
     staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        with staged.open("w", encoding="utf-8", newline=newline) as f:
+        # Create the staging file with the destination's mode up front, so a
+        # 0600 file's replacement content is never readable under a wider mode.
+        fd = os.open(
+            staged,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+            0o666 if mode is None else mode,
+        )
+        # Keep the creating descriptor: reopening a read-only staging file
+        # would fail even though this descriptor is already writable.
+        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as f:
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
@@ -550,10 +559,12 @@ def _scaffold_from_template(
         if md_path.name in personalize and not md_path.is_symlink():
             with md_path.open(encoding="utf-8", newline="") as f:
                 content = f.read()
-            first_line, sep, rest = content.partition("\n")
-            if first_line.startswith("# "):
-                ending = "\r" if sep and first_line.endswith("\r") else ""
-                _write_file_atomic(md_path, f"# {name}{ending}{sep}{rest}", newline="")
+            first = re.match(r"([^\r\n]*)(\r\n|\n|\r)?", content)
+            assert first is not None  # the pattern matches any string
+            if first.group(1).startswith("# "):
+                ending = first.group(2) or ""
+                rest = content[first.end() :]
+                _write_file_atomic(md_path, f"# {name}{ending}{rest}", newline="")
 
     click.echo(f"  Created from template {template_repo}")
     return target
