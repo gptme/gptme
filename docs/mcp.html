@@ -665,7 +665,10 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#kling-ai-server-remote-oauth">Kling AI Server (remote, OAuth)</a></li>
 </ul>
 </li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#running-mcp-servers">Running MCP Servers</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#running-mcp-servers">Running MCP Servers</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#pinning-and-updating-servers">Pinning and updating servers</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#managing-mcp-servers">Managing MCP Servers</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-and-removing-servers">Adding and removing servers</a><ul class="nav section-nav flex-column">
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#from-the-web-ui-or-the-server-api">From the web UI or the server API</a></li>
@@ -993,6 +996,9 @@ omission notice and file path are added on top of it.</p>
 </section>
 <section id="mcp-server-examples">
 <h2>MCP Server Examples<a class="headerlink" href="#mcp-server-examples" title="Link to this heading">#</a></h2>
+<p>The package examples below use <code class="docutils literal notranslate"><span class="pre">&lt;version&gt;</span></code> as a placeholder, not a recommended
+release. Replace it with an exact version you have reviewed before running them;
+see <a class="reference internal" href="#pinning-and-updating-servers">Pinning and updating servers</a> for the limits of this protection.</p>
 <section id="sqlite-server">
 <h3>SQLite Server<a class="headerlink" href="#sqlite-server" title="Link to this heading">#</a></h3>
 <p>The SQLite server provides database interaction and business intelligence capabilities through SQLite. It enables running SQL queries, analyzing business data, and automatically generating business insight memos:</p>
@@ -1001,7 +1007,7 @@ omission notice and file path are added on top of it.</p>
 <span class="n">enabled</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
 <span class="n">command</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"uvx"</span>
 <span class="n">args</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span>
-<span class="w">    </span><span class="s2">"mcp-server-sqlite"</span><span class="p">,</span>
+<span class="w">    </span><span class="s2">"mcp-server-sqlite==&lt;version&gt;"</span><span class="p">,</span>
 <span class="w">    </span><span class="s2">"--db-path"</span><span class="p">,</span>
 <span class="w">    </span><span class="s2">"/path/to/sqlitemcp-store.sqlite"</span>
 <span class="p">]</span>
@@ -1037,7 +1043,7 @@ omission notice and file path are added on top of it.</p>
 <span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"chrome-devtools"</span>
 <span class="n">enabled</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
 <span class="n">command</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"npx"</span>
-<span class="n">args</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"-y"</span><span class="p">,</span><span class="w"> </span><span class="s2">"chrome-devtools-mcp@latest"</span><span class="p">]</span>
+<span class="n">args</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"-y"</span><span class="p">,</span><span class="w"> </span><span class="s2">"chrome-devtools-mcp@&lt;version&gt;"</span><span class="p">]</span>
 </pre></div>
 </div>
 <p>The server provides tools across several categories:</p>
@@ -1060,7 +1066,7 @@ omission notice and file path are added on top of it.</p>
 <span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"chrome-devtools"</span>
 <span class="n">enabled</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
 <span class="n">command</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"npx"</span>
-<span class="n">args</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"-y"</span><span class="p">,</span><span class="w"> </span><span class="s2">"chrome-devtools-mcp@latest"</span><span class="p">,</span><span class="w"> </span><span class="s2">"--headless"</span><span class="p">,</span><span class="w"> </span><span class="s2">"--isolated"</span><span class="p">]</span>
+<span class="n">args</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"-y"</span><span class="p">,</span><span class="w"> </span><span class="s2">"chrome-devtools-mcp@&lt;version&gt;"</span><span class="p">,</span><span class="w"> </span><span class="s2">"--headless"</span><span class="p">,</span><span class="w"> </span><span class="s2">"--isolated"</span><span class="p">]</span>
 </pre></div>
 </div>
 </section>
@@ -1101,6 +1107,61 @@ flow. Generation uses your Kling account’s credits. Kling also publishes a
 <p>Be cautious when using MCP servers from unknown sources, as they run with the same privileges as your user.</p>
 </div>
 <p>You can find a list of available MCP servers in the <a class="reference external" href="https://modelcontextprotocol.io/examples">example servers</a> and MCP directories like <a class="reference external" href="https://mcp.so/">MCP.so</a>.</p>
+<section id="pinning-and-updating-servers">
+<h3>Pinning and updating servers<a class="headerlink" href="#pinning-and-updating-servers" title="Link to this heading">#</a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">npx</span></code>, <code class="docutils literal notranslate"><span class="pre">uvx</span></code>, <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">tool</span> <span class="pre">run</span></code>, <code class="docutils literal notranslate"><span class="pre">pipx</span> <span class="pre">run</span></code>, <code class="docutils literal notranslate"><span class="pre">pnpm</span> <span class="pre">dlx</span></code>, and <code class="docutils literal notranslate"><span class="pre">docker</span> <span class="pre">run</span></code>
+(or <code class="docutils literal notranslate"><span class="pre">podman</span></code>/<code class="docutils literal notranslate"><span class="pre">nerdctl</span></code>) install a package or image into a local cache when it
+is first needed, and may refresh that cache later. An unversioned or <code class="docutils literal notranslate"><span class="pre">&#64;latest</span></code>
+spec, an empty cache, or a re-pulled tag can bring in a newer release, which then
+runs with your user’s privileges. Review the source and release before allowing
+it to execute; pinning does not protect against a release that is already unsafe.</p>
+<p>Pin an exact version in hand-written entries, and update it deliberately. The
+examples below are placeholders, not recommendations: replace <code class="docutils literal notranslate"><span class="pre">&lt;version&gt;</span></code> and
+<code class="docutils literal notranslate"><span class="pre">&lt;digest&gt;</span></code> with a release you have reviewed.</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[[mcp.servers]]</span>
+<span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"sqlite"</span>
+<span class="n">command</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"uvx"</span>
+<span class="n">args</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"mcp-server-sqlite==&lt;version&gt;"</span><span class="p">,</span><span class="w"> </span><span class="s2">"--db-path"</span><span class="p">,</span><span class="w"> </span><span class="s2">"/path/to/store.sqlite"</span><span class="p">]</span>
+
+<span class="k">[[mcp.servers]]</span>
+<span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"chrome-devtools"</span>
+<span class="n">command</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"npx"</span>
+<span class="n">args</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"-y"</span><span class="p">,</span><span class="w"> </span><span class="s2">"chrome-devtools-mcp@&lt;version&gt;"</span><span class="p">]</span>
+
+<span class="k">[[mcp.servers]]</span>
+<span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"tool"</span>
+<span class="n">command</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"docker"</span>
+<span class="n">args</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"run"</span><span class="p">,</span><span class="w"> </span><span class="s2">"-i"</span><span class="p">,</span><span class="w"> </span><span class="s2">"--rm"</span><span class="p">,</span><span class="w"> </span><span class="s2">"ghcr.io/example/server@sha256:&lt;digest&gt;"</span><span class="p">]</span>
+</pre></div>
+</div>
+<p>An exact top-level version (<code class="docutils literal notranslate"><span class="pre">==1.2.3</span></code> or <code class="docutils literal notranslate"><span class="pre">&#64;1.2.3</span></code>) pins only the package you
+name. Its transitive dependencies are not locked, and an exact version does not
+guarantee trust or reproducibility. Docker tags are mutable, even version-like
+ones; only a full <code class="docutils literal notranslate"><span class="pre">&#64;sha256:</span></code> digest is immutable. Git sources should name a full
+commit hash, not a branch.</p>
+<p><code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">doctor</span></code> checks stdio servers launched with <code class="docutils literal notranslate"><span class="pre">npx</span></code>, <code class="docutils literal notranslate"><span class="pre">uvx</span></code>,
+<code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">tool</span> <span class="pre">run</span></code>, <code class="docutils literal notranslate"><span class="pre">pipx</span> <span class="pre">run</span></code>, <code class="docutils literal notranslate"><span class="pre">pnpm</span> <span class="pre">dlx</span></code>, or <code class="docutils literal notranslate"><span class="pre">docker</span></code>/<code class="docutils literal notranslate"><span class="pre">podman</span></code>/<code class="docutils literal notranslate"><span class="pre">nerdctl</span></code>
+<code class="docutils literal notranslate"><span class="pre">run</span></code> or <code class="docutils literal notranslate"><span class="pre">create</span></code>. It warns about unpinned launches: <code class="docutils literal notranslate"><span class="pre">&#64;latest</span></code>, no version,
+ranges such as <code class="docutils literal notranslate"><span class="pre">^1.2</span></code> or <code class="docutils literal notranslate"><span class="pre">&gt;=</span></code>, branch refs, and all image tags (including
+numeric tags). The check is offline and best-effort: only known options before
+the server command are parsed; server arguments are not launcher options.
+Other recognized launcher syntax gets a warning that the launch cannot be
+verified. Local package inputs and requirements files are not verified either.
+Ordinary local binaries, <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span></code>, HTTP servers, and recognized local-project
+<code class="docutils literal notranslate"><span class="pre">run</span></code> commands (<code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">run</span></code>, <code class="docutils literal notranslate"><span class="pre">npm</span> <span class="pre">run</span></code>, <code class="docutils literal notranslate"><span class="pre">pnpm</span> <span class="pre">run</span></code>, <code class="docutils literal notranslate"><span class="pre">yarn</span> <span class="pre">run</span></code>, <code class="docutils literal notranslate"><span class="pre">bun</span> <span class="pre">run</span></code>)
+are out of scope and are not checked. For <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">run</span></code>, this exemption requires a
+direct local command operand; remote script URLs and options after <code class="docutils literal notranslate"><span class="pre">run</span></code> remain
+unverified and warn. Project dependencies, lockfiles and inline script metadata
+are not inspected; no warning for these commands does not establish that their
+dependencies are pinned.</p>
+<p><code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">add</span></code> pins registry packages to the version the registry declares.
+The examples elsewhere on this page use the same <code class="docutils literal notranslate"><span class="pre">&lt;version&gt;</span></code> placeholders; pin
+them before use.</p>
+<p>Pinning stabilizes explicit source selection; review updates deliberately and
+use a lockfile or a reviewed immutable environment when you need dependency
+reproducibility. The diagnostic never starts a server and changes no MCP
+approval policy. Server output is still untrusted input; see <a class="reference internal" href="security.html"><span class="doc">Security</span></a>.</p>
+</section>
 </section>
 <section id="managing-mcp-servers">
 <h2>Managing MCP Servers<a class="headerlink" href="#managing-mcp-servers" title="Link to this heading">#</a></h2>
@@ -1308,7 +1369,10 @@ across multiple tool calls.</p>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#kling-ai-server-remote-oauth">Kling AI Server (remote, OAuth)</a></li>
 </ul>
 </li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#running-mcp-servers">Running MCP Servers</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#running-mcp-servers">Running MCP Servers</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#pinning-and-updating-servers">Pinning and updating servers</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#managing-mcp-servers">Managing MCP Servers</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-and-removing-servers">Adding and removing servers</a><ul class="nav section-nav flex-column">
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#from-the-web-ui-or-the-server-api">From the web UI or the server API</a></li>
