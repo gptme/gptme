@@ -86,7 +86,7 @@ def _authorized(path: Path, root: Path) -> Path | None:
     Symlinked conversations, branch logs, other file names and test/eval
     conversations are out of scope. Only metadata is inspected.
     """
-    from ..logmanager.conversations import _is_test_conversation_id  # fmt: skip
+    from ..logmanager.conversations import is_test_conversation_id  # fmt: skip
 
     if not path.is_absolute():
         return None
@@ -98,7 +98,7 @@ def _authorized(path: Path, root: Path) -> Path | None:
         return None
     if canonical.parent.parent != root or not canonical.is_file():
         return None
-    if _is_test_conversation_id(canonical.parent.name):
+    if is_test_conversation_id(canonical.parent.name):
         return None
     return canonical
 
@@ -119,17 +119,11 @@ def _scope(si: ModuleType, root: Path) -> dict[Path, tuple[int, int]]:
 
 def _coverage(si: ModuleType, scope: dict[Path, tuple[int, int]]) -> str | None:
     """How much of the scope the index snapshot covers; None when unknown."""
+    indexed_fingerprints = getattr(si, "indexed_fingerprints", None)
+    if indexed_fingerprints is None:  # backend predates the public coverage API
+        return None
     try:
-        conn = si.open_reader()
-        try:
-            indexed = {
-                row[0]: (row[1], row[2])
-                for row in conn.execute(
-                    "SELECT path, size, mtime_ns FROM files WHERE error IS NULL"
-                )
-            }
-        finally:
-            conn.close()
+        indexed = indexed_fingerprints()
     except (si.SessionIndexError, sqlite3.Error):
         return None
     current = stale = 0
@@ -276,6 +270,39 @@ def search(query: str, max_results: int, system: bool, max_matches: int) -> bool
     return True
 
 
+_PROBE_WINDOW = 256
+
+
+def _next_visible(
+    si: ModuleType,
+    source: Path,
+    fingerprint: tuple[int, int],
+    start: int,
+    total: int,
+    exclude: tuple[str, ...],
+) -> int | None:
+    """Seq of the first turn at or after ``start`` whose role is not excluded.
+
+    Probes unfiltered, one-character windows because the backend refuses an
+    excluded center; excluded turns are never printed or cited.
+    """
+    while start < total:
+        _, _, later = si.read_turns(
+            str(source),
+            around=start,
+            window=_PROBE_WINDOW,
+            max_chars=1,
+            sources={source: fingerprint},
+        )
+        found = next(
+            (t.seq for t in later if t.seq >= start and t.role not in exclude), None
+        )
+        if found is not None:
+            return found
+        start += _PROBE_WINDOW + 1
+    return None
+
+
 def read(
     conversation_id: str,
     citation: str,
@@ -313,35 +340,31 @@ def read(
     exclude = () if incl_system else ("system", "tool_result")
     window = 2 * max_results
     try:
-        _, total, turns = si.read_turns(
-            str(source),
-            around=seq,
-            window=window,
-            max_chars=max_chars if full else _PREVIEW_CHARS,
-            offset=content_offset,
-            sources={source: fingerprint},
-            exclude_roles=exclude,
-        )
-        visible = [t for t in turns if t.seq >= seq]
-        shown, rest = visible[:max_results], visible[max_results:]
-        next_seq = rest[0].seq if rest else None
-        # Locate the next visible turn without changing the caller's role
-        # policy. Probe unfiltered windows because an excluded center is refused
-        # by the backend, but never print or cite the excluded turns themselves.
-        cursor = seq + window + 1
-        while next_seq is None and cursor < total:
-            _, _, later = si.read_turns(
+        # Fill the page: each filtered read yields only the visible turns of its
+        # window, so a run of hidden turns can leave it short. Keep reading from
+        # the next visible turn until there is one more than the page holds (its
+        # seq is the "More turns" cursor) or the conversation ends.
+        cursor, visible, total = seq, [], 0
+        while True:
+            _, total, turns = si.read_turns(
                 str(source),
                 around=cursor,
                 window=window,
-                max_chars=1,
+                max_chars=max_chars if full else _PREVIEW_CHARS,
+                offset=content_offset if cursor == seq else 0,
                 sources={source: fingerprint},
+                exclude_roles=exclude,
             )
-            next_seq = next(
-                (t.seq for t in later if t.seq >= cursor and t.role not in exclude),
-                None,
-            )
+            visible += [t for t in turns if t.seq >= cursor]
             cursor += window + 1
+            if len(visible) > max_results or cursor >= total:
+                break
+            found = _next_visible(si, source, fingerprint, cursor, total, exclude)
+            if found is None:
+                break
+            cursor = found
+        shown, rest = visible[:max_results], visible[max_results:]
+        next_seq = rest[0].seq if rest else None
     except (si.SessionIndexError, sqlite3.Error) as exc:
         print(f"Error: cannot read indexed citation: {_safe(str(exc))}")
         return
