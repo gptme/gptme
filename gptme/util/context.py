@@ -941,6 +941,18 @@ def _strip_trailing_punctuation(word: str) -> str:
     return word.rstrip("?.,!")
 
 
+def _strip_unbalanced_url_parens(url: str) -> str:
+    """Drop closing parentheses a URL has no opening one for (#5130 item 8).
+
+    ``(see https://example.com/a)`` must not fetch ``.../a)``, while the
+    balanced ``https://en.wikipedia.org/wiki/Foo_(bar)`` keeps its parenthesis.
+    Sentence punctuation exposed after a dropped parenthesis goes too.
+    """
+    while url.endswith(")") and url.count(")") > url.count("("):
+        url = _strip_trailing_punctuation(url[:-1])
+    return url
+
+
 def _strip_trailing_prose_punctuation(word: str) -> str:
     """Drop sentence punctuation after an unquoted path (``@main.py:``, ``(see @a.py)``).
 
@@ -948,7 +960,7 @@ def _strip_trailing_prose_punctuation(word: str) -> str:
     URLs keep the narrower trim: ``;``, ``:`` and ``)`` can be part of a query.
     """
     if word.removeprefix("@").lower().startswith(("http://", "https://")):
-        return _strip_trailing_punctuation(word)
+        return _strip_unbalanced_url_parens(_strip_trailing_punctuation(word))
     end = len(word)
     unbalanced_closes: int | None = None
     while end:
