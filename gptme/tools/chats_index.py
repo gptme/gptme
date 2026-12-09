@@ -265,7 +265,7 @@ def search(query: str, max_results: int, system: bool, max_matches: int) -> bool
         conversation_id = source.parent.name
         fingerprint = found.source_fingerprints[result.path]
         print(f"\n{i}. {_safe(conversation_id)} ({result.hit_count} matching turns):")
-        for snippet in result.snippets[: max(1, max_matches)]:
+        for snippet in result.snippets[:max_matches]:
             _, seq = si.parse_citation(snippet.citation)
             if seq is None:  # pragma: no cover - scoped citations carry a seq
                 continue

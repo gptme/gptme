@@ -318,3 +318,11 @@ def test_authorization_rejects_wrong_filename_and_citation_prefix(backend):
     assert chats_index._authorized(branch, root) is None
     with pytest.raises(ValueError, match="citation must start"):
         chats_index.decode_citation("not-an-index-citation")
+
+
+def test_zero_snippet_limit_keeps_summary_without_turn_text(backend, capsys):
+    search_chats("needle", indexed=True, max_matches=0)
+    output = capsys.readouterr().out
+    assert "1. conv (1 matching turns):" in output
+    assert "Turn 0 (user): needle" not in output
+    assert "citation=" not in output
