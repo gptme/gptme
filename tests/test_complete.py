@@ -431,7 +431,14 @@ def _make_stuck_manager(repeat: int, extra_user_nudges: int = 0):
 
     # Prepend any already-injected stuck nudges (simulate prior escalations)
     for _ in range(extra_user_nudges):
-        msgs.insert(0, Message("user", "<system>You appear stuck: …</system>"))
+        msgs.insert(
+            0,
+            Message(
+                "user",
+                "<system>You appear stuck: …</system>",
+                metadata={"harness_nudge": True},  # as stuck_detect_hook writes it
+            ),
+        )
 
     log = MagicMock()
     log.messages = msgs
