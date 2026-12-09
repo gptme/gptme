@@ -30,16 +30,13 @@ class _InterruptingFile:
         return getattr(self._fh, name)
 
 
-def _interrupt_writes_to(monkeypatch, directory: Path) -> None:
-    real_open = Path.open
+def _interrupt_staged_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_fdopen = os.fdopen
 
-    def open_with_interrupt(self, mode="r", *args, **kwargs):
-        fh = real_open(self, mode, *args, **kwargs)
-        if "w" in mode and self.parent == directory:
-            return _InterruptingFile(fh)
-        return fh
+    def open_with_interrupt(fd, *args, **kwargs):
+        return _InterruptingFile(real_fdopen(fd, *args, **kwargs))
 
-    monkeypatch.setattr(Path, "open", open_with_interrupt)
+    monkeypatch.setattr(os, "fdopen", open_with_interrupt)
 
 
 def test_create_file_interrupt_preserves_existing_file(tmp_path, monkeypatch):
@@ -49,7 +46,7 @@ def test_create_file_interrupt_preserves_existing_file(tmp_path, monkeypatch):
     original = "USER ORIGINAL CONTENT THAT SHOULD SURVIVE"
     config.write_text(original)
 
-    _interrupt_writes_to(monkeypatch, target)
+    _interrupt_staged_writes(monkeypatch)
     with pytest.raises(KeyboardInterrupt):
         cmd_init._create_file(config, "replacement content", target=target)
 
@@ -85,7 +82,7 @@ def test_template_personalization_interrupt_preserves_copied_content(
 
     monkeypatch.setattr(cmd_init.subprocess, "run", fake_clone)
     monkeypatch.setattr(cmd_init, "_copy_template_tree", lambda src, dst: None)
-    _interrupt_writes_to(monkeypatch, target)
+    _interrupt_staged_writes(monkeypatch)
 
     with pytest.raises(KeyboardInterrupt):
         cmd_init._scaffold_from_template(target, "New Name", "desc", "org/tpl")
@@ -141,21 +138,33 @@ def test_atomic_write_stages_with_destination_mode(
     path.write_text("old")
     path.chmod(mode)
     staged_modes: list[int] = []
-    real_open = Path.open
+    real_fdopen = os.fdopen
 
-    def record_mode(self, *args, **kwargs):
-        open_mode = args[0] if args else kwargs.get("mode", "r")
-        if "w" in open_mode and self.name.endswith(".tmp"):
-            staged_modes.append(self.stat().st_mode & 0o777)
-        return real_open(self, *args, **kwargs)
+    def record_mode(fd, *args, **kwargs):
+        staged_modes.append(os.fstat(fd).st_mode & 0o777)
+        return real_fdopen(fd, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", record_mode)
+    monkeypatch.setattr(os, "fdopen", record_mode)
     os.umask(old_umask := os.umask(0o022))
     cmd_init._write_file_atomic(path, "new")
 
     assert path.read_text() == "new"
     assert path.stat().st_mode & 0o777 == mode
     assert staged_modes == [mode & ~old_umask]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX read-only replacement semantics")
+@pytest.mark.parametrize("mode", [0o400, 0o444])
+def test_atomic_write_replaces_read_only_file(tmp_path: Path, mode: int) -> None:
+    path = tmp_path / "README.md"
+    path.write_text("old")
+    path.chmod(mode)
+
+    cmd_init._create_file(path, "Café\n", target=tmp_path)
+
+    assert path.read_text() == "Café\n"
+    assert path.stat().st_mode & 0o777 == mode
+    assert list(tmp_path.iterdir()) == [path]
 
 
 def test_template_personalization_handles_cr_only_first_line(

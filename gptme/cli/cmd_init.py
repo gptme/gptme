@@ -227,14 +227,14 @@ def _write_file_atomic(path: Path, content: str, *, newline: str | None = None) 
     try:
         # Create the staging file with the destination's mode up front, so a
         # 0600 file's replacement content is never readable under a wider mode.
-        os.close(
-            os.open(
-                staged,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-                0o666 if mode is None else mode,
-            )
+        fd = os.open(
+            staged,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+            0o666 if mode is None else mode,
         )
-        with staged.open("w", encoding="utf-8", newline=newline) as f:
+        # Keep the creating descriptor: reopening a read-only staging file
+        # would fail even though this descriptor is already writable.
+        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as f:
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
