@@ -1328,7 +1328,13 @@ real user message; non-interactive sessions end after
 <code class="docutils literal notranslate"><span class="pre">GPTME_STUCK_ESCALATE_MAX</span></code> nudges (default 2). Interactive sessions are never
 force-ended. A repeat is an identical call that also returns an identical
 result: polling a command whose output keeps changing (<code class="docutils literal notranslate"><span class="pre">sleep</span> <span class="pre">60;</span> <span class="pre">gh</span> <span class="pre">pr</span>
-<span class="pre">checks</span> <span class="pre">N</span></code>, tailing a build log) is not stuck. A poll that returns the same
+<span class="pre">checks</span> <span class="pre">N</span></code>, tailing a build log) is not stuck. Only the calls’ own output
+counts: hook notices (token/time awareness) are ignored. Identifiable run timings
+(<code class="docutils literal notranslate"><span class="pre">in</span> <span class="pre">0.53s</span></code>, <code class="docutils literal notranslate"><span class="pre">timing:</span> <span class="pre">12ms</span></code>, shell <code class="docutils literal notranslate"><span class="pre">time</span></code> output, Go test result timings)
+and explicitly labelled clocks (<code class="docutils literal notranslate"><span class="pre">timing:</span> <span class="pre">19:20:10</span></code>) are blanked. Unlabelled
+elapsed-time columns and timestamp data (including watermarks and bracketed log
+timestamps) remain progress: ambiguous values are preserved rather than risking
+a false forced exit. A poll that returns the same
 output every time still trips the detector, and in a non-interactive session
 the second nudge is followed by a forced exit; raise the threshold or disable
 with <code class="docutils literal notranslate"><span class="pre">GPTME_STUCK_DETECT=0</span></code> if needed. The hook runs after the subagent
