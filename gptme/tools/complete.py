@@ -1303,7 +1303,8 @@ _VOLATILE_RE = re.compile(
 # (e.g. gh run list's 3m12s) is evidence that a running job is still progressing.
 _DURATION_RE = re.compile(
     r"((?<!\S)(?:in |timing: |(?:real|user|sys)[ \t]+)"
-    r"|^--- (?:FAIL|PASS|SKIP): [^\n]+ \()"
+    r"|^--- (?:FAIL|PASS|SKIP): [^\n]+ \("
+    r"|^(?:FAIL|ok)[ \t]+\S+[ \t]+)"
     r"(?:\d+m)?\d+(?:\.\d+)?[ \t]?(?:ms|s)(?=$|[\s,;)])",
     re.MULTILINE,
 )

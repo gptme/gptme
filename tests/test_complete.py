@@ -594,7 +594,10 @@ class TestStuckDetectHook:
     @pytest.mark.parametrize(
         "outputs",
         [
-            tuple(f"--- FAIL: TestFoo ({n}.01s)" for n in range(3)),
+            tuple(
+                f"--- FAIL: TestFoo ({n}.01s)\nFAIL\texample.com/project\t0.0{n}5s\nFAIL"
+                for n in range(3)
+            ),
             tuple(f"1 failed in 6{n}.12s (0:01:0{n})" for n in range(3)),
             tuple(f"[2026-12-09 19:20:1{n}] FAILED test_x" for n in range(3)),
         ],
