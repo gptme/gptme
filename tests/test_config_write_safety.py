@@ -1443,23 +1443,28 @@ def test_onboard_recovery_reports_a_config_that_is_still_invalid(
 ) -> None:
     """After moving a corrupt file, a surviving invalid config must not crash.
 
-    ``hooks = "x"`` parses as TOML but fails ``UserConfig`` with ValueError.
-    The re-read used to catch only TOMLKitError, so onboarding aborted with a
-    traceback after the corrupt file had already been moved.
+    A hooks script with an unsupported event parses as TOML but fails
+    ``UserConfig`` with ValueError. The re-read used to catch only
+    TOMLKitError, so onboarding aborted with a traceback after the corrupt file
+    had already been moved.
     """
     from gptme.cli import onboard
 
+    local = config_file.with_name("config.local.toml")
+    local.write_text(
+        '[hooks]\nscripts = [{event = "bogus", command = "x"}]\n',
+        encoding="utf-8",
+    )
     config_file.write_text('[models\ndefault = "broken"\n', encoding="utf-8")
 
     with (
         patch.object(onboard, "config_path", str(config_file)),
+        # Real loader against the real files; the first read hits the corrupt
+        # main config, the re-read sees the surviving invalid local file.
         patch.object(
             onboard,
             "get_config",
-            side_effect=[
-                tomlkit.exceptions.TOMLKitError("corrupt"),
-                ValueError("hooks must be an object"),
-            ],
+            side_effect=lambda: SimpleNamespace(user=load_user_config()),
         ),
         patch.object(onboard.Confirm, "ask", return_value=True),
         patch.object(onboard, "set_config_value") as save,
@@ -1470,7 +1475,7 @@ def test_onboard_recovery_reports_a_config_that_is_still_invalid(
     save.assert_not_called()
     out = capsys.readouterr().out.replace("\n", "")
     assert "still invalid" in out
-    assert "hooks must be an object" in out
+    assert "unsupported hooks.scripts event" in out
     assert list(config_file.parent.glob("config.toml.corrupt-*"))
 
 
@@ -1526,3 +1531,34 @@ def test_onboard_recovery_handles_a_scalar_prompt_in_surviving_config(
     assert "Traceback" not in capsys.readouterr().out
     assert load_user_config(str(config_file)).models.default == "openai/new"
     assert list(config_file.parent.glob("config.toml.corrupt-*"))
+
+
+@pytest.mark.parametrize(
+    ("section", "attribute", "default"),
+    [
+        ("hooks", "scripts", []),
+        ("context", "enabled", False),
+        ("plugins", "paths", []),
+    ],
+)
+def test_scalar_sections_warn_instead_of_crashing(
+    config_file: Path,
+    caplog: pytest.LogCaptureFixture,
+    section: str,
+    attribute: str,
+    default: Any,
+) -> None:
+    """A top-level scalar ``[hooks]``/``[context]``/``[plugins]`` must not crash.
+
+    ``hooks = 1`` (and its siblings) parses as TOML but reached
+    ``_load_user_config`` as an int, where it raised ``ValueError`` and aborted
+    every CLI startup. Like ``[prompt]``, it now warns and falls back to the
+    empty/default table instead of raising.
+    """
+    config_file.write_text(f"{section} = 1\n", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="gptme.config.user"):
+        config = load_user_config(str(config_file))
+
+    assert getattr(getattr(config, section), attribute) == default
+    assert any(f"[{section}] should be a table" in r.message for r in caplog.records)
