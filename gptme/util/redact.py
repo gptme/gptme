@@ -333,7 +333,8 @@ def _redact_url_userinfo(line: str) -> str:
 def _redact_line(line: str) -> str:
     """Redact a single line if it contains a secret assignment."""
     # Preserve original line ending (last line of a file may have no trailing newline)
-    ending = "\n" if line.endswith("\n") else ""
+    # (splitlines splits on \r, \n and \r\n, and the redacted forms must keep whichever it was).
+    ending = next((e for e in ("\r\n", "\n", "\r") if line.endswith(e)), "")
 
     # Try the env-var assignment pattern first (export VAR=value or VAR=value)
     match = _ENV_ASSIGN_RE.search(line)
