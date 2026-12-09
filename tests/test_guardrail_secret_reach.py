@@ -226,6 +226,20 @@ def test_attached_option_filename_containing_equals(
     assert _find_secret_path_in_cmd(command) == "-notes=backup"
 
 
+@pytest.mark.parametrize("filename", ["-notes\n", "-no\ntes", "-\n"])
+@pytest.mark.parametrize("option", ["-a", "-ra", "-0a"])
+def test_attached_option_preserves_newlines(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch, filename: str, option: str
+) -> None:
+    import shlex
+
+    (secret_tree / filename).symlink_to(".env")
+    command = f"xargs {shlex.quote(option + filename)}"
+    assert _find_secret_path_in_cmd(command) == filename
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
+
+
 @pytest.mark.parametrize("quote", ["'", '"'])
 @pytest.mark.parametrize("fallback", [False, True])
 def test_attached_option_preserves_literal_quote(

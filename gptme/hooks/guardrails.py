@@ -367,7 +367,7 @@ def _substitution_read_secret(cmd: str, workspace: Path | None) -> str | None:
     return None
 
 
-_SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)$")
+_SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
 
 
 def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | None:
