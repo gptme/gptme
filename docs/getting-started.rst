@@ -63,7 +63,11 @@ To start your first chat, simply run:
 
 This will start an interactive chat session with the AI assistant.
 
-If you haven't set a :doc:`LLM provider <providers>` API key in the environment or :doc:`configuration <config>`, you will be prompted for one which will be saved in the configuration file.
+If no :doc:`LLM provider <providers>` is configured in the environment or
+:doc:`configuration <config>`, gptme first asks how you want to connect: a
+browser sign-in (ChatGPT Plus/Pro, SuperGrok, OpenRouter), gptme.ai device
+sign-in, a provider API key, or a custom OpenAI-compatible provider. Your
+choice, and the default model for it, is saved in the configuration file.
 
 If you already subscribe to ChatGPT Plus/Pro or SuperGrok, you can sign in directly — no separate API key purchase required. See :ref:`subscriptions` below.
 
@@ -71,8 +75,11 @@ If provider setup is missing or no longer works, run ``gptme-doctor --fix`` in
 a terminal. It diagnoses the current configuration, offers the existing
 provider setup flow, and checks the result once more. Provider checks validate
 authentication without sending a paid completion; where a provider exposes
-free quota metadata, doctor warns when that quota is exhausted. Piped and
-``--json`` invocations stay read-only.
+free quota metadata, doctor warns when that quota is exhausted. For read-only
+diagnostics, run ``gptme-doctor`` or ``gptme-doctor --json`` without
+``--fix``. ``--fix`` cannot be combined with ``--json``. When ``--fix`` is
+piped or run outside a terminal, it skips the interactive provider setup but
+still repairs a corrupted config file, keeping a timestamped backup.
 
 For detailed usage instructions, see :doc:`usage`.
 
@@ -187,7 +194,15 @@ provider setup. gptme opens the browser OAuth flow before entering the chat.
 On an already configured installation, you can instead run
 ``/account setup openrouter`` inside a session.
 
-Then use the default free router:
+.. warning::
+
+   Both sign-in paths save gptme's recommended OpenRouter model as your default,
+   and that model is **not free**: requests to it use OpenRouter credits. If
+   setup drops you into a chat, exit it without sending
+   a message. Then pass the free router explicitly with ``-m`` as shown below,
+   or set it as ``[models].default`` in your :doc:`configuration <config>`.
+
+Then use the free router:
 
 .. code-block:: bash
 
@@ -230,8 +245,9 @@ inference. Current catalog: https://openrouter.ai/models?max_price=0
 .. tip::
 
    Free cloud tiers give better results than local small models for most tasks, while still
-   requiring zero spend. OpenRouter's ``/account setup`` is the fastest path — one browser
-   sign-in configures everything.
+   requiring zero spend. OpenRouter is the fastest path: one browser sign-in stores
+   the key, then select the free router with ``-m openrouter/openrouter/free``
+   (the saved default model is paid).
 
    For truly private workflows, prefer :ref:`local models <local-models>` or a self-hosted
    server. Cloud providers receive your prompts on their infrastructure.
