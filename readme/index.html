@@ -431,7 +431,8 @@ gptme service init --name Ada --work-dir ~/ada --timer-schedule hourly --force
 <li>Fastest no-credit-card path: start <code>gptme</code>, choose <strong>OpenRouter</strong> in the
 startup provider setup (browser OAuth), then run
 <code>gptme "hello" -m openrouter/openrouter/free</code>. On an existing setup, use
-<code>/account setup openrouter</code> inside a session. See
+<code>/account setup openrouter</code> inside a session. Sign-in saves a paid
+default model, so keep the <code>-m</code> flag (or set <code>[models].default</code>). See
 <a href="https://gptme.org/docs/getting-started.html">Getting Started</a>.</li>
 <li>Subscriptions work too: sign in with your ChatGPT Plus/Pro or SuperGrok plan
 via <code>gptme-auth openai-subscription</code> or <code>gptme-auth grok-subscription</code>,

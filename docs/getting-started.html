@@ -714,14 +714,21 @@ and the system packages individual tools need.</p></li>
 </pre></div>
 </div>
 <p>This will start an interactive chat session with the AI assistant.</p>
-<p>If you haven’t set a <a class="reference internal" href="providers.html"><span class="doc">LLM provider</span></a> API key in the environment or <a class="reference internal" href="config.html"><span class="doc">configuration</span></a>, you will be prompted for one which will be saved in the configuration file.</p>
+<p>If no <a class="reference internal" href="providers.html"><span class="doc">LLM provider</span></a> is configured in the environment or
+<a class="reference internal" href="config.html"><span class="doc">configuration</span></a>, gptme first asks how you want to connect: a
+browser sign-in (ChatGPT Plus/Pro, SuperGrok, OpenRouter), gptme.ai device
+sign-in, a provider API key, or a custom OpenAI-compatible provider. Your
+choice, and the default model for it, is saved in the configuration file.</p>
 <p>If you already subscribe to ChatGPT Plus/Pro or SuperGrok, you can sign in directly — no separate API key purchase required. See <a class="reference internal" href="#subscriptions"><span class="std std-ref">Subscriptions (ChatGPT Plus/Pro, SuperGrok)</span></a> below.</p>
 <p>If provider setup is missing or no longer works, run <code class="docutils literal notranslate"><span class="pre">gptme-doctor</span> <span class="pre">--fix</span></code> in
 a terminal. It diagnoses the current configuration, offers the existing
 provider setup flow, and checks the result once more. Provider checks validate
 authentication without sending a paid completion; where a provider exposes
-free quota metadata, doctor warns when that quota is exhausted. Piped and
-<code class="docutils literal notranslate"><span class="pre">--json</span></code> invocations stay read-only.</p>
+free quota metadata, doctor warns when that quota is exhausted. For read-only
+diagnostics, run <code class="docutils literal notranslate"><span class="pre">gptme-doctor</span></code> or <code class="docutils literal notranslate"><span class="pre">gptme-doctor</span> <span class="pre">--json</span></code> without
+<code class="docutils literal notranslate"><span class="pre">--fix</span></code>. <code class="docutils literal notranslate"><span class="pre">--fix</span></code> cannot be combined with <code class="docutils literal notranslate"><span class="pre">--json</span></code>. When <code class="docutils literal notranslate"><span class="pre">--fix</span></code> is
+piped or run outside a terminal, it skips the interactive provider setup but
+still repairs a corrupted config file, keeping a timestamped backup.</p>
 <p>For detailed usage instructions, see <a class="reference internal" href="usage.html"><span class="doc">Usage</span></a>.</p>
 <p>You can also try the <a class="reference internal" href="examples.html"><span class="doc">Examples</span></a>.</p>
 </section>
@@ -812,7 +819,15 @@ pin a specific <code class="docutils literal notranslate"><span class="pre">:fre
 provider setup. gptme opens the browser OAuth flow before entering the chat.
 On an already configured installation, you can instead run
 <code class="docutils literal notranslate"><span class="pre">/account</span> <span class="pre">setup</span> <span class="pre">openrouter</span></code> inside a session.</p>
-<p>Then use the default free router:</p>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>Both sign-in paths save gptme’s recommended OpenRouter model as your default,
+and that model is <strong>not free</strong>: requests to it use OpenRouter credits. If
+setup drops you into a chat, exit it without sending
+a message. Then pass the free router explicitly with <code class="docutils literal notranslate"><span class="pre">-m</span></code> as shown below,
+or set it as <code class="docutils literal notranslate"><span class="pre">[models].default</span></code> in your <a class="reference internal" href="config.html"><span class="doc">configuration</span></a>.</p>
+</div>
+<p>Then use the free router:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># OpenRouter model id is openrouter/free</span>
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>openrouter/openrouter/free
 
@@ -847,8 +862,9 @@ gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </s
 <div class="admonition tip">
 <p class="admonition-title">Tip</p>
 <p>Free cloud tiers give better results than local small models for most tasks, while still
-requiring zero spend. OpenRouter’s <code class="docutils literal notranslate"><span class="pre">/account</span> <span class="pre">setup</span></code> is the fastest path — one browser
-sign-in configures everything.</p>
+requiring zero spend. OpenRouter is the fastest path: one browser sign-in stores
+the key, then select the free router with <code class="docutils literal notranslate"><span class="pre">-m</span> <span class="pre">openrouter/openrouter/free</span></code>
+(the saved default model is paid).</p>
 <p>For truly private workflows, prefer <a class="reference internal" href="#local-models"><span class="std std-ref">local models</span></a> or a self-hosted
 server. Cloud providers receive your prompts on their infrastructure.</p>
 </div>
