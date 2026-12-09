@@ -1683,7 +1683,9 @@ class ToolUse:
     def _to_markdown(self) -> str:
         assert self.args is not None
         args = " ".join(self.args)
-        return f"```{self.tool}{' ' if args else ''}{args}\n{self.content}\n```"
+        # Match _to_xml: a call without a body renders an empty block, not "None".
+        content = self.content or ""
+        return f"```{self.tool}{' ' if args else ''}{args}\n{content}\n```"
 
     def _to_xml(self) -> str:
         """Converts ToolUse to XML with proper escaping."""
