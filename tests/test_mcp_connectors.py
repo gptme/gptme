@@ -1549,6 +1549,7 @@ def test_stale_editor_cannot_remove_a_late_committed_add(client, home):
         ("https://{host}/mcp", "api.example.com", "https://api.example.com/mcp"),
         ("http://{host}:8080/mcp", "127.0.0.1", "http://127.0.0.1:8080/mcp"),
         ("http://{host}:8080/mcp", "[::1]", "http://[::1]:8080/mcp"),
+        ("http://[{host}]:8080/mcp", "::1", "http://[::1]:8080/mcp"),
         (
             "https://api.example.com:{port}/mcp",
             "8443",

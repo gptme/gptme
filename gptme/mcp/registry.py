@@ -203,7 +203,12 @@ def remote_variables(remote: dict[str, Any]) -> dict[str, Any]:
     # The authority ends at the first "/", "?" or "#".
     after_scheme = url.partition("://")[2]
     authority = re.split(r"[/?#]", after_scheme, maxsplit=1)[0].rpartition("@")[2]
-    whole_host = _TEMPLATE_VARIABLE.fullmatch(authority.partition(":")[0])
+    host = (
+        authority[1:].partition("]")[0]
+        if authority.startswith("[")
+        else authority.partition(":")[0]
+    )
+    whole_host = _TEMPLATE_VARIABLE.fullmatch(host)
     for name in _TEMPLATE_VARIABLE.findall(authority):
         if whole_host and name == whole_host.group(1):
             continue
