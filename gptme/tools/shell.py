@@ -3602,12 +3602,18 @@ def execute_shell_impl(
     if workspace_hint_content:
         terminal_parts.append(workspace_hint_content.strip())
 
+    # A normal nonzero command exit still completed. Reserve tool failure
+    # for an interrupted/incomplete shell, not grep's no-match status.
+    shell_failed = (
+        interrupted
+        or returncode is None
+        or returncode < 0
+        or (isinstance(restart_notice, str) and bool(restart_notice))
+    )
     yield Message(
         "system",
         msg + workspace_hint_content,
-        metadata={"cwd_handoff_failed": True}
-        if returncode != 0 or interrupted
-        else None,
+        metadata={"tool_status": "failed"} if shell_failed else None,
         terminal_display_content="\n\n".join(terminal_parts),
     )
 

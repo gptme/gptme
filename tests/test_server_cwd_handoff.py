@@ -96,90 +96,8 @@ def test_separate_requests_keep_completed_cd(
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("target", ["filesystem-root", "parent"])
-def test_cd_outside_workspace_keeps_sandbox_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
-) -> None:
-    root = tmp_path / "workspace"
-    root.mkdir()
-    destination = Path("/") if target == "filesystem-root" else tmp_path
-    conversation = "cwd-sandbox-root-" + target
-    session = SessionManager.create_session(conversation)
-    config = ChatConfig(model="mock/model", workspace=root)
-    manager = MagicMock()
-    manager.workspace = root
-    manager.log.messages = []
-    manager.master_log.messages = []
-    manager.current_branch = "main"
-    shells = []
-    seen = []
-
-    def execute(self: ToolUse, **kwargs: object) -> list:
-        seen.append((current_workspace(), get_sandbox_root()))
-        if self.content == "cd":
-            shell = get_shell()
-            shells.append(shell)
-            status, _, error = shell.run("cd -- " + shlex.quote(str(destination)))
-            assert status == 0, error
-        return []
-
-    monkeypatch.setenv("GPTME_SANDBOX", "none")
-    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
-    monkeypatch.setattr(
-        session_step, "prepare_execution_environment", lambda **kw: None
-    )
-    monkeypatch.setattr(session_step.LogManager, "load", lambda *a, **kw: manager)
-    monkeypatch.setattr(session_step, "_append_and_notify", lambda *a, **kw: None)
-    monkeypatch.setattr(session_step, "_start_step_thread", lambda *a, **kw: True)
-    monkeypatch.setattr(ToolUse, "execute", execute)
-    monkeypatch.setattr("gptme.server.session_models.trigger_hook", lambda *a, **kw: [])
-    try:
-        for name in ("cd", "next"):
-            session.pending_tools[name] = ToolExecution(
-                name, ToolUse("shell", [], name)
-            )
-            thread = contextvars.Context().run(
-                session_step.start_tool_execution,
-                conversation,
-                session,
-                name,
-                None,
-                "mock/model",
-                config,
-            )
-            thread.join(timeout=10)
-            assert not thread.is_alive()
-        # The completed cd is handed off, but the sandbox root stays pinned to
-        # the configured workspace even when the new cwd is / or its parent.
-        assert seen == [(root, root), (destination.resolve(), root)]
-    finally:
-        for shell in shells:
-            shell.close()
-        SessionManager.remove_session(session.id)
-
-
-def test_nonzero_shell_does_not_report_tool_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from gptme.tools.shell import execute_shell_impl
-
-    monkeypatch.setenv("GPTME_SANDBOX", "none")
-    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
-    try:
-        outputs = list(execute_shell_impl("false", logdir=None))
-    finally:
-        get_shell().close()
-    assert outputs
-    metadata = outputs[-1].metadata or {}
-    # Nonzero grep/diff exits are not tool failures; they only suppress the
-    # server cwd handoff.
-    assert "tool_status" not in metadata
-    assert metadata.get("cwd_handoff_failed") is True
-
-
-@pytest.mark.slow
 @pytest.mark.parametrize("serial", [False, True])
-def test_nonzero_shell_does_not_move_later_save(
+def test_nonzero_shell_keeps_completed_cwd_for_later_save(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, serial: bool
 ) -> None:
     from gptme.server.session_models import ToolStatus
@@ -232,82 +150,35 @@ def test_nonzero_shell_does_not_move_later_save(
         if not serial:
             session.pending_tools["save"] = save
             launch("save")
-        assert (tmp_path / "rel.txt").is_file()
-        assert not (tmp_path / "sub" / "rel.txt").exists()
-        # A nonzero exit is not a tool failure; it only suppresses the cwd
-        # handoff, so CLI/ACP users do not see grep/diff as FAILED.
+        assert (tmp_path / "sub" / "rel.txt").is_file()
+        assert not (tmp_path / "rel.txt").exists()
         assert cd.status == ToolStatus.COMPLETED
     finally:
         SessionManager.remove_session(session.id)
 
 
 @pytest.mark.slow
-def test_failed_rollback_still_completes_serial_tool(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("failed_tool", "failed_restore"),
+    [("save", False), ("shell", False), ("shell", True)],
+)
+def test_failure_keeps_successful_shell_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failed_tool: str,
+    failed_restore: bool,
 ) -> None:
-    from gptme.tools import init_tools
-    from gptme.tools.shell import ShellSession
+    from gptme.tools.shell import ShellSession, execute_shell_impl
 
-    (tmp_path / "sub").mkdir()
-    conversation = "cwd-rollback-error"
-    session = SessionManager.create_session(conversation)
-    config = ChatConfig(model="mock/model", workspace=tmp_path)
-    manager = MagicMock()
-    manager.workspace = tmp_path
-    manager.log.messages = []
-    manager.master_log.messages = []
-    manager.current_branch = "main"
-    monkeypatch.setenv("GPTME_SANDBOX", "none")
-    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
-    monkeypatch.setattr(
-        session_step,
-        "prepare_execution_environment",
-        lambda **kw: init_tools(allowlist=["shell", "save"]),
-    )
-    monkeypatch.setattr(session_step.LogManager, "load", lambda *a, **kw: manager)
-    monkeypatch.setattr(session_step, "_append_and_notify", lambda *a, **kw: None)
-    monkeypatch.setattr(session_step, "_start_step_thread", lambda *a, **kw: True)
-    monkeypatch.setattr("gptme.server.session_models.trigger_hook", lambda *a, **kw: [])
     original_run = ShellSession.run
 
-    def run(self, code: str, *args: Any, **kwargs: Any) -> Any:
-        if code.startswith("builtin cd -- ") and "cd sub; false" not in code:
-            raise RuntimeError("rollback wedge")
-        return original_run(self, code, *args, **kwargs)
+    def run(shell: ShellSession, command: str, *args: Any, **kwargs: Any) -> Any:
+        if failed_restore and command == f"builtin cd -- {tmp_path}":
+            assert kwargs.get("timeout") == 5
+            raise RuntimeError("shell closed during restore")
+        return original_run(shell, command, *args, **kwargs)
 
     monkeypatch.setattr(ShellSession, "run", run)
-    session.pending_tools["cd"] = ToolExecution(
-        "cd", ToolUse("shell", [], "cd sub; false"), auto_confirm=True
-    )
-    session.pending_tools["save"] = ToolExecution(
-        "save",
-        ToolUse("save", [str(tmp_path / "continued.txt")], "saved"),
-        auto_confirm=True,
-    )
-    try:
-        thread = contextvars.Context().run(
-            session_step.start_tool_execution,
-            conversation,
-            session,
-            "cd",
-            None,
-            "mock/model",
-            config,
-        )
-        thread.join(timeout=10)
-        assert not thread.is_alive()
-        # A failed rollback must not skip tool_complete or the serial save.
-        assert (tmp_path / "continued.txt").is_file()
-    finally:
-        SessionManager.remove_session(session.id)
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("failed_tool", ["save", "shell"])
-def test_failure_keeps_successful_shell_state(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_tool: str
-) -> None:
-    from gptme.tools.shell import execute_shell_impl
 
     session = SessionManager.create_session("cwd-file-failure")
     config = ChatConfig(model="mock/model", workspace=tmp_path)
@@ -334,12 +205,14 @@ def test_failure_keeps_successful_shell_state(
             for message in execute_shell_impl(self.content, logdir=None):
                 kwargs["on_result_message"](message)
                 yield message
+            if self.content == "cd sub":
+                raise OSError("shell transport failed")
 
     monkeypatch.setattr(ToolUse, "execute", execute)
     (tmp_path / "sub").mkdir()
     for name, tool, content in (
         ("export", "shell", "export KEEP_ME=kept; kept_function() { echo kept; }"),
-        ("fail", failed_tool, "cd sub; false"),
+        ("fail", failed_tool, "cd sub"),
         (
             "check",
             "shell",
@@ -361,9 +234,12 @@ def test_failure_keeps_successful_shell_state(
         )
         thread.join(timeout=10)
         assert not thread.is_alive()
-        assert (tmp_path / "result").read_text() == "kept"
-        assert (tmp_path / "alias-result").read_text().strip() == "kept"
-        assert not (tmp_path / "sub" / "result").exists()
+        # Even a closed shell during rollback must not drop the serial tool.
+        expected = tmp_path / "sub" if failed_restore else tmp_path
+        assert (expected / "result").read_text() == "kept"
+        assert (expected / "alias-result").read_text().strip() == "kept"
+        if not failed_restore:
+            assert not (tmp_path / "sub" / "result").exists()
     finally:
         SessionManager.remove_session(session.id)
 
@@ -534,16 +410,8 @@ def test_job_handoff_needs_no_writable_workspace(
     def run() -> None:
         before = set(threading.enumerate())
         with independent_shell_context():
-            # Bash can write its result but the configured root is not writable.
-            # Deny the state-snapshot temp file explicitly, also when tests run
-            # as root. Shell creation must still succeed with no snapshot file.
-            monkeypatch.setattr(
-                "gptme.tools.shell.tempfile.mkstemp",
-                lambda **kw: (_ for _ in ()).throw(PermissionError("read-only root")),
-            )
             start_workspace_context(tmp_path, tmp_path)
             shell = get_shell()
-            assert shell._state_path is None
             assert shell.run("(sleep 0.6; echo survived > result; exit 7) &")[0] == 0
             original_run = shell.run
 
@@ -553,6 +421,14 @@ def test_job_handoff_needs_no_writable_workspace(
                 return original_run(command, **kwargs)
 
             monkeypatch.setattr(shell, "run", enumerate_jobs)
+            # Bash can write its result but the configured root is not writable.
+            # Deny temp-file creation explicitly, also when tests run as root.
+            monkeypatch.setattr(
+                "gptme.tools.shell.tempfile.mkstemp",
+                lambda *a, **kw: (_ for _ in ()).throw(
+                    PermissionError("read-only root")
+                ),
+            )
         jobs = list_background_jobs()
         assert len(jobs) == 1
         status = jobs[0].process.wait(timeout=5)

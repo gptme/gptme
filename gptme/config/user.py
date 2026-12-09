@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import stat
+import tempfile
 import threading
 import time
 import uuid
@@ -267,8 +268,27 @@ def _default_config_path() -> str:
     process run with its own config directory, e.g. a dev server that must not
     load the user's personal prompt files.
     """
-    base = os.environ.get("XDG_CONFIG_HOME") or "~/.config"
-    return os.path.join(os.path.expanduser(base), "gptme", "config.toml")
+    # An empty, padded or relative XDG_CONFIG_HOME is invalid per the XDG spec;
+    # using it as-is would put the user config under the current directory.
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    try:
+        base = Path(xdg).expanduser() if xdg else None
+    except RuntimeError:  # ~user that does not resolve
+        base = None
+    if base is None or not base.is_absolute():
+        try:
+            base = Path.home() / ".config"
+        except RuntimeError:
+            # No HOME and no passwd entry (e.g. an arbitrary container UID).
+            # A private temporary directory avoids CWD writes and predictable
+            # shared-temp paths. Set XDG_CONFIG_HOME for persistent config.
+            base = Path(tempfile.mkdtemp(prefix="gptme-config-")).resolve()
+            logger.warning(
+                "No home directory; using temporary config at %s. "
+                "Set XDG_CONFIG_HOME to an absolute path for persistent config.",
+                base,
+            )
+    return str(base / "gptme" / "config.toml")
 
 
 # Define the path to the config file
@@ -752,6 +772,14 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         runtime_raw = runtime_doc.unwrap()
         if "mcp" in runtime_raw:
             _parse_mcp_config(runtime_raw["mcp"], strict=True)
+        # The user-layer warn-and-default below must not hide a broken
+        # operator file: load_user_config names the runtime path on this error.
+        for section in ("hooks", "context", "plugins"):
+            value = runtime_raw.get(section)
+            if value is not None and not isinstance(value, dict):
+                raise ValueError(
+                    f"[{section}] should be a table, got {type(value).__name__}"
+                )
     mcp = _parse_mcp_config(config.pop("mcp", {}), strict=False)
     providers = _parse_providers(config.pop("providers", []), strict=False)
 
@@ -773,7 +801,8 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     tui = _parse_tui_config(config.pop("tui", {}))
     hooks_data = config.pop("hooks", {})
     if not isinstance(hooks_data, dict):
-        raise ValueError("hooks must be an object")
+        logger.warning(f"[hooks] should be a table, got {type(hooks_data).__name__}")
+        hooks_data = {}
     scripts_data = hooks_data.pop("scripts", [])
     if not isinstance(scripts_data, list):
         raise ValueError("hooks.scripts must be a list")
@@ -862,13 +891,20 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
 
     context_data = config.pop("context", {})
     if not isinstance(context_data, dict):
-        raise ValueError("context must be an object")
+        logger.warning(
+            f"[context] should be a table, got {type(context_data).__name__}"
+        )
+        context_data = {}
     context = ContextConfig.from_dict(context_data)
 
     # Parse [plugins] section (search paths + enabled allowlist)
     plugins_data = config.pop("plugins", {})
     if not isinstance(plugins_data, dict):
-        raise ValueError("plugins must be an object")
+        # Strict, unlike hooks/context: defaulting gives an empty `enabled`
+        # allowlist, which means every discovered plugin loads.
+        raise ValueError(
+            f"[plugins] should be a table, got {type(plugins_data).__name__}"
+        )
     plugins = PluginsConfig(
         paths=plugins_data.get("paths", []),
         enabled=plugins_data.get("enabled", []),

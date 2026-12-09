@@ -4617,3 +4617,53 @@ def test_user_config_path_honors_xdg_config_home(monkeypatch, tmp_path):
     assert _default_config_path() == str(tmp_path / "gptme" / "config.toml")
     monkeypatch.delenv("XDG_CONFIG_HOME")
     assert _default_config_path() == os.path.expanduser("~/.config/gptme/config.toml")
+
+
+@pytest.mark.parametrize("xdg", ["", "   ", "relative/cfg"])
+def test_user_config_path_ignores_invalid_xdg_config_home(
+    monkeypatch, tmp_path: Path, xdg: str
+):
+    """An empty, padded or relative XDG_CONFIG_HOME must not resolve under CWD.
+
+    Using it as-is would read/write user prompt files and models config in the
+    project directory. Invalid values fall back to ``~/.config`` like
+    ``get_credentials_dir`` does.
+    """
+    from gptme.config.user import _default_config_path
+
+    home = tmp_path / "home"
+    home.mkdir()
+    cwd = tmp_path / "project"
+    cwd.mkdir()
+    # Path.home() reads USERPROFILE on Windows, so patch it rather than HOME.
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", xdg)
+    monkeypatch.chdir(cwd)
+
+    path = Path(_default_config_path())
+
+    assert path.is_absolute(), f"config path is relative: {path!r}"
+    assert path == home / ".config" / "gptme" / "config.toml"
+    assert not list(cwd.rglob("config.toml"))
+
+
+@pytest.mark.parametrize("xdg", ["", "~nosuchuser-gptme/cfg"])
+def test_user_config_path_survives_unresolvable_home(monkeypatch, xdg: str):
+    """No resolvable home must not crash: this path is computed at import."""
+    from gptme.config.user import _default_config_path
+
+    def no_home(cls):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", classmethod(no_home))
+    monkeypatch.setattr(Path, "expanduser", lambda self: no_home(Path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", xdg)
+    # Match expanduser's real behavior when neither HOME nor pwd can resolve.
+    monkeypatch.setattr(os.path, "expanduser", lambda path: path)
+
+    path = Path(_default_config_path())
+    assert path.is_absolute()
+    assert path.parts[-2:] == ("gptme", "config.toml")
+    assert path.parent.parent.is_dir()
+    if os.name != "nt":
+        assert path.parent.parent.stat().st_mode & 0o777 == 0o700

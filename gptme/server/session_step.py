@@ -3027,7 +3027,6 @@ def start_tool_execution(
                 claimed_tool_id = current_tool_id
                 try:
                     # Execute the tool
-                    handoff_failed = False
                     try:
                         logger.info(f"Executing tool: {tooluse.tool}")
                         stream_tool_id = current_tool_id
@@ -3069,10 +3068,6 @@ def start_tool_execution(
                         if call_index is not None:
                             execute_kwargs["call_index"] = call_index
                         tool_outputs = list(tooluse.execute(**execute_kwargs))
-                        handoff_failed = any(
-                            (output.metadata or {}).get("cwd_handoff_failed")
-                            for output in tool_outputs
-                        )
                         duration_ms = (time.monotonic() - tool_exec.started_at) * 1000
                         for i in range(len(tool_outputs) - 1, -1, -1):
                             output = tool_outputs[i]
@@ -3156,7 +3151,7 @@ def start_tool_execution(
                                 _mark_if_revoked(session, current_tool_id, msg),
                             )
 
-                    if tool_exec.status == ToolStatus.COMPLETED and not handoff_failed:
+                    if tool_exec.status == ToolStatus.COMPLETED:
                         worker_cwd_snapshot = publish_cwd(
                             conversation_id,
                             branch,
@@ -3168,9 +3163,6 @@ def start_tool_execution(
                     elif tooluse.tool == "shell":
                         # Roll back only cwd: a normal nonzero exit (grep, diff,
                         # pytest) must not discard earlier exports/functions.
-                        # Also runs for raised/denied calls, so guard the shell:
-                        # a wedged or already-closed shell must not skip
-                        # tool_complete or the continuation.
                         from ..util.workspace import _shell_var
 
                         if failed_shell := _shell_var.get():
@@ -3183,10 +3175,8 @@ def start_tool_execution(
                                 )
                             except Exception:
                                 logger.warning(
-                                    "Could not roll back shell cwd after tool %s "
-                                    "in conversation %s",
+                                    "Could not restore shell cwd after tool %s",
                                     current_tool_id,
-                                    conversation_id,
                                     exc_info=True,
                                 )
 

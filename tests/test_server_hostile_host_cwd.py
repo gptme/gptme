@@ -231,8 +231,8 @@ CHILD = textwrap.dedent(
 
             # Interrupt a running tool in b, then keep using the session.
             send("b", "slow b")
-            # A new step starts at the last completed cwd (the previous
-            # turn's `cd sub`), while the configured workspace stays fixed.
+            # The completed ``cd sub`` from b's first step carries into this
+            # independent step (gptme/gptme#5187), so its shell starts in sub.
             started = ROOT / "b" / "sub" / "tool-started"
             release = ROOT / "b" / "sub" / "tool-release"
             finished = ROOT / "b" / "sub" / "tool-finished"

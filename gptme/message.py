@@ -344,11 +344,6 @@ class MessageMetadata(TypedDict, total=False):
     # "denied": policy blocked execution; "failed": the tool raised.
     # Structured signals, never inferred from text.
     tool_status: Literal["denied", "failed"]
-    # Internal server-cwd signal: a shell command exited nonzero or was
-    # interrupted, so its cwd must not be handed to later requests. This is not
-    # a tool failure (grep/diff legitimately exit nonzero) and must not be
-    # surfaced as FAILED in the CLI or ACP.
-    cwd_handoff_failed: bool
     # which tool call produced this message: its index among the tool calls of
     # the preceding assistant message (set by execute_msg; not sent to models)
     tool_call: int

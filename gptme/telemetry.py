@@ -278,10 +278,11 @@ def record_tool_call(
     if tool_format:
         attributes["tool_format"] = tool_format
     if error_type:
-        attributes["error_type"] = error_type
-    if error_message:
-        # Truncate long error messages
-        attributes["error_message"] = error_message[:200]
+        from .util._telemetry_privacy import error_type_label
+
+        attributes["error_type"] = error_type_label(error_type)
+    # Freeform messages never belong in metric labels, even with trace opt-in:
+    # each distinct message would create a new time series.
 
     tool_counter.add(1, attributes)
 

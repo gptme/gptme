@@ -639,6 +639,10 @@ class SessionManager:
             session.append_event(event)
             session.touch()
             session.event_flag.set()
+        if event.get("type") == "step_complete":
+            from .a2a_peers import on_step_complete
+
+            on_step_complete(conversation_id)
 
     @classmethod
     def conversation_pending_call_cleanup(cls, conversation_id: str) -> bool:
@@ -1077,6 +1081,8 @@ class SessionManager:
         disconnected (``clients`` empty) are evicted once idle past the cutoff,
         including any tool still awaiting confirmation: its owned skill
         invocation is marked abandoned rather than pinning the session forever.
+        Registered A2A peer workers awaiting approval are retained so the owner
+        can approve them without orphaning their durable reservation.
 
         Sessions with an executing tool are retained until the worker exits,
         even past the generating timeout, so cleanup cannot kill a live kernel.
@@ -1094,6 +1100,8 @@ class SessionManager:
         Side-effects (hook triggers, ACP cleanup) run after the lock is
         released.
         """
+        from .a2a_peers import awaiting_approval
+
         now = datetime.now(tz=timezone.utc)
         cutoff = now - timedelta(minutes=max_age_minutes)
         stuck_cutoff = now - timedelta(minutes=cls._STUCK_GENERATING_TIMEOUT_MINUTES)
@@ -1109,7 +1117,7 @@ class SessionManager:
                 # A tool worker can outlive both the idle and generating
                 # timeouts. Keep its session (and interpreter) until it exits;
                 # resetting generating here could also admit an overlapping step.
-                if session._executing_tools:
+                if session._executing_tools or awaiting_approval(session):
                     continue
                 # Failed interruption cleanup must remain retryable after the
                 # last client and worker leave. Explicit deletion still owns
