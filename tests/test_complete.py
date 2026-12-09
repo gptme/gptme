@@ -554,7 +554,6 @@ class TestStuckDetectHook:
         [
             ("0.53s", "0.61s", "1.2 s"),
             ("3s", "12s", "4 s"),
-            ("real\t0m0.532s", "real\t0m0.610s", "real\t1m2.345s"),
             ("12ms", "13.5ms", "14 ms"),
             (
                 "2026-12-09T19:25:10Z",
@@ -566,7 +565,6 @@ class TestStuckDetectHook:
         ids=[
             "decimal-seconds",
             "integer-seconds",
-            "shell-time",
             "milliseconds",
             "iso",
             "clock",
@@ -601,8 +599,15 @@ class TestStuckDetectHook:
                 for n in range(3)
             ),
             tuple(f"1 failed in 6{n}.12s (0:01:0{n})" for n in range(3)),
+            tuple(
+                f"ERROR: file not found: test_missing.py\nno tests ran in 0.0{n}s"
+                for n in range(3)
+            ),
+            tuple(
+                f"real\t0m0.0{n}s\nuser\t0m0.0{n}s\nsys\t0m0.0{n}s" for n in range(3)
+            ),
         ],
-        ids=["go-test", "pytest-long-summary"],
+        ids=["go-test", "pytest-long-summary", "pytest-no-tests", "shell-time"],
     )
     def test_wrapped_timings_do_not_hide_a_loop(self, monkeypatch, outputs):
         monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
@@ -682,6 +687,9 @@ class TestStuckDetectHook:
             "[2026-12-09T19:2{n}:10Z.log",
             "in {n}s.txt",
             "timing: {n}ms.txt",
+            "real {n}s",
+            "user {n}s",
+            "sys {n}s",
         ],
     )
     def test_changing_timing_like_filenames_are_progress(self, monkeypatch, filename):
