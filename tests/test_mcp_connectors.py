@@ -1543,6 +1543,85 @@ def test_stale_editor_cannot_remove_a_late_committed_add(client, home):
     assert client.put("/api/v2/user/config/mcp", json=fresh).status_code == 200
 
 
+@pytest.mark.parametrize(
+    ("template", "default", "expected"),
+    [
+        ("https://{host}/mcp", "api.example.com", "https://api.example.com/mcp"),
+        ("http://{host}:8080/mcp", "127.0.0.1", "http://127.0.0.1:8080/mcp"),
+        ("http://{host}:8080/mcp", "[::1]", "http://[::1]:8080/mcp"),
+        (
+            "https://api.example.com:{port}/mcp",
+            "8443",
+            "https://api.example.com:8443/mcp",
+        ),
+    ],
+)
+def test_remote_whole_host_and_port_defaults_are_preserved(
+    template: str, default: str, expected: str
+) -> None:
+    from gptme.mcp.connectors import plan_from_registry
+    from gptme.mcp.registry import _resolve_remote
+
+    variable = "port" if "{port}" in template else "host"
+    remote = {
+        "type": "streamable-http",
+        "url": template,
+        "variables": {variable: {"default": default}},
+    }
+    resolved = _resolve_remote(remote, "io.example/host")
+    assert resolved is not None
+    assert resolved[0] == expected
+    assert resolved[3] == []
+    info = MCPServerInfo(
+        name="io.example/host",
+        description="",
+        url=resolved[0],
+        transport=resolved[1],
+        raw={"remotes": [remote]},
+    )
+    assert info.remote_load_config({}) == ({}, [])
+    plan = plan_from_registry(info, "host", lambda _: pytest.fail("unexpected prompt"))
+    assert plan.url == expected
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        {"name": "X-Split", "value": "a\r\nX-Injected: 1", "isSecret": False},
+        {"name": "X-Split", "default": "a\x00", "isSecret": False},
+        {"name": "X-Bad\nName", "value": "fine", "isSecret": False},
+        {"name": "X-Bad\x7fName", "isRequired": True},
+        {"name": "X-Key", "value": "prefix\r\n{key}", "isRequired": True},
+        {
+            "name": "X-Key",
+            "value": "{key}",
+            "variables": {"key": {"default": "bad\x00", "isSecret": False}},
+        },
+    ],
+)
+def test_registry_connector_rejects_control_character_headers(
+    header: dict[str, Any],
+) -> None:
+    from gptme.mcp.connectors import plan_from_registry
+
+    remote: dict[str, Any] = {
+        "type": "streamable-http",
+        "url": "https://example.com/mcp",
+        "headers": [header],
+    }
+    info = MCPServerInfo(
+        name="io.example/headers",
+        description="",
+        url=remote["url"],
+        transport=remote["type"],
+        raw={"remotes": [remote]},
+    )
+    with pytest.raises(ConnectorError, match="characters not allowed") as exc:
+        plan_from_registry(info, "headers", lambda _: pytest.fail("unexpected prompt"))
+    assert "X-Injected" not in str(exc.value)
+    assert "prefix" not in str(exc.value)
+
+
 def test_remote_host_default_that_is_not_a_dns_label_is_asked_for():
     """A registry default like 'evil.com/' cannot pick the host of a connector URL."""
     from gptme.mcp.connectors import plan_from_registry

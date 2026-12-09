@@ -190,10 +190,10 @@ def substitute_template(value: str, variables: object) -> tuple[str, list[str]]:
 def remote_variables(remote: dict[str, Any]) -> dict[str, Any]:
     """A remote's URL variable definitions, minus unusable host defaults.
 
-    A default substituted into the host must be one DNS label: a value such as
+    A default embedded in a host must be one DNS label: a value such as
     ``evil.com/`` would otherwise turn ``https://{t}.trusted.com/mcp`` into
-    host ``evil.com``. Such a default is dropped, so the variable must be
-    supplied (by an override, or when a connector asks for it).
+    host ``evil.com``. A whole-host placeholder can use a dotted name or an IP
+    literal; the final URL still has to pass the remote URL checks.
     """
     variables = remote.get("variables")
     definitions = dict(variables) if isinstance(variables, dict) else {}
@@ -203,7 +203,10 @@ def remote_variables(remote: dict[str, Any]) -> dict[str, Any]:
     # The authority ends at the first "/", "?" or "#".
     after_scheme = url.partition("://")[2]
     authority = re.split(r"[/?#]", after_scheme, maxsplit=1)[0].rpartition("@")[2]
+    whole_host = _TEMPLATE_VARIABLE.fullmatch(authority.partition(":")[0])
     for name in _TEMPLATE_VARIABLE.findall(authority):
+        if whole_host and name == whole_host.group(1):
+            continue
         spec = definitions.get(name)
         if not isinstance(spec, dict) or spec.get("default") is None:
             continue
