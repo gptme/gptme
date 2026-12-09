@@ -159,9 +159,24 @@ def test_control_characters_stripped_from_read(tmp_path, monkeypatch, si, capsys
     search_chats("controlmarker", indexed=True, max_results=5)
     out = capsys.readouterr().out
     assert "\x1b" not in out
-    for token in _calls(out):
+    tokens = _calls(out)
+    assert tokens
+    for token in tokens:
         read_chat("conv", citation=token, full=True, max_results=3)
-    assert "\x1b" not in capsys.readouterr().out
+        read = capsys.readouterr().out
+        assert "--- turn" in read and "controlmarker" in read
+        assert "Error" not in read and "\x1b" not in read
+
+
+def test_surrogate_citation_rejected(tmp_path, monkeypatch, si, capsys):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    token = chats_index.encode_citation(
+        logs / "\ud800" / "conversation.jsonl", 0, (1, 1)
+    )
+    read_chat("\ud800", citation=token)
+    assert "outside this chats scope" in capsys.readouterr().out
 
 
 def test_partial_and_operator_queries(corpus, capsys):

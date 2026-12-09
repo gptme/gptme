@@ -90,7 +90,7 @@ def _authorized(path: Path, root: Path) -> Path | None:
         return None
     try:
         canonical = path.resolve(strict=True)
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, UnicodeError):
         return None
     if canonical != path or canonical.name != "conversation.jsonl":
         return None
