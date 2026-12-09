@@ -245,8 +245,9 @@ inference. Current catalog: https://openrouter.ai/models?max_price=0
 .. tip::
 
    Free cloud tiers give better results than local small models for most tasks, while still
-   requiring zero spend. OpenRouter's ``/account setup`` is the fastest path — one browser
-   sign-in configures everything.
+   requiring zero spend. OpenRouter is the fastest path: one browser sign-in stores
+   the key, then select the free router with ``-m openrouter/openrouter/free``
+   (the saved default model is paid).
 
    For truly private workflows, prefer :ref:`local models <local-models>` or a self-hosted
    server. Cloud providers receive your prompts on their infrastructure.
