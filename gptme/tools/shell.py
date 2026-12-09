@@ -3396,6 +3396,9 @@ def execute_shell_impl(
                     shell.close()
                 except Exception:
                     pass
+                # Clearing _shell_var makes independent_shell_context skip
+                # _finish_worker_shell, so drop the registry entry here.
+                _unregister_worker_shell(shell)
                 if _shell_var.get() is shell:
                     _shell_var.set(None)
             if "value" in result:

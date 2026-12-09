@@ -146,3 +146,57 @@ def test_session_end_closes_registered_worker_shell(
             assert shell._closed
 
     contextvars.Context().run(run)
+
+
+def test_interrupt_fallback_unregisters_closed_worker_shell(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl+C with a worker stuck past both join windows must not leave the
+    closed shell in the SESSION_END registry (gptme/gptme#5845)."""
+    import contextvars
+    import threading
+
+    from gptme.hooks import current_conversation_id
+    from gptme.tools.shell import (
+        _worker_shells,
+        execute_shell_impl,
+        get_shell,
+        independent_shell_context,
+    )
+    from gptme.util.workspace import start_workspace_context
+
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "5")
+    # Keep the command (and so the worker) alive through both join windows.
+    monkeypatch.setattr(shell_tool, "_kill_descendants", lambda pid: None)
+    monkeypatch.setattr(shell_tool, "_terminate_interrupted_shell", lambda s: None)
+    conversation = "worker-shell-interrupt-fallback"
+    real_join = threading.Thread.join
+    interrupted = {"done": False}
+
+    def join(self: threading.Thread, timeout: float | None = None) -> None:
+        if threading.current_thread() is threading.main_thread() and timeout:
+            if not interrupted["done"]:
+                interrupted["done"] = True
+                raise KeyboardInterrupt
+            timeout = min(timeout, 0.05)
+        return real_join(self, timeout)
+
+    monkeypatch.setattr(threading.Thread, "join", join)
+
+    def run() -> None:
+        with independent_shell_context():
+            current_conversation_id.set(conversation)
+            start_workspace_context(tmp_path, tmp_path)
+            shell = get_shell()
+            assert shell in _worker_shells[conversation]
+            with pytest.raises(KeyboardInterrupt):
+                list(execute_shell_impl("sleep 30", logdir=None, timeout=60))
+            assert shell._closed
+            assert shell not in _worker_shells.get(conversation, set())
+
+    try:
+        contextvars.Context().run(run)
+    finally:
+        _worker_shells.pop(conversation, None)
