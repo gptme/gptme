@@ -629,6 +629,7 @@ class TestStuckDetectHook:
             "[2026-12-09 19:20:1{n}] FAILED test_x",
             "R  0:0{n}:12  1 node01",
             "1:0{n}:03 python3 worker.py",
+            "Deployment starts in {n}0s",
         ],
     )
     def test_advancing_timestamp_data_is_progress(self, monkeypatch, output):
