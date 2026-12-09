@@ -948,9 +948,19 @@ def _strip_unbalanced_url_parens(url: str) -> str:
     balanced ``https://en.wikipedia.org/wiki/Foo_(bar)`` keeps its parenthesis.
     Sentence punctuation exposed after a dropped parenthesis goes too.
     """
-    while url.endswith(")") and url.count(")") > url.count("("):
-        url = _strip_trailing_punctuation(url[:-1])
-    return url
+    end = len(url)
+    cursor = end
+    unbalanced_closes = url.count(")") - url.count("(")
+    while cursor and unbalanced_closes > 0:
+        char = url[cursor - 1]
+        if char == ")":
+            unbalanced_closes -= 1
+            end = cursor - 1
+        elif char not in "?.,!:;":
+            break
+        cursor -= 1
+    # Keep ':' and ';' unless they followed a removed prose parenthesis.
+    return _strip_trailing_punctuation(url[:end])
 
 
 def _strip_trailing_prose_punctuation(word: str) -> str:
@@ -1124,7 +1134,7 @@ def _iter_discovered_paths(
             # Keep URLs embedded in quoted prose discoverable without sending
             # that whole phrase through the local-path fallback reader.
             for token in word.split():
-                token = token.rstrip("?.,!")
+                token = _strip_trailing_prose_punctuation(token)
                 if token.lower().startswith(("http://", "https://")):
                     _add_path(token)
 

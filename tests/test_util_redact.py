@@ -254,7 +254,23 @@ def test_live_literal_does_not_leave_url_password_remainder():
     )
 
 
-@pytest.mark.parametrize("ending", ["\r\n", "\n", "\r", ""])
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "\r\n",
+        "\n",
+        "\r",
+        "\v",
+        "\f",
+        "\x1c",
+        "\x1d",
+        "\x1e",
+        "\x85",
+        "\u2028",
+        "\u2029",
+        "",
+    ],
+)
 @pytest.mark.parametrize(
     ("line", "expected"),
     [
