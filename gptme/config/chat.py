@@ -40,7 +40,12 @@ from .models import (
     strip_inherited_mcp_secrets_dict,
 )
 from .project import get_project_config
-from .user import _back_up_before_reencoding, _read_config_text, load_user_config
+from .user import (
+    _back_up_before_reencoding,
+    _filter_known_fields,
+    _read_config_text,
+    load_user_config,
+)
 
 if TYPE_CHECKING:
     from ..tools.base import ToolFormat
@@ -363,13 +368,16 @@ class ChatConfig:
             # making the conversation unreadable. Keep from_dict strict for
             # API inputs, but normalize unrecognized on-disk policy values.
             chat = config_data.get("chat")
-            if isinstance(chat, dict) and chat.get("approval_policy") not in (
-                None,
-                "ask",
-                "session",
-            ):
-                logger.warning("Unknown saved approval policy in %s; asking", path)
-                chat["approval_policy"] = "ask"
+            if isinstance(chat, dict):
+                # Saved configs are user-editable state and may come from a newer
+                # gptme. Drop unknown [chat] keys with a warning instead of
+                # failing to resume/list the conversation; from_dict stays strict
+                # for API inputs.
+                config_data["chat"] = _filter_known_fields(cls, chat, "chat")
+                chat = config_data["chat"]
+                if chat.get("approval_policy") not in (None, "ask", "session"):
+                    logger.warning("Unknown saved approval policy in %s; asking", path)
+                    chat["approval_policy"] = "ask"
             return cls.from_dict(
                 config_data,
                 create_workspace=create_workspace,

@@ -279,6 +279,24 @@ def test_chat_config_unknown_chat_key_raises_value_error(tmp_path: Path):
         ChatConfig.from_dict(data)
 
 
+def test_chat_config_from_logdir_unknown_chat_key_ignored(tmp_path: Path):
+    """Unknown [chat] keys on disk are dropped with a warning, not fatal.
+
+    A config written by a newer gptme (or containing a typo) must not make an
+    existing conversation unreadable: ``from_logdir`` is used by resume and by
+    conversation listing, which do not all catch ValueError.
+    """
+    (tmp_path / "config.toml").write_text(
+        '[chat]\nfoobar = 1\nworkspace = "."\nmodel = "test-model"\n',
+        encoding="utf-8",
+    )
+
+    loaded = ChatConfig.from_logdir(tmp_path, create_workspace=False)
+
+    assert loaded.model == "test-model"
+    assert loaded._logdir == tmp_path
+
+
 def test_chat_config_agent_profile_roundtrip(tmp_path: Path):
     """agent_profile survives a save/load round-trip under [chat]."""
     config = ChatConfig(_logdir=tmp_path, agent_profile="explorer")
