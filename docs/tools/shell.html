@@ -728,20 +728,21 @@ truncation (GPTME_SHELL_TRUNC_*) is applied on top as a second stage.</p>
 </dd>
 </dl>
 <p class="rubric">Instructions</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>Stateful Bash: foreground <span class="sb">`cd`</span>, exports and variables persist.
-Inspect files/git; run tests/commands. Prefer repo evidence.
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>Stateful Bash: foreground <span class="sb">`cd`</span>, exports and variables persist within a request.
+Between server requests, only completed cwd carries over, not exports/functions,
+aliases or venvs. CLI state persists. Inspect files/git; run tests.
 Available programs:
 <span class="k">-</span><span class="w"> </span>apt-get
 <span class="k">-</span><span class="w"> </span>docker
 <span class="k">-</span><span class="w"> </span>git
 <span class="k">-</span><span class="w"> </span>hyperfine
 
-Use <span class="sb">`background: true`</span> for known long work: a separate shell inherits the
+Use <span class="sb">`background: true`</span> for long work: a separate shell inherits
 Python parent's cwd and environment, not foreground exports/variables.
 Do not rely on prior foreground <span class="sb">`cd`</span>: CLI may change Python cwd;
 workspace/server sessions keep it separate. Each job must <span class="sb">`cd`</span> to an absolute
 path with <span class="sb">`&amp;&amp;`</span>, set variables and verify its checkout.
-At the soft timeout, foreground automatic promotion keeps the running command/state.
+Soft-timeout automatic promotion preserves the running command/state.
 Bash <span class="sb">`&amp;`</span> inherits shell state. Managed jobs report exit/output automatically.
 <span class="sb">`timeout DURATION`</span> keeps work foreground that long.
 Job controls: <span class="sb">`output N`</span>, <span class="sb">`wait N [timeout]`</span>, <span class="sb">`kill N`</span>, <span class="sb">`jobs`</span>.
@@ -1020,6 +1021,15 @@ the shell in a conversation-level registry for cleanup via SESSION_END hooks.</p
 
 <dl class="py function">
 <dt class="sig sig-object py">
+<span class="sig-prename descclassname"><span class="pre">gptme.tools.shell.</span></span><span class="sig-name descname"><span class="pre">independent_shell_context</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Generator" title="(in Python v3.15)"><span class="pre">Generator</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a><span class="p"><span class="pre">]</span></span></span></span></dt>
+<dd><p>Keep a server tool worker’s shell private and close it on worker exit.</p>
+<p>Promoted shells detach into background-job ownership and clear _shell_var;
+ordinary Bash jobs transfer to managed ownership at worker exit. Neither
+lifetime is bounded by the tool request that launched it.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py">
 <span class="sig-prename descclassname"><span class="pre">gptme.tools.shell.</span></span><span class="sig-name descname"><span class="pre">preview_shell</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">cmd</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span></em>, <em class="sig-param"><span class="n"><span class="pre">_</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/library/pathlib.html#pathlib.Path" title="(in Python v3.15)"><span class="pre">Path</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span></span></dt>
 <dd><p>Prepare preview for shell command.</p>
 </dd></dl>
@@ -1063,9 +1073,18 @@ sed/head/tail of indented code) is preserved.</p>
 
 <section id="shell-state-and-background-jobs">
 <h2>Shell State and Background Jobs<a class="headerlink" href="#shell-state-and-background-jobs" title="Link to this heading">#</a></h2>
-<p>Foreground calls share a persistent Bash session: directory changes, exported
-variables and shell-local variables remain available to later foreground calls.
-There are three distinct ways for work to continue in the background:</p>
+<p>CLI foreground calls share a persistent Bash session: directory changes,
+exported variables and shell-local variables remain available to later calls.
+Server requests use independent shells. A completed foreground directory change
+is passed to later requests on the same conversation branch, including relative
+file tools; exported variables and other Bash state are not passed between
+requests. The configured workspace and sandbox root do not change. Runtime cwd
+resets when the last conversation session ends, the server restarts, the
+workspace changes, or the directory disappears. Concurrent cwd changes use
+first-publish-wins; interrupted, failed and promoted calls do not publish cwd.
+Automatic promotion also leaves serial follow-on tools at the last completed
+foreground cwd, rather than adopting the running command’s prefix directory.</p>
+<p>There are three distinct ways for work to continue in the background:</p>
 <ul class="simple">
 <li><p><strong>Explicit background calls</strong> (the structured <code class="docutils literal notranslate"><span class="pre">background:</span> <span class="pre">true</span></code> parameter)
 start a separate Bash process. It inherits the Python parent’s current working
@@ -1078,7 +1097,10 @@ sessions, so specify the directory inside every explicit background call.</p></l
 existing shell when it exceeds the soft timeout. It does not relaunch that
 command using the explicit-background inheritance rules.</p></li>
 <li><p><strong>Bash job control</strong> (<code class="docutils literal notranslate"><span class="pre">command</span> <span class="pre">&amp;</span></code>) launches from the current shell and inherits
-its state at launch. It is not the structured <code class="docutils literal notranslate"><span class="pre">background</span></code> parameter.</p></li>
+its state at launch. It is not the structured <code class="docutils literal notranslate"><span class="pre">background</span></code> parameter.
+When a server tool worker ends with Bash jobs still running, their shell is
+transferred to a managed job until they finish, rather than killed with the
+worker. This shell cannot publish later background cwd changes.</p></li>
 </ul>
 <p>Make explicit background calls self-contained. Use an absolute directory and
 <code class="docutils literal notranslate"><span class="pre">&amp;&amp;</span></code> so a failed <code class="docutils literal notranslate"><span class="pre">cd</span></code> cannot run tests in the wrong checkout. Set required
