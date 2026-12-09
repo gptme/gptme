@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -19,19 +20,48 @@ if TYPE_CHECKING:
 
 # Deliberately conservative: npm partial versions are ranges. Python accepts
 # non-SemVer releases, but wildcards, compound constraints and placeholders aren't pins.
-_NPM_VERSION = re.compile(
+# Shared with mcp.registry so registry-installed pins never warn here.
+NPM_VERSION = re.compile(
     r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
     r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 )
-_PY_VERSION = re.compile(
-    r"v?(?:\d+!)?\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?"
-    r"(?:\.post\d+)?(?:\.dev\d+)?(?:\+[a-zA-Z0-9]+(?:[._-][a-zA-Z0-9]+)*)?"
+# PEP 440 public versions incl. accepted non-normalized spellings
+# (1.0-post1, 1.0.post.1, 1.0-1, 1.0RC1); no wildcards or ranges.
+PY_VERSION = re.compile(
+    r"v?(?:\d+!)?\d+(?:\.\d+)*"
+    r"(?:[-_.]?(?:a|b|c|rc|alpha|beta|pre|preview)[-_.]?\d*)?"
+    r"(?:-\d+|[-_.]?(?:post|rev|r)[-_.]?\d*)?"
+    r"(?:[-_.]?dev[-_.]?\d*)?"
+    r"(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?",
+    re.IGNORECASE,
 )
 _SHA = re.compile(r"[0-9a-fA-F]{40}")
 _UNSUPPORTED = (
     "launcher syntax is not supported; explicit source pins cannot be verified"
 )
 _LOCAL = "local or file-based package sources are not verified by this check"
+_WRAPPED = "wrapped launcher cannot be verified; configure the launcher directly"
+
+_LAUNCHERS = {
+    "npx",
+    "pnpm",
+    "pnpx",
+    "npm",
+    "yarn",
+    "bun",
+    "bunx",
+    "uv",
+    "uvx",
+    "pipx",
+    "docker",
+    "podman",
+    "nerdctl",
+    "deno",
+}
+_SHELLS = {"sh", "bash", "zsh", "dash", "ash", "ksh"}
+# Shell syntax beyond a plain command line (chaining, expansion, redirection).
+_SHELL_META = re.compile(r"[;&|$`<>()\n%!^]")
+_DENO_VALUES = {"-c", "--config", "--import-map", "--lock", "--cert", "--location"}
 
 _NPX_VALUES = {"--registry", "--cache", "--userconfig", "--prefix", "-w", "--workspace"}
 _NPX_SWITCHES = {
@@ -165,7 +195,7 @@ def _npm_reason(spec: str) -> str | None:
     if "://" in spec:
         return "package URL immutability is not verified"
     name, sep, version = spec.rpartition("@")
-    if not sep or not name or not _NPM_VERSION.fullmatch(version):
+    if not sep or not name or not NPM_VERSION.fullmatch(version):
         return (
             "npm package needs an exact major.minor.patch version (not a tag or range)"
         )
@@ -192,7 +222,7 @@ def _py_reason(spec: str) -> str | None:
         return "package URL immutability is not verified"
     # uvx supports pkg@version shorthand; pipx also accepts normal == requirements.
     match = re.fullmatch(r"[A-Za-z0-9_.-]+(?:\[[\w.,-]+\])?\s*(?:==|@)\s*(\S+)", spec)
-    if match and _PY_VERSION.fullmatch(match[1]):
+    if match and PY_VERSION.fullmatch(match[1]):
         return None
     return "Python package needs an exact version (not a range or wildcard)"
 
@@ -310,16 +340,102 @@ def _local_project_run(cmd: str, args: Sequence[str]) -> bool:
     return False
 
 
-def unpinned_reason(server: MCPServerConfig) -> str | None:
-    """Return a credential-safe warning, or None for supported pins/non-launchers.
+def _mentions_launcher(text: str) -> bool:
+    words = re.findall(r"[\w.-]+", text.lower())
+    return any(re.sub(r"\.(exe|cmd|bat)$", "", w) in _LAUNCHERS for w in words)
 
-    No subprocesses, filesystem reads, network requests or MCP starts occur.
-    Unsupported syntax for recognized launchers is explicitly unverified.
-    """
-    if server.is_http or not server.command:
-        return None
-    cmd = re.sub(r"\.(exe|cmd|bat)$", "", os.path.basename(server.command).lower())
-    args = server.args
+
+def _script_reason(
+    script: str, depth: int, tokens: Sequence[str] | None = None
+) -> str | None:
+    """Unwrap a plain one-command script (sh -c / cmd /c); never guess past syntax."""
+    if tokens is None:
+        try:
+            tokens = shlex.split(script)
+        except ValueError:
+            tokens = []
+    if not tokens or _SHELL_META.search(script):
+        return _WRAPPED if _mentions_launcher(script) else None
+    return _reason(tokens[0], tokens[1:], depth + 1)
+
+
+def _env_reason(args: Sequence[str], depth: int) -> str | None:
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if token in {"-i", "-", "--ignore-environment"}:
+            i += 1
+        elif token in {"-u", "--unset"}:
+            i += 2
+        elif token.startswith("--unset="):
+            i += 1
+        elif re.match(r"[A-Za-z_][A-Za-z0-9_]*=", token):
+            i += 1
+        elif token.startswith("-"):
+            # -S/--split-string, -C/--chdir etc.: don't guess the command.
+            return _WRAPPED if _mentions_launcher(" ".join(args)) else None
+        else:
+            return _reason(token, args[i + 1 :], depth + 1)
+    return None
+
+
+def _deno_reason(args: Sequence[str]) -> str | None:
+    if args[:1] == ["task"]:
+        return None  # project-local task, like npm run
+    if args[:1] != ["run"]:
+        return _UNSUPPORTED
+    i = 1
+    while i < len(args):
+        token = args[i]
+        if not token.startswith("-"):
+            break
+        flag, equal, _ = token.partition("=")
+        if flag in _DENO_VALUES and not equal:
+            i += 1
+        elif not (
+            equal
+            or flag in _DENO_VALUES
+            or flag.startswith(("--allow-", "--deny-", "--unstable", "--no-"))
+            or flag in {"-A", "-q", "--quiet", "-r", "--reload", "--cached-only"}
+        ):
+            return _UNSUPPORTED
+        i += 1
+    if i >= len(args):
+        return _UNSUPPORTED
+    spec = args[i]
+    if spec.startswith(("npm:", "jsr:")):
+        return _npm_reason(spec[4:].lstrip("/"))
+    if "://" in spec:
+        return "package URL immutability is not verified"
+    return None  # local script
+
+
+def _reason(command: str, args: Sequence[str], depth: int = 0) -> str | None:
+    cmd = re.sub(r"\.(exe|cmd|bat)$", "", os.path.basename(command).lower())
+    if depth > 3:
+        return _WRAPPED
+    if any(not isinstance(arg, str) for arg in args):
+        # Hand-edited TOML can nest lists; never crash the whole MCP category.
+        return _UNSUPPORTED if cmd in _LAUNCHERS else None
+    if cmd == "cmd" and args[:1] and args[0].lower() in {"/c", "/k"}:
+        rest = args[1:]
+        # A single quoted string, or tokens already split by the config.
+        # cmd doesn't treat backslashes as escapes, so don't POSIX-split paths.
+        try:
+            tokens = (
+                [t.strip('"') for t in shlex.split(rest[0], posix=False)]
+                if len(rest) == 1
+                else rest
+            )
+        except ValueError:
+            tokens = []
+        return _script_reason(" ".join(rest), depth, tokens)
+    if cmd in _SHELLS and args[:1] and re.fullmatch(r"-[a-z]*c", args[0]):
+        return _script_reason(args[1], depth) if len(args) > 1 else None
+    if cmd == "env":
+        return _env_reason(args, depth)
+    if cmd == "deno":
+        return _deno_reason(args)
     if _local_project_run(cmd, args):
         return None
     if cmd == "npx":
@@ -350,6 +466,19 @@ def unpinned_reason(server: MCPServerConfig) -> str | None:
         )
     if cmd in {"docker", "podman", "nerdctl"}:
         return _docker_reason(args)
-    if cmd in {"bunx", "pnpx", "npm", "pnpm", "yarn", "bun", "uv", "pipx"}:
+    if cmd in _LAUNCHERS:
         return _UNSUPPORTED
     return None
+
+
+def unpinned_reason(server: MCPServerConfig) -> str | None:
+    """Return a credential-safe warning, or None for supported pins/non-launchers.
+
+    No subprocesses, filesystem reads, network requests or MCP starts occur.
+    Unsupported syntax for recognized launchers is explicitly unverified.
+    Common wrappers (cmd /c, sh -c, env) are unwrapped when they hold one plain
+    command; anything more complex that mentions a launcher is unverified.
+    """
+    if server.is_http or not server.command:
+        return None
+    return _reason(server.command, server.args)
