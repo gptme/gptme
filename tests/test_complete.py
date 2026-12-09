@@ -591,15 +591,26 @@ class TestStuckDetectHook:
         results = list(stuck_detect_hook(manager, interactive=False, prompt_queue=None))
         assert len(results) == 1
 
-    @pytest.mark.parametrize("suffix", ["s.txt", "ms.txt", "m0.532s.log"])
-    def test_changing_timing_like_filenames_are_progress(self, monkeypatch, suffix):
+    @pytest.mark.parametrize(
+        "filename",
+        [
+            "{n}s.txt",
+            "{n}ms.txt",
+            "{n}m0.532s.log",
+            "build-2026-12-09T19:2{n}:10Z.log",
+            "build-19:2{n}:10.log",
+        ],
+    )
+    def test_changing_timing_like_filenames_are_progress(self, monkeypatch, filename):
         """Timing normalization must not collapse distinct directory entries."""
         monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
         monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
         msgs: list[Message] = []
         for n in range(3):
             msgs.append(Message("assistant", "```shell\nls\n```"))
-            msgs.append(Message("system", f"{n}{suffix}", metadata={"tool_call": 0}))
+            msgs.append(
+                Message("system", filename.format(n=n), metadata={"tool_call": 0})
+            )
         manager = _make_stuck_manager(repeat=0)
         manager.log.messages = msgs
         assert (
