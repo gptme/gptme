@@ -4674,9 +4674,11 @@ def test_user_config_path_survives_unresolvable_home(
     if os.name != "nt":
         assert path.parent.parent.stat().st_mode & 0o777 == 0o700
     assert path.parent.parent.parent == tmp_path.resolve()
-    # Reused across starts rather than one new directory per process.
-    assert Path(_default_config_path()) == path
-    assert len(list(tmp_path.iterdir())) == 1
+    if hasattr(os, "getuid"):
+        # Reused across starts rather than one new directory per process.
+        # Without getuid (Windows) each start gets a fresh private directory.
+        assert Path(_default_config_path()) == path
+        assert len(list(tmp_path.iterdir())) == 1
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership and modes")

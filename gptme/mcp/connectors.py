@@ -206,15 +206,18 @@ def _spec_required(spec: dict[str, Any], definitions: dict[str, Any]) -> bool:
 def _input_for(kind: str, spec: dict[str, Any], plan: ConnectorPlan) -> None:
     """Sort one declared header/env var into published values or inputs."""
     name = spec.get("name")
-    if not isinstance(name, str) or not name:
-        return
     definitions = spec.get("variables")
     definitions = definitions if isinstance(definitions, dict) else {}
-    if kind == "headers" and not _HEADER_NAME.fullmatch(name):
+    if kind == "headers" and (
+        not isinstance(name, str) or not _HEADER_NAME.fullmatch(name)
+    ):
         # Match discovery (registry._remote_headers): a header gptme cannot
-        # send refuses the server only when it is required.
+        # send (including a missing or empty name) refuses the server only
+        # when it is required.
         if _spec_required(spec, definitions):
             raise ConnectorError("Header name has characters not allowed there")
+        return
+    if not isinstance(name, str) or not name:
         return
     template = spec.get("value")
     if not isinstance(template, str) and not spec.get("isSecret"):
