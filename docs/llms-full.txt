@@ -10472,6 +10472,66 @@ frontend process or CORS configuration is required.
 
 For more CLI options, see the :doc:`CLI reference <cli/gptme-server>`.
 
+A2A behind an authenticated proxy
+---------------------------------
+
+The Agent2Agent card is at ``/.well-known/agent-card.json`` and JSON-RPC
+``SendMessage`` / ``GetTask`` at ``/api/a2a``. Local callers retain the normal
+server bearer authentication. Peer headers do not authenticate a caller.
+
+For an isolated ingress that authenticates peers, overwrites their headers,
+and prevents direct access to the server, operators may explicitly enable:
+
+* ``GPTME_TRUST_PROXY_HEADERS=true``: use ``X-Forwarded-Prefix`` for card
+  discovery. It must match ``/api/v1/instances/<id>`` with one ASCII
+  alphanumeric/underscore/hyphen ID segment. Invalid or conflicting mounts
+  return HTTP 400. Genuine WSGI ``SCRIPT_NAME`` mounts work independently.
+  This does not enable forwarded-host or forwarded-protocol trust.
+* ``GPTME_A2A_TRUST_PEER_HEADERS=true``: trust the proxy's
+  ``X-A2A-Peer-Grant-Id`` (1–128 ASCII alphanumeric/underscore/hyphen
+  characters). A peer can read/resume only its own tasks; requests without a
+  peer grant remain instance-owner requests. Owner authorization does not
+  reassign a peer-owned task: resuming that task through A2A still acquires
+  capacity against its original grant, including when the owner resumes it.
+  The proxy must strip peer identity headers from owner requests and overwrite
+  them on peer requests.
+* ``GPTME_A2A_MAX_ACTIVE_TASKS_PER_GRANT``: positive integer, default ``1``.
+  A SQLite ledger in the logs root atomically reserves capacity before work
+  starts. Timeout/disconnect, tool approval and continued background work do
+  not release capacity. A terminal resume reacquires a slot. Completion is
+  reconciled from the worker's terminal event, not an idle HTTP connection.
+  Tool execution is not auto-approved: the instance owner must approve waiting
+  tools through the normal server UI/API. Registered peer sessions awaiting
+  approval are retained by idle cleanup so owner approval can finish the task.
+  Peers cannot approve their own tools through A2A. A terminal task that is busy
+  with an unrelated owner turn rejects peer resume before reserving capacity.
+
+Both trust switches default off. Never enable peer-header trust on a server
+reachable outside the authenticating proxy. This is not a replacement for
+network isolation, proxy authentication, scopes or grant revocation. Peer work
+uses the instance's existing execution permissions and budget.
+
+All A2A requests consult ``a2a-reservations.sqlite3`` for ownership consistency,
+including instance-owner requests with peer-header trust disabled. Both trust
+switches default off, but this storage requirement is unconditional: the logs
+root must be writable and ledger initialization takes a bounded SQLite write
+lock, even for task reads. Contention can delay or reject owner requests as well
+as peer requests; disabling peer-header trust does not bypass ledger checks.
+Keep the logs root and ``a2a-reservations.sqlite3`` on durable local storage.
+Active reservations survive restart and fail closed when worker completion is
+unknown; creating a viewer session is not completion evidence. Operators must
+verify a stopped task before explicitly repairing its retained reservation;
+there is no automatic TTL release. Missing/corrupt ownership records deny A2A
+access for both peers and the instance owner rather than exposing another task
+or bypassing reservation accounting. The owner retains normal conversation
+access through the non-A2A API for inspection and repair. SQLite operational
+failures (such as a busy or read-only ledger) instead return an internal error;
+callers must not treat storage unavailability as proof that a task is missing.
+An invalid/nonpositive
+active-task limit fails peer admission closed with an internal error; operators
+must correct that environment setting before retrying. This change does not
+enable any platform peer grants or alter egress policy.
+
 .. _server-preview-guidance:
 
 Teaching agents about app previews
@@ -21921,7 +21981,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 331,242 source lines · 477,188 test lines · generated 2026-12-09T00:11:33+00:00
+Profile: **monorepo** · 331,761 source lines · 478,390 test lines · generated 2026-12-09T02:22:16+00:00
 
 Counts exclude prose and configuration files.
 
@@ -21974,18 +22034,18 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 119,355 | 11,191 | 9% | 2026-12-08 |
+| Core | 119,355 | 11,191 | 9% | 2026-12-09 |
 | Tools | 63,096 | 0 | 0% | 2026-12-08 |
 | Web UI | 55,991 | 54,218 | 49% | 2026-12-08 |
 | Eval | 32,735 | 153 | 0% | 2026-11-30 |
-| Server | 26,699 | 0 | 0% | 2026-12-08 |
+| Server | 27,218 | 0 | 0% | 2026-12-09 |
 | LLM | 16,986 | 0 | 0% | 2026-12-08 |
 | scripts | 9,238 | 0 | 0% | 2026-12-08 |
 | Desktop | 3,341 | 267 | 7% | 2026-12-08 |
 | site | 3,238 | 130 | 4% | 2026-12-01 |
-| docs | 475 | 0 | 0% | 2026-12-08 |
+| docs | 475 | 0 | 0% | 2026-12-09 |
 | .github | 88 | 0 | 0% | 2026-12-08 |
-| Tests | 0 | 411,229 | 100% | 2026-12-08 |
+| Tests | 0 | 412,431 | 100% | 2026-12-09 |
 
 # Trend (weekly git samples)
 
@@ -21998,7 +22058,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | 9b9632b290 | 331,242 | 477,188 | `gptme/tui/app.py` (5,925) |
+| 2026-W50 | 6d197aded9 | 331,761 | 478,390 | `gptme/tui/app.py` (5,925) |
 
 
    :parser: myst_parser.parsers.docutils_

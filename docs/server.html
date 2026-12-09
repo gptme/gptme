@@ -649,6 +649,7 @@
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#installation">Installation</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#a2a-behind-an-authenticated-proxy">A2A behind an authenticated proxy</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#teaching-agents-about-app-previews">Teaching agents about app previews</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#self-hosting-with-docker-compose">Self-Hosting with Docker Compose</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#production-deployment-nginx-reverse-proxy">Production Deployment: nginx Reverse Proxy</a></li>
@@ -689,6 +690,63 @@ running and hosting it; see <a class="reference internal" href="webui.html"><spa
 <p>The server and modern web UI share one origin by default, so no separate
 frontend process or CORS configuration is required.</p>
 <p>For more CLI options, see the <a class="reference internal" href="cli/gptme-server.html"><span class="doc">CLI reference</span></a>.</p>
+</section>
+<section id="a2a-behind-an-authenticated-proxy">
+<h2>A2A behind an authenticated proxy<a class="headerlink" href="#a2a-behind-an-authenticated-proxy" title="Link to this heading">#</a></h2>
+<p>The Agent2Agent card is at <code class="docutils literal notranslate"><span class="pre">/.well-known/agent-card.json</span></code> and JSON-RPC
+<code class="docutils literal notranslate"><span class="pre">SendMessage</span></code> / <code class="docutils literal notranslate"><span class="pre">GetTask</span></code> at <code class="docutils literal notranslate"><span class="pre">/api/a2a</span></code>. Local callers retain the normal
+server bearer authentication. Peer headers do not authenticate a caller.</p>
+<p>For an isolated ingress that authenticates peers, overwrites their headers,
+and prevents direct access to the server, operators may explicitly enable:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">GPTME_TRUST_PROXY_HEADERS=true</span></code>: use <code class="docutils literal notranslate"><span class="pre">X-Forwarded-Prefix</span></code> for card
+discovery. It must match <code class="docutils literal notranslate"><span class="pre">/api/v1/instances/&lt;id&gt;</span></code> with one ASCII
+alphanumeric/underscore/hyphen ID segment. Invalid or conflicting mounts
+return HTTP 400. Genuine WSGI <code class="docutils literal notranslate"><span class="pre">SCRIPT_NAME</span></code> mounts work independently.
+This does not enable forwarded-host or forwarded-protocol trust.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">GPTME_A2A_TRUST_PEER_HEADERS=true</span></code>: trust the proxy’s
+<code class="docutils literal notranslate"><span class="pre">X-A2A-Peer-Grant-Id</span></code> (1–128 ASCII alphanumeric/underscore/hyphen
+characters). A peer can read/resume only its own tasks; requests without a
+peer grant remain instance-owner requests. Owner authorization does not
+reassign a peer-owned task: resuming that task through A2A still acquires
+capacity against its original grant, including when the owner resumes it.
+The proxy must strip peer identity headers from owner requests and overwrite
+them on peer requests.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">GPTME_A2A_MAX_ACTIVE_TASKS_PER_GRANT</span></code>: positive integer, default <code class="docutils literal notranslate"><span class="pre">1</span></code>.
+A SQLite ledger in the logs root atomically reserves capacity before work
+starts. Timeout/disconnect, tool approval and continued background work do
+not release capacity. A terminal resume reacquires a slot. Completion is
+reconciled from the worker’s terminal event, not an idle HTTP connection.
+Tool execution is not auto-approved: the instance owner must approve waiting
+tools through the normal server UI/API. Registered peer sessions awaiting
+approval are retained by idle cleanup so owner approval can finish the task.
+Peers cannot approve their own tools through A2A. A terminal task that is busy
+with an unrelated owner turn rejects peer resume before reserving capacity.</p></li>
+</ul>
+<p>Both trust switches default off. Never enable peer-header trust on a server
+reachable outside the authenticating proxy. This is not a replacement for
+network isolation, proxy authentication, scopes or grant revocation. Peer work
+uses the instance’s existing execution permissions and budget.</p>
+<p>All A2A requests consult <code class="docutils literal notranslate"><span class="pre">a2a-reservations.sqlite3</span></code> for ownership consistency,
+including instance-owner requests with peer-header trust disabled. Both trust
+switches default off, but this storage requirement is unconditional: the logs
+root must be writable and ledger initialization takes a bounded SQLite write
+lock, even for task reads. Contention can delay or reject owner requests as well
+as peer requests; disabling peer-header trust does not bypass ledger checks.
+Keep the logs root and <code class="docutils literal notranslate"><span class="pre">a2a-reservations.sqlite3</span></code> on durable local storage.
+Active reservations survive restart and fail closed when worker completion is
+unknown; creating a viewer session is not completion evidence. Operators must
+verify a stopped task before explicitly repairing its retained reservation;
+there is no automatic TTL release. Missing/corrupt ownership records deny A2A
+access for both peers and the instance owner rather than exposing another task
+or bypassing reservation accounting. The owner retains normal conversation
+access through the non-A2A API for inspection and repair. SQLite operational
+failures (such as a busy or read-only ledger) instead return an internal error;
+callers must not treat storage unavailability as proof that a task is missing.
+An invalid/nonpositive
+active-task limit fails peer admission closed with an internal error; operators
+must correct that environment setting before retrying. This change does not
+enable any platform peer grants or alter egress policy.</p>
 </section>
 <section id="teaching-agents-about-app-previews">
 <span id="server-preview-guidance"></span><h2>Teaching agents about app previews<a class="headerlink" href="#teaching-agents-about-app-previews" title="Link to this heading">#</a></h2>
@@ -1141,6 +1199,7 @@ minimize confused-deputy risk without breaking legitimate workflows.</p>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#installation">Installation</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#a2a-behind-an-authenticated-proxy">A2A behind an authenticated proxy</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#teaching-agents-about-app-previews">Teaching agents about app previews</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#self-hosting-with-docker-compose">Self-Hosting with Docker Compose</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#production-deployment-nginx-reverse-proxy">Production Deployment: nginx Reverse Proxy</a></li>
