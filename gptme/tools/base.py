@@ -876,13 +876,22 @@ class ToolSpec:
     def get_tool_prompt(self, examples: bool, tool_format: ToolFormat):
         if tool_format == "xml":
             return self._get_tool_prompt_xml(examples, tool_format)
+        instructions = self.get_instructions(tool_format)
+        # Native providers carry this text in their schema description. Only
+        # omit text actually present there: compact overrides and truncation can
+        # leave base instructions (or a distinct short purpose) prompt-only.
+        schema_description = ""
+        if tool_format == "tool" and self.is_runnable:
+            schema_description = truncate_tool_description(
+                self.instructions_format.get("tool") or instructions or self.desc or "",
+                self.name,
+            )
         prompt = ""
-        prompt += f"\n\n## {self.name}"
         if self.desc:
             desc = truncate_tool_description(self.desc, self.name)
-            prompt += f"\n\n**Description:** {desc}"
-        instructions = self.get_instructions(tool_format)
-        if instructions:
+            if desc not in schema_description:
+                prompt += f"\n\n**Description:** {desc}"
+        if instructions and instructions not in schema_description:
             prompt += f"\n\n**Instructions:** {instructions}"
         if examples and (
             examples_content := self.get_examples(
@@ -890,7 +899,9 @@ class ToolSpec:
             ).strip()
         ):
             prompt += f"\n\n### Examples\n\n{examples_content}"
-        return prompt
+        if prompt or tool_format != "tool" or not self.is_runnable:
+            return f"\n\n## {self.name}{prompt}"
+        return ""
 
     def _get_tool_prompt_xml(self, examples: bool, tool_format: ToolFormat):
         """Generate tool prompt with XML-sectioned structure."""
