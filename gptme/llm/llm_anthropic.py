@@ -551,6 +551,10 @@ def _build_thinking_param(
             return {"type": "between_tools"}
         return {"type": "adaptive", "display": "summarized"}
     if not use_thinking:
+        if _matches_model(model, frozenset({"claude-haiku-5-5"})):
+            # Omission enables adaptive thinking; Haiku accepts disabled at
+            # high effort or below (we omit effort when thinking is off).
+            return {"type": "disabled"}
         return None
     if _requires_adaptive_thinking(model):
         if _matches_model(
@@ -577,10 +581,21 @@ def _adjust_thinking_budget(
     Always reserves at least _MIN_RESPONSE_TOKENS for the actual response;
     disables thinking entirely when max_tokens is too small to be useful.
 
-    Adaptive-thinking models (Opus 4.7+) have no ``budget_tokens`` constraint —
-    the API allocates tokens internally — so the clamping logic is skipped for them.
+    Adaptive-thinking models (Opus 4.7+) have no ``budget_tokens`` constraint.
+    They skip clamping, except Haiku 5.5 disables thinking for short responses
+    that cannot fit the minimum legacy thinking allowance plus response reserve.
     """
-    if not use_thinking or _requires_adaptive_thinking(model):
+    if not use_thinking:
+        return thinking_budget, use_thinking
+    if _requires_adaptive_thinking(model):
+        # Adaptive thinking has no budget_tokens ceiling. Disable it for
+        # Haiku's short side-task responses instead of letting thought exhaust
+        # the caller's budget before text. Always-thinking models stay on.
+        if (
+            _matches_model(model, frozenset({"claude-haiku-5-5"}))
+            and max_tokens < _MIN_THINKING_BUDGET + _MIN_RESPONSE_TOKENS
+        ):
+            return 0, False
         return thinking_budget, use_thinking
     if thinking_budget < _MIN_THINKING_BUDGET:
         logger.warning(
