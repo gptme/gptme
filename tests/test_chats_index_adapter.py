@@ -294,7 +294,7 @@ def test_read_fills_page_across_long_hidden_run_in_few_reads(backend, capsys):
     read_chat("conv", citation=token, max_results=2)
     output = capsys.readouterr().out
     assert "--- turn 0 user" in output and "--- turn 601 assistant" in output
-    assert "--- turn 602" not in output and "hidden" not in output
+    assert "--- turn 602" not in output and " system" not in output
     assert "More turns" in output
     # One filtered read, three probe windows over 600 hidden turns, one filtered read.
     assert len(si.read_calls) <= 6
