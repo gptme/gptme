@@ -21486,26 +21486,40 @@ Rows that need a definition:
    (formerly xAI) product since August 2026, and Grok Bot is a joint product of
    the two.
 
-Why not just use Claude Code for everything?
---------------------------------------------
+.. _why-not-just-use-claude-code-for-everything:
 
-For many developers, Claude Code is the right default: it is polished, has
-strong subagent and background-task support, and Anthropic tunes it against
-its own models. Reasons to use gptme anyway, or alongside it:
+Why choose gptme?
+-----------------
 
-- **You want to choose the model.** gptme runs on Anthropic, OpenAI, Google,
-  OpenRouter, or local models, so you can switch per task or per budget.
-- **You want to own the agent.** gptme is MIT-licensed. You can read, fork, and
-  self-host the whole stack, including the server and web UI.
-- **You want an agent that persists.** A gptme agent keeps its identity, tasks,
-  journal, and lessons in a git repository you control, and builds on them run
-  after run.
-- **You already use several tools.** gptme's :doc:`memory` uses Claude Code's
-  format, so you can keep using Claude Code and Codex. gptme shares the same
-  memory instead of replacing them.
+gptme is a general-purpose agent you can build on, not just a coding interface.
+Use the same agent to edit a codebase, run shell and Python workflows, browse
+the web, and work across projects. Its strengths are control and composability:
 
-If none of these matter to you, Claude Code will likely serve you well. Bob,
-gptme's own reference agent, runs Claude Code sessions next to gptme ones.
+- **Choose the model, keep the workflow.** Use Anthropic, OpenAI, Google,
+  OpenRouter, or local models without rebuilding your tools and agent workspace
+  around one provider. Switch models per task or budget.
+- **Own and extend the stack.** gptme is MIT-licensed, with a CLI, server and
+  web UI you can inspect, fork and self-host. Add :doc:`tools` and :doc:`plugins`
+  for your own workflows instead of waiting for a vendor to support them.
+- **Build a durable agent, not just a project chat.** The
+  `gptme-agent-template <https://github.com/gptme/gptme-agent-template>`_
+  provides an opinionated workspace for identity, goals, tasks, journals and
+  lessons, versioned together in Git. Claude Code and other harnesses also
+  support persistent memory; gptme's distinction is this explicit agent
+  structure and the :doc:`agents/autonomous` workflows you can build around it.
+- **Carry knowledge across harnesses.** gptme's :doc:`memory` uses
+  Claude Code-compatible Markdown and layered roots. gptme, Claude Code and
+  Codex can share entries through those roots; which entries load automatically
+  depends on each harness's configuration. Your accumulated knowledge need not
+  stay locked in one tool.
+
+Why not just use Claude Code for everything, or standardize on Codex,
+OpenCode, Pi or an IDE agent? If you want a provider-independent, extensible
+agent whose workspace outlives any one interface, gptme is built for that.
+You can also use those tools alongside it: Bob, gptme's reference agent, runs
+gptme, Claude Code, Codex and Antigravity (agy) sessions against his workspace.
+The agent's identity and working knowledge belong to the workspace, not to
+whichever harness runs the next session.
 
 Overview
 --------
@@ -22142,7 +22156,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 332,206 source lines · 480,991 test lines · generated 2026-12-09T17:27:07+00:00
+Profile: **monorepo** · 332,206 source lines · 480,991 test lines · generated 2026-12-09T18:47:29+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22219,7 +22233,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | 86e863bc84 | 332,206 | 480,991 | `gptme/tui/app.py` (5,925) |
+| 2026-W50 | 670e382370 | 332,206 | 480,991 | `gptme/tui/app.py` (5,925) |
 
 
    :parser: myst_parser.parsers.docutils_
