@@ -368,7 +368,20 @@ def test_decode_rejects_malformed_payloads(payload):
         chats_index.decode_citation(token)
 
 
-def test_encode_decode_round_trip_with_colons():
-    source = Path("/logs/2026-01-01-a:b:3/conversation.jsonl")
+@pytest.mark.parametrize(
+    "source",
+    [
+        Path("/logs/2026-01-01-a:b:3/conversation.jsonl"),
+        Path("/logs").joinpath(*["界" * 80] * 8, "conv", "conversation.jsonl"),
+    ],
+)
+def test_encode_decode_round_trip(source):
     token = chats_index.encode_citation(source, 7, (10, 20))
     assert chats_index.decode_citation(token) == (source, 7, (10, 20))
+
+
+def test_decode_rejects_oversized_token():
+    with pytest.raises(ValueError, match="too long"):
+        chats_index.decode_citation(
+            chats_index.CITATION_PREFIX + "a" * chats_index._MAX_TOKEN_CHARS
+        )

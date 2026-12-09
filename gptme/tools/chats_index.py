@@ -21,7 +21,9 @@ from pathlib import Path
 from types import ModuleType
 
 CITATION_PREFIX = "gptme-index-v1:"
-_MAX_TOKEN_CHARS = 4096
+# Allow JSON escaping/base64 expansion of long filesystem paths while bounding
+# the amount of untrusted data decoded from a citation.
+_MAX_TOKEN_CHARS = 65536
 _SEARCH_ATTEMPTS = 2
 _PREVIEW_CHARS = 500
 _PREVIEW_LINES = 8
