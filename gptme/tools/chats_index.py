@@ -235,7 +235,7 @@ def search(query: str, max_results: int, system: bool, max_matches: int) -> bool
                 query,
                 max_results=max_results,
                 sources=scope,
-                exclude_roles=() if system else ("system",),
+                exclude_roles=() if system else ("system", "tool_result"),
             )
             coverage = _coverage(si, scope)
             break
@@ -310,7 +310,7 @@ def read(
             f"not {conversation_id!r}."
         )
         return
-    exclude = () if incl_system else ("system",)
+    exclude = () if incl_system else ("system", "tool_result")
     window = 2 * max_results
     try:
         _, total, turns = si.read_turns(
@@ -322,11 +322,29 @@ def read(
             sources={source: fingerprint},
             exclude_roles=exclude,
         )
+        visible = [t for t in turns if t.seq >= seq]
+        shown, rest = visible[:max_results], visible[max_results:]
+        next_seq = rest[0].seq if rest else None
+        # Locate the next visible turn without changing the caller's role
+        # policy. Probe unfiltered windows because an excluded center is refused
+        # by the backend, but never print or cite the excluded turns themselves.
+        cursor = seq + window + 1
+        while next_seq is None and cursor < total:
+            _, _, later = si.read_turns(
+                str(source),
+                around=cursor,
+                window=window,
+                max_chars=1,
+                sources={source: fingerprint},
+            )
+            next_seq = next(
+                (t.seq for t in later if t.seq >= cursor and t.role not in exclude),
+                None,
+            )
+            cursor += window + 1
     except (si.SessionIndexError, sqlite3.Error) as exc:
         print(f"Error: cannot read indexed citation: {_safe(str(exc))}")
         return
-    visible = [t for t in turns if t.seq >= seq]
-    shown, rest = visible[:max_results], visible[max_results:]
     mode = "stored normalized text" if full else "preview; full=True for stored text"
     print(
         f"{_safe(conversation_id)}: normalized turns from index ({total} total, {mode})"
@@ -356,8 +374,8 @@ def read(
             print(
                 f"(showing chars {turn.offset}-{end} of {turn.total_chars}; continue: {hint})"
             )
-    if rest:
-        token = encode_citation(source, rest[0].seq, fingerprint)
+    if next_seq is not None:
+        token = encode_citation(source, next_seq, fingerprint)
         more = _call(
             conversation_id,
             token,
@@ -366,15 +384,3 @@ def read(
             incl_system=incl_system,
         )
         print(f"\nMore turns: {more}")
-    elif shown and seq + window < total - 1:
-        # Hidden system turns can exhaust this window. Continue after the last
-        # displayed turn with those roles enabled so the next center is readable.
-        token = encode_citation(source, shown[-1].seq + 1, fingerprint)
-        more = _call(
-            conversation_id,
-            token,
-            full=full,
-            max_results=max_results,
-            incl_system=True,
-        )
-        print(f"\nMore turns (including system turns): {more}")

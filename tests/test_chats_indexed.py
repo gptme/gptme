@@ -22,7 +22,11 @@ ROWS = [
         "role": "assistant",
         "content": "Before command\n```shell\necho orchard_marker\n```\nAfter command",
     },
-    {"role": "system", "content": "orchard_marker result", "call_id": "synthetic"},
+    {
+        "role": "system",
+        "content": "orchard_marker result orchard_tool_only",
+        "call_id": "synthetic",
+    },
     {"role": "assistant", "content": "Final orchard response " + "x" * 300},
 ]
 
@@ -106,11 +110,18 @@ def test_scope_applies_before_ranking_limit(corpus, capsys):
     assert "short-" not in out
 
 
-def test_system_turns_hidden_unless_requested(corpus, capsys):
-    search_chats("orchard_system_only", indexed=True)
+@pytest.mark.parametrize("marker", ["orchard_system_only", "orchard_tool_only"])
+def test_system_turns_hidden_unless_requested(corpus, capsys, marker):
+    search_chats(marker, indexed=True)
     assert "No indexed results" in capsys.readouterr().out
-    search_chats("orchard_system_only", indexed=True, system=True)
-    assert _calls(capsys.readouterr().out)
+    search_chats(marker, indexed=True, system=True)
+    token = _calls(capsys.readouterr().out)[0]
+    read_chat("same-id", citation=token, full=True)
+    out = capsys.readouterr().out
+    assert "excluded role" in out and marker not in out
+    read_chat("same-id", citation=token, full=True, incl_system=True)
+    out = capsys.readouterr().out
+    assert "--- turn" in out and marker in out
 
 
 def _run_printed_call(output: str, index: int = 0) -> None:
@@ -193,7 +204,11 @@ def test_partial_and_operator_queries(corpus, capsys):
     assert _calls(out)
 
 
-def test_pagination_across_hidden_system_turns(tmp_path, monkeypatch, si, capsys):
+@pytest.mark.parametrize("tool_results", [False, True])
+@pytest.mark.parametrize("visible_end", [False, True])
+def test_pagination_across_hidden_system_turns(
+    tmp_path, monkeypatch, si, capsys, tool_results, visible_end
+):
     logs = tmp_path / "logs"
     monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
     db = tmp_path / "index.db"
@@ -202,8 +217,15 @@ def test_pagination_across_hidden_system_turns(tmp_path, monkeypatch, si, capsys
         logs / "gap" / "conversation.jsonl",
         [
             {"role": "user", "content": "startmarker"},
-            *[{"role": "system", "content": f"hidden {i}"} for i in range(8)],
-            {"role": "assistant", "content": "endmarker"},
+            *[
+                {
+                    "role": "system",
+                    "content": f"hidden {i}",
+                    **({"call_id": "synthetic"} if tool_results else {}),
+                }
+                for i in range(8)
+            ],
+            *([{"role": "assistant", "content": "endmarker"}] if visible_end else []),
         ],
     )
     si.build_index(db, rebuild=True, paths=[path])
@@ -212,13 +234,18 @@ def test_pagination_across_hidden_system_turns(tmp_path, monkeypatch, si, capsys
     read_chat("gap", citation=token, max_results=1, full=True)
     out = capsys.readouterr().out
     assert "hidden" not in out
-    assert "More turns (including system turns):" in out
-    assert "incl_system=True" in out
+    if not visible_end:
+        assert "More turns" not in out
+        return
+    assert "More turns:" in out
+    assert "incl_system=False" in out
     # Follow the printed calls through a gap longer than several read windows.
     for _ in range(12):
         _run_printed_call(out.split("More turns", 1)[1])
         out = capsys.readouterr().out
         assert "Error" not in out
+        assert "hidden" not in out
+        assert "incl_system=True" not in out
         if "endmarker" in out:
             break
         assert "More turns" in out
