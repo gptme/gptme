@@ -548,6 +548,13 @@ def aggregate_and_display_results(result_files: list[str]):
     is_flag=True,
     help="Disable lesson auto-inclusion during eval runs (for no-context baselines).",
 )
+@click.option(
+    "--system",
+    "system_prompt",
+    default=None,
+    help="Base system prompt for gptme agents [full|full-noexamples|short|<custom>]. "
+    "Defaults to 'full'. Use a separate EVAL_RESULTS_DIR per value to compare arms.",
+)
 def main(
     eval_names_or_result_files: list[str],
     _model: list[str],
@@ -566,6 +573,7 @@ def main(
     trend_days: int = 90,
     adversarial: bool = False,
     no_lessons: bool = False,
+    system_prompt: str | None = None,
 ):
     """
     Run evals for gptme.
@@ -837,6 +845,7 @@ def main(
             include_user_context=user_context,
             adversarial=adversarial,
             no_lessons=no_lessons,
+            system_prompt=system_prompt,
         )
     if not json_output:
         print("=== Finished ===")

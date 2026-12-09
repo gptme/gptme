@@ -139,6 +139,7 @@ def run_evals(
     include_user_context: bool = False,
     adversarial: bool = False,
     no_lessons: bool = False,
+    system_prompt: str | None = None,
 ) -> dict[ModelConfig, list[EvalResult]]:
     """
     Run evals for a list of tests.
@@ -153,6 +154,9 @@ def run_evals(
             instructions from ~/.config/gptme in eval runs
         adversarial: Inject adversarial framing into behavioral eval prompts
         no_lessons: Disable lesson auto-inclusion during eval runs
+        system_prompt: Base system prompt for gptme agents (e.g.
+            "full-noexamples"); None keeps the default "full". Ignored by
+            Claude Code agents, which own their system prompt.
     """
     # For coverage to work with multiprocessing
     # https://pytest-cov.readthedocs.io/en/latest/subprocess-support.html
@@ -206,6 +210,7 @@ def run_evals(
                         model=config.model,
                         tool_format=config.tool_format,
                         tools=tools,
+                        system_prompt=system_prompt,
                         include_user_context=include_user_context,
                         use_docker=use_docker,
                     )

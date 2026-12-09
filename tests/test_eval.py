@@ -1364,3 +1364,50 @@ def test_gemini_default_records_concrete_recommendation(monkeypatch) -> None:
     assert result.exit_code == 0, result.output
     assert captured
     assert all(model.model == get_model("gemini").full for model in captured)
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [([], None), (["--system", "full-noexamples"], "full-noexamples")],
+)
+def test_cli_system_prompt_reaches_run_evals(args: list[str], expected: str | None):
+    """--system selects the base prompt arm for paired prompt evals."""
+    captured: dict = {}
+
+    def fake_run_evals(evals, *args, **kwargs):
+        captured.update(kwargs)
+        return {}
+
+    with patch.object(_eval_main_module, "run_evals", side_effect=fake_run_evals):
+        result = CliRunner().invoke(
+            main, ["hello", "--model", "openai/gpt-4o-mini", *args]
+        )
+    assert result.exit_code == 0, result.output
+    assert captured["system_prompt"] == expected
+
+
+def test_run_evals_passes_system_prompt_to_gptme_agent():
+    """run_evals must hand the selected prompt to the agent that builds it."""
+    run_module = importlib.import_module("gptme.eval.run")
+
+    class _Stop(Exception):
+        pass
+
+    seen: dict = {}
+
+    def fake_gptme(**kwargs):
+        seen.update(kwargs)
+        raise _Stop
+
+    with (
+        patch.object(run_module, "GPTMe", side_effect=fake_gptme),
+        pytest.raises(_Stop),
+    ):
+        run_evals(
+            [tests_map["hello"]],
+            [ModelConfig(model="openai/gpt-4o-mini", tool_format="tool")],
+            timeout=1,
+            parallel=1,
+            system_prompt="full-noexamples",
+        )
+    assert seen["system_prompt"] == "full-noexamples"
