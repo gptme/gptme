@@ -30,6 +30,10 @@ def _configure(monkeypatch, summary: str | None) -> None:
 def test_summary_resolution(monkeypatch) -> None:
     _configure(monkeypatch, None)
     assert get_summary_model_for("gemini") == "gemini/gemini-3.8-flash"
+    assert (
+        get_summary_model_for("anthropic/claude-opus-5-5")
+        == "anthropic/claude-haiku-5-5"
+    )
     assert get_summary_model_for("local/my-model") == "local/my-model"
     _configure(monkeypatch, "openai/gpt-5-mini")
     assert get_summary_model_for("gemini") == "openai/gpt-5-mini"
