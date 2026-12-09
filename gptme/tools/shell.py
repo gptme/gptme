@@ -78,6 +78,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Generator
+from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -102,6 +103,9 @@ from ..util.terminal import strip_csi_sequences
 from ..util.tokens import get_tokenizer, len_tokens
 from ..util.workspace import (
     _promoted_next_cwd as _promoted_next_cwd,
+)
+from ..util.workspace import (
+    _promoted_next_state as _promoted_next_state,
 )
 from ..util.workspace import (
     _shell_var as _shell_var,
@@ -248,17 +252,18 @@ is_macos = sys.platform == "darwin"
 
 
 instructions = f"""
-Stateful Bash: foreground `cd`, exports and variables persist.
-Inspect files/git; run tests/commands. Prefer repo evidence.
+Stateful Bash: foreground `cd`, exports and variables persist within a request.
+Between server requests, only completed cwd carries over, not exports/functions,
+aliases or venvs. CLI state persists. Inspect files/git; run tests.
 Available programs:
 {shell_programs_str}
 
-Use `background: true` for known long work: a separate shell inherits the
+Use `background: true` for long work: a separate shell inherits
 Python parent's cwd and environment, not foreground exports/variables.
 Do not rely on prior foreground `cd`: CLI may change Python cwd;
 workspace/server sessions keep it separate. Each job must `cd` to an absolute
 path with `&&`, set variables and verify its checkout.
-At the soft timeout, foreground automatic promotion keeps the running command/state.
+Soft-timeout automatic promotion preserves the running command/state.
 Bash `&` inherits shell state. Managed jobs report exit/output automatically.
 `timeout DURATION` keeps work foreground that long.
 Job controls: `output N`, `wait N [timeout]`, `kill N`, `jobs`.
@@ -2393,10 +2398,10 @@ class ShellSession:
             trim_blank_lines("".join(stderr)),
         )
 
-    def _terminate_process(self) -> None:
+    def _terminate_process(self, *, process_group: bool = True) -> None:
         """Terminate the shell process, platform-aware."""
         try:
-            if _is_windows:
+            if _is_windows or not process_group:
                 self.process.terminate()
                 try:
                     self.process.wait(timeout=0.2)
@@ -2414,10 +2419,13 @@ class ShellSession:
         except Exception as e:
             logger.warning(f"Error terminating process: {e}")
 
-    def close(self) -> None:
+    def close(self, *, process_group: bool = True) -> None:
         with self._lifecycle_lock:
+            if self._closed:
+                return
             self._closed = True
-            self._close_process()
+            atexit.unregister(self.close)
+            self._close_process(process_group=process_group)
 
         state_path = getattr(self, "_state_path", None)
         if state_path:
@@ -2427,20 +2435,36 @@ class ShellSession:
                 except OSError:
                     pass
 
-    def _close_process(self) -> None:
+    def _close_process(self, *, process_group: bool = True) -> None:
         """Clean up the current process without authorizing or cancelling recovery."""
         # Close stdin to signal no more input
         if self.process.stdin:
             self.process.stdin.close()
 
         # Terminate the process
-        self._terminate_process()
+        self._terminate_process(process_group=process_group)
 
-        # Close stdout/stderr AFTER process is terminated to prevent broken pipes
-        if self.process.stdout:
-            self.process.stdout.close()
-        if self.process.stderr:
-            self.process.stderr.close()
+        # Disowned descendants may still write to these pipes after Bash exits.
+        # Drain without retaining output until EOF, rather than delivering
+        # SIGPIPE/BrokenPipeError to a job normal worker cleanup must preserve.
+        if not process_group and not _is_windows:
+
+            def drain(stream: IO[bytes]) -> None:
+                try:
+                    while os.read(stream.fileno(), 65536):
+                        pass
+                finally:
+                    stream.close()
+
+            for stream in (self.process.stdout, self.process.stderr):
+                if stream is not None:
+                    threading.Thread(target=drain, args=(stream,), daemon=True).start()
+        else:
+            # Close after termination so active descendants cannot race cleanup.
+            if self.process.stdout:
+                self.process.stdout.close()
+            if self.process.stderr:
+                self.process.stderr.close()
 
     def restart(self):
         if getattr(self, "_closed", False):
@@ -2456,15 +2480,116 @@ class ShellSession:
             self._restarting = False
 
 
-_promoted_next_state: ContextVar[str | None] = ContextVar(
-    "promoted_next_state", default=None
-)
-
 # Conversation-level shell registry for server-side cleanup.
 # Maps conversation_id -> ShellSession so SESSION_END hooks can find and close
 # shells that would otherwise leak when their thread's ContextVar goes out of scope.
 _conversation_shells: dict[str, ShellSession] = {}
 _conv_shell_lock: threading.Lock = threading.Lock()
+_worker_owned_shell: ContextVar[threading.Thread | None] = ContextVar(
+    "worker_owned_shell", default=None
+)
+
+
+@contextmanager
+def independent_shell_context() -> Generator[None, None, None]:
+    """Keep a server tool worker's shell private and close it on worker exit.
+
+    Promoted shells detach into background-job ownership and clear _shell_var;
+    ordinary Bash jobs transfer to managed ownership at worker exit. Neither
+    lifetime is bounded by the tool request that launched it.
+    """
+    token = _worker_owned_shell.set(threading.current_thread())
+    try:
+        yield
+    finally:
+        shell = _shell_var.get()
+        if shell is not None:
+            _finish_worker_shell(shell)
+            _shell_var.set(None)
+        _worker_owned_shell.reset(token)
+
+
+def _finish_worker_shell(shell: ShellSession) -> None:
+    """Transfer ordinary Bash jobs to managed ownership before worker cleanup."""
+    running: str | None = ""
+    prefix_stdout = prefix_stderr = ""
+    try:
+        if not _is_windows:
+            # Command substitution captures only the builtin, not descendant
+            # output. Frame its whitespace-normalized result with a fresh token
+            # so shared-pipe logs (even numeric ones) cannot become job PIDs.
+            from uuid import uuid4
+
+            marker = "GPTME_JOBS_" + uuid4().hex
+            status, prefix_stdout, prefix_stderr = shell.run(
+                "__gptme_jobs=$(builtin jobs -pr); "
+                f"builtin printf '\\n{marker}:%s:{marker}\\n' "
+                "\"${__gptme_jobs//$'\\n'/ }\"",
+                output=False,
+            )
+            match = re.search(rf"{marker}:([0-9 ]*):{marker}", prefix_stdout)
+            if status != 0 or match is None:
+                raise RuntimeError("Could not enumerate Bash background jobs")
+            running = match.group(1).strip()
+            prefix_stdout = (
+                prefix_stdout[: match.start()] + prefix_stdout[match.end() :]
+            )
+    except Exception as exc:
+        # Retain Bash ownership and wait for all children if enumeration failed.
+        # Bare wait cannot report their statuses, so report unknown as failure,
+        # not success; never silently terminate accepted background work.
+        running = None
+        prefix_stderr += f"Background job enumeration failed: {exc}\n"
+        logger.warning("%s", prefix_stderr)
+    if running == "":
+        # `disown` removes jobs from Bash's table, not its process group.
+        # Normal worker completion must leave these explicitly detached
+        # descendants alive; interruption and job cancellation still kill groups.
+        shell.close(process_group=False)
+        return
+
+    process = PromotedJobProcess()
+    job = register_background_job(
+        "Bash background jobs",
+        process,
+        kill_callback=shell.close,
+        close_callback=shell.close,
+        output_callback=lambda: (
+            prefix_stdout + shell.active_output()[0],
+            prefix_stderr + shell.active_output()[1],
+        ),
+    )
+    shell.detach()
+
+    def finish() -> None:
+        try:
+            # Explicit PIDs retain failure statuses; bare `wait` always returns 0.
+            pids = [str(int(pid)) for pid in running.split()] if running else []
+            wait_command = (
+                (
+                    "__gptme_job_status=0; "
+                    + " ".join(
+                        f"builtin wait {pid} || __gptme_job_status=$?;" for pid in pids
+                    )
+                    + ' (exit "$__gptme_job_status")'
+                )
+                if running is not None
+                else "builtin wait; (exit 1)"
+            )
+            returncode, stdout, stderr = shell.run(wait_command, output=False)
+            if running is None:
+                returncode = -1
+            process.finish(returncode if returncode is not None else -1)
+            complete_background_job(job, prefix_stdout + stdout, prefix_stderr + stderr)
+        except Exception as exc:
+            process.finish(-1)
+            complete_background_job(job, prefix_stdout, prefix_stderr + str(exc))
+        finally:
+            shell.close(process_group=False)
+            job._close_callback = None
+
+    ctx = copy_context()
+    threading.Thread(target=ctx.run, args=(finish,), daemon=True).start()
 
 
 def get_shell() -> ShellSession:
@@ -2637,7 +2762,10 @@ def _register_conversation_shell(shell: ShellSession) -> None:
         from ..hooks import current_conversation_id
 
         conv_id = current_conversation_id.get()
-        if conv_id is not None:
+        if (
+            conv_id is not None
+            and _worker_owned_shell.get() is not threading.current_thread()
+        ):
             with _conv_shell_lock:
                 # Close any existing shell for this conversation before replacing
                 old_shell = _conversation_shells.get(conv_id)
@@ -3450,6 +3578,7 @@ def execute_shell_impl(
     yield Message(
         "system",
         msg + workspace_hint_content,
+        metadata={"tool_status": "failed"} if returncode != 0 or interrupted else None,
         terminal_display_content="\n\n".join(terminal_parts),
     )
 
