@@ -1286,11 +1286,11 @@ def _episode_turn_keys(episode: "list[Message]") -> list[tuple | None]:
 
 # Durations and clock times in tool output ("1 failed in 0.53s", "12ms",
 # "2026-12-09T19:20:10Z", "19:20:10") differ between otherwise identical runs.
+# Durations must be standalone fields, not parts of paths such as "1s.txt".
 _VOLATILE_RE = re.compile(
     r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
     r"|\b\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\b"
-    r"|\b(?:\d+m)?\d+(?:\.\d+)?\s?s\b"
-    r"|\b\d+(?:\.\d+)?\s?ms\b"
+    r"|(?<!\S)(?:\d+m)?\d+(?:\.\d+)?\s?(?:ms|s)(?=$|[\s,;)])"
 )
 
 

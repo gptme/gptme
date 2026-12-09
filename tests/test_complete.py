@@ -591,6 +591,21 @@ class TestStuckDetectHook:
         results = list(stuck_detect_hook(manager, interactive=False, prompt_queue=None))
         assert len(results) == 1
 
+    @pytest.mark.parametrize("suffix", ["s.txt", "ms.txt", "m0.532s.log"])
+    def test_changing_timing_like_filenames_are_progress(self, monkeypatch, suffix):
+        """Timing normalization must not collapse distinct directory entries."""
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        msgs: list[Message] = []
+        for n in range(3):
+            msgs.append(Message("assistant", "```shell\nls\n```"))
+            msgs.append(Message("system", f"{n}{suffix}", metadata={"tool_call": 0}))
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = msgs
+        assert (
+            list(stuck_detect_hook(manager, interactive=False, prompt_queue=None)) == []
+        )
+
     def test_multi_call_native_turn_digests_every_result(self, monkeypatch, request):
         """A native turn with two calls: a change in either result is progress,
         and a hook notice in between is ignored."""
