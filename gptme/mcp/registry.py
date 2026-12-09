@@ -200,7 +200,9 @@ def remote_variables(remote: dict[str, Any]) -> dict[str, Any]:
     url = remote.get("url")
     if not isinstance(url, str):
         return definitions
-    authority = url.partition("://")[2].partition("/")[0].rpartition("@")[2]
+    # The authority ends at the first "/", "?" or "#".
+    after_scheme = url.partition("://")[2]
+    authority = re.split(r"[/?#]", after_scheme, maxsplit=1)[0].rpartition("@")[2]
     for name in _TEMPLATE_VARIABLE.findall(authority):
         spec = definitions.get(name)
         if not isinstance(spec, dict) or spec.get("default") is None:
@@ -776,8 +778,11 @@ def format_server_details(server: MCPServerInfo) -> str:
             headers = tomlkit.inline_table()
             headers.update(
                 {
+                    # Mask credential names, and any header the registry did not
+                    # explicitly declare public (isSecret: false).
                     name: _mask_value(value)
                     if _CREDENTIAL_NAME_RE.search(name)
+                    or name.casefold() not in server.public_headers
                     else value
                     for name, value in server.headers.items()
                 }

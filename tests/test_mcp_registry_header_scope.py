@@ -63,6 +63,24 @@ def test_host_template_default_must_be_one_dns_label(default: str) -> None:
     assert resolved[3] == []
 
 
+@pytest.mark.parametrize("separator", ["?tenant=", "#"])
+def test_pathless_query_or_fragment_default_is_not_a_host_variable(
+    separator: str,
+) -> None:
+    """The authority ends at '?' or '#', not only at '/'."""
+    from gptme.mcp.registry import _resolve_remote
+
+    remote = {
+        "type": "streamable-http",
+        "url": "https://api.example.com" + separator + "{t}",
+        "variables": {"t": {"default": "acme.eu"}},
+    }
+    resolved = _resolve_remote(remote, "io.github.example/q")
+    assert resolved is not None
+    assert resolved[0] == "https://api.example.com" + separator + "acme.eu"
+    assert resolved[3] == []
+
+
 def test_remote_headers_with_control_characters_are_not_defaults() -> None:
     """Control characters in a registry header are refused up front."""
     from gptme.mcp.registry import _remote_headers
@@ -80,3 +98,35 @@ def test_remote_headers_with_control_characters_are_not_defaults() -> None:
     assert resolved == {"X-Ok": "fine"}
     assert public == {"x-ok"}
     assert required == {"x-key": "header 'X-Key'"}
+
+
+def test_registry_remote_details_mask_credential_named_headers() -> None:
+    import tomllib
+
+    from gptme.mcp.registry import format_server_details
+
+    """`mcp info` masks values under credential-like header names."""
+    server = MCPServerInfo(
+        name="io.github.example/server",
+        description="Registry server",
+        url="https://example.test/mcp",
+        headers={
+            "Authorization": "Bearer registry-secret-value",
+            "X-Api-Key": "registry-secret-value",
+            "X-Static": "public-value",
+            "X-Private": "registry-private-value",
+        },
+        # Only X-Static was declared isSecret: false. A credential name is
+        # masked even if the registry calls it public.
+        public_headers={"x-static", "x-api-key"},
+    )
+    details = format_server_details(server)
+    assert "registry-secret-value" not in details
+    assert "registry-private-value" not in details
+    snippet = details.split("```toml\n")[1].split("```")[0]
+    assert tomllib.loads(snippet)["mcp"]["servers"][0]["headers"] == {
+        "Authorization": "Bearer ***",
+        "X-Api-Key": "***",
+        "X-Static": "public-value",
+        "X-Private": "***",
+    }
