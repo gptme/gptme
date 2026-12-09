@@ -649,8 +649,8 @@ def memory_migrate_knowledge_jsonl(
     a new copy on their first rerun; unrelated existing files are never adopted
     by name alone. --no-skip-existing updates only the matching source identity.
 
-    After migration, ``gptme-util knowledge`` commands still work against the
-    original JSONL; retire it once you are satisfied with the migrated entries.
+    The original JSONL is left untouched; delete it once you are satisfied
+    with the migrated entries.
 
     Example:
 
