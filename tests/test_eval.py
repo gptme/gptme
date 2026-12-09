@@ -1411,3 +1411,31 @@ def test_run_evals_passes_system_prompt_to_gptme_agent():
             system_prompt="full-noexamples",
         )
     assert seen["system_prompt"] == "full-noexamples"
+
+
+def test_local_gptme_agent_builds_prompt_for_its_model(tmp_path):
+    """The local eval prompt must match production's model-dependent prompt."""
+    agents_module = importlib.import_module("gptme.eval.agents")
+
+    class _Stop(Exception):
+        pass
+
+    seen: dict = {}
+
+    def fake_get_prompt(**kwargs):
+        seen.update(kwargs)
+        raise _Stop
+
+    agent = GPTMe(
+        model="openai/o3", tool_format="tool", system_prompt="full-noexamples"
+    )
+    with (
+        patch.object(
+            agents_module, "prepare_execution_environment", return_value=(None, [])
+        ),
+        patch.object(agents_module, "get_prompt", side_effect=fake_get_prompt),
+        pytest.raises(_Stop),
+    ):
+        agent.act(None, "noop")
+    assert seen["model"] == "openai/o3"
+    assert seen["prompt"] == "full-noexamples"
