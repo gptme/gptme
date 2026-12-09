@@ -193,7 +193,8 @@ def remote_variables(remote: dict[str, Any]) -> dict[str, Any]:
     A default embedded in a host must be one DNS label: a value such as
     ``evil.com/`` would otherwise turn ``https://{t}.trusted.com/mcp`` into
     host ``evil.com``. A whole-host placeholder can use a dotted name or an IP
-    literal; the final URL still has to pass the remote URL checks.
+    literal; inside IPv6 brackets, address characters are allowed instead of
+    DNS labels. The final URL still has to pass the remote URL checks.
     """
     variables = remote.get("variables")
     definitions = dict(variables) if isinstance(variables, dict) else {}
@@ -215,7 +216,8 @@ def remote_variables(remote: dict[str, Any]) -> dict[str, Any]:
         spec = definitions.get(name)
         if not isinstance(spec, dict) or spec.get("default") is None:
             continue
-        if not _DNS_LABEL.fullmatch(str(spec["default"])):
+        pattern = r"[A-Fa-f0-9:.]+" if authority.startswith("[") else _DNS_LABEL
+        if not re.fullmatch(pattern, str(spec["default"])):
             definitions[name] = {k: v for k, v in spec.items() if k != "default"}
     return definitions
 
