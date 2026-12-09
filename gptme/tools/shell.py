@@ -252,17 +252,16 @@ is_macos = sys.platform == "darwin"
 
 
 instructions = f"""
-Stateful Bash: foreground `cd`, exports and variables persist within a request.
-Between server requests, only completed cwd carries over, not exports/functions,
-aliases or venvs. CLI state persists. Inspect files/git; run tests.
+Stateful Bash: foreground `cd`, exports and variables persist.
+Inspect files/git; run tests/commands. Prefer repo evidence.
 Available programs:
 {shell_programs_str}
 
 Use `background: true` for long work: a separate shell inherits
 Python parent's cwd and environment, not foreground exports/variables.
-Do not rely on prior foreground `cd`: CLI may change Python cwd;
-workspace/server sessions keep it separate. Each job must `cd` to an absolute
-path with `&&`, set variables and verify its checkout.
+Do not rely on prior foreground `cd` for a separate background shell:
+each job must `cd` to an absolute path with `&&`, set variables and verify
+its checkout.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash `&` inherits shell state. Managed jobs report exit/output automatically.
 `timeout DURATION` keeps work foreground that long.
@@ -2484,6 +2483,10 @@ class ShellSession:
 # Maps conversation_id -> ShellSession so SESSION_END hooks can find and close
 # shells that would otherwise leak when their thread's ContextVar goes out of scope.
 _conversation_shells: dict[str, ShellSession] = {}
+# Worker-owned shells are private to their tool request and never reused by
+# later requests, but SESSION_END must still be able to stop one that is stuck
+# in a command after the request's worker has stopped making progress.
+_worker_shells: dict[str, set[ShellSession]] = {}
 _conv_shell_lock: threading.Lock = threading.Lock()
 _worker_owned_shell: ContextVar[threading.Thread | None] = ContextVar(
     "worker_owned_shell", default=None
@@ -2511,6 +2514,10 @@ def independent_shell_context() -> Generator[None, None, None]:
 
 def _finish_worker_shell(shell: ShellSession) -> None:
     """Transfer ordinary Bash jobs to managed ownership before worker cleanup."""
+    if getattr(shell, "_closed", False) is True:
+        # SESSION_END already stopped this worker's shell.
+        _unregister_worker_shell(shell)
+        return
     running: str | None = ""
     prefix_stdout = prefix_stderr = ""
     try:
@@ -2545,6 +2552,7 @@ def _finish_worker_shell(shell: ShellSession) -> None:
         # `disown` removes jobs from Bash's table, not its process group.
         # Normal worker completion must leave these explicitly detached
         # descendants alive; interruption and job cancellation still kill groups.
+        _unregister_worker_shell(shell)
         shell.close(process_group=False)
         return
 
@@ -2560,6 +2568,7 @@ def _finish_worker_shell(shell: ShellSession) -> None:
         ),
     )
     shell.detach()
+    _unregister_worker_shell(shell)
 
     def finish() -> None:
         try:
@@ -2745,6 +2754,7 @@ def _replace_promoted_shell(shell: ShellSession) -> None:
     the promotion return on ``_init``.
     """
     shell.detach()
+    _unregister_worker_shell(shell)
     _promoted_next_cwd.set(str(shell.live_cwd()))
     _promoted_next_state.set(_snapshot_promoted_state(shell))
     _shell_var.set(None)
@@ -2762,23 +2772,39 @@ def _register_conversation_shell(shell: ShellSession) -> None:
         from ..hooks import current_conversation_id
 
         conv_id = current_conversation_id.get()
-        if (
-            conv_id is not None
-            and _worker_owned_shell.get() is not threading.current_thread()
-        ):
+        if conv_id is None:
+            return
+        if _worker_owned_shell.get() is threading.current_thread():
             with _conv_shell_lock:
-                # Close any existing shell for this conversation before replacing
-                old_shell = _conversation_shells.get(conv_id)
-                if old_shell is not None and old_shell is not shell:
-                    try:
-                        old_shell.close()
-                    except Exception as e:
-                        logger.warning(
-                            f"Error closing old shell for conversation {conv_id}: {e}"
-                        )
-                _conversation_shells[conv_id] = shell
+                _worker_shells.setdefault(conv_id, set()).add(shell)
+                shell._worker_conversation_id = conv_id  # type: ignore[attr-defined]
+            return
+        with _conv_shell_lock:
+            # Close any existing shell for this conversation before replacing
+            old_shell = _conversation_shells.get(conv_id)
+            if old_shell is not None and old_shell is not shell:
+                try:
+                    old_shell.close()
+                except Exception as e:
+                    logger.warning(
+                        f"Error closing old shell for conversation {conv_id}: {e}"
+                    )
+            _conversation_shells[conv_id] = shell
     except ImportError:
         pass  # hooks module not available (e.g., during testing)
+
+
+def _unregister_worker_shell(shell: ShellSession) -> None:
+    """Remove a worker shell from the SESSION_END cleanup registry."""
+    conv_id = getattr(shell, "_worker_conversation_id", None)
+    if conv_id is None:
+        return
+    with _conv_shell_lock:
+        shells = _worker_shells.get(conv_id)
+        if shells is not None:
+            shells.discard(shell)
+            if not shells:
+                _worker_shells.pop(conv_id, None)
 
 
 def close_conversation_shell(conversation_id: str) -> None:
@@ -2789,9 +2815,10 @@ def close_conversation_shell(conversation_id: str) -> None:
     """
     with _conv_shell_lock:
         shell = _conversation_shells.pop(conversation_id, None)
-    if shell is not None:
+        workers = _worker_shells.pop(conversation_id, set())
+    for candidate in ([shell] if shell is not None else []) + list(workers):
         try:
-            shell.close()
+            candidate.close()
             logger.debug(f"Closed shell session for conversation {conversation_id}")
         except Exception as e:
             logger.warning(
@@ -3575,10 +3602,18 @@ def execute_shell_impl(
     if workspace_hint_content:
         terminal_parts.append(workspace_hint_content.strip())
 
+    # A normal nonzero command exit still completed. Reserve tool failure
+    # for an interrupted/incomplete shell, not grep's no-match status.
+    shell_failed = (
+        interrupted
+        or returncode is None
+        or returncode < 0
+        or (isinstance(restart_notice, str) and bool(restart_notice))
+    )
     yield Message(
         "system",
         msg + workspace_hint_content,
-        metadata={"tool_status": "failed"} if returncode != 0 or interrupted else None,
+        metadata={"tool_status": "failed"} if shell_failed else None,
         terminal_display_content="\n\n".join(terminal_parts),
     )
 

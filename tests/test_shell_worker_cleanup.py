@@ -116,3 +116,33 @@ def test_shell_only_cleanup_drains_binary_descendant_output(
     shell.process.stdout.close.assert_called_once()
     shell.process.stderr.close.assert_called_once()
     assert read.call_count == 4
+
+
+def test_session_end_closes_registered_worker_shell(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextvars
+
+    from gptme.hooks import current_conversation_id
+    from gptme.tools.shell import (
+        _worker_shells,
+        close_conversation_shell,
+        get_shell,
+        independent_shell_context,
+    )
+    from gptme.util.workspace import start_workspace_context
+
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+    conversation = "worker-shell-cleanup"
+
+    def run() -> None:
+        with independent_shell_context():
+            current_conversation_id.set(conversation)
+            start_workspace_context(tmp_path, tmp_path)
+            shell = get_shell()
+            assert shell in _worker_shells[conversation]
+            close_conversation_shell(conversation)
+            assert shell._closed
+
+    contextvars.Context().run(run)

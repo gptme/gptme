@@ -22,6 +22,11 @@ first-publish-wins; interrupted, failed and promoted calls do not publish cwd.
 Automatic promotion also leaves serial follow-on tools at the last completed
 foreground cwd, rather than adopting the running command's prefix directory.
 
+A foreground command that finishes with a nonzero exit code still retains
+its completed cwd changes. Step-time lookup of ``gptme.toml``, lessons, skills
+and the Git root uses that cwd. The configured workspace and sandbox root
+remain fixed.
+
 There are three distinct ways for work to continue in the background:
 
 - **Explicit background calls** (the structured ``background: true`` parameter)
