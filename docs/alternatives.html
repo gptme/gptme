@@ -7,8 +7,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
-<meta content="Compare gptme with Claude Code, Codex, Cursor, OpenClaw, Hermes Agent, Grok Bot, and other AI coding and personal agents. Open source, self-hosted, model-agnostic, terminal-native." name="description" />
-<meta content="Claude Code alternative, OpenClaw alternative, Hermes Agent alternative, Grok Bot alternative, open source coding agent, self-hosted AI agent, persistent AI agent, autonomous agent comparison, gptme vs Claude Code, gptme vs OpenClaw" name="keywords" />
+<meta content="Compare gptme with Claude Code, Codex, OpenCode, Pi, Goose, Cursor, OpenClaw, Hermes Agent, Grok Bot, and other AI coding and personal agents. Open source, self-hosted, model-agnostic, terminal-native." name="description" />
+<meta content="Claude Code alternative, OpenCode alternative, Goose alternative, Pi coding agent, OpenClaw alternative, Hermes Agent alternative, Grok Bot alternative, open source coding agent, self-hosted AI agent, persistent AI agent, autonomous agent comparison, gptme vs Claude Code, gptme vs OpenClaw" name="keywords" />
 <meta property="og:title" content="Alternatives" />
 <meta property="og:type" content="website" />
 <meta property="og:url" content="https://gptme.org/docs/alternatives.html" />
@@ -655,10 +655,14 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#persistent-personal-agents">Persistent personal agents</a></li>
 </ul>
 </li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#why-not-just-use-claude-code-for-everything">Why not just use Claude Code for everything?</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#overview">Overview</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#projects">Projects</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme">gptme</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#claude-code">Claude Code</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#opencode">OpenCode</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#pi">Pi</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#goose">Goose</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#aider">Aider</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#cursor">Cursor</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openhands">OpenHands</a></li>
@@ -708,7 +712,7 @@ Research’s Hermes Agent ship persistent agents that write their own skills, an
 SpaceXAI’s Grok Bot gives each bot its own machine, memory, and routines. gptme’s answer to that cohort is the
 substrate — the agent’s brain is a git repository you own:</p>
 <ul class="simple">
-<li><p><strong>Persistent autonomous agents</strong>: gptme powers agents that run thousands of sessions autonomously — writing code, submitting PRs, monitoring CI, and learning from their own mistakes. <a class="reference internal" href="agents.html"><span class="doc">Bob</span></a> has been doing it since 2025, with 5,000+ merged pull requests to show for it.</p></li>
+<li><p><strong>Persistent autonomous agents</strong>: gptme powers agents that run thousands of sessions autonomously — writing code, submitting PRs, monitoring CI, and learning from their own mistakes. <a class="reference internal" href="agents.html"><span class="doc">Bob</span></a> has been doing it since 2025, with 7,000+ merged public pull requests to show for it.</p></li>
 <li><p><strong>Cross-harness memory</strong>: <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">memory</span></code> is one local Markdown memory store, in Claude Code’s format, shared between gptme, Claude Code, and Codex sessions. Your context is not trapped in one vendor’s tool. See <a class="reference internal" href="memory.html"><span class="doc">Memory</span></a>.</p></li>
 <li><p><strong>Git as the brain</strong>: the <a class="reference internal" href="agents.html"><span class="doc">agent template</span></a> puts agent identity, memory, lessons, and workspace in a git repo by default, so everything an agent knows is versioned, auditable, and forkable.</p></li>
 <li><p><strong>Model-agnostic</strong>: Works with OpenAI, Anthropic, local models, or any OpenAI-compatible API. You’re never locked in.</p></li>
@@ -727,26 +731,28 @@ and which the rest of the field has been moving toward since early 2026.</p>
 <section id="coding-agents">
 <h3>Coding agents<a class="headerlink" href="#coding-agents" title="Link to this heading">#</a></h3>
 <p>Interactive tools you drive from a terminal or an editor.</p>
-<div class="pst-scrollable-table-container"><table class="table" id="id15">
-<caption><span class="caption-text">Coding agents</span><a class="headerlink" href="#id15" title="Link to this table">#</a></caption>
+<div class="pst-scrollable-table-container"><table class="table" id="id18">
+<caption><span class="caption-text">Coding agents</span><a class="headerlink" href="#id18" title="Link to this table">#</a></caption>
 <colgroup>
-<col style="width: 25.9%" />
-<col style="width: 10.6%" />
-<col style="width: 10.6%" />
-<col style="width: 10.6%" />
-<col style="width: 10.6%" />
-<col style="width: 10.6%" />
-<col style="width: 10.6%" />
-<col style="width: 10.6%" />
+<col style="width: 20.0%" />
+<col style="width: 10.0%" />
+<col style="width: 10.0%" />
+<col style="width: 10.0%" />
+<col style="width: 10.0%" />
+<col style="width: 10.0%" />
+<col style="width: 10.0%" />
+<col style="width: 10.0%" />
+<col style="width: 10.0%" />
 </colgroup>
 <thead>
 <tr class="row-odd"><th class="head"><p>Feature</p></th>
 <th class="head"><p>gptme</p></th>
 <th class="head"><p>Claude Code</p></th>
 <th class="head"><p>Codex</p></th>
+<th class="head"><p>OpenCode</p></th>
+<th class="head"><p>Pi</p></th>
+<th class="head"><p>Goose</p></th>
 <th class="head"><p>Cursor</p></th>
-<th class="head"><p>Cline</p></th>
-<th class="head"><p>Aider</p></th>
 <th class="head"><p>OpenHands</p></th>
 </tr>
 </thead>
@@ -755,54 +761,60 @@ and which the rest of the field has been moving toward since early 2026.</p>
 <td><p>✅</p></td>
 <td><p>❌</p></td>
 <td><p>✅</p></td>
+<td><p>✅</p></td>
+<td><p>✅</p></td>
+<td><p>✅</p></td>
 <td><p>❌</p></td>
-<td><p>✅</p></td>
-<td><p>✅</p></td>
 <td><p>✅</p></td>
 </tr>
 <tr class="row-odd"><td><p>Model-agnostic</p></td>
 <td><p>✅</p></td>
 <td><p>❌</p></td>
 <td><p>🟡</p></td>
+<td><p>✅</p></td>
+<td><p>✅</p></td>
+<td><p>✅</p></td>
 <td><p>🟡</p></td>
-<td><p>✅</p></td>
-<td><p>✅</p></td>
 <td><p>✅</p></td>
 </tr>
 <tr class="row-even"><td><p>Terminal-native</p></td>
 <td><p>✅</p></td>
 <td><p>✅</p></td>
 <td><p>✅</p></td>
+<td><p>✅</p></td>
+<td><p>✅</p></td>
+<td><p>✅</p></td>
 <td><p>🟡</p></td>
-<td><p>✅</p></td>
-<td><p>✅</p></td>
 <td><p>🟡</p></td>
 </tr>
 <tr class="row-odd"><td><p>Self-hosted</p></td>
 <td><p>✅</p></td>
 <td><p>❌</p></td>
 <td><p>✅</p></td>
+<td><p>✅</p></td>
+<td><p>✅</p></td>
+<td><p>✅</p></td>
 <td><p>❌</p></td>
-<td><p>✅</p></td>
-<td><p>✅</p></td>
 <td><p>✅</p></td>
 </tr>
 <tr class="row-even"><td><p>Plugin/tool system</p></td>
 <td><p>✅</p></td>
 <td><p>MCP</p></td>
 <td><p>MCP</p></td>
-<td><p>MCP</p></td>
-<td><p>MCP</p></td>
 <td><p>✅</p></td>
+<td><p>✅</p></td>
+<td><p>MCP</p></td>
+<td><p>MCP</p></td>
 <td><p>✅</p></td>
 </tr>
 <tr class="row-odd"><td><p>Web UI</p></td>
 <td><p>✅</p></td>
 <td><p>✅</p></td>
 <td><p>✅</p></td>
-<td><p>✅</p></td>
-<td><p>N/A</p></td>
 <td><p>🟡</p></td>
+<td><p>❌</p></td>
+<td><p>🟡</p></td>
+<td><p>✅</p></td>
 <td><p>✅</p></td>
 </tr>
 <tr class="row-even"><td><p>Autonomous mode</p></td>
@@ -811,28 +823,34 @@ and which the rest of the field has been moving toward since early 2026.</p>
 <td><p>🟡</p></td>
 <td><p>🟡</p></td>
 <td><p>🟡</p></td>
-<td><p>❌</p></td>
+<td><p>🟡</p></td>
+<td><p>🟡</p></td>
 <td><p>🟡</p></td>
 </tr>
 <tr class="row-odd"><td><p>Price</p></td>
 <td><p>Free</p></td>
 <td><p>$20/mo+</p></td>
 <td><p>Free</p></td>
+<td><p>Free</p></td>
+<td><p>Free</p></td>
+<td><p>Free</p></td>
 <td><p>$20/mo</p></td>
-<td><p>Free</p></td>
-<td><p>Free</p></td>
 <td><p>Free</p></td>
 </tr>
 </tbody>
 </table>
 </div>
+<p>Aider and Cline are covered in <a class="reference internal" href="#alternatives-projects"><span class="std std-ref">Projects</span></a> below. Aider was the
+reference terminal coding agent in 2024, but its repository has not seen a push since
+May 2026; Cline is primarily an editor extension. OpenCode, Pi and Goose are the
+open source terminal agents people compare against today.</p>
 </section>
 <section id="persistent-personal-agents">
 <h3>Persistent personal agents<a class="headerlink" href="#persistent-personal-agents" title="Link to this heading">#</a></h3>
 <p>Agents that keep running when you are not watching, keep memory between runs,
 and take on work rather than answer questions.</p>
-<div class="pst-scrollable-table-container"><table class="table" id="id16">
-<caption><span class="caption-text">Persistent personal agents</span><a class="headerlink" href="#id16" title="Link to this table">#</a></caption>
+<div class="pst-scrollable-table-container"><table class="table" id="id19">
+<caption><span class="caption-text">Persistent personal agents</span><a class="headerlink" href="#id19" title="Link to this table">#</a></caption>
 <colgroup>
 <col style="width: 28.9%" />
 <col style="width: 11.8%" />
@@ -956,16 +974,36 @@ Code, and Codex sessions share the same entries.</p></li>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <p>Star counts and pricing move fast in this space; the numbers on this page were
-last checked 2026-09-23. Ownership moves fast too: Cursor has been a SpaceXAI
+last checked 2026-12-09. Ownership moves fast too: Cursor has been a SpaceXAI
 (formerly xAI) product since August 2026, and Grok Bot is a joint product of
 the two.</p>
 </div>
 </section>
 </section>
+<section id="why-not-just-use-claude-code-for-everything">
+<h2>Why not just use Claude Code for everything?<a class="headerlink" href="#why-not-just-use-claude-code-for-everything" title="Link to this heading">#</a></h2>
+<p>For many developers, Claude Code is the right default: it is polished, has
+strong subagent and background-task support, and Anthropic tunes it against
+its own models. Reasons to use gptme anyway, or alongside it:</p>
+<ul class="simple">
+<li><p><strong>You want to choose the model.</strong> gptme runs on Anthropic, OpenAI, Google,
+OpenRouter, or local models, so you can switch per task or per budget.</p></li>
+<li><p><strong>You want to own the agent.</strong> gptme is MIT-licensed. You can read, fork, and
+self-host the whole stack, including the server and web UI.</p></li>
+<li><p><strong>You want an agent that persists.</strong> A gptme agent keeps its identity, tasks,
+journal, and lessons in a git repository you control, and builds on them run
+after run.</p></li>
+<li><p><strong>You already use several tools.</strong> gptme’s <a class="reference internal" href="memory.html"><span class="doc">Memory</span></a> uses Claude Code’s
+format, so you can keep using Claude Code and Codex. gptme shares the same
+memory instead of replacing them.</p></li>
+</ul>
+<p>If none of these matter to you, Claude Code will likely serve you well. Bob,
+gptme’s own reference agent, runs Claude Code sessions next to gptme ones.</p>
+</section>
 <section id="overview">
 <h2>Overview<a class="headerlink" href="#overview" title="Link to this heading">#</a></h2>
-<div class="pst-scrollable-table-container"><table class="table" id="id17">
-<caption><span class="caption-text">Overview</span><a class="headerlink" href="#id17" title="Link to this table">#</a></caption>
+<div class="pst-scrollable-table-container"><table class="table" id="id20">
+<caption><span class="caption-text">Overview</span><a class="headerlink" href="#id20" title="Link to this table">#</a></caption>
 <colgroup>
 <col style="width: 20.5%" />
 <col style="width: 10.2%" />
@@ -1010,7 +1048,31 @@ the two.</p>
 <td><p>VC</p></td>
 <td><p>❌</p></td>
 </tr>
-<tr class="row-odd"><td><p>Aider</p></td>
+<tr class="row-odd"><td><p>OpenCode</p></td>
+<td><p>CLI / Desktop</p></td>
+<td><p>Coding</p></td>
+<td><p>Local</p></td>
+<td><p>Free</p></td>
+<td><p>VC</p></td>
+<td><p>✅</p></td>
+</tr>
+<tr class="row-even"><td><p>Pi</p></td>
+<td><p>CLI</p></td>
+<td><p>Coding</p></td>
+<td><p>Local</p></td>
+<td><p>Free</p></td>
+<td><p>Earendil</p></td>
+<td><p>✅</p></td>
+</tr>
+<tr class="row-odd"><td><p>Goose</p></td>
+<td><p>CLI / Desktop</p></td>
+<td><p>General purpose</p></td>
+<td><p>Local</p></td>
+<td><p>Free</p></td>
+<td><p>Foundation</p></td>
+<td><p>✅</p></td>
+</tr>
+<tr class="row-even"><td><p>Aider</p></td>
 <td><p>CLI</p></td>
 <td><p>Coding</p></td>
 <td><p>Local</p></td>
@@ -1018,7 +1080,7 @@ the two.</p>
 <td><p>Bootstrap</p></td>
 <td><p>✅</p></td>
 </tr>
-<tr class="row-even"><td><p>Cursor</p></td>
+<tr class="row-odd"><td><p>Cursor</p></td>
 <td><p>IDE fork</p></td>
 <td><p>Coding</p></td>
 <td><p>Desktop</p></td>
@@ -1026,7 +1088,7 @@ the two.</p>
 <td><p>SpaceXAI</p></td>
 <td><p>❌</p></td>
 </tr>
-<tr class="row-odd"><td><p>OpenHands</p></td>
+<tr class="row-even"><td><p>OpenHands</p></td>
 <td><p>CLI/Web</p></td>
 <td><p>General purpose</p></td>
 <td><p>Both</p></td>
@@ -1034,7 +1096,7 @@ the two.</p>
 <td><p>VC</p></td>
 <td><p>✅</p></td>
 </tr>
-<tr class="row-even"><td><p>Codex</p></td>
+<tr class="row-odd"><td><p>Codex</p></td>
 <td><p>CLI</p></td>
 <td><p>Coding</p></td>
 <td><p>Local</p></td>
@@ -1042,7 +1104,7 @@ the two.</p>
 <td><p>VC</p></td>
 <td><p>✅</p></td>
 </tr>
-<tr class="row-odd"><td><p>Cline</p></td>
+<tr class="row-even"><td><p>Cline</p></td>
 <td><p>IDE / CLI</p></td>
 <td><p>Coding</p></td>
 <td><p>Local</p></td>
@@ -1050,7 +1112,7 @@ the two.</p>
 <td><p>VC</p></td>
 <td><p>✅</p></td>
 </tr>
-<tr class="row-even"><td><p>OpenClaw</p></td>
+<tr class="row-odd"><td><p>OpenClaw</p></td>
 <td><p>Gateway</p></td>
 <td><p>Personal assistant</p></td>
 <td><p>Local</p></td>
@@ -1058,7 +1120,7 @@ the two.</p>
 <td><p>Foundation</p></td>
 <td><p>✅</p></td>
 </tr>
-<tr class="row-odd"><td><p>Hermes Agent</p></td>
+<tr class="row-even"><td><p>Hermes Agent</p></td>
 <td><p>Daemon</p></td>
 <td><p>Personal assistant</p></td>
 <td><p>Local</p></td>
@@ -1066,7 +1128,7 @@ the two.</p>
 <td><p>Nous Research</p></td>
 <td><p>✅</p></td>
 </tr>
-<tr class="row-even"><td><p>Grok Bot</p></td>
+<tr class="row-odd"><td><p>Grok Bot</p></td>
 <td><p>Cloud agents</p></td>
 <td><p>Autonomous agents</p></td>
 <td><p>Cloud</p></td>
@@ -1074,7 +1136,7 @@ the two.</p>
 <td><p>SpaceXAI</p></td>
 <td><p>❌</p></td>
 </tr>
-<tr class="row-odd"><td><p>Lovable.dev</p></td>
+<tr class="row-even"><td><p>Lovable.dev</p></td>
 <td><p>Web app</p></td>
 <td><p>Frontend</p></td>
 <td><p>SaaS</p></td>
@@ -1082,7 +1144,7 @@ the two.</p>
 <td><p>VC</p></td>
 <td><p>❌</p></td>
 </tr>
-<tr class="row-even"><td><p>Devin</p></td>
+<tr class="row-odd"><td><p>Devin</p></td>
 <td><p>Web app</p></td>
 <td><p>Coding</p></td>
 <td><p>SaaS</p></td>
@@ -1090,7 +1152,7 @@ the two.</p>
 <td><p>VC</p></td>
 <td><p>❌</p></td>
 </tr>
-<tr class="row-odd"><td><p>Moatless Tools</p></td>
+<tr class="row-even"><td><p>Moatless Tools</p></td>
 <td><p>CLI</p></td>
 <td><p>Coding</p></td>
 <td><p>Local</p></td>
@@ -1103,7 +1165,7 @@ the two.</p>
 </div>
 </section>
 <section id="projects">
-<h2>Projects<a class="headerlink" href="#projects" title="Link to this heading">#</a></h2>
+<span id="alternatives-projects"></span><h2>Projects<a class="headerlink" href="#projects" title="Link to this heading">#</a></h2>
 <section id="gptme">
 <h3>gptme<a class="headerlink" href="#gptme" title="Link to this heading">#</a></h3>
 <p>gptme is a personal AI assistant that runs in your terminal, designed for coding, automation, and knowledge work. It supports persistent autonomous operation, where agents run continuously with git-based memory.</p>
@@ -1145,9 +1207,56 @@ which is what a gptme agent accumulates</p></li>
 </ul>
 <p>Released February 24, 2025.</p>
 </section>
+<section id="opencode">
+<h3>OpenCode<a class="headerlink" href="#opencode" title="Link to this heading">#</a></h3>
+<p><a class="reference external" href="https://opencode.ai/">OpenCode</a> is an open source (MIT) terminal coding agent with a polished TUI and a desktop app (beta). With over 230k GitHub stars it is the most-starred open source coding agent.</p>
+<p>Key features:</p>
+<ul class="simple">
+<li><p>Model-agnostic: works with most hosted providers and local models</p></li>
+<li><p>Terminal UI with LSP integration, plus a desktop app</p></li>
+<li><p>MCP support and a plugin system</p></li>
+<li><p>Non-interactive <code class="docutils literal notranslate"><span class="pre">run</span></code> mode for scripting</p></li>
+</ul>
+<p>Differences to gptme:</p>
+<ul class="simple">
+<li><p>OpenCode is focused on interactive coding sessions; gptme also runs as a persistent autonomous agent whose memory, tasks, and lessons live in a git repository</p></li>
+<li><p>gptme has built-in tools beyond coding (Python REPL, browser, vision, computer use)</p></li>
+</ul>
+</section>
+<section id="pi">
+<h3>Pi<a class="headerlink" href="#pi" title="Link to this heading">#</a></h3>
+<p><a class="reference external" href="https://github.com/earendil-works/pi">Pi</a> is a minimal, open source (MIT) coding agent CLI built on a reusable agent toolkit (unified LLM API, agent loop, TUI). It deliberately ships a small core and expects you to adapt it with extensions and skills.</p>
+<p>Key features:</p>
+<ul class="simple">
+<li><p>Small core with extensions, skills, and prompt templates</p></li>
+<li><p>Model-agnostic via its unified LLM API</p></li>
+<li><p>Print/JSON mode and RPC control for embedding in other tools</p></li>
+</ul>
+<p>Differences to gptme:</p>
+<ul class="simple">
+<li><p>Pi is a toolkit for building your own agent harness; gptme ships a batteries-included tool set and an agent template for persistent agents</p></li>
+<li><p>gptme’s autonomous mode, lessons, and cross-harness memory are built in rather than left to extensions</p></li>
+</ul>
+</section>
+<section id="goose">
+<h3>Goose<a class="headerlink" href="#goose" title="Link to this heading">#</a></h3>
+<p><a class="reference external" href="https://goose-docs.ai/">Goose</a> is an open source (Apache-2.0) extensible agent with a CLI and a native desktop app, originally from Block and now developed under the Agentic AI Foundation.</p>
+<p>Key features:</p>
+<ul class="simple">
+<li><p>CLI and desktop app on macOS, Linux, and Windows</p></li>
+<li><p>Extensions through MCP</p></li>
+<li><p>Many model providers, including local models</p></li>
+<li><p>Recipes for repeatable workflows</p></li>
+</ul>
+<p>Differences to gptme:</p>
+<ul class="simple">
+<li><p>Goose centres on the desktop app and MCP extensions; gptme is terminal-first, with built-in tools and an optional web UI</p></li>
+<li><p>gptme’s agent template gives agents a persistent git-backed brain (tasks, journal, lessons) across runs</p></li>
+</ul>
+</section>
 <section id="aider">
 <h3>Aider<a class="headerlink" href="#aider" title="Link to this heading">#</a></h3>
-<p><a class="reference external" href="https://aider.chat/">Aider</a> is AI pair programming in your terminal, with excellent git integration and strong SWE-Bench performance.</p>
+<p><a class="reference external" href="https://aider.chat/">Aider</a> is AI pair programming in your terminal, with excellent git integration and strong SWE-Bench performance. It was the reference open source terminal agent in 2024; development has slowed since (see below), and most comparisons today are against OpenCode, Pi or Goose instead.</p>
 <p>Key features:</p>
 <ul class="simple">
 <li><p>Deep git integration with automatic commits</p></li>
@@ -1161,7 +1270,7 @@ which is what a gptme agent accumulates</p></li>
 <li><p>Aider is more git-commit-focused; gptme is more general-purpose</p></li>
 <li><p>gptme has a wider array of tools (shell, Python, browser, vision)</p></li>
 <li><p>gptme supports persistent autonomous operation; Aider is interactive-focused</p></li>
-<li><p>Aider’s repository last saw a push in May 2026 (checked 2026-09-23)</p></li>
+<li><p>Aider’s repository last saw a push in May 2026 (checked 2026-12-09)</p></li>
 </ul>
 <p>First commit: April 4, 2023.</p>
 </section>
@@ -1467,10 +1576,14 @@ agents are worth building, the open-source, model-agnostic alternative matters m
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#persistent-personal-agents">Persistent personal agents</a></li>
 </ul>
 </li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#why-not-just-use-claude-code-for-everything">Why not just use Claude Code for everything?</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#overview">Overview</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#projects">Projects</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme">gptme</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#claude-code">Claude Code</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#opencode">OpenCode</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#pi">Pi</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#goose">Goose</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#aider">Aider</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#cursor">Cursor</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openhands">OpenHands</a></li>
