@@ -113,6 +113,57 @@ def test_system_turns_hidden_unless_requested(corpus, capsys):
     assert _calls(capsys.readouterr().out)
 
 
+def _run_printed_call(output: str, index: int = 0) -> None:
+    """Execute a read_chat(...) call exactly as search/read printed it."""
+    calls = re.findall(r"read_chat\(.*\)", output)
+    eval(calls[index], {"read_chat": read_chat})
+
+
+def test_printed_calls_work_for_system_hits(corpus, capsys):
+    search_chats("orchard_system_only", indexed=True, system=True)
+    out = capsys.readouterr().out
+    assert "incl_system=True" in out
+    _run_printed_call(out)
+    read = capsys.readouterr().out
+    assert "Error" not in read
+    assert "orchard_system_only" in read
+
+
+def test_more_turns_hint_is_followable(corpus, capsys):
+    search_chats("Synthetic orchard contract", indexed=True)
+    token = _calls(capsys.readouterr().out)[0]
+    read_chat("same-id", citation=token, max_results=1, incl_system=True)
+    out = capsys.readouterr().out
+    assert "More turns:" in out
+    assert "incl_system=True" in out and "max_results=1" in out
+    _run_printed_call(out.split("More turns:")[1])
+    assert "Error" not in capsys.readouterr().out
+
+
+def test_control_characters_stripped_from_read(tmp_path, monkeypatch, si, capsys):
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    db = tmp_path / "index" / "index.db"
+    monkeypatch.setenv("GPTME_SESSIONS_INDEX", str(db))
+    path = _write(
+        logs / "conv" / "conversation.jsonl",
+        [
+            {"role": "user", "content": "controlmarker"},
+            {
+                "role": "assistant",
+                "content": "@evil\x1b[31mtool(abc): {}\ncontrolmarker",
+            },
+        ],
+    )
+    si.build_index(db, rebuild=True, paths=[path])
+    search_chats("controlmarker", indexed=True, max_results=5)
+    out = capsys.readouterr().out
+    assert "\x1b" not in out
+    for token in _calls(out):
+        read_chat("conv", citation=token, full=True, max_results=3)
+    assert "\x1b" not in capsys.readouterr().out
+
+
 def test_partial_and_operator_queries(corpus, capsys):
     search_chats("orchard NEVER_PRESENT", indexed=True)
     out = capsys.readouterr().out
@@ -212,6 +263,20 @@ def test_argument_combinations_rejected(capsys):
         read_chat("c", citation=token, start_message=2)
     with pytest.raises(ValueError, match="content_offset requires"):
         read_chat("c", citation=token, content_offset=5)
+
+
+def test_decode_rejects_hostile_tokens():
+    import base64
+
+    def token(raw: bytes) -> str:
+        encoded = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+        return chats_index.CITATION_PREFIX + encoded
+
+    with pytest.raises(ValueError, match="citation"):
+        chats_index.decode_citation(token(b"[" * 2500))
+    nul = {"source_path": "/a\x00b", "seq": 0, "source_fingerprint": [1, 1]}
+    with pytest.raises(ValueError, match="citation"):
+        chats_index.decode_citation(token(json.dumps(nul).encode()))
 
 
 @pytest.mark.parametrize(

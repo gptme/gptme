@@ -21,7 +21,8 @@ from pathlib import Path
 from types import ModuleType
 
 CITATION_PREFIX = "gptme-index-v1:"
-_MAX_TOKEN_CHARS = 8192
+_MAX_TOKEN_CHARS = 4096
+_SEARCH_ATTEMPTS = 2
 _PREVIEW_CHARS = 500
 _PREVIEW_LINES = 8
 _REFRESH_HINT = "run `gptme-sessions index` to refresh it"
@@ -178,7 +179,7 @@ def decode_citation(token: str) -> tuple[Path, int, tuple[int, int]]:
             raw + "=" * (-len(raw) % 4), altchars=b"-_", validate=True
         )
         data = json.loads(payload)
-    except (binascii.Error, ValueError) as exc:
+    except (binascii.Error, ValueError, RecursionError) as exc:
         raise ValueError("citation is not a valid indexed citation") from exc
     if not isinstance(data, dict) or set(data) != {
         "source_fingerprint",
@@ -191,7 +192,11 @@ def decode_citation(token: str) -> tuple[Path, int, tuple[int, int]]:
         data["seq"],
         data["source_fingerprint"],
     )
-    if not isinstance(source, str) or not Path(source).is_absolute():
+    if (
+        not isinstance(source, str)
+        or "\x00" in source
+        or not Path(source).is_absolute()
+    ):
         raise ValueError("citation source must be an absolute path")
     if not _nonneg_int(seq) or seq >= 2**31:
         raise ValueError("citation turn must be a non-negative integer")
@@ -219,18 +224,27 @@ def search(query: str, max_results: int, system: bool, max_matches: int) -> bool
     if not si.query_terms(query):
         print(f"Indexed search: '{query}' has no searchable words; nothing matched.")
         return True
-    try:
-        scope = _scope(si, _logs_root())
-        found = si.search_index(
-            query,
-            max_results=max_results,
-            sources=scope,
-            exclude_roles=() if system else ("system",),
-        )
-        coverage = _coverage(si, scope)
-    except (si.SessionIndexError, sqlite3.Error) as exc:
-        print(f"Indexed search unavailable: {_safe(str(exc))}.")
-        return False
+    # A conversation appended to mid-search aborts the backend's snapshot;
+    # re-stat the scope once rather than abandoning indexed mode for it.
+    for attempt in range(_SEARCH_ATTEMPTS):
+        try:
+            scope = _scope(si, _logs_root())
+            found = si.search_index(
+                query,
+                max_results=max_results,
+                sources=scope,
+                exclude_roles=() if system else ("system",),
+            )
+            coverage = _coverage(si, scope)
+            break
+        except si.IndexMissing as exc:
+            print(f"Indexed search unavailable: {_safe(str(exc))}.")
+            return False
+        except (si.SessionIndexError, sqlite3.Error) as exc:
+            if attempt + 1 < _SEARCH_ATTEMPTS and isinstance(exc, si.SessionIndexError):
+                continue
+            print(f"Indexed search unavailable: {_safe(str(exc))}.")
+            return False
     built = found.updated_at or "unknown"
     print(
         f"Indexed search for '{query}' (FTS5/BM25 ranking over normalized turns; "
@@ -254,8 +268,9 @@ def search(query: str, max_results: int, system: bool, max_matches: int) -> bool
             if seq is None:  # pragma: no cover - scoped citations carry a seq
                 continue
             token = encode_citation(source, seq, fingerprint)
-            print(f"  Turn {seq} ({snippet.role}): {_safe(snippet.text)}")
-            print(f"     {_call(conversation_id, token, full=True)}")
+            extra = {"incl_system": True} if system else {}
+            print(_safe(f"  Turn {seq} ({snippet.role}): {snippet.text}"))
+            print(f"     {_call(conversation_id, token, full=True, **extra)}")
     return True
 
 
@@ -317,7 +332,7 @@ def read(
     for turn in shown:
         tool = f" [{turn.tool_name}]" if turn.tool_name else ""
         error = " (error)" if turn.is_error else ""
-        print(f"\n--- turn {turn.seq} {turn.role}{tool}{error}")
+        print(_safe(f"\n--- turn {turn.seq} {turn.role}{tool}{error}"))
         text = turn.text
         if not full:
             lines = text.splitlines()
@@ -341,7 +356,14 @@ def read(
             )
     if rest:
         token = encode_citation(source, rest[0].seq, fingerprint)
-        print(f"\nMore turns: {_call(conversation_id, token, full=full)}")
+        more = _call(
+            conversation_id,
+            token,
+            full=full,
+            max_results=max_results,
+            incl_system=incl_system,
+        )
+        print(f"\nMore turns: {more}")
     elif shown and seq + window < total - 1:
         print(
             f"\nLater turns exist up to turn {total - 1}; "
