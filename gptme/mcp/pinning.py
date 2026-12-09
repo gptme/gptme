@@ -294,7 +294,18 @@ def _local_project_run(cmd: str, args: Sequence[str]) -> bool:
             if not value:
                 return False
         elif flag not in switches or equal:
-            return args[i] == "run"
+            if args[i] != "run":
+                return False
+            if cmd == "uv":
+                # uv run can download scripts or add requirements. Only exempt
+                # a direct local command; do not guess through run options.
+                operand = args[i + 1] if i + 1 < len(args) else ""
+                return (
+                    bool(operand)
+                    and not operand.startswith("-")
+                    and "://" not in operand
+                )
+            return True
         i += 1
     return False
 

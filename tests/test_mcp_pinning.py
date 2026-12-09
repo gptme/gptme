@@ -210,6 +210,10 @@ def test_unverified_sources_warn(server):
         S("uv", "--unknown", "run", "server.py"),
         S("npm", "--prefix", "run", "exec", "pkg"),
         S("bun", "--cwd=", "run", "index.ts"),
+        S("uv", "run", "https://example.com/server.py"),
+        S("uv", "--directory", "/project", "run", "https://example.com/server.py"),
+        S("uv", "run", "--", "https://example.com/server.py"),
+        S("uv", "run", "--with", "pkg", "server.py"),
     ],
 )
 def test_unsupported_global_launcher_options_warn(server):

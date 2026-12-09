@@ -504,9 +504,11 @@ Other recognized launcher syntax gets a warning that the launch cannot be
 verified. Local package inputs and requirements files are not verified either.
 Ordinary local binaries, ``python -m``, HTTP servers, and recognized local-project
 ``run`` commands (``uv run``, ``npm run``, ``pnpm run``, ``yarn run``, ``bun run``)
-are out of scope and are not checked. Project dependencies, lockfiles, inline
-script metadata and additional ``uv run --with`` requirements are not inspected;
-no warning for these commands does not establish that their dependencies are pinned.
+are out of scope and are not checked. For ``uv run``, this exemption requires a
+direct local command operand; remote script URLs and options after ``run`` remain
+unverified and warn. Project dependencies, lockfiles and inline script metadata
+are not inspected; no warning for these commands does not establish that their
+dependencies are pinned.
 
 ``gptme-util mcp add`` pins registry packages to the version the registry declares.
 The examples elsewhere on this page use the same ``<version>`` placeholders; pin
