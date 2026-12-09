@@ -73,7 +73,7 @@ def _conversation_files() -> list[Path]:
     return sorted(logsdir.glob("*/conversation.jsonl"), key=lambda f: -_mtime(f))
 
 
-def _is_test_conversation_id(conv_id: str) -> bool:
+def is_test_conversation_id(conv_id: str) -> bool:
     """Return True when a conversation ID belongs to test/eval output."""
     return conv_id.startswith(("tmp", "test-")) or "gptme-evals-" in conv_id
 
@@ -562,7 +562,7 @@ def get_conversations(
     """
     for conv_fn in _conversation_files():
         conv_id = conv_fn.parent.name
-        if not include_test and _is_test_conversation_id(conv_id):
+        if not include_test and is_test_conversation_id(conv_id):
             continue
         try:
             meta = _meta_from_file(conv_fn, detail=detail)

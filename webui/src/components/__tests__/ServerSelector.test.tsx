@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { isDefaultPreset } from '../ServerSelector';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { addServer } from '@/stores/servers';
 import type { ServerConfig, ServerRegistry } from '@/types/servers';
 
 // ── Shared mock state ──────────────────────────────────────────────────────
@@ -17,9 +18,11 @@ let mockRegistry: ServerRegistry = {
 // ── Mocks ──────────────────────────────────────────────────────────────────
 
 const mockSwitchServer = jest.fn(() => Promise.resolve());
+const mockConnect = jest.fn(() => Promise.resolve());
 
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
+    connect: mockConnect,
     switchServer: mockSwitchServer,
     isConnected$: { get: () => false },
     isConnecting$: { get: () => false },
@@ -353,5 +356,38 @@ describe('ServerSelector in non-embedded mode', () => {
     await waitFor(() => expect(urlInput).toHaveFocus());
     expect(urlInput).toHaveAttribute('aria-invalid', 'true');
     expect(urlInput).toHaveAccessibleDescription('Server URL is required');
+  });
+});
+
+describe('ServerSelector adding the hidden Local preset', () => {
+  afterEach(() => {
+    mockIsEmbedded = false;
+    mockSwitchServer.mockClear();
+    mockConnect.mockClear();
+  });
+
+  it('connects when the claimed server is already primary', async () => {
+    mockIsEmbedded = true;
+    // Local stays primary when switching to the listed server failed.
+    mockRegistry = {
+      servers: [LOCAL_PRESET, FLEET_SERVER],
+      activeServerId: 'local',
+      connectedServerIds: ['local'],
+    };
+    mockSwitchServer.mockRejectedValueOnce(new Error('offline'));
+    jest.mocked(addServer).mockReturnValueOnce({ ...LOCAL_PRESET, isPreset: false });
+    const user = userEvent.setup();
+    render(
+      <TooltipProvider>
+        <ServerSelector />
+      </TooltipProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: /Cloud/ }));
+    await user.click(screen.getByRole('button', { name: 'Add server' }));
+    await user.type(screen.getByRole('textbox', { name: 'Server URL' }), LOCAL_PRESET.baseUrl);
+    fireEvent.click(screen.getByRole('button', { name: 'Add & Connect' }));
+
+    await waitFor(() => expect(mockConnect).toHaveBeenCalledWith(undefined, 'local'));
   });
 });

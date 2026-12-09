@@ -2870,7 +2870,7 @@ def test_v2_conversations_list_keeps_messages_in_fast_mode(
     ``message_count`` alias.
     """
     # Create a real conversation with a non-test prefix so it isn't filtered
-    # out by ``_is_test_conversation_id`` (``test-`` and ``tmp`` prefixes are
+    # out by ``is_test_conversation_id`` (``test-`` and ``tmp`` prefixes are
     # skipped by the user-facing list endpoint).
     convname = f"msglist-{random.randint(0, 1000000)}"
     response = client.put(

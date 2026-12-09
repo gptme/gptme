@@ -12,6 +12,8 @@ export interface Agent {
   path: string;
   description?: string;
   hasAvatar: boolean;
+  /** Set when the configured avatar is an external http(s) URL rather than a workspace file. */
+  avatarUrl?: string;
   conversationCount: number;
   lastUsed: string;
   urls?: Record<string, string>;
@@ -101,9 +103,16 @@ export function formatPath(path: string): string {
   return path;
 }
 
+/** An external http(s) avatar URL, which the browser can load directly without our auth. */
+function externalAvatarUrl(avatar: string | undefined): string | undefined {
+  return avatar && /^https?:\/\//i.test(avatar) ? avatar : undefined;
+}
+
 // Extract unique agents from conversation summaries
 export function extractAgentsFromConversations(conversations: ConversationSummary[]): Agent[] {
   const agentMap = new Map<string, Agent>();
+  // modified time of the conversation each agent's avatar came from: the most recent wins.
+  const avatarModified = new Map<string, number>();
 
   // Extract agent information from conversation summaries
   for (const conversation of conversations) {
@@ -128,8 +137,13 @@ export function extractAgentsFromConversations(conversations: ConversationSummar
       }
       if (conversation.agent_avatar) {
         existing.hasAvatar = true;
+        if (conversation.modified > (avatarModified.get(key) ?? -Infinity)) {
+          avatarModified.set(key, conversation.modified);
+          existing.avatarUrl = externalAvatarUrl(conversation.agent_avatar);
+        }
       }
     } else {
+      if (conversation.agent_avatar) avatarModified.set(key, conversation.modified);
       agentMap.set(key, {
         serverId: conversation.serverId,
         serverName: conversation.serverName,
@@ -137,6 +151,7 @@ export function extractAgentsFromConversations(conversations: ConversationSummar
         path: agentPath,
         description: formatPath(agentPath),
         hasAvatar: !!conversation.agent_avatar,
+        avatarUrl: externalAvatarUrl(conversation.agent_avatar),
         conversationCount: 1,
         lastUsed,
         urls: conversation.agent_urls,

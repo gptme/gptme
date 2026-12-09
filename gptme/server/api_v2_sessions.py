@@ -26,7 +26,7 @@ from ..hooks.server_elicit import list_pending_events as list_pending_elicitatio
 from ..llm.models import get_default_model, get_model
 from ..logmanager import LogManager
 from ..message import Message
-from ..util.workspace import current_workspace, set_workspace_cwd
+from ..util.workspace import current_workspace
 from .api_v2_common import (
     EventType,
     _conversation_config_response,
@@ -75,6 +75,7 @@ from .openapi_docs import (
 # Re-export public symbols so existing imports (e.g. ``from .api_v2_sessions
 # import SessionManager``) continue to work without changes.
 from .risk_approval import assess_tool_risk
+from .session_cwd import start_cwd
 from .session_models import (
     ConversationSession,
     SessionManager,
@@ -83,6 +84,7 @@ from .session_models import (
 )
 from .session_step import (  # noqa: F401
     _append_and_notify,
+    _append_steer_prompts,
     _close_revoked_calls,
     _get_use_acp_default,
     _repair_dangling_calls,
@@ -338,6 +340,11 @@ def api_conversation_events(conversation_id: str):
                         for te in list(owner.pending_tools.values())
                         if te.status == ToolStatus.PENDING
                     ],
+                    # Which tools are running right now, so a viewer can tell a
+                    # completion it missed from a sibling that is still going.
+                    "executing_tools": SessionManager.conversation_executing_tool_ids(
+                        conversation_id
+                    ),
                     # elicit_pending is emitted once; replay unanswered ones.
                     "pending_elicitations": list_pending_elicitations(conversation_id),
                 }
@@ -437,6 +444,9 @@ def _publish_tool_state(conversation_id: str) -> None:
                     and not tool.auto_confirm
                     and tool.tool_id not in owner.handled_tools
                 ],
+                "executing_tools": SessionManager.conversation_executing_tool_ids(
+                    conversation_id
+                ),
             },
         )
 
@@ -765,6 +775,7 @@ def api_conversation_step(conversation_id: str):
         # Only now that the request is valid: a rejected step keeps approvals.
         superseded = _discard_pending_approvals(conversation_id)
         session.generating = True
+        session.generating_branch = branch
         session.generating_since = datetime.now(tz=timezone.utc)
         # Claim a new generation epoch before dispatch. If later setup fails,
         # finally rolls it back so an existing worker retains its ownership.
@@ -1221,6 +1232,7 @@ def api_conversation_tool_confirm(conversation_id: str):
                 # generating until the stuck sweep.
                 session.interrupted = False
                 session.generating = True
+                session.generating_branch = current_tool.branch
                 session.generating_since = datetime.now(tz=timezone.utc)
                 # A peer wake may have promoted this session to the conversation
                 # writer. Pin it before unlocking, as request_peer_wake does, so a
@@ -1362,9 +1374,6 @@ def api_conversation_rerun(conversation_id: str):
     config.chat = chat_config
     set_config(config)
     init_tools(chat_config.tools)
-    # Match the worker's path resolution before assessing relative tool paths.
-    # Fresh request contexts use the workspace; an inherited shell keeps its cd.
-    set_workspace_cwd(str(chat_config.workspace))
 
     # Hold the conversation lock from the guard through pending-tool
     # registration and execution scheduling, so a concurrent /step (or another
@@ -1451,6 +1460,9 @@ def api_conversation_rerun(conversation_id: str):
             session.step_seq += 1
             policy_auto = session_policy_allows(conversation_id)
             batch_auto = True
+            # Assess relative paths where the worker will run them: it starts
+            # at the conversation's last completed directory.
+            start_cwd(conversation_id, "main", chat_config.workspace)
             for tooluse in tooluses:
                 tool_id = str(uuid.uuid4())
                 turn_auto = session.auto_confirm_count > 0
@@ -1506,6 +1518,7 @@ def api_conversation_rerun(conversation_id: str):
         # releases it itself if the continuation is not needed.
         if first_auto_id is not None:
             with session.step_lock:
+                session.generating_branch = "main"
                 session.generating = True
                 session.generating_since = datetime.now(tz=timezone.utc)
             # Outside step_lock: dispatch takes it again to pin the log writer.
@@ -1938,13 +1951,21 @@ def api_conversation_interrupt(conversation_id: str):
         if cancel_pending_elicitations(conversation_id):
             interrupted = True
 
-    if not interrupted:
-        # Idempotent: if nothing is generating, treat as already interrupted
-        return flask.jsonify(
-            {"status": "ok", "message": "Already interrupted or not generating"}
-        )
+        if not interrupted:
+            # Idempotent: if nothing is generating, treat as already interrupted
+            return flask.jsonify(
+                {"status": "ok", "message": "Already interrupted or not generating"}
+            )
 
-    # Notify about interruption
-    SessionManager.add_event(conversation_id, {"type": "interrupted"})
+        # Publish and preserve before a replacement step can load its snapshot.
+        SessionManager.add_event(conversation_id, {"type": "interrupted"})
+        # Undelivered steering messages stay in the history, unanswered.
+        if "main" not in session._failed_cleanup_branches:
+            try:
+                _append_steer_prompts(
+                    LogManager.load(conversation_id, lock=False), session
+                )
+            except Exception:
+                logger.exception("Failed to keep steering messages on interrupt")
 
     return flask.jsonify({"status": "ok", "message": "Interrupted"})

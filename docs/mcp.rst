@@ -456,7 +456,69 @@ You can find a list of available MCP servers in the `example servers <https://mo
 Managing MCP Servers
 --------------------
 
-gptme provides CLI commands to manage and test your MCP servers:
+Adding and removing servers
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+You do not need to edit TOML to connect a server:
+
+.. code-block:: bash
+
+    # By exact registry ID (find one with `gptme-util mcp search <query>`)
+    gptme-util mcp add dev.served/sqlite
+
+    # Any HTTP server; `--header NAME` asks for the value without echoing it
+    gptme-util mcp add --from-url https://example.com/mcp --header Authorization
+
+    # Remove it again, along with its stored secrets
+    gptme-util mcp remove sqlite
+
+``add`` asks "Add and start <command or URL>?" before changing anything.
+Registry packages use only ``npx`` (npm) or ``uvx`` (PyPI), pinned to the
+package version declared by the registry; entries without an exact package
+version or with another runtime must be configured by hand.
+
+It then writes the server to your user ``config.toml``, enables MCP if needed,
+and tests the connection. If user ``config.toml``, ``config.local.toml``, or
+operator ``config.runtime.toml`` defaults explicitly disable MCP, it asks
+separately before enabling it globally, including trusted project servers in
+other workspaces. Declining that prompt preserves the global disable and saves
+the new server without starting it, even if the current project enables MCP.
+The local name is derived from the ID or URL; pass ``--name`` to choose one.
+
+Values you are asked for, and ``--header`` values, are stored in
+``~/.config/gptme/credentials.toml``, not in ``config.toml``. They are only sent
+to the server definition they were entered for: if you change its URL, command
+or non-secret settings, remove and add it again. A server of the same name in a
+project's ``gptme.toml`` does not receive them.
+
+Some registry entries need command arguments, or put a secret in the URL.
+``add`` refuses those and you configure them by hand.
+
+From the web UI or the server API
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The web UI's server settings (**Global MCP settings**) has an **Add a server**
+form for the same flow: enter a registry ID or a URL, review the command or URL
+it shows, fill in the values it asks for, then **Add and test**. Typed values
+go to the server's ``credentials.toml`` as above. Removing a server in the
+editor and saving also deletes its stored values and OAuth token.
+
+Other clients can use the API behind it:
+
+- ``POST /api/v2/user/config/mcp/servers`` with ``registry_id`` or ``url``
+  (plus optional ``headers``, ``name``). Without ``confirm: true`` nothing is
+  written: the response shows the command or URL and lists ``inputs``. Send the
+  answers as ``values`` (keyed by each input's ``key``) with ``confirm: true``
+  and the preview's ``preview_id`` to add the server. Confirmation returns
+  HTTP 409 with a new preview if the plan changed (including URL variables);
+  review that preview and confirm again with its ID. If MCP was disabled on purpose, it is only enabled with
+  ``enable: true`` (the preview reports ``enable_needs_confirmation``).
+- ``POST /api/v2/user/config/mcp/servers/<name>/test`` connects and lists the
+  server's tools. It uses only the user config, never a project's servers.
+- ``DELETE /api/v2/user/config/mcp/servers/<name>`` is ``mcp remove``.
+
+Checking servers
+~~~~~~~~~~~~~~~~
 
 .. code-block:: bash
 

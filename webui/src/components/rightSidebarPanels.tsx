@@ -6,6 +6,7 @@ import {
   FolderOpen,
   LayoutDashboard,
   Monitor,
+  ListTree,
   Package,
   SlidersHorizontal,
   Wrench,
@@ -19,6 +20,7 @@ import { ComputerPreview } from './ComputerPreview';
 import { ConversationSettings } from './ConversationSettings';
 import { FunctionBrowserPanel } from './FunctionBrowserPanel';
 import { PanelsPanel } from './PanelsPanel';
+import { StepPanel } from './StepPanel';
 import { ToolActivityPanel } from './ToolActivityPanel';
 import { WorkspaceExplorer } from './workspace/WorkspaceExplorer';
 
@@ -32,6 +34,8 @@ export interface RightSidebarPanelDefinition {
   label: string;
   icon: LucideIcon;
   render: (props: RightSidebarPanelRenderProps) => ReactNode;
+  /** Opened programmatically (e.g. from a step row); no icon in the sidebar rail. */
+  hidden?: boolean;
 }
 
 export const rightSidebarPanels: RightSidebarPanelDefinition[] = [
@@ -92,6 +96,15 @@ export const rightSidebarPanels: RightSidebarPanelDefinition[] = [
     label: 'Computer',
     icon: Monitor,
     render: () => <ComputerPreview />,
+  },
+  {
+    id: 'step',
+    label: 'Step Details',
+    icon: ListTree,
+    hidden: true,
+    render: ({ conversationId, serverId }) => (
+      <StepPanel conversationId={conversationId} serverId={serverId} />
+    ),
   },
 ];
 

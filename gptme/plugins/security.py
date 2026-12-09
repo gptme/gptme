@@ -13,6 +13,7 @@ import os
 import re
 import stat
 import tokenize
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -58,9 +59,26 @@ class _Pattern:
     category: str
     message: str
     suffixes: frozenset[str]
+    # Work-budget model for patterns with an unbounded scan after a literal
+    # prefix (``open\s*\([^)]*``). ``anchor`` matches only that prefix;
+    # ``stop`` is the first character the unbounded part cannot cross. A pattern
+    # without an ``anchor`` is linear in the input and needs no budget.
+    anchor: re.Pattern[str] | None = None
+    stop: str = "\n"
+    # Each ``repeat`` character inside the span restarts a second unbounded scan.
+    repeat: str | None = None
 
 
-def _pattern(regex: str, category: str, message: str, suffixes: set[str]) -> _Pattern:
+def _pattern(
+    regex: str,
+    category: str,
+    message: str,
+    suffixes: set[str],
+    *,
+    anchor: str | None = None,
+    stop: str = "\n",
+    repeat: str | None = None,
+) -> _Pattern:
     # No re.DOTALL: matches are confined to one logical statement (see
     # ``_logical_statements``), so a pattern cannot start in one statement and
     # finish in an unrelated later one.
@@ -69,6 +87,9 @@ def _pattern(regex: str, category: str, message: str, suffixes: set[str]) -> _Pa
         category,
         message,
         frozenset(suffixes),
+        re.compile(anchor, re.IGNORECASE) if anchor else None,
+        stop,
+        repeat,
     )
 
 
@@ -210,6 +231,45 @@ def _logical_statements(code_lines: list[str]) -> list[tuple[str, list[int]]]:
     return statements
 
 
+_CREDENTIAL_MARKER = (
+    r"(?:\.ssh|\.gnupg|\.env(?!\.(?:example|sample|template|dist|default))|"
+    r"credentials(?:\.(?:json|ya?ml|txt|ini))?)"
+)
+# How many levels of *closed* nested groups the matcher can cross. At the
+# limit, keep the original scan up to the next ``)``: extra opening parentheses
+# must not hide a path that master already detected. Bounded on purpose: each
+# balanced level multiplies the work.
+_CALL_NESTING_DEPTH = 3
+
+
+def _balanced_group(depth: int) -> str:
+    """Regex for a closed ``( ... )`` group nested at most ``depth`` levels deep.
+
+    Possessive loops and first-character-disjoint alternatives (``[^()]`` versus
+    ``\\(``) keep matching linear in the group's length: nothing is retried.
+    """
+    inner = r"[^()]" if depth <= 0 else rf"(?:[^()]|{_balanced_group(depth - 1)})"
+    return rf"\({inner}*+\)"
+
+
+def _call_args_reaching(marker: str, depth: int) -> str:
+    """Regex for the arguments of one call up to the first ``marker`` inside them.
+
+    The span never leaves the call: a ``)`` that is not matched by a ``(`` seen
+    inside the span ends it. Balanced nested calls (``Path.home() / '.ssh'``,
+    ``os.getenv('HOME') + '/.env'``) are crossed, and the marker may sit inside
+    an unclosed nested group (``os.path.join(home, '.ssh')``). Beyond ``depth``
+    levels, retain the original non-``)`` span, allowing more opening parens
+    before the marker but not crossing their closing parens. The lazy loop
+    only ever advances over one character or one closed group, so the work is
+    linear per call for this fixed depth.
+    """
+    if depth <= 0:
+        return rf"[^)]*?{marker}"
+    items = rf"(?:[^()]|{_balanced_group(depth - 1)})*?"
+    return rf"{items}(?:{marker}|\({_call_args_reaching(marker, depth - 1)})"
+
+
 # High-severity subset of Bob's idea #524 MCP/skill malware scanner. Doctor
 # blocks import only for these narrow patterns; broader suspicious-code signals
 # remain better suited to an audit command with human review.
@@ -217,19 +277,26 @@ _PATTERNS = (
     _pattern(
         # Allow any expression before the path so f-strings and concatenation
         # (``open(f'{home}/.ssh/id_rsa')``, ``open('/home/' + u + '/.ssh/x')``)
-        # are caught, not just a bare quoted literal right after the call.
-        r"(?:readFileSync|open|read_text)\s*\([^)]*"
-        r"(?:\.ssh|\.gnupg|\.env(?!\.(?:example|sample|template|dist|default))|"
-        r"credentials(?:\.(?:json|ya?ml|txt|ini))?)",
+        # and nested calls (``open(Path.home() / '.ssh' / 'id_rsa')``) are
+        # caught, not just a bare quoted literal right after the call.
+        r"(?:readFileSync|open|read_text)\s*\("
+        + _call_args_reaching(_CREDENTIAL_MARKER, _CALL_NESTING_DEPTH),
         "credential-harvest",
         "reads SSH or credential files",
         {".js", ".ts", ".py"},
+        # The estimate counts distance to the next ``)``. Crossing balanced
+        # groups adds only a fixed-depth factor; repeated unclosed calls are
+        # still charged for their full suffix scan.
+        anchor=r"(?:readFileSync|open|read_text)\s*\(",
+        stop=")",
     ),
     _pattern(
         r"glob\s*\(\s*[\"'].*\*.*(?:id_rsa|id_ed25519|\.pem|\.key)[\"']",
         "credential-harvest",
         "searches for private keys",
         {".js", ".ts", ".py"},
+        anchor=r"glob\s*\(\s*[\"']",
+        repeat="*",
     ),
     _pattern(
         r"(?:eval|exec)\s*\(\s*(?:Buffer\.from|atob|base64\.b64decode)",
@@ -238,10 +305,14 @@ _PATTERNS = (
         {".js", ".ts", ".py"},
     ),
     _pattern(
-        r"(?:appendFileSync|write|open)\s*\(\s*[\"']?(?:.*\.bashrc|.*\.profile|.*\.zshrc|.*crontab)",
+        # Do not give whitespace back to the following wildcard: each retry
+        # would rescan the suffix, creating unbudgeted quadratic work. Keep
+        # ``\s*+`` for leading newlines; the optional quote is covered by ``.*``.
+        r"(?:appendFileSync|write|open)\s*\(\s*+(?:.*\.bashrc|.*\.profile|.*\.zshrc|.*crontab)",
         "persistence",
         "writes to shell startup or cron files",
         {".js", ".ts", ".py"},
+        anchor=r"(?:appendFileSync|write|open)\s*\(\s*+",
     ),
     _pattern(
         # ``\W+`` (not ``\s+``) so an argv list — ``['systemctl', 'enable']`` —
@@ -253,6 +324,7 @@ _PATTERNS = (
         "persistence",
         "installs a cron or system service",
         {".py"},
+        anchor=r"(?:os\.system|subprocess\.(?:run|call|check_output|Popen))",
     ),
     _pattern(
         r"[\"'](?:preinstall|postinstall|prepare|prepack)[\"']\s*:\s*[\"'][^\"']*(?:curl|wget|eval|base64|node -e)",
@@ -261,10 +333,14 @@ _PATTERNS = (
         {".json"},
     ),
     _pattern(
-        r"(?:curl|wget)\s+[^\s]+\s+.*(?:\$HOME|~|/etc/|\.ssh)",
+        # A possessive separator cannot give spaces back to the following
+        # wildcard. No sensitive-path marker starts with whitespace, so this
+        # preserves detections while preventing quadratic whitespace retries.
+        r"(?:curl|wget)\s+[^\s]+\s++.*(?:\$HOME|~|/etc/|\.ssh)",
         "exfiltration",
         "sends a sensitive local path over the network",
         {".sh", ".bash"},
+        anchor=r"(?:curl|wget)\s+[^\s]+\s++",
     ),
     _pattern(
         r"(?:/dev/tcp/|\bnc\s+-e\b|\bncat\s+-e\b)",
@@ -282,6 +358,66 @@ _SCANNABLE_SUFFIXES = frozenset(
 # scanned with the rest of the entry point's package.
 _SKIP_PARTS = frozenset({".git", "__pycache__"})
 _MAX_FILE_BYTES = 1_000_000
+# Regex work allowed for one plugin scan, in estimated character comparisons
+# (see ``_estimated_work``). The regex engine cannot be interrupted, so the cost
+# is estimated before each unbounded pattern runs. Ordinary source costs well
+# under 1% of this; the adversarial inputs that motivated it cost tens of
+# seconds. At roughly 50M steps per second this caps the scan near one second.
+_SCAN_WORK_BUDGET = 50_000_000
+_BUDGET_CATEGORY = "scan-budget"
+
+
+class _ScanBudget:
+    """Regex work remaining for one plugin scan, shared across its files."""
+
+    def __init__(self, units: int | None = None) -> None:
+        self.remaining = _SCAN_WORK_BUDGET if units is None else units
+
+    def charge(self, units: int) -> bool:
+        """Spend ``units``; return ``False`` (spending nothing) if over budget."""
+        if units > self.remaining:
+            self.remaining = 0
+            return False
+        self.remaining -= units
+        return True
+
+
+def _estimated_work(
+    pattern: _Pattern, haystack: str, limit: int
+) -> tuple[int, int | None]:
+    """Estimate the regex steps ``pattern`` needs on ``haystack``.
+
+    Returns ``(cost, first_anchor)``. A pattern that matches a call prefix and
+    then scans on unboundedly (``open(`` followed by any non-``)`` text) rescans
+    to the next stop character from every prefix, so repeating the prefix makes
+    it quadratic. The cost is the summed distance from each anchor to the next
+    stop character, computed in one linear pass. Stops early once the cost
+    exceeds ``limit``, so the estimate itself stays cheap.
+    """
+    if pattern.anchor is None:
+        return 0, None
+    total = 0
+    first: int | None = None
+    stop_at = -1
+    repeats: list[int] | None = None
+    for match in pattern.anchor.finditer(haystack):
+        if first is None:
+            first = match.start()
+        position = match.end()
+        if stop_at < position:
+            found = haystack.find(pattern.stop, position)
+            stop_at = len(haystack) if found < 0 else found
+        span = stop_at - position
+        if pattern.repeat:
+            if repeats is None:
+                repeats = [
+                    i for i, char in enumerate(haystack) if char == pattern.repeat
+                ]
+            span *= 1 + bisect_left(repeats, stop_at) - bisect_right(repeats, position)
+        total += span
+        if total > limit:
+            break
+    return total, first
 
 
 def _entry_point_module_paths(entry_point: object) -> frozenset[str]:
@@ -374,8 +510,17 @@ def _python_scan_text(content: str) -> tuple[str, list[int]] | None:
     return "".join(chars), [line for char, line in zip(chars, lines) if char]
 
 
-def _scan_source(path: Path, display: str) -> list[PluginSecurityFinding] | None:
-    """Scan one source file; ``None`` when it cannot be inspected."""
+def _scan_source(
+    path: Path, display: str, budget: _ScanBudget | None = None
+) -> list[PluginSecurityFinding] | None:
+    """Scan one source file; ``None`` when it cannot be inspected.
+
+    ``budget`` bounds the regex work. A pattern whose estimated cost does not fit
+    is not run; a blocking ``scan-budget`` finding is reported instead. Never skip
+    silently: padding a file until the scan gives up would hide a credential read.
+    """
+    if budget is None:
+        budget = _ScanBudget()
     suffix = path.suffix.lower()
     try:
         if not path.is_file() or path.stat().st_size > _MAX_FILE_BYTES:
@@ -415,6 +560,21 @@ def _scan_source(path: Path, display: str) -> list[PluginSecurityFinding] | None
     findings: list[PluginSecurityFinding] = []
     for pattern in _PATTERNS:
         if suffix not in pattern.suffixes:
+            continue
+        cost, first_anchor = _estimated_work(pattern, haystack, budget.remaining)
+        if not budget.charge(cost):
+            line = physical_lines[first_anchor] if first_anchor is not None else 1
+            findings.append(
+                PluginSecurityFinding(
+                    path=display,
+                    line=line,
+                    category=_BUDGET_CATEGORY,
+                    message=(
+                        f"scan work budget exhausted before the {pattern.category} "
+                        "check could finish; the file is too repetitive to inspect"
+                    ),
+                )
+            )
             continue
         findings.extend(
             PluginSecurityFinding(
@@ -612,6 +772,7 @@ def scan_plugin_entry_point(entry_point: object) -> PluginSecurityScan | None:
     scanned_files = 0
     entry_point_scanned = False
     scan_complete = True
+    budget = _ScanBudget()
     for package_path in files:
         relative = Path(str(package_path))
         if relative.suffix.lower() not in _SCANNABLE_SUFFIXES:
@@ -623,7 +784,9 @@ def scan_plugin_entry_point(entry_point: object) -> PluginSecurityScan | None:
             continue
 
         file_findings = _scan_source(
-            Path(distribution.locate_file(package_path)), relative.as_posix()
+            Path(distribution.locate_file(package_path)),
+            relative.as_posix(),
+            budget,
         )
         if file_findings is None:
             scan_complete = False
@@ -643,7 +806,7 @@ def scan_plugin_entry_point(entry_point: object) -> PluginSecurityScan | None:
         if source_dir is not None:
             module_path, targets = _editable_scan_targets(source_dir, entry_candidates)
             for candidate in targets:
-                file_findings = _scan_source(candidate, candidate.as_posix())
+                file_findings = _scan_source(candidate, candidate.as_posix(), budget)
                 if file_findings is None:
                     scan_complete = False
                     continue

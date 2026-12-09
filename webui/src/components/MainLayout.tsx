@@ -52,6 +52,8 @@ import {
   leftSidebarVisible$,
   rightSidebarVisible$,
   rightSidebarActiveTab$,
+  selectedStep$,
+  selectedToolBlock$,
   leftSidebarCollapsed$,
   setLeftPanelRef,
   setRightPanelRef,
@@ -785,7 +787,10 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
 
   if (isMobile) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div
+        className="flex min-h-0 flex-1 flex-col"
+        data-tool-panel-host={currentSection === 'chat' && currentConversation ? '' : undefined}
+      >
         {/* Mobile Layout */}
         <Sheet
           open={leftVisible}
@@ -835,49 +840,93 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           {renderMainContent()}
         </main>
 
-        {/* Right Sidebar - Sheet for mobile */}
+        {/* Right Sidebar - Sheet for mobile. Step/tool-output details open as a bottom
+            sheet (keeps the chat visible above it); other panels use the side sheet. */}
         {currentSection === 'chat' && (
           <Sheet
             open={rightVisible && !!rightActiveTab && !!currentConversation}
             onOpenChange={(open) => {
               rightSidebarVisible$.set(open);
+              if (!open && rightSidebarActiveTab$.peek() === 'step') {
+                selectedStep$.set(null);
+                selectedToolBlock$.set(null);
+                rightSidebarActiveTab$.set(null);
+              }
             }}
           >
-            <SheetContent side="right" className="h-full w-full p-0 sm:max-w-md">
-              <div className="flex h-full">
-                <div className="flex-1">
-                  <Memo>
-                    {() => {
-                      const activeTab = use$(rightSidebarActiveTab$);
-                      const conversation = conversation$.get();
-
-                      return activeTab && conversation ? (
-                        <RightSidebarContent
-                          conversationId={conversation.id}
-                          serverId={serverParam || conversation.serverId}
-                          activeTab={activeTab}
-                        />
-                      ) : (
-                        <div className="flex h-full items-center justify-center text-muted-foreground">
-                          Select a tab to view content
-                        </div>
-                      );
-                    }}
-                  </Memo>
+            {rightActiveTab === 'step' ? (
+              <SheetContent
+                side="bottom"
+                // The sheet brings its own close button; hide the panel's to avoid two overlapping X's.
+                className="flex h-[75dvh] max-h-[75dvh] flex-col rounded-t-xl p-0 [&_[data-step-panel-close]]:hidden"
+                data-testid="step-bottom-sheet"
+              >
+                <SheetTitle className="sr-only">Step Details</SheetTitle>
+                <div className="flex min-h-0 flex-1">
+                  <div className="min-w-0 flex-1">
+                    <Memo>
+                      {() => {
+                        const conversation = conversation$.get();
+                        return conversation ? (
+                          <RightSidebarContent
+                            conversationId={conversation.id}
+                            serverId={serverParam || conversation.serverId}
+                            activeTab="step"
+                          />
+                        ) : null;
+                      }}
+                    </Memo>
+                  </div>
+                  {/* Keep panel navigation reachable, below the sheet's close button. */}
+                  <div className="w-12 flex-shrink-0 overflow-y-auto pt-12">
+                    <Memo>
+                      {() => {
+                        const conversation = conversation$.get();
+                        return conversation ? (
+                          <RightSidebar conversationId={conversation.id} />
+                        ) : null;
+                      }}
+                    </Memo>
+                  </div>
                 </div>
+              </SheetContent>
+            ) : (
+              <SheetContent side="right" className="h-full w-full p-0 sm:max-w-md">
+                <div className="flex h-full">
+                  <div className="flex-1">
+                    <Memo>
+                      {() => {
+                        const activeTab = use$(rightSidebarActiveTab$);
+                        const conversation = conversation$.get();
 
-                <div className="w-12 flex-shrink-0">
-                  <Memo>
-                    {() => {
-                      const conversation = conversation$.get();
-                      return conversation ? (
-                        <RightSidebar conversationId={conversation.id} />
-                      ) : null;
-                    }}
-                  </Memo>
+                        return activeTab && conversation ? (
+                          <RightSidebarContent
+                            conversationId={conversation.id}
+                            serverId={serverParam || conversation.serverId}
+                            activeTab={activeTab}
+                          />
+                        ) : (
+                          <div className="flex h-full items-center justify-center text-muted-foreground">
+                            Select a tab to view content
+                          </div>
+                        );
+                      }}
+                    </Memo>
+                  </div>
+
+                  <div className="w-12 flex-shrink-0">
+                    <Memo>
+                      {() => {
+                        const conversation = conversation$.get();
+                        return conversation ? (
+                          <RightSidebar conversationId={conversation.id} />
+                        ) : null;
+                      }}
+                    </Memo>
+                  </div>
                 </div>
-              </div>
-            </SheetContent>
+              </SheetContent>
+            )}
           </Sheet>
         )}
 
@@ -898,7 +947,10 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
 
   // Desktop Layout
   return (
-    <div className="flex min-h-0 flex-1">
+    <div
+      className="flex min-h-0 flex-1"
+      data-tool-panel-host={currentSection === 'chat' && currentConversation ? '' : undefined}
+    >
       {/* Fixed icon sidebar - always visible */}
       <SidebarIcons tasks={tasks} />
 

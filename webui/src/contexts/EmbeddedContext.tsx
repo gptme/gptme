@@ -22,6 +22,12 @@ import { isEmbeddedMode } from '@/utils/viteEnv';
 interface HostChatOptions {
   /** The host renders its own guidance while the default local preset is disconnected. */
   hideLocalConnectionHelp?: boolean;
+  /**
+   * Hide the webui's own Admin entry (the server session-admin view at `/admin`).
+   * Hosts that serve their own page at that path (e.g. gptme.ai's service admin)
+   * set this so non-admin users aren't sent to a dead end.
+   */
+  hideAdminNav?: boolean;
   /** Return the host's credits page for a message that ran out of host credits. */
   getCreditPurchaseUrl?: (error: string, serverUrl: string) => string | undefined;
 }
@@ -46,6 +52,7 @@ const EmbeddedContext = createContext<EmbeddedContextValue>({
 export const EmbeddedContextProvider: FC<PropsWithChildren<HostChatOptions>> = ({
   children,
   hideLocalConnectionHelp,
+  hideAdminNav,
   getCreditPurchaseUrl,
 }) => {
   const isEmbedded = isEmbeddedMode;
@@ -169,6 +176,7 @@ export const EmbeddedContextProvider: FC<PropsWithChildren<HostChatOptions>> = (
     () => ({
       isEmbedded,
       hideLocalConnectionHelp,
+      hideAdminNav,
       getCreditPurchaseUrl,
       menuItems,
       parentOrigin,
@@ -178,6 +186,7 @@ export const EmbeddedContextProvider: FC<PropsWithChildren<HostChatOptions>> = (
     [
       isEmbedded,
       hideLocalConnectionHelp,
+      hideAdminNav,
       getCreditPurchaseUrl,
       menuItems,
       parentOrigin,

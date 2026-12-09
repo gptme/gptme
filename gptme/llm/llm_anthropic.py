@@ -80,7 +80,7 @@ _ALWAYS_THINKING_MODELS: frozenset[str] = frozenset(
     {"claude-opus-5-5", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2"}
 )
 _ADAPTIVE_THINKING_MODELS: frozenset[str] = _ALWAYS_THINKING_MODELS | frozenset(
-    {"claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5-5"}
+    {"claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5-5", "claude-haiku-5-5"}
 )
 
 if TYPE_CHECKING:
@@ -551,9 +551,15 @@ def _build_thinking_param(
             return {"type": "between_tools"}
         return {"type": "adaptive", "display": "summarized"}
     if not use_thinking:
+        if _matches_model(model, frozenset({"claude-haiku-5-5"})):
+            # Omission enables adaptive thinking; Haiku accepts disabled at
+            # high effort or below (we omit effort when thinking is off).
+            return {"type": "disabled"}
         return None
     if _requires_adaptive_thinking(model):
-        if _matches_model(model, _ALWAYS_THINKING_MODELS):
+        if _matches_model(
+            model, _ALWAYS_THINKING_MODELS | frozenset({"claude-haiku-5-5"})
+        ):
             return {"type": "adaptive", "display": "summarized"}
         return {"type": "adaptive"}
     return {"type": "enabled", "budget_tokens": thinking_budget}
@@ -575,10 +581,21 @@ def _adjust_thinking_budget(
     Always reserves at least _MIN_RESPONSE_TOKENS for the actual response;
     disables thinking entirely when max_tokens is too small to be useful.
 
-    Adaptive-thinking models (Opus 4.7+) have no ``budget_tokens`` constraint —
-    the API allocates tokens internally — so the clamping logic is skipped for them.
+    Adaptive-thinking models (Opus 4.7+) have no ``budget_tokens`` constraint.
+    They skip clamping, except Haiku 5.5 disables thinking for short responses
+    that cannot fit the minimum legacy thinking allowance plus response reserve.
     """
-    if not use_thinking or _requires_adaptive_thinking(model):
+    if not use_thinking:
+        return thinking_budget, use_thinking
+    if _requires_adaptive_thinking(model):
+        # Adaptive thinking has no budget_tokens ceiling. Disable it for
+        # Haiku's short side-task responses instead of letting thought exhaust
+        # the caller's budget before text. Always-thinking models stay on.
+        if (
+            _matches_model(model, frozenset({"claude-haiku-5-5"}))
+            and max_tokens < _MIN_THINKING_BUDGET + _MIN_RESPONSE_TOKENS
+        ):
+            return 0, False
         return thinking_budget, use_thinking
     if thinking_budget < _MIN_THINKING_BUDGET:
         logger.warning(
@@ -1017,6 +1034,22 @@ def _compaction_betas_kwargs(messages: list[Message]) -> dict[str, Any]:
     return {}
 
 
+def _extra_headers_kwargs(messages: list[Message], client: Any) -> dict[str, Any]:
+    """Merge every per-request header into one ``extra_headers`` kwarg.
+
+    Combines the compaction beta flag with the gptme.ai proxy identity headers
+    (conversation and instance id), which are added only when ``client`` points
+    at the gptme proxy, never when it talks to Anthropic directly.
+    """
+    from .llm_gptme import gptme_proxy_headers  # fmt: skip
+
+    headers: dict[str, str] = dict(
+        _compaction_betas_kwargs(messages).get("extra_headers", {})
+    )
+    headers |= gptme_proxy_headers(getattr(client, "base_url", None))
+    return {"extra_headers": headers} if headers else {}
+
+
 @retry_on_overloaded()
 def chat(
     messages: list[Message],
@@ -1129,7 +1162,7 @@ def chat(
             max_tokens=max_tokens,
             **optional_params,
             **output_config_kwargs,
-            **_compaction_betas_kwargs(messages),
+            **_extra_headers_kwargs(messages, send_client),
             **_fast_mode_kwargs(),
             # Apply the subagent budget when present; ordinary calls still need
             # an explicit timeout to bypass the SDK's streaming-required check.
@@ -1305,7 +1338,7 @@ def _stream_with_client(
         thinking=thinking_param if thinking_param is not None else NOT_GIVEN,  # type: ignore[arg-type]
         **output_config_kwargs,  # type: ignore[arg-type]
         **_fast_mode_kwargs(),
-        **_compaction_betas_kwargs(messages),
+        **_extra_headers_kwargs(messages, client),
     ) as stream:
         for chunk in stream:
             match chunk.type:

@@ -7,6 +7,7 @@ import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { WelcomeView } from '../WelcomeView';
 import { composerDraftKey } from '@/utils/composerDraft';
 import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
+import { HOST_ANALYTICS_EVENT, type HostAnalyticsDetail } from '@/lib/hostAnalytics';
 
 const mockNavigate = jest.fn();
 const mockInvalidateQueries = jest.fn();
@@ -252,6 +253,43 @@ describe('WelcomeView seed-prompt delivery', () => {
       expect.objectContaining({ workspace: '.' })
     );
     expect(mockNavigate).toHaveBeenCalledWith('/chat/conversation-1');
+  });
+
+  it('reports an auto-sent seed to the host once the server saves it', async () => {
+    const analytics: HostAnalyticsDetail[] = [];
+    const listener = (event: Event) =>
+      analytics.push((event as CustomEvent<HostAnalyticsDetail>).detail);
+    window.addEventListener(HOST_ANALYTICS_EVENT, listener);
+    (mockCreateConversation as jest.Mock).mockImplementationOnce(
+      async (_message: string, opts: { onMessageSaved?: (id: string) => void }) => {
+        opts.onMessageSaved?.('conversation-1');
+        return 'conversation-1';
+      }
+    );
+    try {
+      render(
+        <EmbeddedContextProvider>
+          <SettingsProvider>
+            <WelcomeView />
+          </SettingsProvider>
+        </EmbeddedContextProvider>
+      );
+      await act(async () => postSeed('seeded prompt', true));
+      await waitFor(() => expect(mockCreateConversation).toHaveBeenCalledTimes(1));
+      expect(analytics).toEqual([
+        {
+          event: 'user_message_sent',
+          properties: {
+            conversation_id: 'conversation-1',
+            has_files: false,
+            new_conversation: true,
+            source: 'seed',
+          },
+        },
+      ]);
+    } finally {
+      window.removeEventListener(HOST_ANALYTICS_EVENT, listener);
+    }
   });
 
   it('sends an early seed exactly once under StrictMode', async () => {

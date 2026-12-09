@@ -23,6 +23,7 @@ import type { ConversationSummary, Message, ToolUse } from '@/types/conversation
 import type { PendingElicitation } from '@/stores/conversations';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
 import { isLocalUrl, withLocalAddressSpace } from '@/utils/addressSpace';
+import { emitServerApprovedTool } from '@/lib/hostAnalytics';
 import { type Observable } from '@legendapp/state';
 import { batch, observable } from '@legendapp/state';
 import {
@@ -108,6 +109,18 @@ function conversationHasOtherMessages(conversationId: string, timestamp: string)
 
 function currentLogRevision(conversationId: string): number {
   return conversations$.get(conversationId)?.logRevision.get() ?? 0;
+}
+
+/**
+ * Verbose event-stream logging (keep-alive pings). Enable from the browser
+ * console with `localStorage.setItem('gptme:debug-events', '1')`.
+ */
+function isEventDebugEnabled(): boolean {
+  try {
+    return globalThis.localStorage?.getItem('gptme:debug-events') === '1';
+  } catch {
+    return false;
+  }
 }
 
 export function sameLogMessage(a: Message, b: Message): boolean {
@@ -592,6 +605,8 @@ export interface ToolPendingEvent {
   tool_id: string;
   tooluse: ToolUse;
   auto_confirm: boolean;
+  /** Why no confirmation is needed: a turn grant or the saved session policy. */
+  approval_source?: 'turn' | 'session_policy' | null;
 }
 
 export interface ElicitPendingEvent {
@@ -603,6 +618,12 @@ export interface ElicitPendingEvent {
   fields?: PendingElicitation['fields'];
   default?: string | boolean | number;
   description?: string;
+}
+
+/** Executing tool IDs from a snapshot; undefined when an older server omits them. */
+function toExecutingToolIds(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((id): id is string => typeof id === 'string');
 }
 
 function toPendingElicitation(event: ElicitPendingEvent): PendingElicitation {
@@ -1315,10 +1336,12 @@ export class ApiClient {
         message = error instanceof Error ? error.message : String(error);
       }
 
+      // Connection probes run on every page load; a missing local server is
+      // routine and the UI already surfaces it, so don't log it as an error.
       if (isNetwork || isAbort) {
-        console.error('[ApiClient] Connection check failed:', message);
+        console.warn('[ApiClient] Connection check failed:', message);
       } else {
-        console.error('[ApiClient] Connection check failed:', error);
+        console.warn('[ApiClient] Connection check failed:', error);
       }
       if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
       this.isConnected$.set(false);
@@ -1360,6 +1383,9 @@ export class ApiClient {
       onToolState?: (state: {
         generating: boolean;
         pendingTools: ToolConfirmResult['pendingTools'];
+        /** IDs of every tool executing now. Undefined on older servers (unknown);
+         *  an empty list means authoritatively nothing is running. */
+        executingTools?: string[];
       }) => void;
       onReconnectState?: (state: {
         generating: boolean;
@@ -1376,6 +1402,9 @@ export class ApiClient {
           tooluse: ToolUse;
           auto_confirm: boolean;
         }>;
+        /** IDs of every tool executing now. Undefined on older servers (unknown);
+         *  an empty list means authoritatively nothing is running. */
+        executingTools?: string[];
         /** Unanswered ``elicit_pending`` requests, oldest first (undefined on older servers). */
         pendingElicitations?: PendingElicitation[];
       }) => void;
@@ -1618,6 +1647,13 @@ export class ApiClient {
           case 'tool_pending': {
             console.log(`[ApiClient] Tool pending:`, data);
             const pendingToolEvent = data as ToolPendingEvent;
+            emitServerApprovedTool(
+              conversationId,
+              pendingToolEvent.tool_id,
+              pendingToolEvent.tooluse?.tool,
+              pendingToolEvent.auto_confirm,
+              pendingToolEvent.approval_source
+            );
             callbacks.onToolPending(
               pendingToolEvent.tool_id,
               pendingToolEvent.tooluse,
@@ -1662,13 +1698,15 @@ export class ApiClient {
             break;
 
           case 'ping':
-            console.log(`[ApiClient] ping`);
+            // Pings arrive several times a second; log them only when asked.
+            if (isEventDebugEnabled()) console.debug(`[ApiClient] ping`);
             break;
 
           case 'tool_state':
             callbacks.onToolState?.({
               generating: data.generating ?? false,
               pendingTools: data.pending_tools ?? [],
+              executingTools: toExecutingToolIds(data.executing_tools),
             });
             break;
 
@@ -1701,6 +1739,7 @@ export class ApiClient {
                 reconnectAttempt: Math.max(reconnectAttempt, resumeAttempt),
                 resumed: data.resumed,
                 pendingTools: data.pending_tools ?? [],
+                executingTools: toExecutingToolIds(data.executing_tools),
                 // Absent on servers that predate the replay: leave state alone.
                 pendingElicitations: Array.isArray(data.pending_elicitations)
                   ? (data.pending_elicitations as ElicitPendingEvent[]).map(toPendingElicitation)
@@ -2316,6 +2355,8 @@ export class ApiClient {
       workspace?: string;
       pendingFiles?: File[];
       onFilesUploaded?: () => void;
+      /** Called once the server has saved the initial message. */
+      onMessageSaved?: (conversationId: string) => void;
       maxTokens?: number;
       temperature?: number;
       topP?: number;
@@ -2440,6 +2481,7 @@ export class ApiClient {
             },
           });
         }
+        if (saved) options.onMessageSaved?.(conversationId);
         if (saved && conversationHasOtherMessages(conversationId, message.timestamp!)) {
           // POST appends at save time, not at the placeholder's original position.
           // Timestamp sorting is wrong too: this message still has its old timestamp.
@@ -2473,6 +2515,7 @@ export class ApiClient {
             workspace: requestWorkspace(options?.workspace),
           },
         });
+        options?.onMessageSaved?.(conversationId);
         // Only a confirmed save permits Retry without risking a duplicate POST.
         replaceMessageByTimestamp(conversationId, message.timestamp!, {
           ...message,
@@ -2561,6 +2604,27 @@ export class ApiClient {
     }
   }
 
+  /** Add a user message to the running turn; 409 when there is none to steer. */
+  async steerConversation(logfile: string, content: string): Promise<void> {
+    // Not fetchJson: an older server answers with HTML, and the status must
+    // survive so the message can be queued instead.
+    const url = `${this.baseUrl}/api/v2/conversations/${logfile}/steer`;
+    const response = await fetch(
+      url,
+      withLocalAddressSpace(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(this.authHeader ? { Authorization: this.authHeader } : {}),
+        },
+        body: JSON.stringify({ content }),
+      })
+    );
+    if (!response.ok) {
+      throw new ApiClientError(`Steer failed: HTTP ${response.status}`, response.status);
+    }
+  }
+
   async editMessage(
     logfile: string,
     index: number,
@@ -2570,6 +2634,15 @@ export class ApiClient {
   ): Promise<ConversationResponse> {
     if (!this.isConnected) {
       throw new ApiClientError('Not connected to API');
+    }
+
+    // Truncation precedes Regenerate / edit-and-regenerate / tool reruns. Do
+    // not remove saved replies until their replacement can use a session.
+    // Refuse rather than queue a destructive edit behind a slow handshake:
+    // Stop or a newer user action may supersede it while the stream connects.
+    // Cached ids survive navigation; require a subscription that can renew them.
+    if (truncate && (!this.sessions$.get(logfile).get() || !this.eventCallbacks.has(logfile))) {
+      throw new ApiClientError('Conversation is still connecting — retry when connected', 503);
     }
     const url = `${this.baseUrl}/api/v2/conversations/${logfile}/messages/${index}${truncate ? '?truncate=1' : ''}`;
     const body: Record<string, unknown> = {};

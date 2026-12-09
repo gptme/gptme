@@ -175,6 +175,8 @@ class ConversationSession(BaseSession):
 
     # Server-specific fields (all have defaults, required for dataclass inheritance)
     generating: bool = False
+    # Branch of the current generation reservation; None until one is admitted.
+    generating_branch: str | None = None
     # Plain serialized metadata from the generation worker, replaced atomically
     # under step_lock. Request threads must not introspect their own toolchain.
     tool_palette: dict[str, Any] | None = field(default=None, repr=False)
@@ -550,6 +552,22 @@ class SessionManager:
         )
 
     @classmethod
+    def conversation_executing_tool_ids(cls, conversation_id: str) -> list[str]:
+        """Return the IDs of every tool the conversation is actively executing.
+
+        Spans all sessions: a reconnecting viewer sits on a different session
+        than the one running the tool. Revoked tools are left out, because an
+        interrupt already answered their call. Caller holds
+        ``conversation_lock``; the result is sorted for a stable payload.
+        """
+        return sorted(
+            tool_id
+            for session in cls.get_sessions_for_conversation(conversation_id)
+            for tool_id in list(session._executing_tools)
+            if tool_id not in session._revoked_tools
+        )
+
+    @classmethod
     def conversation_executing_current_tools(cls, conversation_id: str) -> bool:
         """Return whether a tool that can still start a reply is executing.
 
@@ -627,6 +645,10 @@ class SessionManager:
             session.append_event(event)
             session.touch()
             session.event_flag.set()
+        if event.get("type") == "step_complete":
+            from .a2a_peers import on_step_complete
+
+            on_step_complete(conversation_id)
 
     @classmethod
     def conversation_pending_call_cleanup(cls, conversation_id: str) -> bool:
@@ -838,6 +860,7 @@ class SessionManager:
                 session.step_seq += 1
                 step_seq = session.step_seq
                 session.generating = True
+                session.generating_branch = branch
                 session.generating_since = datetime.now(tz=timezone.utc)
                 session.interrupted = False
         return cls._dispatch_reserved_step(
@@ -991,6 +1014,7 @@ class SessionManager:
                     session.step_seq += 1
                     step_seq = session.step_seq
                     session.generating = True
+                    session.generating_branch = branch
                     session.generating_since = datetime.now(tz=timezone.utc)
                     if session.writer_manager is None:
                         session.writer_manager = manager
@@ -1063,6 +1087,8 @@ class SessionManager:
         disconnected (``clients`` empty) are evicted once idle past the cutoff,
         including any tool still awaiting confirmation: its owned skill
         invocation is marked abandoned rather than pinning the session forever.
+        Registered A2A peer workers awaiting approval are retained so the owner
+        can approve them without orphaning their durable reservation.
 
         Sessions with an executing tool are retained until the worker exits,
         even past the generating timeout, so cleanup cannot kill a live kernel.
@@ -1080,6 +1106,8 @@ class SessionManager:
         Side-effects (hook triggers, ACP cleanup) run after the lock is
         released.
         """
+        from .a2a_peers import awaiting_approval
+
         now = datetime.now(tz=timezone.utc)
         cutoff = now - timedelta(minutes=max_age_minutes)
         stuck_cutoff = now - timedelta(minutes=cls._STUCK_GENERATING_TIMEOUT_MINUTES)
@@ -1095,7 +1123,7 @@ class SessionManager:
                 # A tool worker can outlive both the idle and generating
                 # timeouts. Keep its session (and interpreter) until it exits;
                 # resetting generating here could also admit an overlapping step.
-                if session._executing_tools:
+                if session._executing_tools or awaiting_approval(session):
                     continue
                 # Failed interruption cleanup must remain retryable after the
                 # last client and worker leave. Explicit deletion still owns
@@ -1281,6 +1309,9 @@ class SessionManager:
             if conversation_id in cls._active_commands:
                 return
             cls._pending_continuations.pop(conversation_id, None)
+            from .session_cwd import clear_cwd
+
+            clear_cwd(conversation_id)
             if logdir is None:
                 logdir = get_logs_dir() / conversation_id
             CostTracker.end_session(session_id_for_logdir(logdir))

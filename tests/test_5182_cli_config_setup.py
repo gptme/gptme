@@ -11,6 +11,7 @@
 
 import importlib
 import os
+import stat
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -219,8 +220,8 @@ def test_template_refuses_to_replace_existing_directory(
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO")
-def test_template_replaces_fifo_before_copying(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_template_replaces_fifo_without_opening_it(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     src, dst = tmp_path / "template", tmp_path / "proj"
     src.mkdir()
@@ -228,15 +229,149 @@ def test_template_replaces_fifo_before_copying(
     (src / "README.md").write_text("template\n")
     os.mkfifo(dst / "README.md")
     real_copy = cmd_init.shutil.copy2
+    copied_to = []
 
     def checked_copy(source, destination, **kwargs):
-        # Fail before opening a FIFO, which would otherwise block the test.
-        assert not destination.exists(), "destination FIFO was not removed"
+        # Copying onto the FIFO would block; it must be replaced atomically.
+        assert Path(destination) != dst / "README.md"
+        copied_to.append(Path(destination))
         return real_copy(source, destination, **kwargs)
 
     monkeypatch.setattr(cmd_init.shutil, "copy2", checked_copy)
     cmd_init._copy_template_tree(src, dst)
+    assert copied_to
     assert (dst / "README.md").read_text() == "template\n"
+    assert not stat.S_ISFIFO((dst / "README.md").lstat().st_mode)
+
+
+@pytest.mark.parametrize("existing", ["file", "symlink"])
+def test_template_copy_failure_keeps_original(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, existing: str
+) -> None:
+    src, dst = tmp_path / "template", tmp_path / "proj"
+    src.mkdir()
+    dst.mkdir()
+    (src / "gptme.toml").write_text("template\n")
+    victim = dst / "gptme.toml"
+    original = "USER ORIGINAL\n"
+    outside = tmp_path / "outside.toml"
+    outside.write_text(original)
+    if existing == "symlink":
+        try:
+            victim.symlink_to(outside)
+        except OSError as exc:
+            pytest.skip(f"Symlinks unavailable: {exc}")
+    else:
+        victim.write_text(original)
+
+    def fail_copy(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cmd_init.shutil, "copy2", fail_copy)
+    with pytest.raises(OSError, match="disk full"):
+        cmd_init._copy_template_tree(src, dst)
+
+    assert victim.exists()
+    assert victim.read_text() == original
+    assert outside.read_text() == original
+    # No partial temporary copies were left behind.
+    assert sorted(p.name for p in dst.iterdir()) == ["gptme.toml"]
+
+
+def test_template_dir_over_file_failure_keeps_original(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A template directory replacing a user file must not delete it first."""
+    src, dst = tmp_path / "template", tmp_path / "proj"
+    (src / "docs").mkdir(parents=True)
+    (src / "docs" / "index.md").write_text("template\n")
+    dst.mkdir()
+    (dst / "docs").write_text("USER ORIGINAL\n")
+
+    def fail_copy(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cmd_init.shutil, "copy2", fail_copy)
+    with pytest.raises(OSError, match="disk full"):
+        cmd_init._copy_template_tree(src, dst)
+
+    assert (dst / "docs").read_text() == "USER ORIGINAL\n"
+    assert sorted(p.name for p in dst.iterdir()) == ["docs"]
+
+
+def test_template_dir_replaces_file(tmp_path) -> None:
+    src, dst = tmp_path / "template", tmp_path / "proj"
+    (src / "docs").mkdir(parents=True)
+    (src / "docs" / "index.md").write_text("template\n")
+    dst.mkdir()
+    (dst / "docs").write_text("USER ORIGINAL\n")
+
+    cmd_init._copy_template_tree(src, dst)
+
+    assert (dst / "docs" / "index.md").read_text() == "template\n"
+    assert sorted(p.name for p in dst.iterdir()) == ["docs"]
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+@pytest.mark.parametrize("rollback_fails", [False, True])
+def test_template_dir_publish_failure_preserves_original(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    interrupted: bool,
+    rollback_fails: bool,
+) -> None:
+    src, dst = tmp_path / "template", tmp_path / "proj"
+    (src / "docs").mkdir(parents=True)
+    (src / "docs" / "index.md").write_text("template\n")
+    dst.mkdir()
+    victim = dst / "docs"
+    victim.write_text("USER ORIGINAL\n")
+    real_replace = cmd_init.os.replace
+
+    def fail_publish(source: Path, destination: Path) -> None:
+        if source.name == "new":
+            if interrupted:
+                raise KeyboardInterrupt("interrupted publication")
+            raise OSError("publication failed")
+        if source.name == "old" and rollback_fails:
+            raise OSError("rollback failed")
+        real_replace(source, destination)
+
+    monkeypatch.setattr(cmd_init.os, "replace", fail_publish)
+    with pytest.raises((KeyboardInterrupt, OSError)):
+        cmd_init._copy_template_tree(src, dst)
+
+    if rollback_fails:
+        backups = list(dst.glob(".gptme-init-copy-*/old"))
+        assert len(backups) == 1
+        assert backups[0].read_text() == "USER ORIGINAL\n"
+        assert str(backups[0]) in capsys.readouterr().err
+    else:
+        assert victim.read_text() == "USER ORIGINAL\n"
+        assert sorted(p.name for p in dst.iterdir()) == ["docs"]
+
+
+def test_template_reports_original_left_by_an_interrupted_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A hard kill mid-swap leaves the original in a hidden folder: say where."""
+    src, dst = tmp_path / "template", tmp_path / "proj"
+    src.mkdir()
+    (src / "README.md").write_text("template\n")
+    leftover = dst / ".gptme-init-copy-abc123" / "old"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_text("USER ORIGINAL\n")
+    empty = dst / ".gptme-init-copy-def456"
+    empty.mkdir()
+
+    cmd_init._copy_template_tree(src, dst)
+
+    err = capsys.readouterr().err
+    assert str(leftover) in err
+    assert str(empty) not in err
+    # Never touched: the user decides what to do with it.
+    assert leftover.read_text() == "USER ORIGINAL\n"
 
 
 def test_template_fixture_ignores_global_commit_signing(

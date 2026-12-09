@@ -4802,8 +4802,10 @@ class TestIsProxy:
         [
             # no suffix: init() appends /messages, httpx normalizes with trailing slash
             ("http://127.0.0.1:8080", "http://127.0.0.1:8080/messages/"),
-            # trailing slash: double slash preserved in client base_url
-            ("http://127.0.0.1:8080/", "http://127.0.0.1:8080//messages/"),
+            # trailing slash: init() strips it before appending /messages
+            ("http://127.0.0.1:8080/", "http://127.0.0.1:8080/messages/"),
+            # messages suffix plus trailing slash: do not append another /messages
+            ("http://127.0.0.1:8080/messages/", "http://127.0.0.1:8080/messages/"),
             # already has /messages: init() leaves it unchanged, httpx adds trailing slash
             ("http://127.0.0.1:8080/messages", "http://127.0.0.1:8080/messages/"),
         ],

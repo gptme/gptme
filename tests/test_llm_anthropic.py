@@ -1219,6 +1219,8 @@ class TestRequiresAdaptiveThinking:
             "claude-opus-5-5",
             "claude-fable-5",
             "claude-fable-5-1",
+            "claude-haiku-5-5",
+            "anthropic/claude-haiku-5-5",
         ],
     )
     def test_adaptive_required(self, model):
@@ -1264,6 +1266,15 @@ class TestBuildThinkingParam:
         ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5", "claude-fable-5-1"],
     )
     def test_claude_5_uses_adaptive_with_visible_summaries(self, model):
+        assert _build_thinking_param(
+            model, use_thinking=True, thinking_budget=8000
+        ) == {"type": "adaptive", "display": "summarized"}
+
+    @pytest.mark.parametrize(
+        "model", ["claude-haiku-5-5", "anthropic/claude-haiku-5-5"]
+    )
+    def test_haiku_55_never_sends_budget_tokens(self, model):
+        # Haiku 5.5 rejects budget_tokens and hides thinking text by default.
         assert _build_thinking_param(
             model, use_thinking=True, thinking_budget=8000
         ) == {"type": "adaptive", "display": "summarized"}
@@ -2049,3 +2060,88 @@ def test_stream_signed_thinking_length_roundtrip(thinking_text, monkeypatch):
         assert signature is not None
         assert signature.group(1) == "stream-sig=="
         assert old_comment.sub("", block).strip() == thinking_text
+
+
+@pytest.mark.parametrize("effort", ["low", "high", "xhigh", "max"])
+def test_haiku_short_output_budget_disables_default_thinking(
+    monkeypatch: pytest.MonkeyPatch, effort: str
+) -> None:
+    """A summary-sized response must reserve its budget for text, not thought."""
+    monkeypatch.setenv("GPTME_REASONING", "1")
+    monkeypatch.setenv("GPTME_THINKING_EFFORT", effort)
+    monkeypatch.setattr(llm_anthropic, "_is_proxy", False)
+    monkeypatch.setattr(llm_anthropic, "_HAS_OUTPUT_CONFIG", True)
+    payloads: list[dict[str, object]] = []
+    parser: TypeAdapter[dict[str, object]] = TypeAdapter(dict[str, object])
+
+    def serve(request: httpx2.Request) -> httpx2.Response:
+        payload = parser.validate_json(request.content)
+        payloads.append(payload)
+        if payload.get("thinking") != {"type": "disabled"}:
+            # Adaptive thinking can consume a short budget before the first text.
+            content = [{"type": "thinking", "thinking": "", "signature": "sig"}]
+            stop = "max_tokens"
+        else:
+            content = [{"type": "text", "text": "A short summary."}]
+            stop = "end_turn"
+        return httpx2.Response(
+            200,
+            json={
+                "id": "msg_short_summary",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-haiku-5-5",
+                "content": content,
+                "stop_reason": stop,
+                "stop_sequence": None,
+                "usage": {"input_tokens": 10, "output_tokens": 128},
+            },
+        )
+
+    with httpx2.Client(transport=httpx2.MockTransport(serve)) as http_client:
+        client = Anthropic(api_key="test-key", http_client=http_client, timeout=600)
+        monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+        answer, _ = llm_anthropic.chat(
+            [
+                Message("system", "Be concise."),
+                Message("user", "Summarize this in a sentence."),
+            ],
+            "claude-haiku-5-5",
+            tools=None,
+            max_tokens=128,
+        )
+    assert answer == "A short summary."
+    assert payloads[0]["max_tokens"] == 128
+    assert payloads[0]["thinking"] == {"type": "disabled"}
+    # High inherited effort must not invalidate an explicitly disabled request.
+    assert "output_config" not in payloads[0]
+
+
+def test_haiku_reasoning_off_is_explicit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Omitting thinking enables it on Haiku 5.5, so off needs a wire value."""
+    monkeypatch.setenv("GPTME_REASONING", "0")
+    model = llm_anthropic.get_model("anthropic/claude-haiku-5-5")
+    enabled = llm_anthropic._should_use_thinking(model, None)
+    assert not enabled
+    assert _build_thinking_param("claude-haiku-5-5", enabled, 16000) == {
+        "type": "disabled"
+    }
+
+
+@pytest.mark.parametrize(
+    ("model", "limit", "expected"),
+    [
+        ("claude-haiku-5-5", 1279, False),
+        ("anthropic/claude-haiku-5-5-20261007", 128, False),
+        ("claude-haiku-5-5", 1280, True),
+        ("claude-haiku-5-5", 8192, True),
+        ("claude-opus-5-5", 128, True),
+        ("claude-sonnet-5-5", 128, True),
+        ("claude-haiku-4-5", 128, False),
+    ],
+)
+def test_short_thinking_budget_model_boundaries(
+    model: str, limit: int, expected: bool
+) -> None:
+    _, enabled = _adjust_thinking_budget(limit, 16000, True, model=model)
+    assert enabled is expected

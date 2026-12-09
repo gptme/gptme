@@ -4617,3 +4617,90 @@ def test_user_config_path_honors_xdg_config_home(monkeypatch, tmp_path):
     assert _default_config_path() == str(tmp_path / "gptme" / "config.toml")
     monkeypatch.delenv("XDG_CONFIG_HOME")
     assert _default_config_path() == os.path.expanduser("~/.config/gptme/config.toml")
+
+
+@pytest.mark.parametrize("xdg", ["", "   ", "relative/cfg"])
+def test_user_config_path_ignores_invalid_xdg_config_home(
+    monkeypatch, tmp_path: Path, xdg: str
+):
+    """An empty, padded or relative XDG_CONFIG_HOME must not resolve under CWD.
+
+    Using it as-is would read/write user prompt files and models config in the
+    project directory. Invalid values fall back to ``~/.config`` like
+    ``get_credentials_dir`` does.
+    """
+    from gptme.config.user import _default_config_path
+
+    home = tmp_path / "home"
+    home.mkdir()
+    cwd = tmp_path / "project"
+    cwd.mkdir()
+    # Path.home() reads USERPROFILE on Windows, so patch it rather than HOME.
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", xdg)
+    monkeypatch.chdir(cwd)
+
+    path = Path(_default_config_path())
+
+    assert path.is_absolute(), f"config path is relative: {path!r}"
+    assert path == home / ".config" / "gptme" / "config.toml"
+    assert not list(cwd.rglob("config.toml"))
+
+
+@pytest.mark.parametrize("xdg", ["", "~nosuchuser-gptme/cfg"])
+def test_user_config_path_survives_unresolvable_home(
+    monkeypatch, tmp_path: Path, xdg: str
+):
+    """No resolvable home must not crash: this path is computed at import."""
+    import tempfile
+
+    from gptme.config.user import _default_config_path
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    def no_home(cls):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", classmethod(no_home))
+    monkeypatch.setattr(Path, "expanduser", lambda self: no_home(Path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", xdg)
+    # Match expanduser's real behavior when neither HOME nor pwd can resolve.
+    monkeypatch.setattr(os.path, "expanduser", lambda path: path)
+
+    path = Path(_default_config_path())
+    assert path.is_absolute()
+    assert path.parts[-2:] == ("gptme", "config.toml")
+    assert path.parent.parent.is_dir()
+    if os.name != "nt":
+        assert path.parent.parent.stat().st_mode & 0o777 == 0o700
+    assert path.parent.parent.parent == tmp_path.resolve()
+    if hasattr(os, "getuid"):
+        # Reused across starts rather than one new directory per process.
+        # Without getuid (Windows) each start gets a fresh private directory.
+        assert Path(_default_config_path()) == path
+        assert len(list(tmp_path.iterdir())) == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX ownership and modes")
+def test_no_home_config_dir_refuses_a_shared_or_linked_stable_path(
+    monkeypatch, tmp_path: Path
+):
+    """A squatted, group/world-accessible or symlinked stable name is not used."""
+    import tempfile
+
+    from gptme.config.user import _private_temp_config_dir
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    stable = tmp_path / f"gptme-config-{os.getuid()}"
+
+    stable.mkdir(mode=0o755)
+    stable.chmod(0o755)
+    fallback = _private_temp_config_dir()
+    assert fallback != stable.resolve()
+    assert fallback.stat().st_mode & 0o777 == 0o700
+
+    stable.rmdir()
+    target = tmp_path / "elsewhere"
+    target.mkdir(mode=0o700)
+    stable.symlink_to(target)
+    assert _private_temp_config_dir() not in (stable, target.resolve())

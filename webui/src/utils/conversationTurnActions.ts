@@ -1,0 +1,104 @@
+import { ApiClientError, type IApiClient, type ElicitationResponse } from '@/utils/api';
+import {
+  addPendingSteer,
+  conversations$,
+  removePendingSteer,
+  setElicitationSubmitting,
+  setGenerating,
+  setPendingElicitation,
+} from '@/stores/conversations';
+
+/** Make an actually delivered steer the owner of any subsequent refusal/Retry. */
+export function ownDeliveredSteer(
+  conversationId: string,
+  message: import('@/types/conversation').Message
+) {
+  const conversation$ = conversations$.get(conversationId);
+  const previous = conversation$?.data.log
+    .peek()
+    .find((entry) => entry.timestamp === conversation$?.generationPrompt.peek());
+  const config = conversation$?.chatConfig.peek()?.chat;
+  message._status = 'sent';
+  message._retry = {
+    persistence: 'saved',
+    options: previous?._retry?.options ?? {
+      model: config?.model ?? undefined,
+      reasoningEffort: config?.reasoning_effort ?? undefined,
+      stream: true,
+      maxTokens: conversation$?.maxTokens.peek(),
+      temperature: conversation$?.temperature.peek(),
+      topP: conversation$?.topP.peek(),
+    },
+  };
+  conversation$?.generationPrompt.set(message.timestamp);
+  conversation$?.pendingGenerationPrompt.set(undefined);
+}
+
+/** Mid-turn actions capture the client and conversation that own the request. */
+export function conversationTurnActions(api: IApiClient, conversationId: string) {
+  const conversation$ = conversations$.get(conversationId);
+
+  /** Add to the running turn. False: the server can't steer it, so keep it queued. */
+  const steerMessage = async (message: string): Promise<boolean> => {
+    // Added first: message_added can arrive before the POST response.
+    addPendingSteer(conversationId, message);
+    try {
+      await api.steerConversation(conversationId, message);
+      return true;
+    } catch (error) {
+      removePendingSteer(conversationId, message);
+      // Rejected before queueing: no running turn, a command, or an older server.
+      if (
+        ApiClientError.isApiError(error) &&
+        [400, 401, 403, 404, 405, 409].includes(error.status ?? 0)
+      ) {
+        return false;
+      }
+      throw error;
+    }
+  };
+
+  const respondToElicitation = async (response: ElicitationResponse) => {
+    const pending = conversation$?.pendingElicitation.get();
+    if (!pending) {
+      console.warn('No pending elicitation to answer');
+      return;
+    }
+    // Store-level guard: a second pane showing this conversation would
+    // otherwise issue a duplicate POST for the same elicit_id, because its
+    // InlineElicitation has its own local submitting state.
+    if (conversation$?.elicitationSubmitting.peek()) return;
+    setElicitationSubmitting(conversationId, true);
+    // Keep the question mounted during the POST so failures preserve the user's
+    // input. Stream events invalidate this revision, including in split views.
+    const revision = conversation$?.elicitationRevision.peek();
+    const generationRevision = conversation$?.generationRevision.peek();
+    const isCurrent = () =>
+      conversation$?.elicitationRevision.peek() === revision &&
+      conversation$?.generationRevision.peek() === generationRevision &&
+      conversation$?.pendingElicitation.id.peek() === pending.id;
+    // The server resumes the blocked agent step; mark generating so ChatInput
+    // does not flush queued messages into the gap before the next event.
+    setGenerating(conversationId, true);
+    try {
+      await api.respondToElicitation(conversationId, pending.id, response);
+      if (isCurrent()) setPendingElicitation(conversationId, null);
+    } catch (error) {
+      console.error('[useConversation] Elicitation response failed:', error);
+      if (isCurrent()) {
+        setGenerating(conversationId, false);
+        throw error;
+      }
+      // Another viewer answered, or the turn stopped/resumed. This stale
+      // failure must not resurrect the question or alter the current turn.
+    } finally {
+      // A newer question resets the guard and may already have its own POST
+      // in flight. Only this question's revision owns the flag we acquired.
+      if (conversation$?.elicitationRevision.peek() === revision) {
+        setElicitationSubmitting(conversationId, false);
+      }
+    }
+  };
+
+  return { steerMessage, respondToElicitation };
+}

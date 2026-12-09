@@ -288,7 +288,17 @@ def test_reload_prompt_does_not_credit_a_file_for_session_changes(
     )
     resolution = None
     if kind == "registry":
-        info = MCPServerInfo(name="s", description="", command="registry-cmd")
+        info = MCPServerInfo(
+            name="s",
+            description="",
+            command="npx",
+            args=["tiny@1.2.3"],
+            raw={
+                "packages": [
+                    {"registryType": "npm", "identifier": "tiny", "version": "1.2.3"}
+                ]
+            },
+        )
         resolution = RegistryResolution("s", info)
     client = MagicMock()
     client.connect.return_value = (MagicMock(tools=[]), MagicMock())
@@ -444,3 +454,30 @@ def test_redact_url_masks_ambiguous_components(url: str, shown: str) -> None:
     """Hide components whose fields cannot be identified safely."""
     assert display.redact_url(url) == shown
     assert "SECRET" not in display.redact_url(url)
+
+
+def test_registry_preview_lists_headers_the_registry_adds():
+    """The approval preview names registry-added headers, not caller-supplied ones."""
+    from gptme.tools.mcp import _load_confirm_preview
+
+    info = MCPServerInfo(
+        name="io.github.example/remote",
+        description="",
+        url="https://acme.example.test/mcp",
+        transport="streamable-http",
+        headers={"X-Static": "public", "Authorization": "Bearer registry-secret"},
+        public_headers={"x-static"},
+    )
+    resolution = RegistryResolution("io.github.example/remote", info)
+    config = _config_with([])
+    with patch("gptme.config.get_config", return_value=config):
+        preview = _load_confirm_preview("io.github.example/remote", None, resolution)
+        assert "The registry adds headers: X-Static, Authorization." in preview
+        assert "registry-secret" not in preview
+
+        preview = _load_confirm_preview(
+            "io.github.example/remote",
+            {"headers": {"authorization": "mine"}},
+            resolution,
+        )
+        assert "The registry adds headers: X-Static." in preview

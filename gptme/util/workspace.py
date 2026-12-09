@@ -30,6 +30,9 @@ _workspace_override: ContextVar[str | None] = ContextVar(
 _promoted_next_cwd: ContextVar[str | None] = ContextVar(
     "promoted_next_cwd", default=None
 )
+_promoted_next_state: ContextVar[str | None] = ContextVar(
+    "promoted_next_state", default=None
+)
 # Filesystem root a sandbox may bind read-write. Pinned once per session context
 # to the *initial* workspace: it must never follow the shell's ``cd``, or
 # ``cd /home`` turns into ``--bind /home /home`` and exposes host credentials.
@@ -45,6 +48,20 @@ def set_workspace_cwd(cwd: str) -> None:
     """
     _workspace_cwd.set(cwd)
     _sandbox_root.set(str(Path(cwd).resolve()))
+
+
+def start_workspace_context(workspace: Path, cwd: Path) -> None:
+    """Start an independent server worker at cwd with a fixed workspace root.
+
+    Never inherit a live shell from the dispatching worker. The scalar cwd is
+    the only state passed between requests; sandbox/config roots stay fixed.
+    """
+    set_workspace_cwd(str(workspace))
+    _workspace_cwd.set(str(cwd))
+    _workspace_override.set(None)
+    _shell_var.set(None)
+    _promoted_next_cwd.set(None)
+    _promoted_next_state.set(None)
 
 
 def pin_sandbox_root(path: Path | str) -> None:

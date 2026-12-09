@@ -1,10 +1,7 @@
 import {
-  Send,
-  Loader2,
   Settings,
   X,
   Bot,
-  Folder,
   Clock,
   Paperclip,
   File,
@@ -17,6 +14,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PromptTextarea } from '@/components/PromptTextarea';
+import { SubmitButton, WorkspaceBadge } from '@/components/ChatInputControls';
 import {
   useState,
   useEffect,
@@ -34,10 +32,13 @@ import {
 import { useApi } from '@/contexts/ApiContext';
 import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { serverRegistry$ } from '@/stores/servers';
+import { getClientForServer } from '@/stores/serverClients';
+import { AgentAvatar, AgentBadge, type AgentAvatarClientResolver } from '@/components/AgentAvatar';
 import { composerDraftKey } from '@/utils/composerDraft';
 import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
 import { useMessageQueue, type QueuedMessage } from '@/hooks/useMessageQueue';
+import { useControlledDraftRevision, useSteerSubmission } from '@/hooks/useSteerSubmission';
 import { AttachmentUploadError } from '@/utils/api';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { Badge } from '@/components/ui/badge';
@@ -77,6 +78,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import type { UserMessageSource } from '@/lib/hostAnalytics';
 
 export type PersistenceOutcome = 'saved' | 'rejected' | 'unknown';
 
@@ -99,6 +101,7 @@ export interface ChatOptions {
   temperature?: number;
   /** Nucleus sampling top_p (0–1). Undefined = provider default. */
   topP?: number;
+  sendSource?: UserMessageSource; // What submitted it, for host analytics; set by ChatInput.
 }
 
 export interface ChatInputHandle {
@@ -115,6 +118,11 @@ interface Props {
   /** New-chat view: create a conversation for a voice call; returns its id. */
   onStartVoice?: (options: ChatOptions) => Promise<string>;
   onInterrupt?: () => Promise<void>;
+  /**
+   * Add a message to the turn in progress (delivered at its next tool boundary).
+   * Resolves false when the server cannot steer it; the caller then queues it.
+   */
+  onSteer?: (message: string) => Promise<boolean>;
   isReadOnly?: boolean;
   defaultModel?: string;
   autoFocus$: Observable<boolean>;
@@ -148,7 +156,7 @@ interface ChatOptionsProps {
   selectedAgent: Agent | null;
   setSelectedAgent: (agent: Agent | null) => void;
   availableAgents: Agent[];
-  baseUrl: string;
+  agentAvatarClient: AgentAvatarClientResolver;
   streamingEnabled: boolean;
   setStreamingEnabled: (enabled: boolean) => void;
   maxTokens: number | undefined;
@@ -170,7 +178,7 @@ const ChatOptionsPanel: FC<ChatOptionsProps> = ({
   selectedAgent,
   setSelectedAgent,
   availableAgents,
-  baseUrl,
+  agentAvatarClient,
   streamingEnabled,
   setStreamingEnabled,
   maxTokens,
@@ -205,15 +213,13 @@ const ChatOptionsPanel: FC<ChatOptionsProps> = ({
             <SelectValue placeholder="No agent">
               {selectedAgent ? (
                 <div className="flex items-center gap-2">
-                  {selectedAgent.hasAvatar ? (
-                    <img
-                      src={`${baseUrl}/api/v2/agents/avatar?path=${encodeURIComponent(selectedAgent.path)}`}
-                      alt={selectedAgent.name}
-                      className="h-4 w-4 rounded-full object-cover"
-                    />
-                  ) : (
-                    <Bot className="h-3.5 w-3.5" />
-                  )}
+                  <AgentAvatar
+                    agent={selectedAgent}
+                    client={agentAvatarClient(selectedAgent)}
+                    alt={selectedAgent.name}
+                    className="h-4 w-4 rounded-full object-cover"
+                    fallback={<Bot className="h-3.5 w-3.5" />}
+                  />
                   <span>{selectedAgent.name}</span>
                 </div>
               ) : (
@@ -226,15 +232,13 @@ const ChatOptionsPanel: FC<ChatOptionsProps> = ({
             {availableAgents.map((agent) => (
               <SelectItem key={agent.path} value={agent.path}>
                 <div className="flex items-center gap-2">
-                  {agent.hasAvatar ? (
-                    <img
-                      src={`${baseUrl}/api/v2/agents/avatar?path=${encodeURIComponent(agent.path)}`}
-                      alt={agent.name}
-                      className="h-4 w-4 rounded-full object-cover"
-                    />
-                  ) : (
-                    <Bot className="h-3.5 w-3.5" />
-                  )}
+                  <AgentAvatar
+                    agent={agent}
+                    client={agentAvatarClient(agent)}
+                    alt={agent.name}
+                    className="h-4 w-4 rounded-full object-cover"
+                    fallback={<Bot className="h-3.5 w-3.5" />}
+                  />
                   <span>{agent.name}</span>
                 </div>
               </SelectItem>
@@ -351,7 +355,7 @@ const StreamingToggle: FC<{
 );
 
 const ModelBadge: FC<{
-  model: string;
+  model?: string;
   catalog: ReturnType<typeof useModels>;
   onModelChange: (model: string) => void;
   isDisabled: boolean;
@@ -380,7 +384,7 @@ const ModelBadge: FC<{
     }
   };
   const modelInfo = catalog.models.find((m) => m.id === model);
-  const displayName = modelInfo?.model || model.split('/').pop() || model;
+  const displayName = modelInfo?.model || model?.split('/').pop() || model || 'Server default';
 
   // Show a skeleton pill while the conversation's chatConfig is still loading,
   // so we never display the wrong fallback model to the user.
@@ -446,11 +450,13 @@ const ModelBadge: FC<{
             >
               Browse all models
             </Button>
-            <SetDefaultModelFooter
-              isDefault={defaultModel === model}
-              saving={saving}
-              onSave={() => void handleSetDefault(model)}
-            />
+            {model && (
+              <SetDefaultModelFooter
+                isDefault={defaultModel === model}
+                saving={saving}
+                onSave={() => void handleSetDefault(model)}
+              />
+            )}
           </div>
         </PopoverContent>
       </Popover>
@@ -537,105 +543,6 @@ const OptionsButton: FC<{ isDisabled: boolean; children: React.ReactNode }> = ({
       {children}
     </PopoverContent>
   </Popover>
-);
-
-const SubmitButton: FC<{ isBusy: boolean; isDisabled: boolean; hasText: boolean }> = ({
-  isBusy,
-  isDisabled,
-  hasText,
-}) => {
-  // When busy (generating or awaiting a tool): show "Queue" if there's text,
-  // "Stop" if not. When idle: show "Send".
-  const showQueue = isBusy && hasText;
-  const showStop = isBusy && !hasText;
-  const canSubmit = !isDisabled && (isBusy || hasText);
-
-  return (
-    <Button
-      type="submit"
-      className={`h-7 shrink-0 rounded-full text-xs transition-colors ${
-        showStop
-          ? 'animate-[pulse_1s_ease-in-out_infinite] bg-red-600 px-3 text-white hover:bg-red-700'
-          : showQueue
-            ? 'bg-blue-600 px-3 text-white hover:bg-blue-700'
-            : 'w-7 bg-primary p-0 text-primary-foreground hover:bg-primary/90'
-      }`}
-      disabled={!canSubmit}
-      aria-label={showStop ? 'Stop generation' : showQueue ? 'Queue message' : 'Send message'}
-    >
-      {showStop ? (
-        <div className="flex items-center gap-2">
-          <span>Stop</span>
-          <Loader2 className="h-3 w-3 animate-spin" />
-        </div>
-      ) : showQueue ? (
-        <div className="flex items-center gap-2">
-          <Clock className="h-3 w-3" />
-          <span>Queue</span>
-        </div>
-      ) : (
-        <Send className="h-3 w-3" />
-      )}
-    </Button>
-  );
-};
-
-const WorkspaceBadge: FC<{ workspace: string; onRemove: () => void }> = ({
-  workspace,
-  onRemove,
-}) => {
-  // Show a shortened version of the workspace path for better UX
-  const displayName = workspace === '.' ? 'Current' : workspace.split('/').pop() || workspace;
-
-  return (
-    <Badge variant="secondary" className="flex items-center gap-1.5 pr-1">
-      <div className="flex items-center gap-1.5">
-        <Folder className="h-3 w-3" />
-        <span className="text-xs" title={workspace}>
-          {displayName}
-        </span>
-      </div>
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={onRemove}
-        className="h-4 w-4 p-0 hover:bg-destructive/20"
-        aria-label={`Remove workspace ${displayName}`}
-      >
-        <X className="h-2.5 w-2.5" />
-      </Button>
-    </Badge>
-  );
-};
-
-const AgentBadge: FC<{ agent: Agent; baseUrl: string; onRemove: () => void }> = ({
-  agent,
-  baseUrl,
-  onRemove,
-}) => (
-  <Badge variant="secondary" className="flex items-center gap-1.5 pr-1">
-    <div className="flex items-center gap-1.5">
-      {agent.hasAvatar ? (
-        <img
-          src={`${baseUrl}/api/v2/agents/avatar?path=${encodeURIComponent(agent.path)}`}
-          alt={agent.name}
-          className="h-4 w-4 rounded-full object-cover"
-        />
-      ) : (
-        <Bot className="h-3 w-3" />
-      )}
-      <span className="text-xs">{agent.name}</span>
-    </div>
-    <Button
-      variant="ghost"
-      size="sm"
-      onClick={onRemove}
-      className="h-4 w-4 p-0 hover:bg-destructive/20"
-      aria-label={`Remove agent ${agent.name}`}
-    >
-      <X className="h-2.5 w-2.5" />
-    </Button>
-  </Badge>
 );
 
 const QueuedMessageBadge: FC<{
@@ -796,6 +703,7 @@ export const ChatInput: FC<Props> = ({
   onSend,
   onStartVoice,
   onInterrupt,
+  onSteer,
   isReadOnly,
   defaultModel = '',
   ref,
@@ -807,8 +715,14 @@ export const ChatInput: FC<Props> = ({
   onEditSave,
   onEditCancel,
 }) => {
-  const { isConnected$, connectionConfig } = useApi();
+  const { api, isConnected$, connectionConfig } = useApi();
   const { hideLocalConnectionHelp } = useEmbeddedContext();
+  // Avatars are fetched with the owning server's auth: an <img src> can't send
+  // the bearer token, so it 401s on authenticated servers (gptme#5738).
+  const agentAvatarClient = useCallback<AgentAvatarClientResolver>(
+    (agent) => (agent.serverId ? getClientForServer(agent.serverId) : api),
+    [api]
+  );
   const { toast } = useToast();
   const { workspace: sidebarSelectedWorkspace, setWorkspace: setSharedWorkspace } =
     useWorkspaceSelection();
@@ -839,9 +753,8 @@ export const ChatInput: FC<Props> = ({
   //   (b) There IS an active conversation, no model source has resolved yet, and
   //       the /api/v2/models fetch is still in-flight — prevents briefly rendering
   //       the wrong hardcoded fallback string ('anthropic/claude-sonnet-4-6').
-  //       Gated on !!conversationId: the home page (no conversation) should show
-  //       whatever model is resolved or the fallback, never a skeleton pill.
-  //       Once isModelsLoading clears (success or failure) we show the real model.
+  //       The home picker stays visible with a "Server default" label until a
+  //       model is known.
   const isChatConfigLoading =
     (!!conversationId && !isReadOnly && chatConfig === undefined && !pendingModel) ||
     (!!conversationId &&
@@ -857,7 +770,7 @@ export const ChatInput: FC<Props> = ({
   const draftOwner = serverId ? servers.find((s) => s.id === serverId) : connectionConfig;
   const storageKey = draftOwner ? composerDraftKey(draftOwner, conversationId) : null;
   // Edit mode skips localStorage — its content comes from the message being edited.
-  const [internalMessage, setInternalMessage] = useComposerDraft(
+  const [internalMessage, setInternalMessage, clearSubmittedDraft] = useComposerDraft(
     editMode ? null : storageKey,
     JSON.stringify([serverId ?? null, conversationId ?? null])
   );
@@ -870,13 +783,13 @@ export const ChatInput: FC<Props> = ({
   const [hasExplicitModelSelection, setHasExplicitModelSelection] = useState(false);
   const [selectedModel, setSelectedModel] = useState('');
 
-  // Fallback model when no other default is available
   const fallbackModel = 'anthropic/claude-sonnet-4-6';
 
-  // Compute the effective model to use (explicit selection or conversation default)
+  const configuredModel = conversationModel || defaultModel || apiDefaultModel;
+  // Leave a new chat's server default unknown until it resolves.
   const effectiveModel = hasExplicitModelSelection
     ? selectedModel
-    : conversationModel || defaultModel || apiDefaultModel || fallbackModel;
+    : configuredModel || (conversationId ? fallbackModel : undefined);
 
   const [effortDraft, setEffortDraft] = useComposerDraft(
     storageKey ? `${storageKey}-effort` : null,
@@ -886,15 +799,18 @@ export const ChatInput: FC<Props> = ({
     (m) => m.id === effectiveModel
   )?.reasoning_effort_levels;
   const effortLevels = modelEffortLevels || [];
-  const requestedEffort = effortDraft
-    ? effortDraft === 'default'
-      ? ''
+  // Keep the draft, but omit overrides while a new chat's model is unknown.
+  const requestedEffort =
+    !conversationId && !effectiveModel
+      ? undefined
       : effortDraft
-    : chatConfig
-      ? chatConfig.chat?.reasoning_effort || ''
-      : undefined;
-  // An unresolved/failed config is not an explicit Default selection. Omit the
-  // override so admission retains the saved effort rather than resetting it.
+        ? effortDraft === 'default'
+          ? ''
+          : effortDraft
+        : chatConfig
+          ? chatConfig.chat?.reasoning_effort || ''
+          : undefined;
+  // An unresolved config must not reset the saved effort.
   const effortIncompatible =
     modelEffortLevels !== undefined && !!requestedEffort && !effortLevels.includes(requestedEffort);
   const reasoningEffort = effortIncompatible ? '' : requestedEffort;
@@ -1073,10 +989,19 @@ export const ChatInput: FC<Props> = ({
   });
 
   const message = value !== undefined ? value : internalMessage;
-  const setMessage = value !== undefined ? onChange || (() => {}) : setInternalMessage;
+  const { revision: controlledRevision, setMessage: setControlledMessage } =
+    useControlledDraftRevision(value, onChange);
+  const setMessage = value !== undefined ? setControlledMessage : setInternalMessage;
 
   // Persist text/options under the same server/account owner as composer drafts.
   const [messageQueue, setMessageQueue] = useMessageQueue(storageKey);
+  const { submitSteer, isSteering, steerInFlight, wasBusy } = useSteerSubmission(
+    storageKey,
+    setMessage,
+    setMessageQueue,
+    value !== undefined ? () => true : clearSubmittedDraft,
+    controlledRevision
+  );
   const [editingQueuedMessage, setEditingQueuedMessage] = useState(false);
   // Keyed by queue owner: a pending send must not block another conversation's queue.
   const queueSendInFlight = useRef(new Set<string>());
@@ -1109,7 +1034,14 @@ export const ChatInput: FC<Props> = ({
   // is paused waiting for the user, but the step isn't done. Queueing/flushing
   // must treat this as busy, otherwise a queued message flushes mid-step and the
   // server rejects it with "Generation already in progress".
-  const isBusy = isGenerating || !!conversation?.pendingTool || !!conversation?.pendingElicitation;
+  // Announced tools cover an auto-confirmed tool the server has yet to start.
+  const awaitsTool = !!conversation?.pendingTool || !!conversation?.announcedTools?.length;
+  const isBusy = isGenerating || awaitsTool || !!conversation?.pendingElicitation;
+  // Steering joins the running turn at its next tool boundary. While the turn
+  // waits on the user (tool approval, elicitation) there is no boundary coming.
+  const canSteer =
+    !!onSteer && !editMode && isGenerating && !awaitsTool && !conversation?.pendingElicitation;
+  const pendingSteers = conversation?.pendingSteers ?? [];
   // A live voice call in this conversation: typed messages go to the call.
   const voiceCall = useOptionalVoiceCall();
   const activeServerId = use$(serverRegistry$.activeServerId);
@@ -1145,7 +1077,6 @@ export const ChatInput: FC<Props> = ({
 
   // Track previous busy state to detect when the whole step (generation +
   // tool execution/confirmation) completes.
-  const wasBusy = useRef(false);
   const previousStorageKey = useRef(storageKey);
 
   // Conversation change disarms wasBusy so A's queue cannot flush through B.
@@ -1228,6 +1159,7 @@ export const ChatInput: FC<Props> = ({
           let persisted: PersistenceOutcome | undefined;
           await onSend(nextMessage.text, {
             ...nextMessage.options,
+            sendSource: 'queue',
             onPersistenceOutcome: (outcome) => {
               persisted = outcome;
             },
@@ -1333,7 +1265,10 @@ export const ChatInput: FC<Props> = ({
     [onEditSave, attachedFiles, message]
   );
 
-  const submitMessage = async () => {
+  const submitMessage = async (
+    sendSource: UserMessageSource = 'composer',
+    delivery: 'steer' | 'queue' = 'steer'
+  ) => {
     // In edit mode, save instead of send
     if (editMode) {
       if (message.trim() || attachedFiles.length > 0) {
@@ -1342,7 +1277,7 @@ export const ChatInput: FC<Props> = ({
       return;
     }
 
-    if (!onSend || uploadInFlight.current) return;
+    if (!onSend || uploadInFlight.current || steerInFlight.current) return;
 
     // During a voice call in this conversation, typed text goes to the call
     // (the voice model answers aloud; the turn is added to the chat by the
@@ -1369,6 +1304,30 @@ export const ChatInput: FC<Props> = ({
       attachedFiles.length > 0 ? attachedFiles.filter((f) => f.path).map((f) => f.path) : undefined;
 
     if (isBusy) {
+      // Plain text mid-turn steers the running turn. Attachments, commands and
+      // an explicit Alt+Enter wait in the queue until the turn is done.
+      if (
+        delivery === 'steer' &&
+        canSteer &&
+        message.trim() &&
+        !message.trimStart().startsWith('/') &&
+        attachedFiles.length === 0
+      ) {
+        await submitSteer(
+          message,
+          {
+            model: hasExplicitModelSelection ? effectiveModel : undefined,
+            reasoningEffort,
+            stream: streamingEnabled,
+            workspace: selectedWorkspace || undefined,
+            maxTokens,
+            temperature,
+            topP,
+          },
+          onSteer!
+        );
+        return;
+      }
       // If there's a message, queue it instead of interrupting
       if (message.trim() || attachedFiles.length > 0) {
         console.log('[ChatInput] Queueing message for after generation completes', {
@@ -1464,6 +1423,7 @@ export const ChatInput: FC<Props> = ({
       try {
         await onSend(sentMessage, {
           ...sentOptions,
+          sendSource,
           ...(hasPendingFiles ? { onFilesUploaded: clearSubmittedDraft } : {}),
         });
         // Also support onSend implementations that do not use the upload callback.
@@ -1508,7 +1468,7 @@ export const ChatInput: FC<Props> = ({
   useImperativeHandle(ref, () => ({
     submitSeed: (expectedMessage) => {
       if (message === expectedMessage && isConnected && !isReadOnly && !editMode) {
-        void submitMessage();
+        void submitMessage('seed');
       }
     },
   }));
@@ -1522,7 +1482,15 @@ export const ChatInput: FC<Props> = ({
   // file autocomplete has fully consumed the keystroke (navigation, or a
   // Tab/Enter selection), so the shell should not also treat it as submit.
   const handleKeyDownCapture = (e: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {
-    if (!fileAutocomplete.state.isOpen) return false;
+    if (!fileAutocomplete.state.isOpen) {
+      // Alt+Enter: wait for the turn to finish instead of steering it.
+      if (e.key === 'Enter' && e.altKey && !e.shiftKey && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        void submitMessage('composer', 'queue');
+        return true;
+      }
+      return false;
+    }
     const handled = fileAutocomplete.handleKeyDown(e);
     if (!handled) return false;
     // If Tab or Enter was pressed with a selection, apply it
@@ -1601,7 +1569,8 @@ export const ChatInput: FC<Props> = ({
     <form onSubmit={handleFormSubmit}>
       <p id={inputHelpId} className="sr-only">
         Press Enter to send, Shift Enter for a new line, and Escape to cancel, stop generation, or
-        leave the message field.
+        leave the message field. While the agent works, Enter steers the running turn and Alt Enter
+        queues the message until it is done.
       </p>
       {/* Hidden file input */}
       <input
@@ -1637,6 +1606,24 @@ export const ChatInput: FC<Props> = ({
                   })
                 }
               />
+            ))}
+          </div>
+        )}
+        {/* Steering messages the server accepted but has not added to the turn yet */}
+        {pendingSteers.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1" data-testid="pending-steers">
+            {pendingSteers.map((text, index) => (
+              <Badge
+                key={`${index}:${text}`}
+                variant="outline"
+                className="flex items-center gap-1.5 border-amber-500 bg-amber-50 dark:bg-amber-950"
+                title={text}
+              >
+                <Clock className="h-3 w-3 text-amber-600" />
+                <span className="text-xs text-amber-700 dark:text-amber-300">
+                  Steering at next tool call: {text.length > 30 ? text.slice(0, 30) + '...' : text}
+                </span>
+              </Badge>
             ))}
           </div>
         )}
@@ -1909,7 +1896,7 @@ export const ChatInput: FC<Props> = ({
                           selectedAgent={sidebarSelectedAgent}
                           setSelectedAgent={(agent) => selectedAgent$.set(agent)}
                           availableAgents={availableAgents}
-                          baseUrl={connectionConfig.baseUrl.replace(/\/+$/, '')}
+                          agentAvatarClient={agentAvatarClient}
                           streamingEnabled={streamingEnabled}
                           setStreamingEnabled={setStreamingEnabled}
                           maxTokens={maxTokens}
@@ -1940,7 +1927,7 @@ export const ChatInput: FC<Props> = ({
                       {!conversationId && sidebarSelectedAgent && (
                         <AgentBadge
                           agent={sidebarSelectedAgent}
-                          baseUrl={connectionConfig.baseUrl.replace(/\/+$/, '')}
+                          agentAvatarClient={agentAvatarClient}
                           onRemove={() => selectedAgent$.set(null)}
                         />
                       )}
@@ -1977,10 +1964,25 @@ export const ChatInput: FC<Props> = ({
                           />
                         )
                       )}
+                      {canSteer && !!message.trim() && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          className="h-7 shrink-0 rounded-full px-2 text-xs"
+                          disabled={isDisabled || isSteering}
+                          title="Queue until the turn is done (Alt+Enter)"
+                          aria-label="Queue message"
+                          onClick={() => void submitMessage('composer', 'queue')}
+                        >
+                          <Clock className="mr-1 h-3 w-3" />
+                          Queue
+                        </Button>
+                      )}
                       <SubmitButton
                         isBusy={isBusy}
-                        isDisabled={isDisabled}
+                        isDisabled={isDisabled || isSteering}
                         hasText={!!message.trim() || attachedFiles.length > 0}
+                        steers={canSteer && !attachedFiles.length}
                       />
                     </div>
                   </div>

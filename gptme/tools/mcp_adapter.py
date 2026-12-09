@@ -873,10 +873,15 @@ def load_mcp_server(
     if not server_config or retained is not None:
         imported = find_imported_server(config, name)
         # Never silently fall back to a different definition after approval, or
-        # use a retained copy when its repository definition disappeared.
+        # use a retained copy when its repository definition disappeared. A
+        # user-scope fallback may replace it only when that exact definition
+        # was the one shown for approval (gptme/gptme#5570).
         if (expected_import is not None and imported != expected_import) or (
             retained is not None
-            and (imported is None or imported.project_entry is None)
+            and (
+                imported is None
+                or (imported.project_entry is None and expected_import is None)
+            )
         ):
             return f"Server '{name}' was not loaded: imported definition changed; review it again."
         if imported is not None and not project_server_trusted(imported):
@@ -1000,6 +1005,13 @@ def load_mcp_server(
         name = server_info.name
         if name in _dynamic_servers or name in _mcp_clients:
             return f"Server '{name}' is already loaded."
+        # Replacing args does not authorize an arbitrary registry executable.
+        try:
+            server_info.require_pinned_package(
+                args_overridden=bool(config_override and "args" in config_override)
+            )
+        except ValueError as exc:
+            return f"Server '{name}' was not loaded: {exc}."
 
         headers = server_info.headers
         if server_info.url:

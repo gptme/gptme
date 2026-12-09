@@ -1,5 +1,6 @@
 import errno
 import json
+import locale
 import logging
 import mimetypes
 import os
@@ -188,6 +189,14 @@ def _check_content_size(content: str, source: str) -> str:
     return content
 
 
+def _read_head(f: Path, encoding: str) -> tuple[str, int]:
+    with f.open(encoding=encoding) as fh:
+        head = fh.read(CONTENT_SIZE_WARN_THRESHOLD + 1)
+        # fstat the open handle: the path may be rotated/deleted after the read
+        size = os.fstat(fh.fileno()).st_size
+    return head, size
+
+
 def _read_text_capped(f: Path) -> str:
     """Read a text file, reading at most ``CONTENT_SIZE_WARN_THRESHOLD`` characters.
 
@@ -206,10 +215,20 @@ def _read_text_capped(f: Path) -> str:
     if mime in ("application/octet-stream", "application/pdf"):
         raise UnicodeDecodeError("utf-8", b"", 0, 1, f"binary MIME type: {mime}")
 
-    with f.open() as fh:
-        head = fh.read(CONTENT_SIZE_WARN_THRESHOLD + 1)
-        # fstat the open handle: the path may be rotated/deleted after the read
-        size = os.fstat(fh.fileno()).st_size
+    # UTF-8 first, whatever the machine locale: a cp936 box reads a UTF-8
+    # attachment as GBK, which succeeds and yields plausible mojibake. This
+    # reader also serves the user's own workspace files, and a stored
+    # attachment is a raw byte copy (``store_file`` uses ``copy2``), so the
+    # file really may be in the locale encoding — hence the fallback rather
+    # than a hard-coded UTF-8.
+    try:
+        head, size = _read_head(f, "utf-8")
+    except UnicodeDecodeError:
+        head, size = _read_head(f, locale.getpreferredencoding(False))
+        if "\x00" in head:
+            # cp1252 and friends decode nearly any byte, so the codec stops
+            # telling text from binary; a NUL still does.
+            raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte") from None
     if len(head) <= CONTENT_SIZE_WARN_THRESHOLD:
         return head
     if "\x00" in head:
@@ -922,6 +941,28 @@ def _strip_trailing_punctuation(word: str) -> str:
     return word.rstrip("?.,!")
 
 
+def _strip_unbalanced_url_parens(url: str) -> str:
+    """Drop closing parentheses a URL has no opening one for (#5130 item 8).
+
+    ``(see https://example.com/a)`` must not fetch ``.../a)``, while the
+    balanced ``https://en.wikipedia.org/wiki/Foo_(bar)`` keeps its parenthesis.
+    Sentence punctuation exposed after a dropped parenthesis goes too.
+    """
+    end = len(url)
+    cursor = end
+    unbalanced_closes = url.count(")") - url.count("(")
+    while cursor and unbalanced_closes > 0:
+        char = url[cursor - 1]
+        if char == ")":
+            unbalanced_closes -= 1
+            end = cursor - 1
+        elif char not in "?.,!:;":
+            break
+        cursor -= 1
+    # Keep ':' and ';' unless they followed a removed prose parenthesis.
+    return _strip_trailing_punctuation(url[:end])
+
+
 def _strip_trailing_prose_punctuation(word: str) -> str:
     """Drop sentence punctuation after an unquoted path (``@main.py:``, ``(see @a.py)``).
 
@@ -929,7 +970,7 @@ def _strip_trailing_prose_punctuation(word: str) -> str:
     URLs keep the narrower trim: ``;``, ``:`` and ``)`` can be part of a query.
     """
     if word.removeprefix("@").lower().startswith(("http://", "https://")):
-        return _strip_trailing_punctuation(word)
+        return _strip_unbalanced_url_parens(_strip_trailing_punctuation(word))
     end = len(word)
     unbalanced_closes: int | None = None
     while end:
@@ -1093,7 +1134,7 @@ def _iter_discovered_paths(
             # Keep URLs embedded in quoted prose discoverable without sending
             # that whole phrase through the local-path fallback reader.
             for token in word.split():
-                token = token.rstrip("?.,!")
+                token = _strip_trailing_prose_punctuation(token)
                 if token.lower().startswith(("http://", "https://")):
                     _add_path(token)
 

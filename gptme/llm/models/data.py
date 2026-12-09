@@ -140,6 +140,27 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "preferred_edit_format": "diff",
             "knowledge_cutoff": datetime(2026, 6, 1, tzinfo=timezone.utc),
         },
+        "claude-haiku-5-5": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            # Direct API limits and prices (not the OpenRouter routing cap):
+            # https://platform.claude.com/docs/en/models/haiku-5-5/overview
+            "price_input": 0.1,
+            "price_output": 0.5,
+            "price_cache_read": 0.01,
+            "price_tiers": (
+                PriceTier(
+                    min_prompt_tokens=100_000,
+                    price_input=0.5,
+                    price_output=2.5,
+                    price_cache_read=0.05,
+                ),
+            ),
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+            "preferred_edit_format": "diff",
+        },
         "claude-opus-5-5": {
             "context": 1_000_000,
             "max_output": 128_000,
@@ -726,16 +747,6 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_parallel_tool_calls": True,  # Gemini parallel function calling
             "preferred_edit_format": "diff",
         },
-        # Text-only: OpenRouter lists input "text" for kimi-k2-0905
-        # (vision arrived with kimi-k2.5). Verified 2026-11-29.
-        # The unpinned moonshotai/kimi-k2 alias was delisted 2026-11-30.
-        "moonshotai/kimi-k2-0905": {
-            "context": 262_144,
-            "max_output": 262_144,
-            "price_input": 0.38,
-            "price_output": 1.52,
-            "preferred_edit_format": "diff",
-        },
         # https://openrouter.ai/deepseek/deepseek-v4-pro (pricing verified 2026-05-30)
         # MIT-licensed open-weight model, ~80.6% SWE-bench Verified
         "deepseek/deepseek-v4-pro": {
@@ -863,7 +874,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_vision": True,
             "preferred_edit_format": "diff",
         },
-        # Text-only: same 0905-era K2 snapshot as openrouter/moonshotai/kimi-k2-0905
+        # Text-only: 0905-era K2 snapshot (OpenRouter delisted it 2026-12-07)
         # (vision arrived with kimi-k2.5). Moonshot-pinned OpenRouter image request
         # rejected 2026-12-02: "No endpoints found that support image input".
         "kimi-k2": {

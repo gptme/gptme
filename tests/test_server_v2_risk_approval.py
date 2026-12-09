@@ -4,7 +4,6 @@ import os
 import time
 import unittest.mock
 import uuid
-from contextvars import ContextVar
 from pathlib import Path
 
 import pytest
@@ -179,7 +178,18 @@ def test_project_config_cannot_loosen_policy(workspace):
 # --- server step flow ---
 
 
-def _step(client, monkeypatch, reply: str) -> tuple[str, list[dict], list[str]]:
+def _publish_directory(conversation_id: str, cwd: Path) -> None:
+    """Record ``cwd`` as the directory an earlier completed ``cd`` left behind."""
+    from gptme.server.session_cwd import start_cwd
+
+    workspace = ChatConfig.from_logdir(get_logs_dir() / conversation_id).workspace
+    state, _, _ = start_cwd(conversation_id, "main", workspace, bind=False)
+    state.cwd = cwd
+
+
+def _step(
+    client, monkeypatch, reply: str, cwd: Path | None = None
+) -> tuple[str, list[dict], list[str]]:
     """Run one step with a canned reply; return pending events and started calls."""
     from gptme.server import session_step
     from gptme.server.session_models import SessionManager
@@ -193,6 +203,8 @@ def _step(client, monkeypatch, reply: str) -> tuple[str, list[dict], list[str]]:
     session_id = response.get_json()["session_id"]
     session = SessionManager.get_session(session_id)
     assert session is not None
+    if cwd is not None:
+        _publish_directory(conversation_id, cwd)
 
     events: list[dict] = []
     started: list[str] = []
@@ -231,19 +243,10 @@ def test_step_auto_approves_safe_call_and_says_why(client, monkeypatch):
     assert [c.strip() for c in started] == ["ls"]
 
 
-def test_step_assesses_against_the_inherited_shell_directory(
-    client, monkeypatch, tmp_path
-):
-    from gptme.tools.shell import ShellSession, set_shell
-
+def test_step_assesses_against_the_published_directory(client, monkeypatch, tmp_path):
     monkeypatch.delenv("GPTME_TOOL_AUTO_APPROVE", raising=False)
-    # A continuation step inherits the shell an earlier approved ``cd`` moved.
-    moved = ShellSession(cwd=str(tmp_path))
-    set_shell(moved)
-    try:
-        _, pending, started = _step(client, monkeypatch, "```shell\nls\n```\n")
-    finally:
-        moved.close()
+    # A continuation step starts where an earlier approved ``cd`` ended.
+    _, pending, started = _step(client, monkeypatch, "```shell\nls\n```\n", tmp_path)
     assert [e["auto_confirm"] for e in pending] == [False]
     assert started == []
 
@@ -388,24 +391,16 @@ def test_rerun_of_auto_approved_call_does_not_deadlock(client, monkeypatch):
 def test_rerun_assesses_against_its_execution_directory(
     client, monkeypatch, tmp_path, outside
 ):
-    from types import SimpleNamespace
-
     from gptme.server import api_v2_sessions
-    from gptme.util import workspace as workspace_context
 
     monkeypatch.delenv("GPTME_TOOL_AUTO_APPROVE", raising=False)
     conversation_id = f"risk-rerun-cwd-{uuid.uuid4().hex}"
     url = f"/api/v2/conversations/{conversation_id}"
     created = client.put(url, json={"prompt": "You are a helpful assistant."})
     session_id = created.get_json()["session_id"]
-    chat = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
-    cwd = tmp_path if outside else chat.workspace
-    # The worker copies this context, binds the conversation workspace, and
-    # inherits any shell cwd. The request itself has no workspace bound yet.
-    shell_context: ContextVar[SimpleNamespace] = ContextVar("test_shell")
-    shell_context.set(SimpleNamespace(_cwd=str(cwd)))
-    monkeypatch.setattr(workspace_context, "_shell_var", shell_context)
-    monkeypatch.setattr(workspace_context, "_workspace_cwd", ContextVar("test_cwd"))
+    if outside:
+        # The tool worker will start here, not in the workspace.
+        _publish_directory(conversation_id, tmp_path)
     client.post(url, json={"role": "assistant", "content": "```shell\nls\n```"})
     started = []
     events = []
@@ -436,7 +431,7 @@ def test_queued_risk_approval_change_is_published(
     from gptme.message import Message
     from gptme.server import session_step
     from gptme.server.session_models import SessionManager, ToolExecution
-    from gptme.util import workspace as workspace_context
+    from gptme.tools.shell import ShellSession, set_shell
 
     monkeypatch.delenv("GPTME_TOOL_AUTO_APPROVE", raising=False)
     conversation_id = f"risk-chain-{uuid.uuid4().hex}"
@@ -446,10 +441,6 @@ def test_queued_risk_approval_change_is_published(
     session = SessionManager.get_session(created.get_json()["session_id"])
     assert session is not None
     chat = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
-    monkeypatch.setattr(
-        workspace_context, "_shell_var", ContextVar("test_shell", default=None)
-    )
-    monkeypatch.setattr(workspace_context, "_workspace_cwd", ContextVar("test_cwd"))
     calls = [shell("touch marker"), shell("ls")]
     assistant = Message(
         "assistant", "\n\n".join(c.to_output("markdown") for c in calls)
@@ -466,13 +457,15 @@ def test_queued_risk_approval_change_is_published(
         )
     executed = []
     events = []
+    shells = []
 
     def execute(tooluse, *args, **kwargs):
         executed.append(tooluse.content)
         if initially_auto:
             # Equivalent to an approved cd outside the workspace: the queued
             # call must be demoted, and the client must see the new prompt.
-            workspace_context.set_workspace_cwd(str(tmp_path))
+            shells.append(ShellSession(cwd=str(tmp_path)))
+            set_shell(shells[-1])
         return [Message("system", "done")]
 
     monkeypatch.setattr(ToolUse, "execute", execute)
@@ -486,6 +479,8 @@ def test_queued_risk_approval_change_is_published(
         conversation_id, session, "0", None, "local/test", chat
     )
     worker.join(10)
+    for moved in shells:
+        moved.close()
     assert not worker.is_alive()
 
     assert executed == (["touch marker"] if initially_auto else ["touch marker", "ls"])

@@ -36,6 +36,7 @@ from gptme.circuit_breaker import CircuitBreaker
 from gptme.config import Config, get_config
 from gptme.dirs import get_state_dir
 
+from .connectors import with_stored_secrets
 from .imports import needs_scrub, scrub_error
 from .oauth import (
     DEFAULT_FLOW_TIMEOUT_S,
@@ -73,11 +74,39 @@ MCP_INITIALIZE_OAUTH_TIMEOUT_S = DEFAULT_FLOW_TIMEOUT_S + 30.0
 # EOF needs a few passes (fd readiness, StreamReader wakeup, writer close).
 _PRE_SEND_DRAIN_STEPS = 20
 _MAX_UNKNOWN_OUTCOME_DIAGNOSTIC_CHARS = 1_000
+# Upper bound for a server that keeps returning new tools/list cursors.
+_MAX_TOOL_LIST_PAGES = 1_000
+# Budget for the whole listing; each page is also capped at 10 s.
+_TOOL_LIST_TIMEOUT_S = 30.0
 
 
 def _initialize_timeout(auth: httpx.Auth | None) -> float:
     """Return the handshake budget for a transport with (or without) OAuth."""
     return MCP_INITIALIZE_TIMEOUT_S if auth is None else MCP_INITIALIZE_OAUTH_TIMEOUT_S
+
+
+async def _list_all_tools(session: ClientSession) -> types.ListToolsResult:
+    """Follow ``nextCursor`` so that tools beyond the first page are not lost."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _TOOL_LIST_TIMEOUT_S
+    result = await asyncio.wait_for(session.list_tools(), timeout=10.0)
+    tools = list(result.tools)
+    cursor = result.nextCursor
+    seen: set[str] = set()
+    while cursor is not None:
+        if cursor in seen or len(seen) >= _MAX_TOOL_LIST_PAGES:
+            logger.warning("MCP tools/list pagination did not end, stopping early")
+            break
+        seen.add(cursor)
+        page = await asyncio.wait_for(
+            session.list_tools(params=types.PaginatedRequestParams(cursor=cursor)),
+            timeout=min(10.0, deadline - loop.time()),
+        )
+        # A server that ignores the cursor sends the same tools again.
+        names = {tool.name for tool in tools}
+        tools.extend(tool for tool in page.tools if tool.name not in names)
+        cursor = page.nextCursor
+    return result.model_copy(update={"tools": tools, "nextCursor": None})
 
 
 class MCPInterruptedError(Exception):
@@ -953,7 +982,7 @@ class MCPClient:
             # Some MCP servers require initialization (e.g. OAuth flows)
             # So we give some leeway for user to have time to complete that
             await asyncio.wait_for(self.session.initialize(), timeout=60.0)
-            tools = await asyncio.wait_for(self.session.list_tools(), timeout=10.0)
+            tools = await _list_all_tools(self.session)
             self.tools = tools  # Assign after await
 
             if not self.tools:
@@ -1059,7 +1088,7 @@ class MCPClient:
                 self.session.initialize(), timeout=_initialize_timeout(auth)
             )
             self._http_protocol_version = str(initialized.protocolVersion)
-            tools = await asyncio.wait_for(self.session.list_tools(), timeout=10.0)
+            tools = await _list_all_tools(self.session)
             self.tools = tools
 
             if not self.tools:
@@ -1118,13 +1147,19 @@ class MCPClient:
         """Connect to an MCP server by name"""
         self._server_name = server_name
         if not self.config.mcp.enabled:
-            raise RuntimeError("MCP is not enabled in config")
+            raise RuntimeError(
+                "MCP is not enabled in config (set `enabled = true` under `[mcp]`)"
+            )
 
         server = next(
             (s for s in self.config.mcp.servers if s.name == server_name), None
         )
         if not server:
             raise ValueError(f"No MCP server config found for '{server_name}'")
+        # Project imports carry a pinned cwd, including after a restart. They
+        # must not acquire user secrets added later for an identical definition.
+        if getattr(self, "_cwd", None) is None:
+            server = with_stored_secrets(self.config, server)
 
         if server.is_http:
             # HTTP MCP server (streamable-HTTP or legacy SSE). A configured

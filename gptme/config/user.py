@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import stat
+import tempfile
 import threading
 import time
 import uuid
@@ -24,7 +25,7 @@ from typing import IO, TYPE_CHECKING, Any, cast
 
 import tomlkit
 from tomlkit import TOMLDocument
-from tomlkit.items import AoT
+from tomlkit.items import AoT, InlineTable
 
 if TYPE_CHECKING:
     from tomlkit.container import Container
@@ -259,6 +260,29 @@ def _read_config_text(path: str | Path) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+def _private_temp_config_dir() -> Path:
+    """A per-user 0700 directory under the temp dir, reused across processes.
+
+    A fresh ``mkdtemp`` per start would leak one directory per process. The
+    stable name is only trusted when it is a real directory (not a symlink)
+    owned by this user and private; anything else (another user squatting the
+    name, or no ``getuid`` as on Windows) gets a private fresh directory.
+    """
+    getuid = getattr(os, "getuid", None)
+    if getuid is not None:
+        uid = getuid()
+        path = Path(tempfile.gettempdir()) / f"gptme-config-{uid}"
+        try:
+            path.mkdir(mode=0o700, exist_ok=True)
+            st = path.lstat()
+        except OSError:
+            pass
+        else:
+            if stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o077:
+                return path.resolve()
+    return Path(tempfile.mkdtemp(prefix="gptme-config-")).resolve()
+
+
 def _default_config_path() -> str:
     """``$XDG_CONFIG_HOME/gptme/config.toml``, defaulting to ``~/.config``.
 
@@ -267,8 +291,27 @@ def _default_config_path() -> str:
     process run with its own config directory, e.g. a dev server that must not
     load the user's personal prompt files.
     """
-    base = os.environ.get("XDG_CONFIG_HOME") or "~/.config"
-    return os.path.join(os.path.expanduser(base), "gptme", "config.toml")
+    # An empty, padded or relative XDG_CONFIG_HOME is invalid per the XDG spec;
+    # using it as-is would put the user config under the current directory.
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    try:
+        base = Path(xdg).expanduser() if xdg else None
+    except RuntimeError:  # ~user that does not resolve
+        base = None
+    if base is None or not base.is_absolute():
+        try:
+            base = Path.home() / ".config"
+        except RuntimeError:
+            # No HOME and no passwd entry (e.g. an arbitrary container UID).
+            # A private temporary directory avoids CWD writes. Set
+            # XDG_CONFIG_HOME for persistent config.
+            base = _private_temp_config_dir()
+            logger.warning(
+                "No home directory; using temporary config at %s. "
+                "Set XDG_CONFIG_HOME to an absolute path for persistent config.",
+                base,
+            )
+    return str(base / "gptme" / "config.toml")
 
 
 # Define the path to the config file
@@ -752,6 +795,14 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         runtime_raw = runtime_doc.unwrap()
         if "mcp" in runtime_raw:
             _parse_mcp_config(runtime_raw["mcp"], strict=True)
+        # The user-layer warn-and-default below must not hide a broken
+        # operator file: load_user_config names the runtime path on this error.
+        for section in ("hooks", "context", "plugins"):
+            value = runtime_raw.get(section)
+            if value is not None and not isinstance(value, dict):
+                raise ValueError(
+                    f"[{section}] should be a table, got {type(value).__name__}"
+                )
     mcp = _parse_mcp_config(config.pop("mcp", {}), strict=False)
     providers = _parse_providers(config.pop("providers", []), strict=False)
 
@@ -773,7 +824,8 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     tui = _parse_tui_config(config.pop("tui", {}))
     hooks_data = config.pop("hooks", {})
     if not isinstance(hooks_data, dict):
-        raise ValueError("hooks must be an object")
+        logger.warning(f"[hooks] should be a table, got {type(hooks_data).__name__}")
+        hooks_data = {}
     scripts_data = hooks_data.pop("scripts", [])
     if not isinstance(scripts_data, list):
         raise ValueError("hooks.scripts must be a list")
@@ -862,13 +914,20 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
 
     context_data = config.pop("context", {})
     if not isinstance(context_data, dict):
-        raise ValueError("context must be an object")
+        logger.warning(
+            f"[context] should be a table, got {type(context_data).__name__}"
+        )
+        context_data = {}
     context = ContextConfig.from_dict(context_data)
 
     # Parse [plugins] section (search paths + enabled allowlist)
     plugins_data = config.pop("plugins", {})
     if not isinstance(plugins_data, dict):
-        raise ValueError("plugins must be an object")
+        # Strict, unlike hooks/context: defaulting gives an empty `enabled`
+        # allowlist, which means every discovered plugin loads.
+        raise ValueError(
+            f"[plugins] should be a table, got {type(plugins_data).__name__}"
+        )
     plugins = PluginsConfig(
         paths=plugins_data.get("paths", []),
         enabled=plugins_data.get("enabled", []),
@@ -1545,6 +1604,118 @@ def _add_provider_to_doc(
             break
     else:
         providers.append(provider_table)
+
+
+def mcp_explicitly_disabled() -> bool:
+    """Whether a user layer or operator runtime defaults explicitly disable MCP."""
+    runtime_doc = _load_runtime_config_doc()
+    docs = [runtime_doc] if runtime_doc is not None else []
+    docs.extend(
+        _load_config_doc(str(path)) for path in get_user_config_paths() if path.exists()
+    )
+    return any(
+        isinstance(mcp := doc.get("mcp"), MutableMapping)
+        and mcp.get("enabled") is False
+        for doc in docs
+    )
+
+
+def add_mcp_server(server: dict[str, Any], *, enable: bool) -> Path:
+    """Append an ``[[mcp.servers]]`` entry to the user config.toml.
+
+    With ``enable``, also set ``[mcp] enabled = true``. Secrets do not belong in
+    ``server``; see `gptme.credentials.set_stored_mcp_secrets`.
+    """
+    _, local_path = get_user_config_paths()
+    with _config_write_lock(config_path), _config_write_lock(local_path):
+        doc = _load_config_doc()
+        if "mcp" not in doc:
+            doc["mcp"] = tomlkit.table()
+        mcp = doc["mcp"]
+        if not isinstance(mcp, MutableMapping):
+            raise ValueError("Cannot add MCP server: 'mcp' is not a table")
+        if enable:
+            mcp["enabled"] = True
+        servers = mcp.get("servers")
+        if servers is not None and not isinstance(servers, list):
+            raise ValueError("Cannot add MCP server: 'mcp.servers' is not a list")
+        if servers and any(s.get("name") == server["name"] for s in servers):
+            raise ValueError(f"A server named {server['name']!r} already exists")
+        if isinstance(servers, AoT) or (
+            not servers and not isinstance(mcp, InlineTable)
+        ):
+            if not isinstance(servers, AoT):
+                # replaces a missing key or an empty inline `servers = []`
+                mcp.pop("servers", None)
+                mcp["servers"] = tomlkit.aot()
+            table = tomlkit.table()
+            table.update(server)
+            cast("AoT", mcp["servers"]).append(table)
+        else:
+            inline = tomlkit.inline_table()
+            inline.update(server)
+            if servers is None:
+                mcp["servers"] = [inline]
+            else:
+                cast("list", servers).append(inline)
+        _back_up_before_reencoding(config_path)
+        # Save the controlling override first. If that fails there is no server
+        # entry; if the main save fails, restore the override while still locked.
+        local_before = None
+        if enable and local_path.exists():
+            local_doc = _load_config_doc(str(local_path))
+            local_mcp = local_doc.get("mcp")
+            if isinstance(local_mcp, MutableMapping) and "enabled" in local_mcp:
+                local_before = _read_config_text(str(local_path))
+                local_mcp["enabled"] = True
+                _back_up_before_reencoding(local_path)
+                _write_config_doc(local_path, local_doc)
+        try:
+            _write_config_doc(config_path, doc)
+        except BaseException:
+            if local_before is not None:
+                _write_config_text(local_path, local_before)
+            raise
+
+    from .core import reload_config
+
+    reload_config()
+    return Path(config_path)
+
+
+def remove_mcp_server(name: str) -> list[Path]:
+    """Remove ``name`` from config.toml and config.local.toml.
+
+    Returns the files changed. The operator-owned runtime layer is not touched.
+    """
+    changed: list[Path] = []
+    for path in get_user_config_paths():
+        if not path.exists():
+            continue
+        with _config_write_lock(path):
+            doc = _load_config_doc(str(path))
+            mcp = doc.get("mcp")
+            servers = mcp.get("servers") if isinstance(mcp, MutableMapping) else None
+            if not isinstance(servers, list):
+                continue
+            matches = [
+                i
+                for i, entry in enumerate(servers)
+                if isinstance(entry, dict) and entry.get("name") == name
+            ]
+            if not matches:
+                continue
+            for i in reversed(matches):
+                del servers[i]
+            _back_up_before_reencoding(str(path))
+            _write_config_doc(path, doc)
+            changed.append(path)
+
+    if changed:
+        from .core import reload_config
+
+        reload_config()
+    return changed
 
 
 def _merge_config_data(

@@ -1,5 +1,6 @@
 import { Settings, Search, ChevronRight, ChevronLeft } from 'lucide-react';
-import { NAV_ITEMS, type NavSection } from './navItems';
+import { getNavItems, type NavSection } from './navItems';
+import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { useNavigate, useLocation } from 'react-router-dom';
@@ -91,7 +92,8 @@ export const SidebarIcons: FC<Props> = ({ tasks }) => {
   const { data: providerHealthData } = useProviderHealth();
   const hasProviderError = allProvidersDown(providerHealthData);
 
-  const navItems = NAV_ITEMS;
+  const { hideAdminNav } = useEmbeddedContext();
+  const navItems = getNavItems({ hideAdmin: hideAdminNav });
 
   return (
     <div

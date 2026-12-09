@@ -7,7 +7,7 @@ import pytest
 from gptme.logmanager import Log
 from gptme.message import Message
 from gptme.tools import todo
-from gptme.tools.base import ToolUse
+from gptme.tools.base import ToolUse, get_tool_format, set_tool_format
 from gptme.tools.complete import (
     SessionCompleteException,
     auto_reply_hook,
@@ -431,7 +431,14 @@ def _make_stuck_manager(repeat: int, extra_user_nudges: int = 0):
 
     # Prepend any already-injected stuck nudges (simulate prior escalations)
     for _ in range(extra_user_nudges):
-        msgs.insert(0, Message("user", "<system>You appear stuck: …</system>"))
+        msgs.insert(
+            0,
+            Message(
+                "user",
+                "<system>You appear stuck: …</system>",
+                metadata={"harness_nudge": True},  # as stuck_detect_hook writes it
+            ),
+        )
 
     log = MagicMock()
     log.messages = msgs
@@ -489,6 +496,252 @@ class TestStuckDetectHook:
         manager = _make_stuck_manager(repeat=2)
         results = list(stuck_detect_hook(manager, interactive=False, prompt_queue=None))
         assert results == []
+
+    def test_changing_output_poll_is_not_stuck(self, monkeypatch):
+        """The same call returning different output each time is progress."""
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_ESCALATE_MAX", "1")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        msgs: list[Message] = []
+        for n in range(8):
+            msgs.append(Message("assistant", "```shell\nsleep 60; gh pr checks 1\n```"))
+            msgs.append(Message("system", f"{n} of 10 checks passed", call_id=f"c{n}"))
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = msgs
+        assert (
+            list(stuck_detect_hook(manager, interactive=False, prompt_queue=None)) == []
+        )
+
+    def test_poll_that_stops_changing_is_stuck(self, monkeypatch):
+        """Once the output stops changing, the identical repeats count again."""
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        msgs: list[Message] = []
+        for n in (1, 2, 3, 3, 3, 3):
+            msgs.append(Message("assistant", "```shell\nsleep 60; gh pr checks 1\n```"))
+            msgs.append(Message("system", f"{n} of 10 checks passed"))
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = msgs
+        results = list(stuck_detect_hook(manager, interactive=False, prompt_queue=None))
+        assert len(results) == 1
+        nudge = results[0]
+        assert isinstance(nudge, Message)
+        assert "repeated 4 times" in nudge.content
+
+    def test_hook_notices_between_turns_do_not_hide_the_loop(self, monkeypatch):
+        """Hook messages (token/time awareness) change every turn; the tool's own
+        result does not. Only the call's output may count as progress."""
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        msgs: list[Message] = []
+        for n in range(3):
+            msgs.append(Message("assistant", "```shell\npytest tests/test_x.py\n```"))
+            msgs.append(
+                Message("system", "1 failed, 3 passed", metadata={"tool_call": 0})
+            )
+            msgs.append(
+                Message(
+                    "system", f"Retained log estimate: {1000 + n} tokens", hide=True
+                )
+            )
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = msgs
+        results = list(stuck_detect_hook(manager, interactive=False, prompt_queue=None))
+        assert len(results) == 1
+
+    @pytest.mark.parametrize(
+        "timings",
+        [
+            ("0.53s", "0.61s", "1.2 s"),
+            ("3s", "12s", "4 s"),
+            ("12ms", "13.5ms", "14 ms"),
+            (
+                "2026-12-09T19:25:10Z",
+                "2026-12-09T19:26:11Z",
+                "2026-12-09T19:27:12Z",
+            ),
+            ("19:25:10", "19:26:11", "19:27:12"),
+        ],
+        ids=[
+            "decimal-seconds",
+            "integer-seconds",
+            "milliseconds",
+            "iso",
+            "clock",
+        ],
+    )
+    def test_changing_duration_is_not_progress(self, monkeypatch, timings):
+        """Each timing format varies independently in an otherwise identical run."""
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        msgs: list[Message] = []
+        for timing in timings:
+            msgs.append(Message("assistant", "```shell\npytest tests/test_x.py\n```"))
+            msgs.append(
+                Message(
+                    "system",
+                    f"FAILED test_x - 1 failed; timing: {timing}",
+                    metadata={"tool_call": 0},
+                )
+            )
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = msgs
+        results = list(stuck_detect_hook(manager, interactive=False, prompt_queue=None))
+        assert len(results) == 1
+
+    @pytest.mark.parametrize(
+        "outputs",
+        [
+            tuple(
+                f"--- FAIL: TestFoo ({n}.01s)\n"
+                f"    --- FAIL: TestFoo/bar (0.0{n}s)\n"
+                f"FAIL\texample.com/project\t0.0{n}5s\nFAIL"
+                for n in range(3)
+            ),
+            tuple(f"1 failed in 6{n}.12s (0:01:0{n})" for n in range(3)),
+            tuple(
+                f"ERROR: file not found: test_missing.py\nno tests ran in 0.0{n}s"
+                for n in range(3)
+            ),
+            tuple(
+                f"real\t0m0.0{n}s\nuser\t0m0.0{n}s\nsys\t0m0.0{n}s" for n in range(3)
+            ),
+        ],
+        ids=["go-test", "pytest-long-summary", "pytest-no-tests", "shell-time"],
+    )
+    def test_wrapped_timings_do_not_hide_a_loop(self, monkeypatch, outputs):
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = [
+            msg
+            for output in outputs
+            for msg in (
+                Message("assistant", "```shell\nrun-tests\n```"),
+                Message("system", output, metadata={"tool_call": 0}),
+            )
+        ]
+        assert (
+            len(list(stuck_detect_hook(manager, interactive=False, prompt_queue=None)))
+            == 1
+        )
+
+    @pytest.mark.parametrize(
+        "output",
+        [
+            "latest_processed: 2026-12-09T19:2{n}:10Z",
+            "2026-12-09T19:2{n}:10Z",
+            "[2026-12-09 19:20:1{n}] FAILED test_x",
+            "R  0:0{n}:12  1 node01",
+            "1:0{n}:03 python3 worker.py",
+            "Deployment starts in {n}0s",
+        ],
+    )
+    def test_advancing_timestamp_data_is_progress(self, monkeypatch, output):
+        """Watermarks and elapsed clocks are data, not execution timestamps."""
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = [
+            msg
+            for n in range(8)
+            for msg in (
+                Message("assistant", "```shell\nsleep 60; poll-status\n```"),
+                Message("system", output.format(n=n), metadata={"tool_call": 0}),
+            )
+        ]
+        assert (
+            list(stuck_detect_hook(manager, interactive=False, prompt_queue=None)) == []
+        )
+
+    @pytest.mark.parametrize("elapsed", ["{n}m12s", "{n}s", "{n}.5s"])
+    def test_ci_elapsed_column_is_progress(self, monkeypatch, elapsed):
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = [
+            msg
+            for n in range(8)
+            for msg in (
+                Message("assistant", "```shell\nsleep 60; gh run list --limit 1\n```"),
+                Message(
+                    "system",
+                    "in_progress\t\tCI\tmaster\tpush\t123\t"
+                    f"{elapsed.format(n=n)}\t2026-12-09T19:20:10Z",
+                    metadata={"tool_call": 0},
+                ),
+            )
+        ]
+        assert (
+            list(stuck_detect_hook(manager, interactive=False, prompt_queue=None)) == []
+        )
+
+    @pytest.mark.parametrize(
+        "filename",
+        [
+            "{n}s.txt",
+            "{n}ms.txt",
+            "{n}m0.532s.log",
+            "build-2026-12-09T19:2{n}:10Z.log",
+            "build-19:2{n}:10.log",
+            "[2026-12-09T19:2{n}:10Z.log",
+            "in {n}s.txt",
+            "timing: {n}ms.txt",
+            "real {n}s",
+            "user {n}s",
+            "sys {n}s",
+        ],
+    )
+    def test_changing_timing_like_filenames_are_progress(self, monkeypatch, filename):
+        """Timing normalization must not collapse distinct directory entries."""
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        msgs: list[Message] = []
+        for n in range(3):
+            msgs.append(Message("assistant", "```shell\nls\n```"))
+            msgs.append(
+                Message("system", filename.format(n=n), metadata={"tool_call": 0})
+            )
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = msgs
+        assert (
+            list(stuck_detect_hook(manager, interactive=False, prompt_queue=None)) == []
+        )
+
+    def test_multi_call_native_turn_digests_every_result(self, monkeypatch, request):
+        """A native turn with two calls: a change in either result is progress,
+        and a hook notice in between is ignored."""
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        previous = get_tool_format()
+        set_tool_format("tool")
+        request.addfinalizer(lambda: set_tool_format(previous))
+
+        def turns(second_results: list[str]) -> list[Message]:
+            msgs: list[Message] = []
+            for n, second in enumerate(second_results):
+                msgs.append(
+                    Message(
+                        "assistant",
+                        f'@shell(a{n}): {{"command": "ls"}}\n'
+                        f'@shell(b{n}): {{"command": "gh pr checks 1"}}',
+                    )
+                )
+                msgs.append(Message("system", "a.txt", call_id=f"a{n}"))
+                msgs.append(Message("system", f"elapsed {n}m", hide=True))
+                msgs.append(Message("system", second, call_id=f"b{n}"))
+            return msgs
+
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = turns(
+            ["1 of 3 passed", "2 of 3 passed", "3 of 3 passed"]
+        )
+        assert (
+            list(stuck_detect_hook(manager, interactive=False, prompt_queue=None)) == []
+        )
+        manager.log.messages = turns(["3 of 3 passed"] * 3)
+        results = list(stuck_detect_hook(manager, interactive=False, prompt_queue=None))
+        assert len(results) == 1
 
     def test_disabled_via_env_var(self, monkeypatch):
         """GPTME_STUCK_DETECT=0 disables the hook entirely."""

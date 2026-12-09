@@ -26,8 +26,10 @@ def test_get_prompt_full():
     # TODO: lower this significantly by selectively removing examples from the full prompt
     # Note: Ceiling bumped to 8250 to accommodate memory read+write tool instructions,
     # then to 8400 for the recall tool (dropped tool-result recall, #4225),
-    # then to 8450 for the memory tool's type and remember/skip guidance
-    assert 500 < len_tokens(combined_content, "gpt-4") < 8450 + user_config_size
+    # then to 8450 for the memory tool's type and remember/skip guidance,
+    # and to 9300 for feedback's report instructions and approval example
+    # (including the optional tools available in development installs)
+    assert 500 < len_tokens(combined_content, "gpt-4") < 9300 + user_config_size
 
 
 def test_get_prompt_short():
@@ -38,8 +40,9 @@ def test_get_prompt_short():
     # TODO: make the short prompt shorter
     # Note: prompt size grows with new tools/features; bump ceiling as needed
     # Ceiling bumped to 4550 for the todo tool's command parameter,
-    # then to 4600 for the memory tool's type and remember/skip guidance
-    assert 400 < len_tokens(combined_content, "gpt-4") < 4600 + user_config_size
+    # then to 4600 for the memory tool's type and remember/skip guidance,
+    # and to 5100 for feedback's report instructions and optional dev tools
+    assert 400 < len_tokens(combined_content, "gpt-4") < 5100 + user_config_size
 
 
 def test_get_prompt_custom():
@@ -868,7 +871,6 @@ def test_get_prompt_with_legacy_encoded_agent_file(
             f"ch:{_content_hash(valid_rules)}",
         }
         return
-    assert instructions[0].files == [legacy_agent, valid_agent]
     assert {str(legacy_agent.resolve()), str(valid_agent.resolve())} <= loaded
     expected_sources = {str(valid_agent.resolve()): _content_hash(valid_rules)}
     embedded = enrich_messages_with_context(instructions, workspace)[0]
@@ -877,15 +879,21 @@ def test_get_prompt_with_legacy_encoded_agent_file(
     try:
         legacy_rules = legacy_agent.read_text()
     except UnicodeDecodeError:
-        assert embedded.files == [legacy_agent]
+        # No reader can decode it, so it is embedded escaped at load instead
+        # of attached by path, and its hash is recorded (gptme#5811).
+        captured = legacy_agent.read_text(errors="backslashreplace")
+        assert instructions[0].files == [valid_agent]
+        assert embedded.files == []
+        assert captured in embedded.content
+        expected_hashes.add(f"ch:{_content_hash(captured)}")
+        expected_sources[str(legacy_agent.resolve())] = _content_hash(captured)
     else:
         # A locale that can decode the file should still embed and hash its text.
         assert embedded.files == []
         assert legacy_rules in embedded.content
         expected_hashes.add(f"ch:{_content_hash(legacy_rules)}")
         expected_sources[str(legacy_agent.resolve())] = _content_hash(legacy_rules)
-    # Server mode rebuilds the loaded set from this metadata (gptme#5657);
-    # only files decodable in the current locale have a hash to record.
+    # Server mode rebuilds the loaded set from this metadata (gptme#5657).
     assert instructions[0].metadata is not None
     assert (
         instructions[0].metadata.get("startup_agent_instructions") == expected_sources
