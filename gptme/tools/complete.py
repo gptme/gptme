@@ -1289,7 +1289,7 @@ def _episode_turn_keys(episode: "list[Message]") -> list[tuple | None]:
 _VOLATILE_RE = re.compile(
     r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
     r"|\b\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\b"
-    r"|\b\d+\.\d+\s?s\b"
+    r"|\b(?:\d+m)?\d+(?:\.\d+)?\s?s\b"
     r"|\b\d+(?:\.\d+)?\s?ms\b"
 )
 

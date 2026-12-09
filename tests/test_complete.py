@@ -549,17 +549,40 @@ class TestStuckDetectHook:
         results = list(stuck_detect_hook(manager, interactive=False, prompt_queue=None))
         assert len(results) == 1
 
-    def test_changing_duration_is_not_progress(self, monkeypatch):
-        """'1 failed in 0.53s' then '... 0.61s' is the same failing run."""
+    @pytest.mark.parametrize(
+        "timings",
+        [
+            ("0.53s", "0.61s", "1.2 s"),
+            ("3s", "12s", "4 s"),
+            ("real\t0m0.532s", "real\t0m0.610s", "real\t1m2.345s"),
+            ("12ms", "13.5ms", "14 ms"),
+            (
+                "2026-12-09T19:25:10Z",
+                "2026-12-09T19:26:11Z",
+                "2026-12-09T19:27:12Z",
+            ),
+            ("19:25:10", "19:26:11", "19:27:12"),
+        ],
+        ids=[
+            "decimal-seconds",
+            "integer-seconds",
+            "shell-time",
+            "milliseconds",
+            "iso",
+            "clock",
+        ],
+    )
+    def test_changing_duration_is_not_progress(self, monkeypatch, timings):
+        """Each timing format varies independently in an otherwise identical run."""
         monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
         monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
         msgs: list[Message] = []
-        for dur in ("0.53s", "0.61s", "1.2 s"):
+        for timing in timings:
             msgs.append(Message("assistant", "```shell\npytest tests/test_x.py\n```"))
             msgs.append(
                 Message(
                     "system",
-                    f"FAILED test_x - 1 failed in {dur} at 2026-12-09T19:2{len(dur)}:10Z",
+                    f"FAILED test_x - 1 failed; timing: {timing}",
                     metadata={"tool_call": 0},
                 )
             )
