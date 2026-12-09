@@ -96,6 +96,68 @@ def test_separate_requests_keep_completed_cd(
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("target", ["/", ".."])
+def test_cd_out_of_workspace_keeps_sandbox_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """A carried ``cd /`` or ``cd ..`` moves the cwd but never widens the sandbox root."""
+    root = tmp_path / "workspace"
+    root.mkdir()
+    conversation = "cwd-handoff-escape-test"
+    session = SessionManager.create_session(conversation)
+    config = ChatConfig(model="mock/model", workspace=root)
+    manager = MagicMock()
+    manager.workspace = root
+    manager.log.messages = []
+    manager.master_log.messages = []
+    manager.current_branch = "main"
+    shells = []
+    seen = []
+
+    def execute(self: ToolUse, **kwargs: object) -> list:
+        seen.append((current_workspace(), get_sandbox_root()))
+        if self.content == "cd":
+            shell = get_shell()
+            shells.append(shell)
+            status, _, error = shell.run("cd -- " + shlex.quote(target))
+            assert status == 0, error
+        return []
+
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+    monkeypatch.setattr(
+        session_step, "prepare_execution_environment", lambda **kw: None
+    )
+    monkeypatch.setattr(session_step.LogManager, "load", lambda *a, **kw: manager)
+    monkeypatch.setattr(session_step, "_append_and_notify", lambda *a, **kw: None)
+    monkeypatch.setattr(session_step, "_start_step_thread", lambda *a, **kw: True)
+    monkeypatch.setattr(ToolUse, "execute", execute)
+    monkeypatch.setattr("gptme.server.session_models.trigger_hook", lambda *a, **kw: [])
+    try:
+        for name in ("cd", "next"):
+            session.pending_tools[name] = ToolExecution(
+                name, ToolUse("shell", [], name)
+            )
+            thread = contextvars.Context().run(
+                session_step.start_tool_execution,
+                conversation,
+                session,
+                name,
+                None,
+                "mock/model",
+                config,
+            )
+            thread.join(timeout=10)
+            assert not thread.is_alive()
+        expected_cwd = Path(target) if target == "/" else root.parent
+        assert seen == [(root, root), (expected_cwd.resolve(), root)]
+    finally:
+        for shell in shells:
+            shell.close()
+        SessionManager.remove_session(session.id)
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize("serial", [False, True])
 def test_nonzero_shell_keeps_completed_cwd_for_later_save(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, serial: bool
