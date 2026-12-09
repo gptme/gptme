@@ -122,7 +122,11 @@ def _apply_model_filters(
     filtered_models = []
     # Curate ordinary gateway choices without changing the upstream catalog used
     # to resolve explicit/saved IDs. Plugin and custom catalogs remain user-owned.
-    current_minimax = ("minimax/minimax-m3.1-flash:free", "minimax/minimax-m3")
+    current_minimax = (
+        "minimax/minimax-m3.1-flash:free",
+        "minimax/minimax-m4",
+        "minimax/minimax-m3",
+    )
     for model in models:
         if not include_deprecated and (
             model.deprecated
