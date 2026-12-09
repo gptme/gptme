@@ -773,7 +773,8 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     tui = _parse_tui_config(config.pop("tui", {}))
     hooks_data = config.pop("hooks", {})
     if not isinstance(hooks_data, dict):
-        raise ValueError("hooks must be an object")
+        logger.warning(f"[hooks] should be a table, got {type(hooks_data).__name__}")
+        hooks_data = {}
     scripts_data = hooks_data.pop("scripts", [])
     if not isinstance(scripts_data, list):
         raise ValueError("hooks.scripts must be a list")
@@ -862,13 +863,19 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
 
     context_data = config.pop("context", {})
     if not isinstance(context_data, dict):
-        raise ValueError("context must be an object")
+        logger.warning(
+            f"[context] should be a table, got {type(context_data).__name__}"
+        )
+        context_data = {}
     context = ContextConfig.from_dict(context_data)
 
     # Parse [plugins] section (search paths + enabled allowlist)
     plugins_data = config.pop("plugins", {})
     if not isinstance(plugins_data, dict):
-        raise ValueError("plugins must be an object")
+        logger.warning(
+            f"[plugins] should be a table, got {type(plugins_data).__name__}"
+        )
+        plugins_data = {}
     plugins = PluginsConfig(
         paths=plugins_data.get("paths", []),
         enabled=plugins_data.get("enabled", []),
