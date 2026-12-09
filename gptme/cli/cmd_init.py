@@ -18,6 +18,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 
 import click
@@ -211,6 +212,34 @@ def _create_directory(path: Path, *, target: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
+def _write_file_atomic(path: Path, content: str, *, newline: str | None = None) -> None:
+    """Replace ``path`` with ``content`` without ever leaving it truncated.
+
+    The contents are staged in a temporary file beside the destination, flushed
+    to disk, and then renamed over it. An interrupt or crash before the rename
+    leaves any previous file intact.
+    """
+    try:
+        mode: int | None = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = None
+    staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with staged.open("w", encoding="utf-8", newline=newline) as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        if mode is not None and hasattr(os, "chmod"):
+            os.chmod(staged, mode)
+        os.replace(staged, path)
+    except BaseException:
+        try:
+            staged.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+
+
 def _create_file(path: Path, content: str, *, target: Path) -> None:
     """Create a file with given content."""
     _create_directory(path.parent, target=target)
@@ -221,7 +250,7 @@ def _create_file(path: Path, content: str, *, target: Path) -> None:
         path.unlink()
     elif path.exists():
         logger.warning("Overwriting existing file: %s", path)
-    path.write_text(content, encoding="utf-8")
+    _write_file_atomic(path, content)
     click.echo(f"  Created {path.relative_to(target)}")
 
 
@@ -506,7 +535,8 @@ def _scaffold_from_template(
     # Apply user-supplied name/description to standard template files
     toml_path = target / "gptme.toml"
     if "gptme.toml" in personalize and not toml_path.is_symlink():
-        content = toml_path.read_text()
+        with toml_path.open(encoding="utf-8", newline="") as f:
+            content = f.read()
         content = re.sub(
             r'^(name\s*=\s*)"[^"]*"',
             lambda m: m.group(1) + _toml_string(name),
@@ -514,15 +544,16 @@ def _scaffold_from_template(
             count=1,
             flags=re.MULTILINE,
         )
-        toml_path.write_text(content)
+        _write_file_atomic(toml_path, content, newline="")
 
     for md_path in (target / "README.md", target / "AGENTS.md"):
         if md_path.name in personalize and not md_path.is_symlink():
-            content = md_path.read_text()
-            lines = content.split("\n")
-            if lines and lines[0].startswith("# "):
-                lines[0] = f"# {name}"
-                md_path.write_text("\n".join(lines))
+            with md_path.open(encoding="utf-8", newline="") as f:
+                content = f.read()
+            first_line, sep, rest = content.partition("\n")
+            if first_line.startswith("# "):
+                ending = "\r" if sep and first_line.endswith("\r") else ""
+                _write_file_atomic(md_path, f"# {name}{ending}{sep}{rest}", newline="")
 
     click.echo(f"  Created from template {template_repo}")
     return target
