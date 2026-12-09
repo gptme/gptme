@@ -144,6 +144,10 @@ class GPTMe(Agent):
             workspace=self.workspace_dir,
             prompt=self.system_prompt or "full",  # this only replaces the base prompt
             interactive=False,  # eval agents run non-interactively
+            # Same model-dependent prompt as production (e.g. reasoning models
+            # skip tool examples in native format); the Docker path gets it
+            # from `gptme --model`.
+            model=self.model,
             context_mode="selective",  # skip workspace files/context_cmd in evals
             include_user_context=self.include_user_context,
         )
