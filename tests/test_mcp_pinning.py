@@ -206,7 +206,52 @@ def test_unverified_sources_warn(server):
     [
         S("uv", "--quiet", "tool", "run", "pkg"),
         S("pipx", "--verbose", "run", "pkg"),
+        S("uv", "--directory", "run", "tool", "run", "pkg"),
+        S("uv", "--unknown", "run", "server.py"),
+        S("npm", "--prefix", "run", "exec", "pkg"),
+        S("bun", "--cwd=", "run", "index.ts"),
     ],
 )
 def test_unsupported_global_launcher_options_warn(server):
     assert unpinned_reason(server)
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        S("uv", "run", "server.py"),
+        S("uv", "--directory", "/abs/project", "run", "weather.py"),
+        S("uv", "--quiet", "--directory=/abs/project", "run", "server.py"),
+        S("npm", "run", "start"),
+        S("npm", "--prefix", "/abs/project", "run", "start"),
+        S("pnpm", "run", "start"),
+        S("yarn", "run", "start"),
+        S("bun", "run", "index.ts"),
+        S("bun", "--cwd=/abs/project", "run", "index.ts"),
+    ],
+)
+def test_local_project_runs_are_out_of_scope(server, monkeypatch):
+    from gptme.cli.doctor import CheckStatus, _check_mcp_stdio_server
+
+    assert unpinned_reason(server) is None
+    monkeypatch.setattr("shutil.which", lambda c: "/usr/bin/" + c)
+    (result,) = _check_mcp_stdio_server(server)
+    assert result.status == CheckStatus.OK
+
+
+@pytest.mark.parametrize(
+    ("spec", "warning"),
+    [
+        ("alias@npm:@scope/pkg@1.2.3", False),
+        ("alias@npm:pkg@1.2.3", False),
+        ("@scope/alias@npm:@scope/pkg@1.2.3", False),
+        ("alias@npm:@scope/pkg@latest", True),
+        ("alias@npm:@scope/pkg@^1.2.3", True),
+        ("alias@npm:@scope/pkg", True),
+    ],
+)
+def test_npm_alias_checks_registry_target(spec, warning):
+    reason = unpinned_reason(S("npx", "-y", spec))
+    assert bool(reason) is warning
+    if reason:
+        assert "Git" not in reason

@@ -143,6 +143,14 @@ def _local(spec: str) -> bool:
 
 
 def _npm_reason(spec: str) -> str | None:
+    # Aliases select a registry target, not a GitHub shorthand containing '/'.
+    alias = re.fullmatch(
+        r"(?:@[\w.-]+/)?[\w.-]+@npm:((?:@[\w.-]+/)?[\w.-]+(?:@[^@/]+)?)", spec
+    )
+    if "@npm:" in spec:
+        if not alias:
+            return _UNSUPPORTED
+        spec = alias[1]
     if _local(spec):
         return _LOCAL
     if spec.startswith(("git+", "git:", "github:", "git@")) or (
@@ -258,6 +266,39 @@ def _docker_reason(args: Sequence[str]) -> str | None:
     )
 
 
+def _local_project_run(cmd: str, args: Sequence[str]) -> bool:
+    """Recognize project-run subcommands without searching server arguments.
+
+    Skip only known global options. Unknown syntax remains unverified, and a
+    value named 'run' must never be mistaken for the actual subcommand.
+    """
+    value_flags = {
+        "uv": {"--directory", "--project", "--config-file", "--cache-dir"},
+        "npm": {"--prefix", "--userconfig", "--cache", "--registry"},
+        "pnpm": {"--dir", "-C"},
+        "yarn": {"--cwd"},
+        "bun": {"--cwd"},
+    }
+    if cmd not in value_flags:
+        return False
+    switches = {"--quiet", "-q", "--verbose", "-v", "--offline"}
+    i = 0
+    while i < len(args):
+        flag, equal, value = args[i].partition("=")
+        if flag in value_flags[cmd]:
+            if not equal:
+                i += 1
+                if i >= len(args):
+                    return False
+                value = args[i]
+            if not value:
+                return False
+        elif flag not in switches or equal:
+            return args[i] == "run"
+        i += 1
+    return False
+
+
 def unpinned_reason(server: MCPServerConfig) -> str | None:
     """Return a credential-safe warning, or None for supported pins/non-launchers.
 
@@ -268,6 +309,8 @@ def unpinned_reason(server: MCPServerConfig) -> str | None:
         return None
     cmd = re.sub(r"\.(exe|cmd|bat)$", "", os.path.basename(server.command).lower())
     args = server.args
+    if _local_project_run(cmd, args):
+        return None
     if cmd == "npx":
         return _package_reason(
             args, _npm_reason, _NPX_VALUES, _NPX_SWITCHES, {"-p", "--package"}

@@ -502,8 +502,11 @@ numeric tags). The check is offline and best-effort: only known options before
 the server command are parsed; server arguments are not launcher options.
 Other recognized launcher syntax gets a warning that the launch cannot be
 verified. Local package inputs and requirements files are not verified either.
-Ordinary local binaries, ``python -m``, and HTTP servers are out of scope and are
-not checked.
+Ordinary local binaries, ``python -m``, HTTP servers, and recognized local-project
+``run`` commands (``uv run``, ``npm run``, ``pnpm run``, ``yarn run``, ``bun run``)
+are out of scope and are not checked. Project dependencies, lockfiles, inline
+script metadata and additional ``uv run --with`` requirements are not inspected;
+no warning for these commands does not establish that their dependencies are pinned.
 
 ``gptme-util mcp add`` pins registry packages to the version the registry declares.
 The examples elsewhere on this page use the same ``<version>`` placeholders; pin
