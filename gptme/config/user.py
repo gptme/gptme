@@ -267,8 +267,13 @@ def _default_config_path() -> str:
     process run with its own config directory, e.g. a dev server that must not
     load the user's personal prompt files.
     """
-    base = os.environ.get("XDG_CONFIG_HOME") or "~/.config"
-    return os.path.join(os.path.expanduser(base), "gptme", "config.toml")
+    # An empty, padded or relative XDG_CONFIG_HOME is invalid per the XDG spec;
+    # using it as-is would put the user config under the current directory.
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg).expanduser() if xdg else None
+    if base is None or not base.is_absolute():
+        base = Path.home() / ".config"
+    return str(base / "gptme" / "config.toml")
 
 
 # Define the path to the config file
