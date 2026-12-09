@@ -469,6 +469,32 @@ class TestStuckDetectHook:
         with pytest.raises(SessionCompleteException):
             list(stuck_detect_hook(manager, interactive=False, prompt_queue=None))
 
+    def test_warning_logger_compatibility(self, monkeypatch, caplog):
+        """Nudge and exit warnings retain the historical logger and RCA fields."""
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_ESCALATE_MAX", "1")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        caplog.set_level("ERROR")
+        caplog.set_level("WARNING", logger="gptme.tools.complete")
+
+        manager = _make_stuck_manager(repeat=3)
+        list(stuck_detect_hook(manager, interactive=False))
+        assert len(caplog.records) == 1
+        nudge = caplog.records[0]
+        assert nudge.name == "gptme.tools.complete"
+        assert nudge.getMessage().startswith("Stuck detected:")
+        assert nudge.tool == "shell"
+        assert nudge.classification == "unknown"
+        assert nudge.evidence == ""
+
+        caplog.clear()
+        manager = _make_stuck_manager(repeat=3, extra_user_nudges=1)
+        with pytest.raises(SessionCompleteException):
+            list(stuck_detect_hook(manager, interactive=False))
+        assert len(caplog.records) == 1
+        assert caplog.records[0].name == "gptme.tools.complete"
+        assert caplog.records[0].getMessage().startswith("Stuck loop not broken")
+
     def test_interactive_nudges_when_stuck(self, monkeypatch):
         """In interactive mode (e.g. web sessions), nudge is still injected when stuck."""
         monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")

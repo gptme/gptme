@@ -24,7 +24,8 @@ from .base import ToolUse
 if TYPE_CHECKING:
     from ..logmanager import LogManager
 
-logger = logging.getLogger(__name__)
+# Preserve logging filters and consumers from before the module extraction.
+logger = logging.getLogger("gptme.tools.complete")
 
 # Marker text of the stuck-loop nudge; see ``stuck_detect_hook``.
 STUCK_MARKER = "appear stuck"
