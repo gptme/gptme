@@ -217,6 +217,15 @@ def test_dash_named_link_as_option_value(secret_tree: Path, command: str) -> Non
     assert _find_secret_path_in_cmd(command) == "-notes"
 
 
+@pytest.mark.parametrize("command", ["xargs -a-notes=backup", "xargs -ra-notes=backup"])
+def test_attached_option_filename_containing_equals(
+    secret_tree: Path, command: str
+) -> None:
+    """The ``--key=value`` split must not hide an attached name containing '='."""
+    (secret_tree / "-notes=backup").symlink_to(".env")
+    assert _find_secret_path_in_cmd(command) == "-notes=backup"
+
+
 @pytest.mark.parametrize("quote", ["'", '"'])
 @pytest.mark.parametrize("fallback", [False, True])
 def test_attached_option_preserves_literal_quote(

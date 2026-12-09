@@ -419,7 +419,9 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
             # Each dash after the leading alphanumerics starts a candidate;
             # `-la` has none, so it never becomes an unrelated file name `a`.
             # Consecutive switches (`-ab-c`) still check `-c`: fail closed.
-            elif not is_operand and (cluster := _SHORT_CLUSTER.match(operand)):
+            # Checked even after the '=' split above: the file name itself can
+            # contain '=' (`xargs -ra-notes=backup`).
+            if not is_operand and (cluster := _SHORT_CLUSTER.match(operand)):
                 linked = cluster.group(1)
                 if _links_to_secret(linked, workspace):
                     return linked
