@@ -222,14 +222,20 @@ def _input_for(kind: str, spec: dict[str, Any], plan: ConnectorPlan) -> None:
         return match.group(0) if default is None else str(default)
 
     template = _PLACEHOLDER.sub(fill_default, template)
-    if kind == "headers":
-        # Published values and template literals bypass SecretInput.resolve,
-        # but must meet the same checks before they can reach config.toml.
-        SecretInput(kind, name, template, {})._checked(template)
-    variables = list(dict.fromkeys(_PLACEHOLDER.findall(template)))
     required = bool(spec.get("isRequired")) or any(
         definition(v).get("isRequired") for v in definitions
     )
+    if kind == "headers":
+        # Published values and template literals bypass SecretInput.resolve,
+        # but must meet the same checks before they can reach config.toml.
+        try:
+            SecretInput(kind, name, template, {})._checked(template)
+        except ConnectorError:
+            if required:
+                raise
+            # Match discovery: an unusable optional value can be omitted.
+            return
+    variables = list(dict.fromkeys(_PLACEHOLDER.findall(template)))
     secret = spec.get("isSecret")
     if template.strip() and not variables:
         getattr(plan, kind)[name] = template

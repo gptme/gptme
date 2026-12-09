@@ -1593,8 +1593,13 @@ def test_remote_whole_host_and_port_defaults_are_preserved(
 @pytest.mark.parametrize(
     "header",
     [
-        {"name": "X-Split", "value": "a\r\nX-Injected: 1", "isSecret": False},
-        {"name": "X-Split", "default": "a\x00", "isSecret": False},
+        {
+            "name": "X-Split",
+            "value": "a\r\nX-Injected: 1",
+            "isSecret": False,
+            "isRequired": True,
+        },
+        {"name": "X-Split", "default": "a\x00", "isRequired": True},
         {"name": "X-Bad\nName", "value": "fine", "isSecret": False},
         {"name": "X-Bad\x7fName", "isRequired": True},
         {"name": "X Bad", "value": "fine", "isSecret": False},
@@ -1604,7 +1609,9 @@ def test_remote_whole_host_and_port_defaults_are_preserved(
         {
             "name": "X-Key",
             "value": "{key}",
-            "variables": {"key": {"default": "bad\x00", "isSecret": False}},
+            "variables": {
+                "key": {"default": "bad\x00", "isSecret": False, "isRequired": True}
+            },
         },
     ],
 )
@@ -1629,6 +1636,36 @@ def test_registry_connector_rejects_invalid_headers(
         plan_from_registry(info, "headers", lambda _: pytest.fail("unexpected prompt"))
     assert "X-Injected" not in str(exc.value)
     assert "prefix" not in str(exc.value)
+
+
+@pytest.mark.parametrize("value", ["zürich", "a\x00", "a\r\nX-Injected: 1"])
+@pytest.mark.parametrize("secret", [False, True])
+def test_registry_connector_skips_invalid_optional_header_values(
+    value: str, secret: bool
+) -> None:
+    from gptme.mcp.connectors import plan_from_registry
+    from gptme.mcp.registry import _remote_headers
+
+    remote: dict[str, Any] = {
+        "type": "streamable-http",
+        "url": "https://example.com/mcp",
+        "headers": [
+            {"name": "X-Region", "value": value, "isSecret": secret},
+            {"name": "X-Static", "value": "ok", "isSecret": False},
+        ],
+    }
+    info = MCPServerInfo(
+        name="io.example/headers",
+        description="",
+        url=remote["url"],
+        transport=remote["type"],
+        raw={"remotes": [remote]},
+    )
+    plan = plan_from_registry(
+        info, "headers", lambda _: pytest.fail("unexpected prompt")
+    )
+    assert plan.headers == _remote_headers(remote)[0] == {"X-Static": "ok"}
+    assert plan.inputs == []
 
 
 def test_remote_host_default_that_is_not_a_dns_label_is_asked_for():
