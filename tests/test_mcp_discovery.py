@@ -1004,10 +1004,14 @@ def test_registry_remote_details_copyable_header_toml() -> None:
         description="Registry server",
         url="https://example.test/mcp",
         headers=headers,
+        public_headers={"x.example", "authorization"},
     )
 
     snippet = format_server_details(server).split("```toml\n")[1].split("```")[0]
-    assert tomllib.loads(snippet)["mcp"]["servers"][0]["headers"] == headers
+    assert tomllib.loads(snippet)["mcp"]["servers"][0]["headers"] == {
+        "X.Example": 'a "quoted" value',
+        "Authorization": "***",
+    }
 
 
 def test_load_override_switches_saved_transport() -> None:
