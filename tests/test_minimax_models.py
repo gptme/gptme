@@ -363,9 +363,10 @@ def test_server_preserves_explicit_saved_choices(
     assert response.status_code == 200
     data = response.get_json()
     ids = [model["id"] for model in data["models"]]
-    assert ids[:3] == [
+    assert ids[:4] == [
         f"openrouter/{FLASH}",
         "openrouter/other/model",
+        f"openrouter/{M4}",
         f"openrouter/{M3}",
     ]
     assert (legacy_id in ids) == (saved_as is not None)
