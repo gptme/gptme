@@ -11,6 +11,7 @@
 
 import importlib
 import os
+import stat
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -219,8 +220,8 @@ def test_template_refuses_to_replace_existing_directory(
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO")
-def test_template_replaces_fifo_before_copying(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_template_replaces_fifo_without_opening_it(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     src, dst = tmp_path / "template", tmp_path / "proj"
     src.mkdir()
@@ -228,15 +229,53 @@ def test_template_replaces_fifo_before_copying(
     (src / "README.md").write_text("template\n")
     os.mkfifo(dst / "README.md")
     real_copy = cmd_init.shutil.copy2
+    copied_to = []
 
     def checked_copy(source, destination, **kwargs):
-        # Fail before opening a FIFO, which would otherwise block the test.
-        assert not destination.exists(), "destination FIFO was not removed"
+        # Copying onto the FIFO would block; it must be replaced atomically.
+        assert Path(destination) != dst / "README.md"
+        copied_to.append(Path(destination))
         return real_copy(source, destination, **kwargs)
 
     monkeypatch.setattr(cmd_init.shutil, "copy2", checked_copy)
     cmd_init._copy_template_tree(src, dst)
+    assert copied_to
     assert (dst / "README.md").read_text() == "template\n"
+    assert not stat.S_ISFIFO((dst / "README.md").lstat().st_mode)
+
+
+@pytest.mark.parametrize("existing", ["file", "symlink"])
+def test_template_copy_failure_keeps_original(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, existing: str
+) -> None:
+    src, dst = tmp_path / "template", tmp_path / "proj"
+    src.mkdir()
+    dst.mkdir()
+    (src / "gptme.toml").write_text("template\n")
+    victim = dst / "gptme.toml"
+    original = "USER ORIGINAL\n"
+    outside = tmp_path / "outside.toml"
+    outside.write_text(original)
+    if existing == "symlink":
+        try:
+            victim.symlink_to(outside)
+        except OSError as exc:
+            pytest.skip(f"Symlinks unavailable: {exc}")
+    else:
+        victim.write_text(original)
+
+    def fail_copy(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cmd_init.shutil, "copy2", fail_copy)
+    with pytest.raises(OSError, match="disk full"):
+        cmd_init._copy_template_tree(src, dst)
+
+    assert victim.exists()
+    assert victim.read_text() == original
+    assert outside.read_text() == original
+    # No partial temporary copies were left behind.
+    assert sorted(p.name for p in dst.iterdir()) == ["gptme.toml"]
 
 
 def test_template_fixture_ignores_global_commit_signing(
