@@ -51,6 +51,8 @@ jobs:
       api-related: ${{ steps.filter.outputs.api-related }}
       # Dependency or interpreter setup changed (gates the Python 3.15 job on PRs)
       deps: ${{ steps.filter.outputs.deps }}
+      # Server/shell code changed (runs their slow tests on the PR itself)
+      server-shell: ${{ steps.filter.outputs.server-shell }}
     steps:
     - uses: actions/checkout@v7
       if: github.event_name == 'pull_request'
@@ -94,6 +96,13 @@ jobs:
             - 'pyproject.toml'
             - 'Makefile'
             - '.github/workflows/test.yml'
+          # Slow server/shell tests otherwise first run in the merge queue
+          # (gptme/gptme#5837: #5785 broke three there).
+          server-shell:
+            - 'gptme/server/**'
+            - 'gptme/tools/shell.py'
+            - 'tests/test_server*.py'
+            - 'tests/test_shell*.py'
 
   # Core tests: no API keys needed, runs all tests except requires_api/eval
   # Also includes slow tests (browser, MCP, integration, etc.) since they don't need API
@@ -157,6 +166,18 @@ jobs:
         # Warn-only: list unmarked tests over 2s so new ones get marked slow.
         GPTME_UNMARKED_SLOW_SECONDS: '2'
       run: make test ${{ github.event_name != 'pull_request' && 'SLOW=true' || '' }}
+
+    # PRs skip slow tests above; run the server/shell ones when those paths
+    # change so a break shows up on the PR, not in the merge queue.
+    - name: Run slow server/shell tests (PRs touching them)
+      if: github.event_name == 'pull_request' && needs.changes.outputs.server-shell == 'true'
+      env:
+        TERM: xterm
+        MODEL: local/test
+      run: >-
+        uv run pytest tests/test_server*.py tests/test_shell*.py
+        -v --no-cov -n 4 -m "slow and not eval and not perf"
+        --timeout 60 --retries 2 --retry-delay 5
 
     - name: Run performance tests serially
       env:
