@@ -592,6 +592,54 @@ class TestStuckDetectHook:
         assert len(results) == 1
 
     @pytest.mark.parametrize(
+        "outputs",
+        [
+            tuple(f"--- FAIL: TestFoo ({n}.01s)" for n in range(3)),
+            tuple(f"1 failed in 6{n}.12s (0:01:0{n})" for n in range(3)),
+            tuple(f"[2026-12-09 19:20:1{n}] FAILED test_x" for n in range(3)),
+        ],
+        ids=["go-test", "pytest-long-summary", "bracketed-log"],
+    )
+    def test_wrapped_timings_do_not_hide_a_loop(self, monkeypatch, outputs):
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = [
+            msg
+            for output in outputs
+            for msg in (
+                Message("assistant", "```shell\nrun-tests\n```"),
+                Message("system", output, metadata={"tool_call": 0}),
+            )
+        ]
+        assert (
+            len(list(stuck_detect_hook(manager, interactive=False, prompt_queue=None)))
+            == 1
+        )
+
+    @pytest.mark.parametrize("elapsed", ["{n}m12s", "{n}s", "{n}.5s"])
+    def test_ci_elapsed_column_is_progress(self, monkeypatch, elapsed):
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = [
+            msg
+            for n in range(8)
+            for msg in (
+                Message("assistant", "```shell\nsleep 60; gh run list --limit 1\n```"),
+                Message(
+                    "system",
+                    "in_progress\t\tCI\tmaster\tpush\t123\t"
+                    f"{elapsed.format(n=n)}\t2026-12-09T19:20:10Z",
+                    metadata={"tool_call": 0},
+                ),
+            )
+        ]
+        assert (
+            list(stuck_detect_hook(manager, interactive=False, prompt_queue=None)) == []
+        )
+
+    @pytest.mark.parametrize(
         "filename",
         [
             "{n}s.txt",
@@ -599,6 +647,9 @@ class TestStuckDetectHook:
             "{n}m0.532s.log",
             "build-2026-12-09T19:2{n}:10Z.log",
             "build-19:2{n}:10.log",
+            "[2026-12-09T19:2{n}:10Z.log",
+            "in {n}s.txt",
+            "timing: {n}ms.txt",
         ],
     )
     def test_changing_timing_like_filenames_are_progress(self, monkeypatch, filename):

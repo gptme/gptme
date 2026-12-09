@@ -1278,7 +1278,13 @@ def _episode_turn_keys(episode: "list[Message]") -> list[tuple | None]:
         # change every turn and would hide a rerun-the-same-failing-test loop.
         # Logs without call provenance (older sessions) digest the whole window.
         owned = [m for m in window if _is_call_output(m)] or window
-        results = [_VOLATILE_RE.sub("<t>", m.content or "") for m in owned]
+        results = [
+            _VOLATILE_RE.sub(
+                "<t>",
+                _DURATION_RE.sub(lambda m: m[1] + "<t>", m.content or ""),
+            )
+            for m in owned
+        ]
         digest = hashlib.sha256("\x00".join(results).encode()).hexdigest()
         keys[i] = (fp, digest)
     return keys
@@ -1288,11 +1294,18 @@ def _episode_turn_keys(episode: "list[Message]") -> list[tuple | None]:
 # "2026-12-09T19:20:10Z", "19:20:10") differ between otherwise identical runs.
 # Timings must be standalone fields, not parts of paths such as "1s.txt".
 _VOLATILE_RE = re.compile(
-    r"(?<!\S)(?:"
+    r"(?<![^\s(\[])(?:"
     r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
     r"|\d{1,2}:\d{2}:\d{2}(?:\.\d+)?"
-    r"|(?:\d+m)?\d+(?:\.\d+)?\s?(?:ms|s)"
-    r")(?=$|[\s,;)])"
+    r")(?=$|[\s,;)\]])"
+)
+# Only identifiable run timings are volatile. An unlabelled elapsed-time column
+# (e.g. gh run list's 3m12s) is evidence that a running job is still progressing.
+_DURATION_RE = re.compile(
+    r"((?<!\S)(?:in |timing: |(?:real|user|sys)[ \t]+)"
+    r"|^--- (?:FAIL|PASS|SKIP): [^\n]+ \()"
+    r"(?:\d+m)?\d+(?:\.\d+)?[ \t]?(?:ms|s)(?=$|[\s,;)])",
+    re.MULTILINE,
 )
 
 
