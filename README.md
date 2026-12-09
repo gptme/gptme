@@ -426,7 +426,8 @@ This stack is simple and composable: selectors improve work choice, lessons stee
   - Fastest no-credit-card path: start `gptme`, choose **OpenRouter** in the
     startup provider setup (browser OAuth), then run
     `gptme "hello" -m openrouter/openrouter/free`. On an existing setup, use
-    `/account setup openrouter` inside a session. See
+    `/account setup openrouter` inside a session. Sign-in saves a paid
+    default model, so keep the `-m` flag (or set `[models].default`). See
     [Getting Started][docs-getting-started].
   - Subscriptions work too: sign in with your ChatGPT Plus/Pro or SuperGrok plan
     via `gptme-auth openai-subscription` or `gptme-auth grok-subscription`,
