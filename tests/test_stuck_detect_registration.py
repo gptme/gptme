@@ -253,6 +253,46 @@ def test_autonomous_cli_loop_exits_after_escalations(monkeypatch, tmp_path):
     assert seen["steps"] == 5  # ended by the escalation, not by the fake model
 
 
+def test_autonomous_stuck_exit_preserves_chained_prompts(monkeypatch, tmp_path):
+    """A stuck STEP_PRE ends this prompt, not the remaining queued intent."""
+    _session(monkeypatch, ["shell", "complete"], interactive=False)
+    chat = sys.modules.get("gptme.chat") or __import__("importlib").import_module(
+        "gptme.chat"
+    )
+    first = Message("user", "list the files")
+    second = Message("user", "then explain the result")
+    manager = LogManager([], logdir=tmp_path, lock=False)
+    seen = {"first_steps": 0, "second_steps": 0}
+
+    def fake_step(log, *args, **kwargs):
+        if any(m.role == "user" and m.content == second.content for m in log):
+            seen["second_steps"] += 1
+            raise SessionCompleteException("second prompt finished")
+        seen["first_steps"] += 1
+        yield Message("assistant", LS)
+        yield Message("system", "Ran command: ls\nfile.txt")
+
+    with (
+        patch.object(chat, "step", side_effect=fake_step),
+        pytest.raises(SessionCompleteException, match="second prompt finished"),
+    ):
+        chat._run_chat_loop(
+            manager,
+            [first, second],
+            stream=False,
+            tool_format="markdown",
+            interactive=False,
+            no_confirm=True,
+            logdir=tmp_path,
+        )
+
+    # The first prompt really hit the detector (not a fake model completion).
+    assert seen == {"first_steps": 5, "second_steps": 1}
+    assert sum("appear stuck" in m.content for m in manager.log.messages) == 2
+    assert second in manager.log.messages
+    assert manager.log.messages[-1] == second
+
+
 # -- the detector itself, called directly (as the old LOOP_CONTINUE path did) --
 
 
