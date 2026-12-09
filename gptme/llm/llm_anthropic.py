@@ -80,7 +80,7 @@ _ALWAYS_THINKING_MODELS: frozenset[str] = frozenset(
     {"claude-opus-5-5", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2"}
 )
 _ADAPTIVE_THINKING_MODELS: frozenset[str] = _ALWAYS_THINKING_MODELS | frozenset(
-    {"claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5-5"}
+    {"claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5-5", "claude-haiku-5-5"}
 )
 
 if TYPE_CHECKING:
@@ -553,7 +553,9 @@ def _build_thinking_param(
     if not use_thinking:
         return None
     if _requires_adaptive_thinking(model):
-        if _matches_model(model, _ALWAYS_THINKING_MODELS):
+        if _matches_model(
+            model, _ALWAYS_THINKING_MODELS | frozenset({"claude-haiku-5-5"})
+        ):
             return {"type": "adaptive", "display": "summarized"}
         return {"type": "adaptive"}
     return {"type": "enabled", "budget_tokens": thinking_budget}

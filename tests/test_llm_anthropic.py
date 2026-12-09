@@ -1219,6 +1219,8 @@ class TestRequiresAdaptiveThinking:
             "claude-opus-5-5",
             "claude-fable-5",
             "claude-fable-5-1",
+            "claude-haiku-5-5",
+            "anthropic/claude-haiku-5-5",
         ],
     )
     def test_adaptive_required(self, model):
@@ -1264,6 +1266,15 @@ class TestBuildThinkingParam:
         ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5", "claude-fable-5-1"],
     )
     def test_claude_5_uses_adaptive_with_visible_summaries(self, model):
+        assert _build_thinking_param(
+            model, use_thinking=True, thinking_budget=8000
+        ) == {"type": "adaptive", "display": "summarized"}
+
+    @pytest.mark.parametrize(
+        "model", ["claude-haiku-5-5", "anthropic/claude-haiku-5-5"]
+    )
+    def test_haiku_55_never_sends_budget_tokens(self, model):
+        # Haiku 5.5 rejects budget_tokens and hides thinking text by default.
         assert _build_thinking_param(
             model, use_thinking=True, thinking_budget=8000
         ) == {"type": "adaptive", "display": "summarized"}

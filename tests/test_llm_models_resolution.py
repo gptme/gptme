@@ -1149,3 +1149,15 @@ def test_shared_bare_names_prefer_non_reseller_providers() -> None:
     assert shared  # the guard is vacuous if no names overlap
     for name in sorted(shared):
         assert get_model(name).provider in non_resellers_by_name[name], name
+
+
+def test_claude_haiku_5_5_has_first_class_metadata():
+    """Haiku 5.5 must not fall back to closest-match Haiku 4.5 metadata."""
+    from gptme.llm.models import get_model
+
+    meta = get_model("anthropic/claude-haiku-5-5")
+    assert meta.model == "claude-haiku-5-5"
+    assert meta.context == 1_000_000
+    assert meta.max_output == 128_000
+    assert meta.price_input == 0.1
+    assert meta.price_output == 0.5

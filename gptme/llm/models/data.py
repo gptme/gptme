@@ -140,6 +140,27 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "preferred_edit_format": "diff",
             "knowledge_cutoff": datetime(2026, 6, 1, tzinfo=timezone.utc),
         },
+        "claude-haiku-5-5": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            # Direct API limits and prices (not the OpenRouter routing cap):
+            # https://platform.claude.com/docs/en/models/haiku-5-5/overview
+            "price_input": 0.1,
+            "price_output": 0.5,
+            "price_cache_read": 0.01,
+            "price_tiers": (
+                PriceTier(
+                    min_prompt_tokens=100_000,
+                    price_input=0.5,
+                    price_output=2.5,
+                    price_cache_read=0.05,
+                ),
+            ),
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+            "preferred_edit_format": "diff",
+        },
         "claude-opus-5-5": {
             "context": 1_000_000,
             "max_output": 128_000,
