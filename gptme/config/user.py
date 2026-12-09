@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import stat
+import tempfile
 import threading
 import time
 import uuid
@@ -278,10 +279,15 @@ def _default_config_path() -> str:
         try:
             base = Path.home() / ".config"
         except RuntimeError:
-            # No HOME and no passwd entry (e.g. a container with an arbitrary
-            # UID). This runs at import, so fall back to what
-            # os.path.expanduser returns instead of crashing every command.
-            base = Path(os.path.expanduser("~/.config"))
+            # No HOME and no passwd entry (e.g. an arbitrary container UID).
+            # A private temporary directory avoids CWD writes and predictable
+            # shared-temp paths. Set XDG_CONFIG_HOME for persistent config.
+            base = Path(tempfile.mkdtemp(prefix="gptme-config-")).resolve()
+            logger.warning(
+                "No home directory; using temporary config at %s. "
+                "Set XDG_CONFIG_HOME to an absolute path for persistent config.",
+                base,
+            )
     return str(base / "gptme" / "config.toml")
 
 

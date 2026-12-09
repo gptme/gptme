@@ -4658,5 +4658,12 @@ def test_user_config_path_survives_unresolvable_home(monkeypatch, xdg: str):
     monkeypatch.setattr(Path, "home", classmethod(no_home))
     monkeypatch.setattr(Path, "expanduser", lambda self: no_home(Path))
     monkeypatch.setenv("XDG_CONFIG_HOME", xdg)
+    # Match expanduser's real behavior when neither HOME nor pwd can resolve.
+    monkeypatch.setattr(os.path, "expanduser", lambda path: path)
 
-    assert _default_config_path().endswith(os.path.join("gptme", "config.toml"))
+    path = Path(_default_config_path())
+    assert path.is_absolute()
+    assert path.parts[-2:] == ("gptme", "config.toml")
+    assert path.parent.parent.is_dir()
+    if os.name != "nt":
+        assert path.parent.parent.stat().st_mode & 0o777 == 0o700
