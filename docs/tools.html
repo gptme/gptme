@@ -971,18 +971,19 @@ true when the other tool is loaded, and a model that reads it will happily call
 a tool it does not have. Two mechanisms keep this coherent:</p>
 <p><strong>Conditional blocks</strong> in <code class="docutils literal notranslate"><span class="pre">instructions</span></code>, <code class="docutils literal notranslate"><span class="pre">instructions_format</span></code> and
 <code class="docutils literal notranslate"><span class="pre">examples</span></code> are rendered against the loaded toolset when the prompt is built:</p>
-<div class="highlight-default notranslate"><div class="highlight"><pre><span></span>Do **not** use vision for:
-{% if tools: read, browser %}
-- Images at a URL — fetch with `read` or visit with `browser` instead
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span>{% if tools: read, browser %}
+Do **not** use vision for images at a URL — fetch with `read` or visit with `browser` instead.
 {% elif tools: read %}
-- Images at a URL — fetch with `read` first, then pass the local path
+Do **not** use vision for images at a URL — fetch with `read` first, then pass the local path.
 {% endif %}
 </pre></div>
 </div>
 <p>A branch is taken when <em>all</em> the listed tools are loaded; <code class="docutils literal notranslate"><span class="pre">{%</span> <span class="pre">elif</span> <span class="pre">%}</span></code> and
 <code class="docutils literal notranslate"><span class="pre">{%</span> <span class="pre">else</span> <span class="pre">%}</span></code> behave as expected; blocks do not nest. A marker on its own
 line removes the whole line, so lists stay tidy. Generated documentation
-renders every branch as if all tools were loaded.</p>
+renders every branch as if all tools were loaded.
+Keep a heading or lead-in inside the block that needs it: a heading outside
+the block is left dangling when no branch is taken.</p>
 <p><strong>Companion tools</strong> are declared with <code class="docutils literal notranslate"><span class="pre">requires_tools</span></code> on the <code class="docutils literal notranslate"><span class="pre">ToolSpec</span></code>.
 Enabling <code class="docutils literal notranslate"><span class="pre">hashline_edit</span></code> loads <code class="docutils literal notranslate"><span class="pre">read</span></code> as well (its edits are anchored to
 <code class="docutils literal notranslate"><span class="pre">read</span></code>’s snapshot tags), even though <code class="docutils literal notranslate"><span class="pre">read</span></code> is disabled by default on its
