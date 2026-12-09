@@ -331,6 +331,10 @@ omission notice and file path are added on top of it.
 MCP Server Examples
 -------------------
 
+The package examples below use ``<version>`` as a placeholder, not a recommended
+release. Replace it with an exact version you have reviewed before running them;
+see `Pinning and updating servers`_ for the limits of this protection.
+
 SQLite Server
 ~~~~~~~~~~~~~
 
@@ -343,7 +347,7 @@ The SQLite server provides database interaction and business intelligence capabi
     enabled = true
     command = "uvx"
     args = [
-        "mcp-server-sqlite",
+        "mcp-server-sqlite==<version>",
         "--db-path",
         "/path/to/sqlitemcp-store.sqlite"
     ]
@@ -384,7 +388,7 @@ Requires Node.js and ``npx``.
     name = "chrome-devtools"
     enabled = true
     command = "npx"
-    args = ["-y", "chrome-devtools-mcp@latest"]
+    args = ["-y", "chrome-devtools-mcp@<version>"]
 
 The server provides tools across several categories:
 
@@ -409,7 +413,7 @@ For example, to run headless with an isolated browser profile:
     name = "chrome-devtools"
     enabled = true
     command = "npx"
-    args = ["-y", "chrome-devtools-mcp@latest", "--headless", "--isolated"]
+    args = ["-y", "chrome-devtools-mcp@<version>", "--headless", "--isolated"]
 
 Kling AI Server (remote, OAuth)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -452,6 +456,68 @@ MCP servers can be run in several ways:
     Be cautious when using MCP servers from unknown sources, as they run with the same privileges as your user.
 
 You can find a list of available MCP servers in the `example servers <https://modelcontextprotocol.io/examples>`_ and MCP directories like `MCP.so <https://mcp.so/>`_.
+
+Pinning and updating servers
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``npx``, ``uvx``, ``uv tool run``, ``pipx run``, ``pnpm dlx``, and ``docker run``
+(or ``podman``/``nerdctl``) install a package or image into a local cache when it
+is first needed, and may refresh that cache later. An unversioned or ``@latest``
+spec, an empty cache, or a re-pulled tag can bring in a newer release, which then
+runs with your user's privileges. Review the source and release before allowing
+it to execute; pinning does not protect against a release that is already unsafe.
+
+Pin an exact version in hand-written entries, and update it deliberately. The
+examples below are placeholders, not recommendations: replace ``<version>`` and
+``<digest>`` with a release you have reviewed.
+
+.. code-block:: toml
+
+    [[mcp.servers]]
+    name = "sqlite"
+    command = "uvx"
+    args = ["mcp-server-sqlite==<version>", "--db-path", "/path/to/store.sqlite"]
+
+    [[mcp.servers]]
+    name = "chrome-devtools"
+    command = "npx"
+    args = ["-y", "chrome-devtools-mcp@<version>"]
+
+    [[mcp.servers]]
+    name = "tool"
+    command = "docker"
+    args = ["run", "-i", "--rm", "ghcr.io/example/server@sha256:<digest>"]
+
+An exact top-level version (``==1.2.3`` or ``@1.2.3``) pins only the package you
+name. Its transitive dependencies are not locked, and an exact version does not
+guarantee trust or reproducibility. Docker tags are mutable, even version-like
+ones; only a full ``@sha256:`` digest is immutable. Git sources should name a full
+commit hash, not a branch.
+
+``gptme-util doctor`` checks stdio servers launched with ``npx``, ``uvx``,
+``uv tool run``, ``pipx run``, ``pnpm dlx``, or ``docker``/``podman``/``nerdctl``
+``run`` or ``create``. It warns about unpinned launches: ``@latest``, no version,
+ranges such as ``^1.2`` or ``>=``, branch refs, and all image tags (including
+numeric tags). The check is offline and best-effort: only known options before
+the server command are parsed; server arguments are not launcher options.
+Other recognized launcher syntax gets a warning that the launch cannot be
+verified. Local package inputs and requirements files are not verified either.
+Ordinary local binaries, ``python -m``, HTTP servers, and recognized local-project
+``run`` commands (``uv run``, ``npm run``, ``pnpm run``, ``yarn run``, ``bun run``)
+are out of scope and are not checked. For ``uv run``, this exemption requires a
+direct local command operand; remote script URLs and options after ``run`` remain
+unverified and warn. Project dependencies, lockfiles and inline script metadata
+are not inspected; no warning for these commands does not establish that their
+dependencies are pinned.
+
+``gptme-util mcp add`` pins registry packages to the version the registry declares.
+The examples elsewhere on this page use the same ``<version>`` placeholders; pin
+them before use.
+
+Pinning stabilizes explicit source selection; review updates deliberately and
+use a lockfile or a reviewed immutable environment when you need dependency
+reproducibility. The diagnostic never starts a server and changes no MCP
+approval policy. Server output is still untrusted input; see :doc:`security`.
 
 Managing MCP Servers
 --------------------

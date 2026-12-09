@@ -2274,7 +2274,7 @@ class TestCheckMCP:
     def test_mcp_stdio_server_found(self, mock_config, mock_which):
         """Test that stdio server with available command is OK."""
         server = MCPServerConfig(
-            name="test-mcp", command="npx", args=["-y", "some-mcp-server"]
+            name="test-mcp", command="npx", args=["-y", "some-mcp-server@1.2.3"]
         )
         mock_config.return_value.mcp = MCPConfig(enabled=True, servers=[server])
 
@@ -2394,7 +2394,7 @@ class TestCheckMCP:
     def test_mcp_multiple_servers(self, mock_config, mock_which):
         """Test checking multiple MCP servers."""
         servers = [
-            MCPServerConfig(name="server-a", command="npx", args=["-y", "mcp-a"]),
+            MCPServerConfig(name="server-a", command="npx", args=["-y", "mcp-a@1.0.0"]),
             MCPServerConfig(name="server-b", command="missing-cmd"),
         ]
         mock_config.return_value.mcp = MCPConfig(enabled=True, servers=servers)
@@ -2418,7 +2418,7 @@ class TestCheckMCP:
     def test_mcp_verbose_shows_details(self, mock_config, mock_which):
         """Test that verbose mode shows command args."""
         server = MCPServerConfig(
-            name="test-mcp", command="npx", args=["-y", "some-server"]
+            name="test-mcp", command="npx", args=["-y", "some-server@1.0.0"]
         )
         mock_config.return_value.mcp = MCPConfig(enabled=True, servers=[server])
 

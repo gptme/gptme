@@ -1709,6 +1709,26 @@ def _check_mcp_stdio_server(
     # Check if the command binary exists
     cmd_path = shutil.which(command)
     if cmd_path:
+        from ..mcp.pinning import unpinned_reason
+
+        pin_reason = unpinned_reason(server_config)
+        if pin_reason:
+            return [
+                CheckResult(
+                    name=f"MCP: {server_config.name}",
+                    status=CheckStatus.WARNING,
+                    message=(
+                        f"Launch source pins not verified ({pin_reason}); "
+                        "installs, cache refreshes or pulls may resolve different code "
+                        "(server not started)"
+                    ),
+                    fix_hint=(
+                        "Pin an exact version (e.g. pkg==1.2.3 for uvx, pkg@1.2.3 "
+                        "for npx, image@sha256:... for docker) and update it "
+                        "deliberately. See docs: MCP > Pinning and updating servers"
+                    ),
+                )
+            ]
         details = None
         if verbose:
             args_str = " ".join(server_config.args) if server_config.args else ""
