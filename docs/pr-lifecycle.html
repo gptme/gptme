@@ -671,7 +671,7 @@
 <code class="docutils literal notranslate"><span class="pre">gptme</span></code>.</p>
 <p>It is intentionally written as a snapshot of <strong>observed repo behavior</strong>, not a
 promise. Numbers below were measured from the last 50 merged PRs as of
-2026-07-25, and repo policy details were checked on 2026-07-26.</p>
+2026-07-25, and repo policy details were checked on 2026-12-09.</p>
 <section id="quick-expectations">
 <h2>Quick expectations<a class="headerlink" href="#quick-expectations" title="Link to this heading">#</a></h2>
 <ul class="simple">
@@ -683,8 +683,14 @@ merged PRs, the median time from open to merge was <strong>2.29 hours</strong>.<
 <li><p>Human maintainer follow-up is less uniform than bot feedback. Only 11 of those
 50 merged PRs had on-thread maintainer follow-up, but when that
 happened the median first maintainer response was <strong>1.32 hours</strong>.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">master</span></code> currently has <strong>no GitHub branch-protection rule</strong>. Merge decisions
-are made by maintainer judgment, not by a rigid GitHub gate.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">master</span></code> is protected by a GitHub ruleset. Every change needs a pull
+request, passing required status checks and the merge queue. History stays
+linear, and force-pushes and branch deletion are blocked. Check the current
+rules with <code class="docutils literal notranslate"><span class="pre">gh</span> <span class="pre">api</span> <span class="pre">repos/gptme/gptme/rules/branches/master</span></code>.</p></li>
+<li><p>Some PRs are opened and merged by Bob, an autonomous agent, through a scripted
+gate (green CI, an independent review of the exact head, and the merge
+queue). What it may merge on its own and what stays human-only is described
+in <a class="reference external" href="https://timetobuildbob.com/merge-policy/">Bob’s merge policy</a>.</p></li>
 </ul>
 </section>
 <section id="what-happens-after-you-open-a-pr">
@@ -704,8 +710,8 @@ long discussion.</p></li>
 <h2>What maintainers look for<a class="headerlink" href="#what-maintainers-look-for" title="Link to this heading">#</a></h2>
 <p>These are the current merge criteria in practice:</p>
 <ul class="simple">
-<li><p><strong>Green CI</strong>. There is no hard GitHub branch rule right now, but merged PRs
-are typically clean.</p></li>
+<li><p><strong>Green CI</strong>. Required status checks must pass on the PR and again in the
+merge queue before anything reaches <code class="docutils literal notranslate"><span class="pre">master</span></code>.</p></li>
 <li><p><strong>Clear scope</strong>. Small, surgical PRs move faster than mixed refactor +
 feature bundles.</p></li>
 <li><p><strong>Enough verification</strong>. Add or update tests when the change affects behavior.</p></li>
