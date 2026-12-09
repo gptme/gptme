@@ -1326,9 +1326,14 @@ skipping files inside other agents’ workspaces (see <a class="reference intern
 tool call(s) <code class="docutils literal notranslate"><span class="pre">GPTME_STUCK_REPEAT_THRESHOLD</span></code> times (default 3) since the last
 real user message; non-interactive sessions end after
 <code class="docutils literal notranslate"><span class="pre">GPTME_STUCK_ESCALATE_MAX</span></code> nudges (default 2). Interactive sessions are never
-force-ended. Legitimate repeated polling can also trigger a nudge: raise the
-threshold or disable with <code class="docutils literal notranslate"><span class="pre">GPTME_STUCK_DETECT=0</span></code> if needed. An explicit
-<code class="docutils literal notranslate"><span class="pre">HOOK_ALLOWLIST</span></code> must include <code class="docutils literal notranslate"><span class="pre">stuck_detect</span></code> to enable it.</p></li>
+force-ended. A repeat is an identical call that also returns an identical
+result: polling a command whose output keeps changing (<code class="docutils literal notranslate"><span class="pre">sleep</span> <span class="pre">60;</span> <span class="pre">gh</span> <span class="pre">pr</span>
+<span class="pre">checks</span> <span class="pre">N</span></code>, tailing a build log) is not stuck. A poll that returns the same
+output every time still trips the detector, and in a non-interactive session
+the second nudge is followed by a forced exit; raise the threshold or disable
+with <code class="docutils literal notranslate"><span class="pre">GPTME_STUCK_DETECT=0</span></code> if needed. The hook runs after the subagent
+steer and peer-message drains so a pending steer is delivered first. An
+explicit <code class="docutils literal notranslate"><span class="pre">HOOK_ALLOWLIST</span></code> must include <code class="docutils literal notranslate"><span class="pre">stuck_detect</span></code> to enable it.</p></li>
 </ul>
 <p><strong>Code Quality</strong></p>
 <ul class="simple">

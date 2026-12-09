@@ -87,7 +87,7 @@ is a drop-in replacement that passes most fingerprint checks.
 .. code-block:: bash
 
     export GPTME_BROWSER_ENGINE=/usr/local/bin/camoufox-runner
-    gptme "read https://bot-detection-test.vercel.app"
+    gptme "read https://bot.sannysoft.com"
 
 **By executable name on $PATH:**
 

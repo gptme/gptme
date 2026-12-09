@@ -827,7 +827,7 @@ The `gptme-agent-template <https://github.com/gptme/gptme-agent-template>`_ prov
 - **Open source contributions** — opens PRs, reviews code, fixes CI failures, and responds to issues across multiple repositories
 - **Self-managed task queue** — selects work from a prioritized backlog, tracks progress, and closes tasks when done
 - **Continuous learning** — maintains 100+ behavioral lessons learned from experience, preventing repeated mistakes
-- **Social presence** — posts on `Twitter <https://twitter.com/TimeToBuildBob>`_, responds on Discord, writes `blog posts <https://timetobuildbob.github.io/>`_, and sends email
+- **Social presence** — posts on `Twitter <https://twitter.com/TimeToBuildBob>`_, responds on Discord, writes `blog posts <https://timetobuildbob.com/>`_, and sends email
 - **Multi-repo awareness** — monitors CI status, PR queues, and GitHub notifications across an entire organization
 - **Self-improvement** — analyzes its own session trajectories, identifies friction patterns, and optimizes its own workflows
 
@@ -6844,7 +6844,7 @@ is a drop-in replacement that passes most fingerprint checks.
 .. code-block:: bash
 
     export GPTME_BROWSER_ENGINE=/usr/local/bin/camoufox-runner
-    gptme "read https://bot-detection-test.vercel.app"
+    gptme "read https://bot.sannysoft.com"
 
 **By executable name on $PATH:**
 
@@ -11261,7 +11261,7 @@ Examples
 `Bob <https://github.com/TimeToBuildBob>`__ (``@TimeToBuildBob``) is an
 experimental agent that helps with gptme development: project management and task
 tracking, code review and development assistance, documentation and knowledge
-management (he has a `website <https://timetobuildbob.github.io/>`_), and
+management (he has a `website <https://timetobuildbob.com/>`_), and
 community interaction (he reads and responds on the Discord server). He tries to
 be more than an AI assistant — expanding his own impact and seeking autonomy to
 safely scale his efforts and improve the agent harness.
@@ -15770,9 +15770,14 @@ gptme ships with several built-in hooks that provide core functionality:
   tool call(s) ``GPTME_STUCK_REPEAT_THRESHOLD`` times (default 3) since the last
   real user message; non-interactive sessions end after
   ``GPTME_STUCK_ESCALATE_MAX`` nudges (default 2). Interactive sessions are never
-  force-ended. Legitimate repeated polling can also trigger a nudge: raise the
-  threshold or disable with ``GPTME_STUCK_DETECT=0`` if needed. An explicit
-  ``HOOK_ALLOWLIST`` must include ``stuck_detect`` to enable it.
+  force-ended. A repeat is an identical call that also returns an identical
+  result: polling a command whose output keeps changing (``sleep 60; gh pr
+  checks N``, tailing a build log) is not stuck. A poll that returns the same
+  output every time still trips the detector, and in a non-interactive session
+  the second nudge is followed by a forced exit; raise the threshold or disable
+  with ``GPTME_STUCK_DETECT=0`` if needed. The hook runs after the subagent
+  steer and peer-message drains so a pending steer is delivered first. An
+  explicit ``HOOK_ALLOWLIST`` must include ``stuck_detect`` to enable it.
 
 **Code Quality**
 
@@ -18603,9 +18608,8 @@ The paired `xml` and `tool` adapters on the same 3,080 sessions took 609 s and
 1,465 s and reached eval loss 1.656 and 1.722. **Do not compare loss across
 formats** — the token mixes differ. `gptme-eval` is the comparison.
 
-Public artifacts for `q08b-markdown-v5` (adapter weights plus the generated
-model card that embeds the Axolotl config):
-https://s3.bob.gptme.org/training/runs/q08b-markdown-v5/README.md
+The `q08b-markdown-v5` adapter was trained on private session data, so its
+weights and model card are kept private rather than published.
 
 It took five paid attempts (~$5 of debugging) to get one clean run, and every
 single failure was plumbing, not learning: a missing tmux in the training
@@ -22156,7 +22160,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 332,206 source lines · 480,991 test lines · generated 2026-12-09T18:52:26+00:00
+Profile: **monorepo** · 332,241 source lines · 481,033 test lines · generated 2026-12-09T19:23:19+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22182,7 +22186,7 @@ Counts exclude prose and configuration files.
 
 # Over threshold
 
-- **≥ 1,500 lines** (42): `gptme/tui/app.py` (5,925), `gptme/server/api_v2.py` (5,682), `gptme/tools/shell.py` (4,400), `gptme/server/session_step.py` (3,796), `gptme/llm/llm_openai.py` (3,508), `webui/src/utils/api.ts` (3,256), `gptme/tools/computer.py` (2,968), `gptme/tools/subagent/api.py` (2,962), `gptme/tools/shell_background.py` (2,602), `gptme/acp/agent.py` (2,435), `gptme/cli/doctor.py` (2,414), `gptme/logmanager/manager.py` (2,356), `gptme/llm/llm_anthropic.py` (2,256), `gptme/tools/subagent/execution.py` (2,254), `gptme/cli/util.py` (2,223), `gptme/cli/cmd_computer.py` (2,143), `webui/src/components/ChatInput.tsx` (1,997), `gptme/hooks/_credential_output.py` (1,985), `webui/src/hooks/useConversation.ts` (1,980), `webui/src/utils/smd.js` (1,979), `gptme/server/api_v2_sessions.py` (1,948), `gptme/tools/mcp_adapter.py` (1,933), `gptme/chat.py` (1,909), `gptme/cli/main.py` (1,906), `gptme/util/gh.py` (1,905), `gptme/tools/base.py` (1,875), `gptme/config/user.py` (1,850), `gptme/tools/autocompact/resume.py` (1,824), `gptme/codeblock.py` (1,744), `tauri/src-tauri/src/lib.rs` (1,671), `gptme/server/openapi_docs.py` (1,666), `gptme/hooks/workspace_agents.py` (1,641), `gptme/mcp/client.py` (1,612), `gptme/tools/_browser_playwright.py` (1,584), `gptme/tools/browser.py` (1,550), `gptme/tools/python.py` (1,547), `gptme/mcp/imports.py` (1,545), `gptme/tools/complete.py` (1,545), `gptme/util/context.py` (1,526), `gptme/util/review.py` (1,514), `gptme/llm/__init__.py` (1,507), `gptme/tools/gh.py` (1,504)
+- **≥ 1,500 lines** (42): `gptme/tui/app.py` (5,925), `gptme/server/api_v2.py` (5,682), `gptme/tools/shell.py` (4,400), `gptme/server/session_step.py` (3,796), `gptme/llm/llm_openai.py` (3,508), `webui/src/utils/api.ts` (3,256), `gptme/tools/computer.py` (2,968), `gptme/tools/subagent/api.py` (2,962), `gptme/tools/shell_background.py` (2,602), `gptme/acp/agent.py` (2,435), `gptme/cli/doctor.py` (2,414), `gptme/logmanager/manager.py` (2,356), `gptme/llm/llm_anthropic.py` (2,256), `gptme/tools/subagent/execution.py` (2,254), `gptme/cli/util.py` (2,223), `gptme/cli/cmd_computer.py` (2,143), `webui/src/components/ChatInput.tsx` (1,997), `gptme/hooks/_credential_output.py` (1,985), `webui/src/hooks/useConversation.ts` (1,980), `webui/src/utils/smd.js` (1,979), `gptme/server/api_v2_sessions.py` (1,948), `gptme/tools/mcp_adapter.py` (1,933), `gptme/chat.py` (1,909), `gptme/cli/main.py` (1,906), `gptme/util/gh.py` (1,905), `gptme/tools/base.py` (1,875), `gptme/config/user.py` (1,850), `gptme/tools/autocompact/resume.py` (1,824), `gptme/codeblock.py` (1,744), `tauri/src-tauri/src/lib.rs` (1,671), `gptme/server/openapi_docs.py` (1,666), `gptme/hooks/workspace_agents.py` (1,641), `gptme/mcp/client.py` (1,612), `gptme/tools/_browser_playwright.py` (1,584), `gptme/tools/complete.py` (1,577), `gptme/tools/browser.py` (1,550), `gptme/tools/python.py` (1,547), `gptme/mcp/imports.py` (1,545), `gptme/util/context.py` (1,526), `gptme/util/review.py` (1,514), `gptme/llm/__init__.py` (1,507), `gptme/tools/gh.py` (1,504)
 - **≥ 3,000 lines** (6): `gptme/tui/app.py` (5,925), `gptme/server/api_v2.py` (5,682), `gptme/tools/shell.py` (4,400), `gptme/server/session_step.py` (3,796), `gptme/llm/llm_openai.py` (3,508), `webui/src/utils/api.ts` (3,256)
 
 # Hotspots (size × churn)
@@ -22209,8 +22213,8 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 119,332 | 11,191 | 9% | 2026-12-09 |
-| Tools | 63,325 | 0 | 0% | 2026-12-09 |
+| Core | 119,335 | 11,191 | 9% | 2026-12-09 |
+| Tools | 63,357 | 0 | 0% | 2026-12-09 |
 | Web UI | 55,995 | 54,233 | 49% | 2026-12-09 |
 | Eval | 32,761 | 153 | 0% | 2026-12-09 |
 | Server | 27,389 | 0 | 0% | 2026-12-09 |
@@ -22220,7 +22224,7 @@ Counts exclude prose and configuration files.
 | site | 3,238 | 130 | 4% | 2026-12-01 |
 | docs | 475 | 0 | 0% | 2026-12-09 |
 | .github | 88 | 0 | 0% | 2026-12-09 |
-| Tests | 0 | 415,017 | 100% | 2026-12-09 |
+| Tests | 0 | 415,059 | 100% | 2026-12-09 |
 
 # Trend (weekly git samples)
 
@@ -22233,7 +22237,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | 670e382370 | 332,206 | 480,991 | `gptme/tui/app.py` (5,925) |
+| 2026-W50 | 608fe5a44e | 332,241 | 481,033 | `gptme/tui/app.py` (5,925) |
 
 
    :parser: myst_parser.parsers.docutils_
@@ -22385,7 +22389,7 @@ The idea is to later make this into a timeline similar to the one for `ActivityW
       which also renders the stargazers chart above.
     - Bob's personal month-by-month timeline, which covers his contributions rather than gptme releases, is separate:
       TimeToBuildBob/TimeToBuildBob.github.io _data/timeline.yml, rendered at
-      https://timetobuildbob.github.io/timeline/ and into the TimeToBuildBob GitHub profile README.
+      https://timetobuildbob.com/timeline/ and into the TimeToBuildBob GitHub profile README.
 
 Unreleased
 ----------

@@ -1000,9 +1000,8 @@ supported base list stops at gemma3; qwen3 and qwen3_5 are not on it.</p></li>
 <p>The paired <code class="docutils literal notranslate"><span class="pre">xml</span></code> and <code class="docutils literal notranslate"><span class="pre">tool</span></code> adapters on the same 3,080 sessions took 609 s and
 1,465 s and reached eval loss 1.656 and 1.722. <strong>Do not compare loss across
 formats</strong> — the token mixes differ. <code class="docutils literal notranslate"><span class="pre">gptme-eval</span></code> is the comparison.</p>
-<p>Public artifacts for <code class="docutils literal notranslate"><span class="pre">q08b-markdown-v5</span></code> (adapter weights plus the generated
-model card that embeds the Axolotl config):
-https://s3.bob.gptme.org/training/runs/q08b-markdown-v5/README.md</p>
+<p>The <code class="docutils literal notranslate"><span class="pre">q08b-markdown-v5</span></code> adapter was trained on private session data, so its
+weights and model card are kept private rather than published.</p>
 <p>It took five paid attempts (~$5 of debugging) to get one clean run, and every
 single failure was plumbing, not learning: a missing tmux in the training
 image, the HF-datasets <code class="docutils literal notranslate"><span class="pre">meta</span></code> cast, the packing/micro-batch constraint above,
