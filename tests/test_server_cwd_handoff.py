@@ -160,22 +160,30 @@ def test_nonzero_shell_keeps_completed_cwd_for_later_save(
 @pytest.mark.slow
 @pytest.mark.parametrize(
     ("failed_tool", "failed_restore"),
-    [("save", False), ("shell", False), ("shell", True)],
+    [
+        ("save", None),
+        ("shell", None),
+        ("shell", "exception"),
+        ("shell", -124),
+        ("shell", 1),
+    ],
 )
 def test_failure_keeps_successful_shell_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     failed_tool: str,
-    failed_restore: bool,
+    failed_restore: str | int | None,
 ) -> None:
     from gptme.tools.shell import ShellSession, execute_shell_impl
 
     original_run = ShellSession.run
 
     def run(shell: ShellSession, command: str, *args: Any, **kwargs: Any) -> Any:
-        if failed_restore and command == f"builtin cd -- {tmp_path}":
+        if failed_restore is not None and command == f"builtin cd -- {tmp_path}":
             assert kwargs.get("timeout") == 5
-            raise RuntimeError("shell closed during restore")
+            if failed_restore == "exception":
+                raise RuntimeError("shell closed during restore")
+            return failed_restore, "", ""
         return original_run(shell, command, *args, **kwargs)
 
     monkeypatch.setattr(ShellSession, "run", run)
@@ -216,7 +224,11 @@ def test_failure_keeps_successful_shell_state(
         (
             "check",
             "shell",
-            'printf "%s" "$KEEP_ME" > result; kept_function > alias-result',
+            (
+                'printf "%s" "$KEEP_ME" > result; kept_function > alias-result'
+                if failed_restore is None
+                else "echo resumed > result"
+            ),
         ),
     ):
         session.pending_tools[name] = ToolExecution(
@@ -234,12 +246,12 @@ def test_failure_keeps_successful_shell_state(
         )
         thread.join(timeout=10)
         assert not thread.is_alive()
-        # Even a closed shell during rollback must not drop the serial tool.
-        expected = tmp_path / "sub" if failed_restore else tmp_path
-        assert (expected / "result").read_text() == "kept"
-        assert (expected / "alias-result").read_text().strip() == "kept"
-        if not failed_restore:
-            assert not (tmp_path / "sub" / "result").exists()
+        assert not (tmp_path / "sub" / "result").exists()
+        if failed_restore is None:
+            assert (tmp_path / "result").read_text() == "kept"
+            assert (tmp_path / "alias-result").read_text().strip() == "kept"
+        else:
+            assert (tmp_path / "result").read_text().strip() == "resumed"
     finally:
         SessionManager.remove_session(session.id)
 

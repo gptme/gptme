@@ -3161,24 +3161,41 @@ def start_tool_execution(
                             current_tool_id,
                         )
                     elif tooluse.tool == "shell":
-                        # Roll back only cwd: a normal nonzero exit (grep, diff,
-                        # pytest) must not discard earlier exports/functions.
+                        # Keep ordinary shell state when cwd recovery succeeds.
+                        from ..tools.shell import _unregister_worker_shell
                         from ..util.workspace import _shell_var
 
                         if failed_shell := _shell_var.get():
                             try:
-                                failed_shell.run(
+                                code, _, _ = failed_shell.run(
                                     "builtin cd -- "
                                     + shlex.quote(str(worker_cwd_snapshot[2])),
                                     output=False,
                                     timeout=5,
                                 )
+                                if code != 0:
+                                    raise RuntimeError(
+                                        f"Shell cwd restore exited {code}"
+                                    )
                             except Exception:
                                 logger.warning(
                                     "Could not restore shell cwd after tool %s",
                                     current_tool_id,
                                     exc_info=True,
                                 )
+                                # Prevent the next tool from using the failed
+                                # shell's uncommitted directory or state.
+                                start_workspace_context(
+                                    chat_config.workspace, worker_cwd_snapshot[2]
+                                )
+                                try:
+                                    failed_shell.close()
+                                except Exception:
+                                    logger.warning(
+                                        "Could not close failed shell", exc_info=True
+                                    )
+                                finally:
+                                    _unregister_worker_shell(failed_shell)
 
                     # The event and persisted result report the same execution duration.
                     if tool_exec.started_at is not None:
