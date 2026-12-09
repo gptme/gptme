@@ -114,6 +114,22 @@ def test_autonomous_session_still_escalates_to_exit(monkeypatch, tmp_path):
         _step_pre(msgs, tmp_path)
 
 
+@pytest.mark.parametrize("native", [False, True])
+def test_completion_retries_are_owned_by_the_completion_verifier(
+    monkeypatch, tmp_path, native
+):
+    """STEP_PRE must not insert a user nudge ahead of completion verification."""
+    monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "2")
+    _session(monkeypatch, ["shell", "complete"], interactive=False)
+    if native:
+        set_tool_format("tool")
+        calls = ["@complete(call_1): {}", "@complete(call_2): {}"]
+    else:
+        calls = ["```complete\n```"] * 2
+    messages = [PROMPT, *_turns(*calls)]
+    assert _step_pre(messages, tmp_path) == []
+
+
 # -- real user turns vs synthetic nudges ------------------------------------
 
 

@@ -1402,6 +1402,10 @@ def stuck_detect_hook(
     latest_fp = _turn_fingerprint(assistant_msgs[0])
     if latest_fp is None:
         return  # no tool uses → auto_reply_hook's concern, not ours
+    if any(fp[0] == "complete" for fp in latest_fp):
+        # GENERATION_PRE owns completion verification and its retry budget.
+        # A user-role nudge here would hide the completion call from that hook.
+        return
 
     repeats = 1
     for msg in assistant_msgs[1:]:
