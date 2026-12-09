@@ -405,18 +405,27 @@ def _copy_template_tree(src: Path, dst: Path) -> None:
             # A file or symlink is in the way. Build the subtree beside it and
             # only then swap it in, so a failed copy leaves the original file.
             tmp_dir = Path(tempfile.mkdtemp(dir=dst, prefix=".gptme-init-copy-"))
+            aside = tmp_dir / "old"
+            installed = False
             try:
                 built = tmp_dir / "new"
                 _copy_template_tree(entry, built)
-                aside = tmp_dir / "old"
                 os.replace(out, aside)
                 try:
                     os.replace(built, out)
-                except OSError:
+                    installed = True
+                except BaseException:
+                    # KeyboardInterrupt/SystemExit need the same rollback as
+                    # filesystem errors; re-raise after restoring the original.
                     os.replace(aside, out)
                     raise
             finally:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
+                if not installed and os.path.lexists(aside):
+                    # Rollback failed (or was interrupted). Never clean up the
+                    # only surviving original, including a dangling symlink.
+                    click.echo(f"Original preserved at {aside}", err=True)
+                else:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
             continue
         if out_stat is not None:
             if stat.S_ISDIR(out_stat.st_mode):
