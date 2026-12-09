@@ -1,6 +1,7 @@
 """Complete tool - signals that the autonomous session is finished."""
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -1252,6 +1253,32 @@ def _turn_fingerprint(msg: "Message") -> tuple | None:
     )
 
 
+def _episode_turn_keys(episode: "list[Message]") -> list[tuple | None]:
+    """Stuck-detection key for each message of *episode* (None for non-assistant).
+
+    An assistant turn's key is its call fingerprint plus a digest of the tool
+    results that follow it (system messages up to the next non-system message).
+    Repeating a call whose output keeps changing is progress (polling
+    ``sleep 60; gh pr checks N``, tailing a build log), not a stuck loop; only
+    an identical call with an identical result counts as a repeat.
+    """
+    keys: list[tuple | None] = [None] * len(episode)
+    for i, msg in enumerate(episode):
+        if msg.role != "assistant":
+            continue
+        fp = _turn_fingerprint(msg)
+        if fp is None:
+            continue
+        results = []
+        for nxt in episode[i + 1 :]:
+            if nxt.role != "system":
+                break
+            results.append(nxt.content or "")
+        digest = hashlib.sha256("\x00".join(results).encode()).hexdigest()
+        keys[i] = (fp, digest)
+    return keys
+
+
 def _is_stuck_nudge(m: "Message") -> bool:
     """Whether *m* is a stuck-loop nudge this hook injected (trusted provenance).
 
@@ -1395,21 +1422,25 @@ def stuck_detect_hook(
     # Fingerprint the most recent consecutive run of assistant turns since the
     # last real user message (a human reply is new authority, not a repeat).
     episode = current_episode(manager.log.messages)
-    assistant_msgs = [m for m in reversed(episode) if m.role == "assistant"]
-    if len(assistant_msgs) < repeat_threshold:
+    turn_keys = _episode_turn_keys(episode)
+    assistant_idx = [
+        i for i in range(len(episode) - 1, -1, -1) if episode[i].role == "assistant"
+    ]
+    if len(assistant_idx) < repeat_threshold:
         return
 
-    latest_fp = _turn_fingerprint(assistant_msgs[0])
-    if latest_fp is None:
+    latest_key = turn_keys[assistant_idx[0]]
+    if latest_key is None:
         return  # no tool uses → auto_reply_hook's concern, not ours
+    latest_fp = latest_key[0]
     if any(fp[0] == "complete" for fp in latest_fp):
         # GENERATION_PRE owns completion verification and its retry budget.
         # A user-role nudge here would hide the completion call from that hook.
         return
 
     repeats = 1
-    for msg in assistant_msgs[1:]:
-        if _turn_fingerprint(msg) == latest_fp:
+    for i in assistant_idx[1:]:
+        if turn_keys[i] == latest_key:
             repeats += 1
         else:
             break
@@ -1419,11 +1450,12 @@ def stuck_detect_hook(
     # Count how many times we've already escalated this stuck run (walk back over
     # injected stuck markers, stopping at the first non-matching assistant turn).
     escalation_count = 0
-    for msg in reversed(episode):
+    for i in range(len(episode) - 1, -1, -1):
+        msg = episode[i]
         if _is_stuck_nudge(msg):
             escalation_count += 1
         elif msg.role == "assistant":
-            if _turn_fingerprint(msg) != latest_fp:
+            if turn_keys[i] != latest_key:
                 break
         elif msg.role == "system":
             continue  # skip tool results — always present between turns in real sessions

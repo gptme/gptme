@@ -173,7 +173,10 @@ def init_hooks(
             __import__(
                 "gptme.tools.complete", fromlist=["stuck_detect_hook"]
             ).stuck_detect_hook,
-            1000,
+            # Below the subagent-control steer (0) and peer_messages (10)
+            # drains: a steer arriving on the escalation step must reach the
+            # model before the headless force-exit can end the session.
+            -10,
         ),
         "cwd_changed": lambda: __import__(
             "gptme.hooks.cwd_changed", fromlist=["register"]

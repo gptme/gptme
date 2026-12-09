@@ -50,11 +50,13 @@ def _stuck_hooks() -> list[str]:
     return [h.name for h in get_hooks() if h.func is stuck_detect_hook]
 
 
-def _turns(*contents: str) -> list[Message]:
+def _turns(*contents: str, result: str = "same result") -> list[Message]:
+    """Assistant turns each followed by a tool result (identical by default: a
+    repeat only counts as stuck when the output does not change either)."""
     msgs: list[Message] = []
-    for i, content in enumerate(contents):
+    for content in contents:
         msgs.append(Message("assistant", content))
-        msgs.append(Message("system", f"result {i}"))
+        msgs.append(Message("system", result))
     return msgs
 
 
@@ -80,6 +82,15 @@ def test_interactive_shell_only_session_registers_stuck_detect(monkeypatch):
 def test_registered_once_with_complete_loaded(monkeypatch, interactive):
     _session(monkeypatch, ["shell", "complete"], interactive=interactive)
     assert _stuck_hooks() == ["stuck_detect"]
+
+
+def test_stuck_detect_runs_after_steer_and_peer_drains(monkeypatch):
+    """A parent's steer arriving on the escalation step must be drained before
+    stuck_detect can force-exit the session."""
+    _session(monkeypatch, ["shell", "subagent"], interactive=False)
+    order = [h.name for h in get_hooks(HookType.STEP_PRE)]  # highest priority first
+    assert order.index("stuck_detect") > order.index("subagent.control")
+    assert order.index("stuck_detect") > order.index("peer_messages")
 
 
 def test_hook_allowlist_can_exclude_it(monkeypatch):
