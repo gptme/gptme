@@ -12,6 +12,7 @@ Usage:
 
 import datetime
 import logging
+import os
 import re
 import shutil
 import stat
@@ -407,8 +408,16 @@ def _copy_template_tree(src: Path, dst: Path) -> None:
                 raise click.ClickException(
                     f"Refusing to replace existing directory with template file: {out}"
                 )
-            out.unlink()
-        shutil.copy2(entry, out, follow_symlinks=False)
+        # Copy beside the destination first, then atomically replace it. This
+        # keeps the original file intact if the copy fails, and never writes
+        # through an existing symlink or FIFO at the destination.
+        tmp_dir = Path(tempfile.mkdtemp(dir=dst, prefix=".gptme-init-copy-"))
+        try:
+            tmp_path = tmp_dir / entry.name
+            shutil.copy2(entry, tmp_path, follow_symlinks=False)
+            os.replace(tmp_path, out)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def _scaffold_from_template(
