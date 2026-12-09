@@ -96,6 +96,63 @@ def test_separate_requests_keep_completed_cd(
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("target", ["/", ".."])
+def test_cd_outside_workspace_keeps_sandbox_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    conversation = "cwd-outside-root"
+    session = SessionManager.create_session(conversation)
+    config = ChatConfig(model="mock/model", workspace=root)
+    manager = MagicMock()
+    manager.workspace = root
+    manager.log.messages = []
+    manager.master_log.messages = []
+    manager.current_branch = "main"
+    seen = []
+
+    def execute(self: ToolUse, **kwargs: object) -> list:
+        seen.append((current_workspace(), get_sandbox_root()))
+        if self.content == "cd":
+            status, _, error = get_shell().run("cd -- " + shlex.quote(target))
+            assert status == 0, error
+        return []
+
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+    monkeypatch.setattr(
+        session_step, "prepare_execution_environment", lambda **kw: None
+    )
+    monkeypatch.setattr(session_step.LogManager, "load", lambda *a, **kw: manager)
+    monkeypatch.setattr(session_step, "_append_and_notify", lambda *a, **kw: None)
+    monkeypatch.setattr(session_step, "_start_step_thread", lambda *a, **kw: True)
+    monkeypatch.setattr(ToolUse, "execute", execute)
+    monkeypatch.setattr("gptme.server.session_models.trigger_hook", lambda *a, **kw: [])
+    try:
+        for name in ("cd", "next"):
+            session.pending_tools[name] = ToolExecution(
+                name, ToolUse("shell", [], name)
+            )
+            thread = contextvars.Context().run(
+                session_step.start_tool_execution,
+                conversation,
+                session,
+                name,
+                None,
+                "mock/model",
+                config,
+            )
+            thread.join(timeout=10)
+            assert not thread.is_alive()
+        moved = (root / target).resolve()
+        # The cwd follows the cd; the sandbox root stays the workspace.
+        assert seen == [(root, root), (moved, root)]
+    finally:
+        SessionManager.remove_session(session.id)
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize("serial", [False, True])
 def test_nonzero_shell_does_not_move_later_save(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, serial: bool
@@ -152,7 +209,8 @@ def test_nonzero_shell_does_not_move_later_save(
             launch("save")
         assert (tmp_path / "rel.txt").is_file()
         assert not (tmp_path / "sub" / "rel.txt").exists()
-        assert cd.status == ToolStatus.FAILED
+        # A nonzero exit is a normal result (grep, diff), not a tool failure.
+        assert cd.status == ToolStatus.COMPLETED
     finally:
         SessionManager.remove_session(session.id)
 
@@ -403,8 +461,10 @@ def test_job_handoff_needs_no_writable_workspace(
             # Bash can write its result but the configured root is not writable.
             # Deny temp-file creation explicitly, also when tests run as root.
             monkeypatch.setattr(
-                "gptme.tools.shell.tempfile.NamedTemporaryFile",
-                lambda **kw: (_ for _ in ()).throw(PermissionError("read-only root")),
+                "gptme.tools.shell.tempfile.mkstemp",
+                lambda *a, **kw: (_ for _ in ()).throw(
+                    PermissionError("read-only root")
+                ),
             )
         jobs = list_background_jobs()
         assert len(jobs) == 1

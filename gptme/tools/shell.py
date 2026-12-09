@@ -3578,7 +3578,11 @@ def execute_shell_impl(
     yield Message(
         "system",
         msg + workspace_hint_content,
-        metadata={"tool_status": "failed"} if returncode != 0 or interrupted else None,
+        metadata=(
+            {"shell_returncode": returncode if returncode and not interrupted else -1}
+            if returncode != 0 or interrupted
+            else None
+        ),
         terminal_display_content="\n\n".join(terminal_parts),
     )
 

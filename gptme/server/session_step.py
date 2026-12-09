@@ -3029,18 +3029,21 @@ def start_tool_execution(
                     try:
                         logger.info(f"Executing tool: {tooluse.tool}")
                         stream_tool_id = current_tool_id
+                        shell_nonzero = False
 
                         def stream_tool_output(
                             tool_output: Message,
                             tool_id: str = stream_tool_id,
                             execution: ToolExecution | None = tool_exec,
                         ) -> None:
+                            nonlocal shell_nonzero
                             assert execution is not None  # claimed before execution
                             # Only real results reach this callback; hook chatter
                             # must not determine the execution outcome.
-                            tool_status = (tool_output.metadata or {}).get(
-                                "tool_status"
-                            )
+                            metadata = tool_output.metadata or {}
+                            tool_status = metadata.get("tool_status")
+                            if metadata.get("shell_returncode") is not None:
+                                shell_nonzero = True
                             if tool_status == "denied":
                                 execution.status = ToolStatus.DENIED
                             elif tool_status == "failed":
@@ -3150,7 +3153,9 @@ def start_tool_execution(
                                 _mark_if_revoked(session, current_tool_id, msg),
                             )
 
-                    if tool_exec.status == ToolStatus.COMPLETED:
+                    if tool_exec.status == ToolStatus.COMPLETED and not (
+                        tooluse.tool == "shell" and shell_nonzero
+                    ):
                         worker_cwd_snapshot = publish_cwd(
                             conversation_id,
                             branch,
@@ -3165,11 +3170,21 @@ def start_tool_execution(
                         from ..util.workspace import _shell_var
 
                         if failed_shell := _shell_var.get():
-                            failed_shell.run(
-                                "builtin cd -- "
-                                + shlex.quote(str(worker_cwd_snapshot[2])),
-                                output=False,
-                            )
+                            # A wedged or closed shell must not skip tool_complete
+                            # and the continuation below.
+                            try:
+                                failed_shell.run(
+                                    "builtin cd -- "
+                                    + shlex.quote(str(worker_cwd_snapshot[2])),
+                                    output=False,
+                                    timeout=5,
+                                )
+                            except Exception:
+                                logger.warning(
+                                    "Could not roll back shell cwd after %s",
+                                    current_tool_id,
+                                    exc_info=True,
+                                )
 
                     # The event and persisted result report the same execution duration.
                     if tool_exec.started_at is not None:

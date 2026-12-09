@@ -344,6 +344,9 @@ class MessageMetadata(TypedDict, total=False):
     # "denied": policy blocked execution; "failed": the tool raised.
     # Structured signals, never inferred from text.
     tool_status: Literal["denied", "failed"]
+    # Nonzero shell exit (-1 when interrupted). Not a tool failure: grep with no
+    # match is a normal result. The server uses it to withhold the cwd handoff.
+    shell_returncode: int
     # which tool call produced this message: its index among the tool calls of
     # the preceding assistant message (set by execute_msg; not sent to models)
     tool_call: int

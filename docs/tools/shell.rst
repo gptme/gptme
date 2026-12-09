@@ -18,7 +18,10 @@ file tools; exported variables and other Bash state are not passed between
 requests. The configured workspace and sandbox root do not change. Runtime cwd
 resets when the last conversation session ends, the server restarts, the
 workspace changes, or the directory disappears. Concurrent cwd changes use
-first-publish-wins; interrupted, failed and promoted calls do not publish cwd.
+first-publish-wins; interrupted, failed and promoted calls, and shell calls
+that exit nonzero, do not publish cwd. A nonzero exit is still a normal result,
+not a failed tool call. Step-time discovery (``gptme.toml``, lessons, the git
+root) follows the last published cwd, not the configured workspace.
 Automatic promotion also leaves serial follow-on tools at the last completed
 foreground cwd, rather than adopting the running command's prefix directory.
 
