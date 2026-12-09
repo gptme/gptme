@@ -231,10 +231,11 @@ CHILD = textwrap.dedent(
 
             # Interrupt a running tool in b, then keep using the session.
             send("b", "slow b")
-            # A new step starts its shell at the configured workspace root.
-            started = ROOT / "b" / "tool-started"
-            release = ROOT / "b" / "tool-release"
-            finished = ROOT / "b" / "tool-finished"
+            # A new step starts at the last completed cwd (the previous
+            # turn's `cd sub`), while the configured workspace stays fixed.
+            started = ROOT / "b" / "sub" / "tool-started"
+            release = ROOT / "b" / "sub" / "tool-release"
+            finished = ROOT / "b" / "sub" / "tool-finished"
             try:
                 deadline = time.monotonic() + 30
                 while not started.exists():

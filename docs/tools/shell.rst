@@ -10,8 +10,24 @@ Shell
 Shell State and Background Jobs
 -------------------------------
 
-Foreground calls share a persistent Bash session: directory changes, exported
-variables and shell-local variables remain available to later foreground calls.
+CLI foreground calls share a persistent Bash session: directory changes,
+exported variables and shell-local variables remain available to later calls.
+Server requests use independent shells. A completed foreground directory change
+is passed to later requests on the same conversation branch, including relative
+file tools; exported variables and other Bash state are not passed between
+requests. The configured workspace and sandbox root do not change. Runtime cwd
+resets when the last conversation session ends, the server restarts, the
+workspace changes, or the directory disappears. Concurrent cwd changes use
+first-publish-wins; interrupted, failed and promoted calls do not publish cwd.
+Automatic promotion also leaves serial follow-on tools at the last completed
+foreground cwd, rather than adopting the running command's prefix directory.
+
+Step-time workspace discovery follows that completed ``cd``. ``gptme.toml``
+lookup, lesson and skill discovery, and Git-root checks resolve against the
+shell's current directory rather than only the configured workspace. The
+sandbox root and configured workspace stay fixed, so a ``cd /`` or ``cd ..``
+cannot widen the sandbox bind.
+
 There are three distinct ways for work to continue in the background:
 
 - **Explicit background calls** (the structured ``background: true`` parameter)
@@ -26,6 +42,9 @@ There are three distinct ways for work to continue in the background:
   command using the explicit-background inheritance rules.
 - **Bash job control** (``command &``) launches from the current shell and inherits
   its state at launch. It is not the structured ``background`` parameter.
+  When a server tool worker ends with Bash jobs still running, their shell is
+  transferred to a managed job until they finish, rather than killed with the
+  worker. This shell cannot publish later background cwd changes.
 
 Make explicit background calls self-contained. Use an absolute directory and
 ``&&`` so a failed ``cd`` cannot run tests in the wrong checkout. Set required

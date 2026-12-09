@@ -130,7 +130,7 @@ class TestSteerValidation:
                 return_value=[Message("user", "start")],
             ),
             patch.object(session_step, "_try_auto_name_and_notify"),
-            patch.object(session_step, "set_workspace_cwd"),
+            patch.object(session_step, "start_cwd"),
             patch.object(
                 session_step, "_start_step_thread", return_value=True
             ) as start,
@@ -922,7 +922,7 @@ class TestStepEndpoint:
                 return_value=[Message("user", "test")],
             ),
             patch("gptme.server.session_step._try_auto_name_and_notify"),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -983,7 +983,7 @@ class TestStepEndpoint:
                 return_value=[Message("user", "test")],
             ),
             patch("gptme.server.session_step._try_auto_name_and_notify"),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -1405,7 +1405,7 @@ class TestInterruptEndpoint:
                 return_value=[Message("user", "test")],
             ),
             patch("gptme.server.session_step._try_auto_name_and_notify"),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -1512,7 +1512,7 @@ class TestInterruptEndpoint:
                 return_value=[Message("user", "test")],
             ),
             patch("gptme.server.session_step._try_auto_name_and_notify"),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -1598,7 +1598,7 @@ class TestInterruptEndpoint:
                 "gptme.server.session_step.prepare_messages",
                 return_value=[Message("user", "test")],
             ),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -1771,7 +1771,7 @@ class TestInterruptEndpoint:
                 "gptme.server.session_step._try_auto_name_and_notify",
                 side_effect=auto_name,
             ),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -1944,7 +1944,7 @@ class TestInterruptEndpoint:
                 return_value=[Message("user", "test")],
             ),
             patch("gptme.server.session_step._try_auto_name_and_notify"),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -4057,7 +4057,7 @@ def test_step_parses_native_tool_calls_with_conversation_tool_format(
             return_value=[Message("user", "test")],
         ),
         patch("gptme.server.session_step._try_auto_name_and_notify"),
-        patch("gptme.server.session_step.set_workspace_cwd"),
+        patch("gptme.server.session_step.start_cwd"),
         patch(
             "gptme.server.session_step.ChatConfig.load_or_create",
             return_value=MagicMock(
@@ -4127,7 +4127,7 @@ def test_step_collects_all_native_tool_calls_not_just_first(
             return_value=[Message("user", "test")],
         ),
         patch("gptme.server.session_step._try_auto_name_and_notify"),
-        patch("gptme.server.session_step.set_workspace_cwd"),
+        patch("gptme.server.session_step.start_cwd"),
         patch(
             "gptme.server.session_step.ChatConfig.load_or_create",
             return_value=MagicMock(
@@ -4199,7 +4199,7 @@ def test_native_kwargs_tool_pending_sse_and_snapshot_keep_arguments(
             return_value=[Message("user", "test")],
         ),
         patch("gptme.server.session_step._try_auto_name_and_notify"),
-        patch("gptme.server.session_step.set_workspace_cwd"),
+        patch("gptme.server.session_step.start_cwd"),
         patch(
             "gptme.server.session_step.ChatConfig.load_or_create",
             return_value=MagicMock(
@@ -4332,7 +4332,7 @@ def test_memory_step_initial_approval_has_destination(conv, tmp_path, monkeypatc
             return_value=[Message("user", "test")],
         ),
         patch("gptme.server.session_step._try_auto_name_and_notify"),
-        patch("gptme.server.session_step.set_workspace_cwd"),
+        patch("gptme.server.session_step.start_cwd"),
         patch(
             "gptme.server.session_step.ChatConfig.load_or_create",
             return_value=MagicMock(
