@@ -242,11 +242,17 @@ def _remote_headers(
     declared = remote.get("headers")
     if not isinstance(declared, list):
         return resolved, required, set()
-    for header in declared:
+    for index, header in enumerate(declared):
         if not isinstance(header, dict):
             continue
         name = header.get("name")
         if not isinstance(name, str) or not _HEADER_NAME.fullmatch(name):
+            # A required header gptme cannot send must not vanish: report it
+            # as missing so the server is refused, as connectors.py does.
+            if header.get("isRequired"):
+                key = name.casefold() if isinstance(name, str) else f"\0{index}"
+                label = repr(name) if isinstance(name, str) else f"#{index + 1}"
+                required[key] = f"header {label} (name not allowed in HTTP)"
             continue
         value = header.get("value")
         if not isinstance(value, str):
@@ -278,9 +284,14 @@ def _remote_headers(
                 variables = ", ".join(f"'{variable}'" for variable in missing_variables)
                 detail += f" (variable {variables})"
             required[name.casefold()] = detail
-        # Refuse control characters here instead of relying on the HTTP
-        # client to reject them when the server is first contacted.
-        if not unresolved and value.strip() and not _has_control_chars(value):
+        # Refuse control characters and non-ASCII here instead of relying on
+        # the HTTP client to reject them when the server is first contacted.
+        if (
+            not unresolved
+            and value.strip()
+            and value.isascii()
+            and not _has_control_chars(value)
+        ):
             resolved[name] = value
     return resolved, required, {name.casefold() for name in resolved} - origin_bound
 
@@ -787,6 +798,14 @@ def format_server_details(server: MCPServerInfo) -> str:
         if server.headers:
             from .imports import _CREDENTIAL_NAME_RE, _mask_value
 
+            if any(
+                _CREDENTIAL_NAME_RE.search(name)
+                or name.casefold() not in server.public_headers
+                for name in server.headers
+            ):
+                output.append(
+                    "# Replace masked header values (*** or Bearer ***) before use."
+                )
             headers = tomlkit.inline_table()
             headers.update(
                 {

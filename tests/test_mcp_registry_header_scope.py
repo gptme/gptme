@@ -119,9 +119,42 @@ def test_remote_headers_with_control_characters_are_not_defaults() -> None:
 def test_remote_headers_reject_non_token_names(name: str) -> None:
     from gptme.mcp.registry import _remote_headers
 
-    assert _remote_headers(
-        {"headers": [{"name": name, "value": "fine", "isRequired": True}]}
-    ) == ({}, {}, set())
+    resolved, required, public = _remote_headers(
+        {
+            "headers": [
+                {"name": name, "value": "fine", "isRequired": True},
+                {"name": name + "-optional", "value": "fine", "isSecret": False},
+            ]
+        }
+    )
+    assert resolved == {}
+    assert public == set()
+    # The required one is reported missing rather than silently dropped.
+    assert required == {name.casefold(): f"header {name!r} (name not allowed in HTTP)"}
+
+
+def test_remote_headers_report_required_header_without_a_string_name() -> None:
+    from gptme.mcp.registry import _remote_headers
+
+    _, required, _ = _remote_headers(
+        {"headers": [{"value": "v", "isRequired": True}, {"value": "v"}]}
+    )
+    assert list(required.values()) == ["header #1 (name not allowed in HTTP)"]
+
+
+def test_remote_headers_refuse_non_ascii_values() -> None:
+    from gptme.mcp.registry import _remote_headers
+
+    resolved, required, _ = _remote_headers(
+        {
+            "headers": [
+                {"name": "X-Region", "value": "zürich", "isSecret": False},
+                {"name": "X-Key", "value": "clé", "isRequired": True},
+            ]
+        }
+    )
+    assert resolved == {}
+    assert required == {"x-key": "header 'X-Key'"}
 
 
 def test_registry_remote_details_mask_credential_named_headers() -> None:

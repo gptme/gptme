@@ -278,6 +278,80 @@ def test_template_copy_failure_keeps_original(
     assert sorted(p.name for p in dst.iterdir()) == ["gptme.toml"]
 
 
+def test_template_dir_over_file_failure_keeps_original(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A template directory replacing a user file must not delete it first."""
+    src, dst = tmp_path / "template", tmp_path / "proj"
+    (src / "docs").mkdir(parents=True)
+    (src / "docs" / "index.md").write_text("template\n")
+    dst.mkdir()
+    (dst / "docs").write_text("USER ORIGINAL\n")
+
+    def fail_copy(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cmd_init.shutil, "copy2", fail_copy)
+    with pytest.raises(OSError, match="disk full"):
+        cmd_init._copy_template_tree(src, dst)
+
+    assert (dst / "docs").read_text() == "USER ORIGINAL\n"
+    assert sorted(p.name for p in dst.iterdir()) == ["docs"]
+
+
+def test_template_dir_replaces_file(tmp_path) -> None:
+    src, dst = tmp_path / "template", tmp_path / "proj"
+    (src / "docs").mkdir(parents=True)
+    (src / "docs" / "index.md").write_text("template\n")
+    dst.mkdir()
+    (dst / "docs").write_text("USER ORIGINAL\n")
+
+    cmd_init._copy_template_tree(src, dst)
+
+    assert (dst / "docs" / "index.md").read_text() == "template\n"
+    assert sorted(p.name for p in dst.iterdir()) == ["docs"]
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+@pytest.mark.parametrize("rollback_fails", [False, True])
+def test_template_dir_publish_failure_preserves_original(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    interrupted: bool,
+    rollback_fails: bool,
+) -> None:
+    src, dst = tmp_path / "template", tmp_path / "proj"
+    (src / "docs").mkdir(parents=True)
+    (src / "docs" / "index.md").write_text("template\n")
+    dst.mkdir()
+    victim = dst / "docs"
+    victim.write_text("USER ORIGINAL\n")
+    real_replace = cmd_init.os.replace
+
+    def fail_publish(source: Path, destination: Path) -> None:
+        if source.name == "new":
+            if interrupted:
+                raise KeyboardInterrupt("interrupted publication")
+            raise OSError("publication failed")
+        if source.name == "old" and rollback_fails:
+            raise OSError("rollback failed")
+        real_replace(source, destination)
+
+    monkeypatch.setattr(cmd_init.os, "replace", fail_publish)
+    with pytest.raises((KeyboardInterrupt, OSError)):
+        cmd_init._copy_template_tree(src, dst)
+
+    if rollback_fails:
+        backups = list(dst.glob(".gptme-init-copy-*/old"))
+        assert len(backups) == 1
+        assert backups[0].read_text() == "USER ORIGINAL\n"
+        assert str(backups[0]) in capsys.readouterr().err
+    else:
+        assert victim.read_text() == "USER ORIGINAL\n"
+        assert sorted(p.name for p in dst.iterdir()) == ["docs"]
+
+
 def test_template_fixture_ignores_global_commit_signing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

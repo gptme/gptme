@@ -31,6 +31,10 @@ def test_initialized_error_export_privacy(
         "opentelemetry.instrumentation.flask",
         "opentelemetry.instrumentation.requests",
         "opentelemetry.instrumentation.threading",
+        # The probe drives the real SDK clients through a mocked transport.
+        "openai",
+        "anthropic",
+        "httpx",
     ):
         pytest.importorskip(dependency)
     env = dict(os.environ)
@@ -112,6 +116,20 @@ def test_escaped_marker_keeps_safe_values_and_their_types(marker: bool | str) ->
     else:
         assert attributes["exception.escaped"] == marker
         assert type(attributes["exception.escaped"]) is type(marker)
+
+
+@pytest.mark.parametrize(
+    "key", ["errorMessage", "Error.Message", "llm.HTTPError.body", "ExceptionText"]
+)
+def test_camel_case_and_capitalised_error_keys_are_withheld(key: str) -> None:
+    pytest.importorskip("opentelemetry.exporter.otlp.proto.http.trace_exporter")
+    from gptme.util._telemetry_privacy import _error_attributes
+
+    attributes = _error_attributes({key: "private note", "terrorism.count": 1})
+    assert attributes is not None
+    assert key not in attributes
+    # Word matching, not substring: unrelated keys still pass.
+    assert attributes["terrorism.count"] == 1
 
 
 def test_export_view_preserves_sdk_drop_counts_on_the_wire() -> None:
