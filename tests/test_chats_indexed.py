@@ -126,7 +126,7 @@ def test_system_turns_hidden_unless_requested(corpus, capsys, marker):
 
 def _run_printed_call(output: str, index: int = 0) -> None:
     """Execute a read_chat(...) call exactly as search/read printed it."""
-    calls = re.findall(r"read_chat\(.*\)", output)
+    calls = re.findall(r"read_chat\(.*?\)", output)
     eval(calls[index], {"read_chat": read_chat})
 
 
@@ -143,10 +143,11 @@ def test_printed_calls_work_for_system_hits(corpus, capsys):
 def test_more_turns_hint_is_followable(corpus, capsys):
     search_chats("Synthetic orchard contract", indexed=True)
     token = _calls(capsys.readouterr().out)[0]
-    read_chat("same-id", citation=token, max_results=1, incl_system=True)
+    read_chat("same-id", citation=token, max_results=1, incl_system=True, max_chars=40)
     out = capsys.readouterr().out
     assert "More turns:" in out
     assert "incl_system=True" in out and "max_results=1" in out
+    assert "max_chars=40" in out.split("More turns:")[1]
     _run_printed_call(out.split("More turns:")[1])
     assert "Error" not in capsys.readouterr().out
 
@@ -274,16 +275,7 @@ def test_continuation_by_content_offset(corpus, capsys):
     read_chat("same-id", citation=token, full=True, max_results=1, max_chars=40)
     out = capsys.readouterr().out
     assert "showing chars 0-40" in out
-    hint = re.search(r"content_offset=(\d+)\)", out)
-    assert hint and hint.group(1) == "40"
-    read_chat(
-        "same-id",
-        citation=token,
-        full=True,
-        max_results=1,
-        max_chars=40,
-        content_offset=40,
-    )
+    _run_printed_call(out)
     assert "showing chars 40-80" in capsys.readouterr().out
 
 

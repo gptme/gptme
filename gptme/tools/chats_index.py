@@ -369,6 +369,7 @@ def read(
                 full=True,
                 max_results=1,
                 incl_system=incl_system,
+                max_chars=max_chars,
                 content_offset=end,
             )
             print(
@@ -382,5 +383,6 @@ def read(
             full=full,
             max_results=max_results,
             incl_system=incl_system,
+            max_chars=max_chars,
         )
         print(f"\nMore turns: {more}")
