@@ -1,6 +1,7 @@
 """Outbound error policy, imported only when telemetry is initialized."""
 
 import os
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -66,10 +67,19 @@ def error_type_label(value: str) -> str:
     return "Error"
 
 
+# Word boundaries inside camelCase keys: errorMessage, HTTPError.
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def _key_parts(key: str) -> list[str]:
+    """Split an attribute key into lowercase words on ., _, - and camelCase."""
+    return re.split(r"[._\-]+", _CAMEL_BOUNDARY.sub(".", key).lower())
+
+
 def _error_attributes(attributes: Attributes, dropped: int = 0) -> Attributes:
     result = {}
     for key, value in (attributes or {}).items():
-        parts = key.replace("_", ".").split(".")
+        parts = _key_parts(key)
         if "error" in parts or "exception" in parts:
             if parts[-1] == "type" and isinstance(value, str):
                 value = error_type_label(value)

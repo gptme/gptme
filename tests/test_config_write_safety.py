@@ -1538,7 +1538,6 @@ def test_onboard_recovery_handles_a_scalar_prompt_in_surviving_config(
     [
         ("hooks", "scripts", []),
         ("context", "enabled", False),
-        ("plugins", "paths", []),
     ],
 )
 def test_scalar_sections_warn_instead_of_crashing(
@@ -1548,7 +1547,7 @@ def test_scalar_sections_warn_instead_of_crashing(
     attribute: str,
     default: Any,
 ) -> None:
-    """A top-level scalar ``[hooks]``/``[context]``/``[plugins]`` must not crash.
+    """A top-level scalar ``[hooks]``/``[context]`` must not crash.
 
     ``hooks = 1`` (and its siblings) parses as TOML but reached
     ``_load_user_config`` as an int, where it raised ``ValueError`` and aborted
@@ -1562,3 +1561,27 @@ def test_scalar_sections_warn_instead_of_crashing(
 
     assert getattr(getattr(config, section), attribute) == default
     assert any(f"[{section}] should be a table" in r.message for r in caplog.records)
+
+
+@pytest.mark.parametrize("value", ["1", "[]"])
+def test_scalar_plugins_section_stays_strict(config_file: Path, value: str) -> None:
+    """``plugins = 1`` must not default: an empty allowlist loads every plugin."""
+    config_file.write_text(f"plugins = {value}\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"\[plugins\] should be a table"):
+        load_user_config(str(config_file))
+
+
+@pytest.mark.parametrize("section", ["hooks", "context", "plugins"])
+def test_scalar_section_in_runtime_config_names_the_runtime_file(
+    config_file: Path, section: str
+) -> None:
+    """A broken operator-managed runtime layer fails loud and names its file."""
+    runtime = config_file.with_name("config.runtime.toml")
+    runtime.write_text(f"{section} = 1\n", encoding="utf-8")
+
+    with pytest.raises(
+        ValueError, match=r"\[" + section + r"\] should be a table"
+    ) as exc:
+        load_user_config(str(config_file))
+    assert str(runtime) in str(exc.value)

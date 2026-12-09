@@ -4635,7 +4635,8 @@ def test_user_config_path_ignores_invalid_xdg_config_home(
     home.mkdir()
     cwd = tmp_path / "project"
     cwd.mkdir()
-    monkeypatch.setenv("HOME", str(home))
+    # Path.home() reads USERPROFILE on Windows, so patch it rather than HOME.
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.setenv("XDG_CONFIG_HOME", xdg)
     monkeypatch.chdir(cwd)
 
@@ -4644,3 +4645,18 @@ def test_user_config_path_ignores_invalid_xdg_config_home(
     assert path.is_absolute(), f"config path is relative: {path!r}"
     assert path == home / ".config" / "gptme" / "config.toml"
     assert not list(cwd.rglob("config.toml"))
+
+
+@pytest.mark.parametrize("xdg", ["", "~nosuchuser-gptme/cfg"])
+def test_user_config_path_survives_unresolvable_home(monkeypatch, xdg: str):
+    """No resolvable home must not crash: this path is computed at import."""
+    from gptme.config.user import _default_config_path
+
+    def no_home(cls):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", classmethod(no_home))
+    monkeypatch.setattr(Path, "expanduser", lambda self: no_home(Path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", xdg)
+
+    assert _default_config_path().endswith(os.path.join("gptme", "config.toml"))

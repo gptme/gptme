@@ -399,9 +399,24 @@ def _copy_template_tree(src: Path, dst: Path) -> None:
                 f"Refusing to write through junction directory: {out}"
             )
         if entry.is_dir() and not entry.is_symlink():
-            if out.is_symlink() or (out.exists() and not out.is_dir()):
-                out.unlink()
-            _copy_template_tree(entry, out)
+            if out_stat is None or stat.S_ISDIR(out_stat.st_mode):
+                _copy_template_tree(entry, out)
+                continue
+            # A file or symlink is in the way. Build the subtree beside it and
+            # only then swap it in, so a failed copy leaves the original file.
+            tmp_dir = Path(tempfile.mkdtemp(dir=dst, prefix=".gptme-init-copy-"))
+            try:
+                built = tmp_dir / "new"
+                _copy_template_tree(entry, built)
+                aside = tmp_dir / "old"
+                os.replace(out, aside)
+                try:
+                    os.replace(built, out)
+                except OSError:
+                    os.replace(aside, out)
+                    raise
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
             continue
         if out_stat is not None:
             if stat.S_ISDIR(out_stat.st_mode):
