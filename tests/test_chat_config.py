@@ -297,6 +297,24 @@ def test_chat_config_from_logdir_unknown_chat_key_ignored(tmp_path: Path):
     assert loaded._logdir == tmp_path
 
 
+def test_chat_config_save_keeps_unknown_saved_chat_keys(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[chat]\nmodel = "test-model"\ntemperature = 0.5\n'
+        '# Written by a newer version\nfuture_key = { mode = "custom" }\n',
+        encoding="utf-8",
+    )
+    config = ChatConfig.from_logdir(tmp_path, create_workspace=False)
+    assert config.temperature == 0.5
+    dc_replace(config, model="new-model", temperature=None).save()
+
+    saved = path.read_text(encoding="utf-8")
+    assert '# Written by a newer version\nfuture_key = { mode = "custom" }' in saved
+    updated = ChatConfig.from_logdir(tmp_path, create_workspace=False)
+    assert updated.model == "new-model"
+    assert updated.temperature is None
+
+
 def test_chat_config_agent_profile_roundtrip(tmp_path: Path):
     """agent_profile survives a save/load round-trip under [chat]."""
     config = ChatConfig(_logdir=tmp_path, agent_profile="explorer")

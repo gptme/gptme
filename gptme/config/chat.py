@@ -551,9 +551,20 @@ class ChatConfig:
                         assert isinstance(table, dict)
                         for k, v in value.items():
                             table[k] = v
-                        # Remove keys no longer present
+                        # Only delete [chat] keys this version knows how to
+                        # serialize. A newer client may still need the others.
+                        owned_keys = (
+                            {
+                                f.name
+                                for f in fields(self)
+                                if not f.name.startswith("_")
+                                and f.name not in {"env", "mcp"}
+                            }
+                            if key == "chat"
+                            else table.keys()
+                        )
                         for k in list(table):
-                            if k not in value:
+                            if k not in value and k in owned_keys:
                                 del table[k]
                     elif isinstance(value, dict):
                         # New section not yet in doc: use tomlkit.table() so it
