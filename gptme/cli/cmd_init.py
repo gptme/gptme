@@ -212,7 +212,7 @@ def _create_directory(path: Path, *, target: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
-def _write_file_atomic(path: Path, content: str) -> None:
+def _write_file_atomic(path: Path, content: str, *, newline: str | None = None) -> None:
     """Replace ``path`` with ``content`` without ever leaving it truncated.
 
     The contents are staged in a temporary file beside the destination, flushed
@@ -225,7 +225,7 @@ def _write_file_atomic(path: Path, content: str) -> None:
         mode = None
     staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        with staged.open("w", encoding="utf-8", newline="") as f:
+        with staged.open("w", encoding="utf-8", newline=newline) as f:
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
@@ -493,7 +493,8 @@ def _scaffold_from_template(
     # Apply user-supplied name/description to standard template files
     toml_path = target / "gptme.toml"
     if "gptme.toml" in personalize and not toml_path.is_symlink():
-        content = toml_path.read_text()
+        with toml_path.open(encoding="utf-8", newline="") as f:
+            content = f.read()
         content = re.sub(
             r'^(name\s*=\s*)"[^"]*"',
             lambda m: m.group(1) + _toml_string(name),
@@ -501,15 +502,16 @@ def _scaffold_from_template(
             count=1,
             flags=re.MULTILINE,
         )
-        _write_file_atomic(toml_path, content)
+        _write_file_atomic(toml_path, content, newline="")
 
     for md_path in (target / "README.md", target / "AGENTS.md"):
         if md_path.name in personalize and not md_path.is_symlink():
-            content = md_path.read_text()
-            lines = content.split("\n")
-            if lines and lines[0].startswith("# "):
-                lines[0] = f"# {name}"
-                _write_file_atomic(md_path, "\n".join(lines))
+            with md_path.open(encoding="utf-8", newline="") as f:
+                content = f.read()
+            first_line, sep, rest = content.partition("\n")
+            if first_line.startswith("# "):
+                ending = "\r" if sep and first_line.endswith("\r") else ""
+                _write_file_atomic(md_path, f"# {name}{ending}{sep}{rest}", newline="")
 
     click.echo(f"  Created from template {template_repo}")
     return target

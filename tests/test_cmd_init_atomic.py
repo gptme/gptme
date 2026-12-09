@@ -1,5 +1,6 @@
 """`gptme init --force` must not truncate files before new content is durable."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -91,3 +92,41 @@ def test_template_personalization_interrupt_preserves_copied_content(
 
     assert config.read_text() == template_content
     assert [p.name for p in target.iterdir()] == [filename]
+
+
+def test_generated_scaffold_uses_native_newlines(tmp_path: Path) -> None:
+    path = tmp_path / "README.md"
+    cmd_init._create_file(path, "# Café\n", target=tmp_path)
+    assert path.read_bytes() == f"# Café{os.linesep}".encode()
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_template_personalization_preserves_utf8_and_newlines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, newline: str
+) -> None:
+    templates = {
+        "gptme.toml": '[agent]\nname = "Template"\n[metadata]\nlabel = "Café"\n',
+        "README.md": "# Template\n\nCafé\n",
+        "AGENTS.md": "# Template\n\n日本語\n",
+    }
+
+    class Result:
+        returncode = 0
+        stderr = ""
+
+    def fake_clone(cmd: list[str], **kwargs: object) -> Result:
+        clone_dir = Path(cmd[-1])
+        clone_dir.mkdir()
+        for filename, content in templates.items():
+            (clone_dir / filename).write_bytes(
+                content.replace("\n", newline).encode("utf-8")
+            )
+        return Result()
+
+    monkeypatch.setattr(cmd_init.subprocess, "run", fake_clone)
+    target = tmp_path / "proj"
+    cmd_init._scaffold_from_template(target, "Nouveau", "", "org/tpl")
+
+    for filename, content in templates.items():
+        expected = content.replace("Template", "Nouveau").replace("\n", newline)
+        assert (target / filename).read_bytes() == expected.encode("utf-8")
