@@ -728,9 +728,8 @@ truncation (GPTME_SHELL_TRUNC_*) is applied on top as a second stage.</p>
 </dd>
 </dl>
 <p class="rubric">Instructions</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>Stateful Bash: foreground <span class="sb">`cd`</span>, exports and variables persist within a request.
-Between server requests, only completed cwd carries over, not exports/functions,
-aliases or venvs. CLI state persists. Inspect files/git; run tests.
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>Stateful Bash: foreground <span class="sb">`cd`</span>, exports and variables persist.
+Inspect files/git; run tests/commands. Prefer repo evidence.
 Available programs:
 <span class="k">-</span><span class="w"> </span>apt-get
 <span class="k">-</span><span class="w"> </span>docker
@@ -739,9 +738,9 @@ Available programs:
 
 Use <span class="sb">`background: true`</span> for long work: a separate shell inherits
 Python parent's cwd and environment, not foreground exports/variables.
-Do not rely on prior foreground <span class="sb">`cd`</span>: CLI may change Python cwd;
-workspace/server sessions keep it separate. Each job must <span class="sb">`cd`</span> to an absolute
-path with <span class="sb">`&amp;&amp;`</span>, set variables and verify its checkout.
+Do not rely on prior foreground <span class="sb">`cd`</span> for a separate background shell:
+each job must <span class="sb">`cd`</span> to an absolute path with <span class="sb">`&amp;&amp;`</span>, set variables and verify
+its checkout.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash <span class="sb">`&amp;`</span> inherits shell state. Managed jobs report exit/output automatically.
 <span class="sb">`timeout DURATION`</span> keeps work foreground that long.
@@ -1084,6 +1083,10 @@ workspace changes, or the directory disappears. Concurrent cwd changes use
 first-publish-wins; interrupted, failed and promoted calls do not publish cwd.
 Automatic promotion also leaves serial follow-on tools at the last completed
 foreground cwd, rather than adopting the running command’s prefix directory.</p>
+<p>A foreground command that finishes with a nonzero exit code still retains
+its completed cwd changes. Step-time lookup of <code class="docutils literal notranslate"><span class="pre">gptme.toml</span></code>, lessons, skills
+and the Git root uses that cwd. The configured workspace and sandbox root
+remain fixed.</p>
 <p>There are three distinct ways for work to continue in the background:</p>
 <ul class="simple">
 <li><p><strong>Explicit background calls</strong> (the structured <code class="docutils literal notranslate"><span class="pre">background:</span> <span class="pre">true</span></code> parameter)

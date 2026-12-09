@@ -864,7 +864,7 @@ helping the assistant understand context across conversation boundaries.</p>
 </dd>
 </dl>
 <p>Example output (interactive=True, model=’claude-sonnet-5-5’):</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261204+d0d4e81a6, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261204+2afddc2b5, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
 You are designed to help users with programming tasks, such as writing code, debugging, and learning new concepts.
 You can run code, execute terminal commands, and access the filesystem on the local machine.
 You will help the user with writing code, either from scratch or in existing projects.
@@ -973,7 +973,7 @@ per OpenAI best practices for function calling:
 <p>For text-based formats (markdown/xml), examples are kept even for reasoning models,
 since they serve as documentation in the system prompt rather than few-shot examples.</p>
 </div></blockquote>
-<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x70b781ef6fc0&gt;, tool_format=’markdown’):</p>
+<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7e16b784efc0&gt;, tool_format=’markdown’):</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># Tools Overview</span>
 
 <span class="gu">## append</span>
@@ -2408,9 +2408,8 @@ This will take a screenshot, save it to a file, and include the image in the cha
 
 <span class="gs">**Description:**</span> Executes shell commands.
 
-<span class="gs">**Instructions:**</span> Stateful Bash: foreground <span class="sb">`cd`</span>, exports and variables persist within a request.
-Between server requests, only completed cwd carries over, not exports/functions,
-aliases or venvs. CLI state persists. Inspect files/git; run tests.
+<span class="gs">**Instructions:**</span> Stateful Bash: foreground <span class="sb">`cd`</span>, exports and variables persist.
+Inspect files/git; run tests/commands. Prefer repo evidence.
 Available programs:
 <span class="k">-</span><span class="w"> </span>apt-get
 <span class="k">-</span><span class="w"> </span>docker
@@ -2419,9 +2418,9 @@ Available programs:
 
 Use <span class="sb">`background: true`</span> for long work: a separate shell inherits
 Python parent's cwd and environment, not foreground exports/variables.
-Do not rely on prior foreground <span class="sb">`cd`</span>: CLI may change Python cwd;
-workspace/server sessions keep it separate. Each job must <span class="sb">`cd`</span> to an absolute
-path with <span class="sb">`&amp;&amp;`</span>, set variables and verify its checkout.
+Do not rely on prior foreground <span class="sb">`cd`</span> for a separate background shell:
+each job must <span class="sb">`cd`</span> to an absolute path with <span class="sb">`&amp;&amp;`</span>, set variables and verify
+its checkout.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash <span class="sb">`&amp;`</span> inherits shell state. Managed jobs report exit/output automatically.
 <span class="sb">`timeout DURATION`</span> keeps work foreground that long.
@@ -3186,7 +3185,7 @@ state or Python libraries.
 <span class="ge">*End of Tools List.*</span>
 </pre></div>
 </div>
-<p>Tokens: 21701</p>
+<p>Tokens: 21672</p>
 </dd></dl>
 
 <dl class="py function">
