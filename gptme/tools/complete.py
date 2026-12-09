@@ -1280,7 +1280,7 @@ def _episode_turn_keys(episode: "list[Message]") -> list[tuple | None]:
         owned = [m for m in window if _is_call_output(m)] or window
         results = [
             _VOLATILE_RE.sub(
-                "<t>",
+                lambda m: m[1] + "<t>",
                 _DURATION_RE.sub(lambda m: m[1] + "<t>", m.content or ""),
             )
             for m in owned
@@ -1290,11 +1290,12 @@ def _episode_turn_keys(episode: "list[Message]") -> list[tuple | None]:
     return keys
 
 
-# Durations and clock times in tool output ("1 failed in 0.53s", "12ms",
-# "2026-12-09T19:20:10Z", "19:20:10") differ between otherwise identical runs.
-# Timings must be standalone fields, not parts of paths such as "1s.txt".
+# Clock-shaped values can be result data (watermarks or live elapsed columns).
+# Normalize only explicitly labelled timings and pytest's redundant long-run
+# duration after the seconds value was normalized. Preserve ambiguous timestamps,
+# including log prefixes: missing a loop is safer than terminating real progress.
 _VOLATILE_RE = re.compile(
-    r"(?<![^\s(\[])(?:"
+    r"((?<!\S)timing: |\bin <t> \()(?:"
     r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
     r"|\d{1,2}:\d{2}:\d{2}(?:\.\d+)?"
     r")(?=$|[\s,;)\]])"

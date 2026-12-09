@@ -601,9 +601,8 @@ class TestStuckDetectHook:
                 for n in range(3)
             ),
             tuple(f"1 failed in 6{n}.12s (0:01:0{n})" for n in range(3)),
-            tuple(f"[2026-12-09 19:20:1{n}] FAILED test_x" for n in range(3)),
         ],
-        ids=["go-test", "pytest-long-summary", "bracketed-log"],
+        ids=["go-test", "pytest-long-summary"],
     )
     def test_wrapped_timings_do_not_hide_a_loop(self, monkeypatch, outputs):
         monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
@@ -620,6 +619,33 @@ class TestStuckDetectHook:
         assert (
             len(list(stuck_detect_hook(manager, interactive=False, prompt_queue=None)))
             == 1
+        )
+
+    @pytest.mark.parametrize(
+        "output",
+        [
+            "latest_processed: 2026-12-09T19:2{n}:10Z",
+            "2026-12-09T19:2{n}:10Z",
+            "[2026-12-09 19:20:1{n}] FAILED test_x",
+            "R  0:0{n}:12  1 node01",
+            "1:0{n}:03 python3 worker.py",
+        ],
+    )
+    def test_advancing_timestamp_data_is_progress(self, monkeypatch, output):
+        """Watermarks and elapsed clocks are data, not execution timestamps."""
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = [
+            msg
+            for n in range(8)
+            for msg in (
+                Message("assistant", "```shell\nsleep 60; poll-status\n```"),
+                Message("system", output.format(n=n), metadata={"tool_call": 0}),
+            )
+        ]
+        assert (
+            list(stuck_detect_hook(manager, interactive=False, prompt_queue=None)) == []
         )
 
     @pytest.mark.parametrize("elapsed", ["{n}m12s", "{n}s", "{n}.5s"])

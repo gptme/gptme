@@ -668,11 +668,12 @@ gptme ships with several built-in hooks that provide core functionality:
   force-ended. A repeat is an identical call that also returns an identical
   result: polling a command whose output keeps changing (``sleep 60; gh pr
   checks N``, tailing a build log) is not stuck. Only the calls' own output
-  counts: hook notices (token/time awareness) are ignored. Standalone clock
-  times (including bracketed log timestamps) and identifiable run timings
+  counts: hook notices (token/time awareness) are ignored. Identifiable run timings
   (``in 0.53s``, ``timing: 12ms``, shell ``time`` output, Go test result timings)
-  are blanked. Unlabelled elapsed-time columns, such as those in ``gh run list``,
-  remain progress. A poll that returns the same
+  and explicitly labelled clocks (``timing: 19:20:10``) are blanked. Unlabelled
+  elapsed-time columns and timestamp data (including watermarks and bracketed log
+  timestamps) remain progress: ambiguous values are preserved rather than risking
+  a false forced exit. A poll that returns the same
   output every time still trips the detector, and in a non-interactive session
   the second nudge is followed by a forced exit; raise the threshold or disable
   with ``GPTME_STUCK_DETECT=0`` if needed. The hook runs after the subagent
