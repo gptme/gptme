@@ -188,3 +188,37 @@ def test_export_view_preserves_sdk_drop_counts_on_the_wire() -> None:
         assert original.events[0].attributes["vendor.body"] == "private note"
     finally:
         provider.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "expected"),
+    [
+        # Any *type key under an error/exception word exports only the bounded
+        # category label, never caller text (gptme/gptme#5841).
+        ("error.subType", "RateLimitError", "RateLimitError"),
+        ("error.subType", "private note", "Error"),
+        ("Error.Type", "openai.APITimeoutError", "APITimeoutError"),
+        ("Error.Type", "private.ValueError", "Error"),
+        ("error.Escaped", True, True),
+        ("error.Escaped", "False", "False"),
+    ],
+)
+def test_error_type_and_escaped_keys_export_only_bounded_values(
+    key: str, value: str | bool, expected: str | bool
+) -> None:
+    pytest.importorskip("opentelemetry.exporter.otlp.proto.http.trace_exporter")
+    from gptme.util._telemetry_privacy import _error_attributes
+
+    attributes = _error_attributes({key: value})
+    assert attributes is not None
+    assert attributes[key] == expected
+    assert type(attributes[key]) is type(expected)
+
+
+def test_escaped_key_drops_free_text() -> None:
+    pytest.importorskip("opentelemetry.exporter.otlp.proto.http.trace_exporter")
+    from gptme.util._telemetry_privacy import _error_attributes
+
+    attributes = _error_attributes({"error.Escaped": "private note"})
+    assert attributes is not None
+    assert "error.Escaped" not in attributes

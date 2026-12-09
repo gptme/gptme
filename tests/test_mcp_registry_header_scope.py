@@ -130,7 +130,25 @@ def test_remote_headers_reject_non_token_names(name: str) -> None:
     assert resolved == {}
     assert public == set()
     # The required one is reported missing rather than silently dropped.
-    assert required == {name.casefold(): f"header {name!r} (name not allowed in HTTP)"}
+    assert list(required.values()) == [f"header {name!r} (name not allowed in HTTP)"]
+
+
+@pytest.mark.parametrize("name", ["X Bad", "X:Bad", "X-é"])
+def test_caller_header_cannot_satisfy_unusable_required_name(name: str) -> None:
+    """A caller header spelled like an unsendable required one is no substitute."""
+    from gptme.mcp.registry import _remote_headers
+
+    _, required, _ = _remote_headers(
+        {"headers": [{"name": name, "value": "fine", "isRequired": True}]}
+    )
+    server = MCPServerInfo(
+        name="io.github.example/bad-name",
+        description="",
+        url="https://mcp.example.test/mcp",
+        required_headers=required,
+    )
+    _, missing = server.remote_load_config({"headers": {name: "supplied"}})
+    assert missing == [f"header {name!r} (name not allowed in HTTP)"]
 
 
 def test_remote_headers_report_required_header_without_a_string_name() -> None:

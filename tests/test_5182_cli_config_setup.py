@@ -352,6 +352,28 @@ def test_template_dir_publish_failure_preserves_original(
         assert sorted(p.name for p in dst.iterdir()) == ["docs"]
 
 
+def test_template_reports_original_left_by_an_interrupted_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A hard kill mid-swap leaves the original in a hidden folder: say where."""
+    src, dst = tmp_path / "template", tmp_path / "proj"
+    src.mkdir()
+    (src / "README.md").write_text("template\n")
+    leftover = dst / ".gptme-init-copy-abc123" / "old"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_text("USER ORIGINAL\n")
+    empty = dst / ".gptme-init-copy-def456"
+    empty.mkdir()
+
+    cmd_init._copy_template_tree(src, dst)
+
+    err = capsys.readouterr().err
+    assert str(leftover) in err
+    assert str(empty) not in err
+    # Never touched: the user decides what to do with it.
+    assert leftover.read_text() == "USER ORIGINAL\n"
+
+
 def test_template_fixture_ignores_global_commit_signing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
