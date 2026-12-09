@@ -1378,7 +1378,12 @@ def test_cli_system_prompt_reaches_run_evals(args: list[str], expected: str | No
         captured.update(kwargs)
         return {}
 
-    with patch.object(_eval_main_module, "run_evals", side_effect=fake_run_evals):
+    with (
+        patch.object(_eval_main_module, "run_evals", side_effect=fake_run_evals),
+        patch.object(_eval_main_module, "print_model_results", return_value=None),
+        patch.object(_eval_main_module, "print_model_results_table", return_value=None),
+        patch.object(_eval_main_module, "write_results", return_value=None),
+    ):
         result = CliRunner().invoke(
             main, ["hello", "--model", "openai/gpt-4o-mini", *args]
         )
@@ -1439,3 +1444,49 @@ def test_local_gptme_agent_builds_prompt_for_its_model(tmp_path):
         agent.act(None, "noop")
     assert seen["model"] == "openai/o3"
     assert seen["prompt"] == "full-noexamples"
+
+
+@pytest.mark.parametrize(
+    "results_dir", [None, "eval_results/arm-noexamples", "absolute"]
+)
+def test_docker_reexec_preserves_results_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, results_dir: str | None
+) -> None:
+    """Docker prompt arms must write to the same host directory as local runs."""
+    monkeypatch.chdir(tmp_path)
+    if results_dir == "absolute":
+        results_dir = str(tmp_path / "external-results" / "arm-full")
+    if results_dir is None:
+        monkeypatch.delenv("EVAL_RESULTS_DIR", raising=False)
+        expected = tmp_path / "repo" / "eval_results"
+    else:
+        monkeypatch.setenv("EVAL_RESULTS_DIR", results_dir)
+        expected = (tmp_path / results_dir).resolve()
+
+    with (
+        patch.object(
+            _eval_main_module.subprocess,
+            "check_output",
+            return_value=str(tmp_path / "repo"),
+        ),
+        patch.object(
+            _eval_main_module.subprocess,
+            "run",
+            return_value=SimpleNamespace(returncode=0),
+        ) as run,
+        patch.object(
+            _eval_main_module,
+            "get_config",
+            return_value=SimpleNamespace(get_env=lambda key: None),
+        ),
+        pytest.raises(SystemExit, match="0"),
+    ):
+        _eval_main_module.docker_reexec(
+            ["gptme-eval", "hello", "--use-docker", "--system", "full-noexamples"]
+        )
+
+    cmd = run.call_args.args[0]
+    assert f"{expected}:/app/eval_results" in cmd
+    assert "EVAL_RESULTS_DIR=/app/eval_results" in cmd
+    assert "--use-docker" not in cmd
+    assert cmd[-2:] == ["--system", "full-noexamples"]

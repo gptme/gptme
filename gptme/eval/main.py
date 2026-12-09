@@ -172,14 +172,22 @@ def docker_reexec(argv: list[str]) -> None:
         os.chmod(env_file_path, 0o600)
         env_file_args = ["--env-file", env_file_path]
 
+    # Resolve relative overrides against the caller's cwd, as write_results does.
+    # Mount the selected host directory at a stable path inside the container.
+    results_dir = Path(
+        os.environ.get("EVAL_RESULTS_DIR", str(Path(git_root) / "eval_results"))
+    ).resolve()
+
     # Construct docker run command
     docker_cmd = [
         "docker",
         "run",
         "--rm",
         *env_file_args,
+        "-e",
+        "EVAL_RESULTS_DIR=/app/eval_results",
         "-v",
-        f"{git_root}/eval_results:/app/eval_results",
+        f"{results_dir}:/app/eval_results",
         "-v",
         f"{git_root}:/app",
         "-w",
