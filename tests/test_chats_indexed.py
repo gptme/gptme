@@ -172,7 +172,44 @@ def test_partial_and_operator_queries(corpus, capsys):
     out = capsys.readouterr().out
     assert "no searchable words" in out
     search_chats('NEAR(orchard) "orchard contract"', indexed=True)
-    assert "Error" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "FTS5/BM25" in out
+    assert "unavailable" not in out and "Falling back" not in out
+    assert _calls(out)
+
+
+def test_pagination_across_hidden_system_turns(tmp_path, monkeypatch, si, capsys):
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    db = tmp_path / "index.db"
+    monkeypatch.setenv("GPTME_SESSIONS_INDEX", str(db))
+    path = _write(
+        logs / "gap" / "conversation.jsonl",
+        [
+            {"role": "user", "content": "startmarker"},
+            *[{"role": "system", "content": f"hidden {i}"} for i in range(8)],
+            {"role": "assistant", "content": "endmarker"},
+        ],
+    )
+    si.build_index(db, rebuild=True, paths=[path])
+    search_chats("startmarker", indexed=True)
+    token = _calls(capsys.readouterr().out)[0]
+    read_chat("gap", citation=token, max_results=1, full=True)
+    out = capsys.readouterr().out
+    assert "hidden" not in out
+    assert "More turns (including system turns):" in out
+    assert "incl_system=True" in out
+    # Follow the printed calls through a gap longer than several read windows.
+    for _ in range(12):
+        _run_printed_call(out.split("More turns", 1)[1])
+        out = capsys.readouterr().out
+        assert "Error" not in out
+        if "endmarker" in out:
+            break
+        assert "More turns" in out
+    else:
+        pytest.fail("pagination never reached the final visible turn")
+    assert "More turns" not in out
 
 
 def test_stale_source_excluded_and_old_citation_refused(corpus, capsys):

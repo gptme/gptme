@@ -365,7 +365,14 @@ def read(
         )
         print(f"\nMore turns: {more}")
     elif shown and seq + window < total - 1:
-        print(
-            f"\nLater turns exist up to turn {total - 1}; "
-            "read with incl_system=True or search again."
+        # Hidden system turns can exhaust this window. Continue after the last
+        # displayed turn with those roles enabled so the next center is readable.
+        token = encode_citation(source, shown[-1].seq + 1, fingerprint)
+        more = _call(
+            conversation_id,
+            token,
+            full=full,
+            max_results=max_results,
+            incl_system=True,
         )
+        print(f"\nMore turns (including system turns): {more}")
