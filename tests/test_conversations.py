@@ -606,8 +606,8 @@ def test_detail_false_long_user_message_keeps_previous_model(logs_dir):
     assert fast.model == full.model == "synthetic/previous-model"
 
 
-def test_rejected_chat_config_does_not_hide_other_conversations(logs_dir):
-    """A [chat] key this version does not know must not break every listing (#5214)."""
+def test_unknown_chat_config_key_does_not_hide_other_conversations(logs_dir):
+    """An unknown saved key does not hide listings or discard valid fields."""
     messages: list[dict[str, object]] = [{"role": "user", "content": "hi"}]
     _make_conversation(logs_dir, "good", messages)
     bad = _make_conversation(logs_dir, "bad", messages)
@@ -616,5 +616,5 @@ def test_rejected_chat_config_does_not_hide_other_conversations(logs_dir):
 
     found = {conv.id: conv for conv in list_conversations()}
     assert set(found) == {"good", "bad"}
-    assert found["bad"].name == "bad"
+    assert found["bad"].name == "Bad"
     assert (bad / "config.toml").read_text() == config
