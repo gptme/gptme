@@ -1,0 +1,212 @@
+"""Tests for the unpinned MCP launcher check."""
+
+import pytest
+
+from gptme.config.models import MCPServerConfig
+from gptme.mcp.pinning import unpinned_reason
+
+
+def S(command, *args):
+    return MCPServerConfig(name="x", command=command, args=list(args))
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        S("uvx", "mcp-server-git==2026.12.5"),
+        S("uvx", "mcp-server-git@2026.12.5", "--repository", "."),
+        S(
+            "uvx",
+            "--python",
+            "3.12",
+            "--from",
+            "mcp-server-git==1.0.0",
+            "mcp-server-git",
+        ),
+        S("uvx", "git+https://github.com/o/r@0123456789abcdef0123456789abcdef01234567"),
+        S("npx", "-y", "chrome-devtools-mcp@1.2.3"),
+        S("npx", "-y", "@scope/pkg@1.2.3", "--headless"),
+        S("npx", "-y", "-p", "@scope/pkg@2.0.0-beta.1", "bin"),
+        S("pnpm", "dlx", "pkg@3.4.5"),
+        S("docker", "run", "-i", "ghcr.io/o/img@sha256:" + "a" * 64),
+        S("python", "-m", "my_server"),
+        S("/usr/local/bin/my-server"),
+        MCPServerConfig(name="h", url="https://example.com/mcp"),
+    ],
+)
+def test_pinned_or_not_applicable(server):
+    assert unpinned_reason(server) is None
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        S("npx", "./local-server"),
+        S("docker", "run", "-i", "--rm", "-e", "TOKEN", "ghcr.io/o/img:1.4.2"),
+        S("uvx", "mcp-server-sqlite", "--db-path", "x.db"),
+        S("uvx", "mcp-server-git>=1.0"),
+        S("uvx", "mcp-server-git@latest"),
+        S("uvx", "--from", "mcp-server-git", "mcp-server-git"),
+        S("uvx", "git+https://github.com/o/r"),
+        S("uvx", "git+https://github.com/o/r@main"),
+        S("npx", "-y", "chrome-devtools-mcp@latest"),
+        S("npx", "-y", "chrome-devtools-mcp"),
+        S("npx", "-y", "@scope/pkg"),
+        S("npx", "-y", "pkg@^1.2.0"),
+        S("npx", "-y", "-p", "pkg", "bin"),
+        S("bunx", "pkg"),
+        S("pnpm", "dlx", "pkg"),
+        S("uv", "tool", "run", "pkg"),
+        S("pipx", "run", "pkg"),
+        S("docker", "run", "-i", "--rm", "img"),
+        S("docker", "run", "-i", "-e", "A=b", "img:latest"),
+        S("podman", "run", "ghcr.io/o/img"),
+        S("/usr/bin/NPX.cmd", "-y", "pkg"),
+    ],
+)
+def test_unpinned(server):
+    assert unpinned_reason(server)
+
+
+def test_doctor_warns_on_unpinned(monkeypatch):
+    from gptme.cli.doctor import CheckStatus, _check_mcp_stdio_server
+
+    monkeypatch.setattr("shutil.which", lambda c: "/usr/bin/" + c)
+    (res,) = _check_mcp_stdio_server(S("uvx", "mcp-server-sqlite"))
+    assert res.status == CheckStatus.WARNING and "pins not verified" in res.message
+    (res,) = _check_mcp_stdio_server(S("uvx", "mcp-server-sqlite==1.0.0"))
+    assert res.status == CheckStatus.OK
+
+
+@pytest.mark.parametrize(
+    ("server", "warning"),
+    [
+        (S("npx", "pkg@1.2"), True),
+        (S("npx", "pkg", "--package", "other@1.2.3"), True),
+        (S("npx", "pkg@1.2.3", "--package", "other"), False),
+        (S("npx", "-p", "one@1.2.3", "-p", "two", "bin"), True),
+        (S("uvx", "pkg", "--from", "other==1.2.3"), True),
+        (S("uvx", "--with", "extra", "pkg==1.2.3"), True),
+        (S("docker", "run", "img:1.4.2"), True),
+        (S("docker", "run", "img@sha256:not-a-digest"), True),
+        (S("npx", "git+https://github.com/o/r#" + "a" * 40), False),
+        (S("uvx", "--with-requirements", "requirements.txt", "pkg==1.2.3"), True),
+        (S("uvx", "--with-editable", ".", "pkg==1.2.3"), True),
+        (S("uvx", "--from", "pkg==1.2.3", "bin", "--with", "extra"), False),
+        (S("uvx", "-w", "extra", "pkg==1.2.3"), True),
+        (S("npx", "--package=one@1.2.3", "--package=two", "bin"), True),
+        (S("npx", "--", "pkg", "--package", "other@1.2.3"), True),
+        (S("npx", "pkg@1"), True),
+        (S("uvx", "pkg==1.*"), True),
+        (S("uvx", "pkg==<version>"), True),
+        (
+            S("uvx", "--from", "pkg @ git+https://github.com/o/r@" + "a" * 40, "bin"),
+            False,
+        ),
+        (S("docker", "run", "img@sha256:" + "g" * 64), True),
+        (S("npx", "--unknown-option", "pkg@1.2.3"), True),
+        (S("npm", "exec", "--", "pkg@1.2.3", "--package", "other"), True),
+    ],
+)
+def test_launcher_boundaries_and_pins(server, warning):
+    assert bool(unpinned_reason(server)) is warning
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        (
+            "npx",
+            ["https://user:synthetic-secret@example.com/repo?token=synthetic-token"],
+        ),
+        (
+            "uvx",
+            [
+                "git+https://user:synthetic-secret@example.com/repo@main?token=synthetic-token"
+            ],
+        ),
+        ("docker", ["run", "registry.example/image:synthetic-secret"]),
+    ],
+)
+def test_reasons_do_not_echo_source_credentials(command, args, monkeypatch):
+    from gptme.cli.doctor import _check_mcp_stdio_server
+
+    monkeypatch.setattr("shutil.which", lambda c: "/usr/bin/" + c)
+    server = S(command, *args)
+    reason = unpinned_reason(server)
+    assert reason
+    (result,) = _check_mcp_stdio_server(server, verbose=True)
+    rendered = str(result)
+    assert "synthetic-secret" not in reason + rendered
+    assert "synthetic-token" not in reason + rendered
+
+
+def test_missing_launcher_stays_error(monkeypatch):
+    from gptme.cli.doctor import CheckStatus, _check_mcp_stdio_server
+
+    monkeypatch.setattr("shutil.which", lambda c: None)
+    (result,) = _check_mcp_stdio_server(S("npx", "pkg"))
+    assert result.status == CheckStatus.ERROR
+    assert "not found" in result.message
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        S("npx", "-p", "one@1.2.3", "-p", "two@2.3.4", "bin", "--package", "extra"),
+        S("npx", "--package=one@1.2.3", "--package=two@2.3.4", "bin"),
+        S("npx", "--", "@scope/pkg@1.2.3", "--package", "extra"),
+        S("npx", "github:owner/repo#" + "a" * 40),
+        S("uvx", "--with=extra==1.2.3", "pkg==2.3.4", "--from", "other"),
+        S("uvx", "--from=pkg==1.2.3", "bin", "--with-requirements", "x.txt"),
+        S("uvx", "pkg[extra]==1.2.3rc1"),
+        S("uv", "tool", "run", "--from", "pkg==1.2.3", "bin"),
+        S("pipx", "run", "--spec", "pkg==1.2.3", "bin", "--spec", "extra"),
+        S("pnpm", "dlx", "--package", "one@1.2.3", "--package", "two@2.3.4", "bin"),
+        S("podman", "create", "--env=A=b", "registry:5000/img@sha256:" + "a" * 64),
+        S(
+            "nerdctl",
+            "run",
+            "-it",
+            "--mount",
+            "type=bind,source=/a,target=/b",
+            "img@sha256:" + "a" * 64,
+            "--env",
+            "A=b",
+        ),
+    ],
+)
+def test_supported_explicit_sources(server):
+    assert unpinned_reason(server) is None
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        S("uvx", "--with", "one==1.2.3", "--with", "two", "pkg==1.2.3"),
+        S("pipx", "run", "--pip-args", "--constraint=constraints.txt", "pkg==1.2.3"),
+        S("npx", "--call", "arbitrary shell command"),
+        S("npx", "--package"),
+        S("uvx", "--from="),
+        S("uvx", "--from", "./local", "bin"),
+        S("uvx", "--from", "pkg @ file:///local", "bin"),
+        S("docker", "--context", "remote", "run", "img@sha256:" + "a" * 64),
+        S("docker", "run", "--label", "run", "img:1.2.3"),
+        S("npx", "https://example.com/archive.tgz#" + "a" * 40),
+        S("uvx", "pkg==1.0,>=2"),
+        S("uvx", "pkg===arbitrary"),
+    ],
+)
+def test_unverified_sources_warn(server):
+    assert unpinned_reason(server)
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        S("uv", "--quiet", "tool", "run", "pkg"),
+        S("pipx", "--verbose", "run", "pkg"),
+    ],
+)
+def test_unsupported_global_launcher_options_warn(server):
+    assert unpinned_reason(server)
