@@ -108,21 +108,7 @@ def backend(tmp_path, monkeypatch):
 
     si.search_index = search_index
     si.read_turns = read_turns
-    # Use a real SQLite reader for the adapter's coverage summary.
-    conn = sqlite3.connect(":memory:")
-    conn.execute("CREATE TABLE files (path TEXT, size INT, mtime_ns INT, error TEXT)")
-    conn.execute(
-        "INSERT INTO files VALUES (?, ?, ?, NULL)", (str(source), *fingerprint)
-    )
-
-    # Each call owns and closes its reader, as the real backend requires.
-    def open_reader():
-        reader = sqlite3.connect(":memory:")
-        conn.backup(reader)
-        return reader
-
-    conn.commit()
-    si.open_reader = open_reader
+    si.indexed_fingerprints = lambda: {str(source): fingerprint}
     package: Any = ModuleType("gptme_sessions")
     package.session_index = si
     search: Any = ModuleType("gptme_sessions.search")
@@ -132,8 +118,7 @@ def backend(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "gptme_sessions", package)
     monkeypatch.setitem(sys.modules, "gptme_sessions.session_index", si)
     monkeypatch.setitem(sys.modules, "gptme_sessions.search", search)
-    yield si, root, source, fingerprint
-    conn.close()
+    return si, root, source, fingerprint
 
 
 def test_search_forwards_scoped_role_policy_and_prints_followable_call(backend, capsys):
@@ -271,7 +256,9 @@ def test_coverage_reports_unindexed_sources_and_unreadable_database(
     def unreadable():
         raise sqlite3.DatabaseError("unreadable")
 
-    monkeypatch.setattr(si, "open_reader", unreadable)
+    monkeypatch.setattr(si, "indexed_fingerprints", unreadable)
+    assert chats_index._coverage(si, {source: fingerprint}) is None
+    monkeypatch.delattr(si, "indexed_fingerprints")  # backend predating the API
     assert chats_index._coverage(si, {source: fingerprint}) is None
 
 
@@ -293,6 +280,24 @@ def test_read_paginates_past_hidden_gap_without_enabling_system(backend, capsys)
     output = capsys.readouterr().out
     assert "--- turn 5 assistant" in output and "hidden" not in output
     assert "More turns" not in output
+
+
+def test_read_fills_page_across_long_hidden_run_in_few_reads(backend, capsys):
+    si, _, source, fingerprint = backend
+    base = si.turns[0]
+    roles = ["user"] + ["system"] * 600 + ["assistant"] * 6
+    si.turns = [
+        SimpleNamespace(**{**vars(base), "seq": i, "role": r, "text": f"t{i}"})
+        for i, r in enumerate(roles)
+    ]
+    token = chats_index.encode_citation(source, 0, fingerprint)
+    read_chat("conv", citation=token, max_results=2)
+    output = capsys.readouterr().out
+    assert "--- turn 0 user" in output and "--- turn 601 assistant" in output
+    assert "--- turn 602" not in output and " system" not in output
+    assert "More turns" in output
+    # One filtered read, three probe windows over 600 hidden turns, one filtered read.
+    assert len(si.read_calls) <= 6
 
 
 def test_partial_search_reports_relaxed_match(backend, monkeypatch, capsys):
