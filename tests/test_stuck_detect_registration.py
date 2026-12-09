@@ -93,6 +93,24 @@ def test_stuck_detect_runs_after_steer_and_peer_drains(monkeypatch):
     assert order.index("stuck_detect") > order.index("peer_messages")
 
 
+def test_steer_on_the_escalation_step_prevents_the_exit(monkeypatch, tmp_path):
+    """A parent's steer queued before the escalation step reaches the log
+    before stuck_detect reads it, so the child is not force-exited."""
+    from gptme.prompt_queue import queue_prompt
+
+    monkeypatch.setenv("GPTME_STUCK_ESCALATE_MAX", "1")
+    _session(monkeypatch, ["shell", "subagent", "complete"], interactive=False)
+    msgs = [PROMPT, *_turns(LS, LS, LS)]
+    msgs += _step_pre(msgs, tmp_path) + _turns(LS)
+    queue_prompt(tmp_path, "stop listing, read README.md instead", steer=True)
+    manager = LogManager(msgs, logdir=tmp_path, lock=False)
+    # Append each message as it is yielded, the way chat() consumes STEP_PRE.
+    for msg in trigger_hook(HookType.STEP_PRE, manager=manager):
+        if isinstance(msg, Message):
+            manager.append(msg)
+    assert "read README.md" in manager.log.messages[-1].content
+
+
 def test_hook_allowlist_can_exclude_it(monkeypatch):
     monkeypatch.setenv("HOOK_ALLOWLIST", "time_awareness")
     _session(monkeypatch, ["shell", "complete"], interactive=False)

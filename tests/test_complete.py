@@ -7,7 +7,7 @@ import pytest
 from gptme.logmanager import Log
 from gptme.message import Message
 from gptme.tools import todo
-from gptme.tools.base import ToolUse
+from gptme.tools.base import ToolUse, get_tool_format, set_tool_format
 from gptme.tools.complete import (
     SessionCompleteException,
     auto_reply_hook,
@@ -527,6 +527,81 @@ class TestStuckDetectHook:
         nudge = results[0]
         assert isinstance(nudge, Message)
         assert "repeated 4 times" in nudge.content
+
+    def test_hook_notices_between_turns_do_not_hide_the_loop(self, monkeypatch):
+        """Hook messages (token/time awareness) change every turn; the tool's own
+        result does not. Only the call's output may count as progress."""
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        msgs: list[Message] = []
+        for n in range(3):
+            msgs.append(Message("assistant", "```shell\npytest tests/test_x.py\n```"))
+            msgs.append(
+                Message("system", "1 failed, 3 passed", metadata={"tool_call": 0})
+            )
+            msgs.append(
+                Message(
+                    "system", f"Retained log estimate: {1000 + n} tokens", hide=True
+                )
+            )
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = msgs
+        results = list(stuck_detect_hook(manager, interactive=False, prompt_queue=None))
+        assert len(results) == 1
+
+    def test_changing_duration_is_not_progress(self, monkeypatch):
+        """'1 failed in 0.53s' then '... 0.61s' is the same failing run."""
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        msgs: list[Message] = []
+        for dur in ("0.53s", "0.61s", "1.2 s"):
+            msgs.append(Message("assistant", "```shell\npytest tests/test_x.py\n```"))
+            msgs.append(
+                Message(
+                    "system",
+                    f"FAILED test_x - 1 failed in {dur} at 2026-12-09T19:2{len(dur)}:10Z",
+                    metadata={"tool_call": 0},
+                )
+            )
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = msgs
+        results = list(stuck_detect_hook(manager, interactive=False, prompt_queue=None))
+        assert len(results) == 1
+
+    def test_multi_call_native_turn_digests_every_result(self, monkeypatch, request):
+        """A native turn with two calls: a change in either result is progress,
+        and a hook notice in between is ignored."""
+        monkeypatch.setenv("GPTME_STUCK_REPEAT_THRESHOLD", "3")
+        monkeypatch.setenv("GPTME_STUCK_DETECT", "1")
+        previous = get_tool_format()
+        set_tool_format("tool")
+        request.addfinalizer(lambda: set_tool_format(previous))
+
+        def turns(second_results: list[str]) -> list[Message]:
+            msgs: list[Message] = []
+            for n, second in enumerate(second_results):
+                msgs.append(
+                    Message(
+                        "assistant",
+                        f'@shell(a{n}): {{"command": "ls"}}\n'
+                        f'@shell(b{n}): {{"command": "gh pr checks 1"}}',
+                    )
+                )
+                msgs.append(Message("system", "a.txt", call_id=f"a{n}"))
+                msgs.append(Message("system", f"elapsed {n}m", hide=True))
+                msgs.append(Message("system", second, call_id=f"b{n}"))
+            return msgs
+
+        manager = _make_stuck_manager(repeat=0)
+        manager.log.messages = turns(
+            ["1 of 3 passed", "2 of 3 passed", "3 of 3 passed"]
+        )
+        assert (
+            list(stuck_detect_hook(manager, interactive=False, prompt_queue=None)) == []
+        )
+        manager.log.messages = turns(["3 of 3 passed"] * 3)
+        results = list(stuck_detect_hook(manager, interactive=False, prompt_queue=None))
+        assert len(results) == 1
 
     def test_disabled_via_env_var(self, monkeypatch):
         """GPTME_STUCK_DETECT=0 disables the hook entirely."""

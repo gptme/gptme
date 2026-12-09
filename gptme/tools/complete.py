@@ -1269,14 +1269,38 @@ def _episode_turn_keys(episode: "list[Message]") -> list[tuple | None]:
         fp = _turn_fingerprint(msg)
         if fp is None:
             continue
-        results = []
+        window = []
         for nxt in episode[i + 1 :]:
             if nxt.role != "system":
                 break
-            results.append(nxt.content or "")
+            window.append(nxt)
+        # Digest only the calls' own output. Hook notices (token/time awareness)
+        # change every turn and would hide a rerun-the-same-failing-test loop.
+        # Logs without call provenance (older sessions) digest the whole window.
+        owned = [m for m in window if _is_call_output(m)] or window
+        results = [_VOLATILE_RE.sub("<t>", m.content or "") for m in owned]
         digest = hashlib.sha256("\x00".join(results).encode()).hexdigest()
         keys[i] = (fp, digest)
     return keys
+
+
+# Durations and clock times in tool output ("1 failed in 0.53s", "12ms",
+# "2026-12-09T19:20:10Z", "19:20:10") differ between otherwise identical runs.
+_VOLATILE_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
+    r"|\b\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\b"
+    r"|\b\d+\.\d+\s?s\b"
+    r"|\b\d+(?:\.\d+)?\s?ms\b"
+)
+
+
+def _is_call_output(m: "Message") -> bool:
+    """Whether *m* is a tool call's own result rather than a hook message.
+
+    ``ToolUse.execute`` stamps ``metadata["tool_call"]`` (and native calls'
+    ``call_id``) on the call's own output only.
+    """
+    return bool(m.call_id) or "tool_call" in (m.metadata or {})
 
 
 def _is_stuck_nudge(m: "Message") -> bool:

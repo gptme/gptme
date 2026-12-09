@@ -667,7 +667,9 @@ gptme ships with several built-in hooks that provide core functionality:
   ``GPTME_STUCK_ESCALATE_MAX`` nudges (default 2). Interactive sessions are never
   force-ended. A repeat is an identical call that also returns an identical
   result: polling a command whose output keeps changing (``sleep 60; gh pr
-  checks N``, tailing a build log) is not stuck. A poll that returns the same
+  checks N``, tailing a build log) is not stuck. Only the calls' own output
+  counts: hook notices (token/time awareness) are ignored, and durations and
+  clock times in the output are blanked. A poll that returns the same
   output every time still trips the detector, and in a non-interactive session
   the second nudge is followed by a forced exit; raise the threshold or disable
   with ``GPTME_STUCK_DETECT=0`` if needed. The hook runs after the subagent
