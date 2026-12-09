@@ -164,6 +164,17 @@ def init_hooks(
                 "gptme.tools.complete", fromlist=["session_end_metadata_hook"]
             ).session_end_metadata_hook,
         ),
+        # Repeated-tool-call detection: a core hook, not one of the optional
+        # `complete` tool, so interactive sessions are covered. STEP_PRE runs
+        # before every step of a turn; force-exit stays non-interactive only.
+        "stuck_detect": lambda: register_hook(
+            "stuck_detect",
+            HookType.STEP_PRE,
+            __import__(
+                "gptme.tools.complete", fromlist=["stuck_detect_hook"]
+            ).stuck_detect_hook,
+            1000,
+        ),
         "cwd_changed": lambda: __import__(
             "gptme.hooks.cwd_changed", fromlist=["register"]
         ).register(),

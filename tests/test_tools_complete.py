@@ -89,6 +89,11 @@ def _system(content: str) -> Message:
     return _msg("system", content)
 
 
+def _stuck_nudge(content: str) -> Message:
+    """A stuck-loop nudge with the provenance stuck_detect_hook writes."""
+    return Message("user", content, metadata={"harness_nudge": True})
+
+
 def _mock_manager(messages: list[Message]) -> MagicMock:
     """Create a mock LogManager with given messages."""
     manager = MagicMock()
@@ -1810,9 +1815,9 @@ class TestStuckDetectHook:
         manager = _mock_manager(
             [
                 _assistant(self._SAVE_A),
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
             ]
         )
@@ -1832,10 +1837,10 @@ class TestStuckDetectHook:
             [
                 _assistant(self._SAVE_A),
                 _system("Output: hello"),  # tool result after first repeat
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
                 _system("Output: hello"),  # tool result after second repeat
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
                 _system("Output: hello"),  # tool result present when hook fires
             ]
@@ -1855,9 +1860,9 @@ class TestStuckDetectHook:
         manager = _mock_manager(
             [
                 _assistant(self._SAVE_A),
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
             ]
         )
@@ -1894,9 +1899,9 @@ class TestStuckDetectHook:
         # Both tool names must appear in the nudge (not just the alphabetically-first one)
         assert "save" in msg.content  # both _SAVE_A and _SAVE_B use the "save" tool
 
-    def test_stuck_detect_hook_registered(self):
-        """Stuck-detect hook is registered on the complete tool spec."""
-        assert "stuck_detect" in tool.hooks
+    def test_stuck_detect_hook_not_owned_by_complete(self):
+        """Stuck detection is a core hook (init_hooks), not a complete-tool hook."""
+        assert "stuck_detect" not in tool.hooks
 
 
 # ── TestClassifyStuckReason ────────────────────────────────────────────────

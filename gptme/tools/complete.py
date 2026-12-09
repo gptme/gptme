@@ -1228,18 +1228,40 @@ def _env_int(name: str, default: int) -> int:
 def _turn_fingerprint(msg: "Message") -> tuple | None:
     """Fingerprint an assistant turn's tool uses for stuck detection.
 
-    Returns a sorted, order-independent multiset of (tool, args, body) for all
-    tool uses in the message, or None if the message has no tool uses. Two turns
-    with identical fingerprints reissue exactly the same action(s); a different
-    file, arg, or body produces a different fingerprint and resets the count.
+    Returns a sorted, order-independent multiset of (tool, args, body, kwargs)
+    for all tool uses in the message, or None if the message has no tool uses.
+    Two turns with identical fingerprints reissue exactly the same action(s); a
+    different file, arg, body or native-call argument produces a different
+    fingerprint and resets the count. Native (``@tool(call_id): {...}``) calls
+    carry their arguments in ``kwargs`` with no args/body, so kwargs must count;
+    the per-call ``call_id`` must not.
     """
     uses = list(ToolUse.iter_from_content(msg.content))
     if not uses:
         return None
     return tuple(
         sorted(
-            (u.tool or "", tuple(u.args or ()), (u.content or "").strip()) for u in uses
+            (
+                u.tool or "",
+                tuple(u.args or ()),
+                (u.content or "").strip(),
+                json.dumps(u.kwargs, sort_keys=True, default=str) if u.kwargs else "",
+            )
+            for u in uses
         )
+    )
+
+
+def _is_stuck_nudge(m: "Message") -> bool:
+    """Whether *m* is a stuck-loop nudge this hook injected (trusted provenance).
+
+    A real user message that merely quotes the marker text is not a nudge: it
+    ends the episode instead (see :func:`current_episode`).
+    """
+    return (
+        m.role == "user"
+        and _is_harness_user_message(m)
+        and STUCK_MARKER in (m.content or "")
     )
 
 
@@ -1329,8 +1351,8 @@ def _classify_stuck_reason(
 
 def stuck_detect_hook(
     manager: "LogManager",
-    interactive: bool,
-    prompt_queue: Any,
+    interactive: bool | None = None,
+    prompt_queue: Any = None,
     no_confirm: bool = False,
 ) -> Generator[Message | StopPropagation, None, None]:
     """Detect a stuck agent that keeps issuing the same tool call(s).
@@ -1340,13 +1362,21 @@ def stuck_detect_hook(
     keeps repeating an identical action without progress — a silent failing loop
     that would otherwise run until the budget or session timeout is hit.
 
-    Registered as a separate LOOP_CONTINUE hook at higher priority than
-    ``auto_reply_hook`` so it can observe the yes-tool-but-repeating case the
-    latter early-returns on. Yields a system nudge when stuck; in non-interactive
-    mode, raises SessionCompleteException after repeated escalations.
+    Registered by ``init_hooks`` as the core ``stuck_detect`` ``STEP_PRE`` hook,
+    not through the optional ``complete`` tool, so interactive sessions (which
+    never load ``complete``) are covered too. ``STEP_PRE`` runs before every step
+    of a turn; ``LOOP_CONTINUE`` only runs after a turn has ended without a
+    runnable tool call, so it never saw an in-turn loop of identical calls.
+    Yields a system nudge when stuck; in non-interactive mode, raises
+    SessionCompleteException after repeated escalations.
 
     In interactive mode (e.g. gptme.ai web sessions) the nudge fires normally
     but the session is never force-exited — the human can break the loop.
+    ``interactive`` is resolved from the conversation's chat config when the
+    trigger does not pass it (``STEP_PRE`` does not).
+
+    Only the current episode counts: a real user message starts a new one,
+    while harness nudges (including this hook's own) stay inside it.
 
     See gptme/gptme#2725, gptme/gptme#3459, and the design note in Bob's workspace.
     """
@@ -1362,16 +1392,20 @@ def stuck_detect_hook(
     if repeat_threshold < 2:
         return  # detection disabled by config
 
-    # Fingerprint the most recent consecutive run of assistant turns.
-    assistant_msgs = [
-        m for m in reversed(manager.log.messages) if m.role == "assistant"
-    ]
+    # Fingerprint the most recent consecutive run of assistant turns since the
+    # last real user message (a human reply is new authority, not a repeat).
+    episode = current_episode(manager.log.messages)
+    assistant_msgs = [m for m in reversed(episode) if m.role == "assistant"]
     if len(assistant_msgs) < repeat_threshold:
         return
 
     latest_fp = _turn_fingerprint(assistant_msgs[0])
     if latest_fp is None:
         return  # no tool uses → auto_reply_hook's concern, not ours
+    if any(fp[0] == "complete" for fp in latest_fp):
+        # GENERATION_PRE owns completion verification and its retry budget.
+        # A user-role nudge here would hide the completion call from that hook.
+        return
 
     repeats = 1
     for msg in assistant_msgs[1:]:
@@ -1385,8 +1419,8 @@ def stuck_detect_hook(
     # Count how many times we've already escalated this stuck run (walk back over
     # injected stuck markers, stopping at the first non-matching assistant turn).
     escalation_count = 0
-    for msg in reversed(manager.log.messages):
-        if msg.role == "user" and STUCK_MARKER in msg.content:
+    for msg in reversed(episode):
+        if _is_stuck_nudge(msg):
             escalation_count += 1
         elif msg.role == "assistant":
             if _turn_fingerprint(msg) != latest_fp:
@@ -1402,6 +1436,10 @@ def stuck_detect_hook(
     repeated_tool_str = "/".join(repeated_tools)
 
     if escalation_count >= escalate_max:
+        if interactive is None:
+            # Same rule as block_budget_hook: no chat config means headless.
+            chat = _effective_chat(manager)
+            interactive = chat is not None and bool(chat.interactive)
         if interactive:
             # In interactive mode (e.g. web sessions), don't force-exit — the
             # user can break the loop by stopping generation or replying.
@@ -1441,13 +1479,19 @@ def stuck_detect_hook(
     else:
         rca_hint = ""
 
+    from . import has_tool  # fmt: skip
+
+    blocked_hint = (
+        "use the `complete` tool if you are genuinely blocked"
+        if has_tool("complete")
+        else "stop and explain what is blocking you"
+    )
     yield Message(
         "user",
         (
             f"<system>You appear stuck: the same tool call (`{repeated_tool_str}`) was "
             f"repeated {repeats} times without progress.{rca_hint} Try a different "
-            f"approach, fix the underlying error, or use the `complete` tool if you are "
-            f"genuinely blocked.</system>"
+            f"approach, fix the underlying error, or {blocked_hint}.</system>"
         ),
         quiet=False,
         metadata=_nudge_metadata(),
@@ -1495,10 +1539,7 @@ Call it in the same message as your final summary. A final message without a too
             block_budget_hook,
             500,
         ),  # Hard stop for retry-after-block loops inside a single turn
-        "stuck_detect": (
-            HookType.LOOP_CONTINUE,
-            stuck_detect_hook,
-            1000,
-        ),  # Run before auto_reply: catches repeating-tool loops it can't see
+        # stuck_detect is a core STEP_PRE hook (gptme.hooks.init_hooks), so
+        # sessions without `complete` (interactive ones) get it too.
     },
 )
