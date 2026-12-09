@@ -384,6 +384,16 @@ def _copy_template_tree(src: Path, dst: Path) -> None:
     existing directories with non-directory template entries are rejected.
     """
     _create_directory(dst, target=dst.parent)
+    # A hard kill between moving an original aside and swapping in the new
+    # subtree leaves the original only in a hidden copy folder. Point at it
+    # rather than leaving it there silently.
+    for copy_dir in sorted(dst.glob(".gptme-init-copy-*")):
+        leftover = copy_dir / "old"
+        if os.path.lexists(leftover):
+            click.echo(
+                f"Original from an interrupted earlier run preserved at {leftover}",
+                err=True,
+            )
     for entry in src.iterdir():
         if entry.name == ".git":
             continue

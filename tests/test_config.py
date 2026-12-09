@@ -4648,9 +4648,15 @@ def test_user_config_path_ignores_invalid_xdg_config_home(
 
 
 @pytest.mark.parametrize("xdg", ["", "~nosuchuser-gptme/cfg"])
-def test_user_config_path_survives_unresolvable_home(monkeypatch, xdg: str):
+def test_user_config_path_survives_unresolvable_home(
+    monkeypatch, tmp_path: Path, xdg: str
+):
     """No resolvable home must not crash: this path is computed at import."""
+    import tempfile
+
     from gptme.config.user import _default_config_path
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
     def no_home(cls):
         raise RuntimeError("Could not determine home directory.")
@@ -4667,3 +4673,34 @@ def test_user_config_path_survives_unresolvable_home(monkeypatch, xdg: str):
     assert path.parent.parent.is_dir()
     if os.name != "nt":
         assert path.parent.parent.stat().st_mode & 0o777 == 0o700
+    assert path.parent.parent.parent == tmp_path.resolve()
+    if hasattr(os, "getuid"):
+        # Reused across starts rather than one new directory per process.
+        # Without getuid (Windows) each start gets a fresh private directory.
+        assert Path(_default_config_path()) == path
+        assert len(list(tmp_path.iterdir())) == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX ownership and modes")
+def test_no_home_config_dir_refuses_a_shared_or_linked_stable_path(
+    monkeypatch, tmp_path: Path
+):
+    """A squatted, group/world-accessible or symlinked stable name is not used."""
+    import tempfile
+
+    from gptme.config.user import _private_temp_config_dir
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    stable = tmp_path / f"gptme-config-{os.getuid()}"
+
+    stable.mkdir(mode=0o755)
+    stable.chmod(0o755)
+    fallback = _private_temp_config_dir()
+    assert fallback != stable.resolve()
+    assert fallback.stat().st_mode & 0o777 == 0o700
+
+    stable.rmdir()
+    target = tmp_path / "elsewhere"
+    target.mkdir(mode=0o700)
+    stable.symlink_to(target)
+    assert _private_temp_config_dir() not in (stable, target.resolve())

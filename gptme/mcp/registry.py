@@ -249,10 +249,18 @@ def _remote_headers(
         if not isinstance(name, str) or not _HEADER_NAME.fullmatch(name):
             # A required header gptme cannot send must not vanish: report it
             # as missing so the server is refused, as connectors.py does.
-            if header.get("isRequired"):
-                key = name.casefold() if isinstance(name, str) else f"\0{index}"
+            definitions = header.get("variables")
+            if header.get("isRequired") or (
+                isinstance(definitions, dict)
+                and any(
+                    isinstance(variable, dict) and variable.get("isRequired")
+                    for variable in definitions.values()
+                )
+            ):
+                # Key by position, never by name: a caller header spelled the
+                # same way must not satisfy a header gptme cannot send.
                 label = repr(name) if isinstance(name, str) else f"#{index + 1}"
-                required[key] = f"header {label} (name not allowed in HTTP)"
+                required[f"\0{index}"] = f"header {label} (name not allowed in HTTP)"
             continue
         value = header.get("value")
         if not isinstance(value, str):

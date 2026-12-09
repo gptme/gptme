@@ -1600,9 +1600,7 @@ def test_remote_whole_host_and_port_defaults_are_preserved(
             "isRequired": True,
         },
         {"name": "X-Split", "default": "a\x00", "isRequired": True},
-        {"name": "X-Bad\nName", "value": "fine", "isSecret": False},
         {"name": "X-Bad\x7fName", "isRequired": True},
-        {"name": "X Bad", "value": "fine", "isSecret": False},
         {"name": "X:Bad", "isRequired": True},
         {"name": "X-é", "value": "{key}", "isRequired": True},
         {"name": "X-Key", "value": "prefix\r\n{key}", "isRequired": True},
@@ -1636,6 +1634,98 @@ def test_registry_connector_rejects_invalid_headers(
         plan_from_registry(info, "headers", lambda _: pytest.fail("unexpected prompt"))
     assert "X-Injected" not in str(exc.value)
     assert "prefix" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        {"value": "v", "isRequired": True},
+        {"name": "", "value": "v", "isRequired": True},
+        {"name": 7, "value": "v", "isRequired": True},
+    ],
+)
+def test_registry_connector_refuses_required_header_without_a_usable_name(
+    header: dict[str, Any],
+) -> None:
+    """A required header with a missing/empty/non-string name refuses, as discovery does."""
+    from gptme.mcp.connectors import plan_from_registry
+    from gptme.mcp.registry import _remote_headers
+
+    remote: dict[str, Any] = {
+        "type": "streamable-http",
+        "url": "https://example.com/mcp",
+        "headers": [header],
+    }
+    info = MCPServerInfo(
+        name="io.example/headers",
+        description="",
+        url=remote["url"],
+        transport=remote["type"],
+        raw={"remotes": [remote]},
+    )
+    with pytest.raises(ConnectorError, match="characters not allowed"):
+        plan_from_registry(info, "headers", lambda _: pytest.fail("unexpected prompt"))
+    assert len(_remote_headers(remote)[1]) == 1
+
+
+@pytest.mark.parametrize("name", ["X-Bad\nName", "X Bad", "X:Bad", "X-é"])
+def test_registry_connector_skips_optional_header_with_unusable_name(
+    name: str,
+) -> None:
+    """Connector and discovery agree: only a *required* unusable name refuses."""
+    from gptme.mcp.connectors import plan_from_registry
+    from gptme.mcp.registry import _remote_headers
+
+    remote: dict[str, Any] = {
+        "type": "streamable-http",
+        "url": "https://example.com/mcp",
+        "headers": [
+            {"name": name, "value": "fine", "isSecret": False},
+            {"name": "X-Static", "value": "ok", "isSecret": False},
+        ],
+    }
+    info = MCPServerInfo(
+        name="io.example/headers",
+        description="",
+        url=remote["url"],
+        transport=remote["type"],
+        raw={"remotes": [remote]},
+    )
+    plan = plan_from_registry(
+        info, "headers", lambda _: pytest.fail("unexpected prompt")
+    )
+    defaults, required, _ = _remote_headers(remote)
+    assert plan.headers == defaults == {"X-Static": "ok"}
+    assert required == {}
+
+
+def test_unusable_header_name_required_by_a_variable_refuses_in_both_paths() -> None:
+    from gptme.mcp.connectors import plan_from_registry
+    from gptme.mcp.registry import _remote_headers
+
+    remote: dict[str, Any] = {
+        "type": "streamable-http",
+        "url": "https://example.com/mcp",
+        "headers": [
+            {
+                "name": "X Bad",
+                "value": "{key}",
+                "variables": {"key": {"isRequired": True}},
+            }
+        ],
+    }
+    info = MCPServerInfo(
+        name="io.example/headers",
+        description="",
+        url=remote["url"],
+        transport=remote["type"],
+        raw={"remotes": [remote]},
+    )
+    with pytest.raises(ConnectorError, match="characters not allowed"):
+        plan_from_registry(info, "headers", lambda _: pytest.fail("unexpected prompt"))
+    assert list(_remote_headers(remote)[1].values()) == [
+        "header 'X Bad' (name not allowed in HTTP)"
+    ]
 
 
 @pytest.mark.parametrize("value", ["zürich", "a\x00", "a\r\nX-Injected: 1"])

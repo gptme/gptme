@@ -260,6 +260,29 @@ def _read_config_text(path: str | Path) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+def _private_temp_config_dir() -> Path:
+    """A per-user 0700 directory under the temp dir, reused across processes.
+
+    A fresh ``mkdtemp`` per start would leak one directory per process. The
+    stable name is only trusted when it is a real directory (not a symlink)
+    owned by this user and private; anything else (another user squatting the
+    name, or no ``getuid`` as on Windows) gets a private fresh directory.
+    """
+    getuid = getattr(os, "getuid", None)
+    if getuid is not None:
+        uid = getuid()
+        path = Path(tempfile.gettempdir()) / f"gptme-config-{uid}"
+        try:
+            path.mkdir(mode=0o700, exist_ok=True)
+            st = path.lstat()
+        except OSError:
+            pass
+        else:
+            if stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o077:
+                return path.resolve()
+    return Path(tempfile.mkdtemp(prefix="gptme-config-")).resolve()
+
+
 def _default_config_path() -> str:
     """``$XDG_CONFIG_HOME/gptme/config.toml``, defaulting to ``~/.config``.
 
@@ -280,9 +303,9 @@ def _default_config_path() -> str:
             base = Path.home() / ".config"
         except RuntimeError:
             # No HOME and no passwd entry (e.g. an arbitrary container UID).
-            # A private temporary directory avoids CWD writes and predictable
-            # shared-temp paths. Set XDG_CONFIG_HOME for persistent config.
-            base = Path(tempfile.mkdtemp(prefix="gptme-config-")).resolve()
+            # A private temporary directory avoids CWD writes. Set
+            # XDG_CONFIG_HOME for persistent config.
+            base = _private_temp_config_dir()
             logger.warning(
                 "No home directory; using temporary config at %s. "
                 "Set XDG_CONFIG_HOME to an absolute path for persistent config.",

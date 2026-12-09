@@ -195,15 +195,30 @@ def plan_from_registry(
     )
 
 
+def _spec_required(spec: dict[str, Any], definitions: dict[str, Any]) -> bool:
+    """Whether a declared header/env var, or any of its variables, is required."""
+    return bool(spec.get("isRequired")) or any(
+        isinstance(variable, dict) and variable.get("isRequired")
+        for variable in definitions.values()
+    )
+
+
 def _input_for(kind: str, spec: dict[str, Any], plan: ConnectorPlan) -> None:
     """Sort one declared header/env var into published values or inputs."""
     name = spec.get("name")
-    if not isinstance(name, str) or not name:
-        return
-    if kind == "headers" and not _HEADER_NAME.fullmatch(name):
-        raise ConnectorError("Header name has characters not allowed there")
     definitions = spec.get("variables")
     definitions = definitions if isinstance(definitions, dict) else {}
+    if kind == "headers" and (
+        not isinstance(name, str) or not _HEADER_NAME.fullmatch(name)
+    ):
+        # Match discovery (registry._remote_headers): a header gptme cannot
+        # send (including a missing or empty name) refuses the server only
+        # when it is required.
+        if _spec_required(spec, definitions):
+            raise ConnectorError("Header name has characters not allowed there")
+        return
+    if not isinstance(name, str) or not name:
+        return
     template = spec.get("value")
     if not isinstance(template, str) and not spec.get("isSecret"):
         # a secret's "default" is a placeholder such as "your-key-here"
@@ -222,9 +237,7 @@ def _input_for(kind: str, spec: dict[str, Any], plan: ConnectorPlan) -> None:
         return match.group(0) if default is None else str(default)
 
     template = _PLACEHOLDER.sub(fill_default, template)
-    required = bool(spec.get("isRequired")) or any(
-        definition(v).get("isRequired") for v in definitions
-    )
+    required = _spec_required(spec, definitions)
     if kind == "headers":
         # Published values and template literals bypass SecretInput.resolve,
         # but must meet the same checks before they can reach config.toml.
