@@ -1320,6 +1320,16 @@ skipping files inside other agents’ workspaces (see <a class="reference intern
 <li><p><code class="docutils literal notranslate"><span class="pre">server_elicit</span></code>: Elicitation via WebUI/API for server mode</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">form_autodetect</span></code>: Detects when assistant output contains form-like choices</p></li>
 </ul>
+<p><strong>Loop Control</strong></p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">stuck_detect</span></code>: Before each step, nudges the model when it repeats the same
+tool call(s) <code class="docutils literal notranslate"><span class="pre">GPTME_STUCK_REPEAT_THRESHOLD</span></code> times (default 3) since the last
+real user message; non-interactive sessions end after
+<code class="docutils literal notranslate"><span class="pre">GPTME_STUCK_ESCALATE_MAX</span></code> nudges (default 2). Interactive sessions are never
+force-ended. Legitimate repeated polling can also trigger a nudge: raise the
+threshold or disable with <code class="docutils literal notranslate"><span class="pre">GPTME_STUCK_DETECT=0</span></code> if needed. An explicit
+<code class="docutils literal notranslate"><span class="pre">HOOK_ALLOWLIST</span></code> must include <code class="docutils literal notranslate"><span class="pre">stuck_detect</span></code> to enable it.</p></li>
+</ul>
 <p><strong>Code Quality</strong></p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">markdown_validation</span></code>: Detects codeblock cut-offs in generated content</p></li>

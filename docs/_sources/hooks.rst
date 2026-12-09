@@ -659,6 +659,16 @@ gptme ships with several built-in hooks that provide core functionality:
 - ``server_elicit``: Elicitation via WebUI/API for server mode
 - ``form_autodetect``: Detects when assistant output contains form-like choices
 
+**Loop Control**
+
+- ``stuck_detect``: Before each step, nudges the model when it repeats the same
+  tool call(s) ``GPTME_STUCK_REPEAT_THRESHOLD`` times (default 3) since the last
+  real user message; non-interactive sessions end after
+  ``GPTME_STUCK_ESCALATE_MAX`` nudges (default 2). Interactive sessions are never
+  force-ended. Legitimate repeated polling can also trigger a nudge: raise the
+  threshold or disable with ``GPTME_STUCK_DETECT=0`` if needed. An explicit
+  ``HOOK_ALLOWLIST`` must include ``stuck_detect`` to enable it.
+
 **Code Quality**
 
 - ``markdown_validation``: Detects codeblock cut-offs in generated content
