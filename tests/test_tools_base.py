@@ -916,6 +916,13 @@ class TestToolUseFormatting:
         result = tu.to_output("markdown")
         assert result == "```ipython\nprint(1)\n```"
 
+    def test_to_markdown_without_content_renders_empty_body(self):
+        # gh examples are args-only calls; they used to render a literal "None"
+        tu = ToolUse("gh", ["issue", "view", "123"], None, start=0)
+        result = tu.to_output("markdown")
+        assert result == "```gh issue view 123\n\n```"
+        assert "None" not in result
+
     def test_to_xml(self):
         tu = ToolUse("shell", ["bash"], "echo hello", start=0)
         result = tu.to_output("xml")
