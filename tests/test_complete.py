@@ -595,7 +595,9 @@ class TestStuckDetectHook:
         "outputs",
         [
             tuple(
-                f"--- FAIL: TestFoo ({n}.01s)\nFAIL\texample.com/project\t0.0{n}5s\nFAIL"
+                f"--- FAIL: TestFoo ({n}.01s)\n"
+                f"    --- FAIL: TestFoo/bar (0.0{n}s)\n"
+                f"FAIL\texample.com/project\t0.0{n}5s\nFAIL"
                 for n in range(3)
             ),
             tuple(f"1 failed in 6{n}.12s (0:01:0{n})" for n in range(3)),
