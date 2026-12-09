@@ -1269,14 +1269,58 @@ def _episode_turn_keys(episode: "list[Message]") -> list[tuple | None]:
         fp = _turn_fingerprint(msg)
         if fp is None:
             continue
-        results = []
+        window = []
         for nxt in episode[i + 1 :]:
             if nxt.role != "system":
                 break
-            results.append(nxt.content or "")
+            window.append(nxt)
+        # Digest only the calls' own output. Hook notices (token/time awareness)
+        # change every turn and would hide a rerun-the-same-failing-test loop.
+        # Logs without call provenance (older sessions) digest the whole window.
+        owned = [m for m in window if _is_call_output(m)] or window
+        results = [
+            _VOLATILE_RE.sub(
+                lambda m: m[1] + "<t>",
+                _DURATION_RE.sub(lambda m: m[1] + "<t>", m.content or ""),
+            )
+            for m in owned
+        ]
         digest = hashlib.sha256("\x00".join(results).encode()).hexdigest()
         keys[i] = (fp, digest)
     return keys
+
+
+# Clock-shaped values can be result data (watermarks or live elapsed columns).
+# Normalize only explicitly labelled timings and pytest's redundant long-run
+# duration after the seconds value was normalized. Preserve ambiguous timestamps,
+# including log prefixes: missing a loop is safer than terminating real progress.
+_VOLATILE_RE = re.compile(
+    r"((?<!\S)timing: |\bin <t> \()(?:"
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
+    r"|\d{1,2}:\d{2}:\d{2}(?:\.\d+)?"
+    r")(?=$|[\s,;)\]])"
+)
+# Only identifiable run timings are volatile. An unlabelled elapsed-time column
+# (e.g. gh run list's 3m12s) is evidence that a running job is still progressing.
+_DURATION_RE = re.compile(
+    r"((?<!\S)timing: |^[ \t]*(?:real|user|sys)\t+"
+    r"|^[ \t]*(?:=+ )?(?:no tests ran|"
+    r"\d+ (?:failed|passed|skipped|error|errors|deselected|xfailed|xpassed)"
+    r"(?:, \d+ \w+)*) in "
+    r"|^[ \t]*--- (?:FAIL|PASS|SKIP): [^\n]+ \("
+    r"|^(?:FAIL|ok)[ \t]+\S+[ \t]+)"
+    r"(?:\d+m)?\d+(?:\.\d+)?[ \t]?(?:ms|s)(?=$|[\s,;)])",
+    re.MULTILINE,
+)
+
+
+def _is_call_output(m: "Message") -> bool:
+    """Whether *m* is a tool call's own result rather than a hook message.
+
+    ``ToolUse.execute`` stamps ``metadata["tool_call"]`` (and native calls'
+    ``call_id``) on the call's own output only.
+    """
+    return bool(m.call_id) or "tool_call" in (m.metadata or {})
 
 
 def _is_stuck_nudge(m: "Message") -> bool:
