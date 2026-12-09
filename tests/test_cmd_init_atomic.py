@@ -130,3 +130,51 @@ def test_template_personalization_preserves_utf8_and_newlines(
     for filename, content in templates.items():
         expected = content.replace("Template", "Nouveau").replace("\n", newline)
         assert (target / filename).read_bytes() == expected.encode("utf-8")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+@pytest.mark.parametrize("mode", [0o600, 0o755])
+def test_atomic_write_stages_with_destination_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int
+) -> None:
+    path = tmp_path / "secret.toml"
+    path.write_text("old")
+    path.chmod(mode)
+    staged_modes: list[int] = []
+    real_open = Path.open
+
+    def record_mode(self, *args, **kwargs):
+        open_mode = args[0] if args else kwargs.get("mode", "r")
+        if "w" in open_mode and self.name.endswith(".tmp"):
+            staged_modes.append(self.stat().st_mode & 0o777)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", record_mode)
+    os.umask(old_umask := os.umask(0o022))
+    cmd_init._write_file_atomic(path, "new")
+
+    assert path.read_text() == "new"
+    assert path.stat().st_mode & 0o777 == mode
+    assert staged_modes == [mode & ~old_umask]
+
+
+def test_template_personalization_handles_cr_only_first_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    content = b"# Template\r\rbody\r"
+
+    class Result:
+        returncode = 0
+        stderr = ""
+
+    def fake_clone(cmd: list[str], **kwargs: object) -> Result:
+        clone_dir = Path(cmd[-1])
+        clone_dir.mkdir()
+        (clone_dir / "README.md").write_bytes(content)
+        return Result()
+
+    monkeypatch.setattr(cmd_init.subprocess, "run", fake_clone)
+    target = tmp_path / "proj"
+    cmd_init._scaffold_from_template(target, "Nouveau", "", "org/tpl")
+
+    assert (target / "README.md").read_bytes() == b"# Nouveau\r\rbody\r"
