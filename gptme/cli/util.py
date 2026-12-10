@@ -38,17 +38,21 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, NamedTuple, cast
+from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 
 import click
 
 from ..util.git_cmd import GIT_CMD
 
 if TYPE_CHECKING:
+    from click.shell_completion import CompletionItem
     from rich.tree import Tree as RichTree
+
+_T = TypeVar("_T")
 
 _LAZY_COMMANDS: dict[str, tuple[str, str]] = {
     "agents": (".cmd_agents", "agents"),
@@ -73,6 +77,31 @@ _LAZY_COMMANDS: dict[str, tuple[str, str]] = {
     "stats": (".cmd_stats", "stats"),
     "status": (".cmd_status", "status"),
     "dataset": (".cmd_dataset", "dataset"),
+}
+
+# Short help for lazy commands, so --help and shell completion do not import every
+# cmd_* module. Kept in sync with the real commands by tests/test_console_script_imports.py.
+_LAZY_HELP: dict[str, str] = {
+    "agents": "Inspect live agent processes on this host.",
+    "attest": "Generate and verify output attestations.",
+    "batch": "Run stdin prompts as fresh non-interactive gptme sessions.",
+    "capabilities": "Export a session-resolved snapshot of tools, skills, plugins, and MCP servers.",
+    "chats": "Commands for managing chat logs and queued follow-ups.",
+    "computer": "Computer-use tooling: audit, diagnostics.",
+    "dataset": "Build fine-tuning datasets from gptme session trajectories.",
+    "explain": "Explain a gptme concept, offline.",
+    "hooks": "Integrate gptme lessons with Claude Code via hooks.",
+    "mcp": "Commands for managing MCP servers.",
+    "memory": "Cross-harness memory store: CC-compatible entries, layered roots.",
+    "resume": "Rehydrate a <<RESUMED SESSION>> prompt from a prior session trajectory.",
+    "review": "Unified review pipeline: AI reviewer + AI author fix loop.",
+    "review-watch": "Watch a PR for new review comments and iterate automatically.",
+    "skills": "Browse and inspect skills and lessons.",
+    "slop": "Detect LLM-generated slop in text (hedging, tics, em-dash abuse, …).",
+    "snapshot": "Commands for managing workspace snapshots.",
+    "sound": "Play gptme notification sounds (e.g. from other harnesses' hooks).",
+    "stats": "Show global LLM usage and cost statistics across all conversation logs.",
+    "status": "Generate a portable operator handoff / session-status document.",
 }
 
 # Inline groups defined via @main.group() in this file
@@ -126,10 +155,34 @@ def get_config(*args, **kwargs):
 class LazyGroup(click.Group):
     """Click group that imports heavyweight subcommands on demand."""
 
+    _describing = False
+
     def list_commands(self, ctx: click.Context) -> list[str]:
         commands = set(super().list_commands(ctx))
         commands.update(_LAZY_COMMANDS)
         return sorted(commands)
+
+    def _describe(self, fn: Callable[..., _T], *args: object) -> _T:
+        """Run fn with lazy commands replaced by help-only stubs.
+
+        Listing subcommands (--help, shell completion) only needs names and a
+        short help line, so it must not import every cmd_* module.
+        """
+        self._describing = True
+        try:
+            return fn(*args)
+        finally:
+            self._describing = False
+
+    def format_commands(
+        self, ctx: click.Context, formatter: click.HelpFormatter
+    ) -> None:
+        self._describe(super().format_commands, ctx, formatter)
+
+    def shell_complete(
+        self, ctx: click.Context, incomplete: str
+    ) -> "list[CompletionItem]":
+        return self._describe(super().shell_complete, ctx, incomplete)
 
     def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
         command = super().get_command(ctx, cmd_name)
@@ -139,6 +192,9 @@ class LazyGroup(click.Group):
         target = _LAZY_COMMANDS.get(cmd_name)
         if target is None:
             return None
+
+        if self._describing and cmd_name in _LAZY_HELP:
+            return click.Command(cmd_name, help=_LAZY_HELP[cmd_name])
 
         module_name, attr_name = target
         module = importlib.import_module(module_name, package=__package__)
