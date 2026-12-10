@@ -135,11 +135,10 @@ jobs:
       with:
         submodules: 'recursive'
     - name: Install apt dependencies
-      run: |
-        # Unused here, and its intermittent 403s fail `apt-get update`.
-        grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f
-        # zsh/fish: the real-shell completion tests skip without them (gptme/gptme#5118).
-        sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb xdotool scrot xterm fluxbox imagemagick zsh fish
+      # zsh/fish: the real-shell completion tests skip without them (gptme/gptme#5118).
+      uses: ./.github/actions/apt-install
+      with:
+        packages: universal-ctags pandoc tmux x11-xserver-utils xvfb xdotool scrot xterm fluxbox imagemagick zsh fish
 
     - name: Set up Xvfb
       run: |
@@ -234,11 +233,10 @@ jobs:
       with:
         submodules: 'recursive'
     - name: Install apt dependencies
-      run: |
-        # Unused here, and its intermittent 403s fail `apt-get update`.
-        grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f
-        # zsh/fish: the real-shell completion tests skip without them (gptme/gptme#5118).
-        sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb zsh fish
+      # zsh/fish: the real-shell completion tests skip without them (gptme/gptme#5118).
+      uses: ./.github/actions/apt-install
+      with:
+        packages: universal-ctags pandoc tmux x11-xserver-utils xvfb zsh fish
 
     - name: Set up Xvfb
       run: |
@@ -295,10 +293,9 @@ jobs:
       with:
         submodules: 'recursive'
     - name: Install apt dependencies
-      run: |
-        # Unused here, and its intermittent 403s fail `apt-get update`.
-        grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f
-        sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb
+      uses: ./.github/actions/apt-install
+      with:
+        packages: universal-ctags pandoc tmux x11-xserver-utils xvfb
 
     - name: Set up Xvfb
       run: |
@@ -445,10 +442,9 @@ jobs:
       with:
         submodules: 'recursive'
     - name: Install apt dependencies
-      run: |
-        # Unused here, and its intermittent 403s fail `apt-get update`.
-        grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f
-        sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb
+      uses: ./.github/actions/apt-install
+      with:
+        packages: universal-ctags pandoc tmux x11-xserver-utils xvfb
 
     - name: Set up Xvfb
       run: |

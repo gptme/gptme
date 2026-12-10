@@ -55,8 +55,9 @@ jobs:
           cache-dependency-path: site/next/package-lock.json
 
       - name: Install apt/dpkg dependencies
-        run: |
-          sudo apt-get install -y cloc hyperfine
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cloc hyperfine
 
       - name: Write dummy gptme config
         run: |

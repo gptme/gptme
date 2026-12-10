@@ -49,8 +49,9 @@ jobs:
       run: uv sync --frozen
 
     - name: Install hyperfine
-      run: |
-        sudo apt-get install -y hyperfine
+      uses: ./.github/actions/apt-install
+      with:
+        packages: hyperfine
 
     - name: Benchmark cold startup
       id: cold
