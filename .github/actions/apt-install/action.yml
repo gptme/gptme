@@ -33,7 +33,8 @@ runs:
             | sudo tee "$src" > /dev/null
         fi
         # The Microsoft repo is unused here and its intermittent 403s fail `apt-get update`.
-        grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f
+        # `shell: bash` runs with pipefail; grep exits 1 when nothing matches.
+        { grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ || true; } | xargs -r sudo rm -f
         sudo apt-get update
         read -r -a packages <<< "$(printf '%s' "$PACKAGES" | tr '[:space:]' ' ')"
         if [ "${#packages[@]}" -gt 0 ]; then
