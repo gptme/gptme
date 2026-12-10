@@ -7,6 +7,7 @@ it defeats the point of the check.
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import os
@@ -472,6 +473,39 @@ _NEWLINE_BLANKED_TOKENS = frozenset(
 )
 
 
+def _without_python_attributes(content: str) -> str:
+    """Mask proven attribute names, never text inside string literals.
+
+    This is a persistence-only view. Parsing never executes source; on a parse
+    failure retain conservative original matching. AST columns are UTF-8 byte
+    offsets, including inside f-string expressions on Python 3.11.
+    """
+    try:
+        tree = ast.parse(content)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return content
+    masked = bytearray(content, "utf-8")
+    offsets = [0]
+    for line in content.encode("utf-8").split(b"\n"):
+        offsets.append(offsets[-1] + len(line) + 1)
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Attribute)
+            and node.attr.lower().startswith(("bashrc", "profile", "zshrc"))
+            and node.end_lineno is not None
+        ):
+            assert node.end_col_offset is not None
+            end = offsets[node.end_lineno - 1] + node.end_col_offset
+            name = node.attr.encode("utf-8")
+            # AST identifiers are NFKC-normalized. Only mask an exact spelling;
+            # never let a normalized width move the edit into adjacent source.
+            if masked[end - len(name) : end] == name:
+                # The marker prefix is ASCII; replacing one byte preserves both
+                # character and UTF-8 byte offsets, including Unicode suffixes.
+                masked[end - len(name)] = ord("_")
+    return masked.decode("utf-8")
+
+
 def _python_scan_text(content: str) -> tuple[str, list[int]] | None:
     """Flatten Python continuations without joining distinct statements.
 
@@ -581,7 +615,21 @@ def _scan_source(
     for pattern in _PATTERNS:
         if suffix not in pattern.suffixes:
             continue
-        cost, first_anchor = _estimated_work(pattern, haystack, budget.remaining)
+        pattern_haystack = haystack
+        if (
+            suffix == ".py"
+            and pattern.message == "writes to shell startup or cron files"
+            and any(
+                marker in haystack.lower()
+                for marker in (".bashrc", ".profile", ".zshrc")
+            )
+        ):
+            normalized = _python_scan_text(_without_python_attributes(content))
+            if normalized is not None:
+                pattern_haystack = normalized[0]
+        cost, first_anchor = _estimated_work(
+            pattern, pattern_haystack, budget.remaining
+        )
         if not budget.charge(cost):
             line = physical_lines[first_anchor] if first_anchor is not None else 1
             findings.append(
@@ -603,7 +651,7 @@ def _scan_source(
                 category=pattern.category,
                 message=pattern.message,
             )
-            for match in pattern.regex.finditer(haystack)
+            for match in pattern.regex.finditer(pattern_haystack)
         )
     return findings
 
