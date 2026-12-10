@@ -621,7 +621,13 @@ gptme's session-start workspace prompt also loads the indexes of every
 existing root, within a shared 64 KB budget. Set
 ``GPTME_MEMORY_PROMPT_BUDGET`` (bytes) to lower that cap for short, narrow
 sessions, or to ``0`` to skip the always-on view entirely; the value can only
-lower the cap, and roots, ``save`` and recall are unaffected. Claude Code's native
+lower the cap, and roots, ``save`` and recall are unaffected. Policy-managed
+roots keep their required selection atomic: if that view exceeds the remaining
+session budget, the root is skipped with a warning rather than partially loaded.
+Later roots can still use the remaining budget. To load a smaller managed view,
+revise its selection in ``.memory-index.json``; the session cap never rewrites
+that policy or its index. Unmanaged indexes may be truncated to fit.
+Claude Code's native
 ``MEMORY.md`` auto-load reads only the Claude Code root, so pass
 ``--scope cc`` when the memory must appear in Claude Code without running
 recall.
