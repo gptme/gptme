@@ -55,11 +55,9 @@ jobs:
           cache-dependency-path: site/next/package-lock.json
 
       - name: Install apt/dpkg dependencies
-        run: |
-          # The runner image may ship without package lists (ubuntu-26.04 20261207).
-          # The Microsoft repo is unused here and its intermittent 403s fail `apt-get update`.
-          grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f
-          sudo apt-get update && sudo apt-get install -y cloc hyperfine
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cloc hyperfine
 
       - name: Write dummy gptme config
         run: |

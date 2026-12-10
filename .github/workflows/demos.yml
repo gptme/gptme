@@ -115,7 +115,9 @@ jobs:
           github.event_name == 'schedule' ||
           github.event.inputs.mode == 'all' ||
           github.event.inputs.mode == 'recording'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        uses: ./.github/actions/apt-install
+        with:
+          packages: ffmpeg
 
       - name: Capture recording
         if: >-
