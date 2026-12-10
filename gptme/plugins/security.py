@@ -482,7 +482,7 @@ def _without_python_attributes(content: str) -> str:
     """
     try:
         tree = ast.parse(content)
-    except (SyntaxError, ValueError, RecursionError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return content
     masked = bytearray(content, "utf-8")
     offsets = [0]

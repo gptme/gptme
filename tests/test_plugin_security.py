@@ -664,6 +664,26 @@ def test_attribute_parse_failure_keeps_conservative_matching(tmp_path):
     assert _without_python_attributes(source) == source
 
 
+def test_attribute_parser_memory_error_keeps_conservative_matching(
+    tmp_path, monkeypatch
+):
+    from gptme.plugins import security
+
+    def fail_parse(source):
+        raise MemoryError("parser resource limit")
+
+    monkeypatch.setattr(security, "ast", SimpleNamespace(parse=fail_parse))
+    source = "write(opts.profile)\nwrite('name.bashrc')\n"
+    assert security._without_python_attributes(source) == source
+
+    scan = _scan_source_file(tmp_path, source)
+    assert scan is not None
+    assert [(f.category, f.line) for f in scan.findings] == [
+        ("persistence", 1),
+        ("persistence", 2),
+    ]
+
+
 def test_attribute_exemption_does_not_change_other_rules(tmp_path):
     scan = _scan_source_file(tmp_path, "open(opts.profile.env)\n")
 
