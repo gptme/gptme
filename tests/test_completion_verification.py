@@ -491,6 +491,39 @@ def test_discovers_default_tox_manifest_commands(
     _assert_fingerprint(command, manifest)
 
 
+@pytest.mark.parametrize("name", ["tox.ini", "setup.cfg", "pyproject.toml"])
+@pytest.mark.parametrize(
+    ("bases", "should_run"),
+    [
+        ([], False),
+        (["default"], True),
+        (["default", "shared"], True),
+        (["shared", "default"], False),
+    ],
+)
+def test_tox_explicit_bases(
+    tmp_path: Path, name: str, bases: list[str], should_run: bool
+) -> None:
+    if name == "pyproject.toml":
+        base_names = ["env_run_base" if base == "default" else base for base in bases]
+        config = (
+            "[tool.tox.env_run_base]\ncommands = [['python', '-V']]\n"
+            "[tool.tox.env.shared]\ncommands = []\n"
+            f"[tool.tox.env.py]\nbase = {json.dumps(base_names)}\n"
+        )
+    else:
+        base_names = ["testenv" if base == "default" else base for base in bases]
+        core = "tox:tox" if name == "setup.cfg" else "tox"
+        config = (
+            f"[{core}]\nenv_list = py\n[testenv]\ncommands = python -V\n"
+            "[testenv:shared]\ncommands =\n"
+            f"[testenv:py]\nbase = {', '.join(base_names)}\n"
+        )
+    (tmp_path / name).write_text(config)
+    command = discover_verification_command(tmp_path)
+    assert (command.argv if command else None) == (("tox",) if should_run else None)
+
+
 @pytest.mark.parametrize(
     "stub",
     [

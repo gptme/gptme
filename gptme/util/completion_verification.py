@@ -14,6 +14,7 @@ import shutil
 import stat
 import sys
 import tempfile
+from collections import ChainMap
 from dataclasses import dataclass, field, replace
 from itertools import islice, product
 from pathlib import Path
@@ -555,10 +556,18 @@ def _tox_ini_has_commands(text: str, core_section: str = "tox") -> bool:
     for env in envs:
         if not re.fullmatch(r"[\w.-]+", env):
             continue
-        for key in _TOX_COMMAND_KEYS:
-            base = parser.get("testenv", key, fallback=parser.defaults().get(key, ""))
-            if parser.get(f"testenv:{env}", key, fallback=base).strip():
-                return True
+        section = f"testenv:{env}"
+        bases = parser.get(section, "base", fallback="testenv")
+        sections = [section]
+        for name in bases.split("\n" if "\n" in bases else ","):
+            if name := name.strip():
+                sections.extend((name, f"testenv:{name}"))
+        settings = ChainMap(
+            *(parser[s] for s in sections if parser.has_section(s)),
+            parser[parser.default_section],
+        )
+        if any(settings.get(key, "").strip() for key in _TOX_COMMAND_KEYS):
+            return True
     return False
 
 
@@ -566,19 +575,14 @@ def _tox_toml_has_commands(text: str) -> bool:
     config = _toml_value(text, "tool", "tox")
     if not isinstance(config, dict):
         return False
-    # tox uses the legacy source only when no native configuration is present.
+    # Since tox 4.41, native configuration takes precedence over legacy_tox_ini.
     if config.keys() == {"legacy_tox_ini"}:
         legacy = config["legacy_tox_ini"]
         return isinstance(legacy, str) and _tox_ini_has_commands(legacy)
 
     env_list = config.get("env_list", config.get("envlist", []))
     envs = config.get("env", {})
-    base = config.get("env_run_base", {})
-    if (
-        not isinstance(env_list, list)
-        or not isinstance(envs, dict)
-        or not isinstance(base, dict)
-    ):
+    if not isinstance(env_list, list) or not isinstance(envs, dict):
         return False
     for name in env_list or ["py"]:
         if not isinstance(name, str) or not name:
@@ -586,10 +590,18 @@ def _tox_toml_has_commands(text: str) -> bool:
         env = envs.get(name, {})
         if not isinstance(env, dict):
             continue
-        # An explicit base list replaces the implicit env_run_base.
-        inherited = {} if "base" in env else base
+        bases = env.get("base", ["env_run_base"])
+        if not isinstance(bases, list) or not all(isinstance(b, str) for b in bases):
+            continue
+        sections = [env]
+        for base in bases:
+            candidates = (config.get(base.removeprefix("tool.tox.")), envs.get(base))
+            sections.extend(
+                section for section in candidates if isinstance(section, dict)
+            )
+        settings = ChainMap(*sections)
         for key in _TOX_COMMAND_KEYS:
-            commands = env.get(key, inherited.get(key))
+            commands = settings.get(key)
             if isinstance(commands, list) and any(
                 isinstance(argv, list)
                 and argv
