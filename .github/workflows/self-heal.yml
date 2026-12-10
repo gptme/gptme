@@ -16,7 +16,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
   actions: read
 
 jobs:
@@ -28,6 +27,10 @@ jobs:
       github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write  # posts the analysis comment
+      actions: read
     outputs:
       autofix_eligible: ${{ steps.gate.outputs.eligible }}
       pr_number: ${{ steps.pr.outputs.number }}
@@ -364,6 +367,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ needs.analyze.outputs.pr_number }}
           HEAD_REF: ${{ needs.analyze.outputs.head_sha }}
+          FAILED_RUN_URL: ${{ github.event.workflow_run.html_url }}
+          SELF_HEAL_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -eo pipefail
           # Target the source PR's branch as reported by the API metadata the
@@ -397,8 +402,8 @@ jobs:
           python3 $GITHUB_WORKSPACE/base/scripts/github_ci_self_heal.py \
             render-pr-body /tmp/artifacts/analysis.json /tmp/artifacts/gate.json \
             --source-pr "${PR_NUMBER}" \
-            --failing-run-url "${{ github.event.workflow_run.html_url }}" \
-            --self-heal-run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --failing-run-url "$FAILED_RUN_URL" \
+            --self-heal-run-url "$SELF_HEAL_RUN_URL" \
             --out /tmp/pr-body.md
 
           # Push and open draft PR

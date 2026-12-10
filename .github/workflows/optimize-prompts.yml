@@ -32,12 +32,15 @@ env:
 
 permissions:
   contents: read      # Required to checkout repository
-  issues: write       # Required to create issues on failure
   actions: read       # Required to read workflow run information
 
 jobs:
   optimize:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write   # Required to create issues on failure
+      actions: read
     timeout-minutes: 120
 
     steps:
