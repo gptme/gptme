@@ -34,6 +34,7 @@ class _FakeSSEStreamResponse:
         self.text = ""
         self._events = events
         self.closed = False
+        self.raw: Any | None = None
 
     def iter_lines(self) -> Iterator[bytes]:
         for event in self._events:
@@ -687,6 +688,40 @@ def test_stream_closes_response_after_done_event():
         )
 
     assert response.closed, "response.close() must be called after the done event"
+
+
+def test_stream_closes_response_when_terminal_drain_fails():
+    auth = _make_auth()
+    response = _FakeSSEStreamResponse([{"done": True}])
+
+    class _FailingDrain:
+        def drain_conn(self) -> None:
+            raise OSError("connection closed during drain")
+
+        def release_conn(self) -> None:
+            pytest.fail("a response with an incomplete body must not be pooled")
+
+    response.raw = _FailingDrain()
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.logger.debug") as debug_log,
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=auth),
+        patch(
+            "gptme.llm.llm_openai_subscription._http_session.post",
+            return_value=response,
+        ),
+    ):
+        list(
+            llm_openai_subscription.stream(
+                [Message(role="user", content="hello")], "gpt-5.4"
+            )
+        )
+
+    assert response.closed
+    assert any(
+        "Could not drain completed Codex response" in call.args[0]
+        for call in debug_log.call_args_list
+    )
 
 
 def test_stream_closes_response_on_retry(_backoff_delays):
