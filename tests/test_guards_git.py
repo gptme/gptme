@@ -958,3 +958,48 @@ def test_inherited_repo_variable_still_applies_when_not_removed():
 )
 def test_pathspec_from_file_text_outside_options_is_not_broad(command):
     assert detect(command, OTHER, broad_staging=True) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "GIT_DIR=/repo/shared/.git; export GIT_DIR; git reset --hard",
+        "GIT_DIR=/repo/shared/.git && export GIT_DIR && git stash",
+        "export GIT_DIR=/repo/other/.git; GIT_DIR=/repo/shared/.git; git reset --hard",
+    ],
+)
+def test_assigned_then_exported_repo_variable_selects_the_checkout(command):
+    assert detect(command, OTHER) is not None, command
+
+
+def test_unexported_assignment_does_not_reach_git():
+    assert detect("GIT_DIR=/repo/shared/.git; git reset --hard", OTHER) is None
+
+
+def test_attached_config_value_is_read():
+    found = git.detect(
+        "git -crebase.autoStash=true pull --rebase",
+        SHARED,
+        shared_checkout=lambda p: SHARED in (p, *p.parents),
+        stash_stack_shared=lambda p: False,
+        autostash=lambda p, sub: False,
+        broad_staging=lambda p: False,
+    )
+    assert found
+
+
+@pytest.mark.parametrize("command", ["git add --al", "git add --a"])
+def test_add_all_abbreviation_is_broad(command):
+    assert detect(command, OTHER, broad_staging=True) is not None
+
+
+def test_pathspec_from_file_as_an_option_value_is_not_broad():
+    assert (
+        detect(
+            "git commit -m '--pathspec-from-file=x' -- owned.py",
+            OTHER,
+            broad_staging=True,
+        )
+        is None
+    )
+    assert detect("git commit --pathspec-from-file=p", OTHER, broad_staging=True)

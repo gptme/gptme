@@ -390,6 +390,8 @@ def _git_invocation(
             continue
         if arg.startswith("-C"):
             c_paths.append(arg[2:])
+        elif arg.startswith("-c"):
+            configs.append(arg[2:])
         elif arg.startswith("--git-dir="):
             git_dir = arg.split("=", 1)[1]
         elif arg.startswith("--work-tree="):
@@ -497,9 +499,32 @@ _AUTOSTASH_CONFIG_RE = re.compile(
 )
 
 
-def _option_words(args: list[str]) -> list[str]:
-    """Arguments before ``--``."""
-    return args[: args.index("--")] if "--" in args else args
+# Options that take a value, per subcommand: (short letters, long names,
+# short letters whose optional value is attached).
+_ARITY: dict[str, tuple[str, tuple[str, ...], str]] = {
+    "add": ("", ("--chmod", "--pathspec-from-file"), ""),
+    "commit": (
+        "mFcCt",
+        (
+            "--message",
+            "--file",
+            "--author",
+            "--date",
+            "--reuse-message",
+            "--reedit-message",
+            "--fixup",
+            "--squash",
+            "--template",
+            "--cleanup",
+            "--trailer",
+            "--pathspec-from-file",
+        ),
+        "Su",
+    ),
+    "checkout": ("bB", ("--orphan", "--conflict", "--pathspec-from-file"), ""),
+    "restore": ("s", ("--source", "--pathspec-from-file"), ""),
+    "reset": ("", ("--pathspec-from-file",), ""),
+}
 
 
 def _is_pathspec_from_file(arg: str) -> bool:
@@ -514,9 +539,11 @@ def _classify(
     base: Path | None = None,
 ) -> tuple[str | None, bool]:
     """``(shared-checkout rule it breaks, whether it writes the stash stack)``."""
-    # Git accepts unambiguous prefixes of long options. Only option words
-    # count: a message or a path after `--` that merely mentions it doesn't.
-    if any(_is_pathspec_from_file(arg) for arg in _option_words(args)):
+    # Git accepts unambiguous prefixes of long options. Only parsed options
+    # count: an option's value (`-m '...'`) or a path after `--` doesn't.
+    if sub in _ARITY and any(
+        _is_pathspec_from_file(flag) for flag in _split_args(args, *_ARITY[sub])[0]
+    ):
         if sub in ("add", "commit"):
             rule = _BROAD_STAGING_ADD if sub == "add" else _BROAD_STAGING_COMMIT
             return rule, False
@@ -559,9 +586,7 @@ def _classify(
         dry = "--dry-run" in longs or "n" in shorts
         return ("git clean -f" if forced and not dry else None), False
     if sub == "checkout":
-        longs, positionals, shorts = _split_args(
-            args, "bB", ("--orphan", "--conflict", "--pathspec-from-file")
-        )
+        longs, positionals, shorts = _split_args(args, *_ARITY["checkout"])
         if any("--force".startswith(flag) for flag in longs) or "f" in shorts:
             return "git checkout/switch -f", False
         if _whole_tree(positionals, base):
@@ -580,19 +605,14 @@ def _classify(
             return "git checkout/switch -f", False
         return None, False
     if sub == "restore":
-        _l, positionals, _s = _split_args(
-            args, "s", ("--source", "--pathspec-from-file")
-        )
+        _l, positionals, _s = _split_args(args, *_ARITY["restore"])
         return ("git restore ." if _whole_tree(positionals, base) else None), False
     if sub == "add":
-        longs, paths, shorts = _split_args(
-            args, "", ("--chmod", "--pathspec-from-file")
-        )
+        longs, paths, shorts = _split_args(args, *_ARITY["add"])
         if "--dry-run" in longs or "n" in shorts:
             return None, False
-        if (("--all" in longs or "A" in shorts) and not paths) or _whole_tree(
-            paths, base
-        ):
+        every = any(len(flag) > 2 and "--all".startswith(flag) for flag in longs)
+        if ((every or "A" in shorts) and not paths) or _whole_tree(paths, base):
             return _BROAD_STAGING_ADD, False
         if (
             any("--update".startswith(flag) for flag in longs) or "u" in shorts
@@ -600,25 +620,7 @@ def _classify(
             return _BROAD_STAGING_ADD, False
         return None, False
     if sub == "commit":
-        longs, _paths, shorts = _split_args(
-            args,
-            "mFcCt",
-            (
-                "--message",
-                "--file",
-                "--author",
-                "--date",
-                "--reuse-message",
-                "--reedit-message",
-                "--fixup",
-                "--squash",
-                "--template",
-                "--cleanup",
-                "--trailer",
-                "--pathspec-from-file",
-            ),
-            short_attached_value="Su",
-        )
+        longs, _paths, shorts = _split_args(args, *_ARITY["commit"])
         # `commit -n` is --no-verify, so only the long form is a dry run.
         if ("--all" in longs or "a" in shorts) and "--dry-run" not in longs:
             return _BROAD_STAGING_COMMIT, False
@@ -709,9 +711,11 @@ def detect(
     # Directories to fall back to if a `cd X && ...` chain is broken by a
     # later `;`, `||`, `|` or `&` (the rest then runs where the cd failed).
     fallback: list[Path] = []
-    scopes: list[tuple[list[Path], list[Path], dict[str, str]]] = []
+    scopes: list[tuple[list[Path], list[Path], dict[str, str], dict[str, str]]] = []
     # Inherited and `export`ed GIT_DIR / GIT_WORK_TREE apply to later commands.
     exported = {k: v for k, v in (env or {}).items() if k in _REPO_ENV}
+    # Unexported assignments (`GIT_DIR=x;`) an `export GIT_DIR` can publish.
+    shell_vars: dict[str, str] = {}
     dir_stack: list[list[Path]] = []  # pushd/popd
     # Every known directory the command passes through: an unresolvable
     # path reached from any of them may be inside it.
@@ -721,14 +725,23 @@ def detect(
     fresh: set[Path] = set()
     for kind, argv, separator in _split_commands(tokens):
         if kind == "(":  # a subshell: its cd's end with it
-            scopes.append((list(dirs), list(fallback), dict(exported)))
+            scopes.append(
+                (list(dirs), list(fallback), dict(exported), dict(shell_vars))
+            )
             continue
         if kind == ")":
             if scopes:
-                dirs, fallback, exported = scopes.pop()
+                dirs, fallback, exported, shell_vars = scopes.pop()
             continue
         argv, env, chdirs, unset, clear = _strip_wrappers(argv)
-        if argv and argv[0] == "export":
+        if not argv:
+            # A bare assignment sets a shell variable (and updates it if it
+            # is already exported).
+            for name, value in env.items():
+                shell_vars[name] = value
+                if name in exported:
+                    exported[name] = value
+        elif argv[0] == "export":
             remove = "-n" in argv[1:]
             for word in argv[1:]:
                 assignment = _ASSIGNMENT_RE.match(word)
@@ -736,11 +749,15 @@ def detect(
                     exported.pop(assignment.group(1) if assignment else word, None)
                 elif assignment:
                     exported[assignment.group(1)] = assignment.group(2)
+                    shell_vars[assignment.group(1)] = assignment.group(2)
+                elif word in shell_vars:
+                    exported[word] = shell_vars[word]
             argv = []
-        elif argv and argv[0] == "unset":
+        elif argv[0] == "unset":
             for word in argv[1:]:
                 if not word.startswith("-"):
                     exported.pop(word, None)
+                    shell_vars.pop(word, None)
             argv = []
         if argv:
             word = argv[0]
