@@ -10,7 +10,7 @@ name: self-heal
 # Phase 2 (gptme/gptme#2697): auto-open a draft fix PR when the structured gate passes.
 
 on:
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers] analyze runs only base code on data; autofix requires a same-repo head and an allowlisted author
     workflows: ["Test"]
     types: [completed]
 
