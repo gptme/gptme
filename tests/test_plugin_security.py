@@ -317,6 +317,17 @@ def test_multiline_finding_reports_physical_line(tmp_path):
     assert [f.line for f in scan.findings] == [3]
 
 
+def test_finding_after_continuations_reports_physical_line(tmp_path):
+    # Removed continuations shift the normalized text; the line map must not.
+    scan = _scan_source_file(
+        tmp_path,
+        'x = 1 + \\\n    2\n"""doc\nstring"""\ny = \\\n  open(\n'
+        "    '/home/alice/.ssh/id_rsa')\n",
+    )
+    assert scan is not None
+    assert [f.line for f in scan.findings] == [6]
+
+
 def test_persistence_pattern_does_not_span_statements(tmp_path):
     """Help text naming a service must not make an unrelated call look like one.
 

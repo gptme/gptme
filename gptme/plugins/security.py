@@ -410,9 +410,8 @@ def _estimated_work(
         span = stop_at - position
         if pattern.repeat:
             if repeats is None:
-                repeats = [
-                    i for i, char in enumerate(haystack) if char == pattern.repeat
-                ]
+                repeat = re.escape(pattern.repeat)
+                repeats = [found.start() for found in re.finditer(repeat, haystack)]
             span *= 1 + bisect_left(repeats, stop_at) - bisect_right(repeats, position)
         total += span
         if total > limit:
@@ -465,48 +464,69 @@ def _editable_source_dir(distribution: object) -> Path | None:
     return source if source.is_dir() else None
 
 
+# Tokens whose embedded line breaks are blanked rather than kept as statement
+# boundaries. FSTRING_MIDDLE only exists on Python 3.12+.
+_NEWLINE_BLANKED_TOKENS = frozenset(
+    {tokenize.NL, tokenize.STRING}
+    | {number for number, name in tokenize.tok_name.items() if name == "FSTRING_MIDDLE"}
+)
+
+
 def _python_scan_text(content: str) -> tuple[str, list[int]] | None:
     """Flatten Python continuations without joining distinct statements.
 
     Tokenization does not import or execute the plugin. Keep a physical line for
     every retained character so diagnostics survive newline normalization.
     """
+    # This runs for every source file of every plugin on every start, so the
+    # per-token work avoids per-character Python loops and helper calls.
     chars = list(content)
     lines: list[int] = []
     offsets = [0]
     for number, line in enumerate(io.StringIO(content), start=1):
         lines.extend([number] * len(line))
         offsets.append(offsets[-1] + len(line))
-
-    def offset(position: tuple[int, int]) -> int:
-        row, column = position
-        # tokenize synthesizes a final NEWLINE/NL even without a physical LF.
-        return min(len(content), offsets[min(row - 1, len(offsets) - 1)] + column)
+    size = len(content)
+    # tokenize synthesizes a final NEWLINE/NL even without a physical LF, so
+    # clamp rows past the end to the last offset and columns to the content.
+    last_row = len(offsets) - 1
+    find = content.find
+    deleted = False
 
     previous = 0
     try:
-        for token in tokenize.generate_tokens(io.StringIO(content).readline):
-            start, end = offset(token.start), offset(token.end)
+        tokens = tokenize.generate_tokens(io.StringIO(content).readline)
+        for token_type, _, (row, column), (end_row, end_column), _ in tokens:
+            start = offsets[row - 1 if row <= last_row else last_row] + column
+            if start > size:
+                start = size
+            end = offsets[end_row - 1 if end_row <= last_row else last_row]
+            end += end_column
+            if end > size:
+                end = size
             # Explicit continuations are absent from the token stream. Remove
             # them only in gaps, never inside string literals or comments.
-            gap = previous
-            while gap < start - 1:
-                if content[gap : gap + 2] == "\\\n":
+            if start - previous > 1:
+                gap = find("\\\n", previous, start)
+                while gap >= 0:
                     chars[gap] = chars[gap + 1] = ""
-                    gap += 2
-                else:
-                    gap += 1
-            if token.type == tokenize.COMMENT:
+                    deleted = True
+                    gap = find("\\\n", gap + 2, start)
+            if token_type == tokenize.COMMENT:
                 chars[start:end] = [" "] * (end - start)
-            elif token.type in {tokenize.NL, tokenize.STRING} or (
-                tokenize.tok_name[token.type] == "FSTRING_MIDDLE"
-            ):
-                for index in range(start, end):
-                    if chars[index] in {"\n", "\r"}:
-                        chars[index] = " "
+            elif token_type in _NEWLINE_BLANKED_TOKENS:
+                for newline in "\n\r":
+                    index = find(newline, start, end)
+                    while index >= 0:
+                        if chars[index] in {"\n", "\r"}:
+                            chars[index] = " "
+                        index = find(newline, index + 1, end)
             previous = end
     except (tokenize.TokenError, IndentationError, SyntaxError):
         return None
+    if not deleted:
+        # Blanking keeps every character, so the physical-line map is unchanged.
+        return "".join(chars), lines
     return "".join(chars), [line for char, line in zip(chars, lines) if char]
 
 
