@@ -101,6 +101,21 @@ class _UnsetTimeout:
 _UNSET_TIMEOUT = _UnsetTimeout()
 
 
+def settle_httpx2_import() -> None:
+    """Wait for any in-flight ``httpx2`` import before the OpenAI SDK reads it.
+
+    openai's ``_loaded_httpx2()`` takes ``sys.modules["httpx2"]`` without
+    waiting. While another thread (the Anthropic SDK, auto-naming) is still
+    importing httpx2, the SDK sees a partially initialized module and raises
+    ``AttributeError: ... has no attribute 'Client'``. A real import blocks on
+    the module lock until initialization finishes.
+    """
+    try:
+        import httpx2  # noqa: F401
+    except ImportError:
+        pass
+
+
 class _LazyClient:
     """Records client parameters; constructs the real SDK client on first use.
 
@@ -117,6 +132,7 @@ class _LazyClient:
 
     def _materialize(self) -> Any:
         if self._client is None:
+            settle_httpx2_import()
             import openai
 
             kwargs = dict(self._kwargs)
