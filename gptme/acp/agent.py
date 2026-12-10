@@ -943,7 +943,9 @@ class GptmeAgent:
             # so subsequent handlers use the same model
             resolved = get_default_model()
             if resolved:
-                self._model = f"{resolved.provider}/{resolved.model}"
+                # `.full`, not "provider/model": custom providers resolve to
+                # provider="unknown" with the qualified name in `model`.
+                self._model = resolved.full
             # Store tools for re-setting in other handler contexts
             self._tools = get_tools()
 
