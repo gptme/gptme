@@ -73,6 +73,182 @@ parameter values — are redacted). Declining or
 supplying no input skips the connection; ``mcp test`` exits unsuccessfully. Connecting to a stdio server runs its configured command,
 so approve only project servers you trust.
 
+The ``/mcp load`` confirmation also shows which layer defines the server and the
+command (or URL) it would start, with the load's overrides applied. Command
+arguments and environment values are masked by the same rules as for imported
+servers below; a configured URL keeps its path, with userinfo and query/fragment
+values masked. A server that an earlier load added or changed with an override is
+labelled as such, not as coming from a config file. If the definition or the
+load's override changes between that confirmation and the load, the load is
+refused and has to be requested again.
+
+Servers from other MCP clients
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If you already configured MCP servers in another client, gptme finds them
+without any extra setup. It reads:
+
+- **Claude Code**: user-scope servers in ``~/.claude.json`` (or
+  ``$CLAUDE_CONFIG_DIR/.claude.json``) and local-scope servers for the current
+  workspace. Servers you disabled for the project in Claude Code's ``/mcp`` are
+  skipped. Project ``.mcp.json`` servers are discovered only if you enabled them
+  in the matching project record in your user-owned ``.claude.json``
+  (``enabledMcpjsonServers`` or ``enableAllProjectMcpServers``). This only allows
+  discovery; it does not approve starting them in gptme.
+  Servers bundled with plugins you installed and enabled at user scope
+  (``enabledPlugins`` in ``~/.claude/settings.json``) are listed as
+  ``plugin_<plugin>_<server>``. Plugins enabled only by a project's
+  ``.claude/settings.json`` are not imported, so a repository cannot add one.
+- **Codex**: ``[mcp_servers]`` in ``~/.codex/config.toml`` (or ``$CODEX_HOME``),
+  including ``bearer_token_env_var`` and ``env_http_headers``.
+- **Cursor**: ``~/.cursor/mcp.json``. ``${workspaceFolder}`` and
+  ``${workspaceFolderBasename}`` refer to gptme's workspace. They are not
+  expanded in ``command`` (a server using them there is skipped), but they are
+  in ``args`` and ``env``: an entry such as
+  ``python ${workspaceFolder}/server.py`` runs a file from the workspace, so
+  check the ``/mcp load`` confirmation before accepting it.
+- **Claude Desktop**: ``claude_desktop_config.json`` in the platform config
+  directory.
+
+These servers are **discovered, not started**. They never connect when gptme
+starts; they are listed by ``/mcp list`` and ``gptme-util mcp list`` with the
+file they came from, and connect only when you load one with
+``/mcp load <name>`` (which also works when ``[mcp] enabled = false``) or check
+it with ``gptme-util mcp test <name>``. The ``/mcp load`` confirmation shows the
+file the server came from and the expanded command and arguments (or the URL's
+origin). The preview is for the person approving the load, so values substituted
+from the environment are shown: any argument may be what an interpreter or
+package runner is asked to run. In the arguments it masks only credentials: the
+value of a credential flag, the value in a whole argument such as
+``API_KEY=...`` or ``Authorization: ...``, and URL userinfo and credential-named
+query parameters. Without a space after the colon, a ``name:value`` argument is
+masked only if the last word of the name is such a word or ``auth``, so the tag
+of an image like ``vault-token-mcp:2.1.0`` stays visible. A credential flag has a word such as ``token``, ``key``,
+``secret``, ``password``, ``cookie`` or ``authorization`` in its name, or ends
+in ``auth`` (``--github-token x``, ``--openai-api-key=x``, ``--basic-auth x``).
+It also does not end in a word such as ``file``, ``path``, ``command``,
+``script``, ``process``, ``stdin`` or ``id``, and does not start with ``no``,
+``skip``, ``disable``, ``require``, ``use``, ``enable``, ``without``,
+``allow``, ``with`` or ``ask``. ``auth`` anywhere else does not count
+(``--auth-hook`` is shown). Words are matched whole, so fused names count only
+if gptme lists them (``--apitoken``, ``--secretkey``, ``--dbpassword``).
+Nothing else inside a longer argument is masked, and neither is the command
+itself, the operand of a code flag such as ``-c`` or ``-e``, or a value that
+starts with ``-`` or contains whitespace (other than after ``Bearer``,
+``Basic`` or ``Token``), a backtick or one of ``( ) ; { } | & $ < >``. A
+``-D`` system property is masked only in its ``-Dname=value`` form. A
+``NAME=value`` argument is masked if any word of the name is a credential word
+or ``auth`` (``AUTH_HEADER=...``), unless the last word says the value is
+something else (``TOKEN_COMMAND``; not ``url``, ``uri`` or ``header``). The
+preview can therefore show a secret rather than hide code. Environment settings
+that make a process load or execute code, such as ``NODE_OPTIONS``,
+``JAVA_TOOL_OPTIONS``, ``PYTHONPATH``, ``BASH_ENV``, ``LD_*``, ``DYLD_*`` and
+askpass programs, are never masked, including any credentials inside them,
+whether they are set in ``env`` or as a ``NAME=value`` argument. Package sources
+(``NPM_CONFIG_REGISTRY``, ``UV_INDEX``, ``UV_DEFAULT_INDEX``, ``UV_INDEX_URL``,
+``UV_EXTRA_INDEX_URL``, ``UV_FIND_LINKS``, ``PIP_INDEX_URL``,
+``PIP_EXTRA_INDEX_URL``, ``PIP_FIND_LINKS``, ``BUN_CONFIG_REGISTRY``,
+``YARN_NPM_REGISTRY_SERVER``) are shown
+with only URL userinfo and credential-named query parameters masked. Other
+``env`` values are hidden unless they may be code by the same rule as above,
+they are the workspace path or a path below it (then shown even under
+credential-like names) or the load overrides ``env``. A credential-like name
+whose last word says the value is something else, as for flags
+(``TOKEN_COMMAND``, ``KEY_FILE``, ``API_KEY_HELPER``), is shown too, except when
+that word is ``url``, ``uri`` or ``header``, whose value can be the secret
+itself. Two secret shapes are recognised before these rules, never in a
+code-loading or package-source key or under a name ending in such a "something
+else" word (``SERVER_COMMAND``, ``KEY_FILE``). Under a credential-like name, a
+value that consists only of well-formed PEM blocks (the ``-----BEGIN`` line,
+optional ``Proc-Type`` and ``DEK-Info`` lines, base64 lines and the matching
+``-----END`` line; newlines may be written as a literal ``\n``) is hidden.
+Under a credential-like name or a key with a word such as ``DSN``,
+``CONNECTION`` or ``DB``, a value that consists only of ``;``-separated
+``name=value`` segments (names of letters, digits, spaces, dots and
+underscores) and has no newline, backtick or one of ``| & $ ( ) < >`` has the
+value of a ``password``, ``pwd``, ``accountkey``, ``sharedaccesskey``,
+``secret`` or ``token`` field masked, unless it contains whitespace or has
+whitespace before it. No field is masked if any field value has a quote
+character, unless that value is one quoted string of only letters, digits and
+``. _ - + / = @ : ! % ^ * ~``.
+Generated Claude plugin paths stay readable before the directories
+exist.
+``gptme-util mcp list --json`` is
+the machine-readable form: names, types and sources only, no commands, env,
+headers or URLs, and it does not connect. A server defined in gptme's own config
+always wins over one with the same name from another client, and gptme's own
+MCP server is never imported into itself. Imported entries are kept in memory
+only: gptme does not copy them, or any secrets in their ``env`` or
+``headers``, into its config or conversation files.
+
+At session start the agent is told the *names* (and source client) of up to 20
+imported servers, so it knows it can ``/mcp load`` one on demand. These are
+serialized as untrusted JSON metadata in a separate user-role message, not as
+system instructions. Entries longer than 512 serialized characters are omitted
+rather than renamed; ``/mcp list`` shows the remaining servers. Commands, URLs
+and env are never included.
+
+Starting an imported server always takes a person. When the agent asks to load
+one, you are asked to approve it, and the load is **refused** when nobody
+answers: in non-interactive and ``--no-confirm`` runs, while auto-confirm is
+active, over ACP, and in subagents. Typing ``/mcp load <name>`` yourself counts
+as approval. ``gptme-util mcp test <name>`` shows the imported source and
+command (or redacted HTTP target), then asks before connecting; declining,
+pressing Enter or supplying no input does not start it. This requires an
+interactive terminal: piped input, even ``y``, cannot approve an imported
+connection. To use such a server in unattended runs, define it in gptme's own
+config.
+
+Repository ``.mcp.json`` servers require a separate human review of the raw
+repository definition before their first load. The review also shows the
+expanded launch command. Approval is pinned to the exact definition and its
+project directory; changing any definition field requires another review.
+A typed ``/mcp load`` or a prior server-client approval cannot skip this review.
+An override cannot grant trust to a repository definition: review it without
+overrides first. Even after review, every load still needs a person, so stored
+trust never enables auto-confirm or unattended execution. That per-load prompt
+also defaults to **No** for a repository server: trust covers the definition, not
+the scripts or packages it launches, which a ``git pull`` can change.
+gptme-server cannot show the repository review, so review the definition in a
+terminal before loading the server there. ``gptme-util mcp test``
+also asks separately to trust the raw definition, after its terminal-only
+connection prompt.
+
+Only the ``.mcp.json`` in the directory named by the nearest matching Claude
+Code project record is read. A nested repository file cannot inherit a parent
+record's approval. Unapproved, disabled or unsupported project entries do not
+hide your same-named user servers. Names must be 1–64 plain ASCII letters,
+digits, dots, underscores or hyphens, starting with a letter or digit. Environment
+references in repository commands, URLs or headers are rejected rather than
+expanded; args and env references are shown at review time. Relative paths run
+from the directory supplying the reviewed ``.mcp.json``, including reconnects.
+Imported provenance
+and secret hiding remain in effect after unloading a server.
+
+Some things do not carry over:
+
+- **Logins.** An HTTP server that another client signed in to with OAuth
+  (for example one added with ``claude mcp add --transport http``) goes
+  through gptme's own OAuth flow (see *OAuth for HTTP servers* below) the first time it is loaded.
+  gptme does not read other clients' stored tokens.
+- **claude.ai connectors** (Gmail, Google Drive, ...) belong to your claude.ai
+  account rather than a local config file, so they cannot be imported.
+- **Cursor project files** (``.cursor/mcp.json``) are not imported. Use a
+  ``gptme.toml`` ``[mcp]`` section, which goes through project trust.
+- Plugin servers packaged as MCP bundles (``.mcpb``), or that need a plugin
+  option (``${user_config.KEY}``), are skipped.
+- WebSocket servers and ``headersHelper`` are not supported yet.
+
+Set ``GPTME_MCP_IMPORT`` (environment, or ``MCP_IMPORT`` under ``[env]`` in
+``config.toml``) to control this: ``0`` turns importing off, ``1`` (or unset)
+imports from every client, and a
+comma-separated list such as ``claude-code,codex`` limits it to those clients
+(``claude-code``, ``codex``, ``cursor``, ``claude-desktop``).
+
+Note that the per-server ``enabled = false`` setting works the same way for
+gptme's own servers: a disabled server does not connect at startup, and
+``/mcp load <name>`` starts it on demand.
+
 Management Tool
 ---------------
 
@@ -88,6 +264,16 @@ The ``mcp`` tool provides the following slash-commands:
 - ``/mcp load <server-name>``: Dynamically load an MCP server into the current session
 - ``/mcp unload <server-name>``: Unload a previously loaded MCP server
 - ``/mcp list``: List all currently configured and loaded MCP servers
+
+When a registry remote needs a manual URL or HTTP headers, use its full
+registry ID (for example, ``io.github.example/server``) with the JSON load
+override. Provide each required header that has no applicable default. Header
+names are matched case-insensitively, with explicit entries taking precedence.
+A URL that fills a registry hostname template may inherit static headers
+explicitly marked non-secret. Credential and variable-derived headers are not
+carried to a new origin. A URL outside the registered origin or hostname template
+inherits no headers. Use a standalone name for an independent URL, including
+when repointing an already loaded registry entry to another origin.
 
 It also exposes ``/mcp resources list|read``, ``/mcp templates list``,
 ``/mcp prompts list|get``, and ``/mcp roots list|add|remove``.
@@ -120,7 +306,8 @@ including dynamic client registration and token refresh:
 
 - the authorization URL is printed and opened in a browser when one is available,
 - the redirect is captured on a loopback port (``127.0.0.1``), as RFC 8252
-  requires for native clients,
+  requires for native clients; later sessions reuse the registered port, or
+  register again when it is taken,
 - the issued token and client registration are cached per server under
   ``mcp-oauth/`` in the config directory, in a ``0600`` file.
 
@@ -144,6 +331,10 @@ omission notice and file path are added on top of it.
 MCP Server Examples
 -------------------
 
+The package examples below use ``<version>`` as a placeholder, not a recommended
+release. Replace it with an exact version you have reviewed before running them;
+see `Pinning and updating servers`_ for the limits of this protection.
+
 SQLite Server
 ~~~~~~~~~~~~~
 
@@ -156,7 +347,7 @@ The SQLite server provides database interaction and business intelligence capabi
     enabled = true
     command = "uvx"
     args = [
-        "mcp-server-sqlite",
+        "mcp-server-sqlite==<version>",
         "--db-path",
         "/path/to/sqlitemcp-store.sqlite"
     ]
@@ -197,7 +388,7 @@ Requires Node.js and ``npx``.
     name = "chrome-devtools"
     enabled = true
     command = "npx"
-    args = ["-y", "chrome-devtools-mcp@latest"]
+    args = ["-y", "chrome-devtools-mcp@<version>"]
 
 The server provides tools across several categories:
 
@@ -222,7 +413,33 @@ For example, to run headless with an isolated browser profile:
     name = "chrome-devtools"
     enabled = true
     command = "npx"
-    args = ["-y", "chrome-devtools-mcp@latest", "--headless", "--isolated"]
+    args = ["-y", "chrome-devtools-mcp@<version>", "--headless", "--isolated"]
+
+Kling AI Server (remote, OAuth)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`Kling AI <https://kling.ai/>`_ runs an official remote MCP server for its video and
+image generation (Official MCP Registry ID: ``io.github.klingai-dev/kling-ai``). It is a
+streamable-HTTP server protected by OAuth 2.1, so it needs no local install and no static
+API key:
+
+.. code-block:: toml
+
+    [[mcp.servers]]
+    name = "kling"
+    enabled = true
+    url = "https://kling.ai/mcp/plugin"
+
+An unauthenticated request to this endpoint returns ``401`` with a ``resource_metadata``
+challenge, which starts the flow described in `OAuth for HTTP servers`_ above: on first
+use gptme prints the authorization URL (and opens it in a browser when it can), you sign in
+to your Kling account, and the token is cached for later sessions. Run the first
+connection from an interactive session, then check it with ``gptme-util mcp test kling``.
+
+Do not set an ``Authorization`` header for this server, since a header overrides the OAuth
+flow. Generation uses your Kling account's credits. Kling also publishes a
+`Claude plugin with a SKILL.md pack <https://github.com/klingai-tech/claude-plugin>`_ and a
+`setup guide <https://kling.ai/app/mcp/guide>`_; see :doc:`skills` for how gptme loads skills.
 
 Running MCP Servers
 -------------------
@@ -240,15 +457,142 @@ MCP servers can be run in several ways:
 
 You can find a list of available MCP servers in the `example servers <https://modelcontextprotocol.io/examples>`_ and MCP directories like `MCP.so <https://mcp.so/>`_.
 
+Pinning and updating servers
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``npx``, ``uvx``, ``uv tool run``, ``pipx run``, ``pnpm dlx``, and ``docker run``
+(or ``podman``/``nerdctl``) install a package or image into a local cache when it
+is first needed, and may refresh that cache later. An unversioned or ``@latest``
+spec, an empty cache, or a re-pulled tag can bring in a newer release, which then
+runs with your user's privileges. Review the source and release before allowing
+it to execute; pinning does not protect against a release that is already unsafe.
+
+Pin an exact version in hand-written entries, and update it deliberately. The
+examples below are placeholders, not recommendations: replace ``<version>`` and
+``<digest>`` with a release you have reviewed.
+
+.. code-block:: toml
+
+    [[mcp.servers]]
+    name = "sqlite"
+    command = "uvx"
+    args = ["mcp-server-sqlite==<version>", "--db-path", "/path/to/store.sqlite"]
+
+    [[mcp.servers]]
+    name = "chrome-devtools"
+    command = "npx"
+    args = ["-y", "chrome-devtools-mcp@<version>"]
+
+    [[mcp.servers]]
+    name = "tool"
+    command = "docker"
+    args = ["run", "-i", "--rm", "ghcr.io/example/server@sha256:<digest>"]
+
+An exact top-level version (``==1.2.3`` or ``@1.2.3``) pins only the package you
+name. Its transitive dependencies are not locked, and an exact version does not
+guarantee trust or reproducibility. Docker tags are mutable, even version-like
+ones; only a full ``@sha256:`` digest is immutable. Git sources should name a full
+commit hash, not a branch.
+
+``gptme-util doctor`` checks stdio servers launched with ``npx``, ``uvx``,
+``uv tool run``, ``pipx run``, ``pnpm dlx``, or ``docker``/``podman``/``nerdctl``
+``run`` or ``create``. It warns about unpinned launches: ``@latest``, no version,
+ranges such as ``^1.2`` or ``>=``, branch refs, and all image tags (including
+numeric tags). The check is offline and best-effort: only known options before
+the server command are parsed; server arguments are not launcher options.
+Other recognized launcher syntax gets a warning that the launch cannot be
+verified. Local package inputs and requirements files are not verified either.
+Ordinary local binaries, ``python -m``, HTTP servers, and recognized local-project
+``run`` commands (``uv run``, ``npm run``, ``pnpm run``, ``yarn run``, ``bun run``)
+are out of scope and are not checked. For ``uv run``, this exemption requires a
+direct local command operand; remote script URLs and options after ``run`` remain
+unverified and warn. Project dependencies, lockfiles and inline script metadata
+are not inspected; no warning for these commands does not establish that their
+dependencies are pinned.
+
+``gptme-util mcp add`` pins registry packages to the version the registry declares.
+The examples elsewhere on this page use the same ``<version>`` placeholders; pin
+them before use.
+
+Pinning stabilizes explicit source selection; review updates deliberately and
+use a lockfile or a reviewed immutable environment when you need dependency
+reproducibility. The diagnostic never starts a server and changes no MCP
+approval policy. Server output is still untrusted input; see :doc:`security`.
+
 Managing MCP Servers
 --------------------
 
-gptme provides CLI commands to manage and test your MCP servers:
+Adding and removing servers
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+You do not need to edit TOML to connect a server:
+
+.. code-block:: bash
+
+    # By exact registry ID (find one with `gptme-util mcp search <query>`)
+    gptme-util mcp add dev.served/sqlite
+
+    # Any HTTP server; `--header NAME` asks for the value without echoing it
+    gptme-util mcp add --from-url https://example.com/mcp --header Authorization
+
+    # Remove it again, along with its stored secrets
+    gptme-util mcp remove sqlite
+
+``add`` asks "Add and start <command or URL>?" before changing anything.
+Registry packages use only ``npx`` (npm) or ``uvx`` (PyPI), pinned to the
+package version declared by the registry; entries without an exact package
+version or with another runtime must be configured by hand.
+
+It then writes the server to your user ``config.toml``, enables MCP if needed,
+and tests the connection. If user ``config.toml``, ``config.local.toml``, or
+operator ``config.runtime.toml`` defaults explicitly disable MCP, it asks
+separately before enabling it globally, including trusted project servers in
+other workspaces. Declining that prompt preserves the global disable and saves
+the new server without starting it, even if the current project enables MCP.
+The local name is derived from the ID or URL; pass ``--name`` to choose one.
+
+Values you are asked for, and ``--header`` values, are stored in
+``~/.config/gptme/credentials.toml``, not in ``config.toml``. They are only sent
+to the server definition they were entered for: if you change its URL, command
+or non-secret settings, remove and add it again. A server of the same name in a
+project's ``gptme.toml`` does not receive them.
+
+Some registry entries need command arguments, or put a secret in the URL.
+``add`` refuses those and you configure them by hand.
+
+From the web UI or the server API
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The web UI's server settings (**Global MCP settings**) has an **Add a server**
+form for the same flow: enter a registry ID or a URL, review the command or URL
+it shows, fill in the values it asks for, then **Add and test**. Typed values
+go to the server's ``credentials.toml`` as above. Removing a server in the
+editor and saving also deletes its stored values and OAuth token.
+
+Other clients can use the API behind it:
+
+- ``POST /api/v2/user/config/mcp/servers`` with ``registry_id`` or ``url``
+  (plus optional ``headers``, ``name``). Without ``confirm: true`` nothing is
+  written: the response shows the command or URL and lists ``inputs``. Send the
+  answers as ``values`` (keyed by each input's ``key``) with ``confirm: true``
+  and the preview's ``preview_id`` to add the server. Confirmation returns
+  HTTP 409 with a new preview if the plan changed (including URL variables);
+  review that preview and confirm again with its ID. If MCP was disabled on purpose, it is only enabled with
+  ``enable: true`` (the preview reports ``enable_needs_confirmation``).
+- ``POST /api/v2/user/config/mcp/servers/<name>/test`` connects and lists the
+  server's tools. It uses only the user config, never a project's servers.
+- ``DELETE /api/v2/user/config/mcp/servers/<name>`` is ``mcp remove``.
+
+Checking servers
+~~~~~~~~~~~~~~~~
 
 .. code-block:: bash
 
     # List all configured MCP servers and check their health
     gptme-util mcp list
+
+    # JSON listing of configured and imported servers (no connection tests)
+    gptme-util mcp list --json
 
     # Test connection to a specific server
     gptme-util mcp test server-name
@@ -263,7 +607,7 @@ gptme as an MCP Server
 
 gptme can expose its own tools (shell, Python REPL, file read/save, browser, etc.) as an MCP server so that Claude Desktop, Cursor, and other MCP clients can use them directly.
 
-Quick start for Claude Desktop — add to ``~/.claude/claude_desktop_config.json``:
+Quick start for Claude Desktop — add to ``claude_desktop_config.json`` (``~/Library/Application Support/Claude/`` on macOS, ``%APPDATA%\Claude`` on Windows):
 
 .. code-block:: json
 
@@ -290,11 +634,49 @@ Running the server manually:
 
 Options:
 
-- ``--tools``: Comma-separated tool names to expose. Default: ``shell,ipython,save,append,read``. ``subagent`` and ``mcp`` are always excluded.
+- ``--profile``: Tool preset. ``default`` exposes ``shell,ipython,save,append,read``, which suits clients without a shell such as Claude Desktop. ``agent`` exposes ``ask_model,search_chats`` for coding agents (Claude Code, Codex, Cursor), which already have their own shell and file tools; see below.
+
+- ``--tools``: Comma-separated tool names to expose; overrides ``--profile``. ``subagent`` and ``mcp`` are always excluded.
 
 - ``--workspace DIR``: Working directory for all tool operations (default: current directory).
 
 - ``--log-level``: Log level sent to stderr (``DEBUG``, ``INFO``, ``WARNING``, ``ERROR``).
+
+**Registering it in a client.** ``gptme-util mcp install`` adds the server to Claude Code, Codex,
+Cursor or Claude Desktop, with an absolute path so that GUI clients find it:
+
+.. code-block:: bash
+
+    gptme-util mcp install --client claude-code
+    gptme-util mcp install --client codex --client cursor
+
+Coding agents get the ``agent`` profile described below and Claude Desktop the default tools; pass
+``--tools`` to choose others. For Claude Code the server is registered for all projects and can be
+turned off per project in ``/mcp``; use ``--scope local`` for the current project only. Running the
+command again updates the executable but keeps the existing tool/profile selection unless you
+pass ``--tools`` explicitly. ``gptme-util mcp uninstall --client ...`` removes it. Only a server
+named ``gptme`` that runs gptme is changed. If you added server arguments such as ``--workspace``
+or ``--log-level``, or launcher options such as ``--with``, ``--python`` or a pinned package
+version, install refuses to overwrite them; update that entry in the client's configuration instead.
+Other entry fields are preserved. Restart Claude Desktop to pick up a change.
+
+**For coding agents.** Claude Code, Codex and Cursor already have a shell and file tools, so
+the default set would only add a second shell that bypasses the host's permission rules. Use the
+``agent`` profile instead, which exposes things they cannot do (``mcp install`` does this for you):
+
+.. code-block:: bash
+
+    claude mcp add gptme -- gptme-mcp-server --profile agent
+
+- ``ask_model``: run one prompt through any model gptme is configured for (``model`` as
+  ``provider/model``) and return the answer, for a second opinion, a cross-check or cheap fan-out.
+  The model has no tools and cannot see your files, and the prompt is sent to that provider.
+  Bounded: prompt up to 100,000 characters, ``max_tokens`` up to 8,000 (default 2,000),
+  ``timeout`` up to 600 s (default 120 s), answer truncated at 20,000 characters with the model's
+  reasoning left out, and at most 4 timed-out calls still running in the background.
+- ``search_chats``: search past gptme conversation logs and return the matching excerpts. Bounded:
+  up to 20 conversations, output truncated at 20,000 characters. The scan goes newest first and stops
+  after 30 s, returning what it found and saying that older conversations were not searched.
 
 The server is **session-backed**: one persistent gptme session per MCP connection, so the bash shell
 retains state, the Python REPL keeps variables, and file operations share a consistent working directory

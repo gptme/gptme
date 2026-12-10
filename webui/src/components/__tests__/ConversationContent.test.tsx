@@ -10,7 +10,14 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import type { Message } from '@/types/conversation';
 import type { ExecutingTool, PendingElicitation } from '@/stores/conversations';
+import {
+  rightSidebarActiveTab$,
+  rightSidebarVisible$,
+  selectedStep$,
+  stepGroupMembers$,
+} from '@/stores/sidebar';
 import { ConversationContent } from '../ConversationContent';
+import { EXECUTING_CARD_DELAY_MS } from '../InlineToolExecution';
 import { CONNECTION_GRACE_MS } from '@/hooks/useConnectionStatus';
 
 // Control how many items the virtualizer "renders" (simulates viewport size).
@@ -99,7 +106,7 @@ const secondaryCheckConnection = jest.fn().mockResolvedValue(true);
 // Minimal ConversationState observable for the component to reach the banner
 function makeConversationState() {
   return observable({
-    loadError: null,
+    loadError: null as string | null,
     data: {
       log: [] as Message[],
       logdir: 'demo/test',
@@ -314,6 +321,21 @@ jest.mock('@tanstack/react-query', () => ({
 
 // --- Tests ---
 
+describe('unavailable conversation recovery', () => {
+  it('can enter and leave the load-error view without changing hook order', () => {
+    mockConversation$.set(makeConversationState().peek());
+    mockNavigate.mockClear();
+    window.history.replaceState(null, '', '/chat/demo%2Ftest');
+    render(<ConversationContent conversationId="demo/test" />);
+    act(() => mockConversation$.loadError.set('Conversation not found'));
+    expect(screen.getByText('Conversation not found')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/chat');
+    act(() => mockConversation$.loadError.set(null));
+    expect(screen.queryByText('Conversation not found')).not.toBeInTheDocument();
+  });
+});
+
 function renderComponent() {
   return render(<ConversationContent conversationId="demo/test" />);
 }
@@ -502,6 +524,78 @@ describe('group turns setting', () => {
     view.unmount();
   });
 
+  it('opens a step group in the side panel without growing the transcript', () => {
+    mockStepRoles = new Map([
+      [0, { type: 'group-start', groupId: 0, count: 1, tools: [] }],
+      [1, { type: 'tool-result', groupId: 0 }],
+    ]);
+    act(() => {
+      mockConversation$.data.log.set([
+        message('assistant', 'Working'),
+        message('system', 'Tool result'),
+      ]);
+    });
+    selectedStep$.set(null);
+    rightSidebarActiveTab$.set(null);
+
+    const view = renderComponent();
+    expect(document.querySelectorAll('[data-index]')).toHaveLength(1);
+
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: /step/i }));
+    });
+    // Panel opened, transcript row count (scroll height driver) unchanged.
+    expect(selectedStep$.get()).toEqual({ conversationId: 'demo/test', groupId: 0 });
+    expect(rightSidebarActiveTab$.get()).toBe('step');
+    expect(document.querySelectorAll('[data-index]')).toHaveLength(1);
+
+    view.unmount();
+  });
+
+  it('keeps shared step membership until the last split view unmounts', async () => {
+    mockStepRoles = new Map([
+      [0, { type: 'group-start', groupId: 0, count: 1, tools: [] }],
+      [1, { type: 'tool-result', groupId: 0 }],
+    ]);
+    mockConversation$.data.log.set([
+      message('assistant', 'Working'),
+      message('system', 'Tool result'),
+    ]);
+    const first = renderComponent();
+    const second = renderComponent();
+    expect(stepGroupMembers$['demo/test'].get()).toEqual({ 0: [0, 1] });
+    first.unmount();
+    expect(stepGroupMembers$['demo/test'].get()).toEqual({ 0: [0, 1] });
+    second.unmount();
+    // Last-view cleanup waits for same-commit responsive/StrictMode remounts.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(stepGroupMembers$['demo/test'].get()).toBeUndefined();
+  });
+
+  it('only marks the step pressed while its panel is visible', () => {
+    mockStepRoles = new Map([
+      [0, { type: 'group-start', groupId: 0, count: 1, tools: [] }],
+      [1, { type: 'tool-result', groupId: 0 }],
+    ]);
+    mockConversation$.data.log.set([
+      message('assistant', 'Working'),
+      message('system', 'Tool result'),
+    ]);
+    const view = renderComponent();
+    const button = screen.getByRole('button', { name: /step/i });
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    act(() => rightSidebarActiveTab$.set('workspace'));
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    act(() => rightSidebarActiveTab$.set('step'));
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    act(() => rightSidebarVisible$.set(false));
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    view.unmount();
+  });
+
   it('discards expansion state when grouping is turned off and back on', () => {
     // Index 0 is the group header; index 1 is the collapsed tool-result row.
     mockStepRoles = new Map([
@@ -521,7 +615,7 @@ describe('group turns setting', () => {
 
     // Expand the group → the collapsed tool-result row appears.
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: /step/i }));
+      fireEvent.click(screen.getByRole('button', { name: /step/i }), { shiftKey: true });
     });
     expect(document.querySelectorAll('[data-index]')).toHaveLength(2);
 
@@ -1075,10 +1169,11 @@ describe('virtual message list', () => {
 // bottom and sets autoScrollAborted = true, silently killing auto-scroll for
 // the remainder of the tool run.
 describe('scroll stability during tool execution (gptme#3440)', () => {
-  const makeExecutingTool = () => ({
+  // Running long enough for its card to be up (see EXECUTING_CARD_DELAY_MS).
+  const makeExecutingTool = (startedAt = Date.now() - EXECUTING_CARD_DELAY_MS) => ({
     id: 'tool-1',
     tooluse: { tool: 'shell', args: [], content: 'ls -la' },
-    startedAt: Date.now(),
+    startedAt,
     partialOutput: '',
   });
 
@@ -1099,6 +1194,32 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
     // The card header text appears when executingTool is set
     expect(screen.getByText(/running/i)).toBeInTheDocument();
     expect(screen.getByText(/shell/i)).toBeInTheDocument();
+  });
+
+  it('scrolls to the executing card again when it appears after the show delay', () => {
+    jest.useFakeTimers();
+    mockConversation$.data.log.set([message('user', 'Run it'), message('assistant', 'Sure')]);
+    renderComponent();
+
+    act(() => {
+      mockConversation$.executingTool.set(makeExecutingTool(Date.now()));
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(screen.queryByText(/running/i)).not.toBeInTheDocument();
+    mockScrollToIndex.mockClear();
+
+    act(() => {
+      jest.advanceTimersByTime(EXECUTING_CARD_DELAY_MS + 50);
+    });
+    expect(screen.getByText(/running/i)).toBeInTheDocument();
+    expect(mockScrollToIndex).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.objectContaining({ align: 'end' })
+    );
+
+    jest.useRealTimers();
   });
 
   it('InlineToolExecution is absent when executingTool$ is null', () => {
@@ -1363,5 +1484,179 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
     expect(mockScrollToIndex).not.toHaveBeenCalled();
 
     jest.useRealTimers();
+  });
+});
+
+describe('floating composer clearance (gptme-cloud#1474)', () => {
+  // jsdom has no ResizeObserver; capture each observer so a test can fire it
+  // the way the browser does after the composer's height changes.
+  let observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
+  const originalResizeObserver = globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    mockConversation$.set(makeConversationState().peek());
+    observers = [];
+    globalThis.ResizeObserver = class {
+      private entry: { callback: ResizeObserverCallback; targets: Element[] };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, targets: [] };
+        observers.push(this.entry);
+      }
+      observe(target: Element) {
+        this.entry.targets.push(target);
+      }
+      unobserve() {}
+      disconnect() {
+        this.entry.targets = [];
+      }
+    } as unknown as typeof ResizeObserver;
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = originalResizeObserver;
+  });
+
+  function resizeComposer(composer: HTMLElement, height: number) {
+    Object.defineProperty(composer, 'offsetHeight', { configurable: true, get: () => height });
+    act(() => {
+      for (const o of observers) {
+        if (o.targets.includes(composer)) o.callback([], {} as ResizeObserver);
+      }
+    });
+  }
+
+  it('reserves room for the composer by its measured height, not a fixed 10rem', () => {
+    const { container, getByTestId } = renderComponent();
+    const pane = container.querySelector<HTMLElement>('[data-conversation-pane]')!;
+    const spacer = getByTestId('composer-spacer');
+
+    // The spacer and the composer both read the pane's measured height.
+    expect(spacer.getAttribute('style')).toContain('var(--composer-height');
+
+    resizeComposer(getByTestId('floating-composer'), 480);
+    expect(pane.style.getPropertyValue('--composer-height')).toBe('480px');
+
+    resizeComposer(getByTestId('floating-composer'), 120);
+    expect(pane.style.getPropertyValue('--composer-height')).toBe('120px');
+  });
+
+  it('keeps a reader at the bottom pinned to the bottom when the composer grows', () => {
+    mockConversation$.data.log.set([message('user', 'hello'), message('assistant', 'world')]);
+    const { getByTestId } = renderComponent();
+    const viewport = getByTestId('message-scroll-viewport');
+
+    let scrollHeight = 600;
+    let scrollTop = 200; // 600 - 400: at the bottom
+    Object.defineProperty(viewport, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 400 });
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    });
+
+    const composer = getByTestId('floating-composer');
+    // The grown spacer adds 320px of scrollable height.
+    Object.defineProperty(composer, 'offsetHeight', { configurable: true, get: () => 480 });
+    const pane = viewport.closest<HTMLElement>('[data-conversation-pane]')!;
+    const setProperty = pane.style.setProperty.bind(pane.style);
+    jest.spyOn(pane.style, 'setProperty').mockImplementation((name, value, priority) => {
+      setProperty(name, value, priority);
+      if (name === '--composer-height') scrollHeight = 920;
+    });
+
+    resizeComposer(composer, 480);
+    expect(scrollTop).toBe(520);
+  });
+
+  it('leaves a reader who scrolled up where they are', () => {
+    mockConversation$.data.log.set([message('user', 'hello'), message('assistant', 'world')]);
+    const { getByTestId } = renderComponent();
+    const viewport = getByTestId('message-scroll-viewport');
+
+    let scrollTop = 50; // well above the bottom (200)
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, get: () => 600 });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 400 });
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    });
+
+    resizeComposer(getByTestId('floating-composer'), 480);
+    expect(scrollTop).toBe(50);
+  });
+
+  it('keeps auto-scroll on when sending a long draft shrinks the composer mid-scroll', () => {
+    jest.useFakeTimers();
+    mockConversation$.data.log.set([message('user', 'hello'), message('assistant', 'world')]);
+    const { getByTestId } = renderComponent();
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+
+    const viewport = getByTestId('message-scroll-viewport');
+    const composer = getByTestId('floating-composer');
+    const pane = viewport.closest<HTMLElement>('[data-conversation-pane]')!;
+    // A tall draft: composer 368px, spacer 368px, reader at the bottom.
+    let scrollHeight = 900;
+    let scrollTop = 500;
+    Object.defineProperty(viewport, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 400 });
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      // The browser clamps scrollTop when the content gets shorter.
+      get: () => Math.min(scrollTop, scrollHeight - 400),
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    });
+    const setProperty = pane.style.setProperty.bind(pane.style);
+    jest.spyOn(pane.style, 'setProperty').mockImplementation((name, value, priority) => {
+      setProperty(name, value, priority);
+      // The spacer falls from 368px to its 160px floor.
+      if (name === '--composer-height' && value === '120px') scrollHeight = 692;
+    });
+
+    // Sending clears the textarea. The composer shrinks after scrollToBottom
+    // took its snapshot and before its next frame checks for a user scroll.
+    mockScrollToIndex.mockImplementationOnce(() => resizeComposer(composer, 120));
+    act(() => {
+      mockConversation$.data.log.push(message('user', 'a very long draft'));
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(mockScrollToIndex).toHaveBeenCalled();
+
+    // The reply streams in: auto-scroll must still follow it.
+    mockScrollToIndex.mockClear();
+    act(() => {
+      mockConversation$.data.log.push(message('assistant', 'streamed reply'));
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(mockScrollToIndex).toHaveBeenCalled();
+
+    jest.useRealTimers();
+  });
+
+  it('stops observing the composer when the pane unmounts', () => {
+    const { getByTestId, unmount } = renderComponent();
+    const composer = getByTestId('floating-composer');
+    expect(observers.some((o) => o.targets.includes(composer))).toBe(true);
+    unmount();
+    expect(observers.some((o) => o.targets.includes(composer))).toBe(false);
   });
 });

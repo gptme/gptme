@@ -194,6 +194,13 @@ class ResponsesOutput(TypedDict):
     items: list[ResponsesTextItem | ResponsesCallItem]
 
 
+class CheckoutTrustMetadata(TypedDict):
+    """Trusted checkout boundary recorded when a conversation starts."""
+
+    root: str
+    owner: int
+
+
 class MessageMetadata(TypedDict, total=False):
     """
     Metadata stored with each message.
@@ -222,6 +229,12 @@ class MessageMetadata(TypedDict, total=False):
     # message loaded, recorded when the prompt was built (see
     # prompt_workspace and the agents_md_inject foreign-workspace guard).
     startup_agent_roots: list[str]
+    # Checkout boundaries for the conversation, keyed by selected directory.
+    checkout_trust: dict[str, CheckoutTrustMetadata]
+    # Resolved source path to captured content hash for startup instructions.
+    startup_agent_instructions: dict[str, str]
+    # Provider-visible context, not a conversational turn or retrieval query.
+    context_only: bool
     model: str
     # Parser active when the assistant message was generated. Replay must not
     # infer executable syntax from examples in another tool format.
@@ -287,6 +300,12 @@ class MessageMetadata(TypedDict, total=False):
     idle_notification: bool
     # Executor-generated return-to-input signal, distinct from tool output text.
     interrupt_marker: bool
+    # Failed pre-commit or autocommit output consumes edits for both hooks,
+    # preventing re-triggering when the agent replies with text alone.
+    modification_check: bool
+    # Successful pre-commit consumes edits only for pre-commit; autocommit
+    # must still see them when it runs next in the same TURN_POST.
+    precommit_success: bool
     # Set by the harness on its own auto-reply/completion nudges (user-role).
     # Provenance, never inferred from text: consumers such as subagent result
     # recovery treat the nudge as transparent, while a real user message that
@@ -302,9 +321,17 @@ class MessageMetadata(TypedDict, total=False):
     # Not a position: deleting an older message must not shift it.
     acp_answered_user_id: str
     # Set on a user prompt while ACP is running it, and removed when its reply is
-    # saved or the prompt fails. It stays after an interrupt (or a crash), so a
-    # command the agent may already have executed is not sent again.
+    # saved (also by a step interrupted meanwhile) or the prompt fails. It stays
+    # when the prompt fails after its step was interrupted, or the server stops
+    # before the reply is saved, so a command the agent may already have
+    # executed is not sent again.
     acp_prompt_sent: bool
+    # Set in a lossless archive on an ACP prompt an edit or undo removed from
+    # the view, so a late reply to it is dropped. Cleared if it is restored.
+    acp_prompt_deleted: bool
+    # Set on an ACP reply saved by a step that was interrupted while the agent
+    # was answering: the turn happened, but its step no longer owned the session.
+    acp_interrupted: bool
     # Effective reasoning effort level applied to the request (e.g. "high"),
     # set only when ``GPTME_THINKING_EFFORT`` (or a model ``:level`` suffix)
     # actually shaped the request. Absent means the provider default applied.

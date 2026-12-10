@@ -79,8 +79,9 @@ def test_file_storage_roundtrips_tokens_and_client_info(tmp_path: Path):
     assert asyncio.run(storage.get_tokens()) is None
     assert asyncio.run(storage.get_client_info()) is None
 
-    asyncio.run(storage.set_tokens(_token()))
+    # The SDK saves registration before exchanging the authorization code.
     asyncio.run(storage.set_client_info(_client_info()))
+    asyncio.run(storage.set_tokens(_token()))
 
     tokens = asyncio.run(storage.get_tokens())
     info = asyncio.run(storage.get_client_info())
@@ -517,3 +518,253 @@ def test_auth_failure_says_the_oauth_flow_ran(monkeypatch: pytest.MonkeyPatch):
     assert plain is not None and "did not run the MCP OAuth" in plain
     assert oauth is not None and "ran the MCP OAuth authorization-code flow" in oauth
     assert "OAuth protected-resource metadata" in oauth
+
+
+def _store_registration(config_dir: Path, port: int) -> FileTokenStorage:
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    storage = FileTokenStorage(token_storage_path("demo", URL, config_dir=config_dir))
+    info = OAuthClientInformationFull(
+        client_id="stored",
+        redirect_uris=[AnyUrl(f"http://127.0.0.1:{port}/callback")],
+    )
+    asyncio.run(storage.set_client_info(info))
+    return storage
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def test_new_session_listens_on_the_registered_port(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The stored registration names a port the server may match exactly (#5163)."""
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    for _ in range(5):
+        port = _free_port()
+        _store_registration(tmp_path, port)
+        handler = build_oauth_provider("demo", URL, config_dir=tmp_path)
+        assert handler is not None
+        try:
+            # Another process can take the candidate after _free_port closes.
+            # The occupied-port behavior is tested separately below.
+            if urlsplit(handler.receiver.redirect_uri).port != port:
+                continue
+            redirect_uris = handler.provider.context.client_metadata.redirect_uris or []
+            assert [str(uri) for uri in redirect_uris] == [
+                f"http://127.0.0.1:{port}/callback"
+            ]
+            return
+        finally:
+            close_oauth_provider(handler)
+    pytest.fail("could not reuse a registered port after five attempts")
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "http://127.0.0.1:80/callback",
+        "http://127.0.0.1:70000/callback",
+        "http://example.com:8080/callback",
+        "http://127.0.0.1:8080/other",
+        17,
+    ],
+)
+def test_registered_port_ignores_unusable_redirect_uris(tmp_path: Path, uri: object):
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps({"client_info": {"redirect_uris": [uri]}}))
+    assert FileTokenStorage(path).registered_port() is None
+
+
+def test_tokens_of_a_replaced_registration_are_not_cached(tmp_path: Path):
+    """A refresh in an older session must not pair its tokens with a new client."""
+
+    async def run() -> None:
+        path = tmp_path / "t.json"
+        old, new = FileTokenStorage(path), FileTokenStorage(path)
+        await old.set_client_info(_client_info())
+        await old.set_tokens(_token("old-1"))
+        await new.get_client_info()
+        fresh = _client_info().model_copy(update={"client_id": "client-2"})
+        await new.set_client_info(fresh)
+        await new.set_tokens(_token("new-1"))
+        await old.set_tokens(_token("old-2"))
+        stored = await FileTokenStorage(path).get_tokens()
+        assert stored is not None
+        assert stored.access_token == "new-1"
+
+    asyncio.run(run())
+
+
+def test_replacing_registration_discards_old_tokens(tmp_path: Path):
+    """Abandoning browser consent must not leave tokens for a different client."""
+
+    async def run() -> None:
+        storage = FileTokenStorage(tmp_path / "t.json")
+        await storage.set_client_info(_client_info())
+        await storage.set_tokens(_token())
+        # Saving the same registration preserves its tokens.
+        await storage.set_client_info(_client_info())
+        assert await storage.get_tokens() is not None
+        await storage.set_client_info(
+            _client_info().model_copy(update={"client_id": "client-2"})
+        )
+        assert await storage.get_tokens() is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.slow
+def test_token_identity_check_and_write_are_atomic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A second process cannot replace registration between validation and save."""
+    import subprocess
+    import sys
+
+    path = tmp_path / "t.json"
+    old = FileTokenStorage(path)
+    asyncio.run(old.set_client_info(_client_info()))
+    asyncio.run(old.set_tokens(_token("old-1")))
+    read = old._read
+    writer = None
+
+    def read_while_another_process_registers():
+        nonlocal writer
+        data = read()
+        if writer is None:
+            writer = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import asyncio, sys; from pathlib import Path; "
+                        "from gptme.mcp.oauth import FileTokenStorage; "
+                        "print('ready', flush=True); "
+                        "from mcp.shared.auth import OAuthClientInformationFull, OAuthToken; "
+                        "s = FileTokenStorage(Path(sys.argv[1])); "
+                        "asyncio.run(s.set_client_info(OAuthClientInformationFull(client_id='client-2', "
+                        "redirect_uris=['http://127.0.0.1:1235/callback']))); "
+                        "asyncio.run(s.set_tokens(OAuthToken(access_token='new-1', token_type='Bearer')))"
+                    ),
+                    str(path),
+                ],
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            assert writer.stdout is not None
+            assert writer.stdout.readline().strip() == "ready"
+            try:
+                # Imports are finished. With a lock the writer waits until our
+                # transaction finishes, rather than replacing our snapshot.
+                writer.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+        return data
+
+    monkeypatch.setattr(old, "_read", read_while_another_process_registers)
+    try:
+        asyncio.run(old.set_tokens(_token("old-2")))
+        assert writer is not None
+        assert writer.wait(timeout=10) == 0
+        data = json.loads(path.read_text())
+        assert data["client_info"]["client_id"] == "client-2"
+        assert data["tokens"]["access_token"] == "new-1"
+    finally:
+        if writer is not None and writer.poll() is None:
+            writer.kill()
+            writer.wait(timeout=5)
+
+
+@pytest.mark.slow
+def test_two_sessions_never_share_the_registered_port():
+    first = LoopbackReceiver()
+    try:
+        port = urlsplit(first.redirect_uri).port
+        second = LoopbackReceiver(port=port)
+        try:
+            assert urlsplit(second.redirect_uri).port != port
+        finally:
+            second.close()
+    finally:
+        first.close()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("can_prompt", [True, False])
+@pytest.mark.parametrize("challenge", [401, 403])
+def test_taken_registered_port_registers_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, can_prompt: bool, challenge: int
+):
+    """A server matching redirect URIs exactly still authorizes on another port."""
+    import httpx
+
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    blocker = LoopbackReceiver()
+    port = urlsplit(blocker.redirect_uri).port
+    assert port is not None
+    storage = _store_registration(tmp_path, port)
+    registered = {"stored": [f"http://127.0.0.1:{port}/callback"]}
+    authorized: list[str] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/register":
+            body = json.loads(request.content)
+            registered["fresh"] = body["redirect_uris"]
+            return httpx.Response(201, json={**body, "client_id": "fresh"})
+        if path == "/token":
+            return httpx.Response(
+                200, json={"access_token": "new", "token_type": "Bearer"}
+            )
+        if path == "/mcp":
+            ok = request.headers.get("Authorization") == "Bearer new"
+            return httpx.Response(
+                200 if ok else challenge,
+                headers={"WWW-Authenticate": 'Bearer error="insufficient_scope"'},
+            )
+        return httpx.Response(404)
+
+    def browser(url: str) -> bool:
+        params = dict(httpx.URL(url).params)
+        redirect = params["redirect_uri"]
+        # What the MCP SDK server does: an exact match, port included.
+        assert redirect in registered[params["client_id"]]
+        authorized.append(redirect)
+        target = f"{redirect}?code=c&state={params['state']}"
+        threading.Thread(
+            target=lambda: urllib.request.urlopen(target, timeout=5).read(),
+            daemon=True,
+        ).start()
+        return True
+
+    monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", browser)
+    handler = build_oauth_provider(
+        "demo", URL, config_dir=tmp_path, can_prompt=can_prompt, timeout=10
+    )
+    assert handler is not None
+
+    async def call() -> int:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(server), auth=handler.provider
+        ) as client:
+            return (await client.get(URL)).status_code
+
+    try:
+        if can_prompt:
+            assert asyncio.run(call()) == 200
+            assert authorized == [handler.receiver.redirect_uri]
+        else:
+            # Nobody can authorize: keep the registration another process uses.
+            with pytest.raises(OAuthLoginUnavailable):
+                asyncio.run(call())
+            assert "fresh" not in registered
+    finally:
+        close_oauth_provider(handler)
+        blocker.close()
+    info = asyncio.run(storage.get_client_info())
+    assert info is not None
+    assert info.client_id == ("fresh" if can_prompt else "stored")

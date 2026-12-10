@@ -35,9 +35,17 @@ from .models import (
     MCPConfig,
     _drop_malformed_env_entries,
     _stringify_env,
+    mcp_dict_has_secret_values,
+    mcp_servers_by_name,
+    strip_inherited_mcp_secrets_dict,
 )
 from .project import get_project_config
-from .user import _back_up_before_reencoding, _read_config_text
+from .user import (
+    _back_up_before_reencoding,
+    _filter_known_fields,
+    _read_config_text,
+    load_user_config,
+)
 
 if TYPE_CHECKING:
     from ..tools.base import ToolFormat
@@ -134,6 +142,12 @@ class ChatConfig:
     # server conversation. None means omitted/default-on so PATCH can
     # re-enable a stored false. False is notification-only at idle.
     watch_autowake: bool | None = None
+    # Display-only mirror of the server's saved tool approval policy ("ask" or
+    # "session"). The grant itself lives in a server-owned record outside the
+    # logdir (gptme/server/approval_policy.py), because a tool in the default
+    # @log workspace can write this file. A value found here is never honoured;
+    # the key stays accepted so a stray write cannot make the chat unreadable.
+    approval_policy: str | None = None
     # Max tokens for the model's response. None = provider/model default.
     max_tokens: int | None = None
     # One-chat compaction budget override from ``--context-budget``.
@@ -271,6 +285,13 @@ class ChatConfig:
                 f"got {type(watch_autowake_val).__name__}"
             )
 
+        approval_policy_val = chat_data.get("approval_policy")
+        if approval_policy_val is not None and approval_policy_val not in (
+            "ask",
+            "session",
+        ):
+            raise ValueError("chat.approval_policy must be 'ask' or 'session'")
+
         max_tokens_val = chat_data.get("max_tokens")
         if max_tokens_val is not None and (
             not isinstance(max_tokens_val, int) or isinstance(max_tokens_val, bool)
@@ -343,6 +364,20 @@ class ChatConfig:
             else:
                 config_data = tomlkit.loads(text).unwrap()
             config_data["_logdir"] = path
+            # Saved consent with an unknown value must fail closed without
+            # making the conversation unreadable. Keep from_dict strict for
+            # API inputs, but normalize unrecognized on-disk policy values.
+            chat = config_data.get("chat")
+            if isinstance(chat, dict):
+                # Saved configs are user-editable state and may come from a newer
+                # gptme. Drop unknown [chat] keys with a warning instead of
+                # failing to resume/list the conversation; from_dict stays strict
+                # for API inputs.
+                config_data["chat"] = _filter_known_fields(cls, chat, "chat")
+                chat = config_data["chat"]
+                if chat.get("approval_policy") not in (None, "ask", "session"):
+                    logger.warning("Unknown saved approval policy in %s; asking", path)
+                    chat["approval_policy"] = "ask"
             return cls.from_dict(
                 config_data,
                 create_workspace=create_workspace,
@@ -480,6 +515,29 @@ class ChatConfig:
         chat_config_path = self._logdir / "config.toml"
 
         config_dict = self.to_dict()
+        mcp_dict = config_dict.get("mcp")
+        if isinstance(mcp_dict, dict) and mcp_dict_has_secret_values(mcp_dict):
+            try:
+                project = get_project_config(self.workspace)
+                global_by_name = mcp_servers_by_name(
+                    project.mcp if project else None,
+                    load_user_config().mcp,
+                )
+            except (OSError, ValueError) as error:
+                # Cannot tell an inherited secret from a conversation-only one.
+                # Keep the file as written: save() runs on every conversation
+                # GET, so failing here would 500 reads of every conversation in
+                # a workspace whose config is unreadable.
+                logger.warning(
+                    "Could not load global MCP config to strip inherited "
+                    "secrets from %s: %s",
+                    chat_config_path,
+                    error,
+                )
+            else:
+                config_dict["mcp"] = strip_inherited_mcp_secrets_dict(
+                    mcp_dict, global_by_name
+                )
 
         # Load existing config as TOMLDocument to preserve formatting/comments
         if chat_config_path.exists():
@@ -493,9 +551,20 @@ class ChatConfig:
                         assert isinstance(table, dict)
                         for k, v in value.items():
                             table[k] = v
-                        # Remove keys no longer present
+                        # Only delete [chat] keys this version knows how to
+                        # serialize. A newer client may still need the others.
+                        owned_keys = (
+                            {
+                                f.name
+                                for f in fields(self)
+                                if not f.name.startswith("_")
+                                and f.name not in {"env", "mcp"}
+                            }
+                            if key == "chat"
+                            else table.keys()
+                        )
                         for k in list(table):
-                            if k not in value:
+                            if k not in value and k in owned_keys:
                                 del table[k]
                     elif isinstance(value, dict):
                         # New section not yet in doc: use tomlkit.table() so it
@@ -594,8 +663,15 @@ class ChatConfig:
         return config_dict
 
     @classmethod
-    def load_or_create(cls, logdir: Path, cli_config: Self) -> Self:
-        """Load or create a chat config, applying CLI overrides."""
+    def load_or_create(
+        cls, logdir: Path, cli_config: Self, workspace_explicit: bool = False
+    ) -> Self:
+        """Load or create a chat config, applying CLI overrides.
+
+        ``workspace_explicit`` marks ``cli_config.workspace`` as user-supplied
+        (e.g. ``-w .``). Without it, a workspace equal to the cwd is
+        indistinguishable from the default and a resume keeps the saved one.
+        """
         # Check before from_logdir: it may create dirs but never writes config.toml.
         is_new_conversation = not (logdir / "config.toml").exists()
 
@@ -623,6 +699,11 @@ class ChatConfig:
                 # controls where work lands.  Server sessions must pass an explicit
                 # workspace (e.g. "@log" → logdir/workspace) in the request config.
                 logger.debug(f"New conversation: using CLI workspace: {cli_value}")
+                config = replace(config, workspace=cli_value)
+            elif field_name == "workspace" and workspace_explicit:
+                logger.debug(
+                    f"Overriding workspace with explicit CLI value: {cli_value}"
+                )
                 config = replace(config, workspace=cli_value)
             # For optional fields that default to None, check if explicitly provided
             elif (

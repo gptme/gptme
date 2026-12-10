@@ -101,6 +101,7 @@ development.
 
 ## 📢 News
 
+- **2026-12-02** - [v0.39.0](https://github.com/gptme/gptme/releases/tag/v0.39.0): MCP tools for coding agents (`ask_model` and `search_chats`), realtime voice gateway mode, attention hooks for blocked turns, and fixes for MCP configuration, ACP sessions, and shell safety
 - **2026-09** - [v0.34.0](https://github.com/gptme/gptme/releases/tag/v0.34.0): Cross-harness memory (`gptme-util memory`, Claude Code & Codex integration), skills as slash commands, `gptme service init` for headless agents, context-scout pre-pass
 - **2026-08** - [v0.33.0](https://github.com/gptme/gptme/releases/tag/v0.33.0): Hashline edit format, sandboxed Python/shell execution (Docker, Wasmtime), non-interactive exit taxonomy, `gptme explain`, server auth hardening
 - **2026-07** - [v0.32.0](https://github.com/gptme/gptme/releases/tag/v0.32.0) & [v0.32.1](https://github.com/gptme/gptme/releases/tag/v0.32.1): Desktop app for Linux (AppImage), macOS, and Windows, with auto-updates since v0.32.1 — [download here](https://github.com/gptme/gptme/releases/latest); ACP support, MCP server, Textual TUI; [gptme.ai](https://gptme.ai) cloud service
@@ -425,7 +426,8 @@ This stack is simple and composable: selectors improve work choice, lessons stee
   - Fastest no-credit-card path: start `gptme`, choose **OpenRouter** in the
     startup provider setup (browser OAuth), then run
     `gptme "hello" -m openrouter/openrouter/free`. On an existing setup, use
-    `/account setup openrouter` inside a session. See
+    `/account setup openrouter` inside a session. Sign-in saves a paid
+    default model, so keep the `-m` flag (or set `[models].default`). See
     [Getting Started][docs-getting-started].
   - Subscriptions work too: sign in with your ChatGPT Plus/Pro or SuperGrok plan
     via `gptme-auth openai-subscription` or `gptme-auth grok-subscription`,

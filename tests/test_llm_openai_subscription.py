@@ -5,7 +5,7 @@ import threading
 import time
 from collections.abc import Iterator
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, call, patch
 from uuid import UUID
 
 import pytest
@@ -34,6 +34,7 @@ class _FakeSSEStreamResponse:
         self.text = ""
         self._events = events
         self.closed = False
+        self.raw: Any | None = None
 
     def iter_lines(self) -> Iterator[bytes]:
         for event in self._events:
@@ -567,6 +568,60 @@ def test_stream_returns_usage_from_response_done():
     assert metadata.get("usage", {}).get("output_tokens") == 50
 
 
+def test_stream_reports_usage_to_telemetry():
+    """Subscription requests feed the same token/request telemetry as the API clients."""
+    with patch("gptme.llm.llm_openai_subscription.record_llm_request") as record:
+        _drain_stream(
+            [
+                {
+                    "type": "response.done",
+                    "response": {
+                        "usage": {
+                            "input_tokens": 100,
+                            "output_tokens": 50,
+                            "total_tokens": 150,
+                            "input_tokens_details": {"cached_tokens": 40},
+                        }
+                    },
+                }
+            ]
+        )
+
+    record.assert_called_once()
+    kwargs = record.call_args.kwargs
+    assert kwargs["provider"] == "openai-subscription"
+    assert kwargs["model"] == "gpt-5.4"
+    assert kwargs["output_tokens"] == 50
+    assert kwargs["total_tokens"] == 150
+    assert kwargs["input_tokens"] == 60
+    assert kwargs["cache_read_tokens"] == 40
+
+
+@pytest.mark.parametrize("usage", [{}, {"input_tokens": None, "output_tokens": None}])
+def test_stream_empty_usage_does_not_report_telemetry(usage):
+    with patch("gptme.llm.llm_openai_subscription.record_llm_request") as record:
+        _, metadata = _drain_stream(
+            [{"type": "response.done", "response": {"usage": usage}}]
+        )
+    record.assert_not_called()
+    assert metadata == {"reasoning_effort": "medium"}
+
+
+def test_stream_zero_usage_reports_telemetry():
+    with patch("gptme.llm.llm_openai_subscription.record_llm_request") as record:
+        _drain_stream(
+            [{"type": "response.done", "response": {"usage": {"input_tokens": 0}}}]
+        )
+    record.assert_called_once()
+    assert record.call_args.kwargs["input_tokens"] == 0
+
+
+def test_stream_without_usage_does_not_report_telemetry():
+    with patch("gptme.llm.llm_openai_subscription.record_llm_request") as record:
+        _drain_stream([{"type": "response.done"}])
+    record.assert_not_called()
+
+
 def test_stream_records_effort_when_response_done_has_no_usage():
     """response.done without usage still records the explicit Codex effort."""
     _, metadata = _drain_stream([{"type": "response.done"}])
@@ -633,6 +688,82 @@ def test_stream_closes_response_after_done_event():
         )
 
     assert response.closed, "response.close() must be called after the done event"
+
+
+def test_stream_closes_response_when_terminal_drain_fails():
+    auth = _make_auth()
+    response = _FakeSSEStreamResponse([{"done": True}])
+
+    raw = MagicMock()
+    raw.connection.sock.gettimeout.return_value = 600.0
+    raw.stream.side_effect = OSError("connection closed during drain")
+    response.raw = raw
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.logger.debug") as debug_log,
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=auth),
+        patch(
+            "gptme.llm.llm_openai_subscription._http_session.post",
+            return_value=response,
+        ),
+    ):
+        list(
+            llm_openai_subscription.stream(
+                [Message(role="user", content="hello")], "gpt-5.4"
+            )
+        )
+
+    assert response.closed
+    assert any(
+        "Could not drain completed Codex response" in call.args[0]
+        for call in debug_log.call_args_list
+    )
+    raw.connection.sock.settimeout.assert_has_calls([call(0.25), call(600.0)])
+
+
+def test_stream_closes_response_when_terminal_tail_exceeds_limit() -> None:
+    response = _FakeSSEStreamResponse([{"type": "response.completed"}])
+    raw = MagicMock()
+    raw.connection.sock.gettimeout.return_value = 600.0
+    raw.stream.return_value = (chunk for chunk in [b"x" * 8192, b"remaining tail"])
+    response.raw = raw
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()),
+        patch.object(
+            llm_openai_subscription._http_session, "post", return_value=response
+        ),
+    ):
+        list(
+            llm_openai_subscription.stream(
+                [Message(role="user", content="hello")], "gpt-5.4"
+            )
+        )
+
+    assert response.closed
+
+
+def test_stream_restores_socket_timeout_after_draining_terminal_response() -> None:
+    response = _FakeSSEStreamResponse([{"type": "response.completed"}])
+    raw = MagicMock()
+    raw.connection.sock.gettimeout.return_value = 600.0
+    raw.stream.return_value = iter(())
+    response.raw = raw
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()),
+        patch.object(
+            llm_openai_subscription._http_session, "post", return_value=response
+        ),
+    ):
+        list(
+            llm_openai_subscription.stream(
+                [Message(role="user", content="hello")], "gpt-5.4"
+            )
+        )
+
+    raw.connection.sock.settimeout.assert_has_calls([call(0.25), call(600.0)])
+    assert not response.closed
 
 
 def test_stream_closes_response_on_retry(_backoff_delays):
@@ -795,6 +926,7 @@ def test_stream_records_reasoning_tokens_and_effort():
     assert metadata["reasoning_effort"] == "medium"
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(10)
 def test_stalled_callback_connection_cannot_bypass_deadline():
     """An accepted socket that never sends HTTP must not hang past the OAuth timeout."""
@@ -1052,10 +1184,21 @@ def test_stream_clamps_joined_system_instructions_to_codex_char_cap():
     assert "truncated to fit the Responses API" in request_json["instructions"]
 
 
-def test_stream_reuses_connection_across_completed_calls():
-    """Real HTTP/1.1 check: two completed stream() calls against a local server
-    must share a single TCP connection — the module-level Session keeps the
-    pooled socket alive across turns instead of re-handshaking per request."""
+@pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
+@pytest.mark.parametrize(
+    "terminal_event",
+    [
+        "[DONE]",
+        '{"type": "response.completed"}',
+        '{"type": "response.done"}',
+        '{"type": "response.incomplete"}',
+    ],
+    ids=["sentinel", "completed", "done", "incomplete"],
+)
+def test_stream_reuses_connection_across_completed_calls(
+    chunked: bool, terminal_event: str
+) -> None:
+    """Completed streams should return reusable HTTP/1.1 connections to the pool."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from socket import socket
 
@@ -1071,15 +1214,34 @@ def test_stream_reuses_connection_across_completed_calls():
             if length:
                 self.rfile.read(length)
             connections.append(self.connection)
-            body = (
-                b'data: {"type": "response.output_text.delta", "delta": "hi"}\n\n'
-                b"data: [DONE]\n\n"
+            chunks = (
+                b'data: {"type": "response.output_text.delta", "delta": "hi"}\n\n',
+                f"data: {terminal_event}\n\n".encode(),
             )
+            body = b"".join(chunks)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Content-Length", str(len(body)))
+            if chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+            else:
+                self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            if chunked:
+                for index, chunk in enumerate(chunks):
+                    self.wfile.write(f"{len(chunk):X}\r\n".encode("ascii"))
+                    self.wfile.write(chunk + b"\r\n")
+                    self.wfile.flush()
+                    if index == len(chunks) - 1:
+                        # Keep the HTTP chunk terminator unread when the event is
+                        # consumed so the stream has to drain before closing.
+                        time.sleep(0.05)
+                try:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except OSError:
+                    pass
+            else:
+                self.wfile.write(body)
 
         def log_message(self, *args):
             pass

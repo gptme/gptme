@@ -5,7 +5,7 @@ import { formatDistanceToNow } from 'date-fns';
 import type { ConversationSummary } from '@/types/conversation';
 import { useNavigate } from 'react-router-dom';
 import { appRoute } from '@/utils/routes';
-import { selectedWorkspace$ } from '@/stores/sidebar';
+import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
 import type { FC } from 'react';
 
 interface WorkspacesViewProps {
@@ -14,13 +14,14 @@ interface WorkspacesViewProps {
 
 export const WorkspacesView: FC<WorkspacesViewProps> = ({ conversations }) => {
   const navigate = useNavigate();
+  const { setWorkspace } = useWorkspaceSelection();
   const workspaces = useMemo(
     () => extractWorkspacesFromConversations(conversations),
     [conversations]
   );
 
   const handleWorkspaceClick = (path: string) => {
-    selectedWorkspace$.set(path);
+    setWorkspace(path);
     navigate(appRoute('/chat'));
   };
 

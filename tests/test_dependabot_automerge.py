@@ -117,6 +117,7 @@ def test_stale_low_score_with_same_dependencies_waits_for_new_review(
     assert int((tmp_path / "poll").read_text()) == 2
 
 
+@pytest.mark.slow
 def test_stale_low_score_with_same_dependencies_times_out(tmp_path: Path) -> None:
     output, _ = run_gate(tmp_path, [review(OLD, 3)], same_deps=True)
     assert "ok=true" not in output
@@ -152,6 +153,7 @@ def test_current_low_score_holds(tmp_path: Path) -> None:
     assert "Bob confidence is 3/5" in output
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("reviews", [[], [review(OLD)]])
 def test_missing_or_stale_review_times_out(tmp_path: Path, reviews: list[str]) -> None:
     output, comments = run_gate(tmp_path, reviews)

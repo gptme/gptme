@@ -73,6 +73,7 @@ from .retry_policy import (
     DEFAULT_BASE_DELAY,
     SDK_MAX_RETRIES,
     get_max_retries,
+    is_quota_exhausted,
     retry_delay_for_error,
 )
 from .utils import (
@@ -677,9 +678,11 @@ def init(provider: Provider, config: Config):
     proxy_key = config.get_env("LLM_PROXY_API_KEY")
     proxy_url = config.get_env("LLM_PROXY_URL")
 
-    # Set the proxy URL to the unified messages endpoint if not already set
-    if proxy_url and not proxy_url.endswith("/messages"):
-        proxy_url = proxy_url + "/messages"
+    # Set the proxy URL to the unified messages endpoint if not already set.
+    if proxy_url:
+        proxy_url = proxy_url.rstrip("/")
+        if not proxy_url.endswith("/messages"):
+            proxy_url += "/messages"
 
     # Get configurable API timeout (default: client's own default of 10 minutes)
     # If not set explicitly via LLM_API_TIMEOUT, we use NOT_GIVEN to let the
@@ -957,7 +960,8 @@ def _is_proxy(client: OpenAI) -> bool:
     if not proxy_url:
         return False
     # Apply the same /messages normalization that init() applies before building the client,
-    # so the comparison never fails due to a missing suffix.
+    # so the comparison never fails due to a missing suffix or trailing slash.
+    proxy_url = proxy_url.rstrip("/")
     if not proxy_url.endswith("/messages"):
         proxy_url = proxy_url + "/messages"
     # Normalize URLs for comparison (remove trailing slashes)
@@ -971,7 +975,7 @@ def _handle_openai_transient_error(
 
     Retries on:
     - 5xx server errors (500-599): Internal errors, bad gateway, service unavailable, etc.
-    - 429 rate limit errors: Should back off and retry
+    - 429 rate limit errors other than exhausted billing quota
     - Connection errors: Network issues, timeouts
     - httpx transport/protocol errors: Incomplete reads, server disconnects mid-stream
     """
@@ -1016,8 +1020,7 @@ def _handle_openai_transient_error(
             "service_unavailable_error",
         }
     elif isinstance(e, RateLimitError):
-        # 429 rate limit - should back off and retry
-        should_retry = True
+        should_retry = not is_quota_exhausted(e)
     elif isinstance(e, APIConnectionError):
         # Connection errors are transient
         should_retry = True
@@ -1466,7 +1469,7 @@ def chat(
             return send_client.chat.completions.with_raw_response.create(
                 model=api_model.split("@")[0],
                 messages=cast(list, messages_dicts),
-                extra_headers=extra_headers(provider),
+                extra_headers=extra_headers(provider, send_client),
                 extra_body=extra_body(
                     provider,
                     model_meta,
@@ -1579,9 +1582,17 @@ def _uses_openrouter_backend(provider: Provider, model_meta: ModelMeta) -> bool:
     )
 
 
-def extra_headers(provider: Provider) -> dict[str, str]:
-    """Return extra headers for the OpenAI API based on the model."""
+def extra_headers(provider: Provider, client: Any = None) -> dict[str, str]:
+    """Return extra headers for the OpenAI API based on the model.
+
+    ``client`` is the client the request goes out on. When it points at the
+    gptme.ai proxy, the conversation/instance identity headers are added.
+    """
+    from .llm_gptme import gptme_proxy_headers
+
     headers: dict[str, str] = {}
+    if client is not None:
+        headers |= gptme_proxy_headers(getattr(client, "base_url", None))
     if provider == "openrouter":
         # Shows in rankings on openrouter.ai
         headers |= OPENROUTER_APP_HEADERS
@@ -2210,7 +2221,7 @@ def _stream_with_client(
             model=api_model.split("@")[0],
             messages=cast(list, messages_dicts),
             stream=True,
-            extra_headers=extra_headers(provider),
+            extra_headers=extra_headers(provider, client),
             extra_body=extra_body(
                 provider,
                 model_meta,
@@ -3146,7 +3157,8 @@ def _spec2tool(spec: ToolSpec, model: ModelMeta) -> ChatCompletionToolParam:
 
     # Prefer a format-specific compact summary verbatim: get_instructions()
     # appends it to the (potentially very long) base instructions, which
-    # would blow the 1024-char description cap and get truncated mid-sentence.
+    # would exceed the provider-independent description cap and get truncated
+    # mid-sentence.
     description = (
         spec.instructions_format.get("tool")
         or spec.get_instructions("tool")

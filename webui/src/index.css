@@ -133,6 +133,11 @@
   max-height: min(60vh, 32rem);
 }
 
+/* The tool block currently shown in the side panel (gptme/gptme#5740). */
+.chat-message details.tool-block-selected {
+  @apply rounded-lg ring-1 ring-primary/50;
+}
+
 /* A remote image in model output is not fetched until the user clicks: it
    renders as this placeholder instead of an <img>, so a prompt-injected URL
    cannot beacon conversation content (gptme/gptme#5223). */
@@ -160,6 +165,42 @@
   @apply rounded-sm border-border px-[.4rem] py-1 text-[0.7rem] text-gray-900;
   color: hsl(var(--codesnip));
   background-color: hsl(var(--codesnip-background));
+}
+
+/* ToolPreview paints its own surface (shared with the approval/running cards);
+   the markdown code theme above must not apply to it in history. */
+.chat-message [data-tool-preview] pre,
+.chat-message [data-tool-preview] pre code {
+  color: hsl(var(--foreground));
+  background-color: transparent;
+}
+
+/* CodeDisplay imports a dark syntax palette, but tool previews follow the
+   app's muted surface. Keep light-mode tokens readable, including raw JSON.
+   Unlisted token types use the normal foreground; markdown keeps its theme. */
+:root:not(.dark) [data-tool-preview] [class*='hljs-'] {
+  color: hsl(var(--foreground));
+  background-color: transparent;
+}
+
+:root:not(.dark) [data-tool-preview] :is(.hljs-keyword, .hljs-title, .hljs-type, .hljs-literal) {
+  @apply text-purple-800;
+}
+
+:root:not(.dark) [data-tool-preview] :is(.hljs-string, .hljs-regexp, .hljs-addition) {
+  @apply text-green-800;
+}
+
+:root:not(.dark) [data-tool-preview] :is(.hljs-built_in, .hljs-symbol, .hljs-deletion) {
+  @apply text-orange-800;
+}
+
+:root:not(.dark) [data-tool-preview] :is(.hljs-attr, .hljs-number, .hljs-variable, .hljs-meta) {
+  @apply text-blue-800;
+}
+
+:root:not(.dark) [data-tool-preview] :is(.hljs-comment, .hljs-code, .hljs-formula) {
+  @apply text-gray-600;
 }
 
 /* Short code blocks (≤2 lines) rendered inline instead of collapsible <details> */

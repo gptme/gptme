@@ -12,10 +12,12 @@ import { MessageAvatar } from './MessageAvatar';
 import { useMessageChainType } from '@/utils/messageUtils';
 import { useApi } from '@/contexts/ApiContext';
 import { useSettings } from '@/contexts/SettingsContext';
+import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { ObservableHint, type Observable } from '@legendapp/state';
-import { Memo, useObservable, useObserveEffect } from '@legendapp/state/react';
+import { Computed, Memo, useObservable, useObserveEffect } from '@legendapp/state/react';
 import * as smd from '@/utils/smd';
 import { customRenderer, type CustomRenderer } from '@/utils/markdownRenderer';
+import { attachToolBlockPanelOpener } from '@/utils/toolBlockPanel';
 import { processNestedCodeBlocks } from '@/utils/markdownUtils';
 import { renderNativeToolCalls } from '@/utils/nativeToolCalls';
 import {
@@ -251,6 +253,11 @@ interface Props {
   hideAvatar?: boolean;
   /** Indent this message under the preceding step (tool result within an expanded turn group) */
   isToolResult?: boolean;
+  /**
+   * Keep tool blocks expanding inline. Set where the message is already shown in the side
+   * panel, so opening a block there doesn't replace the panel's own content.
+   */
+  inlineToolBlocks?: boolean;
 }
 
 const ChatMessageComponent: FC<Props> = ({
@@ -273,8 +280,10 @@ const ChatMessageComponent: FC<Props> = ({
   messageIndex,
   hideAvatar,
   isToolResult,
+  inlineToolBlocks,
 }) => {
   const { getClient, connectionConfig } = useApi();
+  const { getCreditPurchaseUrl } = useEmbeddedContext();
   const client = getClient(serverId);
   const { settings } = useSettings();
   // TTS playback state: which message is currently being spoken (if any).
@@ -288,6 +297,20 @@ const ChatMessageComponent: FC<Props> = ({
   const editAutoFocus$ = useObservable(true);
 
   const contentRef = useRef<HTMLDivElement | null>(null);
+  // The click listener below is attached once per content node; read current props via a ref.
+  const toolBlockCtx = useRef({
+    conversationId,
+    messageIndex,
+    inlineToolBlocks,
+    blocksDefaultOpen: settings.blocksDefaultOpen,
+  });
+  toolBlockCtx.current = {
+    conversationId,
+    messageIndex,
+    inlineToolBlocks,
+    blocksDefaultOpen: settings.blocksDefaultOpen,
+  };
+  const detachToolBlockOpener = useRef<(() => void) | null>(null);
   const renderer$ = useObservable<CustomRenderer | null>(null);
   const parser$ = useObservable<smd.Parser | null>(null);
 
@@ -297,7 +320,10 @@ const ChatMessageComponent: FC<Props> = ({
   const contentCallbackRef = useCallback(
     (node: HTMLDivElement | null) => {
       contentRef.current = node;
+      detachToolBlockOpener.current?.();
+      detachToolBlockOpener.current = null;
       if (!node) return;
+      detachToolBlockOpener.current = attachToolBlockPanelOpener(node, () => toolBlockCtx.current);
 
       const renderer = customRenderer(node, false, true, settings.blocksDefaultOpen);
       renderer$.set(ObservableHint.opaque(renderer));
@@ -667,9 +693,13 @@ const ChatMessageComponent: FC<Props> = ({
       `;
   });
 
+  // `Computed`, not `Memo`: `Memo` ignores prop changes, which would freeze
+  // every prop below (step roles and saved-log neighbours arrive after mount).
   return (
-    <Memo>
+    <Computed>
       {() => {
+        // The row can leave the log before the parent unmounts this component.
+        if (message$.role.get() === undefined) return null;
         return (
           <div className={`role-${message$.role.get()} ${wrapperClasses$.get()}`}>
             <div className="mx-auto max-w-3xl px-4">
@@ -882,10 +912,13 @@ const ChatMessageComponent: FC<Props> = ({
                         </>
                       )}
                     </div>
-                    {/* Failed message indicator */}
-                    <Memo>
+                    {/* Failed message indicator. `Computed`, not `Memo`: the saved-log
+                        neighbours arrive as new props after mount (step roles,
+                        appended rows), and `Memo` ignores prop changes. */}
+                    <Computed>
                       {() => {
-                        const msg = message$.get() as Message;
+                        const msg = message$.get() as Message | undefined;
+                        if (!msg) return null;
                         const failed = msg._status === 'failed';
                         // After a reload only the persisted step error remains.
                         const persistedError = failed
@@ -896,10 +929,22 @@ const ChatMessageComponent: FC<Props> = ({
                               messagesAfterNextLog$?.get()
                             );
                         if (!failed && !persistedError) return null;
+                        const message = msg._error || persistedError || 'Failed to send';
+                        const purchaseUrl = getCreditPurchaseUrl?.(message, client.baseUrl);
                         return (
                           <div className="flex items-center gap-2 px-3 py-1 text-xs text-destructive">
                             <AlertCircle className="h-3 w-3" />
-                            <span>{msg._error || persistedError || 'Failed to send'}</span>
+                            <span>{message}</span>
+                            {purchaseUrl && (
+                              <Button
+                                asChild
+                                size="sm"
+                                variant="link"
+                                className="h-5 shrink-0 px-1.5 text-xs text-destructive"
+                              >
+                                <a href={purchaseUrl}>Buy credits</a>
+                              </Button>
+                            )}
                             {/* Retry resends a client-side failed prompt only */}
                             {failed && onRetry && (
                               <Button
@@ -915,7 +960,7 @@ const ChatMessageComponent: FC<Props> = ({
                           </div>
                         );
                       }}
-                    </Memo>
+                    </Computed>
                   </div>
                 </div>
               </div>
@@ -923,7 +968,7 @@ const ChatMessageComponent: FC<Props> = ({
           </div>
         );
       }}
-    </Memo>
+    </Computed>
   );
 };
 

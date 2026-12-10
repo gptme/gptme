@@ -73,7 +73,7 @@ Here is an example:
     # Optional: set a default model (formal alternative to the MODEL env var)
     #default = "anthropic/claude-sonnet-4-6"
     # Optional: curate favorites shown prominently in model pickers (e.g. web UI)
-    #favorites = ["anthropic/claude-sonnet-4-6", "openai/gpt-4o", "openrouter/google/gemini-2.0-flash"]
+    #favorites = ["anthropic/claude-sonnet-4-6", "openai/gpt-4o", "openrouter/google/gemini-3.8-flash"]
 
 The ``user`` section configures user identity:
 
@@ -96,6 +96,17 @@ The ``prompt`` section contains options included in both interactive and non-int
 - ``fragments``: A table of named, additive system-prompt text, described in
   :ref:`global-config-runtime`. These sections do not replace user preferences,
   workspace files, profiles, or a conversation's custom system prompt.
+
+Workspace instruction symlinks may point within the git checkout that holds
+the directory where gptme found the instruction file, or within that directory
+alone when there is no checkout. The session's working directory does not widen
+this, and your home directory never counts as such a scope, even when it is a
+git repository. For a shared identity file outside that scope, add
+its target to ``[prompt].files`` in your global ``config.toml``, for example
+``files = ["~/agents/shared/identity.md"]``. This also adds the file to your
+regular prompt context. Project ``gptme.toml`` files cannot grant this consent.
+The same rule applies at startup, when changing directories, and when a tool
+accesses a file.
 
 The ``env`` section contains environment variables that gptme will fall back to if they are not set in the shell environment. This is useful for setting the default model and API keys for :doc:`providers`. It can also be used to set default tool configuration options, see :doc:`custom_tool` for more information.
 
@@ -407,7 +418,7 @@ This file currently supports a few options:
       exclude = ["CHANGELOG.md", "docs/releases/*"]
       system = "short"
 - ``base_prompt``, a string that will be used as the base prompt for the project. This will override the global base prompt ("You are gptme v{__version__}, a general-purpose AI assistant powered by LLMs. [...]"). It can be useful to change the identity of the assistant and override some default behaviors.
-- ``context_cmd``, a command used to generate context to include when constructing the system prompt. The command will be run in the workspace root and should output a string that will be included in the system prompt. Examples can be ``git status -v`` or ``scripts/context.sh``. For new conversations where the first user message is known at context-construction time, it is available in the ``GPTME_PROMPT_INITIAL`` environment variable, enabling query-dependent retrieval without interpolating untrusted prompt text into the shell command. The variable is unset when no initial prompt exists or when it exceeds the safe process-environment size. For example, ``context_cmd = 'my-retriever --query-env GPTME_PROMPT_INITIAL'`` lets a retriever read the query directly from its process environment.
+- ``context_cmd``, a command used to generate context to include when constructing the system prompt. The command will be run in the workspace root and should output a string that will be included in the system prompt. Its output is read as UTF-8, and bytes that aren't valid UTF-8 become U+FFFD, so a command that writes another encoding (such as CP1252 on Windows) needs to emit UTF-8 instead. Examples can be ``git status -v`` or ``scripts/context.sh``. For new conversations where the first user message is known at context-construction time, it is available in the ``GPTME_PROMPT_INITIAL`` environment variable, enabling query-dependent retrieval without interpolating untrusted prompt text into the shell command. The variable is unset when no initial prompt exists or when it exceeds the safe process-environment size. For example, ``context_cmd = 'my-retriever --query-env GPTME_PROMPT_INITIAL'`` lets a retriever read the query directly from its process environment.
 - ``hooks.scripts``, a list of bounded shell commands attached to lifecycle events.
   The same entries are supported in global and project configuration; both lists
   are additive. Hooks run in descending ``priority`` order (default ``0``). At
@@ -426,9 +437,16 @@ This file currently supports a few options:
      timeout = 30
      priority = 10
 
-  Commands run in the workspace with ``GPTME_HOOK_EVENT``, ``GPTME_LOGDIR``,
-  ``GPTME_WORKSPACE``, and the current ``GPTME_MODEL`` in their environment.
-  A failure or timeout is logged and does not alter the session result.
+  Commands receive ``GPTME_HOOK_EVENT``, ``GPTME_LOGDIR``, ``GPTME_WORKSPACE``,
+  and the current ``GPTME_MODEL`` in their environment. For ``session.end``,
+  commands keep the startup workspace as their working directory so relative
+  script paths do not select files from another conversation's checkout.
+  Global end hooks receive the ended conversation's workspace in
+  ``GPTME_WORKSPACE`` (falling back to the startup workspace if it is gone);
+  project end hooks receive the startup workspace. Use ``GPTME_WORKSPACE``
+  explicitly for workspace-specific data, or change directory inside a trusted
+  script after it has started. A failure or timeout is logged and does not alter
+  the session result.
 
 
   .. warning::
@@ -581,10 +599,12 @@ It is used to store the model, toolset, tool format, and streaming/interactive m
 
 ``watch_autowake`` (default on) controls whether a child-agent result or fired
 watch may resume an idle CLI, TUI, or server conversation without another
-prompt. Set it to ``false`` for notification-only delivery at idle. Progress
-updates never start generation. Non-interactive shutdown is governed by
-``[subagent] drain_timeout`` instead; if ``watch_autowake`` is ``false``, results
-arriving in that window are recorded without a continuation.
+prompt. It also controls whether a finished background shell job may resume
+its idle server session. Set it to ``false`` to disable these automatic resumes;
+shell completions then stay queued for a later step. Progress updates never
+start generation. Non-interactive shutdown uses ``[subagent] drain_timeout``.
+With ``watch_autowake = false``, results arriving in that window are recorded
+without a continuation.
 
 The chat configuration file is stored as ``config.toml`` in the chat log directory (i.e. ``~/.local/share/gptme/logs/2025-04-23-dancing-happy-walrus/config.toml``). It is automatically generated when a new chat is started and loaded when the chat is resumed, applying any overloaded options passed through the CLI.
 
@@ -628,6 +648,7 @@ Besides the configuration files, gptme supports several environment variables to
 .. rubric:: Browser Configuration
 
 - ``GPTME_BROWSER_CDP_URL`` - Connect the Playwright browser backend to an existing Chromium-compatible browser over Chrome DevTools Protocol instead of launching Playwright's bundled Chromium. Example: ``http://127.0.0.1:9222``. Start Chrome/Chromium with ``--remote-debugging-port=9222`` to enable this.
+- ``GPTME_BROWSER_CDP_USE_DEFAULT_CONTEXT`` - Optional opt-in (``1``) for a trusted, dedicated hosted CDP session that only supports its provider-owned default context. CDP uses isolated contexts by default.
 - ``GPTME_BROWSER_MAX_OUTPUT_CHARS`` - Page characters kept from an oversized browser text result (page Markdown, ARIA snapshot, console log, PDF extract) before it reaches the model (default: 100000, about 25k tokens). The head and tail are kept; when a conversation directory is active the full text is saved under ``tool-outputs/browser/``. The limit counts retained page content only: the omission notice and saved-file path are added on top, so the returned text is slightly longer than the limit.
 
 .. rubric:: Paths

@@ -17,6 +17,7 @@ introduced incrementally.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import os
 import subprocess
@@ -26,7 +27,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
     import concurrent.futures
-    from collections.abc import Awaitable, Callable, Coroutine
+    from collections.abc import Awaitable, Callable, Coroutine, Iterable
     from pathlib import Path
 
 from gptme.acp.client import GptmeAcpClient
@@ -72,6 +73,10 @@ def _run_until_complete_bounded(
             what,
             exc_info=task.exception(),
         )
+
+
+class AcpPromptNotSent(Exception):
+    """``prompt()``'s ``on_send`` declined: the prompt never reached the agent."""
 
 
 class _LoopCalls:
@@ -185,6 +190,55 @@ def extract_text_from_prompt_response(resp: Any) -> str:
     return ""
 
 
+def iter_text_from_acp_update(update: Any) -> Iterable[str]:
+    """Yield best-effort text chunks from ACP session_update payloads."""
+    if update is None:
+        return
+
+    # Direct text payloads
+    if isinstance(update, str):
+        yield update
+        return
+
+    if isinstance(update, dict):
+        if isinstance(update.get("text"), str):
+            yield update["text"]
+            return
+
+        # Common shape: {message: {content: [{text: ...}]}}
+        message = update.get("message")
+        if isinstance(message, dict):
+            content = message.get("content")
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict) and isinstance(block.get("text"), str):
+                        yield block["text"]
+                return
+
+        # Alternate shape: {content: [{text: ...}]}
+        content = update.get("content")
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and isinstance(block.get("text"), str):
+                    yield block["text"]
+            return
+
+    # Dataclass/object-style fallbacks
+    text = getattr(update, "text", None)
+    if isinstance(text, str):
+        yield text
+        return
+
+    message = getattr(update, "message", None)
+    if message is not None:
+        msg_content = getattr(message, "content", None)
+        if isinstance(msg_content, list):
+            for block in msg_content:
+                block_text = getattr(block, "text", None)
+                if isinstance(block_text, str):
+                    yield block_text
+
+
 class AcpSessionRuntime:
     """Manage one ACP subprocess-backed session for a server conversation."""
 
@@ -207,8 +261,38 @@ class AcpSessionRuntime:
         self.model = model
         self._on_update = on_update
 
+        # Guards ``_on_update``, ``_stream_buffers`` and the callback installed
+        # on the client. The step layer calls ``set_on_update`` /
+        # ``clear_on_update`` on its own thread while ``_prompt_impl`` and
+        # ``_dispatch_update`` mutate the same state on the runtime loop, so
+        # every check-then-act on the pair has to be one critical section. Hold
+        # it only for the read/write pair: never across an await.
+        self._callback_lock = threading.RLock()
+
         self._client: GptmeAcpClient | None = None
         self._session_id: str | None = None
+        # Streamed reply text for the prompts still in flight, oldest turn
+        # first. The ACP agent answers turns in order, so an update belongs to
+        # the oldest prompt that has not returned yet. The runtime owns these
+        # buffers because the step layer replaces ``on_update`` when an
+        # interrupt starts a replacement step, and the default ACP client
+        # returns only ``stop_reason`` (the reply itself arrives as streaming
+        # updates), so a step-owned buffer would be truncated or empty.
+        self._stream_buffers: list[list[str]] = []
+        # The step callback installed when the in-flight prompt was sent. A
+        # replacement step installs its own callback before its prompt can
+        # start; the interrupted prompt's remaining updates must not reach it
+        # as progress of the new generation.
+        self._stream_owner: Any | None = None
+        # Serializes prompts on the runtime loop. ACP session updates carry no
+        # prompt id, so chunks can only be attributed correctly while a single
+        # prompt is actually in flight; without this, an interrupt's
+        # replacement step can send its prompt while the interrupted one still
+        # runs, finish first, and save another prompt's text as its own.
+        # The cost: a replacement waits for the interrupted prompt to return,
+        # since interrupting a step does not cancel the agent's turn. Created
+        # with the loop, like ``_start_lock``.
+        self._prompt_lock: asyncio.Lock | None = None
 
         # Starts are serialized on the runtime loop. ``_starts_entering``
         # counts callers inside a start on that loop (including ones waiting for
@@ -324,6 +408,7 @@ class AcpSessionRuntime:
             # bound to one loop, so it is created with the loop and discarded
             # with it.
             self._start_lock = asyncio.Lock()
+            self._prompt_lock = asyncio.Lock()
             return loop, calls
 
     def _stop_loop(self, join_timeout: float = 5.0) -> None:
@@ -628,25 +713,45 @@ class AcpSessionRuntime:
         )
 
     def set_on_update(self, on_update: Any | None) -> None:
-        """Set/update callback for ACP session_update notifications."""
-        self._on_update = on_update
-        if self._client is not None:
-            self._client.set_on_update(on_update)
+        """Set/update callback for ACP session_update notifications.
+
+        While a prompt is in flight the runtime owns the client callback and
+        forwards to this one, so replacing it cannot cut off the reply text
+        that prompt is still collecting.
+        """
+        with self._callback_lock:
+            self._on_update = on_update
+            if self._stream_buffers:
+                return
+            if self._client is not None:
+                self._client.set_on_update(on_update)
 
     def clear_on_update(self, expected: Any) -> None:
         """Detach a completed worker's callback unless another worker replaced it.
 
         Callers serialize this compare-and-clear with callback installation.
         """
-        if self._on_update is expected:
-            self.set_on_update(None)
+        with self._callback_lock:
+            if self._on_update is expected:
+                self.set_on_update(None)
 
     async def prompt(
-        self, message: str, max_tokens: int | None = None
+        self,
+        message: str,
+        max_tokens: int | None = None,
+        on_send: Callable[[], bool] | None = None,
     ) -> tuple[str, Any]:
-        """Send prompt to ACP session and return extracted text + raw response."""
+        """Send prompt to ACP session and return extracted text + raw response.
+
+        ``on_send`` runs once this prompt holds the prompt lock, right before it
+        is sent, so a caller can record the send only when it really happens
+        (a prompt may wait for an earlier one to return). If it returns False
+        the prompt is not sent and ``AcpPromptNotSent`` is raised.
+        """
         try:
-            return await self._run_on_loop(self._prompt_impl, message, max_tokens)
+            return await self._run_on_loop(
+                self._prompt_impl, message, max_tokens, on_send
+            )
         except BaseException:
             # A lazy start enters through ``_start_impl``; a failed entry must
             # not leak the dedicated loop of a runtime that never became ready.
@@ -654,7 +759,10 @@ class AcpSessionRuntime:
             raise
 
     async def _prompt_impl(
-        self, message: str, max_tokens: int | None
+        self,
+        message: str,
+        max_tokens: int | None,
+        on_send: Callable[[], bool] | None = None,
     ) -> tuple[str, Any]:
         if self._client is None or self._session_id is None:
             await self._start_impl()
@@ -666,11 +774,57 @@ class AcpSessionRuntime:
                 f"session_id={self._session_id!r}"
             )
 
-        resp = await self._client.prompt(
-            self._session_id, message, max_tokens=max_tokens
-        )
-        text = extract_text_from_prompt_response(resp)
+        client = self._client
+        buffer: list[str] = []
+        lock = self._prompt_lock
+        if lock is None:  # pragma: no cover - _run_on_loop creates it
+            raise ConnectionError("ACP runtime loop is not running")
+        try:
+            async with lock:
+                if on_send is not None and not on_send():
+                    raise AcpPromptNotSent
+                with self._callback_lock:
+                    self._stream_buffers.append(buffer)
+                    self._stream_owner = self._on_update
+                    client.set_on_update(self._dispatch_update)
+                resp = await client.prompt(
+                    self._session_id, message, max_tokens=max_tokens
+                )
+        finally:
+            with self._callback_lock:
+                # Drop this prompt's buffer by identity: ``list.remove`` compares
+                # contents, so a waiter cancelled before adding its (empty)
+                # buffer would remove a running prompt's still-empty one.
+                self._stream_buffers[:] = [
+                    b for b in self._stream_buffers if b is not buffer
+                ]
+                # Hand the callback back only once no prompt is left to forward
+                # for; a waiter cancelled here must not detach the running one.
+                if not self._stream_buffers and self._client is not None:
+                    self._client.set_on_update(self._on_update)
+
+        # The default ACP client returns only ``stop_reason``; the reply text
+        # arrives as streaming updates, so fall back to what was streamed.
+        text = extract_text_from_prompt_response(resp) or "".join(buffer)
         return text, resp
+
+    async def _dispatch_update(self, session_id: str, update: Any) -> None:
+        """Record streamed text, then forward the update to the step callback."""
+        chunks = list(iter_text_from_acp_update(update))
+        with self._callback_lock:
+            if chunks and self._stream_buffers:
+                # ``_prompt_lock`` keeps this to the one prompt in flight.
+                self._stream_buffers[0].extend(chunks)
+            # Forward only to the step that sent this prompt: after an
+            # interrupt the text is still collected for the revoked reply, but
+            # it is not the replacement generation's progress.
+            callback = (
+                self._on_update if self._on_update is self._stream_owner else None
+            )
+        if callback is not None:
+            result = callback(session_id, update)
+            if inspect.isawaitable(result):
+                await result
 
     @property
     def process_pid(self) -> int | None:

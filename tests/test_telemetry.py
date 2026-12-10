@@ -60,6 +60,7 @@ def test_telemetry_imports_lazy():
     subprocess.check_call([sys.executable, "-c", code])
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     ("content_setting", "context_override"),
     [
@@ -133,7 +134,7 @@ def respond(request):
 # Any accidental provider/collector traffic fails even during shutdown.
 with (
     patch("socket.socket.connect", side_effect=AssertionError("Unexpected network")) as connect,
-    patch("opentelemetry.exporter.otlp.proto.http.trace_exporter.OTLPSpanExporter",
+    patch("gptme.util._telemetry_privacy.ErrorSafeOTLPSpanExporter",
           return_value=exporter),
     patch("opentelemetry.sdk.trace.export.BatchSpanProcessor",
           side_effect=lambda exporter, **kwargs: SimpleSpanProcessor(exporter)),

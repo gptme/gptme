@@ -6,6 +6,7 @@ When prompting, it is important to provide clear instructions and avoid any ambi
 """
 
 import logging
+from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,7 +14,7 @@ from typing import TYPE_CHECKING, Literal
 
 from ..config import get_config, get_project_config
 from ..llm.models import get_recommended_model
-from ..message import Message
+from ..message import CheckoutTrustMetadata, Message
 from ..tools import ToolFormat, ToolSpec, get_available_tools
 from ..util import document_prompt_function
 from ..util.tokens import len_tokens
@@ -259,6 +260,16 @@ def _build_core_prompt_sections(
     return sections
 
 
+def _same_resolved_path(left: Path | None, right: Path | None) -> bool:
+    """True when both paths name the same filesystem location."""
+    if left is None or right is None:
+        return False
+    try:
+        return left.resolve() == right.resolve()
+    except OSError:
+        return left == right
+
+
 def _build_prompt_sections(
     *,
     tools: list[ToolSpec],
@@ -274,6 +285,7 @@ def _build_prompt_sections(
     include_examples: bool,
     initial_prompt: str | None,
     profile: "Profile | None" = None,
+    checkout_trust: dict[str, CheckoutTrustMetadata] | None = None,
 ) -> tuple[
     list[tuple[str, list[Message]]],
     list[tuple[str, list[Message]]],
@@ -333,6 +345,31 @@ def _build_prompt_sections(
         )
 
     cacheable_sections: list[tuple[str, list[Message]]] = []
+    loaded_paths: set[str] = set()
+    distinct_workspace = bool(
+        include_workspace
+        and workspace
+        and not _same_resolved_path(workspace, agent_path)
+    )
+    # A project's instruction target may also be selected as ordinary context
+    # by the agent config or user prompt files. Reserve it for the project walk
+    # so the earlier attachment cannot strip its directive framing and metadata.
+    project_instruction_paths: set[str] = set()
+    if (
+        include_agent_config
+        and distinct_workspace
+        and include_user_context
+        and workspace is not None
+    ):
+        project_instruction_paths = {
+            str(path.resolve())
+            for path in find_agent_files_in_tree(
+                workspace,
+                checkout=_checkout_for_workspace(checkout_trust, workspace)
+                if checkout_trust is not None
+                else _trusted_checkout(workspace),
+            )
+        }
     if include_agent_config:
         cacheable_sections.append(
             (
@@ -345,6 +382,9 @@ def _build_prompt_sections(
                         include_context_cmd=False,
                         include_user_context=include_user_context,
                         include_runtime_context=False,
+                        checkout_trust=checkout_trust,
+                        seen_paths=loaded_paths,
+                        reserved_instruction_paths=project_instruction_paths,
                     )
                 ),
             )
@@ -359,7 +399,7 @@ def _build_prompt_sections(
             dynamic_sections.append(
                 ("prompt_agent_workspace_runtime", agent_runtime_msgs)
             )
-    if include_workspace and workspace and workspace != agent_path:
+    if distinct_workspace:
         cacheable_sections.append(
             (
                 "prompt_workspace",
@@ -369,6 +409,8 @@ def _build_prompt_sections(
                         include_context_cmd=False,
                         include_user_context=include_user_context,
                         include_runtime_context=False,
+                        checkout_trust=checkout_trust,
+                        seen_paths=loaded_paths,
                     )
                 ),
             )
@@ -387,7 +429,7 @@ def _build_prompt_sections(
                 "prompt_context_cmd_agent",
             ),
             (
-                workspace if include_workspace and workspace != agent_path else None,
+                workspace if distinct_workspace else None,
                 "Project",
                 "prompt_context_cmd_project",
             ),
@@ -565,6 +607,10 @@ from .templates import (
     prompt_user,
 )
 from .workspace import (
+    _capture_checkout_trust,
+    _checkout_for_workspace,
+    _recorded_checkout_trust,
+    _trusted_checkout,
     find_agent_files_in_tree,
     prompt_workspace,
     prompt_workspace_runtime,
@@ -588,6 +634,8 @@ def get_prompt(
     initial_prompt: str | None = None,
     prompt_generation: str | None = None,
     profile: "Profile | None" = None,
+    previous_messages: Iterable[Message] | None = None,
+    selected_checkout_paths: tuple[Path, ...] = (),
 ) -> list[Message]:
     """
     Get the initial system prompt.
@@ -613,8 +661,8 @@ def get_prompt(
 
     3. **Agent config** (implicit when ``--agent-path`` is provided):
 
-       - Separate agent identity workspace. If ``agent_path == workspace``,
-         workspace is skipped to avoid duplication.
+       - Separate agent identity workspace. If ``agent_path`` and ``workspace``
+         resolve to the same directory, workspace is skipped to avoid duplication.
 
     ``--context`` selects which context components to include.
     Without it, all context is included (full mode).
@@ -644,6 +692,10 @@ def get_prompt(
         prompt_generation: Optional unique marker for generated prompt messages.
             Provider context can omit superseded generations without rewriting
             the append-only log.
+        previous_messages: Existing conversation history when rebuilding a prompt.
+            Retains the checkout boundaries captured at conversation startup.
+        selected_checkout_paths: New workspace or agent directories explicitly
+            selected by the user. Ordinary rebuilds leave this empty.
         profile: Optional agent profile providing system prompt, tools, and behavior
             rules. The profile system_prompt is added to core sections (before the
             cache boundary) so it does not invalidate prompt caching.
@@ -653,6 +705,22 @@ def get_prompt(
     if prompt == "full-noexamples":
         prompt = "full"
         include_examples = False
+    recorded = (
+        None
+        if previous_messages is None
+        else _recorded_checkout_trust(previous_messages)
+    )
+    if recorded is None:
+        # New sessions and the first rebuild of a legacy log establish a
+        # baseline. An explicitly empty baseline is not a legacy log.
+        checkout_trust = _capture_checkout_trust(workspace, agent_path)
+    else:
+        checkout_trust = recorded.copy()
+        for path in selected_checkout_paths:
+            if str(path.absolute()) in checkout_trust:
+                continue
+            for key, boundary in _capture_checkout_trust(path).items():
+                checkout_trust.setdefault(key, boundary)
     core_sections, cacheable_sections, dynamic_sections = _build_prompt_sections(
         tools=tools,
         tool_format=tool_format,
@@ -667,6 +735,7 @@ def get_prompt(
         include_examples=include_examples,
         initial_prompt=initial_prompt,
         profile=profile,
+        checkout_trust=checkout_trust,
     )
 
     core_msgs = [msg for _, msgs in core_sections for msg in msgs]
@@ -693,6 +762,8 @@ def get_prompt(
     # them using its insertion point (see prepare_messages()).
     for i, msg in enumerate(result):
         metadata = dict(msg.metadata) if msg.metadata else {}
+        if i == 0:
+            metadata["checkout_trust"] = checkout_trust
         if prompt_generation is not None:
             metadata["prompt_generation"] = prompt_generation
         result[i] = msg.replace(

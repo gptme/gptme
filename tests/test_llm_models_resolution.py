@@ -123,7 +123,7 @@ class TestGetSummaryModel:
     @pytest.mark.parametrize(
         ("provider", "expected_substr"),
         [
-            ("openai", "mini"),
+            ("openai", "luna"),
             ("anthropic", "haiku"),
             ("gemini", "flash"),
             ("deepseek", "deepseek-v4-flash"),
@@ -940,6 +940,18 @@ class TestGetModelIntegration:
         assert model.provider == "gemini"
         assert model.context >= 1_000_000
 
+    @pytest.mark.parametrize("prompt_tokens", [200_000, 200_001])
+    def test_gemini_25_pro_uses_redirect_target_rates(self, prompt_tokens):
+        """Google serves gemini-2.5-pro as gemini-3.8-flash at Flash rates."""
+        model = get_model("gemini/gemini-2.5-pro")
+        target = get_model("gemini/gemini-3.8-flash")
+        assert model.effective_prices(prompt_tokens) == target.effective_prices(
+            prompt_tokens
+        )
+        # Still selectable, and the ID sent to Google is unchanged.
+        assert model.model == "gemini-2.5-pro"
+        assert not model.deprecated
+
     def test_xai_model(self):
         """xAI/Grok models resolve correctly."""
         model = get_model("xai/grok-4")
@@ -1137,3 +1149,15 @@ def test_shared_bare_names_prefer_non_reseller_providers() -> None:
     assert shared  # the guard is vacuous if no names overlap
     for name in sorted(shared):
         assert get_model(name).provider in non_resellers_by_name[name], name
+
+
+def test_claude_haiku_5_5_has_first_class_metadata():
+    """Haiku 5.5 must not fall back to closest-match Haiku 4.5 metadata."""
+    from gptme.llm.models import get_model
+
+    meta = get_model("anthropic/claude-haiku-5-5")
+    assert meta.model == "claude-haiku-5-5"
+    assert meta.context == 1_000_000
+    assert meta.max_output == 128_000
+    assert meta.price_input == 0.1
+    assert meta.price_output == 0.5

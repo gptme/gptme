@@ -11,7 +11,15 @@ import { CollapsedStepGroup } from './CollapsedStepGroup';
 import { useConversation } from '@/hooks/useConversation';
 import { BranchIndicator } from './BranchIndicator';
 import { computeForkPoints } from '@/utils/branchUtils';
-import { buildStepRoles, type StepRole } from '@/utils/stepGrouping';
+import { buildStepRoles, groupMemberIndices, type StepRole } from '@/utils/stepGrouping';
+import {
+  openStepInPanel,
+  selectedStep$,
+  stepGroupMembers$,
+  retainStepGroupView,
+  rightSidebarActiveTab$,
+  rightSidebarVisible$,
+} from '@/stores/sidebar';
 import type { Message } from '@/types/conversation';
 
 import { InlineToolConfirmation } from './InlineToolConfirmation';
@@ -25,7 +33,7 @@ import { useApi } from '@/contexts/ApiContext';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useModels } from '@/hooks/useModels';
-import { chatRoute } from '@/utils/routes';
+import { appRoute, chatRoute } from '@/utils/routes';
 import { AlertTriangle, ArrowDown, ChevronUp, RefreshCw, WifiOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { isDemoMode } from '@/utils/connectionConfig';
@@ -43,6 +51,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     conversation$,
     retryLoad,
     sendMessage,
+    steerMessage,
     retryMessage,
     editMessage,
     deleteMessage,
@@ -299,6 +308,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
 
     if (!messageCount) {
       stepRoles$.set({});
+      stepGroupMembers$[conversationId].set({});
       return;
     }
 
@@ -306,6 +316,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     const messages = conversation$?.data.log.peek() as Message[] | undefined;
     if (!messages?.length) {
       stepRoles$.set({});
+      stepGroupMembers$[conversationId].set({});
       return;
     }
 
@@ -324,11 +335,16 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // rows subscribe to stepRoles$[absoluteIndex] and only re-render on their key changing.
     if (!doGroupTurns) {
       stepRoles$.set({});
+      stepGroupMembers$[conversationId].set({});
       return;
     }
     const roles = buildStepRoles(messages as Message[], isHidden, logOffset);
     stepRoles$.set(Object.fromEntries(roles) as Record<number, StepRole>);
+    stepGroupMembers$[conversationId].set(groupMemberIndices(roles));
   });
+
+  // Split panes share membership; only the last view may remove it.
+  useEffect(() => retainStepGroupView(conversationId), [conversationId]);
 
   // Create a ref for the scroll container
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -338,6 +354,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const expandedGroups = use$(expandedGroups$);
   const logOffsetValue = use$(() => conversation$?.logOffset?.get() ?? 0);
   const stepRolesValue = use$(stepRoles$);
+  const selectedStepValue = use$(selectedStep$);
+  const stepPanelVisible = use$(
+    () => rightSidebarVisible$.get() && rightSidebarActiveTab$.get() === 'step'
+  );
 
   // Virtualize only rows that can render content. Hidden messages otherwise
   // reserve their estimate until ResizeObserver measures a zero-height wrapper,
@@ -454,6 +474,47 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // (used to show the scroll-to-bottom button)
   const isScrolledUp$ = useObservable(false);
 
+  // The composer floats over the bottom of the message list and grows with a
+  // long draft (the textarea alone reaches 400px). Publish its measured height
+  // on the pane as --composer-height so the bottom spacer and scroll-to-bottom
+  // button clear it; a fixed spacer let a tall composer cover the last
+  // messages with no way to scroll them into view (gptme-cloud#1474).
+  // Written straight to the DOM, so typing does not re-render the message list.
+  const composerObserverRef = useRef<ResizeObserver | null>(null);
+  // Running total of scrollTop moves caused by composer resizes. Sending a long
+  // draft shrinks the composer and spacer, which lowers scrollTop; scrollToBottom
+  // subtracts this so it does not read that move as the user scrolling up.
+  const composerScrollShiftRef = useRef(0);
+  const composerRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      composerObserverRef.current?.disconnect();
+      composerObserverRef.current = null;
+      if (!el || typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(() => {
+        const pane = paneRef.current;
+        if (!pane) return;
+        const container = scrollContainerRef.current;
+        // Measure before the spacer changes: a reader at the bottom stays at
+        // the bottom, so the newest message rises above the grown composer.
+        const scrollTopBefore = container?.scrollTop ?? 0;
+        const wasAtBottom =
+          !!container && container.scrollHeight - scrollTopBefore - container.clientHeight <= 1;
+        pane.style.setProperty('--composer-height', `${el.offsetHeight}px`);
+        if (container) {
+          if (wasAtBottom) {
+            container.scrollTop = container.scrollHeight - container.clientHeight;
+          }
+          // Reading scrollTop here also catches the browser clamping it when
+          // a shrinking spacer pulls the bottom up past the viewport.
+          composerScrollShiftRef.current += container.scrollTop - scrollTopBefore;
+        }
+      });
+      observer.observe(el);
+      composerObserverRef.current = observer;
+    },
+    [paneRef, scrollContainerRef]
+  );
+
   // Reset the autoScrollAborted flag when generation is complete or starts again
   useObserveEffect(conversation$?.isGenerating, () => {
     autoScrollAborted$.set(false);
@@ -475,6 +536,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // in the first rAF, the user dragged the viewport up while isAutoScrolling$
     // blocked onScroll — honour their position instead of snapping to the bottom.
     const scrollTopSnapshot = scrollContainerRef.current?.scrollTop ?? 0;
+    // Composer resizes move scrollTop without the user (gptme-cloud#1474);
+    // discount those moves when comparing against the snapshot.
+    const composerShiftAtSnapshot = composerScrollShiftRef.current;
     // scrollToIndex ensures the last virtual item is rendered before measuring.
     virtualizerRef.current.scrollToIndex(count - 1, { align: 'end' });
     // A second rAF scrolls the container to its true bottom so elements below
@@ -487,7 +551,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       if (container) {
         // If scrollTop regressed below where we started, the user scrolled up
         // during the isAutoScrolling$ lock window.  Abort without snapping.
-        if (container.scrollTop < scrollTopSnapshot) {
+        const composerShift = composerScrollShiftRef.current - composerShiftAtSnapshot;
+        if (container.scrollTop - composerShift < scrollTopSnapshot) {
           autoScrollAborted$.set(true);
           if (scrollGenRef.current === gen) isAutoScrolling$.set(false);
           return;
@@ -542,6 +607,13 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       });
     }
   });
+  // The card itself appears only after a show delay, so follow it again then.
+  const followExecutingCard = useCallback(() => {
+    if (autoScrollAborted$.peek()) return;
+    requestAnimationFrame(() => {
+      if (!autoScrollAborted$.peek()) scrollToBottom();
+    });
+  }, [autoScrollAborted$, scrollToBottom]);
 
   // Scroll to bottom when switching conversations so the latest response is visible
   useEffect(() => {
@@ -755,17 +827,28 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     await confirmTool('auto', { count });
   };
 
-  // When no-confirm mode is on, silently auto-confirm any pending tool without showing the dialog.
-  const AUTO_CONFIRM_ALL = 999999;
-  const pendingToolId = use$(() => conversation$?.pendingTool.get()?.id ?? null);
-  useEffect(() => {
-    if (pendingToolId && settings.noConfirmMode) {
-      void handleAutoConfirmTool(AUTO_CONFIRM_ALL);
+  // Session-wide approval is saved server-side per conversation (gptme/gptme#5695),
+  // so it survives turns, reconnects and restarts and never leaks to another chat.
+  const approvalPolicy = use$(
+    () => conversation$?.chatConfig.get()?.chat?.approval_policy ?? 'ask'
+  );
+  const [policyUpdating, setPolicyUpdating] = useState(false);
+
+  const handleAcceptSession = async () => {
+    await serverClient.setApprovalPolicy(conversationId, 'session');
+    await confirmTool('confirm', { decision: 'accept_session' });
+  };
+
+  const handleRevokeSession = async () => {
+    setPolicyUpdating(true);
+    try {
+      await serverClient.setApprovalPolicy(conversationId, 'ask');
+    } catch (error) {
+      console.error('Error revoking session tool approval:', error);
+    } finally {
+      setPolicyUpdating(false);
     }
-    // Safe to omit handleAutoConfirmTool: confirmTool reads pendingTool fresh from the
-    // observable store on each call, so a stale closure does not cause incorrect behaviour.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingToolId, settings.noConfirmMode]);
+  };
 
   const handleScrollToBottom = () => {
     const count = visibleMessageIndicesRef.current.length;
@@ -882,6 +965,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     return () => clearInterval(interval);
   }, [connectionStatus, reconnectRetryInMs, conversation$]);
 
+  const isScrolledUp = use$(isScrolledUp$);
+
   if (!conversation$) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -900,6 +985,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           <Button variant="outline" size="sm" onClick={() => void retryLoad()}>
             <RefreshCw className="mr-2 h-4 w-4" />
             Retry
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => navigate(appRoute('/chat'))}>
+            New chat
           </Button>
         </div>
       </div>
@@ -1031,8 +1119,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           {virtualizer.getVirtualItems().map((virtualItem) => {
             const index = visibleMessageIndices[virtualItem.index];
             // Guard against count/log getting briefly out of sync.
+            // Indexing an observable array always returns a proxy: check the value.
             const msg$ = conversation$?.data.log[index];
-            if (!msg$) return null;
+            if (!msg$?.peek()) return null;
 
             // absoluteIndex is the position in the full conversation (server-space).
             // All server-bound operations and index-keyed maps use absoluteIndex.
@@ -1121,6 +1210,12 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                   steps={stepRole.steps}
                   isExpanded={expandedGroups.has(stepRole.groupId)}
                   onToggle={() => toggleGroup(stepRole.groupId)}
+                  onOpenInPanel={() => openStepInPanel(conversationId, stepRole.groupId)}
+                  isSelected={
+                    stepPanelVisible &&
+                    selectedStepValue?.conversationId === conversationId &&
+                    selectedStepValue.groupId === stepRole.groupId
+                  }
                 />
               ) : null;
 
@@ -1217,16 +1312,36 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           })}
         </div>
 
-        {/* Inline Tool Confirmation — hidden when no-confirm mode is active */}
-        {!settings.noConfirmMode && (
-          <InlineToolConfirmation
-            pendingTool$={conversation$?.pendingTool}
-            onConfirm={handleConfirmTool}
-            onEdit={handleEditTool}
-            onSkip={handleSkipTool}
-            onAuto={handleAutoConfirmTool}
-          />
+        {/* Effective approval policy, revocable at any time (also mid-generation) */}
+        {approvalPolicy === 'session' && !isReadOnly && (
+          <div className="mx-auto max-w-3xl px-4 md:px-12">
+            <div
+              className="flex items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
+              data-testid="approval-policy-indicator"
+            >
+              <span>Tools are auto-approved for this conversation.</span>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-6 px-2 text-xs"
+                onClick={handleRevokeSession}
+                disabled={policyUpdating}
+              >
+                Ask again
+              </Button>
+            </div>
+          </div>
         )}
+
+        {/* Inline Tool Confirmation */}
+        <InlineToolConfirmation
+          pendingTool$={conversation$?.pendingTool}
+          onConfirm={handleConfirmTool}
+          onEdit={handleEditTool}
+          onSkip={handleSkipTool}
+          onAuto={handleAutoConfirmTool}
+          onAcceptSession={isReadOnly ? undefined : handleAcceptSession}
+        />
 
         {/* Agent question (elicit tool): text, choice, form, ... */}
         {!isReadOnly && (
@@ -1239,27 +1354,40 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         )}
 
         {/* Inline Tool Execution */}
-        <InlineToolExecution executingTool$={conversation$?.executingTool} />
+        <InlineToolExecution
+          executingTool$={conversation$?.executingTool}
+          onShown={followExecutingCard}
+        />
 
         {/* Tool completion badge — briefly shows after tool finishes */}
         <ToolCompletionBadge lastCompletedTool$={conversation$?.lastCompletedTool} />
 
-        {/* Add padding at the bottom to account for the floating input */}
-        <div className="mb-40" />
+        {/* Reserve room for the floating composer: never less than the old
+            fixed 10rem, and as tall as the composer once a long draft grows it. */}
+        <div
+          data-testid="composer-spacer"
+          aria-hidden="true"
+          style={{ height: 'max(10rem, var(--composer-height, 0px))' }}
+        />
       </div>
 
       {/* Scroll-to-bottom button — appears when user scrolls up from bottom */}
-      {use$(isScrolledUp$) && (
+      {isScrolledUp && (
         <button
           onClick={handleScrollToBottom}
-          className="absolute bottom-44 right-6 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/50 bg-background/90 text-muted-foreground shadow-md transition-colors hover:bg-accent hover:text-accent-foreground"
+          style={{ bottom: 'calc(max(10rem, var(--composer-height, 0px)) + 1rem)' }}
+          className="absolute right-6 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/50 bg-background/90 text-muted-foreground shadow-md transition-colors hover:bg-accent hover:text-accent-foreground"
           aria-label="Scroll to bottom"
         >
           <ArrowDown className="h-4 w-4" />
         </button>
       )}
 
-      <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-background via-background/80 to-transparent">
+      <div
+        ref={composerRef}
+        data-testid="floating-composer"
+        className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-background via-background/80 to-transparent"
+      >
         <div className="mx-auto max-w-2xl p-4">
           {/* In flow, not absolute: an overlay covered the queued-message badge and
               its inline editor and swallowed clicks on Save while reconnecting. */}
@@ -1289,6 +1417,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             serverId={serverId}
             onSend={handleSendMessage}
             onInterrupt={interruptGeneration}
+            onSteer={steerMessage}
             isReadOnly={isReadOnly}
             defaultModel={defaultModel || undefined}
             autoFocus$={shouldFocus$}

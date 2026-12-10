@@ -10,7 +10,7 @@ from uuid import uuid4
 from .base import CommandContext, command
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Generator, Iterable
 
     from ..config import ChatConfig
     from ..message import Message
@@ -73,6 +73,7 @@ def _replacement_prompt(
     *,
     model: str,
     tool_format: "ToolFormat",
+    previous_messages: "Iterable[Message]",
 ) -> list["Message"]:
     """Generate a replacement startup prompt after runtime configuration changes."""
     from ..config import (  # fmt: skip
@@ -107,6 +108,7 @@ def _replacement_prompt(
         agent_path=chat_config.agent,
         profile=profile,
         prompt_generation=uuid4().hex,
+        previous_messages=previous_messages,
     )
 
 
@@ -140,6 +142,7 @@ def cmd_model(ctx: CommandContext) -> "Generator[Message, None, None]":
             chat_config,
             model=model_meta.full,
             tool_format=new_tool_format,
+            previous_messages=ctx.manager.log,
         )
         print(f"Set model to {new_model}")
         if new_tool_format != current_tool_format:
@@ -246,6 +249,7 @@ def cmd_tools(ctx: CommandContext):
             chat_config,
             model=model.full,
             tool_format=tool_format,
+            previous_messages=ctx.manager.log,
         )
         return
 

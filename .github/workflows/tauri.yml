@@ -20,6 +20,10 @@ on:
       tag:
         description: 'Release tag to build for (e.g., v0.31.1.dev20260310)'
         required: false
+      macos_only:
+        description: 'Recover a missing macOS installer for the supplied tag without republishing other platforms'
+        type: boolean
+        default: false
 
 # Cancel a PR's older runs when it gets a new push (they're superseded).
 # Master pushes share one group without cancel-in-progress: a running master
@@ -32,6 +36,21 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  validate-macos-recovery:
+    if: inputs.macos_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Require an explicit release tag and the default workflow branch
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/master || ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.dev[0-9]+)?$ ]]; then
+            echo '::error::macos_only requires --ref master and an explicit version tag'
+            exit 1
+          fi
+
   # On PRs that only change the web UI or the E2E harness (tauri/e2e, e.g.
   # WebdriverIO bumps), skip the macOS, Windows and Android builds: they rarely
   # break from web UI changes, never load the E2E harness, and are the
@@ -281,13 +300,13 @@ jobs:
 
   build:
     name: Build (${{ matrix.platform }})
-    needs: [changes]
-    if: ${{ !cancelled() && needs.changes.result != 'failure' }}
+    needs: [changes, validate-macos-recovery]
+    if: ${{ !cancelled() && needs.changes.result != 'failure' && (!inputs.macos_only || needs.validate-macos-recovery.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
-        # all platforms, or only Linux on web-UI- or E2E-only PRs (see `changes`)
-        include: ${{ fromJson((github.event_name != 'pull_request' || needs.changes.outputs.tauri == 'true') && '[{"platform":"macos-latest","args":"--bundles app"},{"platform":"ubuntu-24.04","args":"--bundles appimage,deb"},{"platform":"windows-latest","args":"--bundles nsis"}]' || '[{"platform":"ubuntu-24.04","args":"--bundles appimage,deb"}]') }}
+        # macOS recovery, all platforms, or only Linux on web-UI/E2E-only PRs
+        include: ${{ fromJson(inputs.macos_only && '[{"platform":"macos-latest","args":"--bundles app"}]' || (github.event_name != 'pull_request' || needs.changes.outputs.tauri == 'true') && '[{"platform":"macos-latest","args":"--bundles app"},{"platform":"ubuntu-24.04","args":"--bundles appimage,deb"},{"platform":"windows-latest","args":"--bundles nsis"}]' || '[{"platform":"ubuntu-24.04","args":"--bundles appimage,deb"}]') }}
 
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 60
@@ -349,39 +368,6 @@ jobs:
       - name: Install webui deps and build
         run: cd webui && npm install && npm run build
 
-      - name: Create placeholder icons for tauri::generate_context!
-        shell: bash
-        run: |
-          mkdir -p tauri/src-tauri/icons
-          printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82' > tauri/src-tauri/icons/32x32.png
-          cp tauri/src-tauri/icons/32x32.png tauri/src-tauri/icons/128x128.png
-          cp tauri/src-tauri/icons/32x32.png "tauri/src-tauri/icons/128x128@2x.png"
-          touch tauri/src-tauri/icons/icon.icns
-          touch tauri/src-tauri/icons/icon.ico
-
-      - name: Generate Tauri icons
-        shell: bash
-        run: cd tauri && npm run tauri icon app-icon.png || true
-
-      - name: Fix ICO for Windows Resource Compiler
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          # tauri icon may produce PNG-inside-ICO which Windows RC rejects (RC2176).
-          # Regenerate as BMP-based ICO that RC can compile.
-          python3 -c "
-          import struct
-          s = 32
-          bpp = 32
-          px = s * s * 4
-          mask = ((s + 31) // 32) * 4 * s
-          bmp = struct.pack('<IiiHHIIiiII', 40, s, s*2, 1, bpp, 0, px + mask, 0, 0, 0, 0)
-          img = bmp + (b'\x00\x80\x00\xff' * s * s) + (b'\x00' * mask)
-          hdr = struct.pack('<HHH', 0, 1, 1)
-          entry = struct.pack('<BBBBHHII', s, s, 0, 0, 1, bpp, len(img), 22)
-          open('tauri/src-tauri/icons/icon.ico', 'wb').write(hdr + entry + img)
-          "
-
       - name: Build the app
         uses: tauri-apps/tauri-action@v1
         env:
@@ -417,11 +403,14 @@ jobs:
 
   build-sidecar:
     name: Build sidecar (${{ matrix.os }})
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+    needs: [validate-macos-recovery]
+    if: >-
+      !cancelled() && (!inputs.macos_only || needs.validate-macos-recovery.result == 'success') &&
+      (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJson(inputs.macos_only && '["macos-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
 
@@ -490,6 +479,7 @@ jobs:
       needs.lint.result == 'success' &&
       needs.test.result == 'success' &&
       needs.build.result == 'success' &&
+      (!inputs.macos_only || needs.build-sidecar.result == 'success') &&
       (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
     needs: [lint, test, build, build-sidecar]
     environment: tauri-autoupdater-signing
@@ -500,13 +490,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: macos-latest
-            args: '--target aarch64-apple-darwin'
-          - platform: ubuntu-24.04
-            args: ''
-          - platform: windows-latest
-            args: '--bundles nsis'
+        include: ${{ fromJson(inputs.macos_only && '[{"platform":"macos-latest","args":"--target aarch64-apple-darwin"}]' || '[{"platform":"macos-latest","args":"--target aarch64-apple-darwin"},{"platform":"ubuntu-24.04","args":""},{"platform":"windows-latest","args":"--bundles nsis"}]') }}
 
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 45
@@ -567,37 +551,6 @@ jobs:
       - name: Fix sidecar permissions
         shell: bash
         run: chmod +x tauri/bins/gptme-server-* || true
-
-      - name: Create placeholder icons for tauri::generate_context!
-        shell: bash
-        run: |
-          mkdir -p tauri/src-tauri/icons
-          printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82' > tauri/src-tauri/icons/32x32.png
-          cp tauri/src-tauri/icons/32x32.png tauri/src-tauri/icons/128x128.png
-          cp tauri/src-tauri/icons/32x32.png "tauri/src-tauri/icons/128x128@2x.png"
-          touch tauri/src-tauri/icons/icon.icns
-          touch tauri/src-tauri/icons/icon.ico
-
-      - name: Generate Tauri icons
-        shell: bash
-        run: cd tauri && npm run tauri icon app-icon.png || true
-
-      - name: Fix ICO for Windows Resource Compiler
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          python3 -c "
-          import struct
-          s = 32
-          bpp = 32
-          px = s * s * 4
-          mask = ((s + 31) // 32) * 4 * s
-          bmp = struct.pack('<IiiHHIIiiII', 40, s, s*2, 1, bpp, 0, px + mask, 0, 0, 0, 0)
-          img = bmp + (b'\x00\x80\x00\xff' * s * s) + (b'\x00' * mask)
-          hdr = struct.pack('<HHH', 0, 1, 1)
-          entry = struct.pack('<BBBBHHII', s, s, 0, 0, 1, bpp, len(img), 22)
-          open('tauri/src-tauri/icons/icon.ico', 'wb').write(hdr + entry + img)
-          "
 
       # macOS code signing setup
       - name: Import Apple Developer Certificate (macOS)
@@ -759,13 +712,23 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_INPUT: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$TAG_INPUT"
           if ! RELEASE_ID=$(gh api "repos/${{ github.repository }}/releases/tags/${TAG}" --jq '.id'); then
             echo "::error::No GitHub release found for tag ${TAG}. The release must be created first (release.yml does this before triggering builds)."
             exit 1
           fi
           echo "id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
+
+      - name: Require signing for macOS recovery
+        if: inputs.macos_only
+        shell: bash
+        run: |
+          if [[ "$HAS_APPLE_SIGNING" != true || "$HAS_TAURI_SIGNING" != true ]]; then
+            echo '::error::macos_only requires Apple signing and a Tauri updater signing key'
+            exit 1
+          fi
 
       - name: Set updater artifacts arg
         id: updater
@@ -841,9 +804,9 @@ jobs:
     name: Build Android (APK/AAB)
     # Only aarch64 for PR/push checks; full multi-arch on release tags
     needs: [changes, lint, test]
-    # skipped on web-UI- or E2E-only PRs (see `changes`)
+    # skipped on web-UI- or E2E-only PRs (see `changes`) and macOS recovery
     if: >-
-      ${{ !cancelled()
+      ${{ !cancelled() && !inputs.macos_only
           && needs.lint.result == 'success' && needs.test.result == 'success'
           && (github.event_name != 'pull_request' || needs.changes.outputs.tauri == 'true') }}
     runs-on: ubuntu-latest
@@ -902,15 +865,6 @@ jobs:
       - name: Install webui deps and build
         run: cd webui && npm install && npm run build
 
-      - name: Create placeholder icons for tauri::generate_context!
-        run: |
-          mkdir -p tauri/src-tauri/icons
-          printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82' > tauri/src-tauri/icons/32x32.png
-          cp tauri/src-tauri/icons/32x32.png tauri/src-tauri/icons/128x128.png
-          cp tauri/src-tauri/icons/32x32.png "tauri/src-tauri/icons/128x128@2x.png"
-          touch tauri/src-tauri/icons/icon.icns
-          touch tauri/src-tauri/icons/icon.ico
-
       - name: Build Android APK (aarch64 only for CI checks)
         if: "!startsWith(github.ref, 'refs/tags/v') && inputs.tag == ''"
         run: cd tauri && npm run tauri android build -- --apk --target aarch64
@@ -935,7 +889,7 @@ jobs:
   release-android:
     name: Release Android
     if: >-
-      !cancelled() &&
+      !cancelled() && !inputs.macos_only &&
       needs.lint.result == 'success' &&
       needs.test.result == 'success' &&
       needs.build.result == 'success' &&

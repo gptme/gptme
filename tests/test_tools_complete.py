@@ -19,6 +19,8 @@ Tests cover:
 - tool spec: registration, hooks, block_types, disabled_by_default
 """
 
+import os
+import shutil
 import subprocess
 from typing import TYPE_CHECKING, Literal
 from unittest.mock import MagicMock, patch
@@ -43,6 +45,8 @@ from gptme.tools.complete import (
 from gptme.util.completion_verification import (
     UnsafeManifestError,
     VerificationCommand,
+    discover_verification_command,
+    ran_nothing,
 )
 
 if TYPE_CHECKING:
@@ -83,6 +87,11 @@ def _user(content: str) -> Message:
 
 def _system(content: str) -> Message:
     return _msg("system", content)
+
+
+def _stuck_nudge(content: str) -> Message:
+    """A stuck-loop nudge with the provenance stuck_detect_hook writes."""
+    return Message("user", content, metadata={"harness_nudge": True})
 
 
 def _mock_manager(messages: list[Message]) -> MagicMock:
@@ -424,6 +433,52 @@ class TestCompleteHookVerification:
         confirm.assert_not_called()
         run.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("config", "argv", "returncode", "output"),
+        [
+            ("pytest.ini", ("pytest", "-x", "-q"), 5, "no tests ran in 0.01s"),
+            ("Makefile", ("make", "test"), 0, "make: Nothing to be done for 'test'."),
+        ],
+    )
+    def test_auto_discovery_closes_unverified_when_runner_ran_nothing(
+        self, monkeypatch, tmp_path, config, argv, returncode, output
+    ):
+        """A runner that verified nothing is neither a pass nor a fix-me failure."""
+        monkeypatch.delenv("GPTME_VERIFY_COMPLETION", raising=False)
+        monkeypatch.setenv("GPTME_VERIFY_COMPLETION_AUTO", "1")
+        (tmp_path / config).write_text(
+            "[pytest]\n" if config == "pytest.ini" else "test:\n"
+        )
+        messages = [
+            _user("implement it"),
+            _assistant("```save src/example.py\nvalue = 1\n```"),
+            _system("saved"),
+            *self._COMPLETE_MSG[1:],
+        ]
+        emitted: list = []
+
+        with (
+            patch("gptme.util.completion_verification.shutil.which", return_value=None),
+            patch(
+                "gptme.tools.complete.get_confirmation",
+                return_value=ConfirmationResult.confirm(),
+            ),
+            patch(
+                "gptme.tools.complete._run_verify_cmd",
+                return_value=subprocess.CompletedProcess(
+                    list(argv), returncode, stdout=output, stderr=""
+                ),
+            ) as run,
+            pytest.raises(SessionCompleteException) as exc,
+        ):
+            # extend() keeps the items yielded before the hook raises.
+            emitted.extend(complete_hook(messages, workspace=tmp_path))
+
+        run.assert_called_once()
+        assert run.call_args.kwargs["discovered"].argv == argv
+        assert exc.value.outcome is None
+        assert not [m for m in emitted if _VERIFY_FAILED_MARKER in str(m)]
+
     def test_explicit_command_beats_workspace_script_and_discovery(
         self, monkeypatch, tmp_path
     ):
@@ -517,6 +572,67 @@ class TestCompleteHookVerification:
         assert spawned[0] == "bwrap"
         assert spawned[-3:] == ["pytest", "-x", "-q"]
         assert "SECRET_THAT_MUST_NOT_LEAK" not in popen.call_args.kwargs["env"]
+
+    @pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+    @pytest.mark.parametrize("flags", ["n", "i"])
+    def test_discovered_make_ignores_parent_makeflags(
+        self, monkeypatch, tmp_path, flags
+    ):
+        """A parent make's -n/-i must not turn a failing test target into a pass."""
+        monkeypatch.delenv("GPTME_SANDBOX", raising=False)
+        monkeypatch.setenv("MAKEFLAGS", flags)
+        (tmp_path / "Makefile").write_text("test:\n\t@exit 3\n")
+
+        result = _run_verify_cmd("make test", tmp_path, argv=("make", "test"))
+
+        assert result.returncode != 0
+
+    @pytest.mark.skipif(
+        os.name == "nt" or shutil.which("make") is None, reason="needs POSIX and make"
+    )
+    @pytest.mark.parametrize("flags", ["n", "i"])
+    def test_workspace_script_ignores_parent_makeflags(
+        self, monkeypatch, tmp_path, flags
+    ):
+        """A workspace verifier wrapping make must actually run and fail its tests."""
+        monkeypatch.setenv("MAKEFLAGS", flags)
+        (tmp_path / "Makefile").write_text("test:\n\t@exit 3\n")
+
+        result = _run_verify_cmd(
+            "verify-completion.sh", tmp_path, script_content="#!/bin/sh\nmake test\n"
+        )
+
+        assert result.returncode != 0
+
+    @pytest.mark.skipif(
+        os.name == "nt" or shutil.which("make") is None, reason="needs POSIX and make"
+    )
+    def test_explicit_command_keeps_parent_makeflags(self, monkeypatch, tmp_path):
+        """An operator's explicit command retains its chosen make environment."""
+        monkeypatch.setenv("MAKEFLAGS", "n")
+        (tmp_path / "Makefile").write_text("test:\n\t@exit 3\n")
+
+        result = _run_verify_cmd("make test", tmp_path)
+
+        assert result.returncode == 0
+        assert "exit 3" in result.stdout
+
+    @pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+    def test_discovered_make_reports_top_level_under_parent_make(
+        self, monkeypatch, tmp_path
+    ):
+        """Launched from a recipe, the runner's make is still the top level."""
+        monkeypatch.delenv("GPTME_SANDBOX", raising=False)
+        monkeypatch.setenv("MAKELEVEL", "1")
+        monkeypatch.setenv("LC_ALL", "C")
+        (tmp_path / "Makefile").write_text("test:\n")
+        discovered = discover_verification_command(tmp_path)
+        assert discovered is not None
+
+        result = _run_verify_cmd("make test", tmp_path, discovered=discovered)
+
+        output = result.stdout + result.stderr
+        assert ran_nothing(discovered, result.returncode, output) is not None
 
     def test_discovered_failure_output_is_bounded(self, monkeypatch, tmp_path):
         """Large inferred-runner output preserves useful head and failure tail."""
@@ -1274,6 +1390,18 @@ class TestAutoReplyHook:
         assert "complete" in msg.content.lower()
         assert "tool" in msg.content.lower()
 
+    @patch("gptme.tools.complete._owned_subagents_awaiting_drain", return_value=True)
+    @patch("gptme.tools.complete.has_incomplete_todos", return_value=False)
+    def test_auto_reply_keeps_cut_off_hint_while_children_pending(
+        self, mock_todos, mock_pending
+    ):
+        manager = _mock_manager(
+            [_user("save it"), _assistant("```save /tmp/x.txt\nunfinished")]
+        )
+        (msg,) = list(auto_reply_hook(manager, interactive=False, prompt_queue=None))
+        assert isinstance(msg, Message)
+        assert "did not run" in msg.content
+
     @patch("gptme.tools.complete.has_incomplete_todos", return_value=False)
     def test_auto_reply_flags_fences_that_all_failed_to_parse(self, mock_todos):
         """A reply whose fences all dropped must not read as a plain 'done' (#4817)."""
@@ -1309,6 +1437,54 @@ class TestAutoReplyHook:
         (msg,) = list(auto_reply_hook(manager, interactive=False, prompt_queue=None))
         assert isinstance(msg, Message)
         assert "none of it parsed" not in msg.content
+        assert "cut off" not in msg.content
+
+    @pytest.mark.parametrize(
+        ("tool_format", "reply"),
+        [
+            (
+                "markdown",
+                "Rewriting the file.\n\n```save out.txt\nline 1\nline 2\nline 3 of a",
+            ),
+            (
+                "markdown",
+                (
+                    "Plan:\n```text\nstep 1\n```\n\nNow writing.\n\n"
+                    "```save out.txt\nline 1\nline 2\nline 3 of a"
+                ),
+            ),
+            ("markdown", "Writing:\n   ```save out.txt\nline 1\nline 2"),
+            (
+                "tool",
+                (
+                    "Rewriting the file.\n"
+                    '@save(call_1): {"path": "out.txt", "content": "line 1\\nline 2\\nline 3 of a'
+                ),
+            ),
+            (
+                "xml",
+                'Rewriting the file.\n<tool-use>\n<save args="out.txt">\nline 1\nline 2',
+            ),
+        ],
+    )
+    @patch("gptme.tools.complete.has_incomplete_todos", return_value=False)
+    def test_auto_reply_flags_a_tool_call_cut_off_mid_reply(
+        self, mock_todos, tool_format, reply
+    ):
+        """A reply cut off inside its tool call ran nothing; the nudge must say so."""
+        from gptme.tools.base import _tool_format_var
+
+        manager = _mock_manager([_user("rewrite it"), _assistant(reply)])
+        token = _tool_format_var.set(tool_format)
+        try:
+            (msg,) = list(
+                auto_reply_hook(manager, interactive=False, prompt_queue=None)
+            )
+        finally:
+            _tool_format_var.reset(token)
+        assert isinstance(msg, Message)
+        assert "did not run" in msg.content
+        assert "cut off" in msg.content
 
     @patch(
         "gptme.tools.complete.get_incomplete_todos_summary",
@@ -1639,9 +1815,9 @@ class TestStuckDetectHook:
         manager = _mock_manager(
             [
                 _assistant(self._SAVE_A),
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
             ]
         )
@@ -1661,10 +1837,10 @@ class TestStuckDetectHook:
             [
                 _assistant(self._SAVE_A),
                 _system("Output: hello"),  # tool result after first repeat
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
                 _system("Output: hello"),  # tool result after second repeat
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
                 _system("Output: hello"),  # tool result present when hook fires
             ]
@@ -1684,9 +1860,9 @@ class TestStuckDetectHook:
         manager = _mock_manager(
             [
                 _assistant(self._SAVE_A),
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
             ]
         )
@@ -1723,9 +1899,9 @@ class TestStuckDetectHook:
         # Both tool names must appear in the nudge (not just the alphabetically-first one)
         assert "save" in msg.content  # both _SAVE_A and _SAVE_B use the "save" tool
 
-    def test_stuck_detect_hook_registered(self):
-        """Stuck-detect hook is registered on the complete tool spec."""
-        assert "stuck_detect" in tool.hooks
+    def test_stuck_detect_hook_not_owned_by_complete(self):
+        """Stuck detection is a core hook (init_hooks), not a complete-tool hook."""
+        assert "stuck_detect" not in tool.hooks
 
 
 # ── TestClassifyStuckReason ────────────────────────────────────────────────

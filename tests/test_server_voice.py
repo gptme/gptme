@@ -602,3 +602,65 @@ def test_only_the_serving_process_starts_sidecars(monkeypatch):
     assert not _is_reloader_parent(debug=False)
     monkeypatch.setenv("WERKZEUG_RUN_MAIN", "true")
     assert not _is_reloader_parent(debug=True)
+
+
+class TestGatewayMode:
+    """A hosted deployment's shared gateway takes calls instead of sidecars."""
+
+    TICKET_URL = "https://fleet.example/api/v1/instances/i1/voice-ticket"
+
+    @staticmethod
+    def _init(monkeypatch, tmp_path, providers: str | None = None):
+        monkeypatch.setenv(
+            "GPTME_SERVER_VOICE_GATEWAY_TICKET_URL", TestGatewayMode.TICKET_URL
+        )
+        if providers is None:
+            monkeypatch.delenv("GPTME_SERVER_VOICE_GATEWAY_PROVIDERS", raising=False)
+        else:
+            monkeypatch.setenv("GPTME_SERVER_VOICE_GATEWAY_PROVIDERS", providers)
+
+        def _no_sidecar(*args, **kwargs):
+            raise AssertionError("gateway mode must not start a sidecar")
+
+        monkeypatch.setattr(VoiceManager, "_spawn", _no_sidecar)
+        monkeypatch.setattr(voice_api, "_manager", None)
+        voice_api.init_voice(host="127.0.0.1", port=5700, token="t", workspace=tmp_path)
+
+    def test_session_points_client_at_the_gateway(
+        self, client: FlaskClient, monkeypatch, tmp_path
+    ):
+        self._init(monkeypatch, tmp_path)
+        status = client.get("/api/v2/voice").get_json()
+        assert status["available"] is True
+        assert status["default_provider"] == "openai"
+
+        conv = _new_conversation(client)
+        data = client.post(
+            f"/api/v2/conversations/{conv}/voice/session", json={"provider": "grok"}
+        ).get_json()
+        # No local ticket: only the gateway's issuer can authorize the call.
+        assert data == {
+            "mode": "gateway",
+            "provider": "grok",
+            "ticket_url": self.TICKET_URL,
+        }
+
+    def test_only_listed_providers_are_offered(
+        self, client: FlaskClient, monkeypatch, tmp_path
+    ):
+        self._init(monkeypatch, tmp_path, providers=" grok , acme")
+        assert client.get("/api/v2/voice").get_json()["default_provider"] == "grok"
+        conv = _new_conversation(client)
+        resp = client.post(
+            f"/api/v2/conversations/{conv}/voice/session", json={"provider": "openai"}
+        )
+        assert resp.status_code == 503
+        assert "not offered by the voice gateway" in resp.get_json()["error"]
+
+    def test_no_known_provider_reports_why(
+        self, client: FlaskClient, monkeypatch, tmp_path
+    ):
+        self._init(monkeypatch, tmp_path, providers="acme")
+        status = client.get("/api/v2/voice").get_json()
+        assert status["available"] is False
+        assert "no known provider" in status["reason"]

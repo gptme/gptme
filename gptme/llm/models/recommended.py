@@ -47,8 +47,8 @@ RECOMMENDED_MODELS: dict[str, str] = {
 # Cheaper/faster model per provider used for summaries, titles, and other
 # side tasks. Providers without an entry use the main model.
 SUMMARY_MODELS: dict[str, str] = {
-    "anthropic": "claude-haiku-4-5",
-    "openai": "gpt-5-mini",
+    "anthropic": "claude-haiku-5-5",
+    "openai": "gpt-6-luna",
     "openrouter": "deepseek/deepseek-v4.1-flash",
     "gemini": "gemini-3.8-flash",
     "deepseek": "deepseek-v4-flash",

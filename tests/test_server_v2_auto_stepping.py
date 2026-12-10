@@ -12,6 +12,7 @@ from gptme.tools import ToolUse
 logger = logging.getLogger(__name__)
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(30)
 def test_auto_stepping(
     init_,
@@ -137,6 +138,7 @@ def test_auto_stepping(
         assert messages[8]["role"] == "assistant"
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(30)
 def test_generation_error_persists_system_message(
     setup_conversation, event_listener, wait_for_event, auth_headers
@@ -184,6 +186,7 @@ def test_generation_error_persists_system_message(
     assert messages[-1]["content"] == "Error: provider quota exceeded"
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(30)
 @pytest.mark.parametrize("empty_reply", ["", "\n "])
 def test_empty_stream_is_not_persisted_as_assistant_turn(
@@ -279,6 +282,73 @@ def test_generation_complete_keeps_assistant_payload_after_turn_post_hook(
     assert generation_complete["message"]["content"] == assistant_reply
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize("has_output", [False, True])
+def test_step_ignores_turn_post_output_after_replacement(
+    setup_conversation,
+    event_listener,
+    mock_generation,
+    wait_for_event,
+    auth_headers,
+    has_output,
+):
+    """A step replaced during a slow TURN_POST hook publishes nothing more."""
+    from gptme.hooks import HookType
+    from gptme.message import Message
+    from gptme.server import session_step
+    from gptme.server.session_models import SessionManager
+
+    port, conversation_id, session_id = setup_conversation
+
+    requests.post(
+        f"http://localhost:{port}/api/v2/conversations/{conversation_id}",
+        json={"role": "user", "content": "Say hello"},
+        headers=auth_headers,
+    )
+
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    original_hook = session_step.trigger_hook
+
+    def hook(hook_type, *args, **kwargs):
+        if hook_type != HookType.TURN_POST:
+            return original_hook(hook_type, *args, **kwargs)
+        # An interrupt plus a new /step takes over while the hook runs
+        with session.step_lock:
+            session.step_seq += 1
+            session.generating = True
+        return [Message("system", "stale hook record")] if has_output else []
+
+    with (
+        unittest.mock.patch(
+            "gptme.server.session_step._stream", mock_generation(["assistant reply"])
+        ),
+        unittest.mock.patch.object(session_step, "trigger_hook", side_effect=hook),
+    ):
+        requests.post(
+            f"http://localhost:{port}/api/v2/conversations/{conversation_id}/step",
+            json={"session_id": session_id, "model": "openai/mock-model"},
+            headers=auth_headers,
+        )
+
+        assert wait_for_event(event_listener, "generation_started")
+        assert not wait_for_event(event_listener, "generation_complete", timeout=2)
+
+    assert not any(
+        event["type"] in {"generation_complete", "step_complete"}
+        for event in session.events
+    )
+    # The replacement still owns the reservation
+    assert session.generating
+    messages = requests.get(
+        f"http://localhost:{port}/api/v2/conversations/{conversation_id}",
+        headers=auth_headers,
+    ).json()["log"]
+    assert messages[-1]["content"] == "assistant reply"
+
+
+@pytest.mark.slow
 @pytest.mark.timeout(30)
 @pytest.mark.parametrize("failure_point", ["append", "sync", "hook-sync"])
 def test_append_write_failure_blocks_generation_complete_and_persists_error(
@@ -377,6 +447,7 @@ def test_append_write_failure_blocks_generation_complete_and_persists_error(
     assert data["session"]["last_error"] == "disk write failed"
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(60)
 @pytest.mark.no_retry
 def test_multi_tool_per_message(

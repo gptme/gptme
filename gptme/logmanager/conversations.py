@@ -73,7 +73,7 @@ def _conversation_files() -> list[Path]:
     return sorted(logsdir.glob("*/conversation.jsonl"), key=lambda f: -_mtime(f))
 
 
-def _is_test_conversation_id(conv_id: str) -> bool:
+def is_test_conversation_id(conv_id: str) -> bool:
     """Return True when a conversation ID belongs to test/eval output."""
     return conv_id.startswith(("tmp", "test-")) or "gptme-evals-" in conv_id
 
@@ -427,7 +427,13 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
     modified = conv_stat.st_mtime
     first_timestamp = log[0].timestamp.timestamp() if log else modified
     # Try to get display name from ChatConfig, fallback to folder name
-    chat_config = ChatConfig.from_logdir(conv_fn.parent, create_workspace=False)
+    try:
+        chat_config = ChatConfig.from_logdir(conv_fn.parent, create_workspace=False)
+    except ValueError as e:
+        # One rejected config (e.g. a key from a newer gptme) must not hide
+        # every other conversation from listings.
+        logger.warning(f"Using default chat config for {conv_id}: {e}")
+        chat_config = ChatConfig(workspace=conv_fn.parent.resolve())
     display_name = chat_config.name or conv_id
 
     agent_path = chat_config.agent
@@ -556,7 +562,7 @@ def get_conversations(
     """
     for conv_fn in _conversation_files():
         conv_id = conv_fn.parent.name
-        if not include_test and _is_test_conversation_id(conv_id):
+        if not include_test and is_test_conversation_id(conv_id):
             continue
         try:
             meta = _meta_from_file(conv_fn, detail=detail)

@@ -3,11 +3,14 @@ import type {
   ActiveSession,
   ApiError,
   ApiErrorDetails,
+  ApprovalPolicy,
   ChatConfig,
   ConversationResponse,
   CreateConversationRequest,
   ExternalSessionCatalogItem,
   ExternalSessionDetail,
+  SessionCatalogQuery,
+  SessionCatalogResponse,
   SendMessageRequest,
   ServerHealth,
   ServerInfo,
@@ -20,8 +23,9 @@ import type { ConversationSummary, Message, ToolUse } from '@/types/conversation
 import type { PendingElicitation } from '@/stores/conversations';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
 import { isLocalUrl, withLocalAddressSpace } from '@/utils/addressSpace';
+import { emitServerApprovedTool } from '@/lib/hostAnalytics';
 import { type Observable } from '@legendapp/state';
-import { observable } from '@legendapp/state';
+import { batch, observable } from '@legendapp/state';
 import {
   initConversation,
   setGenerating,
@@ -107,6 +111,18 @@ function currentLogRevision(conversationId: string): number {
   return conversations$.get(conversationId)?.logRevision.get() ?? 0;
 }
 
+/**
+ * Verbose event-stream logging (keep-alive pings). Enable from the browser
+ * console with `localStorage.setItem('gptme:debug-events', '1')`.
+ */
+function isEventDebugEnabled(): boolean {
+  try {
+    return globalThis.localStorage?.getItem('gptme:debug-events') === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function sameLogMessage(a: Message, b: Message): boolean {
   if (a.timestamp === undefined || b.timestamp === undefined) return false;
   // Date.parse normalizes timezone/formatting but drops sub-millisecond digits.
@@ -171,9 +187,7 @@ const RECONNECT_RESYNC_MAX_TIMEOUT_RETRIES = 2;
 
 /**
  * Merge a fresh server window into the local log after an event-stream
- * reconnect. Messages persisted while the stream was down are never replayed
- * (the server starts the new stream at its current event count), so the
- * snapshot is the only way to recover them.
+ * reconnect. The snapshot recovers persisted changes that replay missed.
  *
  * - When the local log contains the snapshot's first message at the same
  *   server index (`localOffset + anchor === snapshot start`), older pages the
@@ -591,6 +605,8 @@ export interface ToolPendingEvent {
   tool_id: string;
   tooluse: ToolUse;
   auto_confirm: boolean;
+  /** Why no confirmation is needed: a turn grant or the saved session policy. */
+  approval_source?: 'turn' | 'session_policy' | null;
 }
 
 export interface ElicitPendingEvent {
@@ -602,6 +618,12 @@ export interface ElicitPendingEvent {
   fields?: PendingElicitation['fields'];
   default?: string | boolean | number;
   description?: string;
+}
+
+/** Executing tool IDs from a snapshot; undefined when an older server omits them. */
+function toExecutingToolIds(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((id): id is string => typeof id === 'string');
 }
 
 function toPendingElicitation(event: ElicitPendingEvent): PendingElicitation {
@@ -721,6 +743,7 @@ export class ApiClient {
   public sessions$: Observable<Map<string, string>> = observable(new Map()); // Map conversation IDs to session IDs
   public userInfo$: Observable<UserInfo | null> = observable<UserInfo | null>(null);
   private eventSources: Map<string, EventSource> = new Map(); // Map conversation IDs to EventSource instances
+  private eventCursors = new Map<string, string>();
   private eventStreamTimers: Map<string, { reconnectTimer?: number; sessionIdTimeout?: number }> =
     new Map();
   // Callbacks of every stream the app still wants open, so a stream that died
@@ -731,6 +754,9 @@ export class ApiClient {
   // `epoch` is bumped by closeEventStream: a request started under an older
   // epoch no longer owns the conversation (it may now be open on another server).
   private logResyncs = new Map<string, LogResync>();
+  // A replay gap outlives a failed fetch. A new gap gets a new token so an
+  // older in-flight snapshot cannot mark it recovered.
+  private pendingFullLogResyncs = new Map<string, symbol>();
   // In-flight resync requests, so closeEventStream can cancel one whose stream
   // is gone instead of letting it run to its own deadline.
   private logResyncAborts = new Map<string, AbortController>();
@@ -1310,10 +1336,12 @@ export class ApiClient {
         message = error instanceof Error ? error.message : String(error);
       }
 
+      // Connection probes run on every page load; a missing local server is
+      // routine and the UI already surfaces it, so don't log it as an error.
       if (isNetwork || isAbort) {
-        console.error('[ApiClient] Connection check failed:', message);
+        console.warn('[ApiClient] Connection check failed:', message);
       } else {
-        console.error('[ApiClient] Connection check failed:', error);
+        console.warn('[ApiClient] Connection check failed:', error);
       }
       if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
       this.isConnected$.set(false);
@@ -1355,6 +1383,9 @@ export class ApiClient {
       onToolState?: (state: {
         generating: boolean;
         pendingTools: ToolConfirmResult['pendingTools'];
+        /** IDs of every tool executing now. Undefined on older servers (unknown);
+         *  an empty list means authoritatively nothing is running. */
+        executingTools?: string[];
       }) => void;
       onReconnectState?: (state: {
         generating: boolean;
@@ -1364,11 +1395,16 @@ export class ApiClient {
          *  initial load and the handshake, even though it is the first
          *  handshake this page sees. */
         reconnectAttempt?: number;
+        /** Whether the server replayed all missed events. Absent on older servers. */
+        resumed?: boolean;
         pendingTools: Array<{
           tool_id: string;
           tooluse: ToolUse;
           auto_confirm: boolean;
         }>;
+        /** IDs of every tool executing now. Undefined on older servers (unknown);
+         *  an empty list means authoritatively nothing is running. */
+        executingTools?: string[];
         /** Unanswered ``elicit_pending`` requests, oldest first (undefined on older servers). */
         pendingElicitations?: PendingElicitation[];
       }) => void;
@@ -1509,6 +1545,9 @@ export class ApiClient {
       console.log(`[ApiClient] Reusing existing session ID for SSE: ${existingSessionId}`);
     }
 
+    // An empty cursor opts in to gap detection even on the initial connection.
+    url.searchParams.set('cursor', this.eventCursors.get(conversationId) ?? '');
+
     // Wait for the cookie setup to complete before deciding auth method.
     // This eliminates the race condition where SSE connects before cookie is set.
     if (this.authCookiePromise) {
@@ -1565,6 +1604,11 @@ export class ApiClient {
       if (!isCurrentEventSource()) return;
       try {
         const data = JSON.parse(event.data);
+        if (typeof data.event_cursor === 'string') {
+          this.eventCursors.set(conversationId, data.event_cursor);
+        } else if (data.type === 'connected') {
+          this.eventCursors.delete(conversationId);
+        }
 
         // Skip logging pings to avoid console spam
         //if (data.type !== 'ping') {
@@ -1603,6 +1647,13 @@ export class ApiClient {
           case 'tool_pending': {
             console.log(`[ApiClient] Tool pending:`, data);
             const pendingToolEvent = data as ToolPendingEvent;
+            emitServerApprovedTool(
+              conversationId,
+              pendingToolEvent.tool_id,
+              pendingToolEvent.tooluse?.tool,
+              pendingToolEvent.auto_confirm,
+              pendingToolEvent.approval_source
+            );
             callbacks.onToolPending(
               pendingToolEvent.tool_id,
               pendingToolEvent.tooluse,
@@ -1647,13 +1698,15 @@ export class ApiClient {
             break;
 
           case 'ping':
-            console.log(`[ApiClient] ping`);
+            // Pings arrive several times a second; log them only when asked.
+            if (isEventDebugEnabled()) console.debug(`[ApiClient] ping`);
             break;
 
           case 'tool_state':
             callbacks.onToolState?.({
               generating: data.generating ?? false,
               pendingTools: data.pending_tools ?? [],
+              executingTools: toExecutingToolIds(data.executing_tools),
             });
             break;
 
@@ -1684,7 +1737,9 @@ export class ApiClient {
                 generating: data.generating ?? false,
                 latestUserTimestamp: data.latest_user_timestamp ?? undefined,
                 reconnectAttempt: Math.max(reconnectAttempt, resumeAttempt),
+                resumed: data.resumed,
                 pendingTools: data.pending_tools ?? [],
+                executingTools: toExecutingToolIds(data.executing_tools),
                 // Absent on servers that predate the replay: leave state alone.
                 pendingElicitations: Array.isArray(data.pending_elicitations)
                   ? (data.pending_elicitations as ElicitPendingEvent[]).map(toPendingElicitation)
@@ -1832,6 +1887,8 @@ export class ApiClient {
   /** The app no longer wants events for this conversation. */
   closeEventStream(conversationId: string): void {
     this.eventCallbacks.delete(conversationId);
+    this.eventCursors.delete(conversationId);
+    this.pendingFullLogResyncs.delete(conversationId);
     const resync = this.logResyncs.get(conversationId);
     if (resync) {
       // The in-flight and queued resyncs belong to the closed stream.
@@ -2126,12 +2183,16 @@ export class ApiClient {
   }
 
   /**
-   * Re-fetch the latest log window after the event stream reconnects and merge
-   * it into the local log, recovering messages persisted during the outage.
+   * Recover persisted messages after reconnect. An expired cursor needs a
+   * full log because the missing events may include changes to older rows.
    * A local edit/delete while the request is in flight already returned an
    * authoritative log, so the snapshot is discarded in that case.
    */
-  async resyncLogAfterReconnect(conversationId: string): Promise<void> {
+  async resyncLogAfterReconnect(
+    conversationId: string,
+    { full = false }: { full?: boolean } = {}
+  ): Promise<void> {
+    if (full) this.pendingFullLogResyncs.set(conversationId, Symbol());
     // Serialize per conversation. Concurrent requests would read the same
     // logRevision, and the first write would make the second (possibly newer)
     // snapshot look stale. A reconnect during a resync re-runs it afterwards.
@@ -2140,7 +2201,12 @@ export class ApiClient {
       active.rerun = true;
       return active.running;
     }
-    const entry: LogResync = { rerun: false, epoch: 0, running: Promise.resolve(), timeouts: 0 };
+    const entry: LogResync = {
+      rerun: false,
+      epoch: 0,
+      running: Promise.resolve(),
+      timeouts: 0,
+    };
     this.logResyncs.set(conversationId, entry);
     entry.running = (async () => {
       try {
@@ -2163,8 +2229,12 @@ export class ApiClient {
 
   private async resyncLogOnce(conversationId: string, entry: LogResync): Promise<void> {
     const state = conversations$.get(conversationId);
-    // A branch view shows branches[branch], not the main log this window holds.
-    if (!state?.peek() || state.currentBranch.peek() !== 'main') return;
+    if (!state?.peek()) return;
+    const branch = state.currentBranch.peek();
+    const full = this.pendingFullLogResyncs.get(conversationId);
+    // A normal refresh is for the main log window. A replay gap also needs
+    // fresh branch histories, without switching the user's selected branch.
+    if (!full && branch !== 'main') return;
     const revision = currentLogRevision(conversationId);
     const epoch = entry.epoch;
     // Copy: legend-state replaces rows inside the live array in place.
@@ -2187,7 +2257,7 @@ export class ApiClient {
     try {
       data = await this.getConversation(
         conversationId,
-        { limit: RECONNECT_RESYNC_LIMIT },
+        full ? undefined : { limit: RECONNECT_RESYNC_LIMIT },
         { detached: true, signal: abort.signal }
       );
     } catch (error) {
@@ -2209,12 +2279,13 @@ export class ApiClient {
         this.logResyncAborts.delete(conversationId);
       }
     }
+    const snapshot = branch === 'main' ? data?.log : data?.branches?.[branch];
     if (
       entry.epoch !== epoch ||
       !state.peek() ||
       currentLogRevision(conversationId) !== revision ||
-      state.currentBranch.peek() !== 'main' ||
-      !Array.isArray(data?.log)
+      state.currentBranch.peek() !== branch ||
+      !Array.isArray(snapshot)
     ) {
       return;
     }
@@ -2228,39 +2299,48 @@ export class ApiClient {
       anchor >= 0
         ? local.length - 1 - anchor
         : Math.max(0, local.length - lengthAtStart - (offsetAtStart - state.logOffset.peek()));
-    const { log, window } = mergeReconnectSnapshot(local, data.log as Message[], {
+    const mergeOptions = {
       generating: state.isGenerating.peek(),
       localOffset: state.logOffset.peek(),
-      snapshotOffset: data.before ?? 0,
-      snapshotHasMore: data.has_more ?? false,
       arrivedCount,
       pendingAtStart,
       startRows: logAtStart,
+    };
+    const { log, window } = mergeReconnectSnapshot(local, snapshot, {
+      ...mergeOptions,
+      snapshotOffset: branch === 'main' ? (data.before ?? 0) : 0,
+      snapshotHasMore: branch === 'main' && (data.has_more ?? false),
     });
-    // Branch arrays are full histories: setCurrentBranch restores them at
-    // offset zero. Never put the paginated display window in branches.main.
-    if (data.branches?.main) {
-      const main = mergeReconnectSnapshot(local, data.branches.main, {
-        generating: state.isGenerating.peek(),
-        localOffset: state.logOffset.peek(),
-        snapshotOffset: 0,
-        snapshotHasMore: false,
-        arrivedCount,
-        pendingAtStart,
-        startRows: logAtStart,
-      }).log;
-      updateBranches(conversationId, { ...data.branches, main });
-    }
-    const logOffset = window ? window.logOffset : state.logOffset.peek();
-    const hasMoreBefore = window ? window.hasMoreBefore : state.hasMoreBefore.peek();
-    if (
+    const unchanged =
       !window &&
       log.length === local.length &&
-      log.every((entry, index) => JSON.stringify(entry) === JSON.stringify(local[index]))
-    ) {
-      return;
+      log.every((entry, index) => JSON.stringify(entry) === JSON.stringify(local[index]));
+    batch(() => {
+      // Branch arrays are full histories: never put the paginated display
+      // window in branches.main. Keep live rows in the selected branch.
+      if (Array.isArray(data.branches?.[branch])) {
+        const branchLog =
+          branch === 'main'
+            ? mergeReconnectSnapshot(local, data.branches.main, {
+                ...mergeOptions,
+                snapshotOffset: 0,
+                snapshotHasMore: false,
+              }).log
+            : log;
+        updateBranches(conversationId, { ...data.branches, [branch]: branchLog });
+      }
+      if (!unchanged) {
+        replaceLogWindow(
+          conversationId,
+          log,
+          window?.logOffset ?? state.logOffset.peek(),
+          window?.hasMoreBefore ?? state.hasMoreBefore.peek()
+        );
+      }
+    });
+    if (full && !data.has_more && this.pendingFullLogResyncs.get(conversationId) === full) {
+      this.pendingFullLogResyncs.delete(conversationId);
     }
-    replaceLogWindow(conversationId, log, logOffset, hasMoreBefore);
   }
 
   /**
@@ -2275,6 +2355,8 @@ export class ApiClient {
       workspace?: string;
       pendingFiles?: File[];
       onFilesUploaded?: () => void;
+      /** Called once the server has saved the initial message. */
+      onMessageSaved?: (conversationId: string) => void;
       maxTokens?: number;
       temperature?: number;
       topP?: number;
@@ -2399,6 +2481,7 @@ export class ApiClient {
             },
           });
         }
+        if (saved) options.onMessageSaved?.(conversationId);
         if (saved && conversationHasOtherMessages(conversationId, message.timestamp!)) {
           // POST appends at save time, not at the placeholder's original position.
           // Timestamp sorting is wrong too: this message still has its old timestamp.
@@ -2432,6 +2515,7 @@ export class ApiClient {
             workspace: requestWorkspace(options?.workspace),
           },
         });
+        options?.onMessageSaved?.(conversationId);
         // Only a confirmed save permits Retry without risking a duplicate POST.
         replaceMessageByTimestamp(conversationId, message.timestamp!, {
           ...message,
@@ -2520,6 +2604,27 @@ export class ApiClient {
     }
   }
 
+  /** Add a user message to the running turn; 409 when there is none to steer. */
+  async steerConversation(logfile: string, content: string): Promise<void> {
+    // Not fetchJson: an older server answers with HTML, and the status must
+    // survive so the message can be queued instead.
+    const url = `${this.baseUrl}/api/v2/conversations/${logfile}/steer`;
+    const response = await fetch(
+      url,
+      withLocalAddressSpace(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(this.authHeader ? { Authorization: this.authHeader } : {}),
+        },
+        body: JSON.stringify({ content }),
+      })
+    );
+    if (!response.ok) {
+      throw new ApiClientError(`Steer failed: HTTP ${response.status}`, response.status);
+    }
+  }
+
   async editMessage(
     logfile: string,
     index: number,
@@ -2529,6 +2634,15 @@ export class ApiClient {
   ): Promise<ConversationResponse> {
     if (!this.isConnected) {
       throw new ApiClientError('Not connected to API');
+    }
+
+    // Truncation precedes Regenerate / edit-and-regenerate / tool reruns. Do
+    // not remove saved replies until their replacement can use a session.
+    // Refuse rather than queue a destructive edit behind a slow handshake:
+    // Stop or a newer user action may supersede it while the stream connects.
+    // Cached ids survive navigation; require a subscription that can renew them.
+    if (truncate && (!this.sessions$.get(logfile).get() || !this.eventCallbacks.has(logfile))) {
+      throw new ApiClientError('Conversation is still connecting — retry when connected', 503);
     }
     const url = `${this.baseUrl}/api/v2/conversations/${logfile}/messages/${index}${truncate ? '?truncate=1' : ''}`;
     const body: Record<string, unknown> = {};
@@ -2888,6 +3002,22 @@ export class ApiClient {
     );
   }
 
+  /** Save ('session') or revoke ('ask') the conversation's tool approval. Works mid-generation. */
+  async setApprovalPolicy(conversationId: string, policy: ApprovalPolicy): Promise<void> {
+    if (!this.isConnected) {
+      throw new ApiClientError('Not connected to API');
+    }
+
+    await this.fetchJson<{ status: string }>(
+      `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/approval-policy`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ policy }),
+        signal: this.controller?.signal,
+      }
+    );
+  }
+
   async patchConversationMetadata(
     conversationId: string,
     metadata: { starred?: boolean; description?: string | null; tags?: string[] | null }
@@ -2951,10 +3081,32 @@ export class ApiClient {
     }
   }
 
-  async getExternalSessions(days = 30): Promise<ExternalSessionCatalogItem[]> {
-    const url = `${this.baseUrl}/api/v2/external-sessions?days=${days}`;
+  /**
+   * List external sessions. Rejects with a 503 ApiClientError (code
+   * not_installed / import_failed / cli_broken / cli_outdated) when the server
+   * has no usable provider, and a 500 with code scan_failed when discovery
+   * fails — an empty array always means "discovery ran and found nothing".
+   * Pass `refresh` to make the server re-probe provider availability.
+   */
+  async getExternalSessions(
+    days = 30,
+    options?: { refresh?: boolean }
+  ): Promise<ExternalSessionCatalogItem[]> {
+    const refresh = options?.refresh ? '&refresh=1' : '';
+    const url = `${this.baseUrl}/api/v2/external-sessions?days=${days}${refresh}`;
     const resp = await this.fetchJson<{ sessions: ExternalSessionCatalogItem[] }>(url);
     return resp.sessions ?? [];
+  }
+
+  async getSessionCatalog(query: SessionCatalogQuery = {}): Promise<SessionCatalogResponse> {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined && value !== '' && value !== false) params.set(key, String(value));
+    }
+    const qs = params.toString();
+    return await this.fetchJson<SessionCatalogResponse>(
+      `${this.baseUrl}/api/v2/session-catalog${qs ? `?${qs}` : ''}`
+    );
   }
 
   async getExternalSession(id: string, days = 30): Promise<ExternalSessionDetail> {
@@ -2998,12 +3150,68 @@ export class ApiClient {
     );
   }
 
-  /** WebSocket URL for a voice ticket (same host as the API). */
-  voiceWebSocketUrl(session: VoiceSessionTicket): string {
+  /**
+   * WebSocket URL for a voice session: on the API's own host, or on the shared
+   * voice gateway when the server is in gateway mode.
+   */
+  async voiceWebSocketUrl(session: VoiceSessionTicket, conversationId: string): Promise<string> {
+    if (session.mode === 'gateway') {
+      return await this.gatewayVoiceUrl(session.ticket_url, session.provider, conversationId);
+    }
     // Concatenate (not resolve) so a baseUrl with a path prefix is kept.
     const url = new URL(`${this.baseUrl.replace(/\/$/, '')}${session.path}`, window.location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     url.searchParams.set('ticket', session.ticket);
+    return url.toString();
+  }
+
+  /** Redeem a gateway-mode session with the ticket issuer the server named. */
+  private async gatewayVoiceUrl(
+    ticketUrl: string,
+    provider: string,
+    conversationId: string
+  ): Promise<string> {
+    // Never downgrade: the server token and the call's audio may only travel in
+    // plaintext if this server connection already does.
+    const plaintextServer = this.baseUrl.startsWith('http:');
+    const issuer = new URL(ticketUrl);
+    if (issuer.protocol !== 'https:' && !(plaintextServer && issuer.protocol === 'http:')) {
+      throw new Error('Voice gateway ticket URL must use https');
+    }
+    // A stalled issuer must not leave the call connecting with the mic open.
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15_000);
+    let response: Response;
+    let body: { url?: string; ticket?: string; error?: string } | null;
+    try {
+      response = await fetch(issuer.toString(), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(this.authHeader ? { Authorization: this.authHeader } : {}),
+        },
+        body: JSON.stringify({ conversationId, provider }),
+        signal: controller.signal,
+      });
+      body = await response.json().catch(() => null);
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+      throw new Error('Voice gateway did not respond in time');
+    } finally {
+      clearTimeout(timeoutId);
+    }
+    // Headers arrived but the body stalled until the deadline.
+    if (controller.signal.aborted) throw new Error('Voice gateway did not respond in time');
+    if (!response.ok || !body?.url || !body.ticket) {
+      throw new Error(body?.error || `Voice gateway refused the call (HTTP ${response.status})`);
+    }
+    const url = new URL(body.url);
+    if (url.protocol !== 'wss:' && !(plaintextServer && url.protocol === 'ws:')) {
+      throw new Error('Voice gateway URL must use wss');
+    }
+    url.searchParams.set('ticket', body.ticket);
+    // Ask for a resume token, so the call survives a lost connection.
+    url.searchParams.set('resumable', '1');
     return url.toString();
   }
 }

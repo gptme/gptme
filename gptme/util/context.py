@@ -1,5 +1,6 @@
 import errno
 import json
+import locale
 import logging
 import mimetypes
 import os
@@ -188,6 +189,14 @@ def _check_content_size(content: str, source: str) -> str:
     return content
 
 
+def _read_head(f: Path, encoding: str) -> tuple[str, int]:
+    with f.open(encoding=encoding) as fh:
+        head = fh.read(CONTENT_SIZE_WARN_THRESHOLD + 1)
+        # fstat the open handle: the path may be rotated/deleted after the read
+        size = os.fstat(fh.fileno()).st_size
+    return head, size
+
+
 def _read_text_capped(f: Path) -> str:
     """Read a text file, reading at most ``CONTENT_SIZE_WARN_THRESHOLD`` characters.
 
@@ -206,10 +215,20 @@ def _read_text_capped(f: Path) -> str:
     if mime in ("application/octet-stream", "application/pdf"):
         raise UnicodeDecodeError("utf-8", b"", 0, 1, f"binary MIME type: {mime}")
 
-    with f.open() as fh:
-        head = fh.read(CONTENT_SIZE_WARN_THRESHOLD + 1)
-        # fstat the open handle: the path may be rotated/deleted after the read
-        size = os.fstat(fh.fileno()).st_size
+    # UTF-8 first, whatever the machine locale: a cp936 box reads a UTF-8
+    # attachment as GBK, which succeeds and yields plausible mojibake. This
+    # reader also serves the user's own workspace files, and a stored
+    # attachment is a raw byte copy (``store_file`` uses ``copy2``), so the
+    # file really may be in the locale encoding — hence the fallback rather
+    # than a hard-coded UTF-8.
+    try:
+        head, size = _read_head(f, "utf-8")
+    except UnicodeDecodeError:
+        head, size = _read_head(f, locale.getpreferredencoding(False))
+        if "\x00" in head:
+            # cp1252 and friends decode nearly any byte, so the codec stops
+            # telling text from binary; a NUL still does.
+            raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte") from None
     if len(head) <= CONTENT_SIZE_WARN_THRESHOLD:
         return head
     if "\x00" in head:
@@ -306,9 +325,21 @@ def file_to_display_path(f: Path, workspace: Path | None = None) -> Path:
 
 
 def md_codeblock(lang: str | Path, content: str) -> str:
-    """Wrap content in a markdown codeblock."""
-    # we use quadruple backticks to avoid conflicts with triple backticks in the content
-    return f"````{lang}\n{content}\n````"
+    """Wrap content in a markdown codeblock.
+
+    The fence is always longer than the longest backtick run in ``content``
+    (and at least four), so content that itself contains code fences — a
+    triple-fenced README, a Markdown doc showing fence syntax, a file with
+    nested code blocks — stays inside a single block instead of closing it
+    early.
+    """
+    longest_run = (
+        max((len(m) for m in re.findall(r"`+", content)), default=0)
+        if "`" in content
+        else 0
+    )
+    fence = "`" * max(4, longest_run + 1)
+    return f"{fence}{lang}\n{content}\n{fence}"
 
 
 def textfile_as_codeblock(
@@ -906,8 +937,30 @@ def _exists(prompt: str) -> bool:
 
 
 def _strip_trailing_punctuation(word: str) -> str:
-    """Drop trailing ``?.,!`` (the long-standing trim for quoted text and URLs)."""
-    return word.rstrip("?").rstrip(".").rstrip(",").rstrip("!")
+    """Drop trailing ``?.,!`` in any order (``url?!`` and ``url!?`` both lose both)."""
+    return word.rstrip("?.,!")
+
+
+def _strip_unbalanced_url_parens(url: str) -> str:
+    """Drop closing parentheses a URL has no opening one for (#5130 item 8).
+
+    ``(see https://example.com/a)`` must not fetch ``.../a)``, while the
+    balanced ``https://en.wikipedia.org/wiki/Foo_(bar)`` keeps its parenthesis.
+    Sentence punctuation exposed after a dropped parenthesis goes too.
+    """
+    end = len(url)
+    cursor = end
+    unbalanced_closes = url.count(")") - url.count("(")
+    while cursor and unbalanced_closes > 0:
+        char = url[cursor - 1]
+        if char == ")":
+            unbalanced_closes -= 1
+            end = cursor - 1
+        elif char not in "?.,!:;":
+            break
+        cursor -= 1
+    # Keep ':' and ';' unless they followed a removed prose parenthesis.
+    return _strip_trailing_punctuation(url[:end])
 
 
 def _strip_trailing_prose_punctuation(word: str) -> str:
@@ -917,7 +970,7 @@ def _strip_trailing_prose_punctuation(word: str) -> str:
     URLs keep the narrower trim: ``;``, ``:`` and ``)`` can be part of a query.
     """
     if word.removeprefix("@").lower().startswith(("http://", "https://")):
-        return _strip_trailing_punctuation(word)
+        return _strip_unbalanced_url_parens(_strip_trailing_punctuation(word))
     end = len(word)
     unbalanced_closes: int | None = None
     while end:
@@ -940,14 +993,41 @@ def _iter_discovered_paths(
     content: str, *, auto_include: bool = True
 ) -> list[_DiscoveredPath]:
     """Discover local/URL references and whether each was an explicit ``@path``."""
-    # Remove code blocks to avoid matching paths inside them
-    re_codeblock = r"````?[\s\S]*?\n````?"
-    assert re.match(re_codeblock, md_codeblock("test", "test")), (
-        "Code block regex should match the md_codeblock format with quadruple backticks"
+    # Remove code blocks to avoid matching paths inside them. The fence length
+    # varies (md_codeblock grows it past any backtick run in the content), so
+    # match the closing fence by backreference instead of a fixed length.
+    # The body is a sequence of whole lines and the closing fence must start a
+    # line (CommonMark), so an *empty* block — ``\`\`\`\n\`\`\`\n`` — closes
+    # immediately instead of swallowing the next block's opening fence and any
+    # reference between them. A longer closing fence is allowed, and the closing
+    # line may end in CRLF — without the optional ``\r`` the block is not
+    # stripped at all and its ``@path`` lines are treated as attachment requests.
+    # CommonMark allows up to three *spaces* of indentation before either
+    # fence. A tab expands to four columns, so a tab-indented backtick line is
+    # block content, not a fence — matching it as a closer would end the block
+    # early and expose the ``@path`` lines that follow it.
+    re_codeblock = (
+        r"(?m)^ {0,3}(`{3,})[^\n]*\n"
+        r"(?:[^\n]*\n)*? {0,3}\1`*[ \t]*\r?$"
     )
-    assert re.match(
-        re_codeblock, md_codeblock("test", "test").replace("````", "```")
-    ), "Code block regex should match the md_codeblock format with triple backticks"
+    assert re.match(re_codeblock, md_codeblock("test", "test")), (
+        "Code block regex should match the md_codeblock format"
+    )
+    assert re.match(re_codeblock, md_codeblock("test", "````")), (
+        "Code block regex should match a fence grown past four backticks"
+    )
+    assert re.match(re_codeblock, "```python\nprint(1)\n```\n"), (
+        "Code block regex should match a triple-backtick block"
+    )
+    assert re.match(re_codeblock, "```\n```\n"), (
+        "Code block regex should match an empty block"
+    )
+    assert re.match(re_codeblock, "```\r\n@src/private.py\r\n```\r\n"), (
+        "Code block regex should strip CRLF-fenced blocks"
+    )
+    assert re.match(re_codeblock, "  ```\n@src/private.py\n  ```\n"), (
+        "Code block regex should strip up to three spaces of fence indentation"
+    )
 
     content_no_codeblocks = re.sub(re_codeblock, "", content)
 
@@ -1054,7 +1134,7 @@ def _iter_discovered_paths(
             # Keep URLs embedded in quoted prose discoverable without sending
             # that whole phrase through the local-path fallback reader.
             for token in word.split():
-                token = token.rstrip("?.,!")
+                token = _strip_trailing_prose_punctuation(token)
                 if token.lower().startswith(("http://", "https://")):
                     _add_path(token)
 

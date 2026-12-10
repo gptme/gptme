@@ -30,13 +30,21 @@ export interface VoiceStatus {
   default_provider: string | null;
 }
 
-// POST /api/v2/conversations/<id>/voice/session — single-use WebSocket ticket
-export interface VoiceSessionTicket {
-  provider: string;
-  ticket: string;
-  path: string;
-  expires_in: number;
-}
+// POST /api/v2/conversations/<id>/voice/session — single-use WebSocket ticket,
+// or (gateway mode) where to get one from a shared voice gateway
+export type VoiceSessionTicket =
+  | {
+      mode?: undefined;
+      provider: string;
+      ticket: string;
+      path: string;
+      expires_in: number;
+    }
+  | {
+      mode: 'gateway';
+      provider: string;
+      ticket_url: string;
+    };
 
 export interface ServerHealth {
   session_count: number;
@@ -70,6 +78,62 @@ export interface ExternalSessionCatalogItem {
   last_activity: string | null;
   capabilities: string[];
   trajectory_path: string;
+}
+
+export type SessionAttributionSource = 'metadata' | 'override' | 'default' | 'unknown';
+
+// One row of the unified native + external catalog (from /api/v2/session-catalog).
+// Identity contract: gptme/server/session_catalog.py (gptme/gptme#5693).
+export interface SessionCatalogItem {
+  source: { key: string; harness: string; session_id: string };
+  // Viewer route, not source identity. External routes carry the discovery window.
+  route: { kind: 'native' | 'external'; id: string; days?: number };
+  harness: string;
+  name: string | null;
+  model: string | null;
+  started_at: string | null;
+  last_activity: string | null;
+  workspace: { path: string | null; source: SessionAttributionSource };
+  agent: { name: string | null; path: string | null; source: SessionAttributionSource };
+  runtime_state: 'running' | 'idle' | 'unknown';
+}
+
+export interface SessionCatalogProvider {
+  name: string;
+  status: 'available' | 'unavailable' | 'error';
+  mode?: string;
+  reason: string | null;
+  truncated: boolean;
+  scan: Record<string, unknown> | null;
+}
+
+export interface SessionCatalogFacets {
+  workspace: Record<string, number>;
+  agent: Record<string, number>;
+  harness: Record<string, number>;
+  kind: Record<string, number>;
+}
+
+export interface SessionCatalogResponse {
+  sessions: SessionCatalogItem[];
+  total: number;
+  offset: number;
+  limit: number;
+  facets: SessionCatalogFacets;
+  providers: SessionCatalogProvider[];
+}
+
+export interface SessionCatalogQuery {
+  workspace?: string;
+  agent?: string;
+  harness?: string;
+  kind?: 'native' | 'external';
+  limit?: number;
+  offset?: number;
+  days?: number;
+  // Ask the server to re-probe external provider availability (recovery after
+  // an install) instead of serving a cached failed detection.
+  refresh?: boolean;
 }
 
 // Normalized transcript message (see gptme_sessions.transcript.NormalizedMessage)
@@ -196,6 +260,15 @@ export interface McpConfig {
   servers: McpServerConfig[];
 }
 
+/** User/project MCP state a conversation follows; names and switches only. */
+export interface InheritedMcpConfig {
+  enabled: boolean;
+  auto_start: boolean;
+  servers: Pick<McpServerConfig, 'name' | 'enabled'>[];
+}
+
+export type ApprovalPolicy = 'ask' | 'session';
+
 export interface ChatConfig {
   chat: {
     name: string | null;
@@ -212,7 +285,11 @@ export interface ChatConfig {
     top_p?: number | null;
     max_tokens?: number | null;
     context_budget?: number | null;
+    // Read-only here: saved tool approval policy, set via setApprovalPolicy.
+    approval_policy?: ApprovalPolicy | null;
   };
   env: Record<string, string>;
   mcp: McpConfig;
+  // Read-only. Set by the server when the conversation has no `mcp` of its own.
+  inherited_mcp?: InheritedMcpConfig;
 }

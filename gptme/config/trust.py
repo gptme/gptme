@@ -520,6 +520,26 @@ def is_project_trusted(project: ProjectConfig, workspace: Path | None) -> bool:
     return _is_approved(_hash_content(content), workspace)
 
 
+def mcp_json_trust_hash(name: str, entry_json: str) -> str:
+    """Trust one raw repository definition, including unexpanded references."""
+    return _hash_content({"mcp_json_server": {name: entry_json}})
+
+
+def is_mcp_json_server_trusted(
+    name: str, entry_json: str, workspace: Path | None
+) -> bool:
+    """A shell-trust launcher override is not consent to repository MCP code."""
+    return workspace is not None and is_trusted(
+        mcp_json_trust_hash(name, entry_json), workspace
+    )
+
+
+def approve_mcp_json_server(name: str, entry_json: str, workspace: Path | None) -> None:
+    """Store a human's approval without persisting the definition or its secrets."""
+    if workspace is not None:
+        _record(mcp_json_trust_hash(name, entry_json), True, workspace)
+
+
 def withhold_untrusted(project: ProjectConfig) -> ProjectConfig:
     """Return *project* with untrusted non-shell surfaces removed.
 

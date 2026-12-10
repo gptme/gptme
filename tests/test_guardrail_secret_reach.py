@@ -39,9 +39,48 @@ def secret_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "grep -ri openrouter .",
         "grep -r TOKEN nested; echo done",
         "echo before && grep -rn OPENROUTER .",
+        # Byte/line dumpers read their (glob) operands like cat.
+        "base64 .env*",
+        "xxd .en?",
+        "od -c nested/.env.loc*",
+        "strings nested/.e*",
+        # rg searches hidden files with --hidden, -. or -uu.
+        "rg --hidden OPENROUTER",
+        "rg --hidden OPENROUTER .",
+        "rg -. TOKEN nested",
+        "rg -uu OPENROUTER",
+        "rg -u -u OPENROUTER",
+        "rg --unrestricted --unrestricted OPENROUTER",
+        # A wrapper does not inherit the pipe: xargs gives its child /dev/null,
+        # so rg falls back to the cwd and must still be checked.
+        "printf '' | xargs rg --hidden OPENROUTER",
+        # ripgrep 13 (Ubuntu 22.04) still searches hidden files here; only
+        # ripgrep 14 makes --no-hidden win, so the guard takes the union.
+        "rg -uu --no-hidden OPENROUTER",
+        "rg -u -u --no-hidden OPENROUTER",
+        "rg --no-hidden -uu OPENROUTER",
     ],
 )
 def test_secret_reach_is_detected(secret_tree: Path, command: str) -> None:
+    assert _find_secret_path_in_cmd(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Ordinary rg descends into directories and reaches visible secret
+        # files; only hidden entries need --hidden/-. / -uu.
+        "rg TOKEN .",
+        "rg TOKEN",
+        "rg -u TOKEN .",
+        "rg TOKEN nested",
+    ],
+)
+def test_ordinary_rg_reaches_visible_secret_files(
+    secret_tree: Path, command: str
+) -> None:
+    (secret_tree / "prod.env").write_text("TOKEN=synthetic\n")
+    (secret_tree / "nested" / "staging.env").write_text("TOKEN=synthetic\n")
     assert _find_secret_path_in_cmd(command) is not None
 
 
@@ -59,6 +98,25 @@ def test_secret_reach_is_detected(secret_tree: Path, command: str) -> None:
         "printf '%s' 'grep -rn OPENROUTER .'",
         "cat <<'EOF'\ngrep -rn OPENROUTER .\nEOF",
         "rg OPENROUTER .",
+        # One -u lifts .gitignore only; hidden files stay skipped.
+        "rg -u OPENROUTER",
+        # --no-hidden cancels an explicit --hidden (ripgrep 13 and 14).
+        "rg --hidden --no-hidden OPENROUTER",
+        # Filename-only listing prints no file contents.
+        "rg --files",
+        "rg --files prod.env",
+        # Piped stdin supplies rg's input; the cwd is never searched.
+        "printf TOKEN | rg TOKEN",
+        "printf TOKEN | rg -u TOKEN",
+        # Stdin-preserving wrappers still hand the pipe to rg.
+        "printf TOKEN | env rg TOKEN",
+        "printf TOKEN | sudo -E rg TOKEN",
+        "printf TOKEN | nice rg TOKEN",
+        "rg --hidden 'def foo'",
+        "base64 config/*.txt",
+        "sort notes*",
+        # A bare * skips dotfiles, as in bash.
+        "strings nested/*",
     ],
 )
 def test_ordinary_searches_stay_allowed(secret_tree: Path, command: str) -> None:
@@ -132,6 +190,123 @@ def test_dash_named_operands_after_separator(secret_tree: Path, command: str) ->
 @pytest.mark.parametrize(
     "command",
     [
+        "openssl base64 -in -notes",
+        "openssl base64 '-in' -notes # it's",
+        'openssl base64 "-in" -notes # it\'s',
+        "openssl base64 '-in' 2>/dev/null -notes # it's",
+        "openssl base64 -in 2>/dev/null -notes",
+        "openssl base64 -in >output.txt -notes",
+        "openssl base64 -in 2>/dev/null 3>output.txt -notes",
+        "openssl base64 -in 2>&1 -notes",
+        "openssl base64 -in </dev/null -notes",
+        "xargs -a -notes",
+        "xargs -a 2>/dev/null -notes",
+        "ssh -F -notes host",
+        "ssh -F 2>/dev/null -notes host",
+        "ssh -F-notes host",
+        "ssh '-F-notes' host # it's",
+        "xargs -a-notes",
+        "xargs -ra-notes",
+        "xargs -0a-notes",
+        "tar -xf-notes",
+    ],
+)
+def test_dash_named_link_as_option_value(secret_tree: Path, command: str) -> None:
+    """Redirects and attached short options must not hide a file value."""
+    (secret_tree / "-notes").symlink_to(".env")
+    assert _find_secret_path_in_cmd(command) == "-notes"
+
+
+@pytest.mark.parametrize("command", ["xargs -a-notes=backup", "xargs -ra-notes=backup"])
+def test_attached_option_filename_containing_equals(
+    secret_tree: Path, command: str
+) -> None:
+    """The ``--key=value`` split must not hide an attached name containing '='."""
+    (secret_tree / "-notes=backup").symlink_to(".env")
+    assert _find_secret_path_in_cmd(command) == "-notes=backup"
+
+
+@pytest.mark.parametrize("filename", ["-notes\n", "-no\ntes", "-\n"])
+@pytest.mark.parametrize("option", ["-a", "-ra", "-0a"])
+def test_attached_option_preserves_newlines(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch, filename: str, option: str
+) -> None:
+    import shlex
+
+    (secret_tree / filename).symlink_to(".env")
+    command = f"xargs {shlex.quote(option + filename)}"
+    assert _find_secret_path_in_cmd(command) == filename
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_attached_option_preserves_literal_quote(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch, quote: str, fallback: bool
+) -> None:
+    import shlex
+
+    filename = f"-notes{quote}"
+    (secret_tree / filename).symlink_to(".env")
+    command = f"xargs {shlex.quote('-a' + filename)}"
+    if fallback:
+        command += " # it's"
+    assert _find_secret_path_in_cmd(command) == filename
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat -- -F-notes", "cat < -F-notes"],
+)
+def test_attached_option_check_uses_actual_file(
+    secret_tree: Path, command: str
+) -> None:
+    (secret_tree / "-notes").symlink_to(".env")
+    (secret_tree / "-F-notes").write_text("ordinary file\n")
+    assert _find_secret_path_in_cmd(command) is None
+
+
+def test_quoted_attached_option_does_not_shift_filename(secret_tree: Path) -> None:
+    (secret_tree / "F-notes").symlink_to(".env")
+    (secret_tree / "-notes").write_text("ordinary file\n")
+    assert _find_secret_path_in_cmd("ssh '-F-notes' host # it's") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls -la",
+        "grep -r foo .",
+        "cat -n README.md",
+        "openssl base64 -in README.md",
+        "openssl base64 -in 2>/dev/null README.md",
+        "ssh -FREADME.md host",
+        "xargs -aREADME.md",
+        "xargs -raREADME.md",
+        "tar -xfREADME.md",
+        "openssl base64 -in README.md 2>/dev/null; ls -notes",
+        "openssl base64 -in README.md 2>/dev/null | ls -notes",
+        "openssl base64 -in README.md 2>/dev/null && ls -notes",
+    ],
+)
+def test_flags_stay_allowed_beside_a_dash_named_link(
+    secret_tree: Path, command: str
+) -> None:
+    """Ordinary flags are not links, so a dash-named link elsewhere is not hit."""
+    (secret_tree / "-notes").symlink_to(".env")
+    # Flag-cluster suffixes must not be interpreted as unrelated file names.
+    (secret_tree / "a").symlink_to(".env")
+    (secret_tree / "otes").symlink_to(".env")
+    (secret_tree / "README.md").write_text("synthetic readme\n")
+    assert _find_secret_path_in_cmd(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "cat --",
         "cat -- README.md",
         "head -n 1 -- pyproject.toml",
@@ -156,6 +331,7 @@ def test_shared_directory_budget(
     for index in range(30):
         (secret_tree / "config" / f"file{index}.txt").touch()
     monkeypatch.setattr(_secret_reach, "_LIMIT", 10)
+    monkeypatch.setattr(_secret_reach, "_NAME_LIMIT", 10)
     real_scandir = os.scandir
     visited = []
 
@@ -178,8 +354,201 @@ def test_shared_directory_budget(
             return entry
 
     monkeypatch.setattr(_secret_reach.os, "scandir", CountingScan)
-    assert _find_secret_path_in_cmd("cat config/nomatch*") is None
-    assert len(visited) <= 10
+    # The entry and name budgets bound scanning. A glob still unresolved when
+    # both run out fails closed (lexical refusal) rather than passing.
+    assert _find_secret_path_in_cmd("cat config/nomatch*") is not None
+    assert len(visited) <= 20
+
+
+def test_exhausted_budget_does_not_hide_a_pending_reader_glob(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from gptme.hooks import _secret_reach
+
+    # A large directory whose glob consumes the entry budget without matching,
+    # followed by a reader glob that does match a link to a secret.
+    (secret_tree / "big").mkdir()
+    for index in range(40):
+        (secret_tree / "big" / f"junk{index}.txt").touch()
+    os.symlink(secret_tree / ".env", secret_tree / "notes")
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 8)
+    # Old behaviour: the second glob expands to nothing and the scan returns
+    # None. The unresolved glob must instead fail closed.
+    assert _find_secret_path_in_cmd("cat big/zzz* notes*") is not None
+
+
+def test_ordinary_search_is_not_refused_by_a_drained_budget(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # A literal directory operand spends the shared budget in its shallow scan.
+    # Globs are resolved first, so the later docs/*.md still expands and an
+    # ordinary search over a medium-sized repo is not mistaken for a secret.
+    (secret_tree / "src").mkdir()
+    for index in range(40):
+        (secret_tree / "src" / f"module{index}.py").touch()
+    (secret_tree / "docs").mkdir()
+    (secret_tree / "docs" / "guide.md").write_text("TODO nothing synthetic\n")
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 8)
+    assert _find_secret_path_in_cmd("rg TODO src docs/*.md") is None
+
+
+def test_drained_budget_does_not_refuse_a_resolved_literal_operand(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # A filename-only glob drains the budget without a refusal of its own. The
+    # ordinary literal README.md needs no expansion, so it must not inherit the
+    # truncation flag and be refused as if it were a secret.
+    (secret_tree / "big").mkdir()
+    for index in range(300):
+        (secret_tree / "big" / f"junk{index:03d}.txt").touch()
+    (secret_tree / "README.md").write_text("synthetic readme\n")
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 8)
+    assert _find_secret_path_in_cmd("cat README.md ; grep -l X big/*") is None
+
+
+def test_prior_command_scan_does_not_refuse_a_later_harmless_glob(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # Budgets are per command. A shallow recursive scan in `rg TODO` must not
+    # drain the entries `cat docs/*.md` needs to resolve, or a harmless command
+    # is refused as an unresolved operand (the commands run in reverse order,
+    # so `rg` is checked first).
+    (secret_tree / "docs").mkdir()
+    (secret_tree / "docs" / "a.md").write_text("hello\n")
+    (secret_tree / "big").mkdir()
+    for index in range(300):
+        (secret_tree / "big" / f"junk{index:03d}.txt").touch()
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 8)
+    assert _find_secret_path_in_cmd("cat docs/*.md ; rg TODO") is None
+
+
+def test_later_command_glob_reach_is_detected_after_a_prior_scan(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from gptme.hooks import _secret_reach
+
+    # A filename-only search cannot print values, so it drains its own
+    # command's budget without a refusal. The other command still resolves its
+    # own glob and reaches the symlinked secret; per-command budgets must not
+    # turn this into a silent pass.
+    (secret_tree / "big").mkdir()
+    for index in range(40):
+        (secret_tree / "big" / f"junk{index}.txt").touch()
+    os.symlink(secret_tree / ".env", secret_tree / "notes")
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 8)
+    assert _find_secret_path_in_cmd("cat notes* ; grep -l X big/*") is not None
+
+
+def test_glob_expansion_does_not_starve_the_directory_check(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # The pattern and the file operand share the raw word "n*", so a naive
+    # implementation expands it twice. Two full directory scans spend the whole
+    # shared budget before the matched directory can be descended, hiding the
+    # secret inside it.
+    (secret_tree / "nested" / ".env").write_text("nested=synthetic\n")
+    for index in range(129):
+        (secret_tree / f"x{index:03d}").touch()
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 256)
+    assert _find_secret_path_in_cmd("grep -r n* n*") is not None
+
+
+def test_glob_directory_scan_does_not_starve_a_later_literal_operand(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # A glob-matched directory is checked before the literal `nested` operand.
+    # If that shallow scan spends the whole shared budget, nested/.env is never
+    # checked and the command can print the secret.
+    (secret_tree / "docs" / "big").mkdir(parents=True)
+    for index in range(40):
+        (secret_tree / "docs" / "big" / f"junk{index}.txt").touch()
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 16)
+    assert _find_secret_path_in_cmd("grep -r TOKEN nested docs/*") is not None
+
+
+def test_one_literal_directory_scan_does_not_starve_the_next(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # Two literal directory operands share the budget. The first must not spend
+    # all of it, or the secret in the second is never reached.
+    (secret_tree / "big").mkdir()
+    for index in range(40):
+        (secret_tree / "big" / f"junk{index}.txt").touch()
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 16)
+    assert _find_secret_path_in_cmd("grep -r TOKEN big nested") is not None
+
+
+@pytest.mark.parametrize("flag", ["-l", "-c", "-q", "--files-with-matches"])
+def test_filename_only_glob_search_is_not_refused(
+    secret_tree: Path, flag: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # -l/-L list filenames, -c prints counts and -q is quiet; none can print a
+    # value, so an unresolvable glob there is not worth refusing.
+    monkeypatch.setattr(_secret_reach, "_NAME_LIMIT", 100)
+    (secret_tree / "big").mkdir()
+    for index in range(300):
+        (secret_tree / "big" / f"junk{index:03d}.txt").touch()
+    assert _find_secret_path_in_cmd(f"grep {flag} TOKEN big/nomatch*") is None
+
+
+def test_value_printing_glob_search_still_fails_closed(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # The positive control for the filename-only exception: a plain search that
+    # cannot resolve its glob (both budgets spent) is still refused.
+    monkeypatch.setattr(_secret_reach, "_NAME_LIMIT", 100)
+    (secret_tree / "big").mkdir()
+    for index in range(300):
+        (secret_tree / "big" / f"junk{index:03d}.txt").touch()
+    assert _find_secret_path_in_cmd("grep TOKEN big/nomatch*") is not None
+
+
+@pytest.mark.parametrize(
+    "command", ["cat logs/*.log", "sort logs/*.log", "cat */README.md"]
+)
+def test_ordinary_glob_over_a_large_directory_is_not_refused(
+    secret_tree: Path, command: str
+) -> None:
+    # The entry budget runs out in a 300-entry directory, but listing its names
+    # finds every match, so a glob with no secret match is not refused.
+    (secret_tree / "logs").mkdir()
+    for index in range(300):
+        (secret_tree / "logs" / f"junk{index:03d}.txt").touch()
+        (secret_tree / f"dir{index:03d}").mkdir()
+    (secret_tree / "logs" / "app.log").write_text("synthetic log\n")
+    (secret_tree / "dir000" / "README.md").write_text("synthetic readme\n")
+    assert _find_secret_path_in_cmd(command) is None
+
+
+def test_symlinked_secret_past_the_entry_budget_is_found(secret_tree: Path) -> None:
+    # A pattern that cannot spell a secret can still match a link to one, so
+    # matches past the entry budget must be checked, not assumed harmless.
+    (secret_tree / "logs").mkdir()
+    for index in range(300):
+        (secret_tree / "logs" / f"junk{index:03d}.txt").touch()
+    os.symlink(secret_tree / "config" / "client.pem", secret_tree / "logs" / "zz.log")
+    found = _find_secret_path_in_cmd("cat logs/*.log")
+    assert found is not None and found.endswith("zz.log")
 
 
 def test_backtracking_pattern_is_not_executed(
@@ -707,10 +1076,33 @@ def test_recursive_dereference_reads_protected_file_symlinks(
     (directory / ".env").symlink_to(tmp_path / "payload.txt")
     assert _find_secret_path_in_cmd(f"grep {option} TOKEN .") is not None
     assert _find_secret_path_in_cmd(f"grep {option} ABSENT .") is None
+    # The implicit "." root of a recursive grep without a FILE operand must be
+    # resolved exactly like an explicit one.
+    assert _find_secret_path_in_cmd(f"grep {option} TOKEN") is not None
+    assert _find_secret_path_in_cmd(f"grep {option} ABSENT") is None
     assert _find_secret_path_in_cmd("grep -r TOKEN .") is None
     assert _find_secret_path_in_cmd("grep -R --directories=skip TOKEN .") is None
     assert _find_secret_path_in_cmd("grep -Rq TOKEN .") is None
     assert _find_secret_path_in_cmd("grep -R --exclude='[.]env' TOKEN .") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -R synthetic",
+        "grep -R -f pats.txt",
+        "grep --dereference-recursive synthetic",
+    ],
+)
+def test_recursive_dereference_resolves_links_from_implicit_root(
+    linked_workspace: Path, command: str
+) -> None:
+    # A recursive grep with no FILE operand searches ".": an innocuously named
+    # link under that root must still be resolved to its credential target.
+    (linked_workspace / "pats.txt").write_text("synthetic\n")
+    assert _find_secret_path_in_cmd(command, linked_workspace) is not None
+    # Without dereferencing, grep reads the link itself, not the target.
+    assert _find_secret_path_in_cmd("grep -r synthetic", linked_workspace) is None
 
 
 def test_recursive_dereference_does_not_follow_directory_symlinks(
@@ -1313,3 +1705,158 @@ def test_quoted_operator_only_name_is_still_checked(
 ) -> None:
     (linked_workspace / name).symlink_to("notes.txt")
     assert _find_secret_path_in_cmd(f"base64 '{name}'", linked_workspace) is not None
+
+
+@pytest.mark.parametrize(
+    ("command", "expected_shares"),
+    [
+        # A plain file operand costs no scan budget, so the directory keeps all
+        # of it instead of half.
+        ("grep -r TOKEN config README.md", [1]),
+        ("grep -r TOKEN config nested", [2, 1]),
+    ],
+)
+def test_only_directory_operands_take_a_share_of_the_scan_budget(
+    secret_tree: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    expected_shares: list[int],
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    (secret_tree / "README.md").write_text("synthetic readme\n")
+    seen: list[int] = []
+    real = _secret_reach._check_with_share
+
+    def record(*args, **kwargs):
+        seen.append(kwargs["operands_left"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(_secret_reach, "_check_with_share", record)
+    _find_secret_path_in_cmd(command)
+    assert seen[: len(expected_shares)] == expected_shares
+
+
+def test_read_budget_directory_checks_scale_linearly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    files = [f"notes-{i}.txt" for i in range(100)]
+    for file in files:
+        (tmp_path / file).touch()
+    inspected = set(files)
+    count = 0
+    original_isdir = os.path.isdir
+
+    def isdir(path: str) -> bool:
+        nonlocal count
+        if os.path.basename(path) in inspected:
+            count += 1
+        return original_isdir(path)
+
+    monkeypatch.setattr(os.path, "isdir", isdir)
+    assert _find_secret_path_in_cmd(f"cat {' '.join(files)}") is None
+    assert count <= 2 * len(files)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'echo "$(< .env)"',
+        "echo $(< .env)",
+        "echo '' \"$(< .env)\"",
+        "echo 'x' $(< .env)",
+        'echo "\'" $(< .env)',
+        # Single quotes do not make it text: a nested shell runs the script.
+        "bash -c 'echo \"$(< .env)\"'",
+        "echo '$(< .env)'",
+    ],
+)
+def test_substitution_read_is_refused_whatever_the_quoting(
+    secret_tree: Path, command: str
+) -> None:
+    assert _find_secret_path_in_cmd(command) is not None
+
+
+@pytest.mark.parametrize("operand", ["'$ROOT'", r"\$ROOT"])
+def test_literal_dollar_directory_keeps_its_scan_share(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operand: str
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ROOT", str(tmp_path / "missing"))
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 4)
+    big = tmp_path / "big"
+    big.mkdir()
+    for index in range(4):
+        (big / f"harmless{index}.txt").write_text("no match\n")
+    literal = tmp_path / "$ROOT"
+    literal.mkdir()
+    (literal / "notes.txt").write_text("no match\n")
+    (literal / ".env").write_text("TOKEN=synthetic\n")
+
+    # Order the real entries so the secret is second, beyond a starved share.
+    real_scandir = os.scandir
+
+    class OrderedScan:
+        def __init__(self, path):
+            with real_scandir(path) as entries:
+                self.entries = iter(
+                    sorted(entries, key=lambda entry: entry.name == ".env")
+                )
+
+        def __enter__(self):
+            return self.entries
+
+        def __exit__(self, *_args):
+            pass
+
+    monkeypatch.setattr(_secret_reach.os, "scandir", OrderedScan)
+    assert _find_secret_path_in_cmd(f"grep -r TOKEN big {operand}") is not None
+
+
+def test_substitution_read_resolves_concatenated_quoted_link(
+    linked_workspace: Path,
+) -> None:
+    assert (
+        _find_secret_path_in_cmd('echo "$(< "./notes".txt)"', linked_workspace)
+        is not None
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rg -L synthetic .",
+        "rg --follow synthetic .",
+        "rg -iL synthetic .",
+        "rg --no-follow --follow synthetic .",
+        "rg -L synthetic notes.txt",
+        # No path operand: ripgrep searches the working directory.
+        "rg -L synthetic",
+        "rg --follow synthetic",
+        "rg -i --follow synthetic",
+    ],
+)
+def test_ripgrep_follow_reads_linked_secret(linked_workspace: Path, command: str):
+    # ripgrep -L/--follow reads through an innocuously named file link.
+    assert _find_secret_path_in_cmd(command, linked_workspace) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rg synthetic .",
+        "rg synthetic",
+        "rg --follow --no-follow synthetic",
+        "rg --follow --no-follow synthetic .",
+        "rg -L --no-follow synthetic .",
+        "rg -L --files .",
+    ],
+)
+def test_ripgrep_without_follow_does_not_read_linked_secret(
+    linked_workspace: Path, command: str
+):
+    # Without following, ripgrep skips the link; --files lists names only.
+    assert _find_secret_path_in_cmd(command, linked_workspace) is None

@@ -7,13 +7,21 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
-from dataclasses import dataclass
+import threading
+import time
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Generic, TypeVar
 
 logger = logging.getLogger(__name__)
+
+
+class ExternalSessionScanError(RuntimeError):
+    """Discovery failed, so an empty result would misreport "no history"."""
 
 
 @dataclass(frozen=True)
@@ -46,6 +54,20 @@ class ExternalSessionCatalogItem:
             capabilities=list(transcript.get("capabilities") or []),
             trajectory_path=path,
         )
+
+    @property
+    def activity_timestamp(self) -> float:
+        """Activity instant for selecting the newest rows before capping."""
+        for value in (self.last_activity, self.started_at):
+            if value:
+                try:
+                    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    return (
+                        parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+                    ).timestamp()
+                except (ValueError, OverflowError, OSError):
+                    continue
+        return float("-inf")
 
     def to_dict(self) -> dict:
         return {
@@ -93,6 +115,35 @@ def _own_logs_dir() -> Path | None:
         return None
 
 
+T = TypeVar("T")
+
+
+class SessionScan(list[T], Generic[T]):
+    """Scan items with safe diagnostics bound to this specific scan."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.errors: list[str] = []
+        self.truncated = False
+
+
+def _raise_if_no_transcript_readable(
+    candidates: int, items: list[ExternalSessionCatalogItem]
+) -> None:
+    """Fail loudly when discovery found sessions but none could be read.
+
+    Individual unreadable transcripts are skipped when other rows are usable.
+    If every attempted path fails, an empty list would misreport existing
+    history as "no sessions". This can be one corrupt file or unrelated per-file
+    failures; it does not establish a shared provider failure. Pathless discovery
+    records are not transcript-read attempts.
+    """
+    if candidates and not items:
+        raise ExternalSessionScanError(
+            f"Found {candidates} external session(s) but none could be read"
+        )
+
+
 class ExternalSessionProvider:
     """Optional provider backed by ``gptme-sessions`` discovery/transcript APIs."""
 
@@ -112,6 +163,17 @@ class ExternalSessionProvider:
         self._discover_codex_sessions = discover_codex_sessions
         self._discover_copilot_sessions = discover_copilot_sessions
         self._read_transcript = read_transcript
+        # Newer harnesses: optional so an older gptme-sessions still works.
+        from gptme_sessions import discovery  # type: ignore[import-not-found]
+
+        self._optional_discoverers = [
+            fn
+            for fn in (
+                getattr(discovery, "discover_agy_sessions", None),
+                getattr(discovery, "discover_pi_sessions", None),
+            )
+            if fn is not None
+        ]
 
     @property
     def capabilities(self) -> dict[str, bool]:
@@ -149,7 +211,7 @@ class ExternalSessionProvider:
         end = datetime.now(timezone.utc).date()
         start = end - timedelta(days=max(days - 1, 0))
 
-        paths: list[Path] = []
+        paths: SessionScan[Path] = SessionScan()
         # gptme discovery returns session *directories*; resolve to the
         # conversation.jsonl file inside so IDs are consistent everywhere.
         # Sessions under this server's own logs dir are excluded: they are
@@ -170,23 +232,36 @@ class ExternalSessionProvider:
         paths.extend(p.resolve() for p in self._discover_cc_sessions(start, end))
         paths.extend(p.resolve() for p in self._discover_codex_sessions(start, end))
         paths.extend(p.resolve() for p in self._discover_copilot_sessions(start, end))
+        for discover in self._optional_discoverers:
+            try:
+                paths.extend(p.resolve() for p in discover(start, end))
+            except Exception as e:
+                paths.errors.append(f"{discover.__name__}: {type(e).__name__}")
+                logger.warning(
+                    "External session discovery failed for %s",
+                    getattr(discover, "__name__", discover),
+                    exc_info=True,
+                )
         return paths
 
     def list_sessions(
         self, limit: int = 100, days: int = 30
-    ) -> list[ExternalSessionCatalogItem]:
-        items: list[ExternalSessionCatalogItem] = []
+    ) -> SessionScan[ExternalSessionCatalogItem]:
+        items: SessionScan[ExternalSessionCatalogItem] = SessionScan()
         # Cap discovery to avoid scanning thousands of sessions when we only
         # need `limit` results. Sort recently-active paths first so the most
         # relevant sessions appear even under the cap.
         paths = self._discover_paths(days)
+        items.errors = list(getattr(paths, "errors", []))
         paths.sort(key=self._mtime, reverse=True)
 
         # Process at most limit * 3 paths to allow for unreadable/failed
         # transcripts while still hitting the target count. This prevents
         # the endpoint from hanging when there are 30k+ sessions on disk.
         max_paths = max(limit * 3, 500)
-        for path in paths[:max_paths]:
+        items.truncated = len(paths) > max_paths
+        candidates = paths[:max_paths]
+        for path in candidates:
             try:
                 transcript = self._read_transcript(path).to_dict()
                 # Canonicalize to the discovered path: get_session() derives the
@@ -204,10 +279,11 @@ class ExternalSessionProvider:
                     path,
                 )
 
-        items.sort(
-            key=lambda item: item.last_activity or item.started_at or "", reverse=True
-        )
-        return items[:limit]
+        _raise_if_no_transcript_readable(len(candidates), items)
+        items.sort(key=lambda item: item.activity_timestamp, reverse=True)
+        items.truncated |= len(items) > limit
+        del items[limit:]
+        return items
 
     @staticmethod
     def _mtime(path: Path) -> float:
@@ -226,8 +302,8 @@ class ExternalSessionProvider:
         # while appearing in list_sessions() results.
         paths.sort(key=self._mtime, reverse=True)
         # Cap the scan to avoid 30k+ transcript reads for a single ID
-        # lookup when the session doesn't exist.
-        max_scan = 2000
+        # lookup when the session doesn't exist. Cover the catalog's 3000-path cap.
+        max_scan = 3000
         for path in paths[:max_scan]:
             path_str = str(path)
             if _make_external_session_id(path_str) != external_id:
@@ -249,6 +325,14 @@ class ExternalSessionProvider:
                 "transcript": transcript,
             }
         return None
+
+
+# Discovery parses every recent transcript header. On hosts with thousands of
+# sessions it takes minutes even for a 1-day window (148s measured,
+# gptme/gptme#5726). It runs once per catalog cache window, so allow it the
+# same order of time the in-process provider takes, while still bounding a
+# hung CLI.
+_CLI_DISCOVER_TIMEOUT_SECONDS = 600
 
 
 class CLIExternalSessionProvider:
@@ -314,15 +398,25 @@ class CLIExternalSessionProvider:
 
     def _discover_paths(self, days: int) -> list[dict]:
         """Discover sessions via CLI, returning raw session dicts with path+harness."""
-        output = self._run_cli(["discover", "--since", f"{days}d", "--json"])
+        output = self._run_cli(
+            ["discover", "--since", f"{days}d", "--json"],
+            timeout=_CLI_DISCOVER_TIMEOUT_SECONDS,
+        )
         if not output:
-            return []
+            raise ExternalSessionScanError(
+                "gptme-sessions discovery failed or returned no output"
+            )
         try:
             data = json.loads(output)
-            sessions = data.get("sessions", [])
-        except (json.JSONDecodeError, KeyError):
-            logger.warning("Failed to parse gptme-sessions discover JSON output")
-            return []
+            if not isinstance(data, dict) or not isinstance(data.get("sessions"), list):
+                raise ValueError("expected a sessions list")
+            sessions = data["sessions"]
+            if not all(isinstance(s, dict) for s in sessions):
+                raise ValueError("expected session objects")
+        except ValueError as e:
+            raise ExternalSessionScanError(
+                "Invalid gptme-sessions discovery response"
+            ) from e
         # Exclude sessions under this server's own logs dir — they are already
         # served as native conversations (see ExternalSessionProvider._discover_paths).
         own_logs_dir = _own_logs_dir()
@@ -374,8 +468,8 @@ class CLIExternalSessionProvider:
 
     def list_sessions(
         self, limit: int = 100, days: int = 30
-    ) -> list[ExternalSessionCatalogItem]:
-        items: list[ExternalSessionCatalogItem] = []
+    ) -> SessionScan[ExternalSessionCatalogItem]:
+        items: SessionScan[ExternalSessionCatalogItem] = SessionScan()
         sessions = self._discover_paths(days)
 
         # Sort by mtime descending (most recent first) so the most relevant
@@ -387,10 +481,14 @@ class CLIExternalSessionProvider:
         # Process at most limit * 3 paths to allow for unreadable transcripts
         # while still hitting the target count.
         max_paths = max(limit * 3, 500)
-        for session in sessions[:max_paths]:
+        items.truncated = len(sessions) > max_paths
+        candidates = sessions[:max_paths]
+        attempted_paths = 0
+        for session in candidates:
             path = session.get("path")
             if not path:
                 continue
+            attempted_paths += 1
             try:
                 transcript = self._read_transcript_cli(path)
                 if transcript is None:
@@ -410,10 +508,15 @@ class CLIExternalSessionProvider:
                     path,
                 )
 
-        items.sort(
-            key=lambda item: item.last_activity or item.started_at or "", reverse=True
-        )
-        return items[:limit]
+        if candidates and not attempted_paths:
+            raise ExternalSessionScanError(
+                "External session discovery returned no transcript paths"
+            )
+        _raise_if_no_transcript_readable(attempted_paths, items)
+        items.sort(key=lambda item: item.activity_timestamp, reverse=True)
+        items.truncated |= len(items) > limit
+        del items[limit:]
+        return items
 
     def get_session(self, external_id: str, days: int = 30) -> dict | None:
         sessions = self._discover_paths(days)
@@ -425,8 +528,8 @@ class CLIExternalSessionProvider:
         sessions.sort(key=self._cli_mtime, reverse=True)
 
         # Cap the scan to avoid 30k+ subprocess calls for a single ID
-        # lookup when the session doesn't exist (worst case: 30s timeout × N).
-        max_scan = 2000
+        # lookup when the session doesn't exist. Cover the catalog's 3000-path cap.
+        max_scan = 3000
         for session in sessions[:max_scan]:
             path = session.get("path")
             if not path:
@@ -454,8 +557,22 @@ class CLIExternalSessionProvider:
         return None
 
 
-def _cli_has_transcript_command() -> bool:
-    """Check if the installed gptme-sessions CLI has the ``transcript`` subcommand."""
+_MISSING_MODULE_RE = re.compile(r"No module named '([\w.]+)'")
+
+
+def _missing_module_from_text(text: str) -> str | None:
+    match = _MISSING_MODULE_RE.search(text)
+    return match.group(1) if match else None
+
+
+def _probe_cli_transcript_command() -> tuple[bool, str | None, str | None]:
+    """Probe the installed CLI for the ``transcript`` subcommand.
+
+    Returns ``(ok, reason, diagnostic)``. On failure, ``reason`` is
+    ``cli_broken`` (the CLI crashes on startup, e.g. a missing dependency) or
+    ``cli_outdated`` (it runs but lacks ``transcript``). ``diagnostic`` only
+    ever contains a module name or exit code, never environment values.
+    """
     try:
         result = subprocess.run(
             ["gptme-sessions", "transcript", "--help"],
@@ -464,9 +581,32 @@ def _cli_has_transcript_command() -> bool:
             timeout=10,
             check=False,
         )
-        return result.returncode == 0
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return False
+    except subprocess.TimeoutExpired:
+        return False, "cli_broken", "gptme-sessions CLI timed out"
+    except FileNotFoundError:
+        return False, "not_installed", None
+    if result.returncode == 0:
+        return True, None, None
+    stderr = result.stderr or ""
+    missing = _missing_module_from_text(stderr)
+    if missing or "Traceback" in stderr:
+        if missing:
+            return (
+                False,
+                "cli_broken",
+                f"gptme-sessions CLI cannot import module '{missing}'",
+            )
+        return (
+            False,
+            "cli_broken",
+            f"gptme-sessions CLI failed to start (exit {result.returncode})",
+        )
+    return False, "cli_outdated", "gptme-sessions CLI lacks the 'transcript' command"
+
+
+def _cli_has_transcript_command() -> bool:
+    """Check if the installed gptme-sessions CLI has the ``transcript`` subcommand."""
+    return _probe_cli_transcript_command()[0]
 
 
 @functools.lru_cache(maxsize=1)
@@ -485,39 +625,215 @@ def _cli_has_steer_command() -> bool:
         return False
 
 
-@functools.lru_cache(maxsize=1)
-def get_external_session_provider() -> (
-    ExternalSessionProvider | CLIExternalSessionProvider | None
-):
-    """Return the external session provider, preferring Python import over CLI fallback.
+#: gptme-sessions ships from gptme-contrib and is not published on PyPI, so
+#: hints must name the git source; a bare ``gptme-sessions`` spec cannot resolve.
+GPTME_SESSIONS_SOURCE = (
+    "git+https://github.com/gptme/gptme-contrib#subdirectory=packages/gptme-sessions"
+)
 
-    Detection order:
-    1. Python import (``gptme_sessions`` package in gptme's env) — fastest, no subprocess overhead
-    2. CLI fallback (``gptme-sessions`` binary in PATH with ``transcript`` subcommand)
-    3. ``None`` — feature unavailable
+#: Safe, user-facing setup hints per unavailability reason.
+_UNAVAILABLE_HINTS: dict[str, str] = {
+    "not_installed": (
+        "Install gptme-sessions into gptme's Python environment "
+        f'(e.g. pip install "{GPTME_SESSIONS_SOURCE}"), or put a gptme-sessions '
+        f'CLI on the server\'s PATH (e.g. uv tool install "{GPTME_SESSIONS_SOURCE}"), '
+        "then retry."
+    ),
+    "import_failed": (
+        "gptme-sessions is installed in gptme's Python environment but cannot "
+        "be imported. Reinstall it with its dependencies "
+        f'(e.g. pip install --force-reinstall "{GPTME_SESSIONS_SOURCE}"), then retry.'
+    ),
+    "cli_broken": (
+        "The gptme-sessions CLI on the server's PATH fails to start. Reinstall "
+        f'it (e.g. uv tool install --reinstall "{GPTME_SESSIONS_SOURCE}"), then retry.'
+    ),
+    "cli_outdated": (
+        "The gptme-sessions CLI on the server's PATH is too old. Upgrade it "
+        "(e.g. uv tool upgrade gptme-sessions), then retry."
+    ),
+}
 
-    Cached so detection happens at most once per process.
+
+@dataclass(frozen=True)
+class ExternalSessionProviderStatus:
+    """Outcome of external-session provider detection.
+
+    ``reason``/``diagnostics`` explain an absent provider so clients can tell
+    "provider missing or broken" apart from "no history". Diagnostics hold
+    only module names, exit codes and fixed text — no environment values.
     """
+
+    provider: ExternalSessionProvider | CLIExternalSessionProvider | None
+    kind: str | None = None  # "python" | "cli" when available
+    reason: str | None = None  # unavailability code when provider is None
+    diagnostics: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        """Project detection into the unified session catalog's provider contract."""
+        return {
+            "name": "gptme-sessions",
+            "status": "available" if self.provider is not None else "unavailable",
+            "mode": self.kind,
+            "reason": self.reason,
+        }
+
+    def unavailable_error(self) -> dict:
+        reason = self.reason or "provider_unavailable"
+        return {
+            "code": reason,
+            "message": "External session provider unavailable",
+            "hint": _UNAVAILABLE_HINTS.get(
+                reason, "Install gptme-sessions on the server, then retry."
+            ),
+            "diagnostics": list(self.diagnostics),
+        }
+
+
+def _detect_external_session_provider() -> ExternalSessionProviderStatus:
+    diagnostics: list[str] = []
+
     # Preferred: direct Python import
+    python_reason = "not_installed"
     try:
-        return ExternalSessionProvider()
-    except ImportError:
-        pass
+        return ExternalSessionProviderStatus(ExternalSessionProvider(), kind="python")
+    except ImportError as e:
+        missing = getattr(e, "name", None) or _missing_module_from_text(str(e))
+        if missing == "gptme_sessions":
+            diagnostics.append("gptme_sessions is not importable by the server")
+        else:
+            # The package exists but one of its dependencies is missing/broken
+            # (e.g. yaml) — a different fix than "not installed".
+            python_reason = "import_failed"
+            diagnostics.append(
+                f"gptme_sessions import failed: missing module '{missing}'"
+                if missing
+                else f"gptme_sessions import failed ({type(e).__name__})"
+            )
 
     # Fallback: CLI-based provider
-    if shutil.which("gptme-sessions") and _cli_has_transcript_command():
+    if not shutil.which("gptme-sessions"):
+        diagnostics.append("gptme-sessions CLI not found on the server's PATH")
+        return ExternalSessionProviderStatus(
+            None, reason=python_reason, diagnostics=diagnostics
+        )
+
+    ok, cli_reason, cli_diagnostic = _probe_cli_transcript_command()
+    if ok:
         logger.info(
             "gptme_sessions Python package not importable, but gptme-sessions CLI found "
             "in PATH with transcript support — using CLI-based external session provider. "
             "For better performance, install gptme-sessions into gptme's Python environment."
         )
-        return CLIExternalSessionProvider()
+        return ExternalSessionProviderStatus(CLIExternalSessionProvider(), kind="cli")
 
-    # Neither available
-    if shutil.which("gptme-sessions"):
-        logger.warning(
-            "gptme-sessions CLI found in PATH but it lacks the 'transcript' subcommand. "
-            "Upgrade gptme-sessions to get external session catalog support: "
-            "uv tool upgrade gptme-sessions"
-        )
-    return None
+    if cli_diagnostic:
+        diagnostics.append(cli_diagnostic)
+    logger.warning("External session provider unavailable: %s", "; ".join(diagnostics))
+    # A broken Python install is the more specific problem to report first.
+    reason = (
+        python_reason if python_reason == "import_failed" else cli_reason
+    ) or python_reason
+    return ExternalSessionProviderStatus(None, reason=reason, diagnostics=diagnostics)
+
+
+#: How long a *failed* detection is reused before re-probing. Successful
+#: detection is cached for the process lifetime; failures expire so that
+#: installing/repairing gptme-sessions is picked up without a restart.
+UNAVAILABLE_DETECTION_TTL_SECONDS = 30.0
+
+#: Guards the cache fields below; never held while a probe runs.
+_status_lock = threading.Lock()
+#: Serializes detection. The CLI fallback can take ~10 s, so callers that
+#: already hold a (stale) failed detection must not queue behind it.
+_probe_lock = threading.Lock()
+#: (probe sequence number, probe start time, status) of the last cached probe.
+_status_cache: tuple[int, float, ExternalSessionProviderStatus] | None = None
+_probe_seq = 0  # probes started
+_reset_gen = 0  # cache resets; a probe that straddles a reset is not cached
+
+
+def _cached_status_is_fresh(
+    cached: tuple[int, float, ExternalSessionProviderStatus], now: float
+) -> bool:
+    _, cached_at, status = cached
+    return (
+        status.provider is not None
+        or now - cached_at < UNAVAILABLE_DETECTION_TTL_SECONDS
+    )
+
+
+def reset_external_session_provider_cache() -> None:
+    """Forget the cached detection so the next lookup re-probes."""
+    global _status_cache, _reset_gen
+    with _status_lock:
+        _status_cache = None
+        _reset_gen += 1
+    _cli_has_steer_command.cache_clear()
+
+
+def get_external_session_provider_status(
+    refresh: bool = False,
+) -> ExternalSessionProviderStatus:
+    """Detect (or reuse the cached detection of) the external session provider.
+
+    Detection order:
+    1. Python import (``gptme_sessions`` package in gptme's env) — fastest, no subprocess overhead
+    2. CLI fallback (``gptme-sessions`` binary in PATH with ``transcript`` subcommand)
+    3. Unavailable — with a reason code and safe diagnostics
+
+    Only one probe runs at a time. While it runs, a caller holding an expired
+    failed detection gets that detection back immediately instead of waiting;
+    a caller with no detection yet waits and reuses the result, and ``refresh``
+    waits for a probe that started after its request.
+    """
+    global _status_cache, _probe_seq
+    with _status_lock:
+        cached = _status_cache
+        seq_at_request = _probe_seq
+    if (
+        not refresh
+        and cached is not None
+        and _cached_status_is_fresh(cached, time.monotonic())
+    ):
+        return cached[2]
+    if not refresh and cached is not None:
+        if not _probe_lock.acquire(blocking=False):
+            return cached[2]
+    else:
+        _probe_lock.acquire()
+    try:
+        if refresh:
+            _cli_has_steer_command.cache_clear()
+        with _status_lock:
+            current = _status_cache
+            # Reuse what another caller probed while we waited: any fresh
+            # detection, or for ``refresh`` one that started after the request.
+            if current is not None and (
+                current[0] > seq_at_request
+                if refresh
+                else _cached_status_is_fresh(current, time.monotonic())
+            ):
+                return current[2]
+            _probe_seq += 1
+            my_seq = _probe_seq
+            reset_gen = _reset_gen
+        started = time.monotonic()
+        status = _detect_external_session_provider()
+        with _status_lock:
+            if _reset_gen == reset_gen:
+                _status_cache = (my_seq, started, status)
+        return status
+    finally:
+        _probe_lock.release()
+
+
+def get_external_session_provider() -> (
+    ExternalSessionProvider | CLIExternalSessionProvider | None
+):
+    """Return the external session provider, or ``None`` when unavailable.
+
+    See :func:`get_external_session_provider_status` for detection details
+    and the reason a provider is missing.
+    """
+    return get_external_session_provider_status().provider

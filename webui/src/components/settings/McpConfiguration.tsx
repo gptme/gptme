@@ -15,12 +15,15 @@ import { useState } from 'react';
 import { type UseFieldArrayReturn, type UseFormReturn } from 'react-hook-form';
 import type { FormSchema } from '@/schemas/conversationSettings';
 import { defaultMcpServer } from '@/schemas/conversationSettings';
+import type { InheritedMcpConfig } from '@/types/api';
 
 interface McpConfigurationProps {
   form: UseFormReturn<FormSchema>;
   serverFields: UseFieldArrayReturn<FormSchema, 'mcp.servers'>;
   isSubmitting: boolean;
   argsFormat?: 'comma' | 'json';
+  /** Set when the conversation follows the user/project MCP config. */
+  inherited?: InheritedMcpConfig;
 }
 
 export const McpConfiguration = ({
@@ -28,6 +31,7 @@ export const McpConfiguration = ({
   serverFields,
   isSubmitting,
   argsFormat = 'comma',
+  inherited,
 }: McpConfigurationProps) => {
   const [mcpOpen, setMcpOpen] = useState(false);
   const [newServerEnvInputs, setNewServerEnvInputs] = useState<
@@ -86,6 +90,25 @@ export const McpConfiguration = ({
   return (
     <div className="space-y-6">
       <h3 className="text-lg font-medium">MCP Configuration</h3>
+
+      {inherited && (
+        <div className="space-y-2 rounded-lg border p-3 text-sm" data-testid="inherited-mcp">
+          <p className="text-muted-foreground">
+            Following the global and project MCP settings. Changing a setting here overrides them
+            for this conversation.
+          </p>
+          {inherited.servers.length > 0 && (
+            <ul className="list-inside list-disc" aria-label="Inherited MCP servers">
+              {inherited.servers.map((server) => (
+                <li key={server.name}>
+                  {server.name}
+                  {!server.enabled && ' (disabled)'}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       <FormField
         control={form.control}

@@ -1,0 +1,355 @@
+"""Best-effort, offline diagnostics for MCP package/image launchers.
+
+This inspects explicit sources, not locks, installed tools, caches, transitive
+requirements or trust. None means no warning in the supported syntax (or a
+non-launcher); it is not a security certification. Never echo source arguments:
+URLs, index options and even package/image names can contain credentials.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Collection, Sequence
+
+    from ..config.models import MCPServerConfig
+
+# Deliberately conservative: npm partial versions are ranges. Python accepts
+# non-SemVer releases, but wildcards, compound constraints and placeholders aren't pins.
+_NPM_VERSION = re.compile(
+    r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+)
+_PY_VERSION = re.compile(
+    r"v?(?:\d+!)?\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?"
+    r"(?:\.post\d+)?(?:\.dev\d+)?(?:\+[a-zA-Z0-9]+(?:[._-][a-zA-Z0-9]+)*)?"
+)
+_SHA = re.compile(r"[0-9a-fA-F]{40}")
+_UNSUPPORTED = (
+    "launcher syntax is not supported; explicit source pins cannot be verified"
+)
+_LOCAL = "local or file-based package sources are not verified by this check"
+
+_NPX_VALUES = {"--registry", "--cache", "--userconfig", "--prefix", "-w", "--workspace"}
+_NPX_SWITCHES = {
+    "-y",
+    "--yes",
+    "--no",
+    "--offline",
+    "--prefer-offline",
+    "--ignore-scripts",
+}
+_UVX_VALUES = {
+    "-p",
+    "--python",
+    "--index",
+    "--index-url",
+    "--extra-index-url",
+    "-i",
+    "--default-index",
+    "--env-file",
+    "--directory",
+    "--project",
+    "--config-file",
+    "--cache-dir",
+    "--prerelease",
+    "--resolution",
+    "--exclude-newer",
+    "--refresh-package",
+    "--reinstall-package",
+    "--index-strategy",
+    "--keyring-provider",
+}
+_UVX_SWITCHES = {
+    "--isolated",
+    "--offline",
+    "--no-cache",
+    "--refresh",
+    "--reinstall",
+    "--no-env-file",
+    "--no-progress",
+    "--quiet",
+    "-q",
+    "--verbose",
+    "-v",
+}
+# These can introduce additional requirements whose contents aren't inspected.
+_UVX_FILES = {
+    "--with-editable",
+    "--with-requirements",
+    "--constraints",
+    "-c",
+    "--overrides",
+    "--build-constraints",
+    "-b",
+}
+_DOCKER_VALUES = {
+    "-e",
+    "--env",
+    "--env-file",
+    "-v",
+    "--volume",
+    "-p",
+    "--publish",
+    "--name",
+    "--network",
+    "--net",
+    "-w",
+    "--workdir",
+    "-u",
+    "--user",
+    "--mount",
+    "--entrypoint",
+    "--platform",
+    "-l",
+    "--label",
+    "--add-host",
+    "--cap-add",
+    "--cap-drop",
+    "--memory",
+    "-m",
+    "--cpus",
+    "--pull",
+    "--restart",
+    "--hostname",
+    "-h",
+    "--tmpfs",
+    "--security-opt",
+    "--device",
+}
+_DOCKER_SWITCHES = {
+    "-i",
+    "--interactive",
+    "-t",
+    "--tty",
+    "-it",
+    "-ti",
+    "--rm",
+    "-d",
+    "--detach",
+    "--init",
+    "--read-only",
+    "--privileged",
+}
+
+
+def _local(spec: str) -> bool:
+    return spec.startswith((".", "/", "~", "file:", "\\")) or bool(
+        re.match(r"^[A-Za-z]:[\\/]", spec)
+    )
+
+
+def _npm_reason(spec: str) -> str | None:
+    # Aliases select a registry target, not a GitHub shorthand containing '/'.
+    alias = re.fullmatch(
+        r"(?:@[\w.-]+/)?[\w.-]+@npm:((?:@[\w.-]+/)?[\w.-]+(?:@[^@/]+)?)", spec
+    )
+    if "@npm:" in spec:
+        if not alias:
+            return _UNSUPPORTED
+        spec = alias[1]
+    if _local(spec):
+        return _LOCAL
+    if spec.startswith(("git+", "git:", "github:", "git@")) or (
+        "/" in spec and not spec.startswith("@") and "://" not in spec
+    ):
+        return (
+            None
+            if _SHA.fullmatch(spec.rpartition("#")[2])
+            else "npm Git source needs a full commit fragment (#<commit>)"
+        )
+    # Tarball URLs are not Git commits, even when their fragments look like one.
+    if "://" in spec:
+        return "package URL immutability is not verified"
+    name, sep, version = spec.rpartition("@")
+    if not sep or not name or not _NPM_VERSION.fullmatch(version):
+        return (
+            "npm package needs an exact major.minor.patch version (not a tag or range)"
+        )
+    return None
+
+
+def _py_reason(spec: str) -> str | None:
+    spec = spec.strip()
+    if _local(spec):
+        return _LOCAL
+    # PEP 508 named direct references, e.g. pkg @ git+https://host/repo@SHA.
+    direct = re.match(r"^[\w.-]+(?:\[[\w.,-]+\])?\s*@\s*(.+)$", spec)
+    source = direct[1] if direct else spec
+    if source.startswith("git+"):
+        ref = source.split("#", 1)[0].rpartition("@")[2]
+        return (
+            None
+            if _SHA.fullmatch(ref)
+            else "Python Git source needs a full commit ref (@<commit>)"
+        )
+    if _local(source):
+        return _LOCAL
+    if "://" in source:
+        return "package URL immutability is not verified"
+    # uvx supports pkg@version shorthand; pipx also accepts normal == requirements.
+    match = re.fullmatch(r"[A-Za-z0-9_.-]+(?:\[[\w.,-]+\])?\s*(?:==|@)\s*(\S+)", spec)
+    if match and _PY_VERSION.fullmatch(match[1]):
+        return None
+    return "Python package needs an exact version (not a range or wildcard)"
+
+
+def _package_reason(
+    args: Sequence[str],
+    check: Callable[[str], str | None],
+    value_flags: set[str],
+    switches: set[str],
+    source_flags: set[str],
+    extra_flags: Collection[str] = (),
+    file_flags: Collection[str] = (),
+) -> str | None:
+    """Consume only known launcher options before the first command token.
+
+    Source flags replace the inferred package (npx -p / uvx --from / pipx
+    --spec); extra flags add requirements (uvx --with). Unknown syntax warns
+    rather than skipping an option value and misidentifying the source.
+    """
+    sources: list[str] = []
+    extras: list[str] = []
+    i = 0
+    command = None
+    while i < len(args):
+        token = args[i]
+        if token == "--":
+            command = args[i + 1] if i + 1 < len(args) else None
+            break
+        if not token.startswith("-"):
+            command = token
+            break
+        flag, equal, value = token.partition("=")
+        if flag in file_flags:
+            return _LOCAL
+        if flag in source_flags or flag in extra_flags or flag in value_flags:
+            if not equal:
+                i += 1
+                if i >= len(args):
+                    return _UNSUPPORTED
+                value = args[i]
+            if not value:
+                return _UNSUPPORTED
+            if flag in source_flags:
+                sources.append(value)
+            elif flag in extra_flags:
+                extras.append(value)
+        elif flag not in switches or equal:
+            return _UNSUPPORTED
+        i += 1
+    if not sources:
+        if command is None:
+            return _UNSUPPORTED
+        sources.append(command)
+    for spec in sources + extras:
+        if reason := check(spec):
+            return reason
+    return None
+
+
+def _docker_reason(args: Sequence[str]) -> str | None:
+    if not args or args[0] not in {"run", "create"}:
+        return _UNSUPPORTED
+
+    def image_reason(image: str) -> str | None:
+        if re.fullmatch(r"[^@\s]+@sha256:[0-9a-fA-F]{64}", image):
+            return None
+        return "container image needs a full sha256 digest; all image tags are mutable"
+
+    return _package_reason(
+        args[1:], image_reason, _DOCKER_VALUES, _DOCKER_SWITCHES, set()
+    )
+
+
+def _local_project_run(cmd: str, args: Sequence[str]) -> bool:
+    """Recognize project-run subcommands without searching server arguments.
+
+    Skip only known global options. Unknown syntax remains unverified, and a
+    value named 'run' must never be mistaken for the actual subcommand.
+    """
+    value_flags = {
+        "uv": {"--directory", "--project", "--config-file", "--cache-dir"},
+        "npm": {"--prefix", "--userconfig", "--cache", "--registry"},
+        "pnpm": {"--dir", "-C"},
+        "yarn": {"--cwd"},
+        "bun": {"--cwd"},
+    }
+    if cmd not in value_flags:
+        return False
+    switches = {"--quiet", "-q", "--verbose", "-v", "--offline"}
+    i = 0
+    while i < len(args):
+        flag, equal, value = args[i].partition("=")
+        if flag in value_flags[cmd]:
+            if not equal:
+                i += 1
+                if i >= len(args):
+                    return False
+                value = args[i]
+            if not value:
+                return False
+        elif flag not in switches or equal:
+            if args[i] != "run":
+                return False
+            if cmd == "uv":
+                # uv run can download scripts or add requirements. Only exempt
+                # a direct local command; do not guess through run options.
+                operand = args[i + 1] if i + 1 < len(args) else ""
+                return (
+                    bool(operand)
+                    and not operand.startswith("-")
+                    and "://" not in operand
+                )
+            return True
+        i += 1
+    return False
+
+
+def unpinned_reason(server: MCPServerConfig) -> str | None:
+    """Return a credential-safe warning, or None for supported pins/non-launchers.
+
+    No subprocesses, filesystem reads, network requests or MCP starts occur.
+    Unsupported syntax for recognized launchers is explicitly unverified.
+    """
+    if server.is_http or not server.command:
+        return None
+    cmd = re.sub(r"\.(exe|cmd|bat)$", "", os.path.basename(server.command).lower())
+    args = server.args
+    if _local_project_run(cmd, args):
+        return None
+    if cmd == "npx":
+        return _package_reason(
+            args, _npm_reason, _NPX_VALUES, _NPX_SWITCHES, {"-p", "--package"}
+        )
+    if cmd == "pnpm" and args[:1] == ["dlx"]:
+        return _package_reason(
+            args[1:], _npm_reason, set(), {"--silent"}, {"--package"}
+        )
+    if cmd == "uvx" or (cmd == "uv" and args[:2] == ["tool", "run"]):
+        return _package_reason(
+            args[2:] if cmd == "uv" else args,
+            _py_reason,
+            _UVX_VALUES,
+            _UVX_SWITCHES,
+            {"--from"},
+            {"--with", "-w"},
+            _UVX_FILES,
+        )
+    if cmd == "pipx" and args[:1] == ["run"]:
+        return _package_reason(
+            args[1:],
+            _py_reason,
+            {"--python", "--index-url"},
+            {"--no-cache", "--verbose", "--quiet"},
+            {"--spec"},
+        )
+    if cmd in {"docker", "podman", "nerdctl"}:
+        return _docker_reason(args)
+    if cmd in {"bunx", "pnpx", "npm", "pnpm", "yarn", "bun", "uv", "pipx"}:
+        return _UNSUPPORTED
+    return None

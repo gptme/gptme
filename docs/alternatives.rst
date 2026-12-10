@@ -4,8 +4,8 @@ Alternatives
 ============
 
 .. meta::
-   :description: Compare gptme with Claude Code, Codex, Cursor, OpenClaw, Hermes Agent, Grok Bot, and other AI coding and personal agents. Open source, self-hosted, model-agnostic, terminal-native.
-   :keywords: Claude Code alternative, OpenClaw alternative, Hermes Agent alternative, Grok Bot alternative, open source coding agent, self-hosted AI agent, persistent AI agent, autonomous agent comparison, gptme vs Claude Code, gptme vs OpenClaw
+   :description: Compare gptme with Claude Code, Codex, OpenCode, Pi, Goose, Cursor, OpenClaw, Hermes Agent, Grok Bot, and other AI coding and personal agents. Open source, self-hosted, model-agnostic, terminal-native.
+   :keywords: Claude Code alternative, OpenCode alternative, Goose alternative, Pi coding agent, OpenClaw alternative, Hermes Agent alternative, Grok Bot alternative, open source coding agent, self-hosted AI agent, persistent AI agent, autonomous agent comparison, gptme vs Claude Code, gptme vs OpenClaw
 
 Looking for an open source Claude Code alternative, or a self-hosted personal
 agent you can leave running? gptme is a model-agnostic, extensible AI assistant
@@ -31,7 +31,7 @@ Research's Hermes Agent ship persistent agents that write their own skills, and
 SpaceXAI's Grok Bot gives each bot its own machine, memory, and routines. gptme's answer to that cohort is the
 substrate — the agent's brain is a git repository you own:
 
-- **Persistent autonomous agents**: gptme powers agents that run thousands of sessions autonomously — writing code, submitting PRs, monitoring CI, and learning from their own mistakes. :doc:`Bob <agents>` has been doing it since 2025, with 5,000+ merged pull requests to show for it.
+- **Persistent autonomous agents**: gptme powers agents that run thousands of sessions autonomously — writing code, submitting PRs, monitoring CI, and learning from their own mistakes. :doc:`Bob <agents>` has been doing it since 2025, with 7,000+ merged public pull requests to show for it.
 - **Cross-harness memory**: ``gptme-util memory`` is one local Markdown memory store, in Claude Code's format, shared between gptme, Claude Code, and Codex sessions. Your context is not trapped in one vendor's tool. See :doc:`memory`.
 - **Git as the brain**: the :doc:`agent template <agents>` puts agent identity, memory, lessons, and workspace in a git repo by default, so everything an agent knows is versioned, auditable, and forkable.
 - **Model-agnostic**: Works with OpenAI, Anthropic, local models, or any OpenAI-compatible API. You're never locked in.
@@ -60,64 +60,71 @@ Coding agents
 Interactive tools you drive from a terminal or an editor.
 
 .. list-table:: Coding agents
-   :widths: 22 9 9 9 9 9 9 9
+   :widths: 20 10 10 10 10 10 10 10 10
    :header-rows: 1
 
    * - Feature
      - gptme
      - Claude Code
      - Codex
+     - OpenCode
+     - Pi
+     - Goose
      - Cursor
-     - Cline
-     - Aider
      - OpenHands
    * - Open source
      - |check|
      - |cross|
      - |check|
+     - |check|
+     - |check|
+     - |check|
      - |cross|
-     - |check|
-     - |check|
      - |check|
    * - Model-agnostic
      - |check|
      - |cross|
      - |partial|
+     - |check|
+     - |check|
+     - |check|
      - |partial|
-     - |check|
-     - |check|
      - |check|
    * - Terminal-native
      - |check|
      - |check|
      - |check|
+     - |check|
+     - |check|
+     - |check|
      - |partial|
-     - |check|
-     - |check|
      - |partial|
    * - Self-hosted
      - |check|
      - |cross|
      - |check|
+     - |check|
+     - |check|
+     - |check|
      - |cross|
-     - |check|
-     - |check|
      - |check|
    * - Plugin/tool system
      - |check|
      - MCP
      - MCP
-     - MCP
-     - MCP
      - |check|
+     - |check|
+     - MCP
+     - MCP
      - |check|
    * - Web UI
      - |check|
      - |check|
      - |check|
-     - |check|
-     - N/A
      - |partial|
+     - |cross|
+     - |partial|
+     - |check|
      - |check|
    * - Autonomous mode
      - |check|
@@ -125,16 +132,23 @@ Interactive tools you drive from a terminal or an editor.
      - |partial|
      - |partial|
      - |partial|
-     - |cross|
+     - |partial|
+     - |partial|
      - |partial|
    * - Price
      - Free
      - $20/mo+
      - Free
+     - Free
+     - Free
+     - Free
      - $20/mo
      - Free
-     - Free
-     - Free
+
+Aider and Cline are covered in :ref:`Projects <alternatives-projects>` below. Aider was the
+reference terminal coding agent in 2024, but its repository has not seen a push since
+May 2026; Cline is primarily an editor extension. OpenCode, Pi and Goose are the
+open source terminal agents people compare against today.
 
 Persistent personal agents
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -244,9 +258,45 @@ Rows that need a definition:
 .. note::
 
    Star counts and pricing move fast in this space; the numbers on this page were
-   last checked 2026-09-23. Ownership moves fast too: Cursor has been a SpaceXAI
+   last checked 2026-12-09. Ownership moves fast too: Cursor has been a SpaceXAI
    (formerly xAI) product since August 2026, and Grok Bot is a joint product of
    the two.
+
+.. _why-not-just-use-claude-code-for-everything:
+
+Why choose gptme?
+-----------------
+
+gptme is a general-purpose agent you can build on, not just a coding interface.
+Use the same agent to edit a codebase, run shell and Python workflows, browse
+the web, and work across projects. Its strengths are control and composability:
+
+- **Choose the model, keep the workflow.** Use Anthropic, OpenAI, Google,
+  OpenRouter, or local models without rebuilding your tools and agent workspace
+  around one provider. Switch models per task or budget.
+- **Own and extend the stack.** gptme is MIT-licensed, with a CLI, server and
+  web UI you can inspect, fork and self-host. Add :doc:`tools` and :doc:`plugins`
+  for your own workflows instead of waiting for a vendor to support them.
+- **Build a durable agent, not just a project chat.** The
+  `gptme-agent-template <https://github.com/gptme/gptme-agent-template>`_
+  provides an opinionated workspace for identity, goals, tasks, journals and
+  lessons, versioned together in Git. Claude Code and other harnesses also
+  support persistent memory; gptme's distinction is this explicit agent
+  structure and the :doc:`agents/autonomous` workflows you can build around it.
+- **Carry knowledge across harnesses.** gptme's :doc:`memory` uses
+  Claude Code-compatible Markdown and layered roots. gptme, Claude Code and
+  Codex can share entries through those roots; which entries load automatically
+  depends on each harness's configuration. Your accumulated knowledge need not
+  stay locked in one tool.
+
+Why not just use Claude Code for everything, or standardize on Codex,
+OpenCode, Pi or an IDE agent? If you want a provider-independent, extensible
+agent whose workspace outlives any one interface, gptme is built for that.
+You can also use those tools alongside it: Bob, gptme's reference agent, runs
+gptme, Claude Code, Codex and Antigravity (agy) sessions against his workspace.
+The agent's identity and working knowledge belong to the workspace, not to
+whichever harness runs the next session.
+
 
 Overview
 --------
@@ -283,6 +333,27 @@ Overview
      - $0.08/hr + tokens
      - VC
      - |cross|
+   * - OpenCode
+     - CLI / Desktop
+     - Coding
+     - Local
+     - Free
+     - VC
+     - |check|
+   * - Pi
+     - CLI
+     - Coding
+     - Local
+     - Free
+     - Earendil
+     - |check|
+   * - Goose
+     - CLI / Desktop
+     - General purpose
+     - Local
+     - Free
+     - Foundation
+     - |check|
    * - Aider
      - CLI
      - Coding
@@ -362,6 +433,8 @@ Overview
      - |check|
 
 
+.. _alternatives-projects:
+
 Projects
 --------
 
@@ -410,10 +483,60 @@ Differences to gptme:
 
 Released February 24, 2025.
 
+OpenCode
+^^^^^^^^
+
+`OpenCode <https://opencode.ai/>`_ is an open source (MIT) terminal coding agent with a polished TUI and a desktop app (beta). With over 230k GitHub stars it is the most-starred open source coding agent.
+
+Key features:
+
+- Model-agnostic: works with most hosted providers and local models
+- Terminal UI with LSP integration, plus a desktop app
+- MCP support and a plugin system
+- Non-interactive ``run`` mode for scripting
+
+Differences to gptme:
+
+- OpenCode is focused on interactive coding sessions; gptme also runs as a persistent autonomous agent whose memory, tasks, and lessons live in a git repository
+- gptme has built-in tools beyond coding (Python REPL, browser, vision, computer use)
+
+Pi
+^^
+
+`Pi <https://github.com/earendil-works/pi>`_ is a minimal, open source (MIT) coding agent CLI built on a reusable agent toolkit (unified LLM API, agent loop, TUI). It deliberately ships a small core and expects you to adapt it with extensions and skills.
+
+Key features:
+
+- Small core with extensions, skills, and prompt templates
+- Model-agnostic via its unified LLM API
+- Print/JSON mode and RPC control for embedding in other tools
+
+Differences to gptme:
+
+- Pi is a toolkit for building your own agent harness; gptme ships a batteries-included tool set and an agent template for persistent agents
+- gptme's autonomous mode, lessons, and cross-harness memory are built in rather than left to extensions
+
+Goose
+^^^^^
+
+`Goose <https://goose-docs.ai/>`_ is an open source (Apache-2.0) extensible agent with a CLI and a native desktop app, originally from Block and now developed under the Agentic AI Foundation.
+
+Key features:
+
+- CLI and desktop app on macOS, Linux, and Windows
+- Extensions through MCP
+- Many model providers, including local models
+- Recipes for repeatable workflows
+
+Differences to gptme:
+
+- Goose centres on the desktop app and MCP extensions; gptme is terminal-first, with built-in tools and an optional web UI
+- gptme's agent template gives agents a persistent git-backed brain (tasks, journal, lessons) across runs
+
 Aider
 ^^^^^
 
-`Aider <https://aider.chat/>`_ is AI pair programming in your terminal, with excellent git integration and strong SWE-Bench performance.
+`Aider <https://aider.chat/>`_ is AI pair programming in your terminal, with excellent git integration and strong SWE-Bench performance. It was the reference open source terminal agent in 2024; development has slowed since (see below), and most comparisons today are against OpenCode, Pi or Goose instead.
 
 Key features:
 
@@ -428,7 +551,7 @@ Differences to gptme:
 - Aider is more git-commit-focused; gptme is more general-purpose
 - gptme has a wider array of tools (shell, Python, browser, vision)
 - gptme supports persistent autonomous operation; Aider is interactive-focused
-- Aider's repository last saw a push in May 2026 (checked 2026-09-23)
+- Aider's repository last saw a push in May 2026 (checked 2026-12-09)
 
 First commit: April 4, 2023.
 

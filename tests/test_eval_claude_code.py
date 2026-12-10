@@ -215,6 +215,7 @@ def test_agent_tools_forwarded() -> None:
             assert cmd[cmd.index(flag) + 1] == "Bash,Read,Glob,Grep"
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(os.name != "posix", reason="The Claude CLI shim uses a shebang")
 @pytest.mark.parametrize(
     "user_context", [False, True], ids=["isolated", "user-context"]

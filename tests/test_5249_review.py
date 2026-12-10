@@ -154,6 +154,7 @@ def test_prepare_unlimited_still_merges_after_ephemeral_pruning():
     assert "one" in prepared[-1].content and "two" in prepared[-1].content
 
 
+@pytest.mark.slow
 def test_automatic_overflow_routes_to_chunked_summarizer(monkeypatch):
     from dataclasses import replace
 

@@ -93,6 +93,7 @@ def live_browser(monkeypatch: pytest.MonkeyPatch) -> Iterator[bt.BrowserThread]:
         set_session_allow_hosts(None)
 
 
+@pytest.mark.slow
 def test_public_direct_navigation_retains_live_auth(
     auth_server: tuple[str, list[tuple[str, str, str]]],
     live_browser: bt.BrowserThread,
@@ -118,6 +119,7 @@ def test_public_direct_navigation_retains_live_auth(
     assert live_browser.execute(state) is None
 
 
+@pytest.mark.slow
 def test_public_navigation_keeps_origin_isolation_and_host_policy(
     auth_server: tuple[str, list[tuple[str, str, str]]],
     live_browser: bt.BrowserThread,
@@ -141,6 +143,7 @@ def test_public_navigation_keeps_origin_isolation_and_host_policy(
     assert "fixture_auth=live" in requests[-1][2]
 
 
+@pytest.mark.slow
 def test_public_restart_drops_unsaved_live_auth(
     auth_server: tuple[str, list[tuple[str, str, str]]],
     live_browser: bt.BrowserThread,
@@ -161,6 +164,7 @@ def test_public_restart_drops_unsaved_live_auth(
         replacement.stop()
 
 
+@pytest.mark.slow
 def test_public_explicit_load_replaces_live_auth(
     auth_server: tuple[str, list[tuple[str, str, str]]],
     live_browser: bt.BrowserThread,
@@ -189,6 +193,7 @@ def test_public_explicit_load_replaces_live_auth(
     assert requests[-1][2] == ""
 
 
+@pytest.mark.slow
 def test_public_navigation_failure_discards_owned_context(
     auth_server: tuple[str, list[tuple[str, str, str]]],
     live_browser: bt.BrowserThread,
@@ -238,6 +243,7 @@ def polling_server() -> Iterator[str]:
         thread.join()
 
 
+@pytest.mark.slow
 def test_read_url_returns_page_that_never_reaches_network_idle(
     polling_server: str,
     live_browser: bt.BrowserThread,
@@ -295,6 +301,7 @@ def stalled_load_server() -> Iterator[str]:
         thread.join()
 
 
+@pytest.mark.slow
 def test_read_url_stops_waiting_for_a_stalled_load_before_worker_timeout(
     stalled_load_server: str,
     live_browser: bt.BrowserThread,
@@ -307,3 +314,75 @@ def test_read_url_stops_waiting_for_a_stalled_load_before_worker_timeout(
     start = time.monotonic()
     pw.read_url(stalled_load_server)
     assert time.monotonic() - start < bt.TIMEOUT
+
+
+@pytest.fixture
+def sse_server() -> Iterator[tuple[str, list[str]]]:
+    """A page that opens an EventSource; the stream is refused unless the
+    request's Accept asks for text/event-stream, like the hosted SSE endpoint."""
+    accepts: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/events":
+                accept = self.headers.get("Accept", "")
+                accepts.append(accept)
+                if "text/event-stream" not in accept:
+                    self.send_response(401)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = b"data: hello\n\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            body = (
+                b"<title>SSE</title><p id='status'>sse-pending</p><script>"
+                b"const es = new EventSource('/events');"
+                b"es.onopen = () => { document.querySelector('#status').textContent = 'sse-open'; es.close(); };"
+                b"es.onerror = () => { document.querySelector('#status').textContent = 'sse-error'; es.close(); };"
+                b"</script>"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", accepts
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+@pytest.mark.slow
+def test_public_open_page_keeps_eventsource_accept(
+    sse_server: tuple[str, list[str]],
+    live_browser: bt.BrowserThread,
+) -> None:
+    """gptme/gptme#5689: open_page() must not override the page's EventSource
+    Accept header, or hosted SSE endpoints answer 401 and the stream never opens."""
+    base, accepts = sse_server
+
+    def wait_for_stream(browser: object) -> None:
+        assert pw._current_page is not None
+        pw._current_page.wait_for_function(
+            "document.querySelector('#status').textContent === 'sse-open'",
+            timeout=15_000,
+        )
+
+    tool.open_page(base + "/app")
+    live_browser.execute(wait_for_stream)
+    assert accepts, "page never requested the SSE endpoint"
+    assert "text/event-stream" in accepts[-1]

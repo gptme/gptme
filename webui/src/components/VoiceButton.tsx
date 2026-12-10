@@ -15,7 +15,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { useApi } from '@/contexts/ApiContext';
 import { serverRegistry$ } from '@/stores/servers';
 import { isCallFor, useVoiceCall } from '@/contexts/VoiceCallContext';
-import type { VoiceState } from '@/hooks/useVoiceSession';
+import { isVoiceCallActive, type VoiceState } from '@/hooks/useVoiceSession';
 import type { VoiceProviderStatus } from '@/types/api';
 
 // While voice is unavailable (e.g. sidecars still starting), check again this often.
@@ -46,6 +46,8 @@ function stateLabel(
   switch (s) {
     case 'connecting':
       return 'Connecting voice call…';
+    case 'reconnecting':
+      return 'Reconnecting voice call… Click to end';
     case 'recording':
       return elsewhere
         ? 'Voice call active in another chat. Click to end'
@@ -102,8 +104,8 @@ export function VoiceButton({ conversationId, serverId, startConversation }: Pro
   const call = useVoiceCall();
   const { state, error, level, stop } = call;
 
-  const isActive = state === 'recording' || state === 'connecting';
-  const isLoading = state === 'connecting';
+  const isActive = isVoiceCallActive(state);
+  const isLoading = state === 'connecting' || state === 'reconnecting';
   const here = isCallFor(call, conversationId, owner);
   // A live call here keeps its stop control even if a status poll says voice
   // is unavailable (e.g. a health check timed out mid-call).

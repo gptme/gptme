@@ -4932,6 +4932,7 @@ class TestBatchJobWaitAll:
         assert results["agent-b"]["status"] == "timeout"
         assert "30s" in results["agent-a"]["result"]
 
+    @pytest.mark.slow
     def test_wait_all_maps_running_result_to_timeout(self):
         """An agent still running when subagent_wait() returns is reported as
         "timeout", not the non-terminal status="running"/result=None.

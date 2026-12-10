@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from gptme.tools.shell_flags import flags_permitted
 from gptme.tools.shell_validation import (
     _find_heredoc_regions,
     _find_quotes,
@@ -227,6 +228,20 @@ class TestFindHeredocRegions:
         assert "git add ." not in body
         assert is_denylisted(cmd)[0] is True
         assert is_allowlisted(cmd) is False
+
+    def test_tab_stripping_applies_to_the_joined_line(self):
+        # Bash strips leading tabs after joining continued lines, so the tab
+        # before ``OF`` stays and the body runs to the later ``EOF``.
+        cmd = "cat <<-EOF\nE\\\n\tOF\ncat <<X\nEOF\ngit add .\nX\n"
+        denied, _, _ = is_denylisted(cmd)
+        assert denied
+        assert not is_allowlisted(cmd)
+
+    @pytest.mark.parametrize("split", ["\tE\\\nOF", "\t\\\n\tEOF"])
+    def test_tab_stripped_split_delimiter_terminates(self, split: str):
+        cmd = f"cat <<-EOF\nbody\n{split}\ngit add .\n"
+        denied, _, _ = is_denylisted(cmd)
+        assert denied
 
     def test_quoted_split_delimiter_stays_body(self):
         # A quoted delimiter makes the body literal: bash does not remove
@@ -957,6 +972,39 @@ class TestSensitiveArgs:
     def test_chained_read_sensitive_file_not_allowlisted(self):
         """`ls /tmp/ && cat /etc/passwd` should NOT be auto-approved (P1)."""
         assert not is_allowlisted("ls /tmp/ && cat /etc/passwd")
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # A forbidden *flag* hidden behind the literal ``#``: bash runs it,
+            # so the splitter must not truncate the line before it. These are
+            # the cases the ``_split_lines`` fix actually changes — reverting
+            # that hunk makes every one of them fail.
+            "sort x\\ # -o payload.sh data.txt",
+            "sort x\\ # --output=payload.sh data.txt",
+            "sort x\\ # --compress-program=sh data.txt",
+            "tree .\\ # -o payload.sh",
+            "find . x\\ # -fprint payload.txt",
+            "rg pat\\ # --pre sh",
+        ],
+    )
+    def test_forbidden_flag_after_escaped_separator_is_not_allowlisted(self, cmd):
+        """Bash starts a comment only at a word start; ``x\\ #`` is one word."""
+        assert not flags_permitted(cmd)
+        assert not is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        ["cat x\\ # ~/.ssh/id_rsa", "cat \\;# /etc/shadow"],
+    )
+    def test_operand_after_escaped_separator_is_not_allowlisted(self, cmd):
+        """End-to-end: the operand is still validated, not dropped as a comment."""
+        assert not is_allowlisted(cmd)
+
+    def test_real_comment_still_ignored(self):
+        assert is_allowlisted("cat notes.txt # ~/.ssh/id_rsa")
+        # A genuine comment may name forbidden flags without forcing a prompt.
+        assert flags_permitted("sort notes.txt # -o payload.sh")
 
     # #3806: relative paths bypass sensitive-path check via cd + semicolon
     def test_cd_ssh_semicolon_cat_not_allowlisted(self):
@@ -1703,6 +1751,26 @@ class TestCommandSubstitution:
     def test_dollar_paren_substitution_not_allowlisted(self):
         """$(...) can synthesize a sensitive path after literal validation."""
         assert not is_allowlisted('cat "$(echo /etc/passwd)"')
+
+    def test_value_reevaluating_expansion_not_allowlisted(self):
+        """A value planted in ``$_`` must not be re-evaluated without a prompt.
+
+        ``${var@P}`` prompt-expands the value and ``${!var}`` / ``$[...]``
+        evaluate it as an array subscript; both perform the command
+        substitution that sat inert inside the earlier single quotes.
+        """
+        assert not is_allowlisted("echo '$(id)' && echo \"${_@P}\"")
+        assert not is_allowlisted("echo 'a[$(id)]' && echo \"${!_}\"")
+        assert not is_allowlisted("echo 'a[$(id)]' && echo $[_]")
+        assert not is_allowlisted("echo 'a[$(id)]' && echo ${a[$_]}")
+        # A backslash-newline after ``$`` is removed before parsing
+        for prefix in ("{_@P}", "[_]", "(id)"):
+            assert not is_allowlisted(f"echo '$(id)' && cat <<EOF\n$\\\n{prefix}\nEOF")
+            assert not is_allowlisted(f'echo "$\\\n{prefix}"')
+        # Plain references and literal or escaped forms still auto-approve
+        assert is_allowlisted("ls ${HOME}")
+        assert is_allowlisted("echo '${_@P}'")
+        assert is_allowlisted(r"echo \${_@P}")
 
     def test_dollar_paren_in_single_quotes_allowlisted(self):
         """$(...) inside single quotes is literal, not command substitution."""

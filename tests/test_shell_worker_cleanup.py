@@ -1,0 +1,202 @@
+"""Fast worker-lifecycle error-path checks, included in PR coverage."""
+
+import re
+import subprocess
+from unittest.mock import MagicMock
+
+import pytest
+
+from gptme.tools import shell as shell_tool
+
+
+@pytest.mark.parametrize(
+    "mode", ["jobs", "empty", "bad-status", "bad-frame", "wait-error"]
+)
+def test_worker_cleanup_reports_jobs_and_errors(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    shell = MagicMock()
+    shell.active_output.return_value = ("live", "live-error")
+    process = MagicMock()
+    job = MagicMock()
+    complete = MagicMock()
+    register = MagicMock(return_value=job)
+    monkeypatch.setattr(shell_tool, "_is_windows", False)
+    monkeypatch.setattr(shell_tool, "PromotedJobProcess", lambda: process)
+    monkeypatch.setattr(shell_tool, "register_background_job", register)
+    monkeypatch.setattr(shell_tool, "complete_background_job", complete)
+
+    def run(command: str, **kwargs: object) -> tuple[int, str, str]:
+        if "builtin jobs -pr" in command:
+            marker = re.search(r"GPTME_JOBS_[0-9a-f]+", command)
+            assert marker is not None
+            pids = "" if mode == "empty" else "123 456"
+            frame = f"{marker[0]}:{pids}:{marker[0]}"
+            return (
+                1 if mode == "bad-status" else 0,
+                "noise" if mode == "bad-frame" else f"prefix\n{frame}\nsuffix",
+                "diagnostic",
+            )
+        if mode == "wait-error":
+            raise OSError("wait failed")
+        if mode.startswith("bad-"):
+            assert command == "builtin wait; (exit 1)"
+        else:
+            assert "builtin wait 123" in command
+            assert "builtin wait 456" in command
+        return 7, "finished", "warning"
+
+    shell.run.side_effect = run
+
+    def thread(*, target: object, args: tuple, **kwargs: object) -> MagicMock:
+        result = MagicMock()
+        result.start.side_effect = lambda: target(*args)  # type: ignore[operator]
+        return result
+
+    monkeypatch.setattr(shell_tool.threading, "Thread", thread)
+    shell_tool._finish_worker_shell(shell)
+    shell.close.assert_called_once_with(process_group=False)
+    if mode == "empty":
+        register.assert_not_called()
+        return
+    shell.detach.assert_called_once()
+    callback = register.call_args.kwargs["output_callback"]
+    stdout, stderr = callback()
+    assert "live" in stdout
+    assert "diagnostic" in stderr
+    process.finish.assert_called_once_with(
+        -1 if mode in {"bad-status", "bad-frame", "wait-error"} else 7
+    )
+    complete.assert_called_once()
+    assert job._close_callback is None
+    if mode == "wait-error":
+        assert "wait failed" in complete.call_args.args[2]
+    elif mode.startswith("bad-"):
+        assert "enumeration failed" in complete.call_args.args[2]
+    else:
+        assert "prefix" in complete.call_args.args[1]
+        assert "finished" in complete.call_args.args[1]
+
+
+def test_shell_only_termination_escalates_without_killing_descendants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shell = shell_tool.ShellSession.__new__(shell_tool.ShellSession)
+    shell.process = MagicMock()
+    shell.process.wait.side_effect = [subprocess.TimeoutExpired("bash", 0.2), 0]
+    monkeypatch.setattr(shell_tool, "_is_windows", False)
+    killpg = MagicMock()
+    monkeypatch.setattr(shell_tool.os, "killpg", killpg)
+    shell._terminate_process(process_group=False)
+    shell.process.terminate.assert_called_once()
+    shell.process.kill.assert_called_once()
+    killpg.assert_not_called()
+
+
+def test_shell_only_cleanup_drains_binary_descendant_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shell = shell_tool.ShellSession.__new__(shell_tool.ShellSession)
+    shell.process = MagicMock()
+    terminate = MagicMock()
+    monkeypatch.setattr(shell, "_terminate_process", terminate)
+    monkeypatch.setattr(shell_tool, "_is_windows", False)
+    read = MagicMock(side_effect=[b"\xff" * 1024, b"", b"\xfe", b""])
+    monkeypatch.setattr(shell_tool.os, "read", read)
+
+    def thread(*, target: object, args: tuple, **kwargs: object) -> MagicMock:
+        result = MagicMock()
+        result.start.side_effect = lambda: target(*args)  # type: ignore[operator]
+        return result
+
+    monkeypatch.setattr(shell_tool.threading, "Thread", thread)
+    shell._close_process(process_group=False)
+    terminate.assert_called_once_with(process_group=False)
+    shell.process.stdin.close.assert_called_once()
+    shell.process.stdout.close.assert_called_once()
+    shell.process.stderr.close.assert_called_once()
+    assert read.call_count == 4
+
+
+def test_session_end_closes_registered_worker_shell(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextvars
+
+    from gptme.hooks import current_conversation_id
+    from gptme.tools.shell import (
+        _worker_shells,
+        close_conversation_shell,
+        get_shell,
+        independent_shell_context,
+    )
+    from gptme.util.workspace import start_workspace_context
+
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+    conversation = "worker-shell-cleanup"
+
+    def run() -> None:
+        with independent_shell_context():
+            current_conversation_id.set(conversation)
+            start_workspace_context(tmp_path, tmp_path)
+            shell = get_shell()
+            assert shell in _worker_shells[conversation]
+            close_conversation_shell(conversation)
+            assert shell._closed
+
+    contextvars.Context().run(run)
+
+
+def test_interrupt_fallback_unregisters_closed_worker_shell(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl+C with a worker stuck past both join windows must not leave the
+    closed shell in the SESSION_END registry (gptme/gptme#5845)."""
+    import contextvars
+    import threading
+
+    from gptme.hooks import current_conversation_id
+    from gptme.tools.shell import (
+        _worker_shells,
+        execute_shell_impl,
+        get_shell,
+        independent_shell_context,
+    )
+    from gptme.util.workspace import start_workspace_context
+
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "5")
+    # Keep the command (and so the worker) alive through both join windows.
+    monkeypatch.setattr(shell_tool, "_kill_descendants", lambda pid: None)
+    monkeypatch.setattr(shell_tool, "_terminate_interrupted_shell", lambda s: None)
+    conversation = "worker-shell-interrupt-fallback"
+    real_join = threading.Thread.join
+    interrupted = {"done": False}
+
+    def join(self: threading.Thread, timeout: float | None = None) -> None:
+        if threading.current_thread() is threading.main_thread() and timeout:
+            if not interrupted["done"]:
+                interrupted["done"] = True
+                raise KeyboardInterrupt
+            timeout = min(timeout, 0.05)
+        return real_join(self, timeout)
+
+    monkeypatch.setattr(threading.Thread, "join", join)
+
+    def run() -> None:
+        with independent_shell_context():
+            current_conversation_id.set(conversation)
+            start_workspace_context(tmp_path, tmp_path)
+            shell = get_shell()
+            assert shell in _worker_shells[conversation]
+            with pytest.raises(KeyboardInterrupt):
+                list(execute_shell_impl("sleep 30", logdir=None, timeout=60))
+            assert shell._closed
+            assert shell not in _worker_shells.get(conversation, set())
+
+    try:
+        contextvars.Context().run(run)
+    finally:
+        _worker_shells.pop(conversation, None)

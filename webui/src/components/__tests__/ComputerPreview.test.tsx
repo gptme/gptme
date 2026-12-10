@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { buildVncUrl, ComputerPreview } from '../ComputerPreview';
 
@@ -6,8 +6,24 @@ import { buildVncUrl, ComputerPreview } from '../ComputerPreview';
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
     api: { authHeader: null },
-    connectionConfig: { baseUrl: 'http://127.0.0.1:5700' },
+    connectionConfig: { baseUrl: mockBaseUrl, authToken: 'test-sidecar-token' },
   }),
+}));
+
+const mockInvokeTauri = jest.fn();
+let mockManagesLocalServer = false;
+let mockBaseUrl = 'http://127.0.0.1:5700';
+jest.mock('@/hooks/useTauriServerStatus', () => ({
+  useTauriServerStatus: () => ({
+    serverStatus: {
+      manages_local_server: mockManagesLocalServer,
+      port: 5700,
+      auth_token: 'test-sidecar-token',
+    },
+  }),
+}));
+jest.mock('@/utils/tauri', () => ({
+  invokeTauri: (...args: unknown[]) => mockInvokeTauri(...args),
 }));
 
 // jsdom doesn't implement URL.createObjectURL — stub it
@@ -50,6 +66,8 @@ function mockFetch(screenshotStatus: 200 | 503 = 200, backendAvailable = true) {
 describe('ComputerPreview', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockManagesLocalServer = false;
+    mockBaseUrl = 'http://127.0.0.1:5700';
   });
 
   it('shows loading state on mount', () => {
@@ -81,6 +99,98 @@ describe('ComputerPreview', () => {
       expect(screen.getByText('xdotool')).toBeInTheDocument();
       expect(screen.getByText('scrot')).toBeInTheDocument();
     });
+  });
+
+  it('shows installed tools separately, requests permission on click, and captures without Accessibility', async () => {
+    const user = userEvent.setup();
+    mockManagesLocalServer = true;
+    const permissions = {
+      screen_recording: 'denied',
+      accessibility: 'denied',
+      app: 'gptme',
+    };
+    mockInvokeTauri.mockImplementation(async () => {
+      permissions.screen_recording = 'allowed';
+    });
+    const fetch = jest.fn().mockImplementation(async (url: string) => {
+      if (url.endsWith('/status')) {
+        return {
+          ok: true,
+          json: async () => ({
+            system: 'Darwin',
+            screenshot_available: permissions.screen_recording === 'allowed',
+            display: null,
+            backends: { screencapture: true, osascript: true },
+            macos_permissions: { ...permissions },
+          }),
+        };
+      }
+      return { ok: true, blob: async () => new Blob(['png']) };
+    });
+    global.fetch = fetch;
+    render(<ComputerPreview />);
+
+    expect(await screen.findByText('Installed tools')).toBeInTheDocument();
+    expect(screen.getByText('screencapture')).toBeInTheDocument();
+    expect(screen.getAllByText('Permission needed')).toHaveLength(2);
+    expect(screen.getByText(/relevant permission for gptme/i)).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: /start live preview/i })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Request Screen Recording' }));
+    expect(mockInvokeTauri).toHaveBeenCalledWith('request_computer_permission', {
+      permission: 'screen_recording',
+    });
+    const start = await screen.findByRole('button', { name: /start live preview/i });
+    expect(screen.getAllByText('Permission needed')).toHaveLength(1);
+    expect(fetch.mock.calls.some(([url]) => url.includes('/screenshot'))).toBe(false);
+    await user.click(start);
+    expect(await screen.findByRole('img', { name: /desktop screenshot/i })).toBeInTheDocument();
+
+    permissions.screen_recording = 'denied';
+    fireEvent.focus(window);
+    expect(await screen.findByText(/enable screen recording to start/i)).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: /desktop screenshot/i })).toBeNull();
+  });
+
+  it.each([
+    ['browser', false, 'http://127.0.0.1:5700'],
+    ['remote connection in the desktop app', true, 'https://remote.example'],
+  ])('only offers permission checks for a %s', async (_description, managed, baseUrl) => {
+    mockManagesLocalServer = managed;
+    mockBaseUrl = baseUrl;
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        system: 'Darwin',
+        screenshot_available: false,
+        display: null,
+        backends: { screencapture: true },
+        macos_permissions: { screen_recording: 'denied', accessibility: 'denied', app: 'gptme' },
+      }),
+    });
+    render(<ComputerPreview />);
+    expect(await screen.findByRole('button', { name: 'Check permissions' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: /request screen recording/i })).toBeNull();
+    expect(mockInvokeTauri).not.toHaveBeenCalled();
+  });
+
+  it('requires an explicit start with an older macOS server that cannot check permission', async () => {
+    const fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        system: 'Darwin',
+        screenshot_available: true,
+        display: null,
+        backends: { screencapture: true },
+      }),
+    });
+    global.fetch = fetch;
+    render(<ComputerPreview />);
+
+    expect(await screen.findByRole('button', { name: /start live preview/i })).toBeInTheDocument();
+    expect(screen.getAllByText('Unknown')).toHaveLength(2);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('switches to VNC iframe when VNC button is clicked', async () => {

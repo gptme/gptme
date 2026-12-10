@@ -58,7 +58,9 @@ export function VoiceCallProvider({ children }: { children: ReactNode }) {
         const ticket = await client.createVoiceSession(id, chosenProvider);
         if (callGenRef.current !== gen) throw new Error('voice call superseded');
         setProvider(ticket.provider);
-        return client.voiceWebSocketUrl(ticket);
+        const url = await client.voiceWebSocketUrl(ticket, id);
+        if (callGenRef.current !== gen) throw new Error('voice call superseded');
+        return url;
       });
     },
     [startSession]

@@ -51,6 +51,8 @@ jobs:
       api-related: ${{ steps.filter.outputs.api-related }}
       # Dependency or interpreter setup changed (gates the Python 3.15 job on PRs)
       deps: ${{ steps.filter.outputs.deps }}
+      # Server/shell code changed (runs their slow tests on the PR itself)
+      server-shell: ${{ steps.filter.outputs.server-shell }}
     steps:
     - uses: actions/checkout@v7
       if: github.event_name == 'pull_request'
@@ -94,6 +96,13 @@ jobs:
             - 'pyproject.toml'
             - 'Makefile'
             - '.github/workflows/test.yml'
+          # Slow server/shell tests otherwise first run in the merge queue
+          # (gptme/gptme#5837: #5785 broke three there).
+          server-shell:
+            - 'gptme/server/**'
+            - 'gptme/tools/shell.py'
+            - 'tests/test_server*.py'
+            - 'tests/test_shell*.py'
 
   # Core tests: no API keys needed, runs all tests except requires_api/eval
   # Also includes slow tests (browser, MCP, integration, etc.) since they don't need API
@@ -124,7 +133,8 @@ jobs:
       run: |
         # Unused here, and its intermittent 403s fail `apt-get update`.
         grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f
-        sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb xdotool scrot xterm fluxbox imagemagick
+        # zsh/fish: the real-shell completion tests skip without them (gptme/gptme#5118).
+        sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb xdotool scrot xterm fluxbox imagemagick zsh fish
 
     - name: Set up Xvfb
       run: |
@@ -145,14 +155,29 @@ jobs:
       run: uv run playwright install chromium
 
     # Slow tests (browser, MCP, integration) run in the merge queue, nightly and
-    # on dispatch, not on PRs. Measured 2026-11-29 they add ~0.2 min to this job.
+    # on dispatch, not on PRs. Tests are marked slow when their median here is
+    # >=1s; gptme/gptme#5622 marked 448 that cost ~12 min of PR wall time.
     - name: Run tests (without API keys; slow tests outside PRs)
       env:
         TERM: xterm
         MODEL: local/test
         # Neither runner's integration cases may silently skip in this job.
         GPTME_TEST_REQUIRE_PRECOMMIT_RUNNERS: '1'
+        # Warn-only: list unmarked tests over 2s so new ones get marked slow.
+        GPTME_UNMARKED_SLOW_SECONDS: '2'
       run: make test ${{ github.event_name != 'pull_request' && 'SLOW=true' || '' }}
+
+    # PRs skip slow tests above; run the server/shell ones when those paths
+    # change so a break shows up on the PR, not in the merge queue.
+    - name: Run slow server/shell tests (PRs touching them)
+      if: github.event_name == 'pull_request' && needs.changes.outputs.server-shell == 'true'
+      env:
+        TERM: xterm
+        MODEL: local/test
+      run: >-
+        uv run pytest tests/test_server*.py tests/test_shell*.py
+        -v --no-cov -n 4 -m "slow and not eval and not perf"
+        --timeout 60 --retries 2 --retry-delay 5
 
     - name: Run performance tests serially
       env:
@@ -191,7 +216,8 @@ jobs:
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true')
     name: Test without API keys or extras
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Nightly/dispatch also run the slow-marked tests; PRs keep the fast budget.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 30 }}
     env:
       RELEASE: false
       OPENAI_API_KEY: ''
@@ -206,7 +232,8 @@ jobs:
       run: |
         # Unused here, and its intermittent 403s fail `apt-get update`.
         grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f
-        sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb
+        # zsh/fish: the real-shell completion tests skip without them (gptme/gptme#5118).
+        sudo apt-get update && sudo apt-get install -y universal-ctags pandoc tmux x11-xserver-utils xvfb zsh fish
 
     - name: Set up Xvfb
       run: |
@@ -223,11 +250,13 @@ jobs:
     # Python 3.11 spins under coverage after SetAsyncExc(..., NULL), even
     # when clearing an empty slot. Keep every behavior test; collect coverage
     # in the Python 3.12 full-install job instead.
-    - name: Run tests (no extras, fast only)
+    # Slow-marked tests are skipped on PRs and in the merge queue, so the nightly
+    # and dispatch runs are where 3.11/no-extras exercises them (SLOW=true).
+    - name: Run tests (no extras; slow tests on schedule and dispatch)
       env:
         TERM: xterm
         MODEL: local/test
-      run: make test NO_COVERAGE=1
+      run: make test NO_COVERAGE=1 ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'SLOW=true' || '' }}
 
     - name: Upload test results to Codecov
       if: ${{ !cancelled() }}
@@ -248,7 +277,8 @@ jobs:
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.deps == 'true')
     name: Test on Python 3.15 without API keys or extras
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Nightly/dispatch also run the slow-marked tests; PRs keep the fast budget.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 30 }}
     env:
       RELEASE: false
       OPENAI_API_KEY: ''
@@ -277,11 +307,13 @@ jobs:
     - name: Install dependencies (no extras)
       run: uv sync --frozen
 
-    - name: Run tests (no extras, fast only)
+    # Slow-marked tests are skipped on PRs, so the nightly and dispatch runs are
+    # where 3.15/no-extras exercises them (SLOW=true).
+    - name: Run tests (no extras; slow tests on schedule and dispatch)
       env:
         TERM: xterm
         MODEL: local/test
-      run: make test
+      run: make test ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'SLOW=true' || '' }}
 
   # Windows smoke tests: a narrow, no-API slice covering the areas that actually
   # bit users (filesystem paths, config loading, CLI entrypoints). Deliberately

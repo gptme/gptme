@@ -2,17 +2,21 @@
 Common types and utilities for the gptme server API.
 """
 
+import logging
 import os
-import re
 from pathlib import Path
 from typing import Literal, TypedDict
 
 import flask
 from typing_extensions import NotRequired
 
+from ..config import ChatConfig, Config, get_project_config, load_user_config
+from ..config.models import MCP_SECRET_KEY_RE
 from ..message import Message
 from ..util.conversation_ids import conversation_id_error
 from ..util.uri import URI, is_uri
+
+logger = logging.getLogger(__name__)
 
 _MAX_ID_LENGTH = 255  # Linux NAME_MAX: 255 UTF-8 bytes for a single path component
 _BRANCH_SUFFIX_LEN = len(
@@ -24,7 +28,7 @@ _BRANCH_SUFFIX_LEN = len(
 _REDACT_SENTINEL = "***"
 
 # env/header keys whose values are secrets in MCP server configs.
-_MCP_SECRET_KEY_RE = re.compile(r"(?i)(api[_-]?key|secret|password|token|auth)")
+_MCP_SECRET_KEY_RE = MCP_SECRET_KEY_RE
 
 
 def _redact_mcp_secret_values(values: dict) -> dict:
@@ -38,9 +42,9 @@ def _redact_mcp_secret_values(values: dict) -> dict:
 def _redact_conversation_config(config: dict) -> dict:
     """Redact secret MCP env/header values in a ``ChatConfig.to_dict()`` result.
 
-    New conversations snapshot the user/project ``[mcp]`` servers into their
-    config, so without this the conversation config endpoints and
-    ``config_changed`` events would return the secrets that
+    Conversation config may still hold an explicit or leftover ``[mcp]``
+    block. Without this, the conversation config endpoints and
+    ``config_changed`` events would return secrets that
     ``GET /api/v2/user/config/mcp`` masks.
     """
     mcp = config.get("mcp")
@@ -51,6 +55,49 @@ def _redact_conversation_config(config: dict) -> dict:
             for field_name in ("env", "headers"):
                 if isinstance(srv.get(field_name), dict):
                     srv[field_name] = _redact_mcp_secret_values(srv[field_name])
+    return config
+
+
+def _inherited_mcp(workspace: Path | None) -> dict | None:
+    """Effective user/project MCP state for a conversation without its own.
+
+    Only names and switches are returned: clients show this read-only, so no
+    command, env or header value needs to leave the server. ``None`` means the
+    config could not be read; that must not fail a conversation config request.
+    """
+    try:
+        mcp = Config(user=load_user_config(), project=get_project_config(workspace)).mcp
+    except (OSError, ValueError) as error:
+        logger.warning("Could not load inherited MCP config: %s", error)
+        return None
+    return {
+        "enabled": mcp.enabled,
+        "auto_start": mcp.auto_start,
+        "servers": [{"name": srv.name, "enabled": srv.enabled} for srv in mcp.servers],
+    }
+
+
+def _conversation_config_response(
+    chat_config: ChatConfig, conversation_id: str | None = None
+) -> dict:
+    """Serialize a conversation config for API responses and events.
+
+    Secrets are redacted. A conversation without a stored ``[mcp]`` follows the
+    user/project config, so ``inherited_mcp`` reports what that resolves to.
+    """
+    config = _redact_conversation_config(chat_config.to_dict())
+    if conversation_id is None and chat_config._logdir is not None:
+        conversation_id = Path(chat_config._logdir).name
+    if conversation_id is not None and isinstance(config.get("chat"), dict):
+        # Recovery configs deliberately lack _logdir to prevent destructive
+        # saves. The grant must still be visible, including the Ask again UI.
+        from .approval_policy import saved_approval_policy  # fmt: skip
+
+        config["chat"]["approval_policy"] = saved_approval_policy(conversation_id)
+    if chat_config.mcp is None:
+        inherited = _inherited_mcp(chat_config.workspace)
+        if inherited is not None:
+            config["inherited_mcp"] = inherited
     return config
 
 
@@ -95,14 +142,19 @@ def _tools_unset(tools: list[str] | None) -> bool:
 def _default_conversation_tools() -> list[str]:
     """Tool names a new conversation gets when the client doesn't pick any.
 
-    Honors the server's ``--tools`` allowlist (``SERVER_TOOL_ALLOWLIST``);
-    without one, every available non-MCP tool. File-path entries from the
+    Honors the server's ``--tools`` selection, including MCP tools named
+    individually (not through presets/globs/hints); without one, every available
+    non-MCP tool. File-path entries from the
     allowlist are kept verbatim (get_toolchain() skips them).
     """
     from ..tools import get_toolchain
 
     allowlist = _server_tool_allowlist()
-    names = [t.name for t in get_toolchain(allowlist, strict=False) if not t.is_mcp]
+    names = [
+        t.name
+        for t in get_toolchain(allowlist, strict=False)
+        if not t.is_mcp or (allowlist is not None and t.name in allowlist)
+    ]
     if allowlist:
         names += [a for a in allowlist if _is_tool_file_entry(a) and a not in names]
     return names
@@ -286,6 +338,7 @@ class ConnectedEvent(BaseEvent):
     generating: NotRequired[bool]
     latest_user_timestamp: NotRequired[str | None]
     pending_tools: NotRequired[list]
+    executing_tools: NotRequired[list[str]]
     pending_elicitations: NotRequired[list["ElicitPendingEvent"]]
 
 
@@ -294,6 +347,7 @@ class ToolStateEvent(BaseEvent):
 
     generating: bool
     pending_tools: list
+    executing_tools: NotRequired[list[str]]
 
 
 class PingEvent(BaseEvent):

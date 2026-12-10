@@ -204,6 +204,63 @@ def test_nonstreaming_transport_retry_and_active_budget(monkeypatch):
     assert budgets[0] is budgets[1] and budgets[0].attempts == 2
 
 
+@pytest.mark.parametrize("entrypoint", ["reply", "adapter"])
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+@pytest.mark.parametrize(
+    ("body", "expected_sends"),
+    [
+        pytest.param({"code": "insufficient_quota"}, 1, id="quota-code"),
+        pytest.param({"type": "insufficient_quota"}, 1, id="quota-type"),
+        pytest.param(
+            {"error": {"code": "insufficient_quota"}}, 1, id="nested-quota-code"
+        ),
+        pytest.param(
+            {"error": {"type": "insufficient_quota"}}, 1, id="nested-quota-type"
+        ),
+        pytest.param({"code": "rate_limit_exceeded"}, 3, id="rate-limit"),
+        pytest.param("rate limit without a structured body", 3, id="unstructured"),
+    ],
+)
+def test_openai_429_retries_only_transient_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    entrypoint: str,
+    stream: bool,
+    body: dict[str, object] | str,
+    expected_sends: int,
+) -> None:
+    from openai import OpenAI, RateLimitError
+
+    from gptme.llm import llm_openai
+
+    sent: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(429, json={"error": body})
+
+    monkeypatch.setattr(llm_openai, "get_max_retries", lambda: 3)
+    monkeypatch.setattr(llm_openai, "backoff_wait", lambda *args: False)
+    messages = [Message("user", "hi")]
+    transport = httpx.MockTransport(respond)
+    with OpenAI(
+        api_key="offline",
+        base_url="https://offline.invalid/v1",
+        max_retries=0,
+        http_client=httpx.Client(transport=transport),
+    ) as client:
+        monkeypatch.setitem(llm_openai.clients, "openai", client)
+        with pytest.raises(RateLimitError) as caught:
+            if entrypoint == "reply":
+                llm.reply(messages, MODEL, stream=stream)
+            elif stream:
+                list(llm_openai.stream(messages, MODEL, None))
+            else:
+                llm_openai.chat(messages, MODEL, None)
+
+    assert caught.value.body == body
+    assert len(sent) == expected_sends
+
+
 @pytest.mark.parametrize("status", [400, 401, 403, 404, 408, 409, 429, 500, 503])
 @pytest.mark.parametrize("sdk", ["openai", "anthropic"])
 def test_sdk_status_classification(status, sdk):
@@ -410,6 +467,29 @@ def test_send_deadline_and_remaining(monkeypatch):
         recovery.recover_generation(generate)
     assert recovery.recovery_remaining_seconds() is None
     recovery.reserve_recovery_request()  # no-op outside generation scope
+
+
+def test_independent_scope_deadline_capped_by_enclosing_request(monkeypatch):
+    """An auxiliary reply must not outlive the main request's deadline."""
+    now = 1000.0
+    monkeypatch.setattr(recovery.time, "monotonic", lambda: now)
+
+    with recovery.recovery_scope() as main:
+        main.deadline = now + 5
+        with recovery.independent_recovery_scope():
+            assert recovery.get_recovery_budget() is None
+            with recovery.recovery_scope() as aux:
+                assert aux is not main
+                assert aux.deadline == main.deadline
+                assert recovery.recovery_remaining_seconds() == 5
+            # The cap is dropped again once the independent scope exits.
+        assert recovery.get_recovery_budget() is main
+
+    # Outside any request the auxiliary scope keeps its full default allowance.
+    with recovery.independent_recovery_scope(), recovery.recovery_scope() as solo:
+        assert solo.deadline == now + recovery.DEFAULT_RECOVERY_SECONDS
+    with recovery.recovery_scope() as later:
+        assert later.deadline == now + recovery.DEFAULT_RECOVERY_SECONDS
 
 
 def test_shared_scope_retries_and_does_not_reset_allowance(monkeypatch):

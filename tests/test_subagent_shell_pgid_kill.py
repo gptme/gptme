@@ -51,6 +51,7 @@ def _wait_dead(pid: int, timeout: float = 5.0) -> bool:
     return False
 
 
+@pytest.mark.slow
 def test_sigkill_escalation_kills_recorded_shell_and_detached_child(tmp_path: Path):
     pgid_file = tmp_path / "shell-pgids"
     pid_file = tmp_path / "detached.pid"
@@ -112,6 +113,7 @@ def test_kill_recorded_groups_reaches_group_with_dead_leader(tmp_path: Path):
     assert _wait_dead(detached), "group with a dead leader survived the kill"
 
 
+@pytest.mark.slow
 def test_kill_recorded_groups_skips_when_start_cannot_be_verified(tmp_path: Path):
     pgid_file = tmp_path / "shell-pgids"
     # macOS has no procfs: neither the recorded entry nor the CLI carries a

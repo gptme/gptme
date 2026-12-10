@@ -604,3 +604,17 @@ def test_detail_false_long_user_message_keeps_previous_model(logs_dir):
     fast, full = _fast_and_full(logs_dir, "long-user-previous-model", messages)
     assert fast.last_message_preview == full.last_message_preview
     assert fast.model == full.model == "synthetic/previous-model"
+
+
+def test_unknown_chat_config_key_does_not_hide_other_conversations(logs_dir):
+    """An unknown saved key does not hide listings or discard valid fields."""
+    messages: list[dict[str, object]] = [{"role": "user", "content": "hi"}]
+    _make_conversation(logs_dir, "good", messages)
+    bad = _make_conversation(logs_dir, "bad", messages)
+    config = '[chat]\nname = "Bad"\nfuture_key = 1\n'
+    (bad / "config.toml").write_text(config)
+
+    found = {conv.id: conv for conv in list_conversations()}
+    assert set(found) == {"good", "bad"}
+    assert found["bad"].name == "Bad"
+    assert (bad / "config.toml").read_text() == config

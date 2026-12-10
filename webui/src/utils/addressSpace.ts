@@ -4,7 +4,11 @@
 // in isolation — unlike connectionConfig.ts, which jest cannot import.
 
 // Matches loopback and RFC1918 private (local-network) hostnames.
-const LOOPBACK_ADDRESS_PATTERN = /^(localhost|127\..*|(?:\[)?::1(?:\])?)$/i;
+// `*.localhost` is loopback by definition (RFC 6761). It matters because the
+// Windows desktop app serves the UI from http://tauri.localhost: treating that
+// origin as public made a not-yet-started local server look like a Private
+// Network Access block, which stops auto-connect on the first probe.
+const LOOPBACK_ADDRESS_PATTERN = /^((?:[^.]+\.)*localhost|127\..*|(?:\[)?::1(?:\])?)$/i;
 const PRIVATE_ADDRESS_PATTERN = /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/i;
 
 function getTargetAddressSpace(url: string): 'loopback' | 'local' | null {

@@ -3,6 +3,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { useApi } from '@/contexts/ApiContext';
+import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
+import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { groupByDate, getRelativeTimeString } from '@/utils/time';
 import { demoConversations } from '@/democonversations';
@@ -66,6 +68,10 @@ function writeSortPreference(value: SortBy): void {
 
 const SHOW_EXTERNAL_KEY = 'gptme:show-external-sessions';
 
+// The end-of-list message only helps when the list was long enough to paginate
+// (first page is 50). Short lists and filtered views are trivially "all there is".
+const END_MESSAGE_MIN_CONVERSATIONS = 50;
+
 function readShowExternal(): boolean {
   try {
     return localStorage.getItem(SHOW_EXTERNAL_KEY) === 'true';
@@ -123,9 +129,10 @@ export const ConversationList: FC<Props> = ({
   onSearchOpenChange,
   searchInputRef,
 }) => {
-  const { api, getClient, isConnected$ } = useApi();
+  const { api, getClient, isConnected$, connectionConfig } = useApi();
   const isConnected = use$(isConnected$);
   const connectionStatus = useConnectionStatus();
+  const { hideLocalConnectionHelp } = useEmbeddedContext();
   const queryClient = useQueryClient();
 
   const { toggleStar } = useConversationMetadata();
@@ -690,6 +697,7 @@ export const ConversationList: FC<Props> = ({
       {!isLoading &&
         !isError &&
         connectionStatus === 'disconnected' &&
+        !(hideLocalConnectionHelp && isDefaultLocalServerUrl(connectionConfig.baseUrl)) &&
         conversations.length === 0 && (
           <div className="px-2 py-2 text-sm text-muted-foreground">
             Not connected to API. Pick a server from the selector in the top bar to load
@@ -841,11 +849,14 @@ export const ConversationList: FC<Props> = ({
       {useInfiniteScroll && <div ref={loadMoreSentinelRef} style={{ height: '1px' }} />}
 
       {/* End message */}
-      {!hasFilter && !hasNextPage && realConversations.length > 0 && (
-        <div className="py-4 text-center text-sm text-muted-foreground">
-          You've reached the end of your conversations.
-        </div>
-      )}
+      {!hasFilter &&
+        !showStarredOnly &&
+        !hasNextPage &&
+        realConversations.length > END_MESSAGE_MIN_CONVERSATIONS && (
+          <div className="py-4 text-center text-sm text-muted-foreground">
+            You've reached the end of your conversations.
+          </div>
+        )}
 
       {/* Demo conversations pinned at bottom */}
       {!isLoading && !isError && filteredDemos.length > 0 && (

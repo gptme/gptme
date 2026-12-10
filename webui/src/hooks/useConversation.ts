@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApi } from '@/contexts/ApiContext';
 import { useToast } from '@/components/ui/use-toast';
 import type { Message, StreamingMessage } from '@/types/conversation';
-import type { ElicitationResponse } from '@/utils/api';
+import { conversationTurnActions, ownDeliveredSteer } from '@/utils/conversationTurnActions';
 import type { ChatOptions } from '@/components/ChatInput';
 import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversations';
 import { isDemoMode } from '@/utils/connectionConfig';
@@ -14,10 +14,13 @@ import {
   updateConversation,
   updateConversationData,
   setGenerating,
+  removePendingSteer,
   setConnected,
   setConnectionStatus,
   setPendingTool,
-  setElicitationSubmitting,
+  setAnnouncedTools,
+  dropAnnouncedTool,
+  showNextApproval,
   setPendingElicitation,
   setExecutingTool,
   setToolOutput,
@@ -49,6 +52,8 @@ import {
   sameLogMessage,
 } from '@/utils/api';
 import { toastStepStartError } from '@/utils/stepErrorHandling';
+import * as hostAnalytics from '@/lib/hostAnalytics';
+import { reconcileExecutingTool, toAnnouncedTool } from '@/lib/toolSnapshots';
 
 const MAX_CONNECTED_CONVERSATIONS = 3;
 
@@ -68,6 +73,12 @@ export function useConversation(conversationId: string, serverId?: string) {
   const topP = use$(() => conversation$?.topP.get());
 
   const messageJustCompleted = useRef(false);
+  // Replace a possibly stale card only without executing IDs or successful replay.
+  // Authoritative snapshots reconcile exactly instead.
+  const reconcileExecutionRef = useRef(false);
+  // Auto-confirmed siblings that started while another tool held the single
+  // execution slot. Their completion still updates the completion badge.
+  const runningSiblingsRef = useRef(new Map<string, string>());
   // Timer ID for the generation_complete 100ms fallback; cleared by step_complete
   const generationCompleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Last completed message content; used by onStepComplete for chime/TTS/notification
@@ -281,11 +292,15 @@ export function useConversation(conversationId: string, serverId?: string) {
             const data = await api.getConversation(conversationId, { limit: 50 });
             if (cancelled) return;
 
+            // Paint history as soon as it arrives; optional model/config loading
+            // must not add another network round trip to the visible transcript.
+            updateConversationData(conversationId, data);
+            updateConversation(conversationId, { loadError: null });
+
             // Also load the chat config
             try {
               const chatConfig = await api.getChatConfig(conversationId);
               if (cancelled) return;
-              updateConversationData(conversationId, data);
               updateConversation(conversationId, { chatConfig, loadError: null });
             } catch (error) {
               if (cancelled) return;
@@ -293,10 +308,9 @@ export function useConversation(conversationId: string, serverId?: string) {
                 `[useConversation] Failed to load chat config for ${conversationId}:`,
                 error
               );
-              // Still update with conversation data even if config fails.
+              // History is already visible even if config fails.
               // Set chatConfig: null (not undefined) so the model selector skeleton
               // clears — null means "fetch attempted, no config", not "still loading".
-              updateConversationData(conversationId, data);
               updateConversation(conversationId, { chatConfig: null, loadError: null });
             }
           } catch (error) {
@@ -444,6 +458,8 @@ export function useConversation(conversationId: string, serverId?: string) {
                 return;
               }
               setGenerating(conversationId, true);
+              // The server generates only once a turn's tools are settled.
+              setAnnouncedTools(conversationId, []);
               setExecutingTool(conversationId, null, null); // Clear executing tool when starting new generation
               messageJustCompleted.current = false;
 
@@ -528,7 +544,17 @@ export function useConversation(conversationId: string, serverId?: string) {
             onStepComplete: () => {
               // A step can end at a manual-confirmation pause. The next model
               // call belongs to the same prompt and starts without stepForPrompt.
-              if (!conversation$?.pendingTool.peek() && !conversation$?.executingTool.peek()) {
+              // A delayed completion of the original step is not a Stop
+              // acknowledgment. Keep failed-Stop recovery eligible until the
+              // interrupt request or a newer server event settles it.
+              // Announced tools (an auto-confirmed one not yet started) also
+              // continue this prompt.
+              if (
+                !stopUnsettledRef.current &&
+                !conversation$?.pendingTool.peek() &&
+                !conversation$?.executingTool.peek() &&
+                !conversation$?.announcedTools?.peek()?.length
+              ) {
                 conversation$?.disconnectedGenerationPrompt.set(undefined);
                 conversation$?.generationRevision.set((value) => (value ?? 0) + 1);
                 const pending = conversation$?.pendingGenerationPrompt.peek();
@@ -589,6 +615,20 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onMessageAdded: (message) => {
+              if (message.role === 'user') {
+                const wasSteered = conversation$?.pendingSteers
+                  .peek()
+                  ?.some((item) => item.trim() === message.content.trim());
+                removePendingSteer(conversationId, message.content);
+                if (wasSteered) ownDeliveredSteer(conversationId, message);
+                // A steer after the final reply: another step follows, so the
+                // turn-finished fallback must not run.
+                if (messageJustCompleted.current && generationCompleteTimerRef.current !== null) {
+                  clearTimeout(generationCompleteTimerRef.current);
+                  generationCompleteTimerRef.current = null;
+                  messageJustCompleted.current = false;
+                }
+              }
               // A reconnect resync may already have restored this saved row,
               // possibly followed by later rows: match by identity across the log.
               // Timestamp-only identity is too coarse: two prompts or notices
@@ -622,8 +662,25 @@ export function useConversation(conversationId: string, serverId?: string) {
                 // Keep generating true as we're continuing with tool execution
               }
 
-              // Always set pending tool state so onToolExecuting can find it
-              setPendingTool(conversationId, toolId, tooluse);
+              // One message can announce several tools, but one card shows. Keep
+              // the first unanswered approval on screen: replacing it would hide
+              // a tool the server waits for, and the turn would never continue.
+              const announced = (conversation$?.announcedTools?.peek() ?? []).filter(
+                (tool) => tool.id !== toolId
+              );
+              const shownId = conversation$?.pendingTool.peek()?.id;
+              const shownAwaitsUser = announced.some((tool) => tool.id === shownId && !tool.auto);
+              setAnnouncedTools(conversationId, [
+                ...announced,
+                { id: toolId, tooluse, auto: auto_confirm },
+              ]);
+              // An auto-confirmed tool needs no answer: an approval card for it
+              // only flashes until tool_executing, and in a batch it would
+              // replace a sibling's card. onToolExecuting finds it in the
+              // announced tools instead (gptme/gptme#5736).
+              if (!auto_confirm && !shownAwaitsUser) {
+                setPendingTool(conversationId, toolId, tooluse);
+              }
 
               if (!auto_confirm) {
                 // Always set generating to false and play chime for manual confirmation
@@ -653,6 +710,8 @@ export function useConversation(conversationId: string, serverId?: string) {
               });
             },
             onToolExecuting: (toolId) => {
+              const reconcileExecution = reconcileExecutionRef.current;
+              reconcileExecutionRef.current = false;
               // A sibling may start while Skip has temporarily hidden the card.
               // Even without a matching card, its event supersedes the HTTP snapshot.
               updateConversation(conversationId, {
@@ -662,12 +721,25 @@ export function useConversation(conversationId: string, serverId?: string) {
               if (conversation$?.pendingElicitation.peek()) {
                 setPendingElicitation(conversationId, null);
               }
-              // Get the pending tool to move it to executing state
+              // Move the tool to executing state. A confirmed tool is the shown
+              // card; an auto-confirmed one was only announced (no card).
               const pendingTool = conversation$?.pendingTool.get();
+              const announced = conversation$?.announcedTools
+                ?.peek()
+                ?.find((tool) => tool.id === toolId);
+              dropAnnouncedTool(conversationId, toolId);
               if (pendingTool && pendingTool.id === toolId) {
                 // Move from pending to executing (generating stays false - tools can't be interrupted)
                 setPendingTool(conversationId, null, null);
                 setExecutingTool(conversationId, toolId, pendingTool.tooluse, Date.now());
+              } else if (announced) {
+                // Leave any other card up: it still awaits the user. The view
+                // has one execution slot; a running tool keeps it.
+                if (!conversation$?.executingTool.peek() || reconcileExecution) {
+                  setExecutingTool(conversationId, toolId, { ...announced.tooluse }, Date.now());
+                } else {
+                  runningSiblingsRef.current.set(toolId, announced.tooluse.tool);
+                }
               } else {
                 console.warn(
                   '[useConversation] No matching pending tool found for executing tool:',
@@ -685,7 +757,25 @@ export function useConversation(conversationId: string, serverId?: string) {
               updateConversation(conversationId, {
                 toolStateRevision: (conversation$?.toolStateRevision.peek() ?? 0) + 1,
               });
+              // The server waits for every approval of the batch before it replies,
+              // so show the next one now that this tool is done.
+              showNextApproval(conversationId);
               const executingTool = conversation$?.executingTool.get();
+              const siblingToolName = runningSiblingsRef.current.get(toolId);
+              runningSiblingsRef.current.delete(toolId);
+              if (siblingToolName && executingTool?.id !== toolId) {
+                // A sibling held the execution slot while this tool ran. Record
+                // the completion without clearing the tool that is still running.
+                updateConversation(conversationId, {
+                  lastCompletedTool: {
+                    toolName: siblingToolName,
+                    durationMs,
+                    completedAt: Date.now(),
+                    success,
+                  },
+                });
+                return;
+              }
               if (!executingTool) {
                 console.warn(
                   '[useConversation] tool_complete received with no executing tool — ignoring stale event:',
@@ -711,6 +801,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               conversation$?.pendingGenerationPrompt.set(undefined);
               setGenerating(conversationId, false);
               setPendingTool(conversationId, null, null);
+              setAnnouncedTools(conversationId, []);
               setPendingElicitation(conversationId, null);
               setExecutingTool(conversationId, null, null);
               messageJustCompleted.current = false;
@@ -729,6 +820,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               console.error('[useConversation] Error:', error);
               setGenerating(conversationId, false);
               setPendingTool(conversationId, null, null);
+              setAnnouncedTools(conversationId, []);
               setPendingElicitation(conversationId, null);
               setExecutingTool(conversationId, null, null);
               messageJustCompleted.current = false;
@@ -898,8 +990,11 @@ export function useConversation(conversationId: string, serverId?: string) {
             },
             onToolState: (state) => {
               if (stopUnsettledRef.current) return;
+              if (state.executingTools)
+                reconcileExecutingTool(conversationId, state.executingTools);
               setPendingTool(conversationId, null, null);
-              const next = state.pendingTools[0];
+              setAnnouncedTools(conversationId, state.pendingTools.map(toAnnouncedTool));
+              const next = state.pendingTools.find((tool) => !tool.auto_confirm);
               setGenerating(conversationId, state.generating);
               if (next) {
                 setPendingTool(conversationId, next.tool_id, next.tooluse);
@@ -907,6 +1002,12 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onReconnectState: (state) => {
+              // An explicit list lets the snapshot decide exactly. Without one,
+              // successful replay already reconciled execution; only a missed
+              // replay can leave a stale card for the next execution to replace.
+              reconcileExecutionRef.current = !state.executingTools && state.resumed !== true;
+              if (state.executingTools)
+                reconcileExecutingTool(conversationId, state.executingTools);
               const recovery = conversation$?.disconnectedGenerationPrompt.peek();
               const log = conversation$?.data.log.peek() ?? [];
               // Timestamp-only identity cannot distinguish colliding prompts.
@@ -938,19 +1039,17 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
               conversation$?.disconnectedGenerationPrompt.set(undefined);
               setGenerating(conversationId, state.generating);
+              // An idle server has delivered everything; the resync shows it.
+              if (!state.generating && state.pendingTools.length === 0) {
+                conversation$?.pendingSteers.set([]);
+              }
               setPendingTool(conversationId, null, null);
-              // Restore first pending tool (if any)
-              if (state.pendingTools.length > 0) {
-                if (state.pendingTools.length > 1) {
-                  console.warn(
-                    '[useConversation] Multiple pending tools on reconnect — only restoring the first'
-                  );
-                }
-                const pt = state.pendingTools[0];
+              setAnnouncedTools(conversationId, state.pendingTools.map(toAnnouncedTool));
+              // Auto tools are already scheduled; only restore a manual approval.
+              const pt = state.pendingTools.find((tool) => !tool.auto_confirm);
+              if (pt) {
                 setPendingTool(conversationId, pt.tool_id, pt.tooluse);
-                if (!pt.auto_confirm) {
-                  setGenerating(conversationId, false);
-                }
+                setGenerating(conversationId, false);
               }
               // The server emits elicit_pending once, so a (re)connect while the
               // agent waits would otherwise never show the question.
@@ -971,14 +1070,17 @@ export function useConversation(conversationId: string, serverId?: string) {
                   setGenerating(conversationId, false);
                 }
               }
-              // The server starts a reconnected stream at its current event
-              // count, so anything persisted during the outage is never
-              // replayed. Re-fetch the log to recover it (#5145).
-              // A retried first attempt is a reconnect too: the handshake can
-              // arrive long after the load, so events persisted in between are
-              // missing even though this page never saw an earlier handshake.
-              if (handshakes++ > 0 || (state.reconnectAttempt ?? 0) > 0) {
-                api.resyncLogAfterReconnect(conversationId).catch((error) => {
+              // A first handshake after retries may also have missed edits
+              // between the original load and the successful connection.
+              const reconnecting = handshakes++ > 0 || (state.reconnectAttempt ?? 0) > 0;
+              if (reconnecting) {
+                // The latest window also catches saved appends made outside the
+                // SSE session. A replay gap can hide changes anywhere in the log.
+                const resync =
+                  state.resumed === false
+                    ? api.resyncLogAfterReconnect(conversationId, { full: true })
+                    : api.resyncLogAfterReconnect(conversationId);
+                resync.catch((error) => {
                   console.warn('[useConversation] Failed to re-sync log after reconnect:', error);
                 });
               }
@@ -1080,6 +1182,7 @@ export function useConversation(conversationId: string, serverId?: string) {
       if (pendingTool) {
         setPendingTool(conversationId, null, null);
       }
+      setAnnouncedTools(conversationId, []);
       if (executingTool) {
         setExecutingTool(conversationId, null, null);
       }
@@ -1123,7 +1226,8 @@ export function useConversation(conversationId: string, serverId?: string) {
     options: ChatOptions | undefined,
     epoch: number,
     messageSent: boolean,
-    requeueOnBusy = true
+    requeueOnBusy = true,
+    sendSource: hostAnalytics.UserMessageSource = options?.sendSource ?? 'composer'
   ) => {
     const resumingSavedMessage = messageSent;
     const checkRetryTurn = () => {
@@ -1198,6 +1302,11 @@ export function useConversation(conversationId: string, serverId?: string) {
         setRetryState('unknown');
         await api.sendMessage(conversationId, userMessage);
         messageSent = true;
+        hostAnalytics.emitUserMessageSent({
+          conversationId,
+          hasFiles: (userMessage.files?.length ?? 0) > 0,
+          source: sendSource,
+        });
       }
       // Retry appends at save time. If another message already occupies the
       // original placeholder slot, local history stays [retried, newer] while
@@ -1323,51 +1432,11 @@ export function useConversation(conversationId: string, serverId?: string) {
     }
   };
 
-  const respondToElicitation = async (response: ElicitationResponse) => {
-    const pending = conversation$?.pendingElicitation.get();
-    if (!pending) {
-      console.warn('No pending elicitation to answer');
-      return;
-    }
-    // Store-level guard: a second pane showing this conversation would
-    // otherwise issue a duplicate POST for the same elicit_id, because its
-    // InlineElicitation has its own local submitting state.
-    if (conversation$?.elicitationSubmitting.peek()) return;
-    setElicitationSubmitting(conversationId, true);
-    // Keep the question mounted during the POST so failures preserve the user's
-    // input. Stream events invalidate this revision, including in split views.
-    const revision = conversation$?.elicitationRevision.peek();
-    const generationRevision = conversation$?.generationRevision.peek();
-    const isCurrent = () =>
-      conversation$?.elicitationRevision.peek() === revision &&
-      conversation$?.generationRevision.peek() === generationRevision &&
-      conversation$?.pendingElicitation.id.peek() === pending.id;
-    // The server resumes the blocked agent step; mark generating so ChatInput
-    // does not flush queued messages into the gap before the next event.
-    setGenerating(conversationId, true);
-    try {
-      await api.respondToElicitation(conversationId, pending.id, response);
-      if (isCurrent()) setPendingElicitation(conversationId, null);
-    } catch (error) {
-      console.error('[useConversation] Elicitation response failed:', error);
-      if (isCurrent()) {
-        setGenerating(conversationId, false);
-        throw error;
-      }
-      // Another viewer answered, or the turn stopped/resumed. This stale
-      // failure must not resurrect the question or alter the current turn.
-    } finally {
-      // A newer question resets the guard and may already have its own POST
-      // in flight. Only this question's revision owns the flag we acquired.
-      if (conversation$?.elicitationRevision.peek() === revision) {
-        setElicitationSubmitting(conversationId, false);
-      }
-    }
-  };
+  const { steerMessage, respondToElicitation } = conversationTurnActions(api, conversationId);
 
   const confirmTool = async (
     action: 'confirm' | 'edit' | 'skip' | 'auto',
-    options?: { content?: string; count?: number }
+    options?: { content?: string; count?: number; decision?: 'accept_session' }
   ) => {
     const pendingTool = conversation$?.pendingTool.get();
     if (!pendingTool) {
@@ -1381,8 +1450,12 @@ export function useConversation(conversationId: string, serverId?: string) {
     if (action === 'skip') {
       setGenerating(conversationId, true);
       setPendingTool(conversationId, null, null);
+      // A sibling finishing meanwhile must not show this card again.
+      dropAnnouncedTool(conversationId, pendingTool.id);
     }
     const confirmedToolId = pendingTool.id;
+    // A copy: the store merges the next card into this object in place.
+    const skippedTool = { id: pendingTool.id, tooluse: { ...pendingTool.tooluse } };
     const toolGenerationRevision = conversation$?.toolGenerationRevision.peek();
     const revision = conversation$?.toolStateRevision.peek();
     const generationRevision = conversation$?.generationRevision.peek();
@@ -1396,6 +1469,12 @@ export function useConversation(conversationId: string, serverId?: string) {
       conversation$?.serverId.peek() === owner &&
       conversation$?.streamClientGeneration.peek() === clientGeneration;
     const isCurrent = () => conversation$?.toolStateRevision.peek() === revision && ownsTurn();
+    const restoreSkippedTool = () => {
+      const others = (conversation$?.announcedTools?.peek() ?? []).filter(
+        (tool) => tool.id !== confirmedToolId
+      );
+      setAnnouncedTools(conversationId, [{ ...skippedTool, auto: false }, ...others]);
+    };
     const refreshApprovals = () => {
       void api.refreshEventState(conversationId)?.catch((error) => {
         console.error('Error refreshing tool approvals:', error);
@@ -1407,14 +1486,25 @@ export function useConversation(conversationId: string, serverId?: string) {
           conversationId,
           confirmedToolId,
           action,
-          options
+          { content: options?.content, count: options?.count }
         );
+        if (!alreadyHandled) {
+          hostAnalytics.emitToolPromptAnswered(
+            conversationId,
+            confirmedToolId,
+            skippedTool.tooluse.tool,
+            action,
+            options?.decision
+          );
+        }
+        if (alreadyHandled) dropAnnouncedTool(conversationId, confirmedToolId);
         if (!isCurrent()) {
           // Sibling events invalidate the HTTP snapshot, not the turn. A
           // duplicate receipt still proves this exact approval is gone.
           if (ownsTurn()) {
             if (alreadyHandled && conversation$?.pendingTool.peek()?.id === confirmedToolId) {
               setPendingTool(conversationId, null, null);
+              if (action !== 'skip') showNextApproval(conversationId);
             }
             if (
               !conversation$?.pendingTool.peek() &&
@@ -1440,12 +1530,14 @@ export function useConversation(conversationId: string, serverId?: string) {
           conversation$?.pendingTool.get()?.id === confirmedToolId
         ) {
           setPendingTool(conversationId, null, null);
+          if (action !== 'skip') showNextApproval(conversationId);
         }
         if (action === 'skip' && !alreadyHandled && !continuationStarted) {
           // The server deferred this turn's reply to a sibling tool, so no
           // generation started. It returns what still awaits approval; restore
           // that card instead of leaving the page busy on a reply that will
           // only start when another tool of the batch resolves.
+          setAnnouncedTools(conversationId, pendingTools.map(toAnnouncedTool));
           const next = pendingTools[0];
           if (next) {
             setGenerating(conversationId, false);
@@ -1464,6 +1556,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 (session) => session.conversation_id === conversationId && session.generating
               )
             );
+            showNextApproval(conversationId);
           }
         }
       } catch (error) {
@@ -1471,7 +1564,9 @@ export function useConversation(conversationId: string, serverId?: string) {
         // Still preserve the rejection contract for non-Skip approvals.
         if (!isCurrent()) {
           if (action !== 'skip') throw error;
-          if (ownsTurn() && !conversation$?.pendingTool.peek()) refreshApprovals();
+          // Only the server knows whether it still holds this tool or another
+          // viewer ran it meanwhile, so ask even if a sibling's card is up.
+          if (ownsTurn()) refreshApprovals();
           return;
         }
         console.error('Error confirming tool:', error);
@@ -1482,8 +1577,9 @@ export function useConversation(conversationId: string, serverId?: string) {
         if (action === 'skip') {
           setGenerating(conversationId, false);
           if (conversation$?.pendingTool.get()?.id !== confirmedToolId) {
-            setPendingTool(conversationId, pendingTool.id, pendingTool.tooluse);
+            setPendingTool(conversationId, skippedTool.id, skippedTool.tooluse);
           }
+          restoreSkippedTool();
         }
 
         const { title, description } = getApiErrorPresentation(error, {
@@ -1515,12 +1611,30 @@ export function useConversation(conversationId: string, serverId?: string) {
     conversation$?.generationPrompt.set(undefined);
     conversation$?.pendingGenerationPrompt.set(undefined);
     clearInitialStepState(conversationId);
+    // Canceled approvals must not block a later batch or reappear on completion.
+    setPendingTool(conversationId, null, null);
+    setAnnouncedTools(conversationId, []);
     setPendingElicitation(conversationId, null);
     setGenerating(conversationId, false);
+    const epoch = generationEpochRef.current;
+    const revision = conversation$?.generationRevision.peek();
 
     try {
       await api.interruptGeneration(conversationId);
     } catch (error) {
+      // A transport failure does not prove the server canceled the batch. Let
+      // its snapshot recover approvals, unless newer user intent superseded Stop.
+      if (
+        stopUnsettledRef.current &&
+        generationEpochRef.current === epoch &&
+        conversation$?.generationRevision.peek() === revision
+      ) {
+        stopUnsettledRef.current = false;
+        stopRequestedRef.current = false;
+        void api.refreshEventState(conversationId)?.catch((refreshError) => {
+          console.error('Error refreshing tool approvals after failed Stop:', refreshError);
+        });
+      }
       console.error('Error interrupting generation:', error);
       toast({
         variant: 'destructive',
@@ -1562,7 +1676,8 @@ export function useConversation(conversationId: string, serverId?: string) {
         current._retry.options,
         epoch,
         current._retry.persistence === 'saved',
-        false
+        false,
+        'retry'
       );
     });
   };
@@ -1710,6 +1825,12 @@ export function useConversation(conversationId: string, serverId?: string) {
         try {
           conv$.disconnectedGenerationPrompt.set(undefined);
           conv$.generationPrompt.set(rerunOwner);
+          // Stay busy before removing the old card, or ChatInput can flush a
+          // queued prompt and supersede this rerun before its tools arrive.
+          setGenerating(conversationId, true);
+          // Reruns announce a new batch without a generation_started event.
+          setPendingTool(conversationId, null, null);
+          setAnnouncedTools(conversationId, []);
           await api.rerunTools(conversationId);
           if (generationIsStale(epoch)) {
             setGenerating(conversationId, false);
@@ -1734,6 +1855,12 @@ export function useConversation(conversationId: string, serverId?: string) {
           await stepFromHistory();
         }
       } catch (error) {
+        if (!generationIsStale(epoch)) {
+          // Neither failed HTTP request establishes which approvals survived.
+          void api.refreshEventState(conversationId)?.catch((refreshError) => {
+            console.error('Error refreshing tool approvals after failed rerun:', refreshError);
+          });
+        }
         console.error('Error re-running from message:', error);
         const errorMsg = error instanceof Error ? error.message : 'Failed to re-run';
         toast({ variant: 'destructive', title: 'Re-run failed', description: errorMsg });
@@ -1836,6 +1963,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     conversation$,
     retryLoad,
     sendMessage,
+    steerMessage,
     retryMessage,
     editMessage,
     deleteMessage,

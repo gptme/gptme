@@ -6,10 +6,12 @@ import {
   persistedPromptError,
 } from '../ChatMessage';
 import { MessageAvatar } from '../MessageAvatar';
+import { MergedUserMessage } from '../MergedUserMessage';
 import '@testing-library/jest-dom';
 import type { Message, MessageRole, StreamingMessage } from '@/types/conversation';
 import { observable } from '@legendapp/state';
 import { SettingsProvider } from '@/contexts/SettingsContext';
+import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 
 jest.mock('../ChatInput', () => ({
   ChatInput: ({ value, onChange, onEditSave, onEditCancel }: any) => (
@@ -66,6 +68,36 @@ describe('ChatMessage', () => {
   const renderWithProviders = (component: React.ReactElement) => {
     return render(<SettingsProvider>{component}</SettingsProvider>);
   };
+
+  it('renders nothing once its row leaves the log (gptme#5743)', () => {
+    const log$ = observable<Message[]>([{ role: 'user', content: 'queued', timestamp: 'a' }]);
+    const view = renderWithProviders(
+      <ChatMessage message$={log$[0]} conversationId={testConversationId} />
+    );
+    act(() => {
+      log$.splice(0, 1);
+    });
+    expect(view.container).not.toHaveTextContent('queued');
+  });
+
+  it('survives losing the tail of a merged run of user messages (gptme#5743)', () => {
+    // A 409 on send removes the optimistic row while the run is still mounted.
+    const log$ = observable<Message[]>([
+      { role: 'user', content: 'first prompt', timestamp: 'a' },
+      { role: 'user', content: 'rejected prompt', timestamp: 'b' },
+    ]);
+    const view = renderWithProviders(
+      <MergedUserMessage
+        messages$={[log$[0], log$[1]]}
+        runKey="0,1"
+        conversationId={testConversationId}
+      />
+    );
+    act(() => {
+      log$.splice(1, 1);
+    });
+    expect(view.container).not.toHaveTextContent('rejected prompt');
+  });
 
   it('continues rendering tokens when mounted with an already-streaming prefix', async () => {
     const message$ = observable<StreamingMessage>({
@@ -169,6 +201,63 @@ describe('ChatMessage', () => {
 
     renderWithProviders(<ChatMessage message$={message$} conversationId={testConversationId} />);
     expect(screen.getByText('Hello!')).toBeInTheDocument();
+  });
+
+  it('keeps the reported intraword underscore literal in completed and reloaded messages', () => {
+    const content =
+      'what can you read in it about the related concepts/issues? weird, isee goldfish.search_memory etc (10+ more) in the “Functions” right-side panel in gptme-webui';
+    const mount = () =>
+      renderWithProviders(
+        <ChatMessage
+          message$={observable<Message>({ role: 'user', content })}
+          conversationId={testConversationId}
+        />
+      );
+    const view = mount();
+    expect(view.container.querySelector('.prose')?.textContent).toBe(content);
+    expect(view.container.querySelector('i, em')).toBeNull();
+    view.unmount();
+    const reloaded = mount();
+    expect(reloaded.container.querySelector('.prose')?.textContent).toBe(content);
+    expect(reloaded.container.querySelector('i, em')).toBeNull();
+  });
+
+  it.each(['goldfish.search', 'goldfish.search_'])(
+    'preserves identifiers when streaming resumes after %s',
+    async (prefix) => {
+      const content = 'goldfish.search_memory and foo_bar_baz remain literal.';
+      const message$ = observable<StreamingMessage>({
+        role: 'assistant',
+        content: prefix,
+        isComplete: false,
+      });
+      const view = renderWithProviders(
+        <ChatMessage message$={message$} conversationId={testConversationId} />
+      );
+      act(() => message$.content.set(content));
+      act(() => message$.isComplete.set(true));
+      await waitFor(() =>
+        expect(view.container.querySelector('.prose')?.textContent).toBe(content)
+      );
+      expect(view.container.querySelector('i, em, strong')).toBeNull();
+    }
+  );
+
+  it('restores an unpaired underscore when a streamed message completes', async () => {
+    const message$ = observable<StreamingMessage>({
+      role: 'assistant',
+      content: 'call _private',
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    act(() => message$.content.set('call _private and stop'));
+    act(() => message$.isComplete.set(true));
+    await waitFor(() =>
+      expect(view.container.querySelector('.prose')?.textContent).toBe('call _private and stop')
+    );
+    expect(view.container.querySelector('i, em, strong')).toBeNull();
   });
 
   it('renders a compact visible user avatar fallback', () => {
@@ -550,6 +639,38 @@ describe('isSystemSuccessContent', () => {
       expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
     });
 
+    it.each(['streamed', 'persisted'] as const)(
+      'offers host credits for a %s refusal',
+      (source) => {
+        const error = 'Insufficient credits. Please add more credits to your account.';
+        const getCreditPurchaseUrl = (message: string) =>
+          message === error ? '/account/credits' : undefined;
+        const live = source === 'streamed';
+        render(
+          <EmbeddedContextProvider getCreditPurchaseUrl={getCreditPurchaseUrl}>
+            <SettingsProvider>
+              <ChatMessage
+                message$={observable<Message>(
+                  live ? { ...prompt, _status: 'failed', _error: error } : prompt
+                )}
+                nextLogMessage$={observable<Message | undefined>(
+                  live ? undefined : { ...refusal, content: `Error: ${error}` }
+                )}
+                conversationId="test-conversation"
+                onRetry={jest.fn()}
+              />
+            </SettingsProvider>
+          </EmbeddedContextProvider>
+        );
+
+        expect(screen.getByRole('link', { name: 'Buy credits' })).toHaveAttribute(
+          'href',
+          '/account/credits'
+        );
+        expect(Boolean(screen.queryByRole('button', { name: 'Retry' }))).toBe(live);
+      }
+    );
+
     it('hides the saved error once an answer follows it', () => {
       const answer: Message = { role: 'assistant', content: 'hi', timestamp: '2026-11-29T07:48Z' };
       render(
@@ -565,6 +686,37 @@ describe('isSystemSuccessContent', () => {
         </SettingsProvider>
       );
       expect(screen.queryByText(/model account has no credits/)).not.toBeInTheDocument();
+    });
+
+    it('follows saved-log neighbours that change after the row has mounted', () => {
+      // The row first mounts before step roles hide the error, and a retried
+      // reply is appended later: both only arrive as new props.
+      const message$ = observable<Message>(prompt);
+      const refusal$ = observable<Message | undefined>(refusal);
+      const answer: Message = { role: 'assistant', content: 'hi', timestamp: '2026-11-29T07:48Z' };
+      const row = (next$?: typeof refusal$, after?: Array<Message>) => (
+        <SettingsProvider>
+          <ChatMessage
+            message$={message$}
+            nextLogMessage$={next$}
+            messagesAfterNextLog$={after && observable<Array<Message> | undefined>(after)}
+            conversationId="test-conversation"
+          />
+        </SettingsProvider>
+      );
+      const error = () => screen.queryByText(/model account has no credits/);
+
+      const view = render(row());
+      expect(error()).not.toBeInTheDocument();
+      view.rerender(row(refusal$));
+      expect(error()).toBeInTheDocument();
+      view.rerender(row(refusal$, [answer]));
+      expect(error()).not.toBeInTheDocument();
+      view.rerender(row(refusal$));
+      expect(error()).toBeInTheDocument();
+      // Expanding the step group shows the error row itself, so drop the copy
+      view.rerender(row());
+      expect(error()).not.toBeInTheDocument();
     });
 
     it('skips a second failed retry before finding the answer', () => {

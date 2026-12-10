@@ -1,5 +1,5 @@
 import { writeFileSync } from 'node:fs';
-import { test, expect, type BrowserContext, type Page } from '@playwright/test';
+import { test, expect, type BrowserContext, type Page, type Locator } from '@playwright/test';
 import {
   injectFault,
   installFrameOracle,
@@ -242,7 +242,7 @@ test('multi-step turn has no blank frames or prompt jumps while tokens arrive', 
   await page.screenshot({ path: testInfo.outputPath('collapsed-turn.png') });
 
   // Expansion must retain both tool steps in log order and the final reply.
-  await page.getByRole('button', { name: /2 steps/ }).click();
+  await page.getByRole('button', { name: /2 steps/ }).click({ modifiers: ['Shift'] });
   await expect(page.locator('[data-message-index]')).toHaveCount(6);
   await expect(finalReply).toContainText('All clean.');
   // Each expanded row must carry its own text in log order: counting rows
@@ -297,7 +297,11 @@ function syntheticOutput(size: 'short' | 'large'): string {
   return lines.join('\n');
 }
 
-async function renderDisclosureTurn(page: Page, size: 'short' | 'large') {
+async function renderDisclosureTurn(
+  page: Page,
+  size: 'short' | 'large',
+  scope: Page | Locator = page
+) {
   const output = syntheticOutput(size);
   await page.evaluate(
     async ({ id, output }) => {
@@ -327,10 +331,271 @@ async function renderDisclosureTurn(page: Page, size: 'short' | 'large') {
     },
     { id: conversationId, output }
   );
-  await expect(page.locator('[data-message-index="5"]')).toContainText('looks healthy');
-  await expect(page.getByRole('button', { name: /2 steps/ })).toBeVisible();
+  await expect(scope.locator('[data-message-index="5"]')).toContainText('looks healthy');
+  await expect(scope.getByRole('button', { name: /2 steps/ })).toBeVisible();
   await settle(page);
 }
+
+// A plain click on a tool block opens it in the right panel (bottom sheet on
+// mobile) instead of inlining it, so the transcript's scroll height must not
+// change at all (gptme/gptme#5740). Modifier-click keeps the inline toggle.
+for (const viewport of [
+  { name: 'desktop', width: 1280, height: 800 },
+  { name: 'narrow', width: 390, height: 844 },
+]) {
+  test(`tool block opens in the side panel without growing the transcript (${viewport.name})`, async ({
+    page,
+  }, testInfo) => {
+    await openTurn(page, true);
+    const previousViewport = await page
+      .locator('[data-testid="message-scroll-viewport"]')
+      .elementHandle();
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    if (viewport.width < 768) {
+      // Crossing MainLayout's breakpoint remounts the conversation; wait for
+      // the demo log to be restored before injecting the fixture.
+      await expect.poll(() => previousViewport!.evaluate((el) => el.isConnected)).toBe(false);
+      await expect
+        .poll(() =>
+          page.evaluate(async (id) => {
+            const { conversations$ } = await import('/src/stores/conversations.ts');
+            const { getDemoMessages } = await import('/src/democonversations.ts');
+            return (
+              JSON.stringify(conversations$.get(id).data.log.peek()) ===
+              JSON.stringify(getDemoMessages(id))
+            );
+          }, conversationId)
+        )
+        .toBe(true);
+    }
+    await renderDisclosureTurn(page, 'large');
+    await page.getByRole('button', { name: /2 steps/ }).click({ modifiers: ['Shift'] });
+    await expect(page.locator('[data-message-index]')).toHaveCount(6);
+    await settle(page);
+
+    const block = page.locator('[data-message-index="2"] details.tool-block').first();
+    const summary = block.locator('> summary');
+    await summary.scrollIntoViewIfNeeded();
+    await settle(page);
+    const before = await readDisclosureMetrics(page);
+    const anchorBefore = (await summary.boundingBox())!.y;
+    await page.screenshot({ path: testInfo.outputPath(`tool-block-before-${viewport.name}.png`) });
+
+    const opened = await disclosureStep(page, 'tool-block-panel', () => summary.click());
+    // The transcript is untouched: nothing opened, no height change at any frame.
+    await expect(block).not.toHaveAttribute('open', '');
+    expect(opened.openOutputs).toBe(before.openOutputs);
+    expect(opened.scrollHeight).toBe(before.scrollHeight);
+    expect(opened.peakScrollHeight).toBeLessThanOrEqual(before.scrollHeight);
+    expect(opened.virtualExtent).toBe(before.virtualExtent);
+    expect(Math.abs((await summary.boundingBox())!.y - anchorBefore)).toBeLessThanOrEqual(1);
+
+    // The whole output is reachable in the panel, and the row is highlighted.
+    const panel = page.getByTestId('step-panel');
+    // Desktop: the panel's own X; mobile: the bottom sheet's built-in X (the panel's is hidden).
+    const closePanel = async () => {
+      await page.getByRole('button', { name: 'Close' }).and(page.locator(':visible')).click();
+      await expect(panel).toBeHidden();
+      if (viewport.width < 768) await expect(page.getByRole('dialog')).toBeHidden();
+    };
+    await expect(panel).toBeVisible();
+    await expect(panel).toContainText('Tool output');
+    await expect(panel).toContainText('line 0:');
+    await expect(block).toHaveClass(/tool-block-selected/);
+    if (viewport.width < 768) {
+      await expect(page.getByTestId('step-bottom-sheet')).toBeVisible();
+    }
+    await page.screenshot({ path: testInfo.outputPath(`tool-block-panel-${viewport.name}.png`) });
+
+    // A completed shell command (rendered as a ToolPreview, not a `tool-block`) opens there too.
+    await closePanel();
+    await expect(block).not.toHaveClass(/tool-block-selected/);
+    const command = page.locator('[data-message-index="1"] details').first();
+    const commandSummary = command.locator('> summary');
+    await commandSummary.scrollIntoViewIfNeeded();
+    // Closing the panel leaves the pointer over a message, whose hover action bar adds height.
+    await page.mouse.move(0, 0);
+    await settle(page);
+    const beforeCommand = await readDisclosureMetrics(page);
+    const commandOpened = await disclosureStep(page, 'shell-command-panel', () =>
+      commandSummary.click()
+    );
+    await expect(command).not.toHaveAttribute('open', '');
+    expect(commandOpened.scrollHeight).toBe(beforeCommand.scrollHeight);
+    await expect(panel).toContainText('find . -type f');
+    await expect(command).toHaveClass(/tool-block-selected/);
+    await expect(
+      page.locator('[data-message-index="2"] details.tool-block').first()
+    ).not.toHaveClass(/tool-block-selected/);
+    if (viewport.width < 768) {
+      // The bottom sheet must retain the panel rail, rather than trapping the
+      // user in Step Details without a route to workspace/settings.
+      await page
+        .getByTestId('step-bottom-sheet')
+        .getByRole('button', { name: 'Workspace', exact: true })
+        .click();
+      await expect(page.getByTestId('step-bottom-sheet')).toBeHidden();
+      await expect(page.getByRole('dialog')).toBeVisible();
+      await page
+        .getByRole('button', { name: 'Close', exact: true })
+        .and(page.locator(':visible'))
+        .click();
+      await expect(page.getByRole('dialog')).toBeHidden();
+      await commandSummary.click();
+      await expect(panel).toBeVisible();
+      // Exercise dismissing a step group as well as a single tool snapshot.
+      await page.evaluate(async (id) => {
+        const { openStepInPanel } = await import('/src/stores/sidebar.ts');
+        openStepInPanel(id, 1);
+      }, conversationId);
+    }
+    await closePanel();
+    if (viewport.width < 768) {
+      expect(
+        await page.evaluate(async () => {
+          const { rightSidebarActiveTab$, selectedStep$, selectedToolBlock$ } =
+            await import('/src/stores/sidebar.ts');
+          return [rightSidebarActiveTab$.peek(), selectedStep$.peek(), selectedToolBlock$.peek()];
+        })
+      ).toEqual([null, null, null]);
+    }
+
+    // Modifier-click keeps the inline toggle (and the bounded pane from #5023).
+    if (viewport.width >= 768) {
+      await summary.click({ modifiers: ['Shift'] });
+      await expect(block).toHaveAttribute('open', '');
+      await summary.click({ modifiers: ['Shift'] });
+      await expect(block).not.toHaveAttribute('open', '');
+      await summary.click();
+      await expect(panel).toContainText('line 0:');
+      // Demo reconnects reload their fixture on remount. Keep that fixture equal
+      // to the displayed log, so this tests a layout change, not source replacement.
+      await page.evaluate(async (id) => {
+        const { conversations$ } = await import('/src/stores/conversations.ts');
+        const { getDemoMessages } = await import('/src/democonversations.ts');
+        const fixture = getDemoMessages(id);
+        fixture.splice(
+          0,
+          fixture.length,
+          ...structuredClone(conversations$.get(id).data.log.peek())
+        );
+      }, conversationId);
+      // Changing layout remounts the conversation, but is not navigation away.
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(page.getByTestId('step-bottom-sheet')).toBeVisible();
+      await expect(panel).toContainText('line 0:');
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await expect(page.getByTestId('step-bottom-sheet')).toBeHidden();
+      await expect(panel).toContainText('line 0:');
+    }
+  });
+}
+
+test('native shell panel preserves heredocs and clears selection after an edit', async ({
+  page,
+}, testInfo) => {
+  await openTurn(page, true);
+  const command = "cat <<'EOF'\na; b\nEOF\nprintf done\n";
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(
+    async ({ id, command }) => {
+      const { replaceLog } = await import('/src/stores/conversations.ts');
+      replaceLog(id, [
+        { role: 'user', content: 'Inspect the command.' },
+        {
+          role: 'assistant',
+          content: `@shell(call_1): ${JSON.stringify({ command, background: true })}`,
+        },
+      ]);
+    },
+    { id: conversationId, command }
+  );
+  const block = page.locator('[data-message-index="1"] details').first();
+  await block.locator('summary').click();
+  const panel = page.getByTestId('step-panel-tool-block');
+  await expect(panel).toBeVisible();
+  await expect(panel.locator('pre').first()).toHaveText(command);
+  await expect(panel.getByText('Background', { exact: true })).toBeVisible();
+  await panel.getByRole('button', { name: 'Copy command', exact: true }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(command);
+  await page.screenshot({ path: testInfo.outputPath('native-shell-tool-panel.png') });
+  await page.evaluate(async (id) => {
+    const { replaceLog } = await import('/src/stores/conversations.ts');
+    replaceLog(id, [{ role: 'user', content: 'Edited prompt, old command removed.' }]);
+  }, conversationId);
+  await expect(panel).toBeHidden();
+  await expect(page.locator('.tool-block-selected')).toHaveCount(0);
+  await expect(page.getByTestId('step-panel')).toContainText('Select a step');
+});
+
+test('blocks-open preference keeps plain-click inline collapse and reopening', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'gptme-settings',
+      JSON.stringify({ hasCompletedSetup: true, blocksDefaultOpen: true })
+    );
+  });
+  await openTurn(page, true);
+  await renderDisclosureTurn(page, 'large');
+  await page.getByRole('button', { name: /2 steps/ }).click({ modifiers: ['Shift'] });
+  const block = page.locator('[data-message-index="2"] details.tool-block').first();
+  await expect(block).toHaveAttribute('open');
+  const summary = block.locator('> summary');
+  await summary.click();
+  await expect(block).not.toHaveAttribute('open');
+  await summary.click();
+  await expect(block).toHaveAttribute('open');
+  await expect(page.getByTestId('step-panel')).toBeHidden();
+});
+
+test('step panel follows either split pane and preserves the remaining pane on navigation', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto('/?demo=1&stress-test=1');
+  await page.getByText('Introduction to gptme').click();
+  await page.getByRole('button', { name: 'Split', exact: true }).click();
+  const left = page.getByTestId('split-pane-left');
+  const right = page.getByTestId('split-pane-right');
+  // Demo views reload their fixture on mount. Inject only after both loaded.
+  await expect(left.getByText('How do I use the web UI?', { exact: true })).toBeVisible();
+  await expect(right.getByText('How do I use the web UI?', { exact: true })).toBeVisible();
+  await renderDisclosureTurn(page, 'short', left);
+  await page.screenshot({ path: testInfo.outputPath('step-before.png') });
+  await expect(right.getByRole('button', { name: /2 steps/ })).toBeVisible();
+
+  // Both views initially publish the same map. Switching only the right view
+  // must not remove the membership still used by the left view.
+  await right.getByRole('button', { name: 'Introduction to gptme' }).click();
+  await page.getByRole('option', { name: /stress test/i }).click();
+  // The stress-test view loads its fixture on mount; replacing its log before
+  // that lands lets the fixture overwrite the injected turn below.
+  await expect(right.getByText(/Stress message \d+:/).first()).toBeVisible();
+  await left.getByRole('button', { name: /2 steps/ }).click();
+  const panel = page.getByTestId('step-panel');
+  await expect(panel).toContainText('Step Details (4 messages)');
+  await expect(panel).toContainText('Let me look around.');
+  await expect(left.locator('[data-message-index]')).toHaveCount(2);
+
+  // The URL still selects introduction. The panel must follow a click in the
+  // other pane, using its own messages rather than the layout's conversation.
+  await page.evaluate(async () => {
+    const { replaceLog } = await import('/src/stores/conversations.ts');
+    replaceLog('stress-test', [
+      { role: 'user', content: 'Inspect the second pane.' },
+      { role: 'assistant', content: 'Second pane command\n\n```shell\npwd\n```' },
+      { role: 'system', content: 'Second pane result' },
+      { role: 'assistant', content: 'Second pane finished.' },
+    ]);
+  });
+  await right.getByRole('button', { name: /1 step/ }).click();
+  await expect(panel).toContainText('Step Details (2 messages)');
+  await expect(panel).toContainText('Second pane command');
+  await expect(panel).toContainText('Second pane result');
+  await expect(panel).not.toContainText('Let me look around.');
+  await expect(right.locator('[data-message-index]')).toHaveCount(2);
+  await page.screenshot({ path: testInfo.outputPath('step-after.png') });
+});
 
 /** Wait until the viewport's scroll extent is unchanged for several frames. */
 async function settle(page: Page) {
@@ -409,18 +674,24 @@ async function runDisclosureSequence(page: Page): Promise<DisclosureStage[]> {
   const stages: DisclosureStage[] = [];
   stages.push(await disclosureStep(page, 'default', async () => {}));
   const group = page.getByRole('button', { name: /2 steps/ });
-  stages.push(await disclosureStep(page, 'group-expanded', () => group.click()));
+  stages.push(
+    await disclosureStep(page, 'group-expanded', () => group.click({ modifiers: ['Shift'] }))
+  );
   await expect(page.locator('[data-message-index]')).toHaveCount(6);
   // Open the first command's output (message 2), keep the reading anchor.
   const summary = page.locator('[data-message-index="2"] details > summary').first();
   await summary.scrollIntoViewIfNeeded();
   const anchorBefore = (await summary.boundingBox())!.y;
-  stages.push(await disclosureStep(page, 'output-open', () => summary.click()));
+  stages.push(
+    await disclosureStep(page, 'output-open', () => summary.click({ modifiers: ['Shift'] }))
+  );
   const anchorAfter = (await summary.boundingBox())!.y;
   expect(Math.abs(anchorAfter - anchorBefore), 'opened summary must stay put').toBeLessThanOrEqual(
     2
   );
-  stages.push(await disclosureStep(page, 'output-closed', () => summary.click()));
+  stages.push(
+    await disclosureStep(page, 'output-closed', () => summary.click({ modifiers: ['Shift'] }))
+  );
   stages.push(await disclosureStep(page, 'group-collapsed', () => group.click()));
   return stages;
 }
@@ -532,9 +803,9 @@ for (const viewport of [
 
     // The full output stays reachable inside the bounded pane.
     const group = page.getByRole('button', { name: /2 steps/ });
-    await group.click();
+    await group.click({ modifiers: ['Shift'] });
     const summary = page.locator('[data-message-index="2"] details > summary').first();
-    await summary.click();
+    await summary.click({ modifiers: ['Shift'] });
     const pane = page.locator('[data-message-index="2"] details[open] pre').first();
     const pane$ = await pane.evaluate(
       (pre, lastLine) => ({
@@ -549,7 +820,7 @@ for (const viewport of [
 
     // Negative control: unbound the pane (as before #5023) and auto-expand
     // every output. The same oracle must report both regressions.
-    await summary.click();
+    await summary.click({ modifiers: ['Shift'] });
     await group.click();
     await settle(page);
     const unboundedStyle = await page.addStyleTag({
@@ -561,7 +832,7 @@ for (const viewport of [
     await unboundedStyle.evaluate((el) => el.remove());
     await settle(page);
 
-    await page.getByRole('button', { name: /2 steps/ }).click();
+    await page.getByRole('button', { name: /2 steps/ }).click({ modifiers: ['Shift'] });
     await settle(page);
     const autoExpanded = await disclosureStep(page, 'group-expanded', () =>
       page.evaluate(() => {
@@ -608,12 +879,14 @@ test('rendered result preview stays inside a bounded pane', async ({ page }, tes
     },
     { id: conversationId, items }
   );
-  await page.getByRole('button', { name: /1 step/ }).click();
+  await page.getByRole('button', { name: /1 step/ }).click({ modifiers: ['Shift'] });
   const summary = page.locator('[data-message-index="1"] details > summary').first();
   await expect(summary).toBeVisible();
   await settle(page);
   const closed = await readDisclosureMetrics(page);
-  const opened = await disclosureStep(page, 'output-open', () => summary.click());
+  const opened = await disclosureStep(page, 'output-open', () =>
+    summary.click({ modifiers: ['Shift'] })
+  );
   const previewTab = page.locator('[data-message-index="1"]').getByRole('button', {
     name: /Preview/,
   });
@@ -675,7 +948,7 @@ test('native tool payload streams collapsed without losing the preceding reply t
   }, conversationId);
   await expect(details).toHaveCount(1);
   await expect(details).not.toHaveAttribute('open', '');
-  await details.locator('summary').click();
+  await details.locator('summary').click({ modifiers: ['Shift'] });
   await expect(details).toContainText('echo hello');
   await expect(message).toContainText('The complete reply tail.');
   await page.screenshot({ path: testInfo.outputPath('native-tool-stream.png') });
@@ -739,7 +1012,7 @@ test('backticks in a streamed native save preserve the painted reply on every fr
   const details = message.locator('details');
   await expect(details).toHaveCount(1);
   await expect(details).not.toHaveAttribute('open', '');
-  await details.locator('summary').click();
+  await details.locator('summary').click({ modifiers: ['Shift'] });
   await expect(details).toContainText('PAYLOAD_SENTINEL ```python');
   await expect(message).toContainText(tail);
   await testInfo.attach('native-save-frames', {
@@ -1026,7 +1299,7 @@ for (const viewport of [
       }
       // Expanding the call reveals the payload without displacing the tail.
       const message = page.locator('[data-message-index="1"]');
-      await message.locator('details summary').click();
+      await message.locator('details summary').click({ modifiers: ['Shift'] });
       await expect(message.locator('details')).toContainText(fixture.argMarker.slice(2, -1));
       await expect(message).toContainText(NATIVE_TAIL);
       await page.screenshot({ path: testInfo.outputPath(`native-${fixture.name}-expanded.png`) });
@@ -1092,7 +1365,7 @@ test('native tool call inside a grouped step keeps the tail visible when expande
   const toggle = page.getByRole('button', { name: /\d+ steps?/ });
   await expect(toggle).toBeVisible();
   // Collapsed group hides the step; expanding must restore the full tail, collapsed.
-  await toggle.click();
+  await toggle.click({ modifiers: ['Shift'] });
   const message = page.locator('[data-message-index="1"]');
   await expect(message).toContainText(NATIVE_TAIL);
   await expect(message).not.toContainText('@shell(');

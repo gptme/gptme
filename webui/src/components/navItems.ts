@@ -11,14 +11,7 @@ import {
 import type { ComponentType } from 'react';
 
 export type NavSection =
-  | 'chat'
-  | 'tasks'
-  | 'history'
-  | 'agents'
-  | 'workspaces'
-  | 'skills'
-  | 'external-sessions'
-  | 'admin';
+  'chat' | 'tasks' | 'history' | 'agents' | 'workspaces' | 'skills' | 'external-sessions' | 'admin';
 
 export interface NavItem {
   id: string;
@@ -40,3 +33,8 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'external-sessions', icon: Layers, label: 'External', section: 'external-sessions' },
   { id: 'admin', icon: Shield, label: 'Admin', section: 'admin' },
 ];
+
+/** Nav items to show, dropping the Admin entry when the host owns that route. */
+export function getNavItems({ hideAdmin = false }: { hideAdmin?: boolean } = {}): NavItem[] {
+  return hideAdmin ? NAV_ITEMS.filter((i) => i.section !== 'admin') : NAV_ITEMS;
+}

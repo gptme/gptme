@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from ..message import Message
+from ..util.context import md_codeblock
 from ..util.file_write import write_text_preserving_original
 from ..util.git_cmd import GIT_CMD
 from ..util.workspace import resolve_in_workspace
@@ -1073,7 +1074,7 @@ def execute_hashline_edit(
                 "system",
                 f"hashline_edit: file has changed since snapshot was captured for {resolved}. "
                 "Automatic 3-way merge produced conflicts:\n\n"
-                f"```\n{updated}\n```\n\n"
+                f"{md_codeblock('', updated)}\n\n"
                 "Resolve the conflicts manually, then call `read` to capture a fresh snapshot.",
             )
             return

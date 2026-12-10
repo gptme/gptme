@@ -8,7 +8,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ..tools import ToolUse
-from ..tools.base import Parameter, ToolFormat, find_json_end, toolcall_re
+from ..tools.base import (
+    Parameter,
+    ToolFormat,
+    bounded_parameter_enum,
+    find_json_end,
+    toolcall_re,
+    truncate_parameter_description,
+)
 from ..util.uri import is_uri
 
 
@@ -150,9 +157,11 @@ def parameters2dict(parameters: list[Parameter]) -> dict[str, object]:
         prop: dict[str, object] = {}
         if param.type is not None:
             prop["type"] = param.type
-        prop["description"] = param.description
-        if param.enum:
-            prop["enum"] = param.enum
+        prop["description"] = truncate_parameter_description(
+            param.description, param.name
+        )
+        if (enum := bounded_parameter_enum(param.enum, param.name)) is not None:
+            prop["enum"] = enum
         properties[param.name] = prop
 
     return {

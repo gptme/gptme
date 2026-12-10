@@ -31,6 +31,13 @@ describe('ActiveVoiceCallBar', () => {
     expect(mockStop).toHaveBeenCalled();
   });
 
+  it('keeps its end button while a lost call reconnects', () => {
+    mockCall = { state: 'reconnecting', conversationId: 'chat-1', serverId: null };
+    renderAt('/settings');
+    expect(screen.getByText('Reconnecting voice call…')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'End voice call' })).toBeInTheDocument();
+  });
+
   it("stays out of the way on the call's own chat", () => {
     renderAt('/chat/chat-1');
     expect(screen.queryByRole('status')).toBeNull();

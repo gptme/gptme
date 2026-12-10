@@ -20,6 +20,8 @@ from .models import (
     ProjectConfig,
     ScriptHookConfig,
     UserConfig,
+    mcp_servers_by_name,
+    overlay_mcp_secrets,
 )
 from .project import (
     _config_logged_workspaces,
@@ -88,18 +90,30 @@ class Config:
 
     @property
     def mcp(self) -> MCPConfig:
-        """Get the MCP configuration, merging user and project configurations."""
+        """Get the MCP configuration, merging user, project, and chat layers.
+
+        Chat-layer servers still win on identity (name, command, url, enabled),
+        but secret env/headers for a matching user/project server are taken
+        from that global layer so key rotation applies to leftover snapshots.
+        """
         # Override MCP config from project config and chat config if present, merging mcp servers
         servers: list[MCPServerConfig] = []
 
         enabled = False
         auto_start = False
 
+        global_by_name = mcp_servers_by_name(
+            self.project.mcp if self.project else None,
+            self.user.mcp if self.user else None,
+        )
+
         # merge mcp servers
         if self.chat and self.chat.mcp:
             for server in self.chat.mcp.servers:
                 if server.name not in [s.name for s in servers]:
-                    servers.append(server)
+                    servers.append(
+                        overlay_mcp_secrets(server, global_by_name.get(server.name))
+                    )
 
         if self.project and self.project.mcp:
             for server in self.project.mcp.servers:

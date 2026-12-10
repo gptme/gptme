@@ -74,6 +74,7 @@ def test_provider_default_models_resolve_without_unknown_fallback(
 
     assert model.full == full_model
     assert model.provider_key == provider
+    assert not model.deprecated, f"{full_model} is deprecated"
     assert not any("Unknown model" in record.message for record in caplog.records)
 
     # openrouter models are dynamic (fetched from the API at runtime) and are not
@@ -234,18 +235,18 @@ def test_get_model_openrouter_with_subprovider_suffix():
     like 'openrouter/moonshotai/kimi-k2@moonshotai' were not found in static MODELS.
     """
     # Test without suffix (should work)
-    model_no_suffix = get_model("openrouter/moonshotai/kimi-k2-0905")
+    model_no_suffix = get_model("openrouter/deepseek/deepseek-v4-pro")
     assert model_no_suffix.provider == "openrouter"
-    assert model_no_suffix.model == "moonshotai/kimi-k2-0905"
-    assert model_no_suffix.context == 262_144
+    assert model_no_suffix.model == "deepseek/deepseek-v4-pro"
+    assert model_no_suffix.context == 1_000_000
 
     # Test with suffix (this was the bug - would return fallback 128k context)
-    model_with_suffix = get_model("openrouter/moonshotai/kimi-k2-0905@moonshotai")
+    model_with_suffix = get_model("openrouter/deepseek/deepseek-v4-pro@deepseek")
     assert model_with_suffix.provider == "openrouter"
     assert (
-        model_with_suffix.model == "moonshotai/kimi-k2-0905@moonshotai"
+        model_with_suffix.model == "deepseek/deepseek-v4-pro@deepseek"
     )  # preserves original name
-    assert model_with_suffix.context == 262_144  # should match the non-suffix version
+    assert model_with_suffix.context == 1_000_000  # should match the non-suffix version
 
     # Verify price is also correct (not fallback $0)
     assert model_with_suffix.price_input == model_no_suffix.price_input
@@ -514,6 +515,16 @@ def test_kimi_k3_metadata():
     assert model.supports_strict_tools is True
     assert model.price_input == 3.0
     assert model.price_output == 15.0
+
+
+def test_moonshot_kimi_k2_is_text_only():
+    """Direct Moonshot kimi-k2 is text-only; vision arrived with kimi-k2.5 (#5471)."""
+    k2 = get_model("moonshot/kimi-k2")
+    assert k2.supports_vision is False
+
+    # Later K2/K3 entries remain multimodal.
+    assert get_model("moonshot/kimi-k2.6").supports_vision is True
+    assert get_model("moonshot/kimi-k3").supports_vision is True
 
 
 def test_mistral_large_4_openrouter_metadata():

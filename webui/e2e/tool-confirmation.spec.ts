@@ -18,6 +18,7 @@
  */
 
 import { test, expect, type Page } from '@playwright/test';
+import type { ToolUse } from '../src/types/conversation';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants
@@ -60,7 +61,8 @@ function buildSseBody(events: Record<string, unknown>[]): string {
 async function setupMocks(
   page: Page,
   conversationId: string,
-  tooluse = PENDING_TOOLUSE
+  tooluse: ToolUse = PENDING_TOOLUSE,
+  state: { executing?: boolean; history?: string } = {}
 ): Promise<void> {
   let sseCallCount = 0;
 
@@ -162,7 +164,9 @@ async function setupMocks(
           json: {
             id: conversationId,
             name: conversationId,
-            log: [],
+            log: state.history
+              ? [{ role: 'assistant', content: state.history, timestamp: '2026-12-07T00:00:00Z' }]
+              : [],
             logfile: conversationId,
             branches: {},
             workspace: '.',
@@ -193,6 +197,16 @@ async function setupMocks(
               tooluse,
               auto_confirm: false,
             },
+            ...(state.executing
+              ? [
+                  { type: 'tool_executing', tool_id: TOOL_ID },
+                  {
+                    type: 'tool_output',
+                    tool_id: TOOL_ID,
+                    output: 'partial output still streaming',
+                  },
+                ]
+              : []),
           ]
         : [{ type: 'connected', session_id: SESSION_ID }];
 
@@ -366,4 +380,259 @@ test.describe('Tool Confirmation Flow (InlineToolConfirmation)', () => {
       session_id: SESSION_ID,
     });
   });
+
+  /**
+   * 1.4 — "Accept for this session" saves the conversation policy, then runs
+   * this tool (gptme/gptme#5695). It must not use the transient auto counter.
+   */
+  test('1.4: Accept for this session saves policy then confirms', async ({ page }) => {
+    await setupMocks(page, CONV_ID);
+
+    const calls: string[] = [];
+    const cors = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'POST, PUT, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    };
+    await page.route(`**/api/v2/conversations/${CONV_ID}/approval-policy`, async (route) => {
+      if (route.request().method() === 'OPTIONS') {
+        return route.fulfill({ status: 204, headers: cors });
+      }
+      calls.push(`policy:${JSON.parse(route.request().postData() ?? '{}').policy}`);
+      return route.fulfill({ json: { status: 'ok' }, headers: cors });
+    });
+    await page.route(`**/api/v2/conversations/${CONV_ID}/tool/confirm`, async (route) => {
+      if (route.request().method() === 'OPTIONS') {
+        return route.fulfill({ status: 204, headers: cors });
+      }
+      calls.push(`confirm:${JSON.parse(route.request().postData() ?? '{}').action}`);
+      return route.fulfill({ json: { status: 'ok' }, headers: cors });
+    });
+
+    await page.goto(`/chat/${CONV_ID}`);
+    const sessionBtn = page.getByRole('button', { name: /accept for this session/i });
+    await expect(sessionBtn).toBeVisible({ timeout: TOOL_CONFIRM_TIMEOUT });
+    await expect(page.getByRole('button', { name: /accept this turn/i })).toBeVisible();
+
+    await sessionBtn.click();
+    await expect
+      .poll(() => calls, { timeout: TOOL_CONFIRM_TIMEOUT })
+      .toEqual(['policy:session', 'confirm:confirm']);
+  });
+
+  /**
+   * 1.5 — while the saved policy is active, an indicator offers Ask again,
+   * which revokes it on the server.
+   */
+  test('1.5: active session policy shows Ask again, which revokes', async ({ page }) => {
+    await setupMocks(page, CONV_ID);
+    await page.route(`**/api/v2/conversations/${CONV_ID}/config`, (route) =>
+      route.fulfill({
+        json: {
+          chat: { model: 'mock/echo', stream: true, approval_policy: 'session' },
+          env: {},
+          mcp: {},
+        },
+      })
+    );
+    const policies: string[] = [];
+    const cors = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'PUT, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    };
+    await page.route(`**/api/v2/conversations/${CONV_ID}/approval-policy`, async (route) => {
+      if (route.request().method() === 'OPTIONS') {
+        return route.fulfill({ status: 204, headers: cors });
+      }
+      policies.push(JSON.parse(route.request().postData() ?? '{}').policy);
+      return route.fulfill({ json: { status: 'ok' }, headers: cors });
+    });
+
+    await page.goto(`/chat/${CONV_ID}`);
+    const indicator = page.getByTestId('approval-policy-indicator');
+    await expect(indicator).toBeVisible({ timeout: TOOL_CONFIRM_TIMEOUT });
+    await indicator.getByRole('button', { name: /ask again/i }).click();
+    await expect.poll(() => policies, { timeout: TOOL_CONFIRM_TIMEOUT }).toEqual(['ask']);
+  });
 });
+
+test('native shell preview preserves heredocs, wraps long lines, and exposes raw arguments', async ({
+  page,
+}) => {
+  const command = "cat <<'EOF'\n" + 'long single line; '.repeat(60) + '\nEOF\nprintf done';
+  await setupMocks(page, CONV_ID, {
+    tool: 'shell',
+    args: null,
+    content: null,
+    kwargs: { command, background: true },
+  });
+  await page.goto(`/chat/${CONV_ID}`);
+  const preview = page.locator('[data-tool-preview="shell"]');
+  await expect(preview).toBeVisible();
+  await expect(preview.locator('pre').first()).toHaveText(command);
+  await expect(preview.getByText('Background', { exact: true })).toBeVisible();
+  await expect(preview.getByRole('button', { name: 'Copy command', exact: true })).toBeVisible();
+  await preview.getByRole('button', { name: 'Expand', exact: true }).click();
+  await expect(preview.getByRole('button', { name: 'Collapse', exact: true })).toHaveAttribute(
+    'aria-expanded',
+    'true'
+  );
+  await preview.getByRole('checkbox', { name: 'Wrap lines' }).uncheck();
+  await expect(preview.locator('pre').first()).toHaveCSS('white-space', 'pre');
+  await preview.getByRole('checkbox', { name: 'Wrap lines' }).check();
+  await expect(preview.locator('pre').first()).toHaveCSS('white-space', 'pre-wrap');
+  await preview.getByRole('button', { name: 'Raw arguments', exact: true }).click();
+  await expect(preview.locator('[data-raw-arguments] pre')).toBeVisible();
+  let approvals = 0;
+  await page.route(`**/api/v2/conversations/${CONV_ID}/tool/confirm`, (route) => {
+    approvals += 1;
+    return route.fulfill({ json: { status: 'ok' } });
+  });
+  // Chromium makes overflowing scroll regions keyboard-focusable. Inspecting
+  // the command there must not trigger the global Enter-to-execute shortcut.
+  const viewport = preview.locator('pre').first().locator('../..');
+  await viewport.evaluate((element) => {
+    element.setAttribute('tabindex', '0');
+  });
+  await viewport.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: /Run shell/ })).toBeVisible();
+  expect(approvals).toBe(0);
+  await page.screenshot({
+    path: process.env.TOOL_PREVIEW_SCREENSHOT || 'test-results/native-tool-preview.png',
+    fullPage: true,
+  });
+});
+
+test('running and historical native shell cards share the command preview', async ({ page }) => {
+  const command = "printf '%s\\n' first\nprintf '%s\\n' second; echo done";
+  const tooluse: ToolUse = {
+    tool: 'shell',
+    args: null,
+    content: null,
+    kwargs: { command, background: false },
+  };
+  await setupMocks(page, CONV_ID, tooluse, {
+    executing: true,
+    history: `Previously ran:\n@shell(call_history): ${JSON.stringify(tooluse.kwargs)}`,
+  });
+  await page.goto(`/chat/${CONV_ID}`);
+  await expect(
+    page.getByText('Running', { exact: false }).filter({ hasText: 'shell' }).first()
+  ).toBeVisible();
+  const previews = page.locator('[data-tool-preview="shell"]');
+  await expect(previews).toHaveCount(2);
+  // History retains the standard collapsed card until explicitly inspected.
+  const historical = page.locator('details').filter({ has: previews.first() }).first();
+  // Shift-click: a plain click opens the block in the side panel instead (gptme#5740).
+  await historical
+    .locator('summary')
+    .first()
+    .click({ modifiers: ['Shift'] });
+  for (const preview of await previews.all()) {
+    await expect(preview.locator('pre').first()).toHaveText(command);
+    await expect(preview.getByRole('button', { name: 'Copy command', exact: true })).toBeVisible();
+    await expect(preview.getByText('Background', { exact: true })).toHaveCount(0);
+  }
+  await expect(page.getByText('partial output still streaming', { exact: false })).toBeVisible();
+  // History mounts the preview inside `.chat-message`, whose markdown code
+  // theme must not repaint it (dark surface hid the copy button).
+  const surfaces = [];
+  for (const preview of await previews.all()) {
+    const code = preview.locator('pre code').first();
+    await expect(code).toBeAttached();
+    surfaces.push(
+      await code.evaluate((element) =>
+        [element, element.parentElement!].map((node) => {
+          const style = getComputedStyle(node);
+          return { color: style.color, background: style.backgroundColor };
+        })
+      )
+    );
+  }
+  expect(surfaces[0]).toEqual(surfaces[1]);
+  await page.screenshot({
+    path: process.env.TOOL_HISTORY_SCREENSHOT || 'test-results/native-tool-history.png',
+    fullPage: true,
+  });
+});
+
+for (const theme of ['light', 'dark']) {
+  for (const executing of [false, true]) {
+    test(`shell preview token contrast: ${theme}, ${executing ? 'running/history' : 'approval'}`, async ({
+      page,
+    }) => {
+      await page.addInitScript((theme) => localStorage.setItem('theme', theme), theme);
+      const command = '# Preserve exact shell text\nfor n in 1 2; do\n  printf "%s\\n" "$n"\ndone';
+      const tooluse: ToolUse = {
+        tool: 'shell',
+        args: null,
+        content: null,
+        kwargs: { command, background: false },
+      };
+      await setupMocks(page, CONV_ID, tooluse, {
+        executing,
+        history: executing ? `@shell(call_history): ${JSON.stringify(tooluse.kwargs)}` : undefined,
+      });
+      await page.goto(`/chat/${CONV_ID}`);
+      const previews = page.locator('[data-tool-preview="shell"]');
+      await expect(previews).toHaveCount(executing ? 2 : 1);
+      if (executing) {
+        await page
+          .locator('details')
+          .filter({ has: previews.first() })
+          .first()
+          .locator('summary')
+          .click({ modifiers: ['Shift'] });
+      }
+      for (const preview of await previews.all()) {
+        await preview.hover();
+        await preview.getByRole('button', { name: 'Raw arguments', exact: true }).click();
+        await expect(preview.locator('code .hljs-string').first()).toBeVisible();
+        const samples = await preview.locator('code, code span').evaluateAll((nodes) => {
+          const luminance = (color: string) => {
+            const channels = color
+              .match(/[\d.]+/g)!
+              .slice(0, 3)
+              .map(Number)
+              .map((n) => {
+                const s = n / 255;
+                return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+              });
+            return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+          };
+          return nodes
+            .filter((node) => node.textContent?.trim())
+            .map((node) => {
+              let surface: Element | null = node;
+              let background = 'rgba(0, 0, 0, 0)';
+              while (surface && background === 'rgba(0, 0, 0, 0)') {
+                background = getComputedStyle(surface).backgroundColor;
+                surface = surface.parentElement;
+              }
+              const foreground = getComputedStyle(node).color;
+              const a = luminance(foreground);
+              const b = luminance(background);
+              return {
+                token: node.className || 'plain',
+                foreground,
+                background,
+                contrast: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05),
+              };
+            });
+        });
+        if (process.env.TOOL_CONTRAST_SCREENSHOT) {
+          await page.screenshot({
+            path: `${process.env.TOOL_CONTRAST_SCREENSHOT}-${theme}-${executing}.png`,
+            fullPage: true,
+          });
+        }
+        expect(samples.length).toBeGreaterThan(5);
+        for (const sample of samples) {
+          expect(sample.contrast, JSON.stringify(sample)).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    });
+  }
+}

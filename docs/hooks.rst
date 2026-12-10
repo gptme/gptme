@@ -394,6 +394,17 @@ are inspected only before the script/command argument, not script arguments.
 Refusal reasons and shadow logs contain a fixed description, never matched
 source text or variable values.
 
+GNU Parallel invocations require an explicit ``--plain`` option, for example
+``parallel --plain -j4 gzip ::: a b``. Without it, environment options and
+profile/config files can change how the command is read. Batching options
+(``-n``, ``-N``, ``-m``, ``-X``, ``-L``, ``-l`` and their long forms), column
+splitting (``-C``, ``--colsep``) and multiple input sources are refused when the template runs its inputs as code
+or selects its executable from them. Ordinary data consumers such as ``gzip``
+and ``echo`` remain supported with ``--plain``. With column or transform
+replacements (``{2}``, ``{.}``) or ``--colsep``, a template naming a shell or
+other runner anywhere is refused, even as data. This policy does not inspect
+script files or turn GNU Parallel into a sandbox.
+
 Benign forms include ``env NAME=value command``, ``env -i ... command``,
 ``set +x``, name-only ``compgen -e``, literal quoted documentation and heredoc
 data not used as shell code. ``printenv NAME ...`` is allowed when every
@@ -647,6 +658,27 @@ gptme ships with several built-in hooks that provide core functionality:
 - ``elicitation``: Structured user input (forms, choices) in CLI (the TUI answers in a dialog docked above the prompt)
 - ``server_elicit``: Elicitation via WebUI/API for server mode
 - ``form_autodetect``: Detects when assistant output contains form-like choices
+
+**Loop Control**
+
+- ``stuck_detect``: Before each step, nudges the model when it repeats the same
+  tool call(s) ``GPTME_STUCK_REPEAT_THRESHOLD`` times (default 3) since the last
+  real user message; non-interactive sessions end after
+  ``GPTME_STUCK_ESCALATE_MAX`` nudges (default 2). Interactive sessions are never
+  force-ended. A repeat is an identical call that also returns an identical
+  result: polling a command whose output keeps changing (``sleep 60; gh pr
+  checks N``, tailing a build log) is not stuck. Only the calls' own output
+  counts: hook notices (token/time awareness) are ignored. Identifiable run timings
+  (``in 0.53s``, ``timing: 12ms``, shell ``time`` output, Go test result timings)
+  and explicitly labelled clocks (``timing: 19:20:10``) are blanked. Unlabelled
+  elapsed-time columns and timestamp data (including watermarks and bracketed log
+  timestamps) remain progress: ambiguous values are preserved rather than risking
+  a false forced exit. A poll that returns the same
+  output every time still trips the detector, and in a non-interactive session
+  the second nudge is followed by a forced exit; raise the threshold or disable
+  with ``GPTME_STUCK_DETECT=0`` if needed. The hook runs after the subagent
+  steer and peer-message drains so a pending steer is delivered first. An
+  explicit ``HOOK_ALLOWLIST`` must include ``stuck_detect`` to enable it.
 
 **Code Quality**
 

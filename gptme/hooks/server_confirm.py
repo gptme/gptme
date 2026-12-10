@@ -34,6 +34,11 @@ current_conversation_id: ContextVar[str | None] = ContextVar(
 current_session_id: ContextVar[str | None] = ContextVar(
     "current_session_id", default=None
 )
+# The server binds the branch alongside the session before starting a worker.
+# It remains stable even if a nested operation loads another conversation log.
+current_server_branch: ContextVar[str | None] = ContextVar(
+    "current_server_branch", default=None
+)
 
 if TYPE_CHECKING:
     from ..tools.base import ToolUse
@@ -202,12 +207,10 @@ def server_confirm_hook(
         # Wait for resolution (with timeout to prevent infinite blocking)
         if not pending.event.wait(timeout=PENDING_WAIT_TIMEOUT_S):
             logger.warning(f"Server confirmation timed out for tool {tool_id}")
-            remove_pending(tool_id)
             return ConfirmationResult.skip("Confirmation timed out")
 
         # Get the result
         result = pending.result
-        remove_pending(tool_id)
 
         if result is None:
             logger.error(f"Pending confirmation resolved but no result: {tool_id}")
@@ -226,6 +229,9 @@ def server_confirm_hook(
     except Exception as e:
         logger.exception(f"Error in server confirmation hook: {e}")
         return ConfirmationResult.skip(f"Error: {e}")
+    finally:
+        # Also remove entries abandoned by an SSE publication or wait failure.
+        remove_pending(tool_id)
 
 
 def register() -> None:

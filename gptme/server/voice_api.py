@@ -17,6 +17,19 @@ cannot set an ``Authorization`` header on a WebSocket). The sidecar is told
 which conversation the call belongs to, reads its context through the API and
 appends transcript turns to it as they happen (see the ``/transcript`` route).
 
+Gateway mode
+------------
+
+A hosted deployment can run one shared voice gateway instead of a sidecar per
+server. Set ``GPTME_SERVER_VOICE_GATEWAY_TICKET_URL`` (with voice enabled) and
+the server starts no sidecars and needs no provider keys. The session endpoint
+then answers ``{"mode": "gateway", "provider": ..., "ticket_url": ...}``. The
+client POSTs ``{"conversationId": ..., "provider": ...}`` to ``ticket_url``
+with the same ``Authorization`` header it uses for this server, and receives
+``{"url": "wss://...", "ticket": "..."}`` to open the call with.
+``GPTME_SERVER_VOICE_GATEWAY_PROVIDERS`` (comma-separated, default all) lists
+the providers the gateway offers.
+
 .. _gptme-voice: https://github.com/gptme/gptme-contrib/tree/master/packages/gptme-voice
 """
 
@@ -162,11 +175,19 @@ class VoiceManager:
     sidecars: dict[str, VoiceSidecar] = field(default_factory=dict)
     unavailable: dict[str, str] = field(default_factory=dict)
     reason: str | None = None
+    # Set in gateway mode: where clients get a ticket for the shared gateway.
+    gateway_ticket_url: str | None = None
+    gateway_providers: tuple[str, ...] = ()
     secret: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     _tickets: dict[str, _Ticket] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def start(self) -> None:
+        if self.gateway_ticket_url:
+            if not self.gateway_providers:
+                self.reason = "no known provider configured for the voice gateway"
+                logger.warning("Voice disabled: %s", self.reason)
+            return
         if self.command is None:
             self.command = _resolve_sidecar_command()
         if self.command is None:
@@ -258,6 +279,8 @@ class VoiceManager:
                 sidecar.proc.kill()
 
     def status(self) -> dict:
+        if self.gateway_ticket_url:
+            return self._gateway_status()
         providers = []
         for provider, (label, _key_env) in VOICE_PROVIDERS.items():
             sidecar = self.sidecars.get(provider)
@@ -288,6 +311,29 @@ class VoiceManager:
             "default_provider": available[0] if available else None,
         }
 
+    def _gateway_status(self) -> dict:
+        # The gateway's health is not probed from here: the client learns about
+        # an outage when it asks for a ticket.
+        providers = [
+            {
+                "id": provider,
+                "label": label,
+                "available": provider in self.gateway_providers,
+                "reason": None
+                if provider in self.gateway_providers
+                else "not offered by the voice gateway",
+            }
+            for provider, (label, _key_env) in VOICE_PROVIDERS.items()
+        ]
+        return {
+            "available": bool(self.gateway_providers),
+            "reason": None if self.gateway_providers else self.reason,
+            "providers": providers,
+            "default_provider": self.gateway_providers[0]
+            if self.gateway_providers
+            else None,
+        }
+
     def issue_ticket(self, conversation_id: str, provider: str) -> str:
         ticket = secrets.token_urlsafe(24)
         now = time.monotonic()
@@ -312,6 +358,16 @@ class VoiceManager:
         return entry
 
 
+def _gateway_providers_from_env() -> tuple[str, ...]:
+    raw = _env("GPTME_SERVER_VOICE_GATEWAY_PROVIDERS")
+    if not raw:
+        return tuple(VOICE_PROVIDERS)
+    names = [name.strip() for name in raw.split(",") if name.strip()]
+    if unknown := [name for name in names if name not in VOICE_PROVIDERS]:
+        logger.warning("Ignoring unknown voice gateway providers: %s", unknown)
+    return tuple(dict.fromkeys(n for n in names if n in VOICE_PROVIDERS))
+
+
 _manager: VoiceManager | None = None
 
 
@@ -323,7 +379,11 @@ def init_voice(
     workspace: Path,
     model: str | None = None,
 ) -> None:
-    """Start the voice sidecars. Called by ``gptme-server serve`` when enabled."""
+    """Set up voice. Called by ``gptme-server serve`` when enabled.
+
+    Starts the provider sidecars, or in gateway mode only records where clients
+    get their tickets.
+    """
     global _manager
     connect_host = host
     if host in ("0.0.0.0", "", "localhost"):
@@ -337,6 +397,8 @@ def init_voice(
         server_token=token,
         workspace=workspace,
         model=model,
+        gateway_ticket_url=_env("GPTME_SERVER_VOICE_GATEWAY_TICKET_URL"),
+        gateway_providers=_gateway_providers_from_env(),
     )
     _manager.start()
 
@@ -378,7 +440,9 @@ def api_voice_status():
     summary="Start a voice call (ticket)",
     description="Issue a single-use, short-lived ticket for opening the voice "
     "WebSocket of a conversation. Browsers cannot set an Authorization header on a "
-    "WebSocket, so the ticket keeps the server token out of the URL.",
+    "WebSocket, so the ticket keeps the server token out of the URL. In gateway "
+    "mode the response instead names the endpoint that issues the ticket "
+    "(mode='gateway', ticket_url).",
     request_body=VoiceSessionRequest,
     responses={
         200: VoiceSessionResponse,
@@ -429,6 +493,15 @@ def api_voice_session(conversation_id: str):
                 {"error": f"{entry['label']} unavailable: {entry['reason']}"}
             ),
             503,
+        )
+
+    if _manager.gateway_ticket_url:
+        return flask.jsonify(
+            {
+                "mode": "gateway",
+                "provider": provider,
+                "ticket_url": _manager.gateway_ticket_url,
+            }
         )
 
     ticket = _manager.issue_ticket(conversation_id, provider)

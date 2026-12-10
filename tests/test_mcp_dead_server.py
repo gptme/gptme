@@ -22,6 +22,7 @@ import anyio
 import pytest
 from mcp import McpError, types
 
+from gptme.circuit_breaker import CircuitBreaker, CircuitOpenError, CircuitState
 from gptme.config import Config, MCPConfig, MCPServerConfig, UserConfig
 from gptme.mcp.client import MCPClient, _is_connection_error
 from gptme.message import Message
@@ -72,9 +73,23 @@ def test_closed_transport_stream_is_a_connection_error(exc):
     "error",
     [anyio.ClosedResourceError(), anyio.BrokenResourceError(), anyio.EndOfStream()],
 )
-def test_http_stream_failure_after_side_effect_is_not_retried(error: Exception) -> None:
+@pytest.mark.parametrize("failure_threshold", [None, 1, 5])
+def test_http_stream_failure_after_side_effect_is_not_retried(
+    error: Exception, failure_threshold: int | None
+) -> None:
     client = MCPClient()
     session = AsyncMock()
+    client.session = session
+    if failure_threshold is not None:
+        client._circuit_breaker = CircuitBreaker(
+            "mcp:srv", failure_threshold=failure_threshold
+        )
+        session.call_tool.side_effect = McpError(
+            types.ErrorData(code=types.INTERNAL_ERROR, message="tool rejected request")
+        )
+        for _ in range(failure_threshold - 1):
+            with pytest.raises(RuntimeError, match="MCP tool failed"):
+                client.call_tool("update", {})
     executions = []
 
     async def request(*_args: Any) -> None:
@@ -94,6 +109,9 @@ def test_http_stream_failure_after_side_effect_is_not_retried(error: Exception) 
         assert executions == ["executed"]
         assert not _is_connection_error(info.value)
         replacement.assert_not_called()
+        if failure_threshold is not None:
+            assert client._circuit_breaker is not None
+            assert client._circuit_breaker.state is CircuitState.OPEN
         fresh = MagicMock()
         fresh.call_tool.return_value = "next call result"
         with patch("gptme.mcp.client.MCPClient", return_value=fresh):
@@ -103,6 +121,25 @@ def test_http_stream_failure_after_side_effect_is_not_retried(error: Exception) 
         assert result == "next call result"
         fresh.call_tool.assert_called_once_with("next_tool", {})
         assert executions == ["executed"]
+    finally:
+        client.close()
+
+
+def test_open_breaker_still_blocks_requests_on_a_usable_transport() -> None:
+    client = MCPClient()
+    session = AsyncMock()
+    client.session = session
+    client._circuit_breaker = CircuitBreaker("mcp:srv", failure_threshold=1)
+    session.call_tool.side_effect = McpError(
+        types.ErrorData(code=types.INTERNAL_ERROR, message="tool rejected request")
+    )
+    try:
+        with pytest.raises(RuntimeError, match="MCP tool failed"):
+            client.call_tool("update", {})
+        with pytest.raises(CircuitOpenError):
+            client.call_tool("next_tool", {})
+        session.call_tool.assert_awaited_once_with("update", {})
+        assert not client._tool_transport_failed
     finally:
         client.close()
 
@@ -299,6 +336,7 @@ def test_completed_response_before_eof_is_returned() -> None:
     )
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(60)
 def test_server_exit_after_side_effect_is_not_retried(tmp_path: Path) -> None:
     """Exercise the SDK EOF error and adapter retry with a real stdio server."""
@@ -312,6 +350,7 @@ def test_server_exit_after_side_effect_is_not_retried(tmp_path: Path) -> None:
     client = MCPClient(config=config)
     clients = {"tiny": client}
     client.connect("tiny")
+    client._circuit_breaker = CircuitBreaker("mcp:tiny", failure_threshold=1)
     try:
         with pytest.raises(RuntimeError, match="result is unknown") as info:
             _call_mcp_tool_with_retry(
@@ -320,6 +359,15 @@ def test_server_exit_after_side_effect_is_not_retried(tmp_path: Path) -> None:
         assert marker.read_text().splitlines() == ["executed"]
         assert not _is_connection_error(info.value)
         assert "result is unknown" in str(info.value)
+        assert client._circuit_breaker.state is CircuitState.OPEN
+        assert (
+            _call_mcp_tool_with_retry(
+                "tiny", "echo", {"text": "reconnected"}, config, clients=clients
+            )
+            == "echo:reconnected"
+        )
+        assert clients["tiny"] is not client
+        assert marker.read_text().splitlines() == ["executed"]
     finally:
         for connected in clients.values():
             connected.close()

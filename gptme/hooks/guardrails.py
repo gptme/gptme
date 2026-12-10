@@ -178,6 +178,7 @@ def _path_spellings(expanded: str, workspace: Path | None = None) -> list[str]:
 
 
 _ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
+_ENV_TEMPLATE_WORDS = frozenset({"example", "sample", "template", "dist"})
 
 
 def _is_secret_path(path: str, workspace: Path | None = None) -> bool:
@@ -228,12 +229,20 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
     if basename in ("id_rsa", "id_ecdsa", "id_ed25519", "id_dsa", "credentials"):
         return True
 
-    # .env and its environment variants (.env.production, .env.test.local, ...),
-    # but not .envrc or templates such as .env.example and
-    # .env.production.example. The template exemption is scoped to this branch so
-    # it cannot mask a non-.env name that happens to end in a template suffix.
-    if basename == ".env" or basename.startswith(".env."):
-        return not basename.endswith(_ENV_TEMPLATE_SUFFIXES)
+    # .env and its environment variants (.env.production, .env.test.local,
+    # prod.env.local, app.env.bak, ...), but not .envrc or templates such as
+    # .env.example and .env.production.example. The template exemption is scoped
+    # to this branch so it cannot mask a non-.env name that happens to end in a
+    # template suffix. A `.env` token counts at any dot-separated position, so
+    # named variants (prod.env), dash/underscore markers (.env-staging,
+    # .env_local) and environment suffixes after a name (prod.env.local) match.
+    if basename.endswith(".env") or any(
+        marker in basename for marker in (".env.", ".env-", ".env_")
+    ):
+        # Templates are exempt whether the marker is dot-, dash- or
+        # underscore-separated: .env.example, .env-example and .env_sample are
+        # all checked-in placeholders, not live secrets.
+        return re.split(r"[._-]", basename)[-1] not in _ENV_TEMPLATE_WORDS
     return False
 
 
@@ -298,30 +307,75 @@ def _spelling_links_to_secret(spelling: str, workspace: Path | None) -> bool:
     return _is_secret_spelling(resolved, exempt_under=str(Path.home()))
 
 
-def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool]]:
-    """Yield each word to check, and whether it can only be an operand.
+def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool, bool]]:
+    """Yield each word, whether it is an operand, and whether it follows an option.
 
     A word following ``--`` or a redirect is a file name even if it starts with a
-    dash. Words still wrapped in backticks are also yielded without them.
+    dash. Redirects (including their fd and target) do not consume an option's
+    value. Words still wrapped in backticks are also yielded without them.
     """
-    options_ended = redirected = False
-    for word in tokens:
+    options_ended = redirected = after_option = False
+    for index, word in enumerate(tokens):
         is_operand = options_ended or redirected
+        follows_option = after_option
         if word and set(word) <= set(";&|()<>"):
             # Still yielded below: a quoted file name looks like this too.
             redirected = "<" in word or ">" in word
             options_ended = options_ended and redirected
+            if not redirected:
+                after_option = False
         else:
+            # shlex splits `2>/dev/null` into `2`, `>`, `/dev/null`.
+            is_fd = (
+                word.isdecimal()
+                and index + 1 < len(tokens)
+                and bool(re.fullmatch(r"[<>][<>&|]*", tokens[index + 1]))
+            )
+            if not redirected and not is_fd:
+                # The unmatched-quote fallback retains surrounding quotes.
+                # Track options using the same spelling as the path scan below.
+                token = word.strip("'\"")
+                after_option = (
+                    token.startswith("-") and "=" not in token and token != "--"
+                )
             redirected = False
             options_ended = options_ended or word == "--"
         for spelling in dict.fromkeys((word, word.strip("`"))):
             if spelling:
-                yield spelling, is_operand
+                yield spelling, is_operand, follows_option
+
+
+# `$(< file)` and `` `< file` `` read a file without a command word. Inside a
+# double-quoted string the whole substitution is one shell word, so the token
+# scan below never sees the path as its own operand.
+_SUBSTITUTION_READ = re.compile(
+    r"(?:\$\(|`)\s*<\s*((?:\"[^\"]*\"|'[^']*'|[^\s)`\"'])+)"
+)
+
+
+def _substitution_read_secret(cmd: str, workspace: Path | None) -> str | None:
+    import shlex
+
+    for match in _SUBSTITUTION_READ.finditer(cmd):
+        operand = match.group(1)
+        try:
+            token = shlex.split(operand)[0]
+        except (ValueError, IndexError):
+            token = operand.strip("'\"")
+        if _is_secret_path(token, workspace) or _links_to_secret(token, workspace):
+            return operand
+    return None
+
+
+_SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
 
 
 def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | None:
     """Return the first token in ``cmd`` that looks like a secret path, or None."""
     import shlex
+
+    if read := _substitution_read_secret(cmd, workspace):
+        return read
 
     try:
         # punctuation_chars splits shell operators glued to a word, so
@@ -337,8 +391,17 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
         # off, as the lexer above does.
         split = re.findall(r"[;&|<>()]+|[^\s;&|<>()]+", cmd)
         tokens = [*cmd.split(), ";", *split]
+        # Recover shell quoting on each complete fallback word. Unlike strip,
+        # shlex preserves literal quote characters inside a quoted filename.
+        for index, word in enumerate(tokens):
+            try:
+                words = shlex.split(word)
+            except ValueError:
+                continue
+            if len(words) == 1:
+                tokens[index] = words[0]
 
-    for operand, is_operand in _shell_words(tokens):
+    for operand, is_operand, after_option in _shell_words(tokens):
         token = operand.strip("'\"")
         # Option flags: check a value carried after '='
         # (`python script.py --aws_key=~/.aws/credentials`).
@@ -350,8 +413,25 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
                 linked = operand.split("=", 1)[1]
                 if _links_to_secret(linked, workspace):
                     return linked
+            # A short option can carry a dash-named value without a separator
+            # (`ssh -F-notes`, `xargs -a-notes`), including after other
+            # switches in a cluster (`xargs -ra-notes`, `tar -xf-notes`).
+            # Each dash after the leading alphanumerics starts a candidate;
+            # `-la` has none, so it never becomes an unrelated file name `a`.
+            # Consecutive switches (`-ab-c`) still check `-c`: fail closed.
+            # Checked even after the '=' split above: the file name itself can
+            # contain '=' (`xargs -ra-notes=backup`).
+            if not is_operand and (cluster := _SHORT_CLUSTER.match(operand)):
+                linked = cluster.group(1)
+                if _links_to_secret(linked, workspace):
+                    return linked
             # After `--` or a redirect, a leading dash is part of a file name.
             if not is_operand:
+                # A separate option value can name a file
+                # (`openssl base64 -in -notes`). `ls -notes` is a flag
+                # cluster, so only a word after an option is checked.
+                if after_option and _links_to_secret(operand, workspace):
+                    return operand
                 continue
         # A bare name can be a link too (`cat notes.txt`), so check links
         # before the path-shape heuristic below.
@@ -804,6 +884,33 @@ def guardrail_hook(
     if mode == "off":
         return None
 
+    try:
+        block_reason = _tool_block_reason(tool_use, preview, workspace)
+    except Exception:
+        # The hook registry logs and skips a raising hook, which would let the
+        # call through. A policy that cannot evaluate a call must not allow it.
+        logger.exception("Guardrail check failed")
+        block_reason = "guardrail check failed internally (fail closed)"
+
+    if block_reason is None:
+        return None  # Allow — fall through to next hook
+
+    if mode == "shadow":
+        logger.warning("Guardrail (shadow): would block — %s", block_reason)
+        return None  # Shadow mode: log but don't actually block
+
+    # Enforce mode — policy_block_message logs the block once at WARNING
+    message = f"Blocked by guardrail: {block_reason}"
+    if tool_use.tool == "shell":
+        from ..tools.shell_validation import format_denial  # fmt: skip
+
+        message = format_denial(message)
+    return ConfirmationResult.skip(policy_block_message("guardrail", message).content)
+
+
+def _tool_block_reason(
+    tool_use: "ToolUse", preview: str | None, workspace: Path | None
+) -> str | None:
     block_reason: str | None = None
 
     if tool_use.tool == "shell":
@@ -830,20 +937,7 @@ def guardrail_hook(
     elif tool_use.tool in _RAG_INDEX_TOOLS:
         block_reason = _rag_index_secret_path_reason(tool_use, preview)
 
-    if block_reason is None:
-        return None  # Allow — fall through to next hook
-
-    if mode == "shadow":
-        logger.warning("Guardrail (shadow): would block — %s", block_reason)
-        return None  # Shadow mode: log but don't actually block
-
-    # Enforce mode — policy_block_message logs the block once at WARNING
-    message = f"Blocked by guardrail: {block_reason}"
-    if tool_use.tool == "shell":
-        from ..tools.shell_validation import format_denial  # fmt: skip
-
-        message = format_denial(message)
-    return ConfirmationResult.skip(policy_block_message("guardrail", message).content)
+    return block_reason
 
 
 def guardrail_pre_hook(
@@ -882,16 +976,21 @@ def guardrail_pre_hook(
     ):
         return
 
-    if tool_use.tool == "read":
-        block_reason = _read_secret_path_reason(tool_use)
-    elif tool_use.tool in _FILE_PATH_TOOLS:
-        block_reason = _file_tool_secret_path_reason(tool_use)
-    elif tool_use.tool == "patch_many":
-        block_reason = _patch_many_secret_path_reason(tool_use)
-    elif tool_use.tool in _RAG_INDEX_TOOLS:
-        block_reason = _rag_index_secret_path_reason(tool_use)
-    else:
-        block_reason = _tmux_block_reason(tool_use)
+    try:
+        if tool_use.tool == "read":
+            block_reason = _read_secret_path_reason(tool_use)
+        elif tool_use.tool in _FILE_PATH_TOOLS:
+            block_reason = _file_tool_secret_path_reason(tool_use)
+        elif tool_use.tool == "patch_many":
+            block_reason = _patch_many_secret_path_reason(tool_use)
+        elif tool_use.tool in _RAG_INDEX_TOOLS:
+            block_reason = _rag_index_secret_path_reason(tool_use)
+        else:
+            block_reason = _tmux_block_reason(tool_use)
+    except Exception:
+        # The registry logs and skips a raising hook, which would allow the call.
+        logger.exception("Guardrail check failed")
+        block_reason = "guardrail check failed internally (fail closed)"
     if block_reason is None:
         return
 

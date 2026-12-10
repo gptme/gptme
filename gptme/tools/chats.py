@@ -8,6 +8,7 @@ import logging
 import statistics
 import sys
 import textwrap
+import time
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -90,12 +91,16 @@ def search_chats(
     sort: Literal["date", "count"] = "date",
     context_lines: int = 1,
     max_matches: int = 1,
+    timeout: float | None = None,
+    indexed: bool = False,
 ) -> None:
     """
     Search chat history by content.
 
     Displayed message numbers are 1-based original-log positions, including
     hidden system messages. Pass them directly to read_chat(start_message=...).
+    With indexed=True, ranks normalized turns with the optional gptme-sessions
+    index and prints read_chat(id, citation=...) calls instead.
 
     Args:
         query (str): The search query.
@@ -103,6 +108,11 @@ def search_chats(
         system (bool): Whether to include system messages in the search.
         context_lines (int): Number of lines to show around each match.
         max_matches (int): Maximum number of matches to show per conversation.
+        timeout (float): Stop scanning after this many seconds and show what was
+            found so far (newest conversations are scanned first). Checked between
+            conversations. Default: no limit.
+        indexed (bool): Use the gptme-sessions BM25 index (snapshot, any word
+            order); falls back to the native scan when it is unavailable.
     """
     if not query.strip():
         print("Error: search query cannot be empty.", file=sys.stderr)
@@ -110,12 +120,36 @@ def search_chats(
     if max_results <= 0:
         print(f"No results found for query: '{query}'")
         return
+    if indexed:
+        if sort != "date":
+            print(
+                "Error: indexed search is ranked by relevance; sort applies to "
+                "native search only.",
+                file=sys.stderr,
+            )
+            return
+        from . import chats_index  # fmt: skip
+
+        if chats_index.search(query, max_results, system, max_matches):
+            return
+        print("Falling back to native substring search (different matching).")
 
     from ..logmanager import LogManager, get_user_conversations  # fmt: skip
 
     results: list[dict] = []
     scan_complete = True
+    scanned = 0
+    timeout_note = ""
+    deadline = None if timeout is None else time.monotonic() + timeout
     for conv in get_user_conversations(detail=False):
+        if deadline is not None and scanned and time.monotonic() >= deadline:
+            scan_complete = False
+            timeout_note = (
+                f"Search stopped after {timeout:g}s: only the {scanned} most recent "
+                "conversation(s) were searched, older ones may also match."
+            )
+            break
+        scanned += 1
         log_path = Path(conv.path)
         log_manager = LogManager.load(log_path, lock=False)
 
@@ -132,6 +166,9 @@ def search_chats(
             if sort == "date" and len(results) >= max_results:
                 scan_complete = False
                 break
+
+    if timeout_note:
+        print(timeout_note)
 
     if not results:
         print(f"No results found for query: '{query}'")
@@ -552,6 +589,7 @@ def read_chat(
     full: bool = False,
     content_offset: int = 0,
     max_chars: int = 10000,
+    citation: str | None = None,
 ) -> None:
     """Read chat; full=True shows multiline text.
 
@@ -566,7 +604,64 @@ def read_chat(
         content_offset: Zero-based character offset; requires full=True,
             max_results=1 and no context. Follow emitted hints to continue.
         max_chars: Full-mode character cap (1..100000).
+        citation: Indexed-search citation; reads normalized turns from it.
+            Not combinable with start_message or context_messages.
     """
+    if citation is not None:
+        if start_message is not None or context_messages:
+            raise ValueError(
+                "citation cannot be combined with start_message or "
+                "context_messages (different coordinate systems)"
+            )
+        if max_results <= 0 or not 1 <= max_chars <= 100000 or content_offset < 0:
+            raise ValueError(
+                "max_results must be positive, max_chars in 1..100000 and "
+                "content_offset nonnegative"
+            )
+        if content_offset and not (full and max_results == 1):
+            raise ValueError("content_offset requires full=True and max_results=1")
+        from . import chats_index  # fmt: skip
+
+        chats_index.read(
+            id,
+            citation,
+            max_results=max_results,
+            incl_system=incl_system,
+            full=full,
+            content_offset=content_offset,
+            max_chars=max_chars,
+        )
+        return
+    print_chat(
+        id,
+        max_results=max_results,
+        incl_system=incl_system,
+        context_messages=context_messages,
+        start_message=start_message,
+        full=full,
+        content_offset=content_offset,
+        max_chars=max_chars,
+        continuation=lambda number, end: (
+            f"start_message={number}, max_results=1, full=True, "
+            f"incl_system={incl_system}, content_offset={end}, max_chars={max_chars}"
+        ),
+    )
+
+
+def print_chat(
+    id: str,
+    *,
+    max_results: int,
+    incl_system: bool,
+    context_messages: int,
+    start_message: int | None,
+    full: bool,
+    content_offset: int,
+    max_chars: int,
+    continuation: Callable[[int, int], str],
+) -> None:
+    """Implement read_chat; ``continuation(message, offset)`` spells the caller's
+    arguments for reading the rest of a truncated message."""
     from ..logmanager import LogManager, get_conversation_by_id  # fmt: skip
 
     if max_results < 1 or context_messages < 0:
@@ -617,9 +712,8 @@ def read_chat(
         print(f"{number}. {msg.role}:\n{msg.content[content_offset:end]}")
         if end < len(msg.content):
             print(
-                f"[message {number} truncated; continue with start_message={number}, "
-                f"max_results=1, full=True, incl_system={incl_system}, "
-                f"content_offset={end}]"
+                f"[message {number} truncated; continue with "
+                f"{continuation(number, end)}]"
             )
 
 
@@ -1115,7 +1209,7 @@ def examples(tool_format):
 ### Search for a specific topic in past conversations
 User: Can you find any mentions of "python" in our past conversations?
 Assistant: Certainly! I'll search our past conversations for mentions of "python" using the search_chats function.
-{ToolUse("chats", [], "search_chats('python')").to_output(tool_format)}
+{ToolUse("ipython", [], "search_chats('python')").to_output(tool_format)}
 """
 
 
@@ -1135,7 +1229,7 @@ tool = ToolSpec(
     instructions_format={
         "markdown": "Call list_chats(), search_chats(query), read_chat(id, start_message=1, full=True) "
         "for history; list_peers(workspace=None), send_peer_message(conversation_id, message, "
-        "branch='main') for peers. Use ipython or this tool's Python block.",
+        "branch='main') for peers, through ipython.",
         # Compact description for OpenAI tool format (full docstrings exceed 1024 chars)
         "tool": "Use list_chats(), search_chats(query), read_chat(id) for history; "
         "list_peers() and send_peer_message(conversation_id, message) for peers.",

@@ -27,6 +27,7 @@ Endpoint: https://cli-chat-proxy.grok.com/v1 (subscription proxy, OpenAI-compati
 import json
 import logging
 import os
+import stat
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -34,6 +35,8 @@ from pathlib import Path
 from typing import Any
 
 import requests
+
+from ..util.file_write import write_private_text
 
 logger = logging.getLogger(__name__)
 
@@ -193,8 +196,7 @@ def _save_tokens(auth: SubscriptionAuth) -> None:
         "refresh_token": auth.refresh_token,
         "expires_at": auth.expires_at,
     }
-    token_path.write_text(json.dumps(data, indent=2))
-    token_path.chmod(0o600)
+    write_private_text(token_path, json.dumps(data, indent=2))
     logger.debug(f"Saved grok subscription tokens to {token_path}")
 
 
@@ -217,13 +219,14 @@ def _update_grok_cli_tokens(
     because os.replace() swaps the inode, releasing concurrent flocks).
     """
     import fcntl
+    import tempfile
 
     grok_path = _get_grok_cli_auth_path()
     if not grok_path.exists():
         return
 
     lock_path = grok_path.parent / (grok_path.name + ".lock")
-    tmp_path = grok_path.parent / f"{grok_path.name}.tmp.{os.getpid()}"
+    tmp_path: Path | None = None
     try:
         lock_fd = open(lock_path, "a")
         try:
@@ -252,7 +255,32 @@ def _update_grok_cli_tokens(
             if auth.refresh_token:
                 entry["refresh_token"] = auth.refresh_token
 
-            tmp_path.write_text(json.dumps(data, indent=2))
+            # Stage privately: a plain ``write_text`` creates the temp file at
+            # 0666 & ~umask (0644 under the usual 022), and ``os.replace`` then
+            # installs that inode, permanently widening ~/.grok/auth.json and
+            # exposing the live refresh token to other local users. Keep the
+            # destination's owner bits, drop any group/other read access.
+            existing_mode = stat.S_IMODE(grok_path.stat().st_mode) & 0o600
+            # ``mkstemp`` picks a fresh name on every save (0600, O_EXCL), so a
+            # temp file left by a crashed run with a reused PID cannot make
+            # this write-back fail after the old refresh token was spent.
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=f"{grok_path.name}.tmp.", dir=grok_path.parent
+            )
+            tmp_path = Path(tmp_name)
+            try:
+                stream = os.fdopen(fd, "w", encoding="utf-8")
+            except BaseException:
+                os.close(fd)
+                raise
+            with stream:
+                stream.write(json.dumps(data, indent=2))
+                # Flush to disk before the rename publishes it: the provider
+                # may already have spent the old refresh token, so a crash
+                # leaving an empty auth.json would force ``grok login``.
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.chmod(tmp_path, existing_mode)
             os.replace(tmp_path, grok_path)
             logger.debug("Updated grok CLI auth file with refreshed tokens")
         finally:
@@ -260,10 +288,11 @@ def _update_grok_cli_tokens(
             lock_fd.close()
     except Exception as e:
         logger.debug(f"Failed to update grok CLI auth file: {e}")
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except Exception:
-            pass
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 def _refresh_access_token(

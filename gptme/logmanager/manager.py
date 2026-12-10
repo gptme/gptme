@@ -24,7 +24,8 @@ if os.name == "nt":
         import msvcrt as _msvcrt
     except ImportError:
         pass
-from collections.abc import Callable, Generator, Iterator
+from collections import Counter
+from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
@@ -118,7 +119,7 @@ def _unchanged_since_persisted(log: "Log", path: Path) -> bool:
         and path.exists()
         and log.persisted_path == path.resolve()
         and log.persisted_size is not None
-        and path.stat().st_size >= log.persisted_size
+        and not log._truncated_in_place(path)
         and len(baseline) == len(log)
         and all(old is new for old, new in zip(baseline, log))
     )
@@ -136,6 +137,11 @@ class Log:
     persisted: tuple[Message, ...] = field(default=(), compare=False, repr=False)
     persisted_path: Path | None = field(default=None, compare=False, repr=False)
     persisted_size: int | None = field(default=None, compare=False, repr=False)
+    # Atomic undo/edit replaces the inode; only repair shrinkage of the same
+    # file, not a newer writer's intentionally shorter history.
+    persisted_file_id: tuple[int, int] | None = field(
+        default=None, compare=False, repr=False
+    )
     # In-memory baseline after load-time attachment snapshotting. Unlike
     # persisted, these objects may contain hashes not yet present on disk.
     loaded: tuple[Message, ...] | None = field(default=None, compare=False, repr=False)
@@ -176,11 +182,27 @@ class Log:
         if limit:
             gen = islice(gen, limit)
         messages = list(gen)
+        info = output.stat()
         return Log(
             messages,
             persisted=tuple(messages),
             persisted_path=output,
-            persisted_size=output.stat().st_size,
+            persisted_size=info.st_size,
+            persisted_file_id=(info.st_dev, info.st_ino),
+        )
+
+    def _replaced(self, info: os.stat_result) -> bool:
+        return (
+            self.persisted_file_id is not None
+            and (info.st_dev, info.st_ino) != self.persisted_file_id
+        )
+
+    def _truncated_in_place(self, output: Path) -> bool:
+        info = output.stat()
+        return (
+            self.persisted_size is not None
+            and info.st_size < self.persisted_size
+            and not self._replaced(info)
         )
 
     def _can_append(self, output: Path) -> bool:
@@ -261,11 +283,11 @@ class Log:
     def write_jsonl(self, path: PathLike, *, append: bool = False) -> "Log":
         output = Path(path)
         if append and self.persisted_path == output.resolve() and output.exists():
-            # Preserve concurrent growth, but repair a truncated file rather
-            # than report success with acknowledged messages missing on disk.
+            # Preserve concurrent replacements as well as growth. A shorter
+            # replacement may be an intentional undo/edit, not file damage.
             if (
                 self.persisted_size is not None
-                and output.stat().st_size >= self.persisted_size
+                and not self._truncated_in_place(output)
                 and len(self.persisted) == len(self)
                 and all(old is new for old, new in zip(self.persisted, self))
             ):
@@ -275,7 +297,10 @@ class Log:
             # transcript. Real local changes and truncation still rewrite below.
             if (
                 self.persisted_size is not None
-                and output.stat().st_size > self.persisted_size
+                and (
+                    output.stat().st_size != self.persisted_size
+                    or self._replaced(output.stat())
+                )
                 and _unchanged_since_persisted(self, output)
             ):
                 return self
@@ -328,12 +353,14 @@ class Log:
             finally:
                 if temp_path is not None:
                     temp_path.unlink(missing_ok=True)
+        info = output.stat()
         return self.replace(
             loaded=None,
             messages=messages,
             persisted=tuple(messages),
             persisted_path=output.resolve(),
-            persisted_size=output.stat().st_size,
+            persisted_size=info.st_size,
+            persisted_file_id=(info.st_dev, info.st_ino),
         )
 
     def print(self, show_hidden: bool = False) -> int:
@@ -346,6 +373,19 @@ class Log:
 _current_log_var: ContextVar["LogManager | None"] = ContextVar(
     "current_log", default=None
 )
+
+
+def _is_backup_branch(name: str, branches: Iterable[str]) -> bool:
+    """True for ``{parent}-{edit|undo}-{n}`` when ``parent`` is in ``branches``.
+
+    ``LogManager._save_backup_branch`` names snapshots that way. They are not
+    user-created branches, and must not block updating main's stored views.
+    """
+    for kind in ("edit", "undo"):
+        parent, found, suffix = name.rpartition(f"-{kind}-")
+        if found and parent in branches and suffix.isdigit():
+            return True
+    return False
 
 
 class LogManager:
@@ -479,6 +519,7 @@ class LogManager:
 
         # Load view branches (compacted views stored in views/ directory)
         self._views: dict[str, Log] = {}
+        self._view_branches = self._load_view_branches()
         views_dir = self.logdir / "views"
         if views_dir.exists():
             for file in views_dir.glob("*.jsonl"):
@@ -781,11 +822,12 @@ class LogManager:
         event = eventlog.append_next_event(event_dir, build_event)
         seq = event["seq"]
 
-        # Checkpoint if due
+        # Recovery replays the branch, not its selected compacted view.
+        # A view checkpoint would supersede a full-branch repair/edit event.
         if eventlog.should_checkpoint(seq):
             eventlog.write_checkpoint(
                 event_dir,
-                [m.to_dict() for m in self.log.messages],
+                [m.to_dict() for m in self._branches[self.current_branch].messages],
             )
 
     def _record_merged_transcript(self) -> None:
@@ -943,7 +985,7 @@ class LogManager:
                 archive.persisted_path is not None
                 and archive_path.exists()
                 and archive.persisted_size is not None
-                and archive_path.stat().st_size >= archive.persisted_size
+                and not archive._truncated_in_place(archive_path)
                 and len(baseline) == len(archive)
                 and all(old is new for old, new in zip(baseline, archive))
             ):
@@ -1097,52 +1139,224 @@ class LogManager:
         if isinstance(new_log, list):
             new_log = Log(new_log)
         self._save_backup_branch(type="edit")
-        self._reconcile_branch_history(self.log, new_log)
-        self.log = new_log
+        previous = self.log
+        self._reconcile_branch_history(previous, new_log)
+        self.log = self._mark_deleted_acp_prompts(previous, new_log)
         self.write()
         self._write_event_log(eventlog.EVENT_MESSAGE_EDIT)
+
+    def _mark_deleted_acp_prompts(self, previous: Log, updated: Log) -> Log:
+        # Main's lossless archive intentionally retains deleted messages. Mark
+        # removed ACP prompts there so an in-flight reply cannot mistake edit
+        # deletion for compaction. Backup branches retain the pre-edit state.
+        # A prompt in the updated view is not deleted, even when an earlier
+        # edit removed it: clear its marker in every copy, including
+        # ``updated`` itself, and return ``updated``.
+        retained_ids = {
+            pid
+            for m in updated
+            if m.role == "user"
+            and isinstance(pid := (m.metadata or {}).get("acp_prompt_id"), str)
+        }
+
+        def unmark(m: Message) -> Message:
+            metadata = m.metadata or {}
+            if not (
+                m.role == "user"
+                and metadata.get("acp_prompt_deleted")
+                and metadata.get("acp_prompt_id") in retained_ids
+            ):
+                return m
+            new_metadata = metadata.copy()
+            new_metadata.pop("acp_prompt_deleted", None)
+            return m.replace(metadata=new_metadata)
+
+        unmarked = [unmark(m) for m in updated]
+        if any(new is not old for new, old in zip(unmarked, updated.messages)):
+            updated = updated.replace(messages=unmarked)
+        # Track every removed ID, separately from the key fallback: duplicate
+        # prompts share a key, so a dict keyed on it would drop all but one ID.
+        removed_ids: set[str] = set()
+        removed: dict[tuple, str | None] = {}
+        for m in previous:
+            pid = (m.metadata or {}).get("acp_prompt_id")
+            if m.role != "user" or not isinstance(pid, str) or pid in retained_ids:
+                continue
+            removed_ids.add(pid)
+            key = (m.timestamp, m.content)
+            # A key shared by several removed IDs cannot name one of them.
+            removed[key] = pid if removed.get(key, pid) == pid else None
+
+        def mark_copy(messages: list[Message]) -> list[Message]:
+            counts = Counter(
+                (m.timestamp, m.content) for m in messages if m.role == "user"
+            )
+
+            def mark(m: Message) -> Message:
+                if m.role != "user":
+                    return m
+                m = unmark(m)
+                metadata = m.metadata or {}
+                stored = metadata.get("acp_prompt_id")
+                key = (m.timestamp, m.content)
+                # A view-local ordinal cannot identify one of several identical
+                # untagged archive prompts. Never give them all the deleted ID.
+                pid = stored or (removed.get(key) if counts[key] == 1 else None)
+                if pid not in removed_ids:
+                    return m
+                return m.replace(
+                    metadata={
+                        **metadata,
+                        "acp_prompt_id": pid,
+                        "acp_prompt_deleted": True,
+                    }
+                )
+
+            return [mark(m) for m in messages]
+
+        self.map_logs(mark_copy, write=False)
+        return updated
+
+    def insert_after(
+        self,
+        match: Callable[[Message], bool],
+        msg: Message,
+        *,
+        append_if_missing: bool = True,
+    ) -> None:
+        """Insert ``msg`` right after the first message ``match`` selects.
+
+        Like ``append``, this writes every stored copy of the current branch
+        (the branch, its active compacted view and its lossless archive), so
+        the message survives switching views. A copy with no matching message
+        gets ``msg`` appended at its end, or is left unchanged when
+        ``append_if_missing`` is false.
+        """
+        msg = self._store_message_files(msg)
+
+        def inserted(log: Log) -> Log:
+            messages = list(log.messages)
+            index = next((i + 1 for i, m in enumerate(messages) if match(m)), None)
+            if index is None:
+                if not append_if_missing:
+                    return log
+                index = len(messages)
+            messages.insert(index, msg)
+            return log.replace(messages=messages)
+
+        branch = self.current_branch
+        self._branches[branch] = inserted(self._branches[branch])
+        if self.current_view is not None and self.current_view in self._views:
+            self._views[self.current_view] = inserted(self._views[self.current_view])
+        if self._lossless_log is not None and branch == "main":
+            self._lossless_log = inserted(self._lossless_log)
+        if branch in self._branch_lossless_logs:
+            self._branch_lossless_logs[branch] = inserted(
+                self._branch_lossless_logs[branch]
+            )
+        self.write()
+        self._write_event_log(
+            eventlog.EVENT_MESSAGE_EDIT,
+            messages=self._branches[branch].messages,
+        )
+
+    def map_logs(
+        self,
+        fn: Callable[[list[Message]], list[Message]],
+        *,
+        write: bool = True,
+    ) -> bool:
+        """Apply ``fn`` to the messages of every stored copy of the current branch.
+
+        The copies are the branch, its lossless archive and its compacted
+        views. An inactive view is updated when it was created on the current
+        branch. For a view stored before the creating branch was recorded,
+        that is only known when the current branch is main and main is the
+        only user branch (edit/undo backup branches are ignored for that
+        check); otherwise such a view is left alone. The active view is always
+        updated.
+        Writing through ``self.log`` alone reaches only the active view, so
+        a change made under a view would be lost when the conversation later
+        runs on full history.
+        ``fn`` gets one copy's messages and returns them, reusing the
+        message objects it leaves alone. No backup branch is saved. Writes
+        when ``write`` is true, and returns whether anything changed.
+        """
+
+        changed = False
+
+        def updated(log: Log) -> Log:
+            nonlocal changed
+            messages = fn(list(log.messages))
+            if len(messages) == len(log.messages) and all(
+                new is old for new, old in zip(messages, log.messages)
+            ):
+                return log
+            changed = True
+            return log.replace(messages=messages)
+
+        branch = self.current_branch
+        self._branches[branch] = updated(self._branches[branch])
+        # A named branch can own views too (/compact trim), and so can a
+        # selected edit/undo backup. Views without a recorded branch predate
+        # the record: they are known to be main's only while on main with main
+        # as the sole user branch.
+        user_branches = {
+            name
+            for name in self._branches
+            if not _is_backup_branch(name, self._branches)
+        }
+        sole_main = branch == "main" and user_branches == {"main"}
+        views = [
+            name
+            for name in self._views
+            if name == self.current_view
+            or self._view_branches.get(name, branch if sole_main else None) == branch
+        ]
+        for name in views:
+            self._views[name] = updated(self._views[name])
+        if self._lossless_log is not None and branch == "main":
+            self._lossless_log = updated(self._lossless_log)
+        if branch in self._branch_lossless_logs:
+            self._branch_lossless_logs[branch] = updated(
+                self._branch_lossless_logs[branch]
+            )
+        if changed and write:
+            self.write()
+        return changed
+
+    def update_messages(
+        self, update: Callable[[Message], Message], *, write: bool = True
+    ) -> bool:
+        """Apply ``update`` to each message of every stored copy (see ``map_logs``).
+
+        ``update`` returns its argument unchanged to leave a message alone.
+        """
+        return self.map_logs(
+            lambda messages: [update(m) for m in messages], write=write
+        )
 
     def revise(self, match: Callable[[Message], bool], content: str) -> bool:
         """Set the content of the messages ``match`` selects, in place.
 
         For a revised transcript (a longer final text for an utterance that
         was already posted), not a user edit: no backup branch is saved.
-        Every stored copy of the current branch is updated (the active
-        compacted view, the branch and its lossless archive), so switching
-        views afterwards keeps the revision. Returns whether anything changed.
+        Every stored copy of the current branch is updated (see
+        ``update_messages``), so switching views afterwards keeps the
+        revision. Returns whether anything changed.
         """
-
-        changed = False
-
-        def revised(log: Log) -> Log:
-            nonlocal changed
-            messages = [
+        changed = self.update_messages(
+            lambda msg: (
                 msg.replace(content=content)
                 if match(msg) and msg.content != content
                 else msg
-                for msg in log.messages
-            ]
-            if all(new is old for new, old in zip(messages, log.messages)):
-                return log
-            changed = True
-            return log.replace(messages=messages)
-
-        branch = self.current_branch
-        self._branches[branch] = revised(self._branches[branch])
-        if self.current_view is not None:
-            self._views[self.current_view] = revised(self._views[self.current_view])
-        if self._lossless_log is not None and branch == "main":
-            self._lossless_log = revised(self._lossless_log)
-        if branch in self._branch_lossless_logs:
-            self._branch_lossless_logs[branch] = revised(
-                self._branch_lossless_logs[branch]
             )
+        )
         if changed:
-            self.write()
             # The event log sits beside the branch file: record the branch.
             self._write_event_log(
                 eventlog.EVENT_MESSAGE_EDIT,
-                messages=self._branches[branch].messages,
+                messages=self._branches[self.current_branch].messages,
             )
         return changed
 
@@ -1310,7 +1524,7 @@ class LogManager:
                 )
             peek = updated[-1] if updated else None
         self._reconcile_branch_history(previous, updated)
-        self.log = updated
+        self.log = self._mark_deleted_acp_prompts(previous, updated)
         self.write()
         self._write_event_log(eventlog.EVENT_UNDO, n=n)
 
@@ -1388,6 +1602,7 @@ class LogManager:
                 persisted=log.persisted,
                 persisted_path=log.persisted_path,
                 persisted_size=log.persisted_size,
+                persisted_file_id=log.persisted_file_id,
             )
         return manager
 
@@ -1463,6 +1678,8 @@ class LogManager:
     def create_view(self, name: str, log: Log | list[Message]) -> None:
         """Create a new view branch with compacted content.
 
+        The view belongs to the current branch; see :meth:`map_logs`.
+
         Args:
             name: View name (e.g., 'compacted-001')
             log: The compacted log to store
@@ -1475,6 +1692,11 @@ class LogManager:
         views_dir = self.logdir / "views"
         views_dir.mkdir(parents=True, exist_ok=True)
         view_path = views_dir / f"{name}.jsonl"
+        # Owner first: a view without one is treated as possibly main's.
+        # Re-read it: another manager may have created views since we loaded.
+        self._view_branches |= self._load_view_branches()
+        self._view_branches[name] = self.current_branch
+        self._persist_view_branches()
         self._views[name] = log.write_jsonl(view_path)
         logger.info(f"Created view branch: {name} ({len(log)} messages)")
 
@@ -1499,6 +1721,32 @@ class LogManager:
         self._persist_current_view()
         # log getter now returns branch when current_view is None
         logger.info("Switched to master branch")
+
+    def _view_branches_path(self) -> Path:
+        return self.logdir / "views" / ".branches.json"
+
+    def _load_view_branches(self) -> dict[str, str]:
+        """The branch each stored view was created on, where recorded."""
+        try:
+            data = json.loads(self._view_branches_path().read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as e:
+            logger.warning("Could not read view branches: %s", e)
+            return {}
+        if not isinstance(data, dict):
+            logger.warning("Ignoring invalid view branches: %r", data)
+            return {}
+        return {k: v for k, v in data.items() if isinstance(v, str)}
+
+    def _persist_view_branches(self) -> None:
+        path = self._view_branches_path()
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            tmp.write_text(json.dumps(self._view_branches), encoding="utf-8")
+            tmp.replace(path)
+        except OSError as e:
+            logger.warning("Could not persist view branches: %s", e)
 
     def _current_view_marker(self) -> Path:
         return self.logdir / "views" / ".current"
@@ -2008,33 +2256,41 @@ def prepare_messages(
     return msgs_limited
 
 
-def check_for_modifications(log: Log) -> bool:
-    """Check if the most recent assistant message (since last user) has file modifications.
+def check_for_modifications(
+    log: Log, *, ignore_precommit_success: bool = False
+) -> bool:
+    """Check if the turn has file modifications that were not checked yet.
 
-    Only checks the last assistant message to prevent re-triggering pre-commit/autocommit
-    when the agent responds to hook output (e.g. pre-commit failure) without making new
-    file changes. Checking all assistant messages since the last user would cause infinite
-    loops: the original save is still visible after the agent writes a text response to
-    the failure.
+    Scans every assistant message since the last user message: the CLI runs
+    TURN_POST once, after the step loop has ended on a final message that by
+    definition has no tool call, so the edit is in an earlier step.
+
+    The scan also stops at the last pre-commit/autocommit output (metadata
+    ``modification_check``). Edits before it were already checked; counting
+    them again would re-run pre-commit after the agent answers a failure with
+    text alone, and loop. Successful pre-commit output only consumes edits for
+    pre-commit; autocommit sets ``ignore_precommit_success`` to see those edits
+    until its own output consumes them. Failed checks remain a shared boundary.
     """
-    last_assistant: Message | None = None
-    found_user = False
-
+    assistants: list[Message] = []
     for m in reversed(log):
         if m.role == "user":
-            found_user = True
             break
         if m.role == "system":
-            continue  # Skip system messages (tool results, hook outputs)
-        if last_assistant is None:
-            last_assistant = m  # Record only the most recent assistant message
-
-    if not found_user or last_assistant is None:
-        return False
+            metadata = m.metadata or {}
+            if metadata.get("modification_check") or (
+                not ignore_precommit_success and metadata.get("precommit_success")
+            ):
+                break
+            continue  # Skip other system messages (tool results, hook outputs)
+        assistants.append(m)
+    else:
+        return False  # No user message: nothing to attribute the edits to
 
     return any(
         tu.tool in ["save", "patch", "append", "morph"]
-        for tu in ToolUse.iter_from_content(last_assistant.content)
+        for m in assistants
+        for tu in ToolUse.iter_from_content(m.content)
     )
 
 

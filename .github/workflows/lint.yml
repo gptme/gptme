@@ -46,6 +46,24 @@ jobs:
         SKIP: mypy
       run: pre-commit run --all-files
 
+  # High-severity GitHub Actions findings (template injection, dangerous
+  # triggers, app-token scope, cache poisoning). Each accepted finding carries
+  # an inline `# zizmor: ignore[rule]` with its reason.
+  zizmor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: astral-sh/setup-uv@v7
+      with:
+        enable-cache: false
+    - name: zizmor (high severity)
+      run: uvx zizmor@1.33.1 --offline --min-severity high --config .github/zizmor.yml .github
+
   typecheck:
     runs-on: ubuntu-latest
     timeout-minutes: 20

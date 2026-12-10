@@ -23,6 +23,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 CHILD = textwrap.dedent(
     """
     import contextvars, json, os, sys, threading
@@ -254,11 +256,13 @@ def _check(payload: dict) -> list[str]:
     return problems
 
 
+@pytest.mark.slow
 def test_two_sessions_stay_isolated_from_hostile_host_cwd(tmp_path: Path) -> None:
     payload = _run_child(tmp_path)
     assert _check(payload) == []
 
 
+@pytest.mark.slow
 def test_harness_catches_process_relative_hashline_edit(tmp_path: Path) -> None:
     """Acceptance oracle: restoring the pre-#5051 bug must make the suite fail."""
     payload = _run_child(tmp_path, mutate="hashline_process_relative")
@@ -266,6 +270,7 @@ def test_harness_catches_process_relative_hashline_edit(tmp_path: Path) -> None:
     assert any("hashline_edit failed" in p for p in problems), problems
 
 
+@pytest.mark.slow
 def test_harness_catches_subprocesses_in_process_cwd(tmp_path: Path) -> None:
     """Subprocess tools spawned in the inherited host cwd must fail the suite."""
     problems = _check(_run_child(tmp_path, mutate="subprocess_process_cwd"))

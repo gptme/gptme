@@ -1,6 +1,6 @@
 [project]
 name = "gptme"
-version = "0.35.1"
+version = "0.39.0"
 description = "Powerful AI agent for coding and general tasks. Terminal-first with shell, code execution, file editing, web browsing, vision, computer use. Unconstrained."
 authors = [
     { name = "Erik Bjäreholt", email = "erik@bjareho.lt" },
@@ -237,6 +237,7 @@ dev = [
     "python-docx>=1.1,<2",  # real DOCX conversion regression fixtures
     "tomli>=2.4.1,<3",
     "python-docx>=1.1,<2",
+    "gptodo>=0.2.0",
 ]
 
 [tool.ruff]
@@ -276,13 +277,13 @@ ignore = ["E741", "E402", "E501", "B905", "PERF203"]  # PERF203: try-except-in-l
 #unfixable = ["B"]
 
 [tool.uv]
-# Force filelock>=4.2.1 across all Python versions (3.11+). The 3.x series
-# has three unfixed advisories (GHSA-v4x8-3wr5-3wq8, GHSA-9vhv-jxww-xfm5,
-# GHSA-567q-5qvw-pf92) for ReadWriteLock/Windows usage. filelock 4.x fixes
+# Force filelock>=4.3.0 across all Python versions (3.11+). Earlier releases
+# have lock ownership/recovery and read-write lock advisories, including
+# GHSA-386w-3w6q-9c53 and GHSA-x3f4-g3q6-f985. filelock 4.3.0 fixes
 # them and requires Python>=3.11, matching our own floor.
 # Soup Sieve <4 is vulnerable to GHSA-mmhr-3c5m-f64f (selector DoS).
 # Fixed releases require Python>=3.11.5, matching our patched Python floor.
-constraint-dependencies = ["filelock>=4.2.1", "soupsieve>=4"]
+constraint-dependencies = ["filelock>=4.3.0", "soupsieve>=4"]
 
 [tool.mypy]
 check_untyped_defs = true

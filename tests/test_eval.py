@@ -997,6 +997,7 @@ def test_execute_parent_timeout_keeps_child_success():
     assert result.cost_usd == 0.05
 
 
+@pytest.mark.slow
 def test_execute_docker_mode_runs_checks_in_docker_env():
     test: EvalSpec = {
         "name": "docker-check",
@@ -1029,6 +1030,7 @@ def test_execute_docker_mode_runs_checks_in_docker_env():
     assert result.run_stdout == "done"
 
 
+@pytest.mark.slow
 def test_execute_runs_check_log_against_conversation_messages():
     test: EvalSpec = {
         "name": "trajectory-check",
@@ -1362,3 +1364,129 @@ def test_gemini_default_records_concrete_recommendation(monkeypatch) -> None:
     assert result.exit_code == 0, result.output
     assert captured
     assert all(model.model == get_model("gemini").full for model in captured)
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [([], None), (["--system", "full-noexamples"], "full-noexamples")],
+)
+def test_cli_system_prompt_reaches_run_evals(args: list[str], expected: str | None):
+    """--system selects the base prompt arm for paired prompt evals."""
+    captured: dict = {}
+
+    def fake_run_evals(evals, *args, **kwargs):
+        captured.update(kwargs)
+        return {}
+
+    with (
+        patch.object(_eval_main_module, "run_evals", side_effect=fake_run_evals),
+        patch.object(_eval_main_module, "print_model_results", return_value=None),
+        patch.object(_eval_main_module, "print_model_results_table", return_value=None),
+        patch.object(_eval_main_module, "write_results", return_value=None),
+    ):
+        result = CliRunner().invoke(
+            main, ["hello", "--model", "openai/gpt-4o-mini", *args]
+        )
+    assert result.exit_code == 0, result.output
+    assert captured["system_prompt"] == expected
+
+
+def test_run_evals_passes_system_prompt_to_gptme_agent():
+    """run_evals must hand the selected prompt to the agent that builds it."""
+    run_module = importlib.import_module("gptme.eval.run")
+
+    class _Stop(Exception):
+        pass
+
+    seen: dict = {}
+
+    def fake_gptme(**kwargs):
+        seen.update(kwargs)
+        raise _Stop
+
+    with (
+        patch.object(run_module, "GPTMe", side_effect=fake_gptme),
+        pytest.raises(_Stop),
+    ):
+        run_evals(
+            [tests_map["hello"]],
+            [ModelConfig(model="openai/gpt-4o-mini", tool_format="tool")],
+            timeout=1,
+            parallel=1,
+            system_prompt="full-noexamples",
+        )
+    assert seen["system_prompt"] == "full-noexamples"
+
+
+def test_local_gptme_agent_builds_prompt_for_its_model(tmp_path):
+    """The local eval prompt must match production's model-dependent prompt."""
+    agents_module = importlib.import_module("gptme.eval.agents")
+
+    class _Stop(Exception):
+        pass
+
+    seen: dict = {}
+
+    def fake_get_prompt(**kwargs):
+        seen.update(kwargs)
+        raise _Stop
+
+    agent = GPTMe(
+        model="openai/o3", tool_format="tool", system_prompt="full-noexamples"
+    )
+    with (
+        patch.object(
+            agents_module, "prepare_execution_environment", return_value=(None, [])
+        ),
+        patch.object(agents_module, "get_prompt", side_effect=fake_get_prompt),
+        pytest.raises(_Stop),
+    ):
+        agent.act(None, "noop")
+    assert seen["model"] == "openai/o3"
+    assert seen["prompt"] == "full-noexamples"
+
+
+@pytest.mark.parametrize(
+    "results_dir", [None, "eval_results/arm-noexamples", "absolute"]
+)
+def test_docker_reexec_preserves_results_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, results_dir: str | None
+) -> None:
+    """Docker prompt arms must write to the same host directory as local runs."""
+    monkeypatch.chdir(tmp_path)
+    if results_dir == "absolute":
+        results_dir = str(tmp_path / "external-results" / "arm-full")
+    if results_dir is None:
+        monkeypatch.delenv("EVAL_RESULTS_DIR", raising=False)
+        expected = tmp_path / "repo" / "eval_results"
+    else:
+        monkeypatch.setenv("EVAL_RESULTS_DIR", results_dir)
+        expected = (tmp_path / results_dir).resolve()
+
+    with (
+        patch.object(
+            _eval_main_module.subprocess,
+            "check_output",
+            return_value=str(tmp_path / "repo"),
+        ),
+        patch.object(
+            _eval_main_module.subprocess,
+            "run",
+            return_value=SimpleNamespace(returncode=0),
+        ) as run,
+        patch.object(
+            _eval_main_module,
+            "get_config",
+            return_value=SimpleNamespace(get_env=lambda key: None),
+        ),
+        pytest.raises(SystemExit, match="0"),
+    ):
+        _eval_main_module.docker_reexec(
+            ["gptme-eval", "hello", "--use-docker", "--system", "full-noexamples"]
+        )
+
+    cmd = run.call_args.args[0]
+    assert f"{expected}:/app/eval_results" in cmd
+    assert "EVAL_RESULTS_DIR=/app/eval_results" in cmd
+    assert "--use-docker" not in cmd
+    assert cmd[-2:] == ["--system", "full-noexamples"]

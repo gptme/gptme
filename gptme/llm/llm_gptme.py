@@ -47,6 +47,7 @@ import os
 import stat
 import tempfile
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -116,6 +117,107 @@ def is_supabase_service_url(url: str) -> bool:
     return any(
         stripped == u or stripped.startswith(u + "/") for u in _SUPABASE_SERVICE_URLS
     )
+
+
+# Request headers the gptme.ai ``messages`` edge function reads for PostHog AI
+# observability. It sets ``$ai_trace_id`` on every ``$ai_generation`` event from
+# the conversation id, so all LLM calls of one conversation group into a trace.
+# Sent only to the gptme proxy (see ``gptme_proxy_headers``), never upstream.
+CONVERSATION_ID_HEADER = "X-Gptme-Conversation-Id"
+INSTANCE_ID_HEADER = "X-Gptme-Instance-Id"
+# The CLI conversation id is the log dir name, which ``--name`` makes free user
+# text. Trace grouping only needs a stable, unique value, so send a UUIDv5 of
+# the id: the readable name stays on the machine, and anyone who knows it can
+# still recompute the trace id.
+TRACE_ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://gptme.ai/ai-trace-id")
+
+# Path of the gptme-cloud messages edge function. Managed pods reach it at the
+# Supabase URL the fleet operator injects as LLM_PROXY_URL, which can be an
+# in-cluster gateway rather than auth.gptme.ai.
+_MESSAGES_FUNCTION_PATH = "/functions/v1/messages"
+
+# Printable ASCII except "%" is sent verbatim. Anything else (non-ASCII names,
+# and "%" itself) is percent-encoded: HTTP clients encode header values as
+# ASCII, and encoding "%" keeps distinct ids from mapping to one trace id.
+_HEADER_SAFE_CHARS = "".join(chr(c) for c in range(0x20, 0x7F) if chr(c) != "%")
+
+
+def is_gptme_proxy_url(url: str, instance_id: str | None = None) -> bool:
+    """True if ``url`` is the gptme.ai LLM proxy (the cloud messages function).
+
+    Always matches the managed service hosts. On a managed instance, also
+    matches the configured ``LLM_PROXY_URL`` at the messages function path.
+    A matching path alone is insufficient: custom providers on the same
+    instance may use someone else's Supabase-based gateway.
+    """
+    from urllib.parse import urlsplit  # fmt: skip
+
+    if is_supabase_service_url(url):
+        return True
+    if not instance_id:
+        return False
+    from ..config import get_config  # fmt: skip
+
+    proxy_url = get_config().get_env("LLM_PROXY_URL")
+    if not proxy_url:
+        return False
+    # OpenAI init() appends /messages when the configured URL omits it.
+    proxy_url = proxy_url.rstrip("/")
+    if not proxy_url.endswith("/messages"):
+        proxy_url += "/messages"
+    try:
+        target = urlsplit(url.rstrip("/"))
+        proxy = urlsplit(proxy_url)
+    except ValueError:
+        return False
+    return (
+        target.scheme in ("http", "https")
+        and bool(target.netloc)
+        and target.path.endswith(_MESSAGES_FUNCTION_PATH)
+        and (target.scheme, target.netloc, target.path)
+        == (proxy.scheme, proxy.netloc, proxy.path)
+    )
+
+
+def _header_value(value: str) -> str:
+    from urllib.parse import quote  # fmt: skip
+
+    return quote(value.strip(), safe=_HEADER_SAFE_CHARS)
+
+
+def proxy_trace_id(conversation_id: str) -> str:
+    """Opaque, stable trace id the proxy records as PostHog ``$ai_trace_id``."""
+    return str(uuid.uuid5(TRACE_ID_NAMESPACE, conversation_id.strip()))
+
+
+def gptme_proxy_headers(base_url: object) -> dict[str, str]:
+    """Identity headers for a request to ``base_url``, if it is the gptme proxy.
+
+    Returns ``{}`` for any other destination, so conversation and instance ids
+    never reach a third-party provider. Computed per request: one server client
+    serves many conversations.
+    """
+    if not base_url:
+        return {}
+
+    from ..config import get_config  # fmt: skip
+
+    instance_id = (get_config().get_env("GPTME_INSTANCE_ID") or "").strip()
+    if not is_gptme_proxy_url(str(base_url), instance_id):
+        return {}
+
+    from ..hooks.server_confirm import current_conversation_id  # fmt: skip
+    from ..telemetry import get_conversation_context  # fmt: skip
+
+    headers: dict[str, str] = {}
+    # Server sessions set current_conversation_id; CLI chat() sets the
+    # telemetry context from the log dir name.
+    conversation_id = current_conversation_id.get() or get_conversation_context()[0]
+    if conversation_id and conversation_id.strip():
+        headers[CONVERSATION_ID_HEADER] = proxy_trace_id(conversation_id)
+    if instance_id:
+        headers[INSTANCE_ID_HEADER] = _header_value(instance_id)
+    return headers
 
 
 def _get_token_path(service_url: str | None = None) -> Path:

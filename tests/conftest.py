@@ -6,7 +6,9 @@ import json
 import logging
 import os
 import queue
+import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -18,6 +20,7 @@ from pathlib import Path
 
 import pytest
 import requests
+import slow_budget
 
 # Hook implementation lives in its own module so the regression test can load
 # the exact shipped code via `-p retry_compat` instead of a copy.
@@ -162,6 +165,9 @@ def pytest_configure(config):
         "markers",
         "requires_api: mark test as requiring an API key",
     )
+    # Lists unmarked slow tests when GPTME_UNMARKED_SLOW_SECONDS is set (#5622).
+    if not config.pluginmanager.is_registered(slow_budget):
+        config.pluginmanager.register(slow_budget, "slow_budget")
     # Disable pre-commit checks during tests to avoid interference
     os.environ["GPTME_CHECK"] = "false"
     # Disable chat history context during tests for predictable prompts
@@ -509,6 +515,15 @@ def isolate_output_format() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def no_mcp_client_imports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the developer's Claude Code/Codex/Cursor MCP servers out of tests.
+
+    tests/test_mcp_imports.py unsets this on an isolated HOME.
+    """
+    monkeypatch.setenv("GPTME_MCP_IMPORT", "0")
+
+
+@pytest.fixture(autouse=True)
 def no_memory_lessons(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[None]:
@@ -549,6 +564,51 @@ def isolate_logs_home(
     root = tmp_path_factory.getbasetemp() / "logs-home"
     root.mkdir(exist_ok=True)
     monkeypatch.setenv("GPTME_LOGS_HOME", tempfile.mkdtemp(dir=root))
+
+
+@pytest.fixture(autouse=True)
+def isolate_worktree_base(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[None]:
+    """Keep even retained or mock-cleaned test worktrees out of the live base."""
+    from gptme.util import git_worktree
+
+    # Separate from tmp_path: some tests inspect all entries in that directory.
+    root = tmp_path_factory.getbasetemp() / "worktree-bases"
+    root.mkdir(exist_ok=True)
+    base = Path(tempfile.mkdtemp(dir=root))
+    monkeypatch.setattr(git_worktree, "DEFAULT_WORKTREE_BASE", base)
+    try:
+        yield
+    finally:
+        # Tests may retain worktrees or mock the execution layer's cleanup.
+        # Remove git registrations as well as directories, but only in our base.
+        try:
+            for worktree in base.iterdir():
+                # Failed creation can leave a plain directory; don't let Git
+                # walk up and mistake an enclosing checkout for its owner.
+                if not (worktree / ".git").is_file():
+                    continue
+                try:
+                    common_dir = subprocess.run(
+                        ["git", "rev-parse", "--git-common-dir"],
+                        cwd=worktree,
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                        timeout=10,
+                    ).stdout.strip()
+                    # The worktree disappears before branch deletion; use its
+                    # stable common Git directory for both cleanup operations.
+                    repo_path = (worktree / common_dir).resolve()
+                    git_worktree.cleanup_worktree(worktree, repo_path=repo_path)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    logger.warning(
+                        "Could not unregister test worktree %s: %s", worktree, exc
+                    )
+        finally:
+            # Orphaned worktrees can point to an already-deleted temporary repo.
+            shutil.rmtree(base, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)
@@ -658,7 +718,7 @@ def cleanup_session_health_monitor(detect_leaked_threads):
 
 
 @pytest.fixture(autouse=True)
-def cleanup_subagents_after():
+def cleanup_subagents_after(isolate_worktree_base):
     """Clean up subagent threads and subprocesses after each test.
 
     Subagent threads are daemon threads that should die with the parent,
@@ -1148,3 +1208,35 @@ def wait_for_event():
         return False
 
     return wait
+
+
+@pytest.fixture
+def foreign_checkout(tmp_path: Path, monkeypatch):
+    """Root in a bind-mounted checkout owned by uid 1000.
+
+    Paths listed in the returned dict have that owner; every other path is uid 1000
+    inside the checkout and root outside it.
+    """
+    from gptme.prompts import workspace
+
+    if not hasattr(os, "getuid"):
+        pytest.skip("ownership checks are POSIX-only")
+    checkout = (tmp_path / "mnt" / "checkout").resolve()
+    sub = checkout / "pkg"
+    sub.mkdir(parents=True)
+    (checkout / ".git").mkdir()
+    (sub / "AGENTS.md").write_text("pkg rules")
+    (sub / "main.py").write_text("x = 1")
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path.resolve())
+    monkeypatch.setattr(os, "getuid", lambda: 0)
+    owners: dict[Path, int] = {}
+
+    def owner(p: Path, *, follow_symlinks: bool = True) -> int:
+        r = p.resolve() if follow_symlinks else p.parent.resolve() / p.name
+        for q in (r, *r.parents):
+            if q in owners:
+                return owners[q]
+        return 1000 if r.is_relative_to(checkout) else 0
+
+    monkeypatch.setattr(workspace, "_file_owner_uid", owner)
+    return checkout, owners

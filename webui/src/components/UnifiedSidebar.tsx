@@ -17,8 +17,11 @@ import { matchesAgent } from '@/utils/workspaceUtils';
 
 import type { ConversationSummary } from '@/types/conversation';
 import type { Task } from '@/types/task';
+import type { ExternalSessionCatalogItem } from '@/types/api';
+import { serverRegistry$ } from '@/stores/servers';
+import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { selectedWorkspace$, selectedAgent$ } from '@/stores/sidebar';
+import { selectedAgent$ } from '@/stores/sidebar';
 import { Card, CardContent } from '@/components/ui/card';
 import { useApi } from '@/contexts/ApiContext';
 import { initConversation } from '@/stores/conversations';
@@ -32,7 +35,10 @@ import type { ChangeEvent, FC } from 'react';
 import { use$ } from '@legendapp/state/react';
 import { type Observable } from '@legendapp/state';
 import { useState, useMemo, useRef, useCallback, useEffect } from 'react';
-import { conversationsQueryKey } from '@/hooks/useConversationsInfiniteQuery';
+import {
+  conversationsQueryKey,
+  conversationsCredentialsScope,
+} from '@/hooks/useConversationsInfiniteQuery';
 
 // Simplified task display component for sidebar
 const TaskListItem: FC<{ task: Task; isSelected: boolean; onClick: () => void }> = ({
@@ -136,13 +142,18 @@ export const UnifiedSidebar: FC<Props> = ({
   onOpenInSplitView,
   selectedExternalId,
 }) => {
-  const selectedWorkspace = use$(selectedWorkspace$);
+  const activeServerId = use$(serverRegistry$.activeServerId);
+  const { workspace: selectedWorkspace, setWorkspace: setCatalogWorkspace } =
+    useWorkspaceSelection();
   const selectedAgent = use$(selectedAgent$);
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const routeAgentPath = searchParams.get('agentPath');
   const routeAgentServer = searchParams.get('server') || undefined;
+  const hasSessionFilters =
+    location.pathname.startsWith('/external-sessions') &&
+    ['workspace', 'agent', 'harness', 'kind'].some((key) => !!searchParams.get(key));
 
   const { api, connectionConfig, isConnected$ } = useApi();
   const isConnected = use$(isConnected$);
@@ -170,22 +181,64 @@ export const UnifiedSidebar: FC<Props> = ({
   // (the query is re-enabled when isConnected flips back) re-reads the flag,
   // so a server restarted with a different provider is picked up.
   const { data: serverInfo } = useQuery({
-    queryKey: ['server-info', connectionConfig.baseUrl],
+    queryKey: [
+      'server-info',
+      connectionConfig.baseUrl,
+      conversationsCredentialsScope(connectionConfig),
+    ],
     queryFn: () => api.getServerInfo(),
     enabled: isConnected && !demoMode,
     staleTime: 60 * 1000,
   });
   const hasExternalSessionCatalog = serverInfo?.capabilities?.external_session_catalog === true;
 
-  // Fetch external sessions for the chat sidebar (capability-gated, best-effort)
-  // Key includes the day window to avoid colliding with ExternalSessionsView's full-range query
-  const { data: externalSessions } = useQuery({
-    queryKey: ['external-sessions', 7],
-    queryFn: () => api.getExternalSessions(7),
-    enabled: isConnected && currentSection === 'chat' && hasExternalSessionCatalog,
+  // Use the same projection as Sessions; adapt only the legacy row-renderer
+  // shape. Native sessions already come from the conversation list. The inline
+  // list is deliberately capped at 50 (ConversationList's rendering budget);
+  // the Sessions page exposes the full inventory and pagination.
+  const { data: sidebarCatalog } = useQuery({
+    queryKey: [
+      'sidebar-session-catalog',
+      api.baseUrl,
+      conversationsCredentialsScope(connectionConfig),
+      selectedWorkspace,
+      routeAgentPath,
+      routeAgentServer,
+      selectedAgent?.path,
+      selectedAgent?.serverId,
+    ],
+    queryFn: () =>
+      api.getSessionCatalog({
+        days: 30,
+        kind: 'external',
+        limit: 50,
+        workspace: !routeAgentPath && selectedWorkspace ? selectedWorkspace : undefined,
+        agent: routeAgentPath || selectedAgent?.path || undefined,
+      }),
+    enabled:
+      isConnected &&
+      currentSection === 'chat' &&
+      hasExternalSessionCatalog &&
+      (!routeAgentServer || routeAgentServer === activeServerId) &&
+      (!selectedAgent?.serverId || selectedAgent.serverId === activeServerId),
     staleTime: 60 * 1000,
     retry: false,
   });
+
+  const externalSessions: ExternalSessionCatalogItem[] | undefined = sidebarCatalog?.sessions
+    .filter((session) => session.route.kind === 'external')
+    .map((session) => ({
+      id: session.route.id,
+      session_id: session.source.session_id,
+      harness: session.harness,
+      session_name: session.name,
+      project: session.workspace.path,
+      model: session.model,
+      started_at: session.started_at,
+      last_activity: session.last_activity,
+      capabilities: [],
+      trajectory_path: '',
+    }));
 
   const handleSelectExternal = useCallback(
     (id: string) => {
@@ -210,7 +263,9 @@ export const UnifiedSidebar: FC<Props> = ({
       );
     }
     if (selectedWorkspace) {
-      filtered = filtered.filter((conv) => conv.workspace === selectedWorkspace);
+      filtered = filtered.filter((conv) =>
+        selectedWorkspace === 'unknown' ? !conv.workspace : conv.workspace === selectedWorkspace
+      );
     }
 
     if (selectedAgent) {
@@ -331,7 +386,7 @@ export const UnifiedSidebar: FC<Props> = ({
       {currentSection === 'chat' && (
         <div className="flex items-center gap-2 bg-background p-2">
           <span className="ml-1 font-medium">Chats</span>
-          {(selectedWorkspace || selectedAgent || routeAgentPath) && (
+          {(selectedWorkspace || selectedAgent || routeAgentPath || hasSessionFilters) && (
             <TooltipProvider>
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -340,10 +395,15 @@ export const UnifiedSidebar: FC<Props> = ({
                     size="icon"
                     className="h-5 w-5 text-muted-foreground"
                     onClick={() => {
-                      selectedWorkspace$.set('');
+                      setCatalogWorkspace('');
                       selectedAgent$.set(null);
                       const params = new URLSearchParams(searchParams);
                       params.delete('agentPath');
+                      if (location.pathname.startsWith('/external-sessions')) {
+                        for (const key of ['workspace', 'agent', 'harness', 'kind']) {
+                          params.delete(key);
+                        }
+                      }
                       setSearchParams(params);
                     }}
                     aria-label="Clear filters"
@@ -531,6 +591,25 @@ export const UnifiedSidebar: FC<Props> = ({
               onSelectExternal={handleSelectExternal}
               selectedExternalId={selectedExternalId}
             />
+          )}
+
+          {currentSection === 'chat' && sidebarCatalog && sidebarCatalog.total > 50 && (
+            <Button
+              variant="link"
+              size="sm"
+              className="w-full"
+              onClick={() => {
+                const params = new URLSearchParams({
+                  kind: 'external',
+                  workspace: routeAgentPath ? '' : selectedWorkspace,
+                });
+                const agent = routeAgentPath || selectedAgent?.path;
+                if (agent) params.set('agent', agent);
+                navigate(`/external-sessions?${params}`);
+              }}
+            >
+              View all {sidebarCatalog.total} external sessions
+            </Button>
           )}
 
           {/* Tasks Section */}

@@ -29,6 +29,7 @@ from gptme.acp.types import (
 from gptme.constants import INTERRUPT_CONTENT
 from gptme.hooks.confirm import ConfirmAction
 from gptme.hooks.types import TurnBlockedData
+from gptme.llm.models import ModelMeta
 from gptme.tools import ToolUse
 
 
@@ -790,6 +791,23 @@ class TestInitializeWithoutAcp:
         assert result.agentInfo.title == "gptme ACP Agent"
         assert result.agentInfo.version  # non-empty version string
 
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    def test_initialize_keeps_custom_provider_model_name(self):
+        """A custom provider's model must not be rewritten to "unknown/...".
+
+        Custom providers resolve to provider="unknown" with the qualified name
+        in ``model``; later handlers pass ``_model`` to set_default_model().
+        """
+        resolved = ModelMeta(provider="unknown", model="myprovider/model", context=1)
+        agent = GptmeAgent()
+        with (
+            patch("gptme.acp.agent.init"),
+            patch("gptme.acp.agent.register_hook"),
+            patch("gptme.acp.agent.get_default_model", return_value=resolved),
+        ):
+            _run(agent.initialize(protocol_version=1))
+        assert agent._model == "myprovider/model"
+
     def test_load_session_returns_none_for_missing(self):
         """load_session returns None for sessions not on disk.
 
@@ -882,6 +900,7 @@ class TestCleanupSession:
         assert sid not in agent._session_mcp_clients
         assert sid not in agent._session_models
 
+    @pytest.mark.slow
     def test_cancel_does_not_hang_on_stalled_mcp_close(self, monkeypatch):
         """cancel() must drop session state even if MCP close never returns."""
         monkeypatch.setattr("gptme.acp.agent._MCP_CLIENT_CLOSE_TIMEOUT_S", 0.2)

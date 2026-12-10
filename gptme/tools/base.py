@@ -56,6 +56,8 @@ from ..util.workspace import (
 if TYPE_CHECKING:
     from ..hooks import HookFunc
     from ..logmanager import Log
+    from ..mcp.imports import LoadDefinition
+    from ..mcp.registry import RegistryResolution
 
 logger = logging.getLogger(__name__)
 _DICT_CHANGED_DURING_ITERATION = "dictionary changed size during iteration"
@@ -489,11 +491,37 @@ def _loaded_tool_names() -> set[str] | None:
         return None
 
 
-# Provider-independent cap on tool descriptions. Tool descriptions (notably MCP
-# server descriptions) are attacker-controlled text that reaches the system
-# prompt; capping them bounds context-budget drain and the prompt-injection
-# surface on every provider, not just OpenAI (#1697 was OpenAI-scoped).
-MAX_TOOL_DESCRIPTION_LENGTH = 1024
+# Provider-independent ceiling on tool descriptions. Tool descriptions (notably
+# MCP server descriptions) are untrusted text that reaches the system prompt, so
+# a buggy or hostile server must not be able to put unbounded text into every
+# request. The ceiling is generous on purpose: complex tools legitimately need a
+# few thousand characters, and clipping them mid-sentence drops the guidance
+# that tells the model when to use them. Matches Claude Code's ceiling for MCP
+# tools loaded on demand (its default for always-loaded ones is 4096). Providers
+# accept more: OpenAI took a 3000-char description on both APIs (#1697's 1024
+# was gptme's own warning, not an API limit).
+MAX_TOOL_DESCRIPTION_LENGTH = 16384
+# Above this a description is kept whole but noted once at info level, so
+# context-hungry tools are visible without nagging on every startup.
+LONG_TOOL_DESCRIPTION_NOTICE = 4096
+
+_noted_long_descriptions: set[str] = set()
+
+
+def _note_long_description(tool_name: str, length: int) -> None:
+    if tool_name in _noted_long_descriptions:
+        return
+    _noted_long_descriptions.add(tool_name)
+    logger.info(
+        "Description for tool `%s` is long (%d chars); sending it whole.",
+        tool_name,
+        length,
+    )
+
+
+# A single MCP server can expose many tools, so cap the combined text from its
+# descriptions as well as each description individually.
+MAX_MCP_SERVER_DESCRIPTION_LENGTH = MAX_TOOL_DESCRIPTION_LENGTH * 16
 
 
 def truncate_tool_description(
@@ -504,6 +532,8 @@ def truncate_tool_description(
 ) -> str:
     """Cap a tool description at ``limit`` characters, logging when it clips."""
     if len(description) <= limit:
+        if len(description) > LONG_TOOL_DESCRIPTION_NOTICE:
+            _note_long_description(tool_name, len(description))
         return description
     logger.warning(
         "Description for tool `%s` is too long (%d > %d chars). Truncating...",
@@ -529,6 +559,8 @@ def truncate_tool_description_xml(
     """
     escaped = xml_escape(description)
     if len(escaped) <= limit:
+        if len(escaped) > LONG_TOOL_DESCRIPTION_NOTICE:
+            _note_long_description(tool_name, len(escaped))
         return escaped
     logger.warning(
         "Description for tool `%s` is too long when XML-escaped (%d > %d chars). Truncating...",
@@ -543,6 +575,70 @@ def truncate_tool_description_xml(
     if amp > truncated.rfind(";"):
         truncated = truncated[:amp]
     return truncated
+
+
+# Parameter metadata has the same untrusted origin as tool descriptions: MCP
+# servers supply it in ``inputSchema``. Bound each description and enum so a
+# single parameter cannot flood every native tool definition.
+MAX_PARAMETER_DESCRIPTION_LENGTH = 1024
+MAX_PARAMETER_ENUM_VALUES = 100
+MAX_PARAMETER_ENUM_LENGTH = 4096
+MAX_PARAMETER_ENUM_VALUE_LENGTH = 256
+
+
+def truncate_parameter_description(
+    description: str | None,
+    parameter_name: str = "",
+    *,
+    limit: int = MAX_PARAMETER_DESCRIPTION_LENGTH,
+) -> str | None:
+    """Cap a parameter description at ``limit`` characters."""
+    if description is None or len(description) <= limit:
+        return description
+    logger.warning(
+        "Description for parameter `%s` is too long (%d > %d chars). Truncating...",
+        parameter_name,
+        len(description),
+        limit,
+    )
+    return description[:limit]
+
+
+def bounded_parameter_enum(
+    values: list[Any] | None,
+    parameter_name: str = "",
+    *,
+    max_values: int = MAX_PARAMETER_ENUM_VALUES,
+    max_length: int = MAX_PARAMETER_ENUM_LENGTH,
+    max_value_length: int = MAX_PARAMETER_ENUM_VALUE_LENGTH,
+) -> list[Any] | None:
+    """Return the complete enum if it fits; otherwise omit the constraint.
+
+    A partial enum can rule out valid server choices, and shortening a value
+    can advertise a choice the server never declared.
+    """
+    if not values:
+        return None
+
+    if len(values) <= max_values:
+        used = 2  # JSON brackets
+        for i, value in enumerate(values):
+            if isinstance(value, str) and len(value) > max_value_length:
+                break
+            try:
+                used += len(json.dumps(value, allow_nan=False)) + (2 if i else 0)
+            except (TypeError, ValueError, RecursionError):
+                break
+            if used > max_length:
+                break
+        else:
+            return values
+
+    logger.warning(
+        "Enum for parameter `%s` exceeds metadata limits; omitting it.",
+        parameter_name,
+    )
+    return None
 
 
 # init=False is intentional: ToolSpec needs a wide constructor input type while
@@ -766,7 +862,8 @@ class ToolSpec:
             # A format-specific override replaces the auto-generated function listing
             # for that format. This is intentional: if a tool defines
             # instructions_format["tool"], it takes responsibility for providing a
-            # concise summary (needed to stay within OpenAI's 1024-char limit, #1697).
+            # concise summary (needed to stay within the provider-independent
+            # tool description cap, #1697).
             # The same applies to any other format that has an override.
             instructions.append(
                 render_tool_conditionals(self.instructions_format[tool_format], loaded)
@@ -779,13 +876,22 @@ class ToolSpec:
     def get_tool_prompt(self, examples: bool, tool_format: ToolFormat):
         if tool_format == "xml":
             return self._get_tool_prompt_xml(examples, tool_format)
+        instructions = self.get_instructions(tool_format)
+        # Native providers carry this text in their schema description. Only
+        # omit text actually present there: compact overrides and truncation can
+        # leave base instructions (or a distinct short purpose) prompt-only.
+        schema_description = ""
+        if tool_format == "tool" and self.is_runnable:
+            schema_description = truncate_tool_description(
+                self.instructions_format.get("tool") or instructions or self.desc or "",
+                self.name,
+            )
         prompt = ""
-        prompt += f"\n\n## {self.name}"
         if self.desc:
             desc = truncate_tool_description(self.desc, self.name)
-            prompt += f"\n\n**Description:** {desc}"
-        instructions = self.get_instructions(tool_format)
-        if instructions:
+            if desc not in schema_description:
+                prompt += f"\n\n**Description:** {desc}"
+        if instructions and instructions not in schema_description:
             prompt += f"\n\n**Instructions:** {instructions}"
         if examples and (
             examples_content := self.get_examples(
@@ -793,7 +899,9 @@ class ToolSpec:
             ).strip()
         ):
             prompt += f"\n\n### Examples\n\n{examples_content}"
-        return prompt
+        if prompt or tool_format != "tool" or not self.is_runnable:
+            return f"\n\n## {self.name}{prompt}"
+        return ""
 
     def _get_tool_prompt_xml(self, examples: bool, tool_format: ToolFormat):
         """Generate tool prompt with XML-sectioned structure."""
@@ -946,11 +1054,30 @@ class ToolUse:
     _source_content: str | None = field(default=None, compare=False, repr=False)
     # Confirmation-only metadata, separate from editable execution content.
     confirmation_header: str | None = field(default=None, compare=False)
+    confirmation_question: str | None = field(default=None, compare=False)
+    confirmation_default: bool = field(default=True, compare=False)
+    # Set only where a person approved this exact call before it started (typed
+    # it as a command, or confirmed it in a server client). Never parsed from
+    # model output.
+    _human_approved: bool = field(default=False, compare=False, repr=False)
     # Runtime-only destination selected before a server approval, never serialized
     # into model arguments or persisted assistant messages.
     _memory_root: tuple[str, Path] | None = field(
         default=None, compare=False, repr=False
     )
+    # Runtime-only registry entry shown with a server approval of an MCP load;
+    # the load uses it instead of asking the registry again.
+    _mcp_registry: RegistryResolution | None = field(
+        default=None, compare=False, repr=False
+    )
+    # Runtime-only: the config definition shown with that approval. The load is
+    # refused if it is no longer the same.
+    _mcp_definition: LoadDefinition | None = field(
+        default=None, compare=False, repr=False
+    )
+    # Runtime-only: the load override shown with that approval. The load is
+    # refused unless it runs with the same one.
+    _mcp_override: str | None = field(default=None, compare=False, repr=False)
 
     def execute(
         self,
@@ -1556,7 +1683,9 @@ class ToolUse:
     def _to_markdown(self) -> str:
         assert self.args is not None
         args = " ".join(self.args)
-        return f"```{self.tool}{' ' if args else ''}{args}\n{self.content}\n```"
+        # Match _to_xml: a call without a body renders an empty block, not "None".
+        content = self.content or ""
+        return f"```{self.tool}{' ' if args else ''}{args}\n{content}\n```"
 
     def _to_xml(self) -> str:
         """Converts ToolUse to XML with proper escaping."""
@@ -1564,17 +1693,24 @@ class ToolUse:
         wrapper_tag = "tool-use"
         # Use quoteattr for args attribute to handle quotes and special chars safely
         args = " ".join(self.args)
-        if (
-            self.tool == "memory"
-            and self._format != "xml"
-            and (
-                (len(self.args) == 3 and self.args[1] == "--scope")
-                or (len(self.args) == 1 and "--scope" in self.args[0].split())
-            )
-        ):
-            # Parsed XML already contains the complete quoted attribute. Quote
-            # only tokenized calls, not that attribute again on each round trip.
-            args = shlex.join(self.args)
+        if self.tool == "memory" and self._format != "xml" and self.args:
+            from .memory import _is_memory_flag
+
+            if any(_is_memory_flag(a) for a in self.args) or (
+                len(self.args) == 1
+                and any(
+                    _is_memory_flag(tok.strip("\"'")) for tok in self.args[0].split()
+                )
+            ):
+                # Parsed XML already contains the complete quoted attribute.
+                # Quote only tokenized calls, not that attribute again on each
+                # round trip.
+                args = shlex.join(self.args)
+                if len(self.args) == 1 and _is_memory_flag(self.args[0]):
+                    # shlex.join leaves shell-safe flag-looking names unquoted.
+                    # Force a literal name marker so parsing can reject a bare
+                    # flag-only call without breaking legacy name round trips.
+                    args = "'" + self.args[0].replace("'", "'\"'\"'") + "'"
         args_str = "" if not args else f" args={quoteattr(args)}"
         # Use xml_escape for content to handle <, >, & characters
         escaped_content = xml_escape(self.content) if self.content else ""
@@ -1601,12 +1737,14 @@ class ToolUse:
                 if self.tool == "memory":
                     from .memory import _parse_memory_call
 
-                    name, content, scope, _ = _parse_memory_call(
+                    name, content, scope, type_, _ = _parse_memory_call(
                         self.content, args, None, self._format == "xml"
                     )
                     params = {"name": name, "content": content}
                     if scope is not None:
                         params["scope"] = scope
+                    if type_ is not None:
+                        params["type"] = type_
                     return params
                 # Only append content as a positional parameter if the next
                 # parameter slot is *required*. This prevents display-only
@@ -1716,3 +1854,22 @@ def load_from_file(path: Path) -> list[ToolSpec]:
         logger.warning("No ToolSpec instances found in %s", path)
 
     return tools
+
+
+def unanswered_call_ids(messages: Sequence[Message]) -> list[str]:
+    """Native tool calls of the latest assistant turn that have no result yet."""
+    last = next(
+        (i for i in range(len(messages) - 1, -1, -1) if messages[i].role != "system"),
+        None,
+    )
+    if last is None or messages[last].role != "assistant":
+        return []
+    done = {m.call_id for m in messages[last + 1 :] if m.call_id}
+    return [
+        tooluse.call_id
+        for tooluse in ToolUse.iter_from_content(
+            messages[last].content,
+            (messages[last].metadata or {}).get("tool_format"),
+        )
+        if tooluse.call_id and tooluse.call_id not in done
+    ]

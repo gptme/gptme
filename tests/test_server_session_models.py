@@ -582,6 +582,36 @@ class TestSessionManagerAddEvent:
         assert session.events_count == session._MAX_EVENTS + 1
 
 
+class TestWaitForEvents:
+    """wait_for_events lets pollers wait without clearing the shared event_flag."""
+
+    def test_wakes_a_sleeping_waiter_before_its_timeout(self):
+        session = SessionManager.create_session("conv-1")
+        start = session.events_count
+        result: list[bool] = []
+        waiter = threading.Thread(
+            target=lambda: result.append(session.wait_for_events(start, timeout=10))
+        )
+        waiter.start()
+        # Give the waiter time to block, so the wake comes from notify_all()
+        # rather than from the predicate already being true.
+        waiter.join(timeout=0.2)
+        assert waiter.is_alive()
+        SessionManager.add_event("conv-1", {"type": "error", "error": "x"})
+        waiter.join(timeout=2)
+        assert not waiter.is_alive(), "waiter slept past the appended event"
+        assert result == [True]
+
+    def test_times_out_and_leaves_event_flag_alone(self):
+        session = SessionManager.create_session("conv-1")
+        session.event_flag.set()
+        assert not session.wait_for_events(session.events_count, timeout=0.05)
+        assert session.event_flag.is_set()
+        # An index already passed returns at once.
+        SessionManager.add_event("conv-1", {"type": "error", "error": "x"})
+        assert session.wait_for_events(0, timeout=0)
+
+
 class TestSessionManagerCleanInactive:
     """Tests for SessionManager.clean_inactive_sessions()."""
 
@@ -925,6 +955,7 @@ class TestSessionManagerThreadSafety:
 class TestSessionHealthMonitorStartup:
     """The session health monitor must start with the app, not only on ACP use."""
 
+    @pytest.mark.slow
     def test_idle_cleanup_persists_session_end_metadata(self, monkeypatch, tmp_path):
         """The actual monitor thread inherits the configured session-end hooks."""
         import contextvars

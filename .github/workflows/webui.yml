@@ -219,6 +219,9 @@ jobs:
       env:
         ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY || 'dummy-ci-key' }}
         MODEL: anthropic/claude-3-5-haiku-latest
+        # Released servers require a token even on loopback, and the e2e suite has
+        # none: without this the webui never connects and runs on demo data.
+        GPTME_DISABLE_AUTH: "1"
       run: |
         # Playwright serves the webui at http://127.0.0.1:5701 — the CORS origin
         # must match that exact origin (localhost != 127.0.0.1 for CORS); with a

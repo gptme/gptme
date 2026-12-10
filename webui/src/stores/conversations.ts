@@ -8,6 +8,11 @@ export interface PendingTool {
   tooluse: ToolUse;
 }
 
+/** A pending tool plus whether the server runs it without asking. */
+export interface AnnouncedTool extends PendingTool {
+  auto: boolean;
+}
+
 /** A structured-input request from the agent (``elicit_pending`` SSE event). */
 export interface PendingElicitation {
   id: string;
@@ -60,6 +65,8 @@ export interface ConversationState {
   serverId?: string;
   // Whether this conversation is currently generating
   isGenerating: boolean;
+  // Accepted steering messages still waiting for the next tool boundary
+  pendingSteers?: string[];
   // Whether this conversation has an active event stream
   isConnected: boolean;
   // Generation of the pooled client that owns the current event subscription.
@@ -91,6 +98,9 @@ export interface ConversationState {
   loadError: string | null;
   // Any pending tool
   pendingTool: PendingTool | null;
+  // Every announced tool the server may still hold, in announcement order.
+  // `pendingTool` shows one of these; a message can announce several.
+  announcedTools?: AnnouncedTool[];
   // Any pending elicitation (choice/form/text/... question from the agent)
   pendingElicitation: PendingElicitation | null;
   // Invalidates in-flight answers when the stream replaces or clears a question.
@@ -250,6 +260,23 @@ export function removeMessage(id: string, timestamp: string) {
   }
 }
 
+/** Steering messages the server accepted but has not added to the log yet. */
+export function addPendingSteer(id: string, content: string) {
+  const conv = conversations$.get(id);
+  if (!conv) return;
+  conv.pendingSteers.set([...(conv.pendingSteers.peek() ?? []), content]);
+}
+
+export function removePendingSteer(id: string, content: string) {
+  const conv = conversations$.get(id);
+  const pending = conv?.pendingSteers.peek();
+  // The server stores the message trimmed.
+  const index = pending?.findIndex((item) => item.trim() === content.trim()) ?? -1;
+  if (conv && pending && index >= 0) {
+    conv.pendingSteers.set(pending.filter((_, i) => i !== index));
+  }
+}
+
 export function setGenerating(id: string, isGenerating: boolean) {
   updateConversation(id, { isGenerating });
 }
@@ -295,6 +322,37 @@ export function setPendingTool(id: string, toolId: string | null, tooluse: ToolU
   updateConversation(id, {
     pendingTool: toolId && tooluse ? { id: toolId, tooluse } : null,
   });
+}
+
+export function setAnnouncedTools(id: string, tools: AnnouncedTool[]) {
+  // updateConversation() merges in place, which would rewrite these entries and
+  // any tool-use object they share with the pendingTool card.
+  conversations$
+    .get(id)
+    ?.announcedTools?.set(tools.map((tool) => ({ ...tool, tooluse: { ...tool.tooluse } })));
+}
+
+/** Show the oldest approval the user has not answered, if no card is up. */
+export function showNextApproval(id: string) {
+  const conversation = conversations$.get(id);
+  if (conversation?.pendingTool.peek()) return;
+  const next = conversation?.announcedTools?.peek()?.find((tool) => !tool.auto);
+  if (!next) return;
+  updateConversation(id, {
+    isGenerating: false,
+    pendingTool: { id: next.id, tooluse: { ...next.tooluse } },
+  });
+}
+
+/** Forget a tool that started, was skipped, or was already handled. */
+export function dropAnnouncedTool(id: string, toolId: string) {
+  const tools = conversations$.get(id)?.announcedTools?.peek() ?? [];
+  if (tools.some((tool) => tool.id === toolId)) {
+    setAnnouncedTools(
+      id,
+      tools.filter((tool) => tool.id !== toolId)
+    );
+  }
 }
 
 export function setPendingElicitation(id: string, elicitation: PendingElicitation | null) {

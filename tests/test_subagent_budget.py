@@ -795,6 +795,7 @@ class TestSubagentParallelMaxConcurrent:
         assert any(r["status"] == "failure" for r in results)
         assert "slow" in cancelled_ids
 
+    @pytest.mark.slow
     def test_timeout_cancels_inflight_agents(self):
         """Overall timeout cancels in-flight agents via subagent_cancel() and
         stops queued workers from starting, rather than letting them run to their
@@ -846,6 +847,7 @@ class TestSubagentParallelMaxConcurrent:
             f"Unexpected statuses: {statuses}"
         )
 
+    @pytest.mark.slow
     def test_timeout_does_not_block_shutdown(self):
         """Non-blocking shutdown: subagent_parallel returns shortly after the
         overall timeout even when a worker's subagent_wait() hasn't returned yet.

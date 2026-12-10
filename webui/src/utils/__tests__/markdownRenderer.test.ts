@@ -1,6 +1,8 @@
 import '@testing-library/jest-dom';
 import { customRenderer } from '../markdownRenderer';
+import { act, within } from '@testing-library/react';
 import * as smd from '@/utils/smd';
+import { parseMarkdownContent } from '../markdownUtils';
 
 function parse(markdown: string, streaming: boolean = false, log: boolean = false) {
   const div = document.createElement('div');
@@ -18,6 +20,173 @@ function parse(markdown: string, streaming: boolean = false, log: boolean = fals
   smd.parser_end(parser);
   return div;
 }
+
+describe('underscore delimiters', () => {
+  const cases = [
+    ['search_memory', 'search_memory'],
+    ['foo_bar_baz', 'foo_bar_baz'],
+    [
+      'goldfish.search_memory and mcp.server_tool_name',
+      'goldfish.search_memory and mcp.server_tool_name',
+    ],
+    ['foo__bar__baz', 'foo__bar__baz'],
+    ['café_mémoire 中文_标识', 'café_mémoire 中文_标识'],
+    ['a lone _ and trailing_', 'a lone _ and trailing_'],
+    ['_emphasis_', 'emphasis'],
+    ['__strong__', 'strong'],
+    ['(_emphasis_)', '(emphasis)'],
+    ['_search_memory_', 'search_memory'],
+    ['__search_memory__', 'search_memory'],
+    ['a_b_c_d', 'a_b_c_d'],
+    ['foo_bar_ and _real_', 'foo_bar_ and real'],
+    ['one _two_ three_', 'one two three_'],
+    ['_foo_bar_ tail', 'foo_bar tail'],
+    ['_foo__bar__baz_ tail', 'foo__bar__baz tail'],
+    ['__foo__bar__', 'foo__bar'],
+    ['__bold___ tail', 'bold_ tail'],
+    ['_foo__ tail', 'foo_ tail'],
+    ['_hi_💡', 'hi💡'],
+    ['💡_emphasis_', '💡emphasis'],
+    ['__bold _italic_ bold__', 'bold italic bold'],
+    ['_italic __bold__ italic_', 'italic bold italic'],
+    ['`goldfish.search_memory`', 'goldfish.search_memory'],
+    ['*asterisk emphasis*', 'asterisk emphasis'],
+    ['_unpaired and more', '_unpaired and more'],
+    ['__unpaired and more', '__unpaired and more'],
+    ['___unpaired', '___unpaired'],
+    ['_a _b_ tail', '_a b tail'],
+    ['_a _b_ c_', 'a b c'],
+    ['__a _b_', '__a b'],
+    ['_a __b__', '_a b'],
+    ['___a_', '__a'],
+    ['__a _b __c', '__a _b __c'],
+    ['_a ___b', '_a ___b'],
+    ['fill in _____ here', 'fill in _____ here'],
+    ['a ___ b ____ c', 'a ___ b ____ c'],
+    ['x ________________ y', 'x ________________ y'],
+    ['[_a](https://x.com) tail', '_a tail'],
+    ['[docs](https://x.com)_note_', 'docsnote'],
+    ['`x`_note_', 'xnote'],
+    ['**x**_note_', 'xnote'],
+    ['\\._note_', '.note'],
+  ];
+
+  it.each(cases)('preserves %s across every chunk boundary', (markdown, text) => {
+    const completed = parse(markdown);
+    expect(completed.textContent).toBe(text);
+    const marked = document.createElement('div');
+    marked.innerHTML = parseMarkdownContent(markdown);
+    expect(completed.innerHTML).toBe(marked.innerHTML.trim());
+    for (let split = 0; split <= markdown.length; split++) {
+      const div = document.createElement('div');
+      const parser = smd.parser(customRenderer(div));
+      smd.parser_write(parser, markdown.slice(0, split));
+      smd.parser_write(parser, markdown.slice(split));
+      smd.parser_end(parser);
+      expect(div.innerHTML).toBe(completed.innerHTML);
+    }
+    expect(parse(markdown, true).innerHTML).toBe(completed.innerHTML);
+  });
+
+  // Compared structurally: marked and smd differ in whitespace between blocks.
+  it.each([
+    ['see _private\n\nthen _real_', '<p>see _private</p><p>then <em>real</em></p>'],
+    ['- _a\n- b', '<ul><li>_a</li><li>b</li></ul>'],
+    ['> __a\n\nb', '<blockquote><p>__a</p></blockquote><p>b</p>'],
+    ['# _a\n\nb', '<h1>_a</h1><p>b</p>'],
+    [
+      '| _a | _b_ |\n|---|---|\n| __c | d |',
+      '<table><thead><tr><th> _a </th><th> <em>b</em> </th></tr></thead>' +
+        '<tbody><tr><td> __c </td><td> d </td></tr></tbody></table>',
+    ],
+    // A closing-only underscore inside bold must not open italics.
+    ['__use class_ here__ ok', '<p><strong>use class_ here</strong> ok</p>'],
+  ])('restores unclosed delimiters at block boundaries: %j', (markdown, html) => {
+    expect(parse(markdown).innerHTML).toBe(html);
+    expect(parse(markdown, true).innerHTML).toBe(html);
+  });
+
+  // A trailing underscore closes surrounding emphasis rather than joining the URL.
+  it.each([
+    ['_see http://x.com/a_b_ now', 'http://x.com/a_b', '<em>'],
+    ['__see http://x.com__ now', 'http://x.com', '<strong>'],
+    ['see http://x.com/a_ now', 'http://x.com/a_', ''],
+    // One underscore cannot close bold, so it stays in the link.
+    ['__see http://x.com/a_ now__ now', 'http://x.com/a_', '<strong>'],
+    // The URL goes on after the underscores, and the opener is never closed.
+    ['_see http://x.com/a__b now', 'http://x.com/a__b', '_'],
+    // Non-ASCII whitespace is retained by RAW_URL, but cannot flank a closer.
+    ['_see http://x.com/a\u00a0_ now', 'http://x.com/a\u00a0_', '_'],
+    // Three underscores cannot close a lone italic token in this parser.
+    ['_see http://x.com/a___ now', 'http://x.com/a___', '_'],
+    // Too long a run to be a closer.
+    ['_see http://x.com/a____ now', 'http://x.com/a____', '_'],
+  ])('handles underscores at the end of a raw URL: %j', (markdown, href, wrapper) => {
+    for (const div of [parse(markdown), parse(markdown, true)]) {
+      expect(div.querySelector('a')?.getAttribute('href')).toBe(href);
+      expect(div.querySelector('a')?.textContent).toBe(href);
+      expect(div.innerHTML.startsWith(`<p>${wrapper}see `)).toBe(true);
+      expect(div.textContent?.endsWith(' now')).toBe(true);
+    }
+  });
+
+  it('keeps underscores literal past the nesting limit between asterisk openers', () => {
+    const div = parse(`${'_a *b '.repeat(40)}\n\nnext _real_`);
+    expect(div.firstElementChild?.textContent?.match(/_/g)).toHaveLength(40);
+    expect(div.lastElementChild?.innerHTML).toBe('next <em>real</em>');
+  });
+
+  it('unwraps an element with more children than a call can take as arguments', () => {
+    const root = document.createElement('div');
+    const node = root.appendChild(document.createElement('em'));
+    for (let i = 0; i < 150_000; i++) node.appendChild(document.createTextNode('a'));
+    smd.default_unwrap_token({ nodes: [root, node], index: 1 }, '_');
+    expect(root.querySelector('em')).toBeNull();
+    expect(root.textContent).toBe(`_${'a'.repeat(150_000)}`);
+  });
+
+  it.each(['_x ', '__x ', '__x _y ', '_x __y ', '___x '])(
+    'keeps many unmatched %j openers literal',
+    (opener) => {
+      const markdown = `${opener.repeat(40)}end\n\nnext _real_`;
+      const div = parse(markdown);
+      expect(div.firstElementChild?.innerHTML).toBe(`${opener.repeat(40)}end`);
+      expect(div.lastElementChild?.innerHTML).toBe('next <em>real</em>');
+    }
+  );
+});
+
+describe('long URLs', () => {
+  function parseChunked(markdown: string, size: number) {
+    const div = document.createElement('div');
+    const parser = smd.parser(customRenderer(div));
+    for (let i = 0; i < markdown.length; i += size) {
+      smd.parser_write(parser, markdown.slice(i, i + size));
+    }
+    smd.parser_end(parser);
+    return div;
+  }
+
+  it.each([
+    ['raw', (url: string) => `see ${url} end`],
+    ['link', (url: string) => `see [a](${url}) end`],
+    ['emphasized raw', (url: string) => `_see ${url}_ end`],
+  ])('keeps the full %s URL and streams it in linear time', (_kind, wrap) => {
+    // Reading a growing pending string on every character copied the URL each
+    // time: 300k characters took about 15s before, well under a second now.
+    const url = `http://x.com/${'a_'.repeat(150_000)}a`;
+    const start = performance.now();
+    const div = parseChunked(wrap(url), 64);
+    expect(performance.now() - start).toBeLessThan(3000);
+    expect(div.querySelector('a')?.getAttribute('href')).toBe(url);
+  });
+
+  it('streams a link destination one character at a time', () => {
+    const div = parse('[a](http://x.com/a_b) _c_', true);
+    expect(div.querySelector('a')?.getAttribute('href')).toBe('http://x.com/a_b');
+    expect(div.querySelector('em')?.textContent).toBe('c');
+  });
+});
 
 function expectInlineCodeBlock(div: HTMLElement, language: string, codeHtml: string) {
   const label = div.querySelector('.inline-codeblock-label');
@@ -438,4 +607,48 @@ describe('link and image URL schemes (#5145)', () => {
       parse('![x](data:image/png;base64,AAAA)').querySelector('img')?.getAttribute('src')
     ).toBe('data:image/png;base64,AAAA');
   });
+});
+
+// History uses the streaming markdown renderer, not RichToolCall.
+describe('shared historical tool previews', () => {
+  it('decodes complete native shell arguments without rewriting heredocs', async () => {
+    const command = "cat <<'EOF'\na; b\nEOF\nprintf done";
+    const div = document.createElement('div');
+    const parser = smd.parser(customRenderer(div, false, true));
+    await act(async () => {
+      smd.parser_write(
+        parser,
+        `\`\`\`tool-call shell\n${JSON.stringify({ command, background: true })}\n\`\`\``
+      );
+      smd.parser_end(parser);
+    });
+    const preview = div.querySelector('[data-tool-preview="shell"]');
+    expect(preview).not.toBeNull();
+    expect(preview?.querySelector('pre')?.textContent).toBe(command);
+    expect(
+      within(preview as HTMLElement).getByRole('button', { name: 'Copy command' })
+    ).toBeTruthy();
+    expect(within(preview as HTMLElement).getByText('Background')).toBeTruthy();
+  });
+
+  it('keeps partial/malformed native JSON visible instead of dropping it', () => {
+    const div = document.createElement('div');
+    const parser = smd.parser(customRenderer(div, false, true));
+    smd.parser_write(parser, '```tool-call shell\n{"command":"echo');
+    expect(div.textContent).toContain('{"command":"echo');
+    smd.parser_end(parser);
+    expect(div.querySelector('[data-tool-preview]')).toBeNull();
+    expect(div.textContent).toContain('{"command":"echo');
+  });
+});
+
+it('preserves a legacy shell command trailing newline in history', async () => {
+  const command = 'printf hi \\\n\n';
+  const div = document.createElement('div');
+  const parser = smd.parser(customRenderer(div, false, true));
+  await act(async () => {
+    smd.parser_write(parser, `\`\`\`shell\n${command}\n\`\`\``);
+    smd.parser_end(parser);
+  });
+  expect(div.querySelector('[data-tool-preview] pre')?.textContent).toBe(command);
 });

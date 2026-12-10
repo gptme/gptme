@@ -74,6 +74,7 @@ jobs:
             - 'scripts/pyinstaller/**'
             - 'scripts/build_server_executable.sh'
             - 'scripts/smoke_frozen_server.py'
+            - 'scripts/stamp_dev_version.sh'
             - 'pyproject.toml'
             - 'uv.lock'
             - 'Makefile'
@@ -86,6 +87,7 @@ jobs:
             - 'scripts/Dockerfile.eval'
             - 'scripts/Dockerfile.eval.dockerignore'
             - '.dockerignore'
+            - 'scripts/stamp_dev_version.sh'
             - 'pyproject.toml'
             - 'uv.lock'
             - 'README.md'
@@ -112,6 +114,16 @@ jobs:
     - uses: actions/checkout@v7
       with:
         ref: ${{ inputs.tag || github.ref }}
+
+    - name: Stamp development version
+      # Releases publish by tag only, so pyproject.toml on master keeps a stale
+      # version; give non-release builds the dev version of this commit.
+      # Release-tag builds carry their own version (and older tags predate the
+      # script), so they skip this. See scripts/stamp_dev_version.sh.
+      if: inputs.tag == '' && !startsWith(github.ref, 'refs/tags/')
+      run: |
+        git fetch --force --tags --depth=1 origin
+        ./scripts/stamp_dev_version.sh
 
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@v4
@@ -315,6 +327,16 @@ jobs:
           sleep 5
         done
         sudo apt-get install -y python3-dev build-essential libffi-dev
+
+    - name: Stamp development version
+      # Releases publish by tag only, so pyproject.toml on master keeps a stale
+      # version; give non-release builds the dev version of this commit.
+      # Release-tag builds carry their own version (and older tags predate the
+      # script), so they skip this. See scripts/stamp_dev_version.sh.
+      if: inputs.tag == '' && !startsWith(github.ref, 'refs/tags/')
+      run: |
+        git fetch --force --tags --depth=1 origin
+        ./scripts/stamp_dev_version.sh
 
     - name: Install dependencies
       run: uv sync --extra server --extra pyinstaller --frozen

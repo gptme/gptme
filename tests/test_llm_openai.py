@@ -27,6 +27,7 @@ from gptme.llm.models import get_default_model, get_model, set_default_model
 from gptme.llm.openai_responses import _tool_spec_to_responses_tool
 from gptme.message import Message
 from gptme.tools import ToolSpec, get_tool, init_tools
+from gptme.tools.base import MAX_TOOL_DESCRIPTION_LENGTH
 
 EXPECTED_SAVE_TOOL_DESCRIPTION = (
     "Create or overwrite a file with the given content.\n\n"
@@ -1109,13 +1110,38 @@ def test_messages_dicts_to_responses_input_collects_instructions_and_tool_events
 
 
 def test_tool_spec_to_responses_tool_warns_on_truncated_description(caplog):
-    spec = ToolSpec(name="save", desc="x" * 1100)
+    spec = ToolSpec(name="save", desc="x" * (MAX_TOOL_DESCRIPTION_LENGTH + 100))
 
     with caplog.at_level(logging.WARNING, logger="gptme.llm.openai_responses"):
         tool = _tool_spec_to_responses_tool(spec)
 
-    assert tool["description"] == "x" * 1024
+    assert tool["description"] == "x" * MAX_TOOL_DESCRIPTION_LENGTH
     assert "Description for tool `save` is too long" in caplog.text
+
+
+def test_tool_spec_to_responses_tool_preserves_optional_shell_background() -> None:
+    from gptme.tools.shell import tool as shell_tool
+
+    result = _tool_spec_to_responses_tool(shell_tool)
+
+    assert result["parameters"]["required"] == ["command"]
+    assert result["parameters"]["properties"]["background"]["type"] == "boolean"
+    assert result["strict"] is False
+
+
+def test_tool_spec_to_responses_tool_preserves_all_required_behavior() -> None:
+    from gptme.tools.base import Parameter
+
+    spec = ToolSpec(
+        name="test",
+        desc="A test tool",
+        parameters=[Parameter(name="command", type="string", required=True)],
+    )
+
+    result = _tool_spec_to_responses_tool(spec)
+
+    assert result["parameters"]["required"] == ["command"]
+    assert "strict" not in result
 
 
 def test_llm_openai_all_excludes_private_responses_helpers():
@@ -1796,6 +1822,7 @@ def test_transform_msgs_for_deepseek_chat_no_think_unchanged():
 class TestOpenAIRetryLogic:
     """Tests for OpenAI API retry logic."""
 
+    @pytest.mark.slow
     def test_handle_openai_transient_error_rate_limit(self):
         """Test that rate limit errors trigger retry."""
         from unittest.mock import MagicMock, patch
@@ -1840,6 +1867,7 @@ class TestOpenAIRetryLogic:
             )
         mock_wait.assert_called_once_with(12, None)
 
+    @pytest.mark.slow
     def test_handle_openai_transient_error_server_error(self):
         """Test that 5xx server errors trigger retry."""
         from unittest.mock import MagicMock, patch
@@ -2132,6 +2160,7 @@ class TestOpenAIRetryLogic:
             f"reservation cause, got: {warning_messages}"
         )
 
+    @pytest.mark.slow
     def test_retry_decorator_retries_on_transient_error(self, monkeypatch):
         """Test that the retry decorator properly retries on transient errors."""
         from unittest.mock import MagicMock, patch
@@ -2163,6 +2192,7 @@ class TestOpenAIRetryLogic:
         assert result == "success"
         assert call_count == 3
 
+    @pytest.mark.slow
     def test_retry_generator_decorator_retries_on_transient_error(self, monkeypatch):
         """Test that the generator retry decorator properly retries on transient errors."""
         from unittest.mock import MagicMock, patch
@@ -2196,6 +2226,7 @@ class TestOpenAIRetryLogic:
         assert results == ["chunk1", "chunk2"]
         assert call_count == 2
 
+    @pytest.mark.slow
     def test_retry_generator_only_retries_before_yield(self, monkeypatch):
         """Test that retry_generator_on_openai_error only retries if no content has been yielded.
 
@@ -4771,8 +4802,10 @@ class TestIsProxy:
         [
             # no suffix: init() appends /messages, httpx normalizes with trailing slash
             ("http://127.0.0.1:8080", "http://127.0.0.1:8080/messages/"),
-            # trailing slash: double slash preserved in client base_url
-            ("http://127.0.0.1:8080/", "http://127.0.0.1:8080//messages/"),
+            # trailing slash: init() strips it before appending /messages
+            ("http://127.0.0.1:8080/", "http://127.0.0.1:8080/messages/"),
+            # messages suffix plus trailing slash: do not append another /messages
+            ("http://127.0.0.1:8080/messages/", "http://127.0.0.1:8080/messages/"),
             # already has /messages: init() leaves it unchanged, httpx adds trailing slash
             ("http://127.0.0.1:8080/messages", "http://127.0.0.1:8080/messages/"),
         ],
@@ -5312,6 +5345,10 @@ class TestDegenerationStreamBehaviour:
         mock_client = SimpleNamespace(
             chat=SimpleNamespace(completions=SimpleNamespace(create=_create)),
             _client=SimpleNamespace(follow_redirects=False),
+            timeout=600.0,
+        )
+        mock_client.with_options = lambda **kwargs: SimpleNamespace(
+            **{**vars(mock_client), **kwargs}
         )
         monkeypatch.setattr(llm_openai, "get_client", lambda provider: mock_client)
         monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)

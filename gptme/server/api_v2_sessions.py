@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 import flask
 from flask import request
 
-from ..config import ChatConfig, Config
+from ..config import ChatConfig, Config, set_config
 from ..dirs import get_logs_dir
 from ..hooks.server_elicit import cancel_pending as cancel_pending_elicitations
 from ..hooks.server_elicit import list_pending_events as list_pending_elicitations
@@ -27,7 +27,8 @@ from ..llm.models import get_default_model, get_model
 from ..logmanager import LogManager
 from ..message import Message
 from .api_v2_common import (
-    _redact_conversation_config,
+    EventType,
+    _conversation_config_response,
     _validate_branch,
     _validate_conversation_id,
     msg2dict,
@@ -43,11 +44,21 @@ def _safe_session_id_for_log(session_id: str, max_len: int = 80) -> str:
     return _LOG_UNSAFE_RE.sub("?", session_id)[:max_len]
 
 
+from .approval_policy import (
+    APPROVAL_POLICIES,
+    POLICY_ASK,
+    SOURCE_SESSION_POLICY,
+    SOURCE_TURN,
+    revoke_policy_approvals,
+    save_approval_policy,
+    session_policy_allows,
+)
 from .auth import require_auth
 from .constants import DEFAULT_FALLBACK_MODEL
 from .metrics import sse_connection_close, sse_connection_open
 from .openapi_docs import (
     CONVERSATION_ID_PARAM,
+    ApprovalPolicyRequest,
     ElicitRespondRequest,
     ErrorResponse,
     InterruptRequest,
@@ -69,7 +80,10 @@ from .session_models import (
 )
 from .session_step import (  # noqa: F401
     _append_and_notify,
+    _append_steer_prompts,
+    _close_revoked_calls,
     _get_use_acp_default,
+    _repair_dangling_calls,
     _run_health_check,
     _start_acp_step_thread,
     _start_step_thread,
@@ -205,6 +219,18 @@ sessions_api = flask.Blueprint("sessions_api", __name__)
                 " different conversation returns 403."
             ),
         },
+        {
+            "name": "cursor",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": (
+                "Last event_cursor received on this session. Retained events are"
+                " replayed before the connected snapshot, which reports whether"
+                " replay succeeded in resumed. Send an empty cursor on the first"
+                " subscription to opt in to gap detection."
+            ),
+        },
     ],
     tags=["sessions"],
 )
@@ -245,6 +271,8 @@ def api_conversation_events(conversation_id: str):
             ), 403
         session = session_obj
 
+    cursor = request.args.get("cursor")
+
     # Generate event stream
     def generate_events() -> Generator[str, None, None]:
         nonlocal session
@@ -263,6 +291,22 @@ def api_conversation_events(conversation_id: str):
             # older owner when a peer submitted a newer prompt during an outage.
             with SessionManager.conversation_lock(conversation_id):
                 last_event_index = session.events_count
+                replay: list[EventType] = []
+                resumed = False
+                cursor_session, _, cursor_index = (cursor or "").partition(":")
+                if (
+                    cursor_session == session.id
+                    and cursor_index.isascii()
+                    and cursor_index.isdecimal()
+                    and len(cursor_index) <= 20
+                ):
+                    requested_index = int(cursor_index)
+                    retained, last_event_index = session.read_events(requested_index)
+                    # The batch's actual start differs if the cursor was trimmed
+                    # or points past the end. A suffix alone cannot fill that gap.
+                    resumed = last_event_index - len(retained) == requested_index
+                    if resumed:
+                        replay = retained
                 manager = LogManager.load(conversation_id, lock=False)
                 latest_user = next(
                     (
@@ -275,6 +319,8 @@ def api_conversation_events(conversation_id: str):
                 connected_event = {
                     "type": "connected",
                     "session_id": session.id,
+                    "event_cursor": f"{session.id}:{last_event_index}",
+                    "resumed": resumed,
                     "generating": SessionManager.conversation_generating(
                         conversation_id
                     ),
@@ -290,9 +336,18 @@ def api_conversation_events(conversation_id: str):
                         for te in list(owner.pending_tools.values())
                         if te.status == ToolStatus.PENDING
                     ],
+                    # Which tools are running right now, so a viewer can tell a
+                    # completion it missed from a sibling that is still going.
+                    "executing_tools": SessionManager.conversation_executing_tool_ids(
+                        conversation_id
+                    ),
                     # elicit_pending is emitted once; replay unanswered ones.
                     "pending_elicitations": list_pending_elicitations(conversation_id),
                 }
+            # Replay before the authoritative tool/generation snapshot so
+            # older state transitions cannot overwrite the current state.
+            for index, event in enumerate(replay, last_event_index - len(replay) + 1):
+                yield _encode_stream_event(session.id, index, event)
             yield f"data: {flask.json.dumps(connected_event)}\n\n"
 
             # Send immediate ping to ensure connection is established right away
@@ -309,9 +364,15 @@ def api_conversation_events(conversation_id: str):
                 # Check if there are new events
                 # Atomic read: batch and next index come from one lock hold, so a
                 # concurrent trim can't desync them.
-                new_events, last_event_index = session.read_events(last_event_index)
-                for event in new_events:
-                    yield f"data: {flask.json.dumps(event)}\n\n"
+                new_events, next_event_index = session.read_events(last_event_index)
+                batch_start = next_event_index - len(new_events)
+                if cursor is not None and batch_start != last_event_index:
+                    # A cursor-aware reader fell behind the buffer. Reconnect
+                    # from the last delivered cursor to recover the snapshot.
+                    break
+                for index, event in enumerate(new_events, batch_start + 1):
+                    yield _encode_stream_event(session.id, index, event)
+                last_event_index = next_event_index
 
                 # Wait a bit before checking again
                 yield f"data: {flask.json.dumps({'type': 'ping'})}\n\n"
@@ -349,6 +410,11 @@ def api_conversation_events(conversation_id: str):
     )
 
 
+def _encode_stream_event(session_id: str, index: int, event: EventType) -> str:
+    data = {**event, "event_cursor": f"{session_id}:{index}"}
+    return f"data: {flask.json.dumps(data)}\n\n"
+
+
 def _publish_tool_state(conversation_id: str) -> None:
     """Publish the authoritative approval snapshot to every live viewer.
 
@@ -374,6 +440,9 @@ def _publish_tool_state(conversation_id: str) -> None:
                     and not tool.auto_confirm
                     and tool.tool_id not in owner.handled_tools
                 ],
+                "executing_tools": SessionManager.conversation_executing_tool_ids(
+                    conversation_id
+                ),
             },
         )
 
@@ -590,10 +659,18 @@ def api_conversation_step(conversation_id: str):
     # config PATCH. A PATCH completed before this acquisition must affect the
     # worker; one arriving afterward sees generating=True and returns 409.
     with SessionManager.conversation_lock(conversation_id), session.step_lock:
-        if SessionManager.conversation_generating(
-            conversation_id
-        ) or SessionManager.command_is_active(conversation_id):
+        if (
+            SessionManager.conversation_generating(conversation_id)
+            or SessionManager.command_is_active(conversation_id)
+            or SessionManager.conversation_executing_current_tools(conversation_id)
+        ):
             return flask.jsonify({"error": "Generation already in progress"}), 409
+        if SessionManager.conversation_pending_call_cleanup(conversation_id):
+            return flask.jsonify(
+                {
+                    "error": "Tool-call cleanup is pending; retry interrupt before stepping"
+                }
+            ), 409
         if _has_queued_execution(conversation_id):
             return flask.jsonify(
                 {"error": "Cannot step while tools are waiting to run"}
@@ -608,12 +685,18 @@ def api_conversation_step(conversation_id: str):
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
             chat_config.reasoning_effort = effort_config.reasoning_effort or ""
+        model_changed = bool(model) and model != chat_config.model
+        effort_reset = False
         if (use_acp or session.use_acp) and chat_config.reasoning_effort:
-            return flask.jsonify(
-                {
-                    "error": "Reasoning effort selection is not supported by the ACP transport; select Default."
-                }
-            ), 400
+            # Only an explicit selection conflicts with the transport. An
+            # inherited effort is left saved for clients on other transports
+            # (validation below still clears it if the new model cannot carry it).
+            if effort_provided:
+                return flask.jsonify(
+                    {
+                        "error": "Reasoning effort selection is not supported by the ACP transport; select Default."
+                    }
+                ), 400
         effective_model = model or chat_config.model
         if not effective_model:
             default = get_default_model()
@@ -629,17 +712,35 @@ def api_conversation_step(conversation_id: str):
         if effective_model:
             from ..llm.models.effort import validate_reasoning_effort
 
+            # Resolve the model first: an unresolvable model is a request error that
+            # an effort reset cannot fix, so it must not be swallowed by the reset path.
             try:
-                validate_reasoning_effort(
-                    get_model(effective_model), chat_config.reasoning_effort
-                )
+                resolved_model = get_model(effective_model)
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
+            try:
+                validate_reasoning_effort(resolved_model, chat_config.reasoning_effort)
+            except ValueError as exc:
+                # An explicit selection is always validated strictly. An inherited
+                # one is cleared when it is unrepresentable for the resolved model,
+                # so clients that never set it are not stuck on a 400.
+                if effort_provided:
+                    return flask.jsonify({"error": str(exc)}), 400
+                # ACP does not consume the conversation's reasoning effort: the
+                # transport never receives chat_config.reasoning_effort. So an
+                # inherited effort the server-default model cannot represent is
+                # not a reason to clear the conversation-wide setting here.
+                # Clear only when the step or the conversation pins a model (or
+                # the step is non-ACP), where the saved effort would be invalid
+                # for the model that actually runs.
+                if not (use_acp or session.use_acp) or model or chat_config.model:
+                    chat_config.reasoning_effort = ""
+                    effort_reset = True
         changed_fields = []
-        if model and model != chat_config.model:
+        if model_changed:
             chat_config.model = model
             changed_fields.append("model")
-        if effort_provided:
+        if effort_provided or effort_reset:
             changed_fields.append("reasoning_effort")
         if changed_fields:
             chat_config.save()
@@ -647,7 +748,9 @@ def api_conversation_step(conversation_id: str):
                 conversation_id,
                 {
                     "type": "config_changed",
-                    "config": _redact_conversation_config(chat_config.to_dict()),
+                    "config": _conversation_config_response(
+                        chat_config, conversation_id
+                    ),
                     "changed_fields": changed_fields,
                 },
             )
@@ -668,6 +771,7 @@ def api_conversation_step(conversation_id: str):
         # Only now that the request is valid: a rejected step keeps approvals.
         superseded = _discard_pending_approvals(conversation_id)
         session.generating = True
+        session.generating_branch = branch
         session.generating_since = datetime.now(tz=timezone.utc)
         # Claim a new generation epoch before dispatch. If later setup fails,
         # finally rolls it back so an existing worker retains its ownership.
@@ -675,6 +779,7 @@ def api_conversation_step(conversation_id: str):
         session.interrupted = False
         session.step_seq += 1
         step_seq = session.step_seq
+        SessionManager.clear_pending_continuations(conversation_id, branch=branch)
         if superseded:
             _publish_tool_state(conversation_id)
 
@@ -782,7 +887,7 @@ def api_conversation_step(conversation_id: str):
     deadline = time.monotonic() + _STARTUP_TIMEOUT
     while time.monotonic() < deadline:
         # Check new events since we started
-        new_events, _ = session.read_events(initial_event_count)
+        new_events, next_event_index = session.read_events(initial_event_count)
         for event in new_events:
             event_type = event.get("type") if isinstance(event, dict) else None
             if event_type == "error":
@@ -802,12 +907,91 @@ def api_conversation_step(conversation_id: str):
                         "session_id": session_id,
                     }
                 )
-        session.event_flag.clear()
-        session.event_flag.wait(timeout=_POLL_INTERVAL)
+        # Don't clear event_flag here: SSE streams share it, and clearing it
+        # can delay their next event by up to 15 s (gptme/gptme#5148).
+        session.wait_for_events(next_event_index, timeout=_POLL_INTERVAL)
 
     # Timeout without error or token — generation is slow but not failed
     return flask.jsonify(
         {"status": "ok", "message": "Step started", "session_id": session_id}
+    )
+
+
+@sessions_api.route(
+    "/api/v2/conversations/<string:conversation_id>/approval-policy",
+    methods=["PUT"],
+)
+@require_auth
+@api_doc(
+    summary="Set saved tool approval policy",
+    description=(
+        "Save the conversation's tool approval policy: `session` approves "
+        "ordinary tool confirmations on every later turn, across reconnects "
+        "and restarts, until revoked; `ask` revokes it. Allowed during "
+        "generation: a revocation returns queued policy-approved tools that "
+        "have not started to manual confirmation. A running tool is not "
+        "cancelled. Per-request `auto_confirm` and tool `auto` counts remain "
+        "ephemeral turn grants and never change this policy."
+    ),
+    request_body=ApprovalPolicyRequest,
+    responses={200: StatusResponse, 400: ErrorResponse, 404: ErrorResponse},
+    parameters=[CONVERSATION_ID_PARAM],
+    tags=["sessions"],
+)
+def api_conversation_approval_policy(conversation_id: str):
+    """Save or revoke the conversation's session-wide tool approval."""
+    if error := _validate_conversation_id(conversation_id):
+        return error
+    req_json = request.get_json(silent=True)
+    if not isinstance(req_json, dict):
+        return flask.jsonify({"error": "JSON body must be an object"}), 400
+    policy = req_json.get("policy")
+    if not isinstance(policy, str) or policy not in APPROVAL_POLICIES:
+        return (
+            flask.jsonify(
+                {"error": "policy must be one of: " + ", ".join(APPROVAL_POLICIES)}
+            ),
+            400,
+        )
+
+    logdir = get_logs_dir() / conversation_id
+    # Reject missing conversations before allocating a persistent lock entry.
+    if not (logdir / "conversation.jsonl").is_file():
+        return (
+            flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
+            404,
+        )
+    with SessionManager.conversation_lock(conversation_id):
+        # Check under the lock: a DELETE that wins it removes the folder.
+        if not (logdir / "conversation.jsonl").is_file():
+            return (
+                flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
+                404,
+            )
+        # The grant lives in a server-owned record, never in config.toml,
+        # which a tool in the default @log workspace can write.
+        save_approval_policy(conversation_id, policy)
+        chat_config = ChatConfig.from_logdir(logdir, create_workspace=False)
+        revoked = (
+            revoke_policy_approvals(conversation_id) if policy == POLICY_ASK else []
+        )
+        SessionManager.add_event(
+            conversation_id,
+            {
+                "type": "config_changed",
+                "config": _conversation_config_response(chat_config, conversation_id),
+                "changed_fields": ["approval_policy"],
+            },
+        )
+    if revoked:
+        # Revoked tools now need a human decision; show them to every viewer.
+        _publish_tool_state(conversation_id)
+    return flask.jsonify(
+        {
+            "status": "ok",
+            "approval_policy": policy,
+            "revoked_tools": [tool.tool_id for tool in revoked],
+        }
     )
 
 
@@ -929,11 +1113,9 @@ def api_conversation_tool_confirm(conversation_id: str):
             model = chat_config.model or (
                 default_model.full if default_model else "anthropic"
             )
-            tooluse = (
-                dataclasses.replace(tool_exec.tooluse, content=req_json["content"])
-                if action == "edit"
-                else tool_exec.tooluse
-            )
+            tooluse = dataclasses.replace(tool_exec.tooluse, _human_approved=True)
+            if action == "edit":
+                tooluse = dataclasses.replace(tooluse, content=req_json["content"])
             if action == "auto":
                 session.auto_confirm_count = count
             session.remember_handled_tool(tool_id)
@@ -1036,6 +1218,10 @@ def api_conversation_tool_confirm(conversation_id: str):
                 # makes the advance safe here but not before.
                 session.step_seq += 1
                 skip_step_seq = session.step_seq
+                # This reply supersedes one still queued for the same branch.
+                SessionManager.clear_pending_continuations(
+                    conversation_id, branch=current_tool.branch
+                )
                 # The skip is a user decision to continue this turn, so it
                 # clears a previous interrupt exactly like a new user turn
                 # (/step, A2A, /rerun). Without this, step() returns at its
@@ -1043,6 +1229,7 @@ def api_conversation_tool_confirm(conversation_id: str):
                 # generating until the stuck sweep.
                 session.interrupted = False
                 session.generating = True
+                session.generating_branch = current_tool.branch
                 session.generating_since = datetime.now(tz=timezone.utc)
                 # A peer wake may have promoted this session to the conversation
                 # writer. Pin it before unlocking, as request_peer_wake does, so a
@@ -1144,7 +1331,7 @@ def api_conversation_rerun(conversation_id: str):
     """
     if error := _validate_conversation_id(conversation_id):
         return error
-    from ..tools import ToolUse
+    from ..tools import ToolUse, init_tools
 
     req_json = _get_request_json_object()
     if not isinstance(req_json, dict):
@@ -1170,6 +1357,21 @@ def api_conversation_rerun(conversation_id: str):
             }
         ), 403
 
+    # Capture chat config under the lock used by config updates. Save its
+    # serialized form separately: nested config values may be mutable, and
+    # serialization preserves explicit vs. inherited settings.
+    logdir = get_logs_dir() / conversation_id
+    with SessionManager.conversation_lock(conversation_id):
+        chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+        chat_snapshot = chat_config.to_dict()
+
+    # A fresh request thread needs its own tool registry to parse tool calls.
+    # Initializing it can wait on MCP discovery, so neither lock is held here.
+    config = Config.from_workspace(workspace=chat_config.workspace)
+    config.chat = chat_config
+    set_config(config)
+    init_tools(chat_config.tools)
+
     # Hold the conversation lock from the guard through pending-tool
     # registration and execution scheduling, so a concurrent /step (or another
     # reservation site) cannot reserve generation between the check and the
@@ -1178,13 +1380,21 @@ def api_conversation_rerun(conversation_id: str):
     # (same class of bug as the /step guard). All work inside the lock is fast
     # and local (log read, parsing, thread spawn) — no LLM or tool execution.
     with SessionManager.conversation_lock(conversation_id), session.step_lock:
-        if SessionManager.conversation_generating(
-            conversation_id
-        ) or SessionManager.command_is_active(conversation_id):
+        if (
+            SessionManager.conversation_generating(conversation_id)
+            or SessionManager.command_is_active(conversation_id)
+            or SessionManager.conversation_executing_current_tools(conversation_id)
+        ):
             return flask.jsonify(
                 {"error": "Cannot rerun while generation is in progress"}
             ), 409
 
+        if SessionManager.conversation_pending_call_cleanup(conversation_id):
+            return flask.jsonify(
+                {
+                    "error": "Tool-call cleanup is pending; retry interrupt before rerunning"
+                }
+            ), 409
         if _has_queued_execution(conversation_id):
             return flask.jsonify(
                 {"error": "Cannot rerun while tools are waiting to run"}
@@ -1197,6 +1407,15 @@ def api_conversation_rerun(conversation_id: str):
             return flask.jsonify(
                 {"error": f"Conversation not found: {conversation_id}"}
             ), 404
+
+        current_chat = ChatConfig.load_or_create(logdir, ChatConfig())
+        if current_chat.to_dict() != chat_snapshot:
+            return flask.jsonify(
+                {
+                    "error": "Conversation config changed while preparing rerun; retry the request",
+                    "retry": True,
+                }
+            ), 409
 
         # Find the last assistant message
         last_assistant = None
@@ -1211,7 +1430,6 @@ def api_conversation_rerun(conversation_id: str):
         # Parse tool uses from the message content
         # Parse with the conversation's tool format, not the process default,
         # so native ("tool") and xml calls are recognized.
-        chat_config = ChatConfig.from_logdir(manager.logdir)
         tooluses = list(
             ToolUse.iter_from_content(
                 last_assistant.content, tool_format_override=chat_config.tool_format
@@ -1224,8 +1442,6 @@ def api_conversation_rerun(conversation_id: str):
 
         # Set them as pending (same flow as step() tool detection)
         first_auto_id: str | None = None
-        logdir = get_logs_dir() / conversation_id
-        chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
         default_model = get_default_model()
         model = chat_config.model or (
             default_model.full if default_model else "anthropic"
@@ -1238,13 +1454,22 @@ def api_conversation_rerun(conversation_id: str):
         superseded = _discard_pending_approvals(conversation_id)
         session.interrupted = False
         session.step_seq += 1
+        policy_auto = session_policy_allows(conversation_id)
         for tooluse in tooluses:
             tool_id = str(uuid.uuid4())
+            turn_auto = session.auto_confirm_count > 0
             tool_exec = ToolExecution(
                 tool_id=tool_id,
                 tooluse=tooluse,
                 workspace=chat_config.workspace,
-                auto_confirm=session.auto_confirm_count > 0,
+                auto_confirm=turn_auto or policy_auto,
+                approval_source=(
+                    SOURCE_TURN
+                    if turn_auto
+                    else SOURCE_SESSION_POLICY
+                    if policy_auto
+                    else None
+                ),
                 assistant_msg_timestamp=last_assistant.timestamp,
                 step_seq=session.step_seq,
             )
@@ -1259,7 +1484,7 @@ def api_conversation_rerun(conversation_id: str):
             )
 
             if tool_exec.auto_confirm:
-                if session.auto_confirm_count > 0:
+                if tool_exec.approval_source == SOURCE_TURN:
                     session.auto_confirm_count -= 1
                 if first_auto_id is None:
                     first_auto_id = tool_id
@@ -1272,6 +1497,7 @@ def api_conversation_rerun(conversation_id: str):
         # _start_step_thread (reserved=True) when it starts the continuation, or
         # releases it itself if the continuation is not needed.
         if first_auto_id is not None:
+            session.generating_branch = "main"
             session.generating = True
             session.generating_since = datetime.now(tz=timezone.utc)
             start_tool_execution(
@@ -1430,16 +1656,44 @@ def api_conversation_transcript(conversation_id: str):
         )
 
     with SessionManager.conversation_lock(conversation_id):
-        # A running step or command holds its own copy of the log and would
-        # overwrite turns appended underneath it; the caller retries after it.
-        if SessionManager.conversation_generating(
-            conversation_id
-        ) or SessionManager.command_is_active(conversation_id):
+        # A running step or command holds its own copy of the log. Pending,
+        # executing or unclosed native calls must also keep their results next
+        # to their assistant turn; the voice caller retries once it is closed.
+        if (
+            SessionManager.conversation_generating(conversation_id)
+            or SessionManager.command_is_active(conversation_id)
+            or SessionManager.conversation_executing_current_tools(conversation_id)
+            or SessionManager.conversation_pending_call_cleanup(conversation_id)
+            or any(
+                tool.tooluse.call_id
+                for owner in SessionManager.get_sessions_for_conversation(
+                    conversation_id
+                )
+                for tool in owner.pending_tools.values()
+            )
+        ):
             return (
                 flask.jsonify(
                     {"error": "generation in progress, retry later", "retry": True}
                 ),
                 409,
+            )
+        # No live state owns a call left unanswered by an earlier server run
+        # (or a deleted session). Close it before the transcript follows it.
+        try:
+            _repair_dangling_calls(conversation_id, "main")
+        except Exception:
+            logger.exception(
+                "Failed to close unanswered tool calls before transcript append"
+            )
+            return (
+                flask.jsonify(
+                    {
+                        "error": "could not close unanswered tool calls, retry later",
+                        "retry": True,
+                    }
+                ),
+                503,
             )
 
         with LogManager.load(conversation_id, lock=True, create=True) as manager:
@@ -1600,14 +1854,18 @@ def api_conversation_interrupt(conversation_id: str):
     # Hold the conversation lock so a concurrent reservation can't slip in
     # between clearing one session and the next.
     interrupted = False
+    revoked_branches: set[str] = set()
     with SessionManager.conversation_lock(conversation_id):
         has_elicitation = bool(list_pending_elicitations(conversation_id))
+        SessionManager.clear_pending_continuations(conversation_id)
         for sess in SessionManager.get_sessions_for_conversation(conversation_id):
             with sess.step_lock:
                 active = bool(
                     sess.generating
                     or sess.pending_tools
                     or sess._executing_tools
+                    or sess._unregistered_tool_branch is not None
+                    or sess._failed_cleanup_branches
                     or has_elicitation
                 )
                 if active:
@@ -1618,24 +1876,74 @@ def api_conversation_interrupt(conversation_id: str):
                     sess.generating = False
                     sess.generating_since = None
                     sess.interrupted = True
+                    # A worker that has not claimed its tool yet now finds
+                    # nothing to run, so drop its reservation: it has no epoch
+                    # and would otherwise count as current.
+                    sess._executing_tools.intersection_update(
+                        sess._executing_tool_epochs
+                    )
                     # Revoke every worker queued under the previous epoch, even
                     # when a later explicit /step clears the boolean marker.
                     sess.step_seq += 1
                     sess.finish_skill_turn("abandoned")
+                    if sess._unregistered_tool_branch is not None:
+                        revoked_branches.add(sess._unregistered_tool_branch)
+                    revoked_branches.update(
+                        t.branch for t in sess.pending_tools.values()
+                    )
+                    revoked_branches.update(sess._executing_tool_branches.values())
+                    revoked_branches.update(sess._failed_cleanup_branches)
+                    for tool in sess.pending_tools.values():
+                        if tool.tooluse.call_id and tool.assistant_msg_timestamp:
+                            sess._tool_reply_timestamps[tool.branch] = (
+                                tool.assistant_msg_timestamp
+                            )
                     sess.pending_tools.clear()
                     sess.checkpoint_needs_continuation = False
+        for branch in revoked_branches:
+            try:
+                _close_revoked_calls(conversation_id, session, branch)
+            except Exception:
+                # Keep retry state even when pending tools were discarded and
+                # the last executing worker exits before the next interrupt.
+                with session.step_lock:
+                    session._failed_cleanup_branches.add(branch)
+                logger.exception(
+                    "Failed to close revoked tool calls on branch %s", branch
+                )
+            else:
+                for sess in SessionManager.get_sessions_for_conversation(
+                    conversation_id
+                ):
+                    with sess.step_lock:
+                        if sess._unregistered_tool_branch == branch:
+                            sess._unregistered_tool_branch = None
+                        sess._failed_cleanup_branches.discard(branch)
+                        sess._revoked_tools.update(
+                            tool_id
+                            for tool_id, tool_branch in sess._executing_tool_branches.items()
+                            if tool_branch == branch
+                        )
         # Wake blocked hooks only after every session's continuation is revoked.
         # Do this even if the generation flag was already cleared while waiting.
         if cancel_pending_elicitations(conversation_id):
             interrupted = True
 
-    if not interrupted:
-        # Idempotent: if nothing is generating, treat as already interrupted
-        return flask.jsonify(
-            {"status": "ok", "message": "Already interrupted or not generating"}
-        )
+        if not interrupted:
+            # Idempotent: if nothing is generating, treat as already interrupted
+            return flask.jsonify(
+                {"status": "ok", "message": "Already interrupted or not generating"}
+            )
 
-    # Notify about interruption
-    SessionManager.add_event(conversation_id, {"type": "interrupted"})
+        # Publish and preserve before a replacement step can load its snapshot.
+        SessionManager.add_event(conversation_id, {"type": "interrupted"})
+        # Undelivered steering messages stay in the history, unanswered.
+        if "main" not in session._failed_cleanup_branches:
+            try:
+                _append_steer_prompts(
+                    LogManager.load(conversation_id, lock=False), session
+                )
+            except Exception:
+                logger.exception("Failed to keep steering messages on interrupt")
 
     return flask.jsonify({"status": "ok", "message": "Interrupted"})

@@ -158,6 +158,31 @@ def test_print_preview_renders_header_literally(
     assert header in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("lang", ["bash", "python", "diff", "text"])
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param("echo " + "aaaa " * 40 + "END", id="spaced"),
+        pytest.param("echo " + "a" * 200 + "END", id="unbroken"),
+        pytest.param("+" + "a " * 100 + "END\n+next", id="diff-line"),
+    ],
+)
+def test_print_preview_shows_every_character_on_a_narrow_terminal(
+    lang: str, code: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rich.console import Console
+
+    from gptme.util import ask_execute
+
+    console = Console(width=40, no_color=True)
+    monkeypatch.setattr(ask_execute, "print", console.print)
+    with console.capture() as captured:
+        ask_execute.print_preview(code, lang)
+
+    shown = "".join(captured.get().removeprefix("\nPreview\n").split())
+    assert shown == "".join(code.split())
+
+
 def test_server_memory_pending_pins_destination_before_execution(tmp_path, monkeypatch):
     pytest.importorskip("flask")
     from gptme.server.session_models import ToolExecution

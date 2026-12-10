@@ -2,6 +2,8 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { RefreshCw, Monitor, Wifi, WifiOff, ExternalLink } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useApi } from '@/contexts/ApiContext';
+import { useTauriServerStatus } from '@/hooks/useTauriServerStatus';
+import { invokeTauri } from '@/utils/tauri';
 import type { FC } from 'react';
 
 // noVNC port used by the computer-use Docker stack (websockify on :6080).
@@ -38,7 +40,26 @@ interface BackendStatus {
   system: string;
   display: string | null;
   backends: Record<string, boolean>;
+  macos_permissions?: {
+    screen_recording: PermissionState;
+    accessibility: PermissionState;
+    app: string | null;
+  };
 }
+
+type Permission = 'screen_recording' | 'accessibility';
+type PermissionState = 'allowed' | 'denied' | 'unknown' | 'not_applicable';
+
+const PERMISSION_LABELS: Record<Permission, string> = {
+  screen_recording: 'Screen Recording',
+  accessibility: 'Accessibility',
+};
+const PERMISSION_STATES: Record<PermissionState, string> = {
+  allowed: 'Allowed',
+  denied: 'Permission needed',
+  unknown: 'Unknown',
+  not_applicable: 'Not applicable',
+};
 
 /**
  * Live computer desktop preview panel for issue #216.
@@ -49,155 +70,179 @@ interface BackendStatus {
  */
 export const ComputerPreview: FC = () => {
   const { api, connectionConfig } = useApi();
+  const { serverStatus } = useTauriServerStatus();
   const baseUrl = connectionConfig.baseUrl.replace(/\/+$/, '');
+  const canRequestPermission =
+    serverStatus?.manages_local_server === true &&
+    Boolean(serverStatus.auth_token) &&
+    connectionConfig.authToken === serverStatus.auth_token &&
+    ['127.0.0.1', 'localhost', '[::1]'].some(
+      (host) => baseUrl === `http://${host}:${serverStatus.port}`
+    );
+  return (
+    <ComputerPreviewPanel
+      key={baseUrl}
+      baseUrl={baseUrl}
+      authHeader={api.authHeader}
+      canRequestPermission={canRequestPermission}
+    />
+  );
+};
 
+function ComputerPreviewPanel({
+  baseUrl,
+  authHeader,
+  canRequestPermission,
+}: {
+  baseUrl: string;
+  authHeader?: string | null;
+  canRequestPermission: boolean;
+}) {
   const [screenshotSrc, setScreenshotSrc] = useState<string | null>(null);
-  const [status, setStatus] = useState<BackendStatus | null>(null);
+  const [status, setStatus] = useState<BackendStatus | null | undefined>();
   const [error, setError] = useState<string | null>(null);
   const [isPolling, setIsPolling] = useState(true);
   const [isLoading, setIsLoading] = useState(true);
   const [showVnc, setShowVnc] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [previewRequested, setPreviewRequested] = useState(false);
+  const [statusRefresh, setStatusRefresh] = useState(0);
+  const [screenshotRefresh, setScreenshotRefresh] = useState(0);
+  const [requestPending, setRequestPending] = useState<Permission | null>(null);
+  const [permissionError, setPermissionError] = useState<string | null>(null);
   const prevSrcRef = useRef<string | null>(null);
-  // Ref so schedulePoll always reads the latest isPolling without stale-closure issues
-  const isPollingRef = useRef(true);
-  // AbortController for the in-flight screenshot fetch — cancelled on unmount
-  const abortControllerRef = useRef<AbortController | null>(null);
-
-  const fetchStatus = useCallback(async () => {
-    const headers: Record<string, string> = {};
-    if (api.authHeader) headers.Authorization = api.authHeader;
-    try {
-      const resp = await fetch(`${baseUrl}/api/v2/computer/status`, { headers });
-      if (resp.ok) {
-        const data = await resp.json();
-        setStatus(data);
-      }
-    } catch {
-      // Status fetch failure is non-fatal
-    }
-  }, [baseUrl, api.authHeader]);
-
-  const fetchScreenshot = useCallback(async () => {
-    abortControllerRef.current?.abort();
-    const ac = new AbortController();
-    abortControllerRef.current = ac;
-
-    const headers: Record<string, string> = {};
-    if (api.authHeader) headers.Authorization = api.authHeader;
-    try {
-      const resp = await fetch(`${baseUrl}/api/v2/computer/screenshot?quality=75`, {
-        headers,
-        cache: 'no-store',
-        signal: ac.signal,
-      });
-
-      if (resp.status === 503) {
-        const data = await resp.json();
-        setError(data.error || 'Screenshot backend unavailable');
-        setIsLoading(false);
-        return;
-      }
-
-      if (!resp.ok) {
-        const data = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
-        setError(data.error || `HTTP ${resp.status}`);
-        setIsLoading(false);
-        return;
-      }
-
-      const blob = await resp.blob();
-      // If the component unmounted while the blob was being read, bail out.
-      // The abort signal is set in the cleanup return; without this check the
-      // blob URL is created but never revoked (the cleanup already ran).
-      if (ac.signal.aborted) return;
-      const url = URL.createObjectURL(blob);
-
-      // Revoke previous blob URL to prevent memory leak
-      if (prevSrcRef.current) {
-        URL.revokeObjectURL(prevSrcRef.current);
-      }
-      prevSrcRef.current = url;
-
-      setScreenshotSrc(url);
-      setError(null);
-      setIsLoading(false);
-      setLastUpdated(new Date());
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') return;
-      setError(err instanceof Error ? err.message : 'Failed to fetch screenshot');
-      setIsLoading(false);
-    }
-  }, [baseUrl, api.authHeader]);
-
-  // Reads isPolling from the ref so recursive .then() chains always see the
-  // current pause state — avoids the stale-closure bug where clicking Pause
-  // while a fetch is in-flight leaves the loop running indefinitely.
-  const schedulePoll = useCallback(() => {
-    if (pollTimerRef.current) {
-      clearTimeout(pollTimerRef.current);
-    }
-    if (isPollingRef.current) {
-      pollTimerRef.current = setTimeout(() => {
-        fetchScreenshot().then(schedulePoll);
-      }, DEFAULT_POLL_INTERVAL_MS);
-    }
-  }, [fetchScreenshot]);
-
-  // Fetch status once on mount
-  useEffect(() => {
-    fetchStatus();
-  }, [fetchStatus]);
-
-  // Start polling when component mounts — intentionally run once only
+  const handledRefresh = useRef(0);
+  const permissions = status?.macos_permissions;
+  const isNativeMac =
+    status?.system === 'Darwin' && permissions?.screen_recording !== 'not_applicable';
+  const screenDenied = permissions?.screen_recording === 'denied';
+  // Older macOS servers and failed status reads cannot establish permission.
+  const needsStart = isNativeMac || status === null;
+  const awaitingStart = needsStart && !previewRequested;
+  const canCapture = status !== undefined && !screenDenied && !awaitingStart;
 
   useEffect(() => {
-    fetchScreenshot().then(schedulePoll);
-    return () => {
-      isPollingRef.current = false;
-      abortControllerRef.current?.abort();
-      if (pollTimerRef.current) {
-        clearTimeout(pollTimerRef.current);
-      }
-      if (prevSrcRef.current) {
-        URL.revokeObjectURL(prevSrcRef.current);
+    const controller = new AbortController();
+    const refreshStatus = async () => {
+      try {
+        const headers = authHeader ? { Authorization: authHeader } : undefined;
+        const resp = await fetch(`${baseUrl}/api/v2/computer/status`, {
+          headers,
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        const data = resp.ok ? await resp.json() : null;
+        if (!controller.signal.aborted) setStatus((previous) => data ?? previous ?? null);
+      } catch {
+        if (!controller.signal.aborted) setStatus((previous) => previous ?? null);
       }
     };
+    void refreshStatus();
+    return () => controller.abort();
+  }, [baseUrl, authHeader, statusRefresh]);
+
+  useEffect(() => {
+    const refreshOnFocus = () => setStatusRefresh((version) => version + 1);
+    window.addEventListener('focus', refreshOnFocus);
+    return () => window.removeEventListener('focus', refreshOnFocus);
   }, []);
 
-  // Restart polling when isPolling changes
+  const fetchScreenshot = useCallback(
+    async (signal: AbortSignal) => {
+      try {
+        const headers = authHeader ? { Authorization: authHeader } : undefined;
+        const resp = await fetch(`${baseUrl}/api/v2/computer/screenshot?quality=75`, {
+          headers,
+          cache: 'no-store',
+          signal,
+        });
+
+        if (!resp.ok) {
+          const data = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
+          if (!signal.aborted) {
+            setError(data.error || `HTTP ${resp.status}`);
+            setIsLoading(false);
+          }
+          return;
+        }
+
+        const blob = await resp.blob();
+        if (signal.aborted) return;
+        const url = URL.createObjectURL(blob);
+
+        // Revoke previous blob URL to prevent memory leak
+        if (prevSrcRef.current) {
+          URL.revokeObjectURL(prevSrcRef.current);
+        }
+        prevSrcRef.current = url;
+
+        setScreenshotSrc(url);
+        setError(null);
+        setIsLoading(false);
+        setLastUpdated(new Date());
+      } catch (err) {
+        if (signal.aborted) return;
+        setError(err instanceof Error ? err.message : 'Failed to fetch screenshot');
+        setIsLoading(false);
+      }
+    },
+    [baseUrl, authHeader]
+  );
+
   useEffect(() => {
-    if (isPolling) {
-      schedulePoll();
-    } else if (pollTimerRef.current) {
-      clearTimeout(pollTimerRef.current);
-    }
-  }, [isPolling, schedulePoll]);
+    if (!canCapture || showVnc) return;
+    const manuallyRefreshed = handledRefresh.current !== screenshotRefresh;
+    handledRefresh.current = screenshotRefresh;
+    if (!isPolling && !manuallyRefreshed) return;
+
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      await fetchScreenshot(controller.signal);
+      if (isPolling && !controller.signal.aborted) {
+        timer = setTimeout(poll, DEFAULT_POLL_INTERVAL_MS);
+      }
+    };
+    void poll();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [canCapture, showVnc, isPolling, screenshotRefresh, fetchScreenshot]);
+
+  useEffect(
+    () => () => {
+      if (prevSrcRef.current) URL.revokeObjectURL(prevSrcRef.current);
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!screenDenied || !prevSrcRef.current) return;
+    URL.revokeObjectURL(prevSrcRef.current);
+    prevSrcRef.current = null;
+    setScreenshotSrc(null);
+    setLastUpdated(null);
+  }, [screenDenied]);
 
   const handleRefresh = () => {
-    // Cancel any pending poll timer so it cannot abort this user-initiated fetch.
-    // Without this, a timer firing mid-refresh calls fetchScreenshot() which
-    // aborts the user's request; the AbortError path skips setIsLoading(false)
-    // so the spinner stays indefinitely until the next scheduled poll completes.
-    if (pollTimerRef.current) {
-      clearTimeout(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
     setIsLoading(true);
-    fetchScreenshot().then(schedulePoll);
+    setStatusRefresh((version) => version + 1);
+    setScreenshotRefresh((version) => version + 1);
   };
 
-  const togglePolling = () => {
-    // Update the ref immediately (not via a deferred useEffect) so that any
-    // schedulePoll call already in a .then() chain sees the new value before
-    // React flushes the state update and re-runs effects.
-    const next = !isPollingRef.current;
-    isPollingRef.current = next;
-    setIsPolling(next);
-    if (!next && pollTimerRef.current) {
-      clearTimeout(pollTimerRef.current);
-      pollTimerRef.current = null;
+  const requestPermission = async (permission: Permission) => {
+    setRequestPending(permission);
+    setPermissionError(null);
+    try {
+      await invokeTauri('request_computer_permission', { permission });
+    } catch {
+      setPermissionError(
+        `Could not request ${PERMISSION_LABELS[permission]}. Open System Settings on the Mac.`
+      );
+    } finally {
+      setRequestPending(null);
+      setStatusRefresh((version) => version + 1);
     }
   };
 
@@ -235,7 +280,7 @@ export const ComputerPreview: FC = () => {
           variant="ghost"
           size="sm"
           onClick={handleRefresh}
-          disabled={isLoading}
+          disabled={!canCapture || isLoading}
           title="Refresh screenshot"
         >
           <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
@@ -243,10 +288,14 @@ export const ComputerPreview: FC = () => {
         <Button
           variant="ghost"
           size="sm"
-          onClick={togglePolling}
+          onClick={() => {
+            if (isPolling) setIsLoading(false);
+            setIsPolling(!isPolling);
+          }}
+          disabled={!canCapture}
           title={isPolling ? 'Pause live view' : 'Resume live view'}
         >
-          {isPolling ? (
+          {isPolling && canCapture ? (
             <Wifi className="h-4 w-4 text-green-700 dark:text-green-400" />
           ) : (
             <WifiOff className="h-4 w-4 text-muted-foreground" />
@@ -272,12 +321,17 @@ export const ComputerPreview: FC = () => {
         <div className="flex flex-wrap gap-2 bg-muted/30 px-2 py-1 text-xs text-muted-foreground">
           <span>{status.system}</span>
           {status.display && <span>DISPLAY={status.display}</span>}
+          {status.system === 'Darwin' && <span>Installed tools</span>}
           {Object.entries(status.backends)
             .filter(([, available]) => available)
             .map(([name]) => (
               <span
                 key={name}
-                className="rounded bg-green-100 px-1 text-green-700 dark:bg-green-900/20 dark:text-green-400"
+                className={
+                  status.system === 'Darwin'
+                    ? 'rounded bg-muted px-1 text-foreground'
+                    : 'rounded bg-green-100 px-1 text-green-700 dark:bg-green-900/20 dark:text-green-400'
+                }
               >
                 {name}
               </span>
@@ -285,9 +339,82 @@ export const ComputerPreview: FC = () => {
         </div>
       )}
 
+      {status?.system === 'Darwin' && (
+        <div className="space-y-2 border-b px-3 py-2 text-xs">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1" aria-live="polite">
+            {(Object.keys(PERMISSION_LABELS) as Permission[]).map((permission) => (
+              <div key={permission} className="contents">
+                <dt>{PERMISSION_LABELS[permission]}</dt>
+                <dd className="font-medium">
+                  {PERMISSION_STATES[permissions?.[permission] ?? 'unknown']}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          {isNativeMac && (
+            <>
+              {(permissions?.screen_recording !== 'allowed' ||
+                permissions?.accessibility !== 'allowed') && (
+                <p className="text-muted-foreground">
+                  On the Mac running gptme-server, open System Settings → Privacy &amp; Security.
+                  Enable the relevant permission for{' '}
+                  {permissions?.app ?? 'the app that launched gptme-server (such as Terminal)'}.
+                  Quit and reopen that app if macOS asks you to.
+                </p>
+              )}
+              <p className="text-muted-foreground">
+                Screen Recording lets you view the desktop. Accessibility applies to gptme-server
+                control. Click and app automation tools may have their own permissions.
+              </p>
+              <div className="flex flex-wrap gap-1">
+                {canRequestPermission &&
+                  permissions &&
+                  (Object.keys(PERMISSION_LABELS) as Permission[])
+                    .filter((permission) => permissions[permission] !== 'allowed')
+                    .map((permission) => (
+                      <Button
+                        key={permission}
+                        variant="outline"
+                        size="xs"
+                        disabled={requestPending !== null}
+                        onClick={() => void requestPermission(permission)}
+                      >
+                        {requestPending === permission
+                          ? 'Requesting…'
+                          : `Request ${PERMISSION_LABELS[permission]}`}
+                      </Button>
+                    ))}
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setStatusRefresh((version) => version + 1)}
+                >
+                  Check permissions
+                </Button>
+              </div>
+              {permissionError && <p role="alert">{permissionError}</p>}
+            </>
+          )}
+        </div>
+      )}
+
       {/* Main content */}
       <div className="relative flex flex-1 items-center justify-center overflow-auto bg-black/5 p-2">
-        {error ? (
+        {screenDenied ? (
+          <p className="text-center text-sm text-muted-foreground">
+            Enable Screen Recording to start the desktop preview.
+          </p>
+        ) : awaitingStart ? (
+          <div className="text-center text-sm">
+            <p className="mb-3 text-muted-foreground">
+              Live preview captures the server’s desktop about every two seconds while this pane is
+              open.
+            </p>
+            <Button size="sm" onClick={() => setPreviewRequested(true)}>
+              Start live preview
+            </Button>
+          </div>
+        ) : error ? (
           <div className="text-center text-sm">
             <WifiOff className="mx-auto mb-2 h-8 w-8 text-muted-foreground" />
             <p className="mb-2 text-muted-foreground">{error}</p>
@@ -316,4 +443,4 @@ export const ComputerPreview: FC = () => {
       </div>
     </div>
   );
-};
+}

@@ -50,6 +50,7 @@ Each tool has its own reference page, listed here by category.
 - :doc:`tools/choice` - Present multiple-choice options to the user
 - :doc:`tools/elicit` - Request structured single-field input from the user
 - :doc:`tools/form` - Present a multi-field form for structured user input
+- :doc:`tools/feedback` - Report a gptme problem to the developers, sent only with the user's approval
 
 ⚡ Advanced Workflows
 ~~~~~~~~~~~~~~~~~~~~~
@@ -101,6 +102,7 @@ Each tool has its own reference page, listed here by category.
    tools/choice
    tools/elicit
    tools/form
+   tools/feedback
    tools/tmux
    tools/subagent
    tools/complete
@@ -332,17 +334,18 @@ a tool it does not have. Two mechanisms keep this coherent:
 **Conditional blocks** in ``instructions``, ``instructions_format`` and
 ``examples`` are rendered against the loaded toolset when the prompt is built::
 
-    Do **not** use vision for:
     {% if tools: read, browser %}
-    - Images at a URL — fetch with `read` or visit with `browser` instead
+    Do **not** use vision for images at a URL — fetch with `read` or visit with `browser` instead.
     {% elif tools: read %}
-    - Images at a URL — fetch with `read` first, then pass the local path
+    Do **not** use vision for images at a URL — fetch with `read` first, then pass the local path.
     {% endif %}
 
 A branch is taken when *all* the listed tools are loaded; ``{% elif %}`` and
 ``{% else %}`` behave as expected; blocks do not nest. A marker on its own
 line removes the whole line, so lists stay tidy. Generated documentation
 renders every branch as if all tools were loaded.
+Keep a heading or lead-in inside the block that needs it: a heading outside
+the block is left dangling when no branch is taken.
 
 **Companion tools** are declared with ``requires_tools`` on the ``ToolSpec``.
 Enabling ``hashline_edit`` loads ``read`` as well (its edits are anchored to
