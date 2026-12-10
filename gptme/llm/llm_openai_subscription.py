@@ -609,6 +609,48 @@ def _parse_sse_response(line: bytes | str) -> dict[str, Any] | None:
         return None
 
 
+def _drain_completed_response(response: requests.Response) -> bool:
+    """Finish a small response tail so urllib3 can reuse the connection."""
+    raw = getattr(response, "raw", None)
+    if raw is None:
+        return False
+    connection = getattr(raw, "connection", None)
+    sock = getattr(connection, "sock", None)
+    if sock is None:
+        return False
+
+    # The generation read timeout can be several minutes. Allow only a short
+    # idle wait and a small tail after the terminal SSE event has arrived.
+    drain_timeout = 0.25
+    deadline = time.monotonic() + drain_timeout
+    remaining_bytes = 8192
+    drained = False
+    try:
+        previous_timeout = sock.gettimeout()
+        sock.settimeout(
+            drain_timeout
+            if previous_timeout is None
+            else min(previous_timeout, drain_timeout)
+        )
+        # Continue through urllib3's decoder and chunk framing. A direct read
+        # from the underlying HTTPResponse can start inside an HTTP chunk.
+        with closing(raw.stream(amt=remaining_bytes, decode_content=True)) as tail:
+            for chunk in tail:
+                remaining_bytes -= len(chunk)
+                if remaining_bytes <= 0 or time.monotonic() >= deadline:
+                    break
+            else:
+                drained = True
+    except Exception:
+        logger.debug("Could not drain completed Codex response", exc_info=True)
+    try:
+        sock.settimeout(previous_timeout)
+    except Exception:
+        logger.debug("Could not restore Codex response socket timeout", exc_info=True)
+        return False
+    return drained
+
+
 def _conversation_id_for_codex() -> str | None:
     """Resolve the active conversation id for Codex cache routing.
 
@@ -773,7 +815,15 @@ def stream(
                         if data.get("done"):
                             # Preserve the subscription sentinel contract while
                             # giving the shared parser an explicit terminal event.
-                            yield {"type": "response.done"}
+                            data = {"type": "response.done"}
+                        if data.get("type") in (
+                            "response.completed",
+                            "response.done",
+                            "response.incomplete",
+                        ):
+                            if _drain_completed_response(response):
+                                response = None
+                            yield data
                             return
                         yielded_any = True
                         yield data
