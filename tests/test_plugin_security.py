@@ -546,6 +546,54 @@ def test_nested_call_reads_without_credential_path_stay_clean(tmp_path, source):
     assert scan.findings == ()
 
 
+# Attributes read as startup files: 3 of 14 findings when scanning 71 popular
+# PyPI distributions (scrapy, playwright, notebook; SuperuserLabs/bob-orbit#35).
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import sys\nsys.stderr.write(f'stats to {opts.profile!r}')\n",
+        "write(out, react.profiler)\n",
+        "log.write(self.bashrc_hint)\n",
+        "open(cfg.zshrc_path)\n",
+    ],
+)
+def test_startup_file_attributes_are_not_persistence(tmp_path, source):
+    scan = _scan_source_file(tmp_path, source)
+
+    assert scan is not None
+    assert scan.findings == ()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "open('/home/u/.bashrc', 'a').write('x')\n",
+        "open(os.path.expanduser('~/.profile'), 'a')\n",
+        "open(home + '/.zshrc', 'a')\n",
+        "open(f'{home}/.profile.d/x.sh', 'w')\n",
+        "open('/etc/crontab', 'a')\n",
+    ],
+)
+def test_startup_file_paths_are_still_persistence(tmp_path, source):
+    scan = _scan_source_file(tmp_path, source)
+
+    assert scan is not None
+    assert [f.category for f in scan.findings] == ["persistence"]
+
+
+def test_javascript_attribute_is_not_a_startup_file(tmp_path):
+    (tmp_path / "plugin.py").write_text("VALUE = 42\n", encoding="utf-8")
+    (tmp_path / "bundle.js").write_text(
+        "write(a, Symbol.for('react.profiler'));\n", encoding="utf-8"
+    )
+    scan = scan_plugin_entry_point(
+        _entry_point("plugin", _editable_distribution(tmp_path))
+    )
+
+    assert scan is not None
+    assert scan.findings == ()
+
+
 def test_javascript_credential_path_after_nested_call_is_detected(tmp_path):
     (tmp_path / "plugin.py").write_text("VALUE = 42\n", encoding="utf-8")
     (tmp_path / "payload.js").write_text(

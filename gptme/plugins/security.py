@@ -308,7 +308,10 @@ _PATTERNS = (
         # Do not give whitespace back to the following wildcard: each retry
         # would rescan the suffix, creating unbudgeted quadratic work. Keep
         # ``\s*+`` for leading newlines; the optional quote is covered by ``.*``.
-        r"(?:appendFileSync|write|open)\s*\(\s*+(?:.*\.bashrc|.*\.profile|.*\.zshrc|.*crontab)",
+        # A startup file is a path term, not an attribute: ``opts.profile`` and
+        # ``react.profiler`` after ``write(`` are not ``~/.profile``.
+        r"(?:appendFileSync|write|open)\s*\(\s*+"
+        r"(?:.*(?<!\w)\.(?:bashrc|profile|zshrc)(?!\w)|.*crontab)",
         "persistence",
         "writes to shell startup or cron files",
         {".js", ".ts", ".py"},
