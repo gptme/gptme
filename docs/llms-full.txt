@@ -4073,7 +4073,7 @@ Decent alternatives include:
 
 - GPT-6.1 Sol (``openai/gpt-6.1-sol``, ``openai-subscription/gpt-6.1-sol``): the current OpenAI workhorse, preferred over GPT-5.6 Sol ($5/$30 per 1M tokens) at a lower API price ($2/$10 per 1M tokens); GPT-6 Astra (``openai/gpt-6-astra``) is the pricier flagship above it ($10/$50 per 1M tokens)
 - GPT-5.6 Sol / Terra / Luna (``openai/gpt-5.6-sol``, ``openai-subscription/gpt-5.6-sol``), the previous generation
-- Gemini 3.1 Pro (``gemini/gemini-3.1-pro-preview``, ``openrouter/google/gemini-3.1-pro-preview``)
+- Gemini 4 Neon (``gemini/gemini-4-neon``, ``openrouter/google/gemini-4-neon``) for harder work ($3/$15 per 1M tokens), and Gemini 4 Hydrogen (``gemini/gemini-4-hydrogen``, ``openrouter/google/gemini-4-hydrogen``), the cheaper everyday model ($1.50/$7.50)
 - Grok 4.6 via the API (``xai/grok-4.6``, ``openrouter/x-ai/grok-4.6``)
 - DeepSeek V4 Pro (``openrouter/deepseek/deepseek-v4-pro-0813``; DeepSeek's own API now serves ``deepseek-v4-pro`` requests with V4.1 Flash)
 - Kimi K3 / K2.6 (``moonshot/kimi-k3``, ``openrouter/moonshotai/kimi-k2.6``)
@@ -4562,7 +4562,7 @@ a free tier is available.
 .. code-block:: sh
 
     export GEMINI_API_KEY="your-api-key"   # or: gptme '/account setup gemini'
-    gptme "hello" -m gemini/gemini-3.1-pro-preview
+    gptme "hello" -m gemini/gemini-4-hydrogen
 
 .. _xai:
 
@@ -5970,7 +5970,7 @@ behaviour silently:
 
 **How well populated is this?** Unevenly, and it is worth being explicit about:
 
-- ``default_tool_format`` is set to ``tool`` on 111 of the 136 models in the
+- ``default_tool_format`` is set to ``tool`` on 112 of the 137 models in the
   bundled registry. This is stamped **per provider**, not per model: every
   provider that talks the OpenAI-compatible function-calling API gets it
   (``openai``, ``openai-subscription``, ``gemini``, ``xai``, ``groq``,
@@ -5984,7 +5984,7 @@ behaviour silently:
   the same ``tool`` default applied at resolution time instead, including on
   dynamic-fetch fallbacks.
 
-- ``supports_parallel_tool_calls`` is set on 78 entries: Claude Haiku 5.5, the Claude Fable 5.x
+- ``supports_parallel_tool_calls`` is set on 79 entries: Claude Haiku 5.5, the Claude Fable 5.x
   and Opus/Sonnet 4.x/5.x families, the OpenRouter Claude Opus/Sonnet aliases,
   Kimi K3, the GPT-4.1/GPT-5/GPT-6
   families, verified Gemini models (and the OpenRouter Gemini 3.5 Flash alias;
@@ -22258,7 +22258,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 333,652 source lines · 483,084 test lines · generated 2026-12-10T22:52:05+00:00
+Profile: **monorepo** · 333,666 source lines · 483,084 test lines · generated 2026-12-10T22:57:13+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22316,7 +22316,7 @@ Counts exclude prose and configuration files.
 | Web UI | 55,995 | 54,236 | 49% | 2026-12-10 |
 | Eval | 32,761 | 153 | 0% | 2026-12-09 |
 | Server | 27,426 | 0 | 0% | 2026-12-10 |
-| LLM | 17,078 | 0 | 0% | 2026-12-10 |
+| LLM | 17,092 | 0 | 0% | 2026-12-10 |
 | scripts | 9,486 | 0 | 0% | 2026-12-10 |
 | Desktop | 3,341 | 267 | 7% | 2026-12-08 |
 | site | 3,238 | 130 | 4% | 2026-12-01 |
@@ -22335,7 +22335,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | e43ff0f53e | 333,652 | 483,084 | `gptme/tui/app.py` (5,925) |
+| 2026-W50 | c274d4fbaa | 333,666 | 483,084 | `gptme/tui/app.py` (5,925) |
 
 
    :parser: myst_parser.parsers.docutils_
