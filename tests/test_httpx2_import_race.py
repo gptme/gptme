@@ -14,8 +14,6 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("httpx2")
-
 ROOT = Path(__file__).resolve().parent.parent
 
 HELD_IMPORT = """
@@ -60,6 +58,7 @@ def _run(body: str) -> subprocess.CompletedProcess[str]:
 
 def test_unsettled_read_hits_partial_module() -> None:
     """Control: an SDK read during the held import sees the partial module."""
+    pytest.importorskip("httpx2")
     proc = _run(
         "try:\n"
         "    h.is_httpx2_sync_client(object())\n"
@@ -72,6 +71,7 @@ def test_unsettled_read_hits_partial_module() -> None:
 
 
 def test_settled_httpx2_import_is_complete() -> None:
+    pytest.importorskip("httpx2")
     proc = _run(
         "threading.Timer(0.2, release.set).start()\n"
         "settle_httpx2_import()\n"
@@ -81,8 +81,27 @@ def test_settled_httpx2_import_is_complete() -> None:
     assert proc.returncode == 0, proc.stderr[-800:]
 
 
+@pytest.mark.parametrize("installed", [True, False])
+def test_settle_httpx2_optional_dependency(monkeypatch, installed: bool) -> None:
+    """Settling imports the dependency when present and tolerates its absence."""
+    from types import ModuleType
+    from unittest.mock import patch
+
+    from gptme.llm.llm_openai import settle_httpx2_import
+
+    # None makes Python raise ModuleNotFoundError even in all-extras installs.
+    monkeypatch.setitem(
+        sys.modules, "httpx2", ModuleType("httpx2") if installed else None
+    )
+    with patch("builtins.__import__", wraps=__import__) as imports:
+        settle_httpx2_import()
+    assert [call.args[0] for call in imports.call_args_list] == ["httpx2"]
+
+
 def test_openai_entry_points_settle_httpx2_first(monkeypatch) -> None:
     from unittest.mock import Mock
+
+    import openai
 
     from gptme.llm import llm_openai, recovery
     from gptme.llm.request_limits import bounded_client
@@ -90,13 +109,20 @@ def test_openai_entry_points_settle_httpx2_first(monkeypatch) -> None:
     settle = Mock()
     monkeypatch.setattr(llm_openai, "settle_httpx2_import", settle)
 
+    def construct_after_settle(**kwargs: object) -> Mock:
+        settle.assert_called_once_with()
+        return Mock()
+
+    monkeypatch.setattr(openai, "OpenAI", construct_after_settle)
     llm_openai._LazyClient("OpenAI", {"api_key": "sk-test"})._materialize()
-    assert settle.call_count == 1
+    settle.assert_called_once_with()
+    settle.reset_mock()
 
     monkeypatch.setattr(recovery, "recovery_active", lambda: True)
     monkeypatch.setattr(recovery, "recovery_remaining_seconds", lambda: None)
+    monkeypatch.setattr(openai, "DefaultHttpxClient", construct_after_settle)
     client = Mock()
     client._client.follow_redirects = True
     with bounded_client(client, "openai"):
         pass
-    assert settle.call_count == 2
+    settle.assert_called_once_with()
