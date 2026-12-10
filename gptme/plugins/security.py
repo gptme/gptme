@@ -7,6 +7,7 @@ it defeats the point of the check.
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import os
@@ -270,29 +271,6 @@ def _call_args_reaching(marker: str, depth: int) -> str:
     return rf"{items}(?:{marker}|\({_call_args_reaching(marker, depth - 1)})"
 
 
-# Checked right after a ``.`` that starts a dotted path term: the dot must not
-# continue an identifier (``opts.profile``), but may follow a string escape
-# that ends in a word character, which the scan sees undecoded
-# (``'\x2f.bashrc'`` is ``'/.bashrc'`` at runtime). ``re`` lookbehinds are
-# fixed-width, so each escape width is listed. Escapes ending in ``}``
-# (``\N{...}``, JS ``\u{...}``) already pass ``(?<!\w\.)``.
-_PATH_TERM_DOT = (
-    r"(?:(?<!\w\.)"
-    + "".join(
-        rf"|(?<=\\{tail}\.)"
-        for tail in (
-            "x[0-9a-f]{2}",
-            "u[0-9a-f]{4}",
-            "U[0-9a-f]{8}",
-            "[0-7]",
-            "[0-7]{2}",
-            "[0-7]{3}",
-        )
-    )
-    + ")"
-)
-
-
 # High-severity subset of Bob's idea #524 MCP/skill malware scanner. Doctor
 # blocks import only for these narrow patterns; broader suspicious-code signals
 # remain better suited to an audit command with human review.
@@ -331,10 +309,7 @@ _PATTERNS = (
         # Do not give whitespace back to the following wildcard: each retry
         # would rescan the suffix, creating unbudgeted quadratic work. Keep
         # ``\s*+`` for leading newlines; the optional quote is covered by ``.*``.
-        # A startup file is a path term, not an attribute: ``opts.profile`` and
-        # ``react.profiler`` after ``write(`` are not ``~/.profile``.
-        r"(?:appendFileSync|write|open)\s*\(\s*+"
-        rf"(?:.*\.{_PATH_TERM_DOT}(?:bashrc|profile|zshrc)(?!\w)|.*crontab)",
+        r"(?:appendFileSync|write|open)\s*\(\s*+(?:.*\.bashrc|.*\.profile|.*\.zshrc|.*crontab)",
         "persistence",
         "writes to shell startup or cron files",
         {".js", ".ts", ".py"},
@@ -498,6 +473,39 @@ _NEWLINE_BLANKED_TOKENS = frozenset(
 )
 
 
+def _without_python_attributes(content: str) -> str:
+    """Mask proven attribute names, never text inside string literals.
+
+    This is a persistence-only view. Parsing never executes source; on a parse
+    failure retain conservative original matching. AST columns are UTF-8 byte
+    offsets, including inside f-string expressions on Python 3.11.
+    """
+    try:
+        tree = ast.parse(content)
+    except (SyntaxError, ValueError, RecursionError):
+        return content
+    masked = bytearray(content, "utf-8")
+    offsets = [0]
+    for line in content.encode("utf-8").split(b"\n"):
+        offsets.append(offsets[-1] + len(line) + 1)
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Attribute)
+            and node.attr.lower().startswith(("bashrc", "profile", "zshrc"))
+            and node.end_lineno is not None
+        ):
+            assert node.end_col_offset is not None
+            end = offsets[node.end_lineno - 1] + node.end_col_offset
+            name = node.attr.encode("utf-8")
+            # AST identifiers are NFKC-normalized. Only mask an exact spelling;
+            # never let a normalized width move the edit into adjacent source.
+            if masked[end - len(name) : end] == name:
+                # The marker prefix is ASCII; replacing one byte preserves both
+                # character and UTF-8 byte offsets, including Unicode suffixes.
+                masked[end - len(name)] = ord("_")
+    return masked.decode("utf-8")
+
+
 def _python_scan_text(content: str) -> tuple[str, list[int]] | None:
     """Flatten Python continuations without joining distinct statements.
 
@@ -607,7 +615,21 @@ def _scan_source(
     for pattern in _PATTERNS:
         if suffix not in pattern.suffixes:
             continue
-        cost, first_anchor = _estimated_work(pattern, haystack, budget.remaining)
+        pattern_haystack = haystack
+        if (
+            suffix == ".py"
+            and pattern.message == "writes to shell startup or cron files"
+            and any(
+                marker in haystack.lower()
+                for marker in (".bashrc", ".profile", ".zshrc")
+            )
+        ):
+            normalized = _python_scan_text(_without_python_attributes(content))
+            if normalized is not None:
+                pattern_haystack = normalized[0]
+        cost, first_anchor = _estimated_work(
+            pattern, pattern_haystack, budget.remaining
+        )
         if not budget.charge(cost):
             line = physical_lines[first_anchor] if first_anchor is not None else 1
             findings.append(
@@ -629,7 +651,7 @@ def _scan_source(
                 category=pattern.category,
                 message=pattern.message,
             )
-            for match in pattern.regex.finditer(haystack)
+            for match in pattern.regex.finditer(pattern_haystack)
         )
     return findings
 

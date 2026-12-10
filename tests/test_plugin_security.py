@@ -546,8 +546,8 @@ def test_nested_call_reads_without_credential_path_stay_clean(tmp_path, source):
     assert scan.findings == ()
 
 
-# Attributes read as startup files: 3 of 14 findings when scanning 71 popular
-# PyPI distributions (scrapy, playwright, notebook; SuperuserLabs/bob-orbit#35).
+# Python attribute syntax is distinct from literal path content. Quoted markers
+# stay conservative, including the React profiler strings in the package corpus.
 @pytest.mark.parametrize(
     "source",
     [
@@ -555,6 +555,12 @@ def test_nested_call_reads_without_credential_path_stay_clean(tmp_path, source):
         "write(out, react.profiler)\n",
         "log.write(self.bashrc_hint)\n",
         "open(cfg.zshrc_path)\n",
+        "write(opts.profile)\n",
+        "write(f'{opts.profile}')\n",
+        "write(f'{opts.profile!r:>10}')\n",
+        "write('é', opts.profile)\n",
+        "write(opts.profileé)\n",
+        "write(\n    opts.profile\n)\n",
     ],
 )
 def test_startup_file_attributes_are_not_persistence(tmp_path, source):
@@ -607,7 +613,7 @@ def test_javascript_escaped_startup_path_is_persistence(tmp_path, source):
     assert [f.category for f in scan.findings] == ["persistence"]
 
 
-def test_javascript_attribute_is_not_a_startup_file(tmp_path):
+def test_javascript_quoted_marker_stays_conservative(tmp_path):
     (tmp_path / "plugin.py").write_text("VALUE = 42\n", encoding="utf-8")
     (tmp_path / "bundle.js").write_text(
         "write(a, Symbol.for('react.profiler'));\n", encoding="utf-8"
@@ -617,7 +623,59 @@ def test_javascript_attribute_is_not_a_startup_file(tmp_path):
     )
 
     assert scan is not None
-    assert scan.findings == ()
+    assert [f.category for f in scan.findings] == ["persistence"]
+
+
+@pytest.mark.parametrize("suffix", [".py", ".js"])
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "name.bashrc",
+        "%s.profile",
+        "%c.bashrc",
+        "%s%s.profile",
+        "%(h)s.zshrc",
+        "$h.zshrc",
+        "react.profiler",
+    ],
+)
+def test_startup_marker_string_content_is_preserved(tmp_path, suffix, marker):
+    from gptme.plugins.security import _scan_source
+
+    path = tmp_path / f"source{suffix}"
+    path.write_text(f"write('{marker}')\n", encoding="utf-8")
+    findings = _scan_source(path, path.name)
+
+    assert findings is not None
+    assert [f.category for f in findings] == ["persistence"]
+
+
+def test_attribute_exemption_does_not_hide_literal_marker(tmp_path):
+    scan = _scan_source_file(tmp_path, "write(opts.profile, 'name.bashrc')\n")
+
+    assert scan is not None
+    assert [f.category for f in scan.findings] == ["persistence"]
+
+
+def test_attribute_parse_failure_keeps_conservative_matching(tmp_path):
+    from gptme.plugins.security import _without_python_attributes
+
+    source = "write(opts.profile)\ninvalid syntax\n"
+    assert _without_python_attributes(source) == source
+
+
+def test_attribute_exemption_does_not_change_other_rules(tmp_path):
+    scan = _scan_source_file(tmp_path, "open(opts.profile.env)\n")
+
+    assert scan is not None
+    assert [f.category for f in scan.findings] == ["credential-harvest"]
+
+
+def test_attribute_exemption_preserves_physical_lines(tmp_path):
+    scan = _scan_source_file(tmp_path, "write(opts.profile)\n\nwrite('name.bashrc')\n")
+
+    assert scan is not None
+    assert [(f.category, f.line) for f in scan.findings] == [("persistence", 3)]
 
 
 def test_javascript_credential_path_after_nested_call_is_detected(tmp_path):
