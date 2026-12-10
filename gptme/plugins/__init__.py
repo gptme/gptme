@@ -199,6 +199,13 @@ def _load_src_layout_plugin(plugin_path: Path) -> Plugin | None:
     for package in packages:
         plugin.tool_modules.append(package.name)
         logger.debug(f"  Found src-layout package: {package.name}")
+        # Also pick up the package's hooks/ and commands/ subpackages, as the
+        # direct-path strategy does; otherwise hook-only or hook+tool plugins
+        # (e.g. gptme-lsp's post-save hook) load without their hooks.
+        inner = _load_plugin(package)
+        if inner:
+            plugin.hook_modules.extend(inner.hook_modules)
+            plugin.command_modules.extend(inner.command_modules)
     return plugin
 
 

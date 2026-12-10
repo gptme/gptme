@@ -339,6 +339,30 @@ def test_discover_plugins_src_layout():
         assert plugins[0].tool_modules == ["gptme_tts"]
 
 
+def test_discover_plugins_src_layout_finds_hooks_and_commands():
+    """A src-layout plugin found via a parent search path keeps its hooks/commands.
+
+    Regression: only the tool module was recorded, so e.g. gptme-lsp's post-save
+    hook was silently dropped when [plugins] paths pointed at the parent dir.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        pkg = _make_src_layout_plugin(Path(tmpdir), "gptme-hooky", "gptme_hooky")
+        (pkg / "hooks").mkdir()
+        (pkg / "hooks" / "__init__.py").write_text("")
+        (pkg / "hooks" / "post_save.py").write_text("def register(): pass")
+        (pkg / "commands").mkdir()
+        (pkg / "commands" / "__init__.py").write_text("")
+        (pkg / "commands" / "cmd.py").write_text("def register(): pass")
+
+        plugins = discover_plugins([Path(tmpdir)])
+
+        assert len(plugins) == 1
+        assert plugins[0].name == "gptme-hooky"
+        assert plugins[0].tool_modules == ["gptme_hooky"]
+        assert plugins[0].hook_modules == ["gptme_hooky.hooks"]
+        assert plugins[0].command_modules == ["gptme_hooky.commands"]
+
+
 def test_discover_plugins_src_layout_requires_pyproject():
     """A src/ dir without pyproject.toml is not treated as a plugin."""
     with tempfile.TemporaryDirectory() as tmpdir:
