@@ -124,7 +124,7 @@ jobs:
       # faster coverage collection on the 33k-test suite). pyproject.toml keeps
       # greenlet concurrency for Python 3.11 CTracer jobs (test-api).
       COVERAGE_CORE: sysmon
-      COV_CONFIG: .coveragerc-sysmon
+      COV_CONFIG: scripts/coveragerc-sysmon.ini
       # Explicitly unset API keys to test without them
       OPENAI_API_KEY: ''
       ANTHROPIC_API_KEY: ''
