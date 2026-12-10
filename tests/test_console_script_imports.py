@@ -67,10 +67,9 @@ def test_console_script_help_imports(name: str) -> None:
     line = next(
         (ln for ln in proc.stdout.splitlines() if ln.startswith("PROBE:")), None
     )
+    assert proc.returncode == 0, f"probe failed for {name}: {proc.stderr}"
     if line is None:
-        if "ModuleNotFoundError" in proc.stderr:
-            pytest.skip(f"optional extra missing for {name}")
-        pytest.fail(f"probe failed for {name}: {proc.stderr[-500:]}")
+        pytest.fail(f"probe failed for {name}: {proc.stderr}")
     tops = set(json.loads(line[len("PROBE:") :]))
     bad = sorted((set(FORBIDDEN) & tops) - set(ALLOW.get(name, ())))
     assert not bad, (
@@ -125,11 +124,16 @@ def test_help_output_unchanged_by_stubs() -> None:
     for name in _LAZY_COMMANDS:
         main.commands.pop(name, None)
     try:
-        out = CliRunner().invoke(main, ["--help"]).output
+        stubbed = CliRunner().invoke(main, ["--help"])
+        assert stubbed.exit_code == 0, stubbed.exception
+        assert stubbed.exception is None
         ctx = click.Context(main)
         for name in _LAZY_COMMANDS:  # load for real, then render again
             main.get_command(ctx, name)
-        assert out == CliRunner().invoke(main, ["--help"]).output
+        loaded = CliRunner().invoke(main, ["--help"])
+        assert loaded.exit_code == 0, loaded.exception
+        assert loaded.exception is None
+        assert stubbed.output == loaded.output
     finally:
         main.commands.clear()
         main.commands.update(saved)
