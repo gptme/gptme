@@ -5,7 +5,7 @@ import threading
 import time
 from collections.abc import Iterator
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 from uuid import UUID
 
 import pytest
@@ -718,7 +718,7 @@ def test_stream_closes_response_when_terminal_drain_fails():
         "Could not drain completed Codex response" in call.args[0]
         for call in debug_log.call_args_list
     )
-    raw.connection.sock.settimeout.assert_called_once_with(0.25)
+    raw.connection.sock.settimeout.assert_has_calls([call(0.25), call(600.0)])
 
 
 def test_stream_closes_response_when_terminal_tail_exceeds_limit() -> None:
@@ -741,6 +741,29 @@ def test_stream_closes_response_when_terminal_tail_exceeds_limit() -> None:
         )
 
     assert response.closed
+
+
+def test_stream_restores_socket_timeout_after_draining_terminal_response() -> None:
+    response = _FakeSSEStreamResponse([{"type": "response.completed"}])
+    raw = MagicMock()
+    raw.connection.sock.gettimeout.return_value = 600.0
+    raw.stream.return_value = iter(())
+    response.raw = raw
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()),
+        patch.object(
+            llm_openai_subscription._http_session, "post", return_value=response
+        ),
+    ):
+        list(
+            llm_openai_subscription.stream(
+                [Message(role="user", content="hello")], "gpt-5.4"
+            )
+        )
+
+    raw.connection.sock.settimeout.assert_has_calls([call(0.25), call(600.0)])
+    assert not response.closed
 
 
 def test_stream_closes_response_on_retry(_backoff_delays):

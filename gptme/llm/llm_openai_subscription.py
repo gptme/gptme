@@ -624,6 +624,7 @@ def _drain_completed_response(response: requests.Response) -> bool:
     drain_timeout = 0.25
     deadline = time.monotonic() + drain_timeout
     remaining_bytes = 8192
+    drained = False
     try:
         previous_timeout = sock.gettimeout()
         sock.settimeout(
@@ -637,11 +638,17 @@ def _drain_completed_response(response: requests.Response) -> bool:
             for chunk in tail:
                 remaining_bytes -= len(chunk)
                 if remaining_bytes <= 0 or time.monotonic() >= deadline:
-                    return False
+                    break
+            else:
+                drained = True
     except Exception:
         logger.debug("Could not drain completed Codex response", exc_info=True)
+    try:
+        sock.settimeout(previous_timeout)
+    except Exception:
+        logger.debug("Could not restore Codex response socket timeout", exc_info=True)
         return False
-    return True
+    return drained
 
 
 def _conversation_id_for_codex() -> str | None:
