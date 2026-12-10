@@ -270,6 +270,29 @@ def _call_args_reaching(marker: str, depth: int) -> str:
     return rf"{items}(?:{marker}|\({_call_args_reaching(marker, depth - 1)})"
 
 
+# Checked right after a ``.`` that starts a dotted path term: the dot must not
+# continue an identifier (``opts.profile``), but may follow a string escape
+# that ends in a word character, which the scan sees undecoded
+# (``'\x2f.bashrc'`` is ``'/.bashrc'`` at runtime). ``re`` lookbehinds are
+# fixed-width, so each escape width is listed. Escapes ending in ``}``
+# (``\N{...}``, JS ``\u{...}``) already pass ``(?<!\w\.)``.
+_PATH_TERM_DOT = (
+    r"(?:(?<!\w\.)"
+    + "".join(
+        rf"|(?<=\\{tail}\.)"
+        for tail in (
+            "x[0-9a-f]{2}",
+            "u[0-9a-f]{4}",
+            "U[0-9a-f]{8}",
+            "[0-7]",
+            "[0-7]{2}",
+            "[0-7]{3}",
+        )
+    )
+    + ")"
+)
+
+
 # High-severity subset of Bob's idea #524 MCP/skill malware scanner. Doctor
 # blocks import only for these narrow patterns; broader suspicious-code signals
 # remain better suited to an audit command with human review.
@@ -311,7 +334,7 @@ _PATTERNS = (
         # A startup file is a path term, not an attribute: ``opts.profile`` and
         # ``react.profiler`` after ``write(`` are not ``~/.profile``.
         r"(?:appendFileSync|write|open)\s*\(\s*+"
-        r"(?:.*(?<!\w)\.(?:bashrc|profile|zshrc)(?!\w)|.*crontab)",
+        rf"(?:.*\.{_PATH_TERM_DOT}(?:bashrc|profile|zshrc)(?!\w)|.*crontab)",
         "persistence",
         "writes to shell startup or cron files",
         {".js", ".ts", ".py"},
