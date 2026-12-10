@@ -381,7 +381,11 @@ def _calculate_llm_cost(
     # ``provider`` "openrouter"). Only add the provider prefix when the model
     # does not already start with a known provider namespace.
     model_prefix = model.split("/", 1)[0] if "/" in model else ""
-    if model_prefix in PROVIDERS or model_prefix in PROVIDER_ALIASES:
+    if (
+        model_prefix == provider
+        or model_prefix in PROVIDERS
+        or model_prefix in PROVIDER_ALIASES
+    ):
         lookup_model = model
     else:
         lookup_model = f"{provider}/{model}"
