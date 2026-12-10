@@ -226,7 +226,10 @@ jobs:
           echo "run=true" >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        if git diff --name-only "$base_sha" "$HEAD_SHA" -- webui/ .github/workflows/webui.yml | grep -q .; then
+        # No pipe: `git diff | grep -q` can SIGPIPE git once grep matches, which
+        # under pipefail reads as "no changes" and skips the pass. --quiet exits
+        # 1 on changes (and 128 on error, which also fails open to run=true).
+        if ! git diff --quiet "$base_sha" "$HEAD_SHA" -- webui/ .github/workflows/webui.yml; then
           echo "run=true" >> "$GITHUB_OUTPUT"
         else
           echo "run=false" >> "$GITHUB_OUTPUT"
