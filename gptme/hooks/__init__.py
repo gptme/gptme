@@ -171,7 +171,7 @@ def init_hooks(
             "stuck_detect",
             HookType.STEP_PRE,
             __import__(
-                "gptme.tools.complete", fromlist=["stuck_detect_hook"]
+                "gptme.tools._stuck_detect", fromlist=["stuck_detect_hook"]
             ).stuck_detect_hook,
             # Below the subagent-control steer (0) and peer_messages (10)
             # drains: a steer arriving on the escalation step must reach the
