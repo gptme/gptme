@@ -568,6 +568,9 @@ test('step panel follows either split pane and preserves the remaining pane on n
   // must not remove the membership still used by the left view.
   await right.getByRole('button', { name: 'Introduction to gptme' }).click();
   await page.getByRole('option', { name: /stress test/i }).click();
+  // The stress-test view loads its fixture on mount; replacing its log before
+  // that lands lets the fixture overwrite the injected turn below.
+  await expect(right.getByText(/Stress message \d+:/).first()).toBeVisible();
   await left.getByRole('button', { name: /2 steps/ }).click();
   const panel = page.getByTestId('step-panel');
   await expect(panel).toContainText('Step Details (4 messages)');
