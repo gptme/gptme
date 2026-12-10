@@ -618,7 +618,10 @@ directory makes ``save`` fail rather than falling back.
 ``gptme-util memory recall`` (and the Claude Code hook) search every
 layered root, so other harnesses see the entry on their next recall.
 gptme's session-start workspace prompt also loads the indexes of every
-existing root, within a shared 64 KB budget. Claude Code's native
+existing root, within a shared 64 KB budget. Set
+``GPTME_MEMORY_PROMPT_BUDGET`` (bytes) to lower that cap for short, narrow
+sessions, or to ``0`` to skip the always-on view entirely; the value can only
+lower the cap, and roots, ``save`` and recall are unaffected. Claude Code's native
 ``MEMORY.md`` auto-load reads only the Claude Code root, so pass
 ``--scope cc`` when the memory must appear in Claude Code without running
 recall.

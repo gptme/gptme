@@ -250,3 +250,42 @@ def test_legacy_only_root_rejects_symlinked_index(tmp_path: Path) -> None:
     content = _memory_content(tmp_path, [MemoryRoot("cc", root)])
 
     assert content == ""
+
+
+def _three_entry_root(tmp_path: Path) -> list[MemoryRoot]:
+    root = tmp_path / "memory"
+    roots = [MemoryRoot("project", root)]
+    store = MemoryStore(roots)
+    for name in ("alpha", "beta", "gamma"):
+        store.save(name, f"About {name} " + "x" * 200)
+    return roots
+
+
+def test_memory_prompt_budget_env_zero_disables_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    roots = _three_entry_root(tmp_path)
+    assert "(alpha.md)" in _memory_content(tmp_path, roots)
+    monkeypatch.setenv("GPTME_MEMORY_PROMPT_BUDGET", "0")
+    assert _memory_content(tmp_path, roots) == ""
+
+
+def test_memory_prompt_budget_env_lowers_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    roots = _three_entry_root(tmp_path)
+    full = _memory_content(tmp_path, roots)
+    monkeypatch.setenv("GPTME_MEMORY_PROMPT_BUDGET", "300")
+    capped = _memory_content(tmp_path, roots)
+    assert capped and len(capped.encode()) <= 300 < len(full.encode())
+
+
+@pytest.mark.parametrize("value", ["-1", "lots", "999999999"])
+def test_memory_prompt_budget_env_never_raises_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    # Invalid values keep the default; a huge value is clamped to the built-in cap.
+    roots = _three_entry_root(tmp_path)
+    baseline = _memory_content(tmp_path, roots, budget=300)
+    monkeypatch.setenv("GPTME_MEMORY_PROMPT_BUDGET", value)
+    assert _memory_content(tmp_path, roots, budget=300) == baseline
