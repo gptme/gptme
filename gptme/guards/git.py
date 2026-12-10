@@ -460,6 +460,13 @@ def _split_args(
     return longs, positionals, shorts
 
 
+def _all_glob(path: str) -> bool:
+    """A pathspec made only of wildcards (``**``, ``*/**``, ``./*``) and
+    separators matches every file below where it starts."""
+    stripped = path.removeprefix("./")
+    return "*" in stripped and set(stripped) <= set("*/")
+
+
 def _whole_tree(paths: list[str], base: Path | None = None) -> bool:
     """Whether a pathspec covers the whole tree: `.`, `:/`, ..., or (from
     *base*) a path that resolves to the repository root or above it.
@@ -468,7 +475,10 @@ def _whole_tree(paths: list[str], base: Path | None = None) -> bool:
     verify their matching or exclusion semantics.
     """
     if any(
-        path in _WHOLE_TREE or path.startswith(":") or _unresolvable(path)
+        path in _WHOLE_TREE
+        or path.startswith(":")
+        or _unresolvable(path)
+        or _all_glob(path)
         for path in paths
     ):
         return True
@@ -497,6 +507,33 @@ _BROAD_STAGING = {_BROAD_STAGING_ADD, _BROAD_STAGING_COMMIT}
 _AUTOSTASH_CONFIG_RE = re.compile(
     r"^(?:rebase|merge)\.autostash(?:=(?:true|yes|on|1))?$", re.IGNORECASE
 )
+_AUTOSTASH_OFF_RE = re.compile(
+    r"^(rebase|merge)\.autostash=(?:false|no|off|0)$", re.IGNORECASE
+)
+
+
+def _autostash_overridden_off(sub: str, args: list[str], configs: tuple) -> bool:
+    """Whether ``-c ...autoStash=false`` disables every autostash key *sub* reads."""
+    off = {m.group(1).lower() for c in configs if (m := _AUTOSTASH_OFF_RE.match(c))}
+    rebasing = sub == "rebase" or (
+        sub == "pull"
+        and any(
+            a in ("-r", "--rebase")
+            or (a.startswith("--rebase=") and a.split("=", 1)[1] not in ("false", "no"))
+            for a in args
+        )
+    )
+    needed = (
+        {"rebase"}
+        if rebasing
+        else {"merge"}
+        if sub == "merge"
+        else {
+            "rebase",
+            "merge",
+        }
+    )
+    return needed <= off
 
 
 # Options that take a value, per subcommand: (short letters, long names,
@@ -557,7 +594,14 @@ def _classify(
             _l, refs, _s = _split_args(args[1:])
             # A specific object is fine; no ref, stash@{n} or n is an index
             # into the stack a sibling worktree can shift.
-            if refs and not refs[0].startswith("stash@") and not refs[0].isdigit():
+            ref = refs[0] if refs else ""
+            stack_ref = ref.removeprefix("refs/")
+            if (
+                ref
+                and stack_ref != "stash"
+                and not stack_ref.startswith("stash@")
+                and not ref.isdigit()
+            ):
                 return None, False
         return "git stash", True
     if sub == "reset":
@@ -711,9 +755,14 @@ def detect(
     # Directories to fall back to if a `cd X && ...` chain is broken by a
     # later `;`, `||`, `|` or `&` (the rest then runs where the cd failed).
     fallback: list[Path] = []
-    scopes: list[tuple[list[Path], list[Path], dict[str, str], dict[str, str]]] = []
+    scopes: list[
+        tuple[list[Path], list[Path], list[dict[str, str]], dict[str, str]]
+    ] = []
     # Inherited and `export`ed GIT_DIR / GIT_WORK_TREE apply to later commands.
-    exported = {k: v for k, v in (env or {}).items() if k in _REPO_ENV}
+    # An export that may be skipped (`false && export ...`) keeps both
+    # possible environments; git is checked against each.
+    states = [{k: v for k, v in (env or {}).items() if k in _REPO_ENV}]
+    previous = ""  # separator before the current command
     # Unexported assignments (`GIT_DIR=x;`) an `export GIT_DIR` can publish.
     shell_vars: dict[str, str] = {}
     dir_stack: list[list[Path]] = []  # pushd/popd
@@ -726,39 +775,59 @@ def detect(
     for kind, argv, separator in _split_commands(tokens):
         if kind == "(":  # a subshell: its cd's end with it
             scopes.append(
-                (list(dirs), list(fallback), dict(exported), dict(shell_vars))
+                (
+                    list(dirs),
+                    list(fallback),
+                    [dict(e) for e in states],
+                    dict(shell_vars),
+                )
             )
             continue
         if kind == ")":
             if scopes:
-                dirs, fallback, exported, shell_vars = scopes.pop()
+                dirs, fallback, states, shell_vars = scopes.pop()
             continue
+        # A command after `&&` / `||` or a `then`/`else`/`do` may not run.
+        conditional = previous in ("&&", "||") or bool(
+            argv and argv[0] in ("then", "else", "elif", "do")
+        )
+        previous = separator
         argv, env, chdirs, unset, clear = _strip_wrappers(argv)
+        updates: dict[str, str | None] = {}  # None removes the variable
+        reassigned: dict[str, str] = {}  # changes only already-exported names
         if not argv:
             # A bare assignment sets a shell variable (and updates it if it
             # is already exported).
             for name, value in env.items():
                 shell_vars[name] = value
-                if name in exported:
-                    exported[name] = value
+                reassigned[name] = value
         elif argv[0] == "export":
             remove = "-n" in argv[1:]
             for word in argv[1:]:
                 assignment = _ASSIGNMENT_RE.match(word)
                 if remove:
-                    exported.pop(assignment.group(1) if assignment else word, None)
+                    updates[assignment.group(1) if assignment else word] = None
                 elif assignment:
-                    exported[assignment.group(1)] = assignment.group(2)
+                    updates[assignment.group(1)] = assignment.group(2)
                     shell_vars[assignment.group(1)] = assignment.group(2)
                 elif word in shell_vars:
-                    exported[word] = shell_vars[word]
+                    updates[word] = shell_vars[word]
             argv = []
         elif argv[0] == "unset":
             for word in argv[1:]:
                 if not word.startswith("-"):
-                    exported.pop(word, None)
+                    updates[word] = None
                     shell_vars.pop(word, None)
             argv = []
+        if updates or reassigned:
+            changed = []
+            for state in states:
+                new_state = {k: v for k, v in state.items() if k not in updates}
+                new_state.update({k: v for k, v in updates.items() if v is not None})
+                new_state.update({k: v for k, v in reassigned.items() if k in state})
+                changed.append(new_state)
+            merged = (states + changed) if conditional else changed
+            states = list({tuple(sorted(e.items())): e for e in merged}.values())
         if argv:
             word = argv[0]
             if word == "pushd":
@@ -780,14 +849,17 @@ def detect(
                 for chdir in chdirs:
                     here = [_resolve(chdir, d) for d in here]
                     seen.update(d for d in here if d != UNKNOWN_DIR)
-                inherited = (
-                    {}
-                    if clear
-                    else {k: v for k, v in exported.items() if k not in unset}
-                )
-                targets, sub, args, configs = _git_invocation(
-                    argv, here, {**inherited, **env}, seen
-                )
+                targets = []
+                for state in states:
+                    inherited = (
+                        {}
+                        if clear
+                        else {k: v for k, v in state.items() if k not in unset}
+                    )
+                    state_targets, sub, args, configs = _git_invocation(
+                        argv, here, {**inherited, **env}, seen
+                    )
+                    targets += [t for t in state_targets if t not in targets]
                 base = next((t for t in targets if t != UNKNOWN_DIR), None)
                 if sub == "init" and len(targets) == 1 and base is not None:
                     init_longs, init_dirs, init_shorts = _split_args(
@@ -833,6 +905,7 @@ def detect(
                     and sub in ("pull", "rebase", "merge")
                     and "--no-autostash" not in args
                     and UNKNOWN_DIR not in targets
+                    and not _autostash_overridden_off(sub, args, configs)
                 ):
                     # Autostash can also be on in config (any scope).
                     for target in targets:

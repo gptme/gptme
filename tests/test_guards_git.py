@@ -1003,3 +1003,59 @@ def test_pathspec_from_file_as_an_option_value_is_not_broad():
         is None
     )
     assert detect("git commit --pathspec-from-file=p", OTHER, broad_staging=True)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "false && export GIT_DIR=/repo/other/.git; git reset --hard",
+        "true || export GIT_DIR=/repo/other/.git; git reset --hard",
+        "if false; then export GIT_DIR=/repo/other/.git; fi; git reset --hard",
+    ],
+)
+def test_conditional_export_keeps_the_original_repository(command):
+    assert detect(command, SHARED) is not None, command
+
+
+def test_unconditional_export_still_moves_the_repository():
+    assert detect("export GIT_DIR=/repo/other/.git; git reset --hard", SHARED) is None
+
+
+@pytest.mark.parametrize(
+    "command", ["git restore '**'", "git checkout -- '*/**'", "git add './**'"]
+)
+def test_all_wildcard_pathspecs_are_whole_tree(command):
+    assert detect(command, SHARED) is not None, command
+
+
+def test_partial_wildcard_pathspec_is_not_whole_tree():
+    assert detect("git restore '*.py'", SHARED) is None
+
+
+@pytest.mark.parametrize(
+    "ref", ["stash", "refs/stash", "refs/stash@{0}", "stash@{1}", "2"]
+)
+def test_symbolic_stash_stack_refs_are_stack_writes(ref):
+    assert detect(f"git stash apply {ref}", OTHER, worktrees=True) is not None
+
+
+def test_stash_apply_of_a_commit_is_allowed():
+    assert detect("git stash apply 1a2b3c4d", OTHER, worktrees=True) is None
+
+
+def test_autostash_disabled_by_command_config_skips_the_config_query():
+    def run(command):
+        return git.detect(
+            command,
+            SHARED,
+            shared_checkout=lambda p: SHARED in (p, *p.parents),
+            stash_stack_shared=lambda p: False,
+            autostash=lambda p, sub: True,
+            broad_staging=lambda p: False,
+        )
+
+    assert run("git -c rebase.autoStash=false pull --rebase") is None
+    assert run("git -c rebase.autoStash=false rebase origin/master") is None
+    # Only the rebase key is disabled; a merging pull still reads merge.autoStash.
+    assert run("git -c rebase.autoStash=false pull") is not None
+    assert run("git pull --rebase") is not None
