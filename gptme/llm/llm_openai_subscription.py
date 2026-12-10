@@ -771,6 +771,28 @@ def stream(
                         if data is None:
                             continue
                         if data.get("done"):
+                            if response is not None:
+                                raw = getattr(response, "raw", None)
+                                drain_conn = getattr(raw, "drain_conn", None)
+                                release_conn = getattr(raw, "release_conn", None)
+                                if drain_conn is not None and release_conn is not None:
+                                    try:
+                                        # Drain while iter_lines is still alive.
+                                        # Otherwise its early close can leave the
+                                        # chunk terminator unread and discard the
+                                        # pooled HTTP/1.1 connection.
+                                        drain_conn()
+                                    except Exception:
+                                        logger.debug(
+                                            "Could not drain completed Codex response",
+                                            exc_info=True,
+                                        )
+                                    else:
+                                        # Return the drained socket to the pool.
+                                        # Response.close() would close the raw
+                                        # stream before it can be reused.
+                                        release_conn()
+                                        response = None
                             # Preserve the subscription sentinel contract while
                             # giving the shared parser an explicit terminal event.
                             yield {"type": "response.done"}
