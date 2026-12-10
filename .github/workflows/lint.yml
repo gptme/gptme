@@ -74,6 +74,14 @@ jobs:
         python-version: '3.11'
     - name: Install dependencies
       run: uv sync --extra server --extra browser --extra telemetry --extra dspy --extra tui --frozen
+    - name: Cache mypy
+      uses: actions/cache@v6
+      with:
+        path: .mypy_cache
+        key: mypy-${{ runner.os }}-py311-${{ hashFiles('uv.lock', 'mypy.ini', 'pyproject.toml') }}-${{ github.sha }}
+        restore-keys: |
+          mypy-${{ runner.os }}-py311-${{ hashFiles('uv.lock', 'mypy.ini', 'pyproject.toml') }}-
+          mypy-${{ runner.os }}-py311-
     # The OpenAPI check needs the same install (server extra), so it runs here,
     # in parallel with mypy, instead of in its own job.
     - name: Typecheck and check OpenAPI spec

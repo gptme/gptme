@@ -134,6 +134,9 @@ jobs:
     needs: build
     steps:
     - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+        filter: blob:none
 
     - name: Use Node.js 20
       uses: actions/setup-node@v7
@@ -199,12 +202,47 @@ jobs:
         kill "$(cat /tmp/gptme-server-dev.pid)" 2>/dev/null || true
         rm -f /tmp/gptme-server-dev.pid
 
+    - name: Check whether stable PyPI pass should run
+      id: stable-gate
+      working-directory: .
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        HEAD_SHA: ${{ github.sha }}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        REPO: ${{ github.repository }}
+      run: |
+        # Always run the PyPI stable pass on webui PRs (which are already
+        # path-filtered to webui/**). On master pushes, diff against the last
+        # successful WebUI push run (not github.event.before) so a burst of
+        # merges collapsed by concurrency never skips an intermediate webui/**
+        # change. Fail open to run=true whenever the baseline SHA is unknown.
+        if [ "$EVENT_NAME" != "push" ]; then
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        base_sha=$(gh api "repos/${REPO}/actions/workflows/webui.yml/runs?branch=master&event=push&status=success&per_page=1" \
+          --jq '.workflow_runs[0].head_sha // ""' 2>/dev/null || true)
+        if [ -z "$base_sha" ] || ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        # No pipe: `git diff | grep -q` can SIGPIPE git once grep matches, which
+        # under pipefail reads as "no changes" and skips the pass. --quiet exits
+        # 1 on changes (and 128 on error, which also fails open to run=true).
+        if ! git diff --quiet "$base_sha" "$HEAD_SHA" -- webui/ .github/workflows/webui.yml; then
+          echo "run=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "run=false" >> "$GITHUB_OUTPUT"
+          echo "Skipping informational PyPI stable pass: no webui/** changes since $base_sha"
+        fi
+
     # ── stable pass (latest PyPI release) ────────────────────────────────────
     # Informational only (see "Require both passes to succeed" below). Runs
     # after the gating dev pass, and every step is continue-on-error with a
     # step timeout so a hang cannot cancel the job after the gate has run.
     - name: Install stable gptme (PyPI)
       id: install-stable
+      if: steps.stable-gate.outputs.run == 'true'
       continue-on-error: true
       timeout-minutes: 5
       working-directory: .
