@@ -3,7 +3,7 @@
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import click
@@ -12,7 +12,6 @@ from ..config import Config, MCPServerConfig
 from ..config import user as user_config
 from ..config.user import add_mcp_server, remove_mcp_server
 from ..credentials import delete_stored_mcp_secrets, set_stored_mcp_secrets
-from ..mcp.client import MCPClient
 from ..mcp.connectors import (
     SERVER_NAME_RE,
     ConnectorError,
@@ -38,6 +37,21 @@ from ..mcp.imports import (
     url_origin,
 )
 from ..util import path_with_tilde
+
+if TYPE_CHECKING:
+    from ..mcp.client import MCPClient
+else:
+
+    def MCPClient(*args: Any, **kwargs: Any):
+        """Build an MCPClient, importing the MCP SDK only when a command needs it.
+
+        Importing ..mcp.client at module level pulled in mcp, starlette and
+        uvicorn (~0.3 s) just to render --help for any gptme-util mcp command.
+        Kept as a module attribute so tests can patch gptme.cli.cmd_mcp.MCPClient.
+        """
+        from ..mcp.client import MCPClient as _MCPClient
+
+        return _MCPClient(*args, **kwargs)
 
 
 @click.group()
