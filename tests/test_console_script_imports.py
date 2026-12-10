@@ -42,8 +42,9 @@ sys.argv = [sys.argv[2], *sys.argv[3:]]
 try:
     if "--import-only" not in sys.argv:
         fn()
-except SystemExit:
-    pass
+except SystemExit as exc:
+    if exc.code not in (None, 0):
+        raise
 tops = {m.split(".")[0] for m in sys.modules}
 print("PROBE:" + json.dumps(sorted(tops)))
 """
