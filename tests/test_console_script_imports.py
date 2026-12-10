@@ -7,6 +7,7 @@ loaded and run with --help in a fresh interpreter, and must not import the
 provider SDKs or the MCP/server stack unless it is on the allowlist.
 """
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -27,6 +28,11 @@ ALLOW: dict[str, tuple[str, ...]] = {}
 # Entry points that do not parse --help (they start a JSON-RPC loop): only the
 # import cost of loading the entry point is checked.
 IMPORT_ONLY = {"gptme-acp"}
+
+# Without DSPy, this entry point intentionally exits with an installation hint
+# before parsing --help. Still guard its imports; exercise --help when installed.
+if importlib.util.find_spec("dspy") is None:
+    IMPORT_ONLY.add("gptme-dspy")
 
 
 def _scripts() -> dict[str, str]:
