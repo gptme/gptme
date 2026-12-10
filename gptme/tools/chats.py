@@ -643,7 +643,7 @@ def read_chat(
         max_chars=max_chars,
         continuation=lambda number, end: (
             f"start_message={number}, max_results=1, full=True, "
-            f"incl_system={incl_system}, content_offset={end}"
+            f"incl_system={incl_system}, content_offset={end}, max_chars={max_chars}"
         ),
     )
 
