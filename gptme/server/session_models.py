@@ -219,6 +219,9 @@ class ConversationSession(BaseSession):
     # Lock guarding append, trim and read of events list to prevent concurrent
     # modifications from losing events or giving inconsistent indices.
     _events_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    # Condition over _events_lock. Pollers (/step startup, A2A SendMessage) wait
+    # on it instead of clearing event_flag, which SSE streams share.
+    _events_cond: threading.Condition = field(init=False, repr=False)
     # Monotonically increasing generation epoch. Interrupts revoke the current
     # epoch; successful user dispatches and tool continuations claim a new one.
     # Tool workers compare their captured epoch before releasing or continuing.
@@ -321,6 +324,9 @@ class ConversationSession(BaseSession):
                 )
         self.skill_invocation_ids.clear()
 
+    def __post_init__(self) -> None:
+        self._events_cond = threading.Condition(self._events_lock)
+
     @property
     def events_count(self) -> int:
         """Absolute event count (including trimmed events)."""
@@ -361,13 +367,29 @@ class ConversationSession(BaseSession):
 
     def append_event(self, event: EventType) -> None:
         """Append an event and trim if needed."""
-        with self._events_lock:
+        with self._events_cond:
             self.events.append(event)
             # Call trim while holding the lock to ensure atomic append+trim
             if len(self.events) > self._MAX_EVENTS:
                 trim_count = len(self.events) - self._KEEP_EVENTS
                 self._events_offset += trim_count
                 self.events = self.events[trim_count:]
+            self._events_cond.notify_all()
+
+    def wait_for_events(self, abs_index: int, timeout: float) -> bool:
+        """Wait until the absolute event count exceeds ``abs_index``, or time out.
+
+        Returns whether it did. Unlike ``event_flag.clear(); event_flag.wait()``,
+        this leaves the flag alone, so it cannot swallow a wake-up meant for an
+        SSE stream.
+        """
+        with self._events_cond:
+            # The condition already holds _events_lock, so read the count
+            # directly; events_count would try to take the lock again.
+            return self._events_cond.wait_for(
+                lambda: self._events_offset + len(self.events) > abs_index,
+                timeout=timeout,
+            )
 
 
 class SessionManager:

@@ -8689,6 +8689,55 @@ def test_v2_conversation_step_config_changed_event_redacts_mcp_secrets(
     _assert_conv_mcp_redacted(event["config"])
 
 
+def test_v2_step_startup_poll_does_not_clear_event_flag(client: FlaskClient):
+    """The /step startup poll must not clear the event_flag SSE streams wait on.
+
+    Clearing it can swallow a stream's wake-up and delay its next event by up to
+    15 s (gptme/gptme#5148, item 5).
+    """
+    import threading
+
+    from gptme.server.api_v2_sessions import SessionManager
+
+    conv = create_conversation(client)
+    session = SessionManager.get_session(conv["session_id"])
+    assert session is not None
+    clears: list[int] = []
+
+    class RecordingEvent(threading.Event):
+        def clear(self) -> None:
+            clears.append(1)
+            super().clear()
+
+    session.event_flag = RecordingEvent()
+
+    def start_late(**kwargs) -> bool:
+        # Report progress after a few poll intervals, like a slow first token.
+        def emit() -> None:
+            time.sleep(0.35)
+            SessionManager.add_event(
+                kwargs["conversation_id"],
+                {"type": "generation_progress", "token": "t"},
+            )
+
+        threading.Thread(target=emit, daemon=True).start()
+        return True
+
+    with unittest.mock.patch(
+        "gptme.server.api_v2_sessions._start_step_thread", side_effect=start_late
+    ):
+        started = time.monotonic()
+        response = client.post(
+            f"/api/v2/conversations/{conv['conversation_id']}/step",
+            json={"session_id": conv["session_id"], "stream": False},
+        )
+        elapsed = time.monotonic() - started
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["message"] == "Step started"
+    assert elapsed < 3, "startup poll did not wake on generation_progress"
+    assert clears == []
+
+
 def test_auto_name_config_changed_event_redacts_mcp_secrets(
     client: FlaskClient, mcp_empty_user_config
 ):

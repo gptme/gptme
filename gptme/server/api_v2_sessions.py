@@ -887,7 +887,7 @@ def api_conversation_step(conversation_id: str):
     deadline = time.monotonic() + _STARTUP_TIMEOUT
     while time.monotonic() < deadline:
         # Check new events since we started
-        new_events, _ = session.read_events(initial_event_count)
+        new_events, next_event_index = session.read_events(initial_event_count)
         for event in new_events:
             event_type = event.get("type") if isinstance(event, dict) else None
             if event_type == "error":
@@ -907,8 +907,9 @@ def api_conversation_step(conversation_id: str):
                         "session_id": session_id,
                     }
                 )
-        session.event_flag.clear()
-        session.event_flag.wait(timeout=_POLL_INTERVAL)
+        # Don't clear event_flag here: SSE streams share it, and clearing it
+        # can delay their next event by up to 15 s (gptme/gptme#5148).
+        session.wait_for_events(next_event_index, timeout=_POLL_INTERVAL)
 
     # Timeout without error or token — generation is slow but not failed
     return flask.jsonify(
