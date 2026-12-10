@@ -22,8 +22,6 @@ if TYPE_CHECKING:
         BetaMessageParam,
     )
 
-from anthropic._types import omit
-
 if TYPE_CHECKING:
     from anthropic._client import Anthropic
 
@@ -101,6 +99,10 @@ def anthropic_native_compact(
     client = _client()
     if client is None:
         return None
+
+    # Deferred: importing anthropic costs ~0.5 s and tool discovery imports
+    # this module on every gptme start, whichever provider is in use.
+    from anthropic._types import omit
 
     # Reuse the provider's message conversion so the summarized prefix is the
     # exact provider-visible shape (system extraction, files, tool formats).
