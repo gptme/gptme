@@ -44,8 +44,7 @@ on:
         type: string
 
 permissions:
-  contents: write
-  actions: write
+  contents: read
 
 concurrency:
   group: release
@@ -59,6 +58,9 @@ jobs:
     if: github.event_name != 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read  # reads CI runs and check results on the source commit
     outputs:
       should_release: ${{ steps.check.outputs.should_release }}
       source_sha: ${{ steps.source.outputs.source_sha }}
@@ -381,6 +383,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
+    permissions:
+      contents: write  # publish_release.sh creates the GitHub release
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
@@ -409,6 +413,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - uses: astral-sh/setup-uv@v7
+        with:
+          # Release jobs never restore a cache (cache-poisoning hardening).
+          enable-cache: false
 
       - name: Bump version
         id: version
@@ -529,6 +536,8 @@ jobs:
 
     - uses: astral-sh/setup-uv@v7
       with:
+        # Release jobs never restore a cache (cache-poisoning hardening).
+        enable-cache: false
         # A concrete version, not '3.x': setup-uv exports UV_PYTHON verbatim,
         # and `uv build` fails with "No interpreter found for executable name
         # `3.x`" when UV_PYTHON is a range rather than a version.
@@ -538,8 +547,8 @@ jobs:
       uses: actions/setup-node@v7
       with:
         node-version: '20'
-        cache: 'npm'
-        cache-dependency-path: webui/package-lock.json
+        # No npm cache: this job publishes to PyPI (cache-poisoning hardening).
+        package-manager-cache: false
 
     - name: Build and bundle webui
       run: |
