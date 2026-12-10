@@ -1051,12 +1051,21 @@ commit or bypass CI, and a successful dispatch is not proof of publication.</p>
 <code class="docutils literal notranslate"><span class="pre">docs/changelog.rst</span></code> in newest-first order. The website builds from master
 and needs both the page and its index entry. In the same PR, prepend a dated
 entry to the <code class="docutils literal notranslate"><span class="pre">README.md</span></code> News section with a release link and a short,
-user-facing summary. Bob owns this release-docs follow-up, including News.</p>
+user-facing summary. Also in the same PR, set <code class="docutils literal notranslate"><span class="pre">version</span></code> in <code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code>
+and <code class="docutils literal notranslate"><span class="pre">packages/gptme-acp/pyproject.toml</span></code> (and the <code class="docutils literal notranslate"><span class="pre">gptme</span></code> entry in
+<code class="docutils literal notranslate"><span class="pre">uv.lock</span></code>) to <code class="docutils literal notranslate"><span class="pre">X.Y.Z</span></code>: the tag-only publish never puts the version bump on
+master, so this PR is how master learns it. Bob owns this release-docs
+follow-up, including News and the version bump.</p>
 <p><code class="docutils literal notranslate"><span class="pre">tests/test_readme_news.py</span></code> checks that the first News entry links to a
 stable release at least as recent as the newest stable release notes in
 <code class="docutils literal notranslate"><span class="pre">docs/releases/</span></code>. It runs in the existing no-API test suite, without network
 access; adding release notes without refreshing News fails CI. Release notes
 remain the detailed source of truth, so no separate NEWS file is needed.</p>
+<p><code class="docutils literal notranslate"><span class="pre">tests/test_release_version_on_master.py</span></code> checks the same way that both
+<code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code> versions and the locked <code class="docutils literal notranslate"><span class="pre">gptme</span></code> version equal the newest
+stable release notes. Without it, master said 0.35.1 from v0.36.0 to v0.39.0,
+and every build from master (server images, <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">git+…</span></code>) reported
+that stale version.</p>
 <section id="android-release-signing">
 <h3>Android release signing<a class="headerlink" href="#android-release-signing" title="Link to this heading">#</a></h3>
 <p>Android releases are signed with a long-lived upload key in the

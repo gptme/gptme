@@ -16995,13 +16995,23 @@ After a stable release, open a docs PR with the tagged
 ``docs/changelog.rst`` in newest-first order. The website builds from master
 and needs both the page and its index entry. In the same PR, prepend a dated
 entry to the ``README.md`` News section with a release link and a short,
-user-facing summary. Bob owns this release-docs follow-up, including News.
+user-facing summary. Also in the same PR, set ``version`` in ``pyproject.toml``
+and ``packages/gptme-acp/pyproject.toml`` (and the ``gptme`` entry in
+``uv.lock``) to ``X.Y.Z``: the tag-only publish never puts the version bump on
+master, so this PR is how master learns it. Bob owns this release-docs
+follow-up, including News and the version bump.
 
 ``tests/test_readme_news.py`` checks that the first News entry links to a
 stable release at least as recent as the newest stable release notes in
 ``docs/releases/``. It runs in the existing no-API test suite, without network
 access; adding release notes without refreshing News fails CI. Release notes
 remain the detailed source of truth, so no separate NEWS file is needed.
+
+``tests/test_release_version_on_master.py`` checks the same way that both
+``pyproject.toml`` versions and the locked ``gptme`` version equal the newest
+stable release notes. Without it, master said 0.35.1 from v0.36.0 to v0.39.0,
+and every build from master (server images, ``pip install git+…``) reported
+that stale version.
 
 Android release signing
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -22248,7 +22258,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 333,267 source lines · 482,576 test lines · generated 2026-12-10T13:17:00+00:00
+Profile: **monorepo** · 333,267 source lines · 482,624 test lines · generated 2026-12-10T13:37:10+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22310,9 +22320,9 @@ Counts exclude prose and configuration files.
 | scripts | 9,238 | 0 | 0% | 2026-12-08 |
 | Desktop | 3,341 | 267 | 7% | 2026-12-08 |
 | site | 3,238 | 130 | 4% | 2026-12-01 |
-| docs | 475 | 0 | 0% | 2026-12-09 |
+| docs | 475 | 0 | 0% | 2026-12-10 |
 | .github | 88 | 0 | 0% | 2026-12-10 |
-| Tests | 0 | 416,599 | 100% | 2026-12-10 |
+| Tests | 0 | 416,647 | 100% | 2026-12-10 |
 
 # Trend (weekly git samples)
 
@@ -22325,7 +22335,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | e56aeb5b54 | 333,267 | 482,576 | `gptme/tui/app.py` (5,925) |
+| 2026-W50 | 63d64fe929 | 333,267 | 482,624 | `gptme/tui/app.py` (5,925) |
 
 
    :parser: myst_parser.parsers.docutils_
