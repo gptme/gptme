@@ -1,0 +1,135 @@
+"""Import-cost guards for every console script and for gptme-util's lazy help.
+
+gptme-util --help and shell completion used to import every cmd_* module
+(~0.6 s, pulling in the MCP SDK). The console-script test makes that class of
+regression fail per script: each entry point in [project.scripts] is
+loaded and run with --help in a fresh interpreter, and must not import the
+provider SDKs or the MCP/server stack unless it is on the allowlist.
+"""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import click
+import pytest
+import tomllib
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# Modules that no console script should import just to print --help.
+FORBIDDEN = ("anthropic", "openai", "mcp", "pydantic_settings", "starlette", "uvicorn")
+
+# script name -> modules it may import for --help (add a reason when extending).
+ALLOW: dict[str, tuple[str, ...]] = {}
+
+# Entry points that do not parse --help (they start a JSON-RPC loop): only the
+# import cost of loading the entry point is checked.
+IMPORT_ONLY = {"gptme-acp"}
+
+
+def _scripts() -> dict[str, str]:
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    return data["project"]["scripts"]
+
+
+PROBE = """
+import importlib, json, sys
+mod, attr = sys.argv[1].split(":")
+fn = getattr(importlib.import_module(mod), attr)
+sys.argv = [sys.argv[2], *sys.argv[3:]]
+try:
+    if "--import-only" not in sys.argv:
+        fn()
+except SystemExit:
+    pass
+tops = {m.split(".")[0] for m in sys.modules}
+print("PROBE:" + json.dumps(sorted(tops)))
+"""
+
+
+def _run(entry: str, name: str, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-c", PROBE, entry, name, *args],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd=ROOT,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("name", sorted(_scripts()))
+def test_console_script_help_imports(name: str) -> None:
+    args = ("--import-only",) if name in IMPORT_ONLY else ("--help",)
+    proc = _run(_scripts()[name], name, *args)
+    line = next(
+        (ln for ln in proc.stdout.splitlines() if ln.startswith("PROBE:")), None
+    )
+    if line is None:
+        if "ModuleNotFoundError" in proc.stderr:
+            pytest.skip(f"optional extra missing for {name}")
+        pytest.fail(f"probe failed for {name}: {proc.stderr[-500:]}")
+    tops = set(json.loads(line[len("PROBE:") :]))
+    bad = sorted((set(FORBIDDEN) & tops) - set(ALLOW.get(name, ())))
+    assert not bad, (
+        f"{name} --help imports {bad}; defer them or add to ALLOW with a reason"
+    )
+
+
+def test_util_completion_does_not_import_subcommands() -> None:
+    """Tab completion lists commands; it must not import their modules."""
+    code = (
+        "import sys; from gptme.cli.util import main\n"
+        "ctx = main.make_context('gptme-util', [], resilient_parsing=True)\n"
+        "items = main.shell_complete(ctx, '')\n"
+        "assert any(i.value == 'mcp' and i.help for i in items), items\n"
+        "loaded = sorted(m for m in sys.modules if m.startswith('gptme.cli.cmd_'))\n"
+        "assert not loaded, loaded\n"
+        "assert 'mcp' not in sys.modules\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr[-800:]
+
+
+def test_lazy_help_matches_real_commands() -> None:
+    """_LAZY_HELP is a copy of each command's short help: fail when they drift."""
+    from gptme.cli.util import _LAZY_COMMANDS, _LAZY_HELP, main
+
+    assert set(_LAZY_HELP) == set(_LAZY_COMMANDS)
+    ctx = click.Context(main)
+    for name in sorted(_LAZY_COMMANDS):
+        real = main.get_command(ctx, name)
+        assert real is not None
+        assert _LAZY_HELP[name] == real.get_short_help_str(limit=1000), (
+            f"{name}: update _LAZY_HELP in gptme/cli/util.py"
+        )
+
+
+def test_help_output_unchanged_by_stubs() -> None:
+    """--help text equals what fully-loaded commands would render."""
+    from click.testing import CliRunner
+
+    from gptme.cli.util import _LAZY_COMMANDS, main
+
+    # Other tests may already have loaded lazy commands into ``main``; drop them
+    # so the first render really uses the stubs, then restore.
+    saved = dict(main.commands)
+    for name in _LAZY_COMMANDS:
+        main.commands.pop(name, None)
+    try:
+        out = CliRunner().invoke(main, ["--help"]).output
+        ctx = click.Context(main)
+        for name in _LAZY_COMMANDS:  # load for real, then render again
+            main.get_command(ctx, name)
+        assert out == CliRunner().invoke(main, ["--help"]).output
+    finally:
+        main.commands.clear()
+        main.commands.update(saved)
