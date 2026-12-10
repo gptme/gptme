@@ -873,3 +873,88 @@ def test_failed_cd_classifies_paths_against_every_possible_repo(tmp_path: Path) 
         autostash=lambda p, subcommand: False,
     )
     assert found
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sudo -u git git reset --hard",
+        "sudo --user=git git reset --hard",
+        "sudo -ugit git clean -f",
+        "doas -u git git stash",
+    ],
+)
+def test_wrapper_option_value_named_git_is_not_the_command(command):
+    # The wrapper's option value is `git`; the wrapped command is the next one.
+    assert detect(command, SHARED) is not None
+
+
+def test_wrapper_chdir_value_ending_in_git_is_followed():
+    assert detect("env -C /repo/shared/git git clean -f", OTHER) is not None
+    assert detect("env -C /repo/shared git clean -f", OTHER) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "env -u GIT_DIR git reset --hard",
+        "env --unset=GIT_DIR git reset --hard",
+        "env -uGIT_DIR git reset --hard",
+        "env -i git reset --hard",
+        "env -iu GIT_DIR git reset --hard",
+        "env --ignore-environment git reset --hard",
+        "env - git reset --hard",
+        "unset GIT_DIR; git reset --hard",
+        "unset -v GIT_DIR && git reset --hard",
+        "export -n GIT_DIR; git reset --hard",
+    ],
+)
+def test_removed_repo_variables_no_longer_select_the_repository(command):
+    # Inherited GIT_DIR points at an unmarked repo, but the command drops it,
+    # so git runs on the shared checkout it was started in.
+    found = git.detect(
+        command,
+        SHARED,
+        env={"GIT_DIR": f"{OTHER}/.git"},
+        shared_checkout=lambda p: SHARED in (p, *p.parents),
+        stash_stack_shared=lambda p: False,
+        autostash=lambda p, sub: False,
+        broad_staging=lambda p: False,
+    )
+    assert found, command
+
+
+def test_inherited_repo_variable_still_applies_when_not_removed():
+    found = git.detect(
+        "env -u PAGER git reset --hard",
+        SHARED,
+        env={"GIT_DIR": f"{OTHER}/.git"},
+        shared_checkout=lambda p: SHARED in (p, *p.parents),
+        stash_stack_shared=lambda p: False,
+        autostash=lambda p, sub: False,
+        broad_staging=lambda p: False,
+    )
+    assert found is None
+    # Removed in a subshell only: the outer command keeps the variable.
+    found = git.detect(
+        "(unset GIT_DIR); git reset --hard",
+        SHARED,
+        env={"GIT_DIR": f"{OTHER}/.git"},
+        shared_checkout=lambda p: SHARED in (p, *p.parents),
+        stash_stack_shared=lambda p: False,
+        autostash=lambda p, sub: False,
+        broad_staging=lambda p: False,
+    )
+    assert found is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git commit -m '--pathspec-from-file support' -- owned.py",
+        "git commit -m 'add --pathspec-from-file=x' owned.py",
+        "git add -- --pathspec-from-file",
+    ],
+)
+def test_pathspec_from_file_text_outside_options_is_not_broad(command):
+    assert detect(command, OTHER, broad_staging=True) is None

@@ -38,9 +38,20 @@ UNKNOWN_DIR = Path("<unresolvable>")
 _WHOLE_TREE = {".", "./", ":/", ":", "*"}
 # Leading words that run the rest of the command as a program, and shell
 # keywords that can precede a command (`if true; then git ...; fi`).
-_WRAPPERS = frozenset(WRAPPERS) | {"chrt", "taskset"}
+# name -> (options that take an argument, positionals before the command).
+_WRAPPERS: dict[str, tuple[frozenset[str], int]] = {
+    **WRAPPERS,
+    "chrt": (
+        frozenset(
+            {"-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline"}
+        ),
+        1,
+    ),
+    "taskset": (frozenset(), 1),
+}
 # Wrapper options that change the directory the wrapped command runs in.
 _CHDIR_OPTS = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}
+_ENV_UNSET_OPTS = ("-u", "--unset")
 _ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 _KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{"}
 
@@ -215,36 +226,51 @@ def _split_commands(tokens: list[str]) -> list[tuple[str, list[str], str]]:
     return items
 
 
-def _wrapper_chdirs(words: list[str]) -> list[str]:
-    """Directories that ``env -C`` / ``sudo -D`` in *words* change into."""
-    chdirs: list[str] = []
-    options: tuple[str, ...] = ()
-    for i, word in enumerate(words):
-        name = os.path.basename(word)
-        if name in _WRAPPERS:
-            options = _CHDIR_OPTS.get(name, ())
-            continue
-        for option in options:
-            if word == option:
-                chdirs += words[i + 1 : i + 2]
-            elif option.startswith("--") and word.startswith(option + "="):
-                chdirs.append(word.split("=", 1)[1])
-            elif not option.startswith("--") and word.startswith(option):
-                chdirs.append(word[len(option) :])
-    return chdirs
+def _wrapper_option(
+    opt: str, args: list[str], i: int, with_arg: frozenset[str]
+) -> tuple[str, str | None, int, bool]:
+    """Parse one wrapper option at ``args[i - 1]``.
+
+    Returns ``(option name, its argument or None, next index, whether a short
+    option cluster contained env's ``-i``)``.
+    """
+    if opt.startswith("--"):
+        name, eq, attached = opt.partition("=")
+        if eq:
+            return name, attached, i, False
+        if name in with_arg and i < len(args):
+            return name, args[i], i + 1, False
+        return name, None, i, False
+    ignore_env = False
+    for k, ch in enumerate(opt[1:], start=2):
+        if ch == "i":
+            ignore_env = True
+        flag = "-" + ch
+        if flag in with_arg:
+            if opt[k:]:
+                return flag, opt[k:], i, ignore_env
+            if i < len(args):
+                return flag, args[i], i + 1, ignore_env
+            return flag, None, i, ignore_env
+    return opt, None, i, ignore_env
 
 
-def _strip_wrappers(argv: list[str]) -> tuple[list[str], dict[str, str], list[str]]:
+def _strip_wrappers(
+    argv: list[str],
+) -> tuple[list[str], dict[str, str], list[str], set[str], bool]:
     """The command without leading assignments, keywords and wrappers.
 
     Also returns the ``NAME=value`` assignments passed over (``GIT_DIR=...
-    git``, ``env GIT_DIR=... git``) and the directories wrappers change into.
-    A wrapper's own options and arguments (``timeout 10``, ``nice -n 5``) end
-    where the wrapped command starts, so after a wrapper this jumps to the next
-    ``git`` word.
+    git``, ``env GIT_DIR=... git``), the directories wrappers change into,
+    the variables ``env -u`` removes and whether ``env -i`` / ``env -``
+    cleared the inherited environment. Wrapper options are parsed with their
+    arity, so an option value named ``git`` (``sudo -u git git ...``) is not
+    mistaken for the wrapped command.
     """
     env: dict[str, str] = {}
     chdirs: list[str] = []
+    unset: set[str] = set()
+    clear = False
     i = 0
     while i < len(argv):
         word = argv[i]
@@ -252,28 +278,60 @@ def _strip_wrappers(argv: list[str]) -> tuple[list[str], dict[str, str], list[st
         if assignment:
             env[assignment.group(1)] = assignment.group(2)
             i += 1
-        elif word in _KEYWORDS:
+            continue
+        if word in _KEYWORDS:
             i += 1
-        elif os.path.basename(word) in _WRAPPERS:
-            rest = argv[i + 1 :]
+            continue
+        head = os.path.basename(word)
+        if head not in _WRAPPERS:
+            break
+        with_arg, positionals = _WRAPPERS[head]
+        chdir_opts = _CHDIR_OPTS.get(head, ())
+        i += 1
+        while i < len(argv) and argv[i].startswith("-"):
+            opt = argv[i]
+            i += 1
+            if opt == "--":
+                break
+            is_env = head == "env"
+            if opt == "-":
+                if not is_env:
+                    i -= 1
+                    break
+                env.clear()
+                unset.clear()
+                clear = True
+                continue
+            name, value, i, cluster_i = _wrapper_option(opt, argv, i, with_arg)
+            if is_env and (
+                cluster_i
+                or (len(name) >= 10 and "--ignore-environment".startswith(name))
+            ):
+                env.clear()
+                unset.clear()
+                clear = True
+            if value is None:
+                continue
+            if name in chdir_opts:
+                chdirs.append(value)
+            elif is_env and name in _ENV_UNSET_OPTS:
+                env.pop(value, None)
+                unset.add(value)
+        for _ in range(positionals):
+            if i < len(argv):
+                i += 1
+        if i < len(argv) and os.path.basename(argv[i]) != "git":
+            # An option the arity table doesn't know may have swallowed or
+            # left a word; fall back to the next `git` word, if any.
+            rest = argv[i:]
             git_at = next(
                 (k for k, tok in enumerate(rest) if os.path.basename(tok) == "git"),
                 None,
             )
-            if git_at is None:
-                i += 1
-                while i < len(argv) and argv[i].startswith("-"):
-                    i += 1
-            else:
-                chdirs += _wrapper_chdirs(argv[i : i + 1 + git_at])
-                for tok in rest[:git_at]:
-                    assignment = _ASSIGNMENT_RE.match(tok)
-                    if assignment:
-                        env[assignment.group(1)] = assignment.group(2)
-                i += 1 + git_at
-        else:
-            break
-    return argv[i:], env, chdirs
+            if git_at is not None and not _ASSIGNMENT_RE.match(argv[i]):
+                if os.path.basename(argv[i]) not in _WRAPPERS:
+                    i += git_at
+    return argv[i:], env, chdirs, unset, clear
 
 
 def _unresolvable(text: str) -> bool:
@@ -439,6 +497,16 @@ _AUTOSTASH_CONFIG_RE = re.compile(
 )
 
 
+def _option_words(args: list[str]) -> list[str]:
+    """Arguments before ``--``."""
+    return args[: args.index("--")] if "--" in args else args
+
+
+def _is_pathspec_from_file(arg: str) -> bool:
+    name = arg.split("=", 1)[0]
+    return len(name) >= len("--pathspec-fr") and "--pathspec-from-file".startswith(name)
+
+
 def _classify(
     sub: str | None,
     args: list[str],
@@ -446,8 +514,9 @@ def _classify(
     base: Path | None = None,
 ) -> tuple[str | None, bool]:
     """``(shared-checkout rule it breaks, whether it writes the stash stack)``."""
-    # Git accepts unambiguous prefixes of long options.
-    if any(arg.startswith("--pathspec-fr") for arg in args):
+    # Git accepts unambiguous prefixes of long options. Only option words
+    # count: a message or a path after `--` that merely mentions it doesn't.
+    if any(_is_pathspec_from_file(arg) for arg in _option_words(args)):
         if sub in ("add", "commit"):
             rule = _BROAD_STAGING_ADD if sub == "add" else _BROAD_STAGING_COMMIT
             return rule, False
@@ -658,12 +727,20 @@ def detect(
             if scopes:
                 dirs, fallback, exported = scopes.pop()
             continue
-        argv, env, chdirs = _strip_wrappers(argv)
+        argv, env, chdirs, unset, clear = _strip_wrappers(argv)
         if argv and argv[0] == "export":
+            remove = "-n" in argv[1:]
             for word in argv[1:]:
                 assignment = _ASSIGNMENT_RE.match(word)
-                if assignment:
+                if remove:
+                    exported.pop(assignment.group(1) if assignment else word, None)
+                elif assignment:
                     exported[assignment.group(1)] = assignment.group(2)
+            argv = []
+        elif argv and argv[0] == "unset":
+            for word in argv[1:]:
+                if not word.startswith("-"):
+                    exported.pop(word, None)
             argv = []
         if argv:
             word = argv[0]
@@ -686,8 +763,13 @@ def detect(
                 for chdir in chdirs:
                     here = [_resolve(chdir, d) for d in here]
                     seen.update(d for d in here if d != UNKNOWN_DIR)
+                inherited = (
+                    {}
+                    if clear
+                    else {k: v for k, v in exported.items() if k not in unset}
+                )
                 targets, sub, args, configs = _git_invocation(
-                    argv, here, {**exported, **env}, seen
+                    argv, here, {**inherited, **env}, seen
                 )
                 base = next((t for t in targets if t != UNKNOWN_DIR), None)
                 if sub == "init" and len(targets) == 1 and base is not None:
