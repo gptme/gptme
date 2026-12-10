@@ -120,6 +120,9 @@ jobs:
     timeout-minutes: 75
     env:
       RELEASE: false
+      # Use Python 3.12's PEP 669 sys.monitoring core instead of CTracer (~2.3x
+      # faster coverage collection on the 33k-test suite).
+      COVERAGE_CORE: sysmon
       # Explicitly unset API keys to test without them
       OPENAI_API_KEY: ''
       ANTHROPIC_API_KEY: ''

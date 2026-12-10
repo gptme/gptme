@@ -64,7 +64,7 @@ PYTEST_WORKERS ?= auto
 test: ## Run fast tests
 	@# if SLOW is not set, pass `-m "not slow"` to skip slow tests
 	uv run pytest ${SRCDIRS} -v --log-level INFO --durations=5 \
-		$(if $(NO_COVERAGE),,--cov=gptme --cov-report=xml --cov-report=term-missing --cov-report=html) --junitxml=junit.xml \
+		$(if $(NO_COVERAGE),,--cov=gptme --cov-report=xml --cov-report=term-missing $(if $(CI),,--cov-report=html)) --junitxml=junit.xml \
 		-n $(PYTEST_WORKERS) \
 		-m "$(if $(SLOW),$(if $(EVAL),not perf,not eval and not perf),not slow and not eval and not perf)" \
 		--timeout 60 --retries 2 --retry-delay 5 \

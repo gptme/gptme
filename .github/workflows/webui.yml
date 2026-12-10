@@ -134,6 +134,8 @@ jobs:
     needs: build
     steps:
     - uses: actions/checkout@v7
+      with:
+        fetch-depth: 2
 
     - name: Use Node.js 20
       uses: actions/setup-node@v7
@@ -199,12 +201,40 @@ jobs:
         kill "$(cat /tmp/gptme-server-dev.pid)" 2>/dev/null || true
         rm -f /tmp/gptme-server-dev.pid
 
+    - name: Check whether stable PyPI pass should run
+      id: stable-gate
+      working-directory: .
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        BEFORE_SHA: ${{ github.event.before }}
+        HEAD_SHA: ${{ github.sha }}
+      run: |
+        # Always run the PyPI stable pass on webui PRs (which are already
+        # path-filtered to webui/**). On master pushes, only run it when
+        # webui/** changed so Python-only merges do not pay ~6.5 min testing
+        # an unchanged webui against an unchanged PyPI package.
+        if [ "$EVENT_NAME" != "push" ]; then
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if [ -z "$BEFORE_SHA" ] || [[ "$BEFORE_SHA" =~ ^0+$ ]] || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if git diff --name-only "$BEFORE_SHA" "$HEAD_SHA" -- webui/ .github/workflows/webui.yml | grep -q .; then
+          echo "run=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "run=false" >> "$GITHUB_OUTPUT"
+          echo "Skipping informational PyPI stable pass: no webui/** changes in push"
+        fi
+
     # ── stable pass (latest PyPI release) ────────────────────────────────────
     # Informational only (see "Require both passes to succeed" below). Runs
     # after the gating dev pass, and every step is continue-on-error with a
     # step timeout so a hang cannot cancel the job after the gate has run.
     - name: Install stable gptme (PyPI)
       id: install-stable
+      if: steps.stable-gate.outputs.run == 'true'
       continue-on-error: true
       timeout-minutes: 5
       working-directory: .

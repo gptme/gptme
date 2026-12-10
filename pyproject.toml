@@ -458,12 +458,16 @@ asyncio_default_fixture_loop_scope = "function"
 # timeout and keeps the retry delay outside the armed window, while still
 # catching a hanging test body.
 timeout_func_only = true
+# Reclaim each passing test's tmp_path immediately on teardown instead of
+# keeping all 33k+ test temp dirs until session end.
+tmp_path_retention_count = 1
+tmp_path_retention_policy = "failed"
 
 [tool.coverage.run]
-# Playwright needs greenlet support; explicitly retain native thread tracing too.
-# Selecting only greenlet disables coverage of background worker bodies.
-# https://stackoverflow.com/a/28589618/965332
-concurrency = ["thread", "greenlet"]
+# Retain native thread tracing for background workers while omitting greenlet
+# so Python 3.12+ can use PEP 669 sys.monitoring (COVERAGE_CORE=sysmon), which
+# eliminates >2x CTracer overhead across the 33k-test suite.
+concurrency = ["thread"]
 #branch = true
 
 [tool.coverage.report]
