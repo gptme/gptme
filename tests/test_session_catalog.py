@@ -235,6 +235,25 @@ def _use_provider(monkeypatch, provider):
     )
 
 
+def test_session_catalog_requires_auth_before_scanning(monkeypatch):
+    from gptme.server.app import create_app
+
+    monkeypatch.delenv("GPTME_DISABLE_AUTH", raising=False)
+    monkeypatch.setenv("GPTME_AUTH_TOKEN", "session-catalog-test-token")
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_external_session_provider", lambda: None
+    )
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_external_session_provider_status",
+        lambda: pytest.fail("Unauthorized requests must not inspect provider status"),
+    )
+
+    with create_app().test_client() as client:
+        response = client.get("/api/v2/session-catalog")
+
+    assert response.status_code == 401
+
+
 def test_endpoint_lists_external_sessions_with_provider_status(
     client: FlaskClient, monkeypatch
 ):
