@@ -4,9 +4,10 @@ import { defineConfig, devices } from '@playwright/test';
 
 const port = process.env.PORT || 5701;
 const parsedWorkers = Number.parseInt(process.env.PLAYWRIGHT_WORKERS ?? '', 10);
-// 3 workers on 4-vCPU CI runners cuts the 113-test suite ~3x while leaving
-// headroom for Vite, gptme-server, and timing-sensitive specs.
-const ciWorkers = Number.isFinite(parsedWorkers) && parsedWorkers > 0 ? parsedWorkers : 3;
+// 2 workers on 4-vCPU CI runners cuts the 113-test suite ~2x while leaving
+// full CPU headroom for Vite, gptme-server, and rAF frame-timing specs
+// (3 workers caused 1px peakScrollHeight jitter in turn-stability.spec.ts).
+const ciWorkers = Number.isFinite(parsedWorkers) && parsedWorkers > 0 ? parsedWorkers : 2;
 
 export default defineConfig({
   testDir: './e2e',
