@@ -3,6 +3,7 @@ import { act, render, renderHook, screen, fireEvent, waitFor } from '@testing-li
 import { InlineElicitation } from '@/components/InlineElicitation';
 import { useApi } from '@/contexts/ApiContext';
 import { getClientForServer } from '@/stores/serverClients';
+import { serverRegistry$ } from '@/stores/servers';
 import {
   conversations$,
   initConversation,
@@ -2440,6 +2441,44 @@ describe('useConversation', () => {
     // 2: old rerun re-interrupts leftover auto-confirm tools before the edit steps
     // Late onMessageStart belongs to the edit, so it must not interrupt again.
     expect(interruptGenerationApi).toHaveBeenCalledTimes(2);
+  });
+
+  it('updates implicit ownership when startup switches the primary server', async () => {
+    const previousActiveServer = serverRegistry$.activeServerId.peek();
+    const connected$ = observable(false);
+    let client = primaryClient;
+    mockedUseApi.mockReturnValue({
+      getClient: () => client,
+      isConnected$: connected$,
+    } as any);
+    const fleetClient = makeClient(jest.fn().mockResolvedValue(undefined));
+    fleetClient.getConversation.mockResolvedValue({
+      id: 'startup-chat',
+      name: 'Fleet chat',
+      log: [],
+      logfile: 'startup-chat',
+      branches: {},
+      workspace: '.',
+    });
+    initConversation('startup-chat');
+    serverRegistry$.activeServerId.set('local');
+    const { rerender, unmount } = renderHook(() => useConversation('startup-chat'));
+    try {
+      expect(conversations$.get('startup-chat')!.serverId.get()).toBe('local');
+      act(() => {
+        client = fleetClient;
+        serverRegistry$.activeServerId.set('fleet');
+        connected$.set(true);
+      });
+      rerender();
+      await waitFor(() =>
+        expect(conversations$.get('startup-chat')!.data.name.get()).toBe('Fleet chat')
+      );
+      expect(conversations$.get('startup-chat')!.serverId.get()).toBe('fleet');
+    } finally {
+      unmount();
+      serverRegistry$.activeServerId.set(previousActiveServer);
+    }
   });
 
   it('ignores a previous owner’s delayed load after switching the same ID to another server', async () => {
