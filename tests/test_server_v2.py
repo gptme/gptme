@@ -6779,6 +6779,8 @@ def test_v2_user_settings_returns_providers_and_model(client: FlaskClient, monke
 
 def test_v2_user_settings_no_providers_no_model(client: FlaskClient, monkeypatch):
     """GET /api/v2/user/settings with no config returns empty lists and null model."""
+    monkeypatch.delenv("LLM_PROXY_URL", raising=False)
+    monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
     monkeypatch.setattr(
         "gptme.server.api_v2.list_available_providers",
         lambda: [],
