@@ -864,7 +864,7 @@ helping the assistant understand context across conversation boundaries.</p>
 </dd>
 </dl>
 <p>Example output (interactive=True, model=’claude-sonnet-5-5’):</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261204+7478ef8cf, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261204+ed885d3f5, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
 You are designed to help users with programming tasks, such as writing code, debugging, and learning new concepts.
 You can run code, execute terminal commands, and access the filesystem on the local machine.
 You will help the user with writing code, either from scratch or in existing projects.
@@ -904,7 +904,7 @@ Do not end with an offer to elaborate ("I can give you a patch if you want") or 
 Ask a clarifying question only when the request is genuinely ambiguous and you cannot proceed without the answer.
 </pre></div>
 </div>
-<p>Tokens: 551</p>
+<p>Tokens: 552</p>
 </dd></dl>
 
 <dl class="py function">
@@ -973,7 +973,7 @@ per OpenAI best practices for function calling:
 <p>For text-based formats (markdown/xml), examples are kept even for reasoning models,
 since they serve as documentation in the system prompt rather than few-shot examples.</p>
 </div></blockquote>
-<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x71b2ba31ee80&gt;, tool_format=’markdown’):</p>
+<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7716e071ee80&gt;, tool_format=’markdown’):</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># Tools Overview</span>
 
 <span class="gu">## append</span>
@@ -3104,7 +3104,7 @@ Use the <span class="sb">`view_image`</span> Python function with <span class="s
 The following Python functions are available:
 
 <span class="sb">```txt</span>
-<span class="s">view_image(image_path: Path | str | Image.Image) -&gt; Message: View an image. Large images (&gt;1MB) will be automatically scaled down.</span>
+<span class="s">view_image(image_path: Path | str | PIL.Image.Image) -&gt; Message: View an image. Large images (&gt;1MB) will be automatically scaled down.</span>
 <span class="sb">```</span>
 
 <span class="gu">## watch</span>
@@ -3184,7 +3184,7 @@ state or Python libraries.
 <span class="ge">*End of Tools List.*</span>
 </pre></div>
 </div>
-<p>Tokens: 21645</p>
+<p>Tokens: 21646</p>
 </dd></dl>
 
 <dl class="py function">
