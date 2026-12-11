@@ -425,16 +425,13 @@ def _calculate_llm_cost(
     price_out = (tier_output or 0.0) / 1e6
     cost = (input_tokens or 0) * price_in + (output_tokens or 0) * price_out
 
-    # Keep the existing provider defaults when no explicit model rate is known.
-    price_cache_read = 0.0
+    # Default to half-price reads for priced models, including custom providers.
+    price_cache_read = 0.5 * price_in
     caching_cost = 0.0
-    if provider == "anthropic":
+    if meta.provider == "anthropic":
         # anthropic charges 1.25x for cache writes + 0.1x for cache reads
         price_cache_read = 0.1 * price_in
         caching_cost = 1.25 * price_in * (cache_creation_tokens or 0)
-    elif provider == "openai":
-        # openai historically charges 0.5x for cache reads
-        price_cache_read = 0.5 * price_in
 
     # Zero is a known free cache read, not an absent catalog/model rate.
     if tier_cache_read is not None:
