@@ -292,6 +292,8 @@ def test_npm_alias_checks_registry_target(spec, warning):
         (S("bash", "-e", "-c", "python -m my_server"), False),
         (S("bash", "--login", "-c", "npx -y pkg@1.2.3"), True),
         (S("bash", "server.sh"), False),
+        (S("bash", "-o", "pipefail", "-c", "npx -y pkg"), True),
+        (S("bash", "-o", "pipefail", "server.sh"), False),
         (S("sh", "-c", "cd /srv && ./server"), False),
         # env
         (S("env", "X=1", "uvx", "pkg"), True),

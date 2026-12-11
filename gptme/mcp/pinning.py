@@ -447,10 +447,11 @@ def _reason(command: str, args: Sequence[str], depth: int = 0) -> str | None:
         while i < len(args) and args[i].startswith(("-", "+")) and args[i] != "-":
             i += 1
         opts = args[:i]
-        if any(re.fullmatch(r"-[a-z]*c[a-z]*", o) for o in opts):
-            if any(not re.fullmatch(r"-[a-np-z]+", o) for o in opts):
-                # -o/+O/--rcfile consume a value, so the script is not args[i].
-                return _WRAPPED if _mentions_launcher(" ".join(args[i:])) else None
+        if any(not re.fullmatch(r"-[a-np-z]+", o) for o in opts):
+            # -o/+O/--rcfile consume a value, so the option scan cannot tell
+            # where a later -c or the script is: don't guess.
+            return _WRAPPED if _mentions_launcher(" ".join(args)) else None
+        if any("c" in o for o in opts):
             return _script_reason(args[i], depth) if i < len(args) else None
     if cmd == "env":
         return _env_reason(args, depth)
