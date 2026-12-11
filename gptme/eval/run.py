@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from concurrent.futures import (
     CancelledError,
     Future,
@@ -140,6 +141,7 @@ def run_evals(
     adversarial: bool = False,
     no_lessons: bool = False,
     system_prompt: str | None = None,
+    on_result: Callable[[dict[ModelConfig, list[EvalResult]]], None] | None = None,
 ) -> dict[ModelConfig, list[EvalResult]]:
     """
     Run evals for a list of tests.
@@ -157,6 +159,9 @@ def run_evals(
         system_prompt: Base system prompt for gptme agents (e.g.
             "full-noexamples"); None keeps the default "full". Ignored by
             Claude Code agents, which own their system prompt.
+        on_result: Optional callback invoked with all results completed so far
+            after each eval finishes (and once more on interrupt). Lets callers
+            persist results incrementally instead of only after the whole run.
     """
     # For coverage to work with multiprocessing
     # https://pytest-cov.readthedocs.io/en/latest/subprocess-support.html
@@ -187,9 +192,21 @@ def run_evals(
             len(pass_rate_data.get("lookup", {})),
         )
     model_results: dict[ModelConfig, dict[str, EvalResult]] = defaultdict(dict)
+
+    def _snapshot_results() -> dict[ModelConfig, list[EvalResult]]:
+        eval_order = {test["name"]: i for i, test in enumerate(evals)}
+        return {
+            config: sorted(
+                results.values(),
+                key=lambda result: eval_order.get(result.name, len(eval_order)),
+            )
+            for config, results in sorted(model_results.items(), key=str)
+        }
+
     parallel = min(n_runs, parallel)
     with ProcessPoolExecutor(parallel) as executor:
         futures = []
+        completed: set[Future] = set()
         future_to_model_test: dict[Future, tuple[ModelConfig, EvalSpec, Agent]] = {}
         for config in model_configs:
             for test in evals:
@@ -287,6 +304,8 @@ def run_evals(
                     workspace_dir=agent.workspace_dir,
                 )
             model_results[config][test_name] = result
+            if on_result is not None:
+                on_result(_snapshot_results())
 
         # Worst-case batch runtime, with buffer for executor overhead.
         # `execute()` already owns per-eval process termination; this is a
@@ -294,7 +313,6 @@ def run_evals(
         # eval runner can still synthesize results for every model×eval pair.
         # `n_runs` accounts for all model×eval combinations, not just evals.
         max_timeout = timeout * n_runs / parallel + 10
-        completed = set()
         try:
             for future in tqdm(
                 as_completed(futures, timeout=max_timeout),
@@ -317,21 +335,29 @@ def run_evals(
                 if future not in completed:
                     future.cancel()
                     _handle_future(future)
+        except KeyboardInterrupt:
+            logger.warning(
+                "Eval run interrupted; persisting completed results before exit..."
+            )
+            for future in futures:
+                if future not in completed:
+                    future.cancel()
+            # Avoid waiting on still-running evals during shutdown. Terminate
+            # their process groups now so the process can exit promptly.
+            executor.shutdown(wait=False, cancel_futures=True)
+            for process in multiprocessing.active_children():
+                process.terminate()
+                process.join(timeout=1)
+            if on_result is not None:
+                on_result(_snapshot_results())
+            raise
 
     # Ensure all processes are terminated
     for process in multiprocessing.active_children():
         process.terminate()
         process.join()
 
-    model_results_final: dict[ModelConfig, list[EvalResult]] = defaultdict(list)
-    for config in sorted(model_results, key=str):
-        # sort results by test order
-        model_results_final[config] = sorted(
-            model_results[config].values(),
-            key=lambda result: [test["name"] for test in evals].index(result.name),
-        )
-
-    return model_results_final
+    return _snapshot_results()
 
 
 # TODO: rewrite to run in Docker? Would help with capturing output + process management.

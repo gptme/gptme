@@ -843,18 +843,47 @@ def main(
 
     if not json_output:
         print("=== Running evals ===")
-    with _multiprocessing_logging():
-        model_results = run_evals(
-            evals_to_run,
-            model_configs,
-            timeout,
-            parallel,
-            use_docker,
-            include_user_context=user_context,
-            adversarial=adversarial,
-            no_lessons=no_lessons,
-            system_prompt=system_prompt,
+
+    # Give the whole run one results directory so incremental and final writes
+    # land together instead of creating a new timestamped directory per write.
+    run_results_dir = _new_results_dir()
+
+    def _persist_partial_results(
+        partial_results: dict[ModelConfig, list[EvalResult]],
+    ) -> None:
+        json_data = (
+            results_to_json(partial_results, commit_hash=_get_commit_hash())
+            if json_output
+            else None
         )
+        write_results(
+            partial_results,
+            write_json=json_output,
+            json_data=json_data,
+            results_dir=run_results_dir,
+            announce=False,
+        )
+
+    try:
+        with _multiprocessing_logging():
+            model_results = run_evals(
+                evals_to_run,
+                model_configs,
+                timeout,
+                parallel,
+                use_docker,
+                include_user_context=user_context,
+                adversarial=adversarial,
+                no_lessons=no_lessons,
+                system_prompt=system_prompt,
+                on_result=_persist_partial_results,
+            )
+    except KeyboardInterrupt:
+        logger.warning(
+            "Interrupted; completed eval results were saved to %s",
+            run_results_dir,
+        )
+        sys.exit(130)
     if not json_output:
         print("=== Finished ===")
 
@@ -871,7 +900,12 @@ def main(
         print_model_results_table(model_results)
 
     # Write results to CSV (and JSON if flag set)
-    write_results(model_results, write_json=json_output, json_data=json_data)
+    write_results(
+        model_results,
+        write_json=json_output,
+        json_data=json_data,
+        results_dir=run_results_dir,
+    )
 
     sys.exit(0)
 
@@ -1117,18 +1151,29 @@ def _get_commit_hash() -> str:
         return "unknown"
 
 
-def write_results(
-    model_results: dict[ModelConfig, list[EvalResult]],
-    write_json: bool = False,
-    json_data: dict | None = None,
-):
+def _new_results_dir() -> Path:
+    """Return the timestamped results directory for one eval run."""
     timestamp = datetime.now(tz=timezone.utc).strftime("%Y%m%d_%H%M%SZ")
-    commit_hash = _get_commit_hash()
     eval_results_dir = Path(
         os.environ.get("EVAL_RESULTS_DIR", project_dir / "eval_results")
     )
     results_dir = eval_results_dir / timestamp
     results_dir.mkdir(parents=True, exist_ok=True)
+    return results_dir
+
+
+def write_results(
+    model_results: dict[ModelConfig, list[EvalResult]],
+    write_json: bool = False,
+    json_data: dict | None = None,
+    results_dir: Path | None = None,
+    announce: bool = True,
+):
+    commit_hash = _get_commit_hash()
+    if results_dir is None:
+        results_dir = _new_results_dir()
+    else:
+        results_dir.mkdir(parents=True, exist_ok=True)
 
     csv_filename = results_dir / "eval_results.csv"
 
@@ -1222,7 +1267,12 @@ def write_results(
         json_filename = results_dir / "eval_results.json"
         with open(json_filename, "w") as f:
             json.dump(json_data, f, indent=2)
-        print(f"\nJSON results saved to {json_filename.resolve()}", file=_status_file)
+        if announce:
+            print(
+                f"\nJSON results saved to {json_filename.resolve()}",
+                file=_status_file,
+            )
 
-    print(f"\nResults saved to {csv_filename.resolve()}", file=_status_file)
-    print(f"Output files saved in {results_dir.resolve()}", file=_status_file)
+    if announce:
+        print(f"\nResults saved to {csv_filename.resolve()}", file=_status_file)
+        print(f"Output files saved in {results_dir.resolve()}", file=_status_file)

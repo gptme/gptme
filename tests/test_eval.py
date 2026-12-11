@@ -1171,6 +1171,108 @@ def test_run_evals_top_level_timeout_cancels_pending_futures(tmp_path):
     assert model_results[1].gen_stderr == "Process-level CancelledError"
 
 
+@pytest.mark.parametrize("json_output", [False, True])
+def test_eval_cli_persists_completed_results_when_interrupted(
+    tmp_path, monkeypatch, json_output
+):
+    """Ctrl-C must leave persisted results for evals that already finished."""
+    from gptme.eval.main import read_results_from_csv
+
+    monkeypatch.setenv("EVAL_RESULTS_DIR", str(tmp_path))
+
+    class FakeFuture:
+        def __init__(self, result: EvalResult):
+            self._result = result
+            self.cancelled = False
+
+        def cancel(self):
+            self.cancelled = True
+            return True
+
+        def result(self, timeout=None):
+            if self.cancelled:
+                raise CancelledError
+            return self._result
+
+    class InterruptingExecutor:
+        def __init__(self, max_workers):
+            self.max_workers = max_workers
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def shutdown(self, wait=True, *, cancel_futures=False):
+            return None
+
+        def submit(self, fn, test, agent, timeout, parallel, use_docker, **kwargs):
+            result = EvalResult(
+                name=test["name"],
+                status="success",
+                results=[CaseResult(name="ok", passed=True, duration=0.0)],
+                timings={"gen": 0.0, "run": 0.0, "eval": 0.0},
+                gen_stdout="",
+                gen_stderr="",
+                run_stdout="",
+                run_stderr="",
+                log_dir=agent.log_dir,
+                workspace_dir=agent.workspace_dir,
+            )
+            return FakeFuture(result)
+
+    agent_counter = {"value": 0}
+
+    def fake_agent(*args, **kwargs):
+        agent_counter["value"] += 1
+        idx = agent_counter["value"]
+        log_dir = tmp_path / f"log-{idx}"
+        workspace_dir = tmp_path / f"workspace-{idx}"
+        log_dir.mkdir()
+        workspace_dir.mkdir()
+        return SimpleNamespace(log_dir=log_dir, workspace_dir=workspace_dir)
+
+    def fake_as_completed(futures, timeout):
+        yield futures[0]
+        raise KeyboardInterrupt
+
+    args = ["hello", "hello-patch", "--model", "fake/model@tool"]
+    if json_output:
+        args.append("--json")
+
+    with (
+        patch("gptme.eval.run.ProcessPoolExecutor", InterruptingExecutor),
+        patch("gptme.eval.run.as_completed", side_effect=fake_as_completed),
+        patch("gptme.eval.run.tqdm", side_effect=lambda iterable, **kwargs: iterable),
+        patch("gptme.eval.run.GPTMe", side_effect=fake_agent),
+        patch("gptme.eval.run.is_claude_code_model", return_value=False),
+        patch("gptme.eval.run.load_pass_rate_data", return_value=None),
+        patch(
+            "gptme.eval.run.apply_gate",
+            side_effect=lambda model, eval_name, no_lessons, data: (
+                no_lessons,
+                "default",
+            ),
+        ),
+        patch("gptme.eval.run.multiprocessing.active_children", return_value=[]),
+    ):
+        try:
+            CliRunner().invoke(main, args)
+        except KeyboardInterrupt:
+            pass
+
+    csv_files = list(tmp_path.rglob("eval_results.csv"))
+    assert len(csv_files) == 1, "interrupted eval run wrote no completed results"
+    restored = read_results_from_csv(str(csv_files[0]))
+    assert [result.name for results in restored.values() for result in results] == [
+        "hello"
+    ]
+
+    json_files = list(tmp_path.rglob("eval_results.json"))
+    assert len(json_files) == (1 if json_output else 0)
+
+
 def test_write_results_includes_token_columns(tmp_path):
     """write_results stores token metrics in CSV; read_results_from_csv restores them."""
     from gptme.eval.main import read_results_from_csv, write_results
