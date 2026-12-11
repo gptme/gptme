@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import errno
-import importlib
+import json
 import logging
 import os
 import re
@@ -11,13 +11,15 @@ import stat
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
-    from pathlib import Path
 
-from .policy import POLICY_FILENAME, IndexPolicy
+    from .policy import IndexPolicy
+
+from .. import _trusted_cache_base as _trusted_cache_base
 from .roots import MemoryRoot, default_write_root, resolve_roots
 from .schema import (
     TYPE_ORDER,
@@ -25,6 +27,7 @@ from .schema import (
     MemoryFrontmatterError,
     MemoryParseError,
     entry_from_text,
+    has_keywords_in_frontmatter,
     is_index_file,
     parse_entry,
     slugify,
@@ -37,6 +40,202 @@ INDEX_HEADER = "# Persistent Memory"
 # Claude Code loads only the first 200 lines of MEMORY.md into a new session.
 CC_INDEX_LINE_LIMIT = 200
 LOCK_FILENAME = ".memory.lock"
+
+# ---------------------------------------------------------------------------
+# Metadata disk cache for MemoryStore (same security model as lessons/index.py)
+# ---------------------------------------------------------------------------
+# Entries are keyed by absolute path and validated by (mtime_ns, size, dev, ino).
+# Bodies are intentionally omitted so cache load stays tiny (<1 ms for ~250 files);
+# callers that need bodies read only the files they actually use.
+# GPTME_MEMORY_CACHE=0 disables the disk cache.
+_MEMORY_CACHE_FORMAT = 1
+_MEMORY_META_CACHE: dict[
+    str, tuple[int, int, int, int, dict[str, Any] | None, str | None]
+] = {}
+_memory_cache_loaded = False
+_memory_cache_dirty = False
+
+
+def _memory_cache_path() -> Path | None:
+    if os.environ.get("GPTME_MEMORY_CACHE", "1").lower() in ("0", "false", "no", "off"):
+        return None
+    return Path(_trusted_cache_base) / "gptme" / "memory-cache.json"
+
+
+def _memory_cache_key() -> list[Any]:
+    from . import schema
+
+    stamps: list[list[int] | None] = []
+    for module_file in (__file__, schema.__file__):
+        try:
+            st = os.stat(module_file)
+            stamps.append([st.st_mtime_ns, st.st_size])
+        except (OSError, TypeError):
+            stamps.append(None)
+    return [_MEMORY_CACHE_FORMAT, *stamps]
+
+
+def _encode_json_value(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, list):
+        return [_encode_json_value(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _encode_json_value(v) for k, v in value.items()}
+    import datetime
+
+    if isinstance(value, datetime.datetime):
+        return {"__gptme_datetime__": value.isoformat()}
+    if isinstance(value, datetime.date):
+        return {"__gptme_date__": value.isoformat()}
+    return str(value)
+
+
+def _decode_json_value(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_decode_json_value(v) for v in value]
+    if isinstance(value, dict):
+        if len(value) == 1:
+            if "__gptme_datetime__" in value and isinstance(
+                value["__gptme_datetime__"], str
+            ):
+                import datetime
+
+                return datetime.datetime.fromisoformat(value["__gptme_datetime__"])
+            if "__gptme_date__" in value and isinstance(value["__gptme_date__"], str):
+                import datetime
+
+                return datetime.date.fromisoformat(value["__gptme_date__"])
+        return {k: _decode_json_value(v) for k, v in value.items()}
+    return value
+
+
+def _entry_to_meta_dict(entry: MemoryEntry) -> dict[str, Any]:
+    return {
+        "name": entry.name,
+        "description": entry.description,
+        "type": entry.type,
+        "title": entry.title,
+        "status": entry.status,
+        "supersedes": list(entry.supersedes),
+        "superseded_by": entry.superseded_by,
+        "provenance": _encode_json_value(entry.provenance),
+        "confidence": entry.confidence,
+        "keywords": list(entry.keywords),
+        "recheck": entry.recheck,
+        "metadata": _encode_json_value(entry.metadata),
+    }
+
+
+def _meta_dict_to_entry(
+    data: dict[str, Any], *, path: Path, scope: str | None
+) -> MemoryEntry:
+    return MemoryEntry(
+        name=data["name"],
+        description=data.get("description", ""),
+        type=data.get("type", "general"),
+        body="",
+        title=data.get("title"),
+        status=data.get("status", "living"),
+        supersedes=list(data.get("supersedes", ())),
+        superseded_by=data.get("superseded_by"),
+        provenance=_decode_json_value(data.get("provenance", {})),
+        confidence=data.get("confidence"),
+        keywords=list(data.get("keywords", ())),
+        recheck=data.get("recheck"),
+        metadata=_decode_json_value(data.get("metadata", {})),
+        path=path,
+        scope=scope,
+    )
+
+
+def _load_memory_cache() -> None:
+    global _memory_cache_loaded
+    if _memory_cache_loaded:
+        return
+    _memory_cache_loaded = True
+    path = _memory_cache_path()
+    if path is None:
+        return
+    try:
+        st = os.stat(path)
+        if os.name == "posix" and (
+            st.st_uid != os.getuid() or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        ):
+            logger.debug(
+                "Ignoring memory disk cache not private to this user: %s", path
+            )
+            return
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return
+    except Exception as exc:
+        logger.debug("Ignoring memory disk cache: %s", exc)
+        return
+    if not isinstance(data, dict) or data.get("key") != _memory_cache_key():
+        return
+    entries = data.get("entries")
+    if not isinstance(entries, dict):
+        return
+    for entry_path, record in entries.items():
+        try:
+            if not os.path.isabs(entry_path) or entry_path in _MEMORY_META_CACHE:
+                continue
+            mtime_ns, size, dev, ino, meta, err = record
+            _MEMORY_META_CACHE[entry_path] = (mtime_ns, size, dev, ino, meta, err)
+        except Exception:
+            continue
+
+
+def _save_memory_cache() -> None:
+    global _memory_cache_dirty
+    path = _memory_cache_path()
+    if not _memory_cache_dirty or path is None:
+        return
+    entries = {
+        k: [mtime_ns, size, dev, ino, meta, err]
+        for k, (mtime_ns, size, dev, ino, meta, err) in _MEMORY_META_CACHE.items()
+        if os.path.isabs(k)
+    }
+    tmp: Path | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        import tempfile
+
+        fd, tmp_name = tempfile.mkstemp(
+            dir=path.parent, prefix=f"{path.name}.", suffix=".tmp"
+        )
+        tmp = Path(tmp_name)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(
+                {"key": _memory_cache_key(), "entries": entries},
+                f,
+                separators=(",", ":"),
+            )
+        os.replace(tmp, path)
+        _memory_cache_dirty = False
+    except Exception as exc:
+        logger.debug("Could not write memory disk cache: %s", exc)
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def clear_memory_cache() -> None:
+    """Clear the in-memory and persisted memory metadata cache."""
+    global _memory_cache_loaded, _memory_cache_dirty
+    _MEMORY_META_CACHE.clear()
+    _memory_cache_loaded = True
+    _memory_cache_dirty = False
+    path = _memory_cache_path()
+    if path is not None:
+        try:
+            path.unlink()
+        except OSError:
+            pass
 
 
 def _preserve_mode(tmp: Path, dest: Path) -> None:
@@ -148,15 +347,26 @@ class AuditIssue:
     detail: str
 
 
-try:
-    _fcntl: Any = importlib.import_module("fcntl")
-except ImportError:  # pragma: no cover - Windows
-    _fcntl = None
+_fcntl_loaded = False
+_fcntl: Any = None
+_msvcrt: Any = None
 
-try:
-    _msvcrt: Any = importlib.import_module("msvcrt")
-except ImportError:  # pragma: no cover - POSIX
-    _msvcrt = None
+
+def _load_lock_backend() -> tuple[Any, Any]:
+    global _fcntl_loaded, _fcntl, _msvcrt
+    if not _fcntl_loaded:
+        import importlib
+
+        try:
+            _fcntl = importlib.import_module("fcntl")
+        except ImportError:  # pragma: no cover - Windows
+            _fcntl = None
+        try:
+            _msvcrt = importlib.import_module("msvcrt")
+        except ImportError:  # pragma: no cover - POSIX
+            _msvcrt = None
+        _fcntl_loaded = True
+    return _fcntl, _msvcrt
 
 
 @contextmanager
@@ -170,24 +380,25 @@ def _locked_root(root_path: Path, *, lock_name: str = LOCK_FILENAME):
     Unix uses ``fcntl.flock``; Windows uses ``msvcrt.locking`` on a 1-byte
     sidecar (same pattern as ``gptme.logmanager.eventlog``).
     """
+    fcntl_mod, msvcrt_mod = _load_lock_backend()
     root_path.mkdir(parents=True, exist_ok=True)
     with open(root_path / lock_name, "a+b") as lock:
-        if _fcntl is not None:
-            _fcntl.flock(lock, _fcntl.LOCK_EX)
-        elif _msvcrt is not None:  # pragma: no cover - Windows
+        if fcntl_mod is not None:
+            fcntl_mod.flock(lock, fcntl_mod.LOCK_EX)
+        elif msvcrt_mod is not None:  # pragma: no cover - Windows
             if lock.seek(0, os.SEEK_END) == 0:
                 lock.write(b"\0")
                 lock.flush()
             lock.seek(0)
-            _msvcrt.locking(lock.fileno(), _msvcrt.LK_LOCK, 1)
+            msvcrt_mod.locking(lock.fileno(), msvcrt_mod.LK_LOCK, 1)
         try:
             yield
         finally:
-            if _fcntl is not None:
-                _fcntl.flock(lock, _fcntl.LOCK_UN)
-            elif _msvcrt is not None:  # pragma: no cover - Windows
+            if fcntl_mod is not None:
+                fcntl_mod.flock(lock, fcntl_mod.LOCK_UN)
+            elif msvcrt_mod is not None:  # pragma: no cover - Windows
                 lock.seek(0)
-                _msvcrt.locking(lock.fileno(), _msvcrt.LK_UNLCK, 1)
+                msvcrt_mod.locking(lock.fileno(), msvcrt_mod.LK_UNLCK, 1)
 
 
 @contextmanager
@@ -218,6 +429,8 @@ def update_index_line(memory_dir: Path, entry: MemoryEntry) -> None:
     intentional: the policy is the authoritative selection list; appending
     unselected pointers would bypass its byte-budget guarantee.
     """
+    from .policy import IndexPolicy
+
     with _locked_root(memory_dir):
         policy = IndexPolicy.read(memory_dir)
         if policy is None:
@@ -376,16 +589,116 @@ class MemoryStore:
         raise KeyError(f"no memory root for scope {scope!r} (available: {available})")
 
     def _entries_from_roots(
-        self, roots: Iterable[MemoryRoot], *, deduplicate: bool = True
+        self,
+        roots: Iterable[MemoryRoot],
+        *,
+        deduplicate: bool = True,
+        include_body: bool = True,
+        keywords_only: bool = False,
     ) -> list[MemoryEntry]:
+        global _memory_cache_dirty
         self.errors = []
         seen: dict[str, MemoryEntry] = {}
-        for r in roots:
-            if not r.path.is_dir():
+        seen_names: set[str] = set()
+        root_list = list(roots)
+        use_cache = not include_body and _memory_cache_path() is not None
+        if use_cache:
+            _load_memory_cache()
+        # Raw-text prefilter is safe when cache is disabled and no cross-root
+        # shadowing can occur (single existing root).
+        existing_roots = [r for r in root_list if r.path.is_dir()]
+        raw_kw_prefilter = (
+            keywords_only and not use_cache and deduplicate and len(existing_roots) == 1
+        )
+        cache_misses = 0
+
+        for r in existing_roots:
+            try:
+                with os.scandir(r.path) as it:
+                    md_entries = sorted(
+                        (
+                            de
+                            for de in it
+                            if de.name.endswith(".md")
+                            and not de.name.upper().startswith("MEMORY")
+                        ),
+                        key=lambda de: de.name,
+                    )
+            except OSError:
                 continue
-            for path in sorted(r.path.glob("*.md")):
-                if is_index_file(path):
+
+            for de in md_entries:
+                path_str = de.path
+                path = Path(path_str)
+                if use_cache:
+                    try:
+                        st = de.stat()
+                    except OSError as e:
+                        self.errors.append((path, str(e)))
+                        continue
+                    sig = (st.st_mtime_ns, st.st_size, st.st_dev, st.st_ino)
+                    cached = _MEMORY_META_CACHE.get(path_str)
+                    if cached is not None and cached[:4] == sig:
+                        meta, err = cached[4], cached[5]
+                        if meta is None:
+                            self.errors.append((path, err or "parse error"))
+                            continue
+                        entry_name = meta["name"]
+                        if deduplicate:
+                            if entry_name in seen_names:
+                                continue
+                            seen_names.add(entry_name)
+                        if keywords_only and not meta.get("keywords"):
+                            continue
+                        entry = _meta_dict_to_entry(meta, path=path, scope=r.scope)
+                        key = entry_name if deduplicate else path_str
+                        seen.setdefault(key, entry)
+                        continue
+
+                    # Cache miss: parse file and store metadata
+                    try:
+                        entry = parse_entry(path, scope=r.scope)
+                    except (MemoryParseError, OSError, UnicodeDecodeError) as e:
+                        self.errors.append((path, str(e)))
+                        if os.path.isabs(path_str):
+                            _MEMORY_META_CACHE[path_str] = (*sig, None, str(e))
+                            _memory_cache_dirty = True
+                            cache_misses += 1
+                        continue
+                    if os.path.isabs(path_str):
+                        _MEMORY_META_CACHE[path_str] = (
+                            *sig,
+                            _entry_to_meta_dict(entry),
+                            None,
+                        )
+                        _memory_cache_dirty = True
+                        cache_misses += 1
+                    if deduplicate:
+                        if entry.name in seen_names:
+                            continue
+                        seen_names.add(entry.name)
+                    if keywords_only and not entry.keywords:
+                        continue
+                    key = entry.name if deduplicate else path_str
+                    seen.setdefault(key, entry)
                     continue
+
+                if raw_kw_prefilter:
+                    try:
+                        text = path.read_text(encoding="utf-8")
+                    except (OSError, UnicodeDecodeError) as e:
+                        self.errors.append((path, str(e)))
+                        continue
+                    if not has_keywords_in_frontmatter(text):
+                        continue
+                    try:
+                        entry = entry_from_text(text, path=path, scope=r.scope)
+                    except MemoryParseError as e:
+                        self.errors.append((path, str(e)))
+                        continue
+                    seen.setdefault(entry.name, entry)
+                    continue
+
                 try:
                     entry = parse_entry(path, scope=r.scope)
                 except (MemoryParseError, OSError, UnicodeDecodeError) as e:
@@ -393,8 +706,11 @@ class MemoryStore:
                     continue
                 # Layered retrieval shadows by name; a physical index must
                 # retain every filename, including entries with duplicate names.
-                key = entry.name if deduplicate else str(path)
+                key = entry.name if deduplicate else path_str
                 seen.setdefault(key, entry)
+
+        if cache_misses:
+            _save_memory_cache()
         return list(seen.values())
 
     def entries(
@@ -403,12 +719,16 @@ class MemoryStore:
         type: str | None = None,
         status: str | None = None,
         scope: str | None = None,
+        include_body: bool = True,
+        keywords_only: bool = False,
     ) -> list[MemoryEntry]:
         if scope is None:
             roots = self.roots
         else:
             roots = [r for r in self.roots if r.scope == scope]
-        out = self._entries_from_roots(roots)
+        out = self._entries_from_roots(
+            roots, include_body=include_body, keywords_only=keywords_only
+        )
         if type is not None:
             out = [e for e in out if e.type == type]
         if status is not None:
@@ -427,9 +747,13 @@ class MemoryStore:
         (``deduplicate=False``).  Legacy roots keep the original deduplication
         behaviour to avoid emitting duplicate lines on upgrade.
         """
+        from .policy import IndexPolicy
+
         root = self.root(scope)
         has_policy = IndexPolicy.read(root.path) is not None
-        return self._entries_from_roots([root], deduplicate=not has_policy)
+        return self._entries_from_roots(
+            [root], deduplicate=not has_policy, include_body=False
+        )
 
     def get(self, name: str, scope: str | None = None) -> MemoryEntry | None:
         wanted = {name, slugify(name)}
@@ -469,6 +793,8 @@ class MemoryStore:
                 f"memory name {name!r} is reserved for memory indexes; "
                 "choose a name that does not start with 'memory'"
             )
+        from .policy import IndexPolicy
+
         root = self.root(scope)
         root.path.mkdir(parents=True, exist_ok=True)
         path = root.path / f"{slug}.md"
@@ -518,6 +844,8 @@ class MemoryStore:
         A root-scoped lock serializes concurrent supersedes so two replacements
         cannot both observe the same living entry and corrupt the links.
         """
+        from .policy import POLICY_FILENAME, IndexPolicy
+
         root = self.root(scope)
         with _locked_root(root.path):
             policy = IndexPolicy.read(root.path)
@@ -764,6 +1092,8 @@ class MemoryStore:
         self, scope: str | None = None, *, budget: int | None = None
     ) -> str:
         """Caller holds the root lock across the entries/policy snapshot."""
+        from .policy import IndexPolicy
+
         root = self.root(scope)
         return self._render_with_policy(
             self.index_entries(scope), IndexPolicy.read(root.path), budget=budget

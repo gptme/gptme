@@ -650,3 +650,179 @@ def test_hooks_run_skips_archived_manifest_stubs_before_the_cap(tmp_path, monkey
     context = _json.loads(result.output)["hookSpecificOutput"]["additionalContext"]
     assert "Skill z-live" in context
     assert "-old" not in context
+
+
+def _fresh_memory_cache(store_mod, monkeypatch, tmp_path):
+    monkeypatch.setattr(store_mod, "_trusted_cache_base", str(tmp_path / "cache"))
+    monkeypatch.setenv("GPTME_MEMORY_CACHE", "1")
+    monkeypatch.setattr(store_mod, "_MEMORY_META_CACHE", {})
+    monkeypatch.setattr(store_mod, "_memory_cache_loaded", False)
+    monkeypatch.setattr(store_mod, "_memory_cache_dirty", False)
+
+
+def test_memory_disk_cache_round_trip_and_invalidation(tmp_path, monkeypatch):
+    """Memory metadata disk cache serves hits without re-parsing and invalidates on edit."""
+    import os
+
+    from gptme.memory import store as store_mod
+    from gptme.memory.match import match_memories
+    from gptme.memory.roots import MemoryRoot
+
+    _fresh_memory_cache(store_mod, monkeypatch, tmp_path)
+    mem_dir = tmp_path / "memory"
+    mem_dir.mkdir()
+    entry_file = mem_dir / "rule.md"
+    entry_file.write_text(
+        "---\nname: rule\ndescription: A rule\nmetadata:\n  type: feedback\n"
+        "keywords:\n  - alpha\n---\nBody one.\n"
+    )
+    (mem_dir / "plain.md").write_text(
+        "---\nname: plain\ndescription: No keywords\nmetadata:\n  type: reference\n---\nPlain.\n"
+    )
+    store = store_mod.MemoryStore([MemoryRoot("project", mem_dir)])
+
+    hits = match_memories(store, "alpha")
+    assert len(hits) == 1 and hits[0].entry.name == "rule"
+    assert hits[0].entry.body == "Body one."
+    cache_path = tmp_path / "cache" / "gptme" / "memory-cache.json"
+    assert cache_path.exists()
+
+    # Fresh process state: must serve metadata from disk cache without calling parse_entry.
+    _fresh_memory_cache(store_mod, monkeypatch, tmp_path)
+    calls: list[Path] = []
+    real_parse = store_mod.parse_entry
+
+    def counting_parse(p, *args, **kwargs):
+        calls.append(p)
+        return real_parse(p, *args, **kwargs)
+
+    monkeypatch.setattr(store_mod, "parse_entry", counting_parse)
+    hits2 = match_memories(store, "alpha")
+    assert len(hits2) == 1 and hits2[0].entry.body == "Body one."
+    assert calls == []
+
+    # Editing the file invalidates the cache entry and returns updated keywords/body.
+    _fresh_memory_cache(store_mod, monkeypatch, tmp_path)
+    entry_file.write_text(
+        "---\nname: rule\ndescription: A rule\nmetadata:\n  type: feedback\n"
+        "keywords:\n  - beta\n---\nBody two.\n"
+    )
+    st = entry_file.stat()
+    os.utime(entry_file, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    assert match_memories(store, "alpha") == []
+    hits3 = match_memories(store, "beta")
+    assert len(hits3) == 1 and hits3[0].entry.body == "Body two."
+
+
+def test_memory_disk_cache_disabled_and_prefilter(tmp_path, monkeypatch):
+    """GPTME_MEMORY_CACHE=0 disables disk cache while raw-text prefilter still matches."""
+    from gptme.memory import store as store_mod
+    from gptme.memory.match import match_memories
+    from gptme.memory.roots import MemoryRoot
+
+    monkeypatch.setenv("GPTME_MEMORY_CACHE", "0")
+    assert store_mod._memory_cache_path() is None
+    mem_dir = tmp_path / "memory"
+    mem_dir.mkdir()
+    (mem_dir / "kw.md").write_text(
+        "---\nname: kw\ndescription: d\nkeywords: [needle]\n---\nFound it.\n"
+    )
+    (mem_dir / "nokw.md").write_text(
+        "---\nname: nokw\ndescription: d\n---\nNo trigger.\n"
+    )
+    store = store_mod.MemoryStore([MemoryRoot("project", mem_dir)])
+    hits = match_memories(store, "find the needle here")
+    assert [h.entry.name for h in hits] == ["kw"]
+    assert hits[0].entry.body == "Found it."
+
+
+def test_fast_util_skips_click_and_yaml_on_warm_cache(tmp_path):
+    """Warm ``gptme-util memory match`` and ``hooks run`` skip click, yaml, and config."""
+    import json
+    import os
+
+    mem_dir = tmp_path / "memory"
+    mem_dir.mkdir()
+    (mem_dir / "rule.md").write_text(
+        "---\nname: rule\ndescription: d\nkeywords: [alpha]\n---\nRule body.\n"
+    )
+    lessons_dir = tmp_path / "lessons"
+    lessons_dir.mkdir()
+    (lessons_dir / "l.md").write_text(
+        "---\nmatch:\n  keywords: [beta]\n---\n# Beta Lesson\nLesson body.\n"
+    )
+    config_dir = tmp_path / "config" / "gptme"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.toml").write_text(f'[lessons]\ndirs = ["{lessons_dir}"]\n')
+
+    env = {
+        **os.environ,
+        "GPTME_MEMORY_DIRS": str(mem_dir),
+        "GPTME_LESSONS_INCLUDE_MEMORIES": "true",
+        "XDG_CACHE_HOME": str(tmp_path / "cache"),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "TMPDIR": str(tmp_path / "tmp"),
+        "GPTME_MEMORY_CACHE": "1",
+        "GPTME_LESSON_CACHE": "1",
+    }
+    (tmp_path / "tmp").mkdir()
+
+    # Warm caches first
+    warm_code = (
+        "import sys; sys.argv=['gptme-util','memory','match','--lessons','alpha beta']; "
+        "from gptme.cli._fast_util import main; main()"
+    )
+    warm = subprocess.run(
+        [sys.executable, "-c", warm_code],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Rule body." in warm.stdout and "Lesson body." in warm.stdout
+
+    # Now verify warm memory match imports neither click, yaml, gptme.config, nor gptme.cli.util
+    check_match = (
+        "import sys; sys.argv=['gptme-util','memory','match','--lessons','--format','json','alpha']; "
+        "from gptme.cli._fast_util import main; main(); "
+        "bad = [m for m in ('click', 'yaml', 'gptme.config', 'gptme.cli.util') if m in sys.modules]; "
+        "assert not bad, f'unexpected imports: {bad}'"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", check_match],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(out.stdout)
+    assert [h["name"] for h in payload["hits"]] == ["rule"]
+
+    # Verify warm hooks run also skips click, yaml, gptme.config, and gptme.cli.util
+    hook_payload = json.dumps(
+        {
+            "hook_event_name": "PreToolUse",
+            "session_id": "fast-util-test",
+            "tool_name": "Bash",
+            "tool_input": {"command": "echo alpha"},
+        }
+    )
+    check_hook = (
+        "import sys; sys.argv=['gptme-util','hooks','run']; "
+        "from gptme.cli._fast_util import main; main(); "
+        "bad = [m for m in ('click', 'yaml', 'gptme.config', 'gptme.cli.util') if m in sys.modules]; "
+        "assert not bad, f'unexpected imports: {bad}'"
+    )
+    out_hook = subprocess.run(
+        [sys.executable, "-c", check_hook],
+        cwd=tmp_path,
+        input=hook_payload,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    hook_resp = json.loads(out_hook.stdout)
+    assert "Rule body." in hook_resp["hookSpecificOutput"]["additionalContext"]

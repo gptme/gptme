@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import sys
-import tempfile
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -37,39 +35,66 @@ class MemoryMatch:
         }
 
 
-def _keyworded_entries(store: MemoryStore) -> dict[Path, MemoryEntry]:
+def _keyworded_entries(
+    store: MemoryStore, *, include_body: bool = False
+) -> dict[Path, MemoryEntry]:
     return {
         entry.path: entry
-        for entry in store.entries(status="living")
+        for entry in store.entries(
+            status="living", include_body=include_body, keywords_only=True
+        )
         if entry.keywords and entry.path is not None
     }
 
 
-def _entries_as_lessons(entries: dict[Path, MemoryEntry]) -> list[Lesson]:
+def _entries_as_lessons(
+    entries: dict[Path, MemoryEntry], *, lazy_body: bool = False
+) -> list[Lesson]:
     from ..lessons.parser import Lesson, LessonMetadata
+    from .schema import read_entry_body
 
-    return [
-        Lesson(
-            path=path,
-            metadata=LessonMetadata(keywords=entry.keywords),
-            title=entry.index_title,
-            description=entry.description,
-            category="memory",
-            # Description-only rules must still deliver their text.
-            body=entry.body.strip() or entry.description,
+    lessons: list[Lesson] = []
+    for path, entry in entries.items():
+        if lazy_body:
+            body = ""
+            is_stub = True
+        else:
+            raw_body = entry.body
+            if not raw_body:
+                try:
+                    raw_body = read_entry_body(path)
+                except (OSError, UnicodeDecodeError):
+                    raw_body = ""
+            body = raw_body.strip() or entry.description
+            is_stub = False
+        lessons.append(
+            Lesson(
+                path=path,
+                metadata=LessonMetadata(keywords=entry.keywords),
+                title=entry.index_title,
+                description=entry.description,
+                category="memory",
+                # Description-only rules must still deliver their text.
+                body=body,
+                is_stub=is_stub,
+            )
         )
-        for path, entry in entries.items()
-    ]
+    return lessons
 
 
-def memory_lessons(store: MemoryStore) -> list[Lesson]:
+def memory_lessons(store: MemoryStore, *, lazy_body: bool = False) -> list[Lesson]:
     """Keyworded living entries as lessons, for gptme's lesson auto-inclusion.
 
     Same conversion :func:`match_memories` uses, so a memory triggers in gptme
     chat exactly when ``memory match`` would report it (keywords only; category
     ``memory``; path is the entry file, which the hook uses for session dedup).
+
+    When ``lazy_body=True``, returned lessons carry ``is_stub=True`` and an
+    empty ``body`` so hook callers only read files for winning matches.
     """
-    return _entries_as_lessons(_keyworded_entries(store))
+    return _entries_as_lessons(
+        _keyworded_entries(store, include_body=False), lazy_body=lazy_body
+    )
 
 
 #: ``scope`` and ``type`` of a match that came from a lesson dir, not a memory root.
@@ -77,7 +102,10 @@ LESSON_SCOPE = "lesson"
 
 
 def lesson_candidates(
-    lesson_dirs: Iterable[Path] = (), *, include_default: bool = False
+    lesson_dirs: Iterable[Path] = (),
+    *,
+    include_default: bool = False,
+    lazy_body: bool = False,
 ) -> list[Lesson]:
     """Active lessons from lesson dirs, reduced to their explicit triggers.
 
@@ -106,50 +134,167 @@ def lesson_candidates(
         dirs = _lesson_search_dirs(lesson_dirs, include_default)
         if not dirs:
             return []
-        return _reduce_to_triggers(dirs)
+        return _reduce_to_triggers(dirs, lazy_body=lazy_body)
     except Exception as e:
         # Host logging handlers may write to stdout, corrupting JSON hook output.
         print(f"Skipping lesson matching, discovery failed: {e}", file=sys.stderr)
         return []
 
 
+def _load_toml(path: Path) -> dict | None:
+    """Read a TOML file without importing gptme.config."""
+    if not path.is_file():
+        return None
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        import tomli as tomllib
+    with open(path, "rb") as f:
+        data = tomllib.load(f)
+    return data if isinstance(data, dict) else None
+
+
+def _resolve_in_workspace_light(path: Path, workspace: Path) -> Path:
+    expanded = path.expanduser()
+    return expanded if expanded.is_absolute() else workspace / expanded
+
+
+def _default_lesson_dirs_light() -> list[Path]:
+    """Resolve default lesson/skill directories without importing gptme.config.
+
+    Mirrors ``LessonIndex._default_dirs()`` using stdlib ``tomllib`` so
+    ``gptme-util memory match --lessons`` avoids importing ~200 modules.
+    """
+    from ..dirs import get_config_dir
+
+    workspace = Path.cwd()
+    home = Path.home()
+    config_dir = get_config_dir()
+    dirs: list[Path] = []
+
+    candidates = [
+        config_dir / "lessons",
+        home / ".config" / "gptme" / "lessons",
+        home / ".agents" / "lessons",
+        config_dir / "skills",
+        home / ".config" / "gptme" / "skills",
+        home / ".claude" / "skills",
+        home / ".agents" / "skills",
+        workspace / "lessons",
+        workspace / ".gptme" / "lessons",
+        workspace / "skills",
+        workspace / ".gptme" / "skills",
+        workspace / ".cursor",
+    ]
+    for candidate in candidates:
+        if candidate.exists() and candidate not in dirs:
+            dirs.append(candidate)
+
+    extra_dirs_env = os.environ.get("GPTME_LESSONS_EXTRA_DIRS", "")
+    if extra_dirs_env:
+        for dir_str in extra_dirs_env.split(":"):
+            dir_str = dir_str.strip()
+            if dir_str:
+                extra_dir = _resolve_in_workspace_light(Path(dir_str), workspace)
+                if extra_dir.exists():
+                    dirs.append(extra_dir)
+
+    # User config [lessons] dirs (runtime -> config -> local, later replaces earlier).
+    # Mirrors gptme/config/user.py: $XDG_CONFIG_HOME/gptme defaulting to ~/.config/gptme
+    # (on macOS get_config_dir() points at ~/Library/Application Support/gptme while
+    # user config.toml lives under ~/.config/gptme).
+    xdg_config = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    user_config_dir = (
+        Path(xdg_config) / "gptme"
+        if xdg_config and os.path.isabs(xdg_config)
+        else home / ".config" / "gptme"
+    )
+    user_lesson_dirs: list[str] = []
+    for name in ("config.runtime.toml", "config.toml", "config.local.toml"):
+        try:
+            cfg = _load_toml(user_config_dir / name)
+        except Exception:
+            continue
+        if cfg is None:
+            continue
+        lessons_cfg = cfg.get("lessons")
+        if isinstance(lessons_cfg, dict) and isinstance(lessons_cfg.get("dirs"), list):
+            user_lesson_dirs = [d for d in lessons_cfg["dirs"] if isinstance(d, str)]
+    for dir_str in user_lesson_dirs:
+        lesson_dir = _resolve_in_workspace_light(Path(dir_str), workspace)
+        if lesson_dir.exists():
+            dirs.append(lesson_dir)
+
+    # Workspace gptme.toml [lessons] dirs (and [plugins] paths if configured)
+    project_cfg = _load_toml(workspace / "gptme.toml")
+    if project_cfg is not None:
+        proj_lessons = project_cfg.get("lessons")
+        if isinstance(proj_lessons, dict) and isinstance(
+            proj_lessons.get("dirs"), list
+        ):
+            for dir_str in proj_lessons["dirs"]:
+                if isinstance(dir_str, str):
+                    lesson_dir = _resolve_in_workspace_light(Path(dir_str), workspace)
+                    if lesson_dir.exists():
+                        dirs.append(lesson_dir)
+
+        proj_plugins = project_cfg.get("plugins")
+        if (
+            isinstance(proj_plugins, dict)
+            and isinstance(proj_plugins.get("paths"), list)
+            and proj_plugins["paths"]
+        ):
+            from ..plugins import discover_plugins
+
+            plugin_paths = [
+                _resolve_in_workspace_light(Path(p), workspace)
+                for p in proj_plugins["paths"]
+                if isinstance(p, str)
+            ]
+            for plugin in discover_plugins(plugin_paths):
+                plugin_lessons_dir = plugin.path / "lessons"
+                if plugin_lessons_dir.is_dir():
+                    dirs.append(plugin_lessons_dir)
+                else:
+                    project_root = plugin.path.parent.parent
+                    if (project_root / "pyproject.toml").exists():
+                        project_lessons_dir = project_root / "lessons"
+                        if project_lessons_dir.is_dir():
+                            dirs.append(project_lessons_dir)
+
+    return dirs
+
+
 def _lesson_search_dirs(
     lesson_dirs: Iterable[Path], include_default: bool
 ) -> list[Path]:
     """Existing lesson dirs, resolved so differently spelled aliases collapse."""
-    from ..config import get_config, get_project_config
-    from ..lessons.index import LessonIndex
-    from ..util.workspace import current_workspace
-
     dirs: list[Path] = []
     if include_default:
-        config = get_config()
-        loaded_here = config.project is None
-        if loaded_here:
-            # quiet: a "Using project configuration" log line would land in
-            # --format json output whenever the host process has a stdout
-            # logging handler installed.
-            config.project = get_project_config(current_workspace(), quiet=True)
-        try:
-            dirs.extend(LessonIndex._default_dirs())
-        finally:
-            if loaded_here:
-                config.project = None
+        dirs.extend(_default_lesson_dirs_light())
     dirs.extend(Path(d).expanduser() for d in lesson_dirs)
     return [d for d in dict.fromkeys(d.resolve() for d in dirs) if d.is_dir()]
 
 
-def _reduce_to_triggers(dirs: list[Path]) -> list[Lesson]:
-    from ..lessons.index import LessonIndex
+def _reduce_to_triggers(dirs: list[Path], *, lazy_body: bool = False) -> list[Lesson]:
+    from ..lessons.index import LessonIndex, _save_disk_cache
     from ..lessons.parser import LessonMetadata
 
-    index = LessonIndex(lesson_dirs=dirs)
+    index = LessonIndex(lesson_dirs=dirs, metadata_only=lazy_body)
     candidates: list[Lesson] = []
+    materialized_any = False
     for lesson in index.lessons:
         manifest_keywords: list[str] = []
-        if lesson.is_stub:
+        if lesson.is_stub and (
+            not lazy_body or lesson.path in index._manifest_stub_paths
+        ):
+            # Manifest skill stubs from index.json need SKILL.md parsed to
+            # check archived status and SKILL.md-defined patterns/keywords.
+            # Metadata-cache stubs (when lazy_body=True) already hold full
+            # parsed frontmatter from SKILL.md/lesson.md.
             manifest_keywords = list(lesson.metadata.keywords)
-            lesson = index.materialize_lesson(lesson)
+            lesson = index.materialize_lesson(lesson, persist=False)
+            materialized_any = True
         meta = lesson.metadata
         # Re-check status: a stub's manifest entry defaults to active, so the
         # index admits it before SKILL.md (which may be archived) is read.
@@ -168,6 +313,8 @@ def _reduce_to_triggers(dirs: list[Path]) -> list[Lesson]:
                 ),
             )
         )
+    if materialized_any and not lazy_body:
+        _save_disk_cache()
     return candidates
 
 
@@ -219,24 +366,41 @@ def match_memories(
     if not text.strip():
         return []
 
-    entries = _keyworded_entries(store)
+    entries = _keyworded_entries(store, include_body=False)
     if not entries and not lessons:
         return []
 
     # Keep the lesson subsystem lazy for memory readers/writers that don't match.
     from ..lessons.matcher import LessonMatcher, MatchContext
+    from ..lessons.parser import parse_lesson
+    from .schema import read_entry_body
 
-    candidates = _entries_as_lessons(entries) + list(lessons or [])
-    return [
-        MemoryMatch(
-            entries.get(result.lesson.path) or _lesson_as_entry(result.lesson),
-            result.score,
-            result.matched_by,
-        )
-        for result in LessonMatcher().match(candidates, MatchContext(message=text))[
-            :limit
-        ]
+    candidates = _entries_as_lessons(entries, lazy_body=True) + list(lessons or [])
+    matched_results = LessonMatcher().match(candidates, MatchContext(message=text))[
+        :limit
     ]
+    hits: list[MemoryMatch] = []
+    for result in matched_results:
+        mem_entry = entries.get(result.lesson.path)
+        if mem_entry is not None:
+            if not mem_entry.body and mem_entry.path is not None:
+                try:
+                    body = read_entry_body(mem_entry.path)
+                except (OSError, UnicodeDecodeError):
+                    body = ""
+                mem_entry = replace(mem_entry, body=body)
+            hits.append(MemoryMatch(mem_entry, result.score, result.matched_by))
+        else:
+            lesson = result.lesson
+            if lesson.is_stub:
+                try:
+                    lesson = parse_lesson(lesson.path)
+                except Exception:
+                    pass
+            hits.append(
+                MemoryMatch(_lesson_as_entry(lesson), result.score, result.matched_by)
+            )
+    return hits
 
 
 #: Session dedup state older than this is pruned on the next dedup call.
@@ -244,6 +408,8 @@ SEEN_TTL_SECONDS = 7 * 24 * 3600
 
 
 def _seen_file(session_id: str, state_dir: Path | None) -> Path:
+    import hashlib
+
     if state_dir is None:
         from ..dirs import get_state_dir
 
@@ -310,16 +476,34 @@ def _touch_seen(path: Path) -> None:
         pass  # no state yet, or not writable: best effort, like _save_seen
 
 
+def _get_tempfile() -> Any:
+    mod = globals().get("tempfile")
+    if mod is None:
+        import tempfile as mod
+
+        globals()["tempfile"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "tempfile":
+        return _get_tempfile()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def _save_seen(path: Path, seen: set[str]) -> None:
     """Persist delivered paths and prune stale state, best effort.
 
     Any filesystem failure (unwritable state dir, full disk) only loses dedup;
     the caller still delivers the matches.
     """
+    tf = _get_tempfile()
+
     tmp: str | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".seen-", suffix=".tmp")
+        fd, tmp_name = tf.mkstemp(dir=path.parent, prefix=".seen-", suffix=".tmp")
+        tmp = str(tmp_name)
         with os.fdopen(fd, "w") as f:
             json.dump({"seen": sorted(seen)}, f)
         os.replace(tmp, path)

@@ -1,16 +1,26 @@
-import json
 import logging
 import os
-import shutil
-import struct
-import subprocess
 from pathlib import Path
 
-from platformdirs import user_config_dir, user_data_dir, user_state_dir
-
-from .util.git_cmd import GIT_CMD
-
 logger = logging.getLogger(__name__)
+
+
+def _user_config_dir(appname: str) -> str:
+    from platformdirs import user_config_dir
+
+    return user_config_dir(appname)
+
+
+def _user_data_dir(appname: str) -> str:
+    from platformdirs import user_data_dir
+
+    return user_data_dir(appname)
+
+
+def _user_state_dir(appname: str) -> str:
+    from platformdirs import user_state_dir
+
+    return user_state_dir(appname)
 
 
 def _get_env_path(var: str) -> str | None:
@@ -30,7 +40,7 @@ def _get_env_path(var: str) -> str | None:
 
 
 def get_config_dir() -> Path:
-    return Path(user_config_dir("gptme"))
+    return Path(_user_config_dir("gptme"))
 
 
 def get_readline_history_file() -> Path:
@@ -52,7 +62,7 @@ def get_data_dir() -> Path:
     if old.exists():
         return old
 
-    path = Path(user_data_dir("gptme"))
+    path = Path(_user_data_dir("gptme"))
     # Older supported platformdirs versions accept relative XDG overrides.
     return path if path.is_absolute() else old
 
@@ -66,7 +76,7 @@ def get_state_dir() -> Path:
     # Relative values are invalid per the XDG spec.
     if (xdg := _get_env_path("XDG_STATE_HOME")) and Path(xdg).is_absolute():
         return Path(xdg) / "gptme"
-    path = Path(user_state_dir("gptme"))
+    path = Path(_user_state_dir("gptme"))
     # Older supported platformdirs versions accept relative XDG overrides.
     return path if path.is_absolute() else Path("~/.local/state/gptme").expanduser()
 
@@ -121,6 +131,10 @@ def _get_project_git_dir_walk(path: Path | None = None) -> Path | None:
 
 
 def _get_project_git_dir_call() -> Path | None:
+    import subprocess
+
+    from .util.git_cmd import GIT_CMD
+
     try:
         projectdir = subprocess.run(
             [GIT_CMD, "rev-parse", "--show-toplevel"],
@@ -149,6 +163,20 @@ def get_workspace() -> Path:
     """
     if workspace := _get_env_path("GPTME_WORKSPACE"):
         return Path(workspace).expanduser()
+
+    # Fast path: walk up looking for .git without spawning a git subprocess
+    # when neither GIT_DIR nor GIT_WORK_TREE overrides discovery.
+    if not os.environ.get("GIT_DIR") and not os.environ.get("GIT_WORK_TREE"):
+        cwd = Path.cwd()
+        git_root = _get_project_git_dir_walk(cwd)
+        if git_root is None:
+            return cwd
+        if (git_root / ".git").is_dir():
+            return git_root
+
+    import subprocess
+
+    from .util.git_cmd import GIT_CMD
 
     try:
         result = subprocess.run(
@@ -248,6 +276,8 @@ def _claude_project_dirname(path: str) -> str:
     # 16-bit code units of the string, matching JS string/charCodeAt semantics.
     # An empty path yields no units (struct.unpack("<0H", b"") -> ()) and an
     # empty dirname, same as JS.
+    import struct
+
     utf16 = path.encode("utf-16-le", errors="surrogatepass")
     units = struct.unpack(f"<{len(utf16) // 2}H", utf16)
 
@@ -332,6 +362,8 @@ def _cc_auto_memory_directory(config_dir: Path) -> Path | None:
     memory reads or writes. Managed policy settings are not read either.
     ``~/`` expands; a relative path is ignored rather than guessed at.
     """
+    import json
+
     try:
         data = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
@@ -422,6 +454,8 @@ def _migrate_readline_history():
     new_path = get_data_dir() / "history"
     if old_path.exists() and not new_path.exists():
         try:
+            import shutil
+
             logger.info(f"Migrating readline history: {old_path} -> {new_path}")
             shutil.move(str(old_path), str(new_path))
         except OSError as e:
