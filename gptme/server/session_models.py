@@ -181,6 +181,11 @@ class ConversationSession(BaseSession):
     # user-authorized generation chain is successfully dispatched. Tells tool
     # workers not to continue the agent loop after their current tool completes.
     interrupted: bool = False
+    # Set by every user stop, idle or not, and cleared only by an explicit
+    # resume (step, rerun, tool confirm). Unlike ``interrupted``, step start
+    # does not reset it, so a stop on an idle session still blocks a later
+    # background-shell completion from waking the conversation (#5617).
+    shell_wake_stopped: bool = False
     last_error: str | None = None
     events: list[EventType] = field(default_factory=list)
     _events_offset: int = 0  # number of events trimmed from front of list
@@ -833,7 +838,9 @@ class SessionManager:
                     return False
                 # An explicit stop suppresses shell wakes, without changing
                 # the separate watch and subagent completion policy.
-                if shell_session_id is not None and session.interrupted:
+                if shell_session_id is not None and (
+                    session.interrupted or session.shell_wake_stopped
+                ):
                     return False
                 config = ChatConfig.load_or_create(
                     get_logs_dir() / conversation_id, ChatConfig()

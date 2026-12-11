@@ -1391,3 +1391,28 @@ def test_interrupt_retires_explicit_reply_removed_by_truncation(client):
             new_user_turn=True,
         )
     thread.assert_called_once()
+
+
+def test_idle_stop_holds_shell_wakes(client):
+    """A stop with nothing running still marks every session (#5617)."""
+    conversation_id = f"idle-stop-{uuid.uuid4().hex[:8]}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "Test"}
+    )
+    assert response.status_code == 200
+    session = SessionManager.get_session(response.json["session_id"])
+    assert session is not None
+    other = SessionManager.create_session(conversation_id)
+    try:
+        assert not session.generating
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/interrupt",
+            json={"session_id": session.id},
+        )
+        assert response.status_code == 200
+        assert session.shell_wake_stopped is True
+        assert other.shell_wake_stopped is True
+        # Idle: nothing was revoked, so the step-scoped flag stays clear.
+        assert session.interrupted is False
+    finally:
+        SessionManager.remove_session(other.id)

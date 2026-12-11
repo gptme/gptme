@@ -776,7 +776,9 @@ def api_conversation_step(conversation_id: str):
         # Claim a new generation epoch before dispatch. If later setup fails,
         # finally rolls it back so an existing worker retains its ownership.
         previous_interrupted = session.interrupted
+        previous_shell_wake_stopped = session.shell_wake_stopped
         session.interrupted = False
+        session.shell_wake_stopped = False
         session.step_seq += 1
         step_seq = session.step_seq
         SessionManager.clear_pending_continuations(conversation_id, branch=branch)
@@ -875,6 +877,7 @@ def api_conversation_step(conversation_id: str):
                 if session.step_seq == step_seq:
                     session.step_seq -= 1
                     session.interrupted = previous_interrupted
+                    session.shell_wake_stopped = previous_shell_wake_stopped
                     session.generating = False
                     session.generating_since = None
 
@@ -1228,6 +1231,7 @@ def api_conversation_tool_confirm(conversation_id: str):
                 # entry guard before the release finally and the session stays
                 # generating until the stuck sweep.
                 session.interrupted = False
+                session.shell_wake_stopped = False
                 session.generating = True
                 session.generating_branch = current_tool.branch
                 session.generating_since = datetime.now(tz=timezone.utc)
@@ -1453,6 +1457,7 @@ def api_conversation_rerun(conversation_id: str):
         # to continue after an earlier interrupt.
         superseded = _discard_pending_approvals(conversation_id)
         session.interrupted = False
+        session.shell_wake_stopped = False
         session.step_seq += 1
         policy_auto = session_policy_allows(conversation_id)
         for tooluse in tooluses:
@@ -1860,6 +1865,8 @@ def api_conversation_interrupt(conversation_id: str):
         SessionManager.clear_pending_continuations(conversation_id)
         for sess in SessionManager.get_sessions_for_conversation(conversation_id):
             with sess.step_lock:
+                # A stop holds shell wakes even when nothing is running (#5617).
+                sess.shell_wake_stopped = True
                 active = bool(
                     sess.generating
                     or sess.pending_tools

@@ -258,6 +258,28 @@ def test_shell_background_completion_wakes_idle_conversation(logs_dir, armed) ->
         _cleanup_job(cid, job)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="uses printf")
+def test_shell_completion_after_idle_stop_stays_queued(logs_dir, armed) -> None:
+    """An idle session the user stopped is not woken by a shell job (#5617)."""
+    from gptme.tools import shell_background as sb
+
+    _manager, started = armed
+    cid = "matrix-shell-idle-stopped"
+    session = SessionManager.create_session(cid)
+    session.shell_wake_stopped = True
+    job = None
+    try:
+        job = _run_job(cid, session.id, branch="main")
+        sb._notify_completion(job)
+        started.assert_not_called()
+        assert session.generating is False
+        # Left for the next explicit step instead of being dropped.
+        assert _queued(job)
+    finally:
+        SessionManager.remove_session(session.id)
+        _cleanup_job(cid, job)
+
+
 @pytest.mark.parametrize("log_state", ["absent", "incidental", "same-conversation"])
 def test_server_worker_keeps_background_job_origin(
     logs_dir: Path, monkeypatch: pytest.MonkeyPatch, log_state: str
