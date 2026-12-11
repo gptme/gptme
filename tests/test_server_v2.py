@@ -6242,6 +6242,67 @@ def test_v2_edit_message_allows_attachment_only_edits(client: FlaskClient):
     assert resp4.get_json() == {"error": "content must not be empty"}
 
 
+def test_v2_uploaded_attachment_resolves_against_logdir_for_external_workspace(
+    client: FlaskClient, tmp_path: Path
+):
+    """Uploaded attachments stay logdir-relative when the workspace is external."""
+    from gptme.dirs import get_logs_dir
+    from gptme.logmanager import LogManager
+    from gptme.util.context import embed_attached_file_content
+
+    workspace = tmp_path / "external-workspace"
+    workspace.mkdir()
+    conversation_id = f"test-server-v2-{random.randint(0, 1000000)}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}",
+        json={
+            "prompt": "Test.",
+            "config": {"chat": {"workspace": str(workspace)}},
+        },
+    )
+    assert response.status_code == 200
+
+    upload = client.post(
+        f"/api/v2/conversations/{conversation_id}/workspace/upload",
+        data={"file": (io.BytesIO(b"hello attachment"), "note.txt")},
+        content_type="multipart/form-data",
+    )
+    assert upload.status_code == 200
+    uploaded_path = upload.get_json()["files"][0]["path"]
+    assert uploaded_path == "attachments/note.txt"
+
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}",
+        json={"role": "user", "content": "see file", "files": [uploaded_path]},
+    )
+    assert response.status_code == 200
+
+    logdir = get_logs_dir() / conversation_id
+    expected = (logdir / "attachments" / "note.txt").resolve()
+    assert expected.exists()
+
+    manager = LogManager.load(conversation_id, lock=False)
+    user_index = len(manager.log.messages) - 1
+    user_msg = manager.log.messages[user_index]
+    assert user_msg.files == [expected]
+    embedded = embed_attached_file_content(user_msg, workspace=manager.workspace)
+    assert "hello attachment" in embedded.content
+
+    # Re-sending the unchanged upload path with a content-only edit must not
+    # repoint the attachment at a nonexistent workspace copy.
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/messages/{user_index}",
+        json={"content": "see file (edited)", "files": [uploaded_path]},
+    )
+    assert response.status_code == 200
+
+    manager = LogManager.load(conversation_id, lock=False)
+    edited = manager.log.messages[user_index]
+    assert edited.content == "see file (edited)"
+    assert edited.files == [expected]
+    assert expected.exists()
+
+
 def test_v2_edit_message_pure_truncate_keeps_content(client: FlaskClient):
     """PATCH /messages/<i>?truncate=1 with no content still truncates cleanly."""
     conversation_id = create_conversation(client)["conversation_id"]
