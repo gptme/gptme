@@ -357,9 +357,12 @@ def run_hook(
         return
 
     new_results = new_results[:max_lessons]
+    # Identify memories by origin, not by category: a lesson stored under a
+    # ``lessons/memory/`` directory also has category "memory".
+    memory_paths = {c.path for c in memory_candidates}
     for result in new_results:
         if result.lesson.is_stub:
-            if result.lesson.category == "memory":
+            if result.lesson.path in memory_paths:
                 from ..memory.schema import read_entry_body
 
                 try:
