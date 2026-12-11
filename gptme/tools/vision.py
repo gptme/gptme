@@ -18,7 +18,7 @@ from .base import (
 )
 
 if TYPE_CHECKING:
-    from PIL import Image
+    import PIL.Image
 
 # Track temp files for cleanup on exit
 _temp_files: list[Path] = []
@@ -70,7 +70,7 @@ def _vision_path_denied(path: Path) -> str | None:
     )
 
 
-def view_image(image_path: "Path | str | Image.Image") -> Message:
+def view_image(image_path: "Path | str | PIL.Image.Image") -> Message:
     """View an image. Large images (>1MB) will be automatically scaled down."""
     from PIL import Image, ImageOps
 
