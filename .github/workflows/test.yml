@@ -69,6 +69,8 @@ jobs:
             - 'uv.lock'
             - 'pyproject.toml'
             - 'Makefile'
+            - 'scripts/ci_shard_tests.py'
+            - 'scripts/coveragerc-sysmon.ini'
             - '.github/workflows/test.yml'
             # Tests read real repo docs (docs/lessons/, tool-formats.rst,
             # hooks.rst, plugins.rst, models/providers pages, README.md), so a
@@ -104,20 +106,25 @@ jobs:
             - 'tests/test_server*.py'
             - 'tests/test_shell*.py'
 
-  # Core tests: no API keys needed, runs all tests except requires_api/eval
-  # Also includes slow tests (browser, MCP, integration, etc.) since they don't need API
-  test-no-api:
+  # Core tests: no API keys needed, sharded across 4 runners to cut PR and
+  # merge_group wall time ~3x. A lightweight aggregator job below preserves the
+  # exact required status check name ("Test without API keys") and uploads one
+  # combined coverage.xml so Codecov gates never flicker on partial shards.
+  test-no-api-shard:
     needs: changes
     # Always run in the merge queue and nightly; on PRs, only when code changed.
     # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true')
-    name: Test without API keys
+    name: Test without API keys (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
-    # A hung xdist worker otherwise burns the 6h default (gptme/gptme#4009:
-    # TestTmuxRealTerminal::test_confirm_dialog_keys_work ran until cancel).
-    # About 2x p95: runs take 27-38 min with SLOW=true, and this job now gates
-    # the merge queue, so a timeout ejects a healthy PR instead of reddening master.
-    timeout-minutes: 75
+    # About 3x p95 per shard (~4-5 min PR, ~8-9 min with SLOW=true); catches
+    # hung xdist workers faster than the old 75m unsharded cap while leaving
+    # comfortable headroom for the merge queue.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
       RELEASE: false
       # Use Python 3.12's PEP 669 sys.monitoring core instead of CTracer (~2.4x
@@ -125,6 +132,8 @@ jobs:
       # greenlet concurrency for Python 3.11 CTracer jobs (test-api).
       COVERAGE_CORE: sysmon
       COV_CONFIG: scripts/coveragerc-sysmon.ini
+      # Non-dotfile name so actions/upload-artifact includes it unconditionally.
+      COVERAGE_FILE: coverage.shard${{ matrix.shard }}
       # Explicitly unset API keys to test without them
       OPENAI_API_KEY: ''
       ANTHROPIC_API_KEY: ''
@@ -169,12 +178,34 @@ jobs:
         GPTME_TEST_REQUIRE_PRECOMMIT_RUNNERS: '1'
         # Warn-only: list unmarked tests over 2s so new ones get marked slow.
         GPTME_UNMARKED_SLOW_SECONDS: '2'
-      run: make test ${{ github.event_name != 'pull_request' && 'SLOW=true' || '' }}
+        SHARD: ${{ matrix.shard }}
+        TOTAL_SHARDS: ${{ strategy.job-total }}
+        IS_SLOW: ${{ github.event_name != 'pull_request' }}
+      run: |
+        slow_flag=()
+        if [ "$IS_SLOW" = "true" ]; then
+          slow_flag=(--slow)
+        fi
+        # Reserve 6% of total suite weight on shard 1 so it finishes alongside
+        # shards 2-4 after also running the serial performance suite below.
+        shard_output=$(python3 scripts/ci_shard_tests.py \
+          --shard "$SHARD" --total "$TOTAL_SHARDS" \
+          "${slow_flag[@]}" --reserve 1=0.06)
+        mapfile -t shard_files <<< "$shard_output"
+        if [ "${#shard_files[@]}" -eq 0 ] || [ -z "${shard_files[0]}" ]; then
+          echo "ERROR: ci_shard_tests.py produced no test files for shard ${SHARD}/${TOTAL_SHARDS}" >&2
+          exit 1
+        fi
+        echo "Shard ${SHARD}/${TOTAL_SHARDS}: ${#shard_files[@]} test files"
+        make test ${{ github.event_name != 'pull_request' && 'SLOW=true' || '' }} \
+          NO_COV_REPORT=1 \
+          JUNIT_XML="junit-shard${SHARD}.xml" \
+          PYTEST_TARGETS="${shard_files[*]}"
 
-    # PRs skip slow tests above; run the server/shell ones when those paths
-    # change so a break shows up on the PR, not in the merge queue.
+    # PRs skip slow tests above; run the server/shell ones once (on shard 2 so
+    # they don't stack with shard 1's perf step) when those paths change.
     - name: Run slow server/shell tests (PRs touching them)
-      if: github.event_name == 'pull_request' && needs.changes.outputs.server-shell == 'true'
+      if: matrix.shard == 2 && github.event_name == 'pull_request' && needs.changes.outputs.server-shell == 'true'
       env:
         TERM: xterm
         MODEL: local/test
@@ -184,6 +215,7 @@ jobs:
         --timeout 60 --retries 2 --retry-delay 5
 
     - name: Run performance tests serially
+      if: matrix.shard == 1
       env:
         TERM: xterm
         MODEL: local/test
@@ -193,35 +225,119 @@ jobs:
       if: failure()
       uses: actions/upload-artifact@v7
       with:
-        name: tui-visual-snapshot-diffs
+        name: tui-visual-snapshot-diffs-shard-${{ matrix.shard }}
         path: tests/snapshots/*.actual.svg
         if-no-files-found: ignore
 
-    - name: Upload coverage reports to Codecov
+    - name: Upload shard coverage and test results
       if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: no-api-shard-${{ matrix.shard }}
+        path: |
+          coverage.shard${{ matrix.shard }}
+          junit-shard${{ matrix.shard }}.xml
+          junit-perf.xml
+        if-no-files-found: ignore
+        retention-days: 1
+
+  # Aggregator for the required "Test without API keys" check.
+  # Combines per-shard coverage into one coverage.xml for Codecov (preventing
+  # partial-shard status flicker on the `no-api` flag) and enforces that every
+  # shard passed. Skips cleanly on drafts and non-code PRs, matching pre-shard
+  # behavior; runs and fails if `changes` failed or any shard failed.
+  test-no-api:
+    needs: [changes, test-no-api-shard]
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (!cancelled() && (needs.changes.result != 'success' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true'))
+    name: Test without API keys
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v7
+      if: needs.test-no-api-shard.result != 'skipped'
+
+    - name: Download shard coverage and test results
+      if: needs.test-no-api-shard.result != 'skipped'
+      continue-on-error: true
+      uses: actions/download-artifact@v8
+      with:
+        pattern: no-api-shard-*
+        path: shard-artifacts
+        merge-multiple: true
+
+    - uses: astral-sh/setup-uv@v7
+      if: needs.test-no-api-shard.result != 'skipped'
+      with:
+        python-version: '3.12'
+
+    - name: Combine shard coverage reports
+      id: combine-cov
+      if: needs.test-no-api-shard.result != 'skipped'
+      env:
+        SHARD_RESULT: ${{ needs.test-no-api-shard.result }}
+      run: |
+        shopt -s nullglob
+        cov_files=(shard-artifacts/coverage.shard*)
+        if [ "$SHARD_RESULT" = "success" ] && [ "${#cov_files[@]}" -eq 4 ]; then
+          uvx --from 'coverage[toml]' coverage combine \
+            --rcfile=scripts/coveragerc-sysmon.ini \
+            "${cov_files[@]}"
+          uvx --from 'coverage[toml]' coverage xml \
+            --rcfile=scripts/coveragerc-sysmon.ini \
+            -o coverage.xml
+          echo "has_coverage=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Skipping coverage combine (shard result=$SHARD_RESULT, files=${#cov_files[@]}/4)."
+          echo "has_coverage=false" >> "$GITHUB_OUTPUT"
+        fi
+        junit_files=(shard-artifacts/junit-*.xml)
+        if [ "${#junit_files[@]}" -gt 0 ]; then
+          IFS=,
+          echo "junit_files=${junit_files[*]}" >> "$GITHUB_OUTPUT"
+        else
+          echo "junit_files=" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Upload coverage reports to Codecov
+      if: ${{ !cancelled() && needs.test-no-api-shard.result == 'success' && steps.combine-cov.outputs.has_coverage == 'true' }}
       uses: codecov/codecov-action@v7
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
+        files: coverage.xml
         flags: no-api
 
     - name: Upload test results to Codecov
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && steps.combine-cov.outputs.junit_files != '' }}
       uses: codecov/codecov-action@v7
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
         report_type: test_results
-        files: junit.xml,junit-perf.xml
+        files: ${{ steps.combine-cov.outputs.junit_files }}
 
-  # Minimal install test: no extras, tests the most common user installation config
-  test-minimal:
+    - name: Verify all shards succeeded
+      if: always()
+      env:
+        CHANGES_RESULT: ${{ needs.changes.result }}
+        SHARD_RESULT: ${{ needs.test-no-api-shard.result }}
+      run: |
+        echo "changes: ${CHANGES_RESULT}  test-no-api-shard: ${SHARD_RESULT}"
+        [ "${CHANGES_RESULT}" = "success" ] && [ "${SHARD_RESULT}" = "success" ]
+
+  # Minimal install test: no extras, sharded 2x so PR wall time tracks the
+  # 4-way test-no-api shards (~5m instead of ~10m) at only +1 runner slot.
+  test-minimal-shard:
     needs: changes
     # Always run in the merge queue and nightly; on PRs, only when code changed.
     # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true')
-    name: Test without API keys or extras
+    name: Test without API keys or extras (${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
     # Nightly/dispatch also run the slow-marked tests; PRs keep the fast budget.
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 30 }}
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 40 || 20 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     env:
       RELEASE: false
       OPENAI_API_KEY: ''
@@ -259,7 +375,27 @@ jobs:
       env:
         TERM: xterm
         MODEL: local/test
-      run: make test NO_COVERAGE=1 ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'SLOW=true' || '' }}
+        SHARD: ${{ matrix.shard }}
+        TOTAL_SHARDS: ${{ strategy.job-total }}
+        IS_SLOW: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+      run: |
+        slow_flag=()
+        make_slow=""
+        if [ "$IS_SLOW" = "true" ]; then
+          slow_flag=(--slow)
+          make_slow="SLOW=true"
+        fi
+        shard_output=$(python3 scripts/ci_shard_tests.py \
+          --shard "$SHARD" --total "$TOTAL_SHARDS" "${slow_flag[@]}")
+        mapfile -t shard_files <<< "$shard_output"
+        if [ "${#shard_files[@]}" -eq 0 ] || [ -z "${shard_files[0]}" ]; then
+          echo "ERROR: ci_shard_tests.py produced no test files for shard ${SHARD}/${TOTAL_SHARDS}" >&2
+          exit 1
+        fi
+        echo "Shard ${SHARD}/${TOTAL_SHARDS}: ${#shard_files[@]} test files"
+        make test NO_COVERAGE=1 $make_slow \
+          JUNIT_XML="junit-minimal-shard${SHARD}.xml" \
+          PYTEST_TARGETS="${shard_files[*]}"
 
     - name: Upload test results to Codecov
       if: ${{ !cancelled() }}
@@ -267,6 +403,23 @@ jobs:
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
         report_type: test_results
+        files: junit-minimal-shard${{ matrix.shard }}.xml
+
+  # Aggregator for the required "Test without API keys or extras" check.
+  test-minimal:
+    needs: [changes, test-minimal-shard]
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (!cancelled() && (needs.changes.result != 'success' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true'))
+    name: Test without API keys or extras
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - name: Verify all shards succeeded
+      env:
+        CHANGES_RESULT: ${{ needs.changes.result }}
+        SHARD_RESULT: ${{ needs.test-minimal-shard.result }}
+      run: |
+        echo "changes: ${CHANGES_RESULT}  test-minimal-shard: ${SHARD_RESULT}"
+        [ "${CHANGES_RESULT}" = "success" ] && [ "${SHARD_RESULT}" = "success" ]
 
   # Newest supported Python: the minimal install on 3.15, without coverage uploads.
   # Runs nightly and on dispatch. On PRs it runs only when dependencies or the

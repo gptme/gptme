@@ -41,6 +41,8 @@ from gptme.tools import clear_tools
 from gptme.tools import shell as shell_module
 from gptme.tools.rag import _has_gptme_rag
 from gptme.tools.subagent import (
+    _completion_queue,
+    _progress_queue,
     _shadowed_subagents,
     _subagent_results,
     _subagent_results_lock,
@@ -784,11 +786,38 @@ def cleanup_subagents_after(isolate_worktree_base):
         # cached result as "already completed" and skip the new launch.
         with _subagent_results_lock:
             _subagent_results.clear()
+        # Drain stale subagent notification queues so leftover completions or
+        # progress events from one test cannot short-circuit background-wait
+        # tests running later on the same xdist worker.
+        for subagent_queue in (_completion_queue, _progress_queue):
+            while True:
+                try:
+                    subagent_queue.get_nowait()
+                except queue.Empty:
+                    break
         # Reset the concurrency semaphore so monitor threads from this test
         # don't starve the next test when running under xdist.  Monitor threads
         # capture the old semaphore object in their closure, so they release the
         # old sem (harmless) while the next test gets a fresh one.
         _reset_slot_sem()
+
+
+@pytest.fixture(autouse=True)
+def cleanup_confirm_hooks():
+    """Clear leaked interactive confirmation hooks before and after each test.
+
+    ``gptme/hooks/tests/test_cli_confirm.py`` lives outside ``tests/`` and
+    registers ``cli_confirm`` on ``HookType.TOOL_CONFIRM``.  When it runs
+    before ``tests/test_guardrail_hook.py`` on the same xdist worker, the
+    leaked interactive hook prompts stdin and fails with ``EOFError``.
+    """
+    from gptme.hooks import HookType, unregister_hook
+
+    for name in ("cli_confirm", "server_confirm"):
+        unregister_hook(name, HookType.TOOL_CONFIRM)
+    yield
+    for name in ("cli_confirm", "server_confirm"):
+        unregister_hook(name, HookType.TOOL_CONFIRM)
 
 
 @pytest.fixture
