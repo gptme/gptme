@@ -202,3 +202,82 @@ assert not bad, f"lazy get_toolchain imported unrelated modules: {bad}"
 """
     result = _run(code, tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_help_static_honors_config_tool_modules_and_entry_point_plugins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`get_cli_help_available_tools()` respects config.toml TOOL_MODULES and plugins."""
+    import importlib.metadata
+    from types import SimpleNamespace
+
+    from gptme.cli import _help_static
+
+    cfg_dir = tmp_path / "xdg_cfg" / "gptme"
+    cfg_dir.mkdir(parents=True)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg_cfg"))
+    monkeypatch.delenv("TOOL_MODULES", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    # 1. Third-party entry-point plugin tool appears in help list.
+    fake_tool = SimpleNamespace(name="tts_custom", is_available=True)
+    fake_plugin = SimpleNamespace(tools=[fake_tool], tool_modules=[], provider=None)
+    fake_ep = SimpleNamespace(
+        name="tts_custom",
+        value="custom_pkg.tts:plugin",
+        load=lambda: fake_plugin,
+    )
+    monkeypatch.setattr(importlib.metadata, "entry_points", lambda **kw: [fake_ep])
+    names = _help_static.get_cli_help_available_tools()
+    assert "tts_custom" in names
+    assert "shell" in names
+
+    # 2. Custom [env].TOOL_MODULES in config.toml falls back to get_available_tools.
+    (cfg_dir / "config.toml").write_text(
+        '[env]\nTOOL_MODULES = "gptme.tools,custom.tools"\n', encoding="utf-8"
+    )
+    sentinel = SimpleNamespace(name="from_custom_tool_modules", is_available=True)
+    monkeypatch.setattr(
+        "gptme.tools.get_available_tools", lambda *, include_mcp=False: [sentinel]
+    )
+    assert _help_static.get_cli_help_available_tools() == ["from_custom_tool_modules"]
+
+
+def test_default_get_toolchain_loads_disabled_builtin_required_by_plugin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Default get_toolchain(..., include_mcp=False) lazily loads required disabled built-ins."""
+    from types import SimpleNamespace
+
+    import gptme.tools as tools_mod
+    from gptme.tools.base import ToolSpec
+
+    plugin_tool = ToolSpec(
+        name="plugin_needing_read",
+        desc="Plugin tool that requires disabled-by-default built-in 'read'",
+        requires_tools=["read"],
+    )
+    fake_plugin = SimpleNamespace(
+        name="fake", tools=[plugin_tool], tool_modules=[], provider=None
+    )
+    monkeypatch.setattr("gptme.plugins.registry.get_all_plugins", lambda: [fake_plugin])
+    tools = tools_mod.get_toolchain(None, include_mcp=False, strict=True)
+    names = {t.name for t in tools}
+    assert "plugin_needing_read" in names
+    assert "read" in names
+
+
+def test_enable_hint_manifest_fallback_respects_glob_allowlist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Manifest fallback uses tool_matches_allowlist so globs don't emit bogus hints."""
+    import gptme.tools as tools_mod
+
+    monkeypatch.setattr(tools_mod, "_get_loaded_tools", lambda: [])
+    monkeypatch.setattr(tools_mod, "_get_available_tools_cache", lambda: None)
+    monkeypatch.setattr(tools_mod, "get_session_allowlist", lambda: ["hash*", "read"])
+
+    # hashline_edit is matched by 'hash*', so no bogus '+hashline_edit' hint.
+    assert tools_mod._enable_hint_for_disabled_tool("hashline_edit") == ""
+    # computer is NOT matched by ['hash*', 'read'], so it gets the enable hint.
+    assert "+computer" in tools_mod._enable_hint_for_disabled_tool("computer")

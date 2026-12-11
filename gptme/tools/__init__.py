@@ -875,6 +875,26 @@ def get_toolchain(
             discovered_default = list(_discover_tools(default_modules))
             for plugin in all_plugins:
                 discovered_default.extend(plugin.tools)
+            # Lazily load any disabled-by-default built-in tool explicitly
+            # required by a default-enabled or plugin tool (transitively).
+            seen_names = {t.name for t in discovered_default}
+            seen_mods = set(default_modules)
+            dep_queue = list(discovered_default)
+            while dep_queue:
+                extra_mods: list[str] = []
+                for spec in dep_queue:
+                    for req in spec.requires_tools:
+                        if req not in seen_names:
+                            req_entry = BUILTIN_TOOLS.get(req)
+                            if req_entry and req_entry.module not in seen_mods:
+                                seen_mods.add(req_entry.module)
+                                extra_mods.append(req_entry.module)
+                if not extra_mods:
+                    break
+                newly_loaded = list(_discover_tools(extra_mods))
+                discovered_default.extend(newly_loaded)
+                seen_names.update(t.name for t in newly_loaded)
+                dep_queue = newly_loaded
             discovered_default.sort()
             selected_default = [
                 tool
@@ -1037,7 +1057,7 @@ def _enable_hint_for_disabled_tool(tool_name: str) -> str:
         manifest_entry = BUILTIN_TOOLS.get(tool_name)
         if manifest_entry is not None and manifest_entry.disabled_by_default:
             allowlist = get_session_allowlist()
-            if allowlist is None or tool_name not in allowlist:
+            if allowlist is None or not tool_matches_allowlist(tool_name, allowlist):
                 return f" Add --tools +{tool_name} to enable it."
         return ""
     if tool.is_function_only:
