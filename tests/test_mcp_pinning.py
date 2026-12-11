@@ -301,6 +301,9 @@ def test_npm_alias_checks_registry_target(spec, warning):
         (S("cmd.exe", "/d", "/c", "npx", "-y", "pkg"), True),
         (S("cmd.exe", "/d", "/s", "/c", "npx", "-y", "pkg@1.2.3"), False),
         (S("cmd", "/d", "npx"), True),
+        (S("pwsh", "-Command", "npx -y pkg"), True),
+        (S("wsl", "npx", "-y", "pkg"), True),
+        (S("fish", "-c", "python server.py"), False),
         (S("cmd", "/s", "/c", '"npx -y pkg"'), True),
         (S("cmd", "/s", "/c", '"npx -y pkg@1.2.3"'), False),
         (S("sh", "-c", 'exec "$@"', "--", "npx", "-y", "pkg"), True),
@@ -384,7 +387,7 @@ def test_unicode_digits_are_not_versions():
     assert unpinned_reason(S("npx", "-y", "pkg@1.2.\u0663"))
 
 
-def test_verbose_ok_details_hide_url_credentials(monkeypatch):
+def test_verbose_ok_details_hide_args(monkeypatch):
     from gptme.cli.doctor import CheckStatus, _check_mcp_stdio_server
 
     server = S("uvx", "--index-url", "https://user:secret@idx/simple", "pkg==1.2.3")
@@ -392,4 +395,4 @@ def test_verbose_ok_details_hide_url_credentials(monkeypatch):
     (res,) = _check_mcp_stdio_server(server, verbose=True)
     assert res.status == CheckStatus.OK
     assert "secret" not in (res.details or "")
-    assert "https://***@idx/simple" in (res.details or "")
+    assert res.details == "/usr/bin/uvx"

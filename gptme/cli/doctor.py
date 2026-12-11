@@ -11,7 +11,6 @@ import importlib.util
 import json
 import logging
 import os
-import re
 import shutil
 import socket
 import subprocess
@@ -1732,14 +1731,8 @@ def _check_mcp_stdio_server(
                     details=cmd_path if verbose else None,
                 )
             ]
-        details = None
-        if verbose:
-            # Hide URL credentials (--index-url https://user:secret@host/...).
-            args_str = " ".join(
-                re.sub(r"(://)[^/@\s]+@", r"\1***@", str(a))
-                for a in server_config.args or []
-            )
-            details = f"{cmd_path} {args_str}".strip()
+        # Args can carry credentials (tokens, -e SECRET=...); show only the binary.
+        details = cmd_path if verbose else None
         return [
             CheckResult(
                 name=f"MCP: {server_config.name}",

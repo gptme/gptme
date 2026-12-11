@@ -70,6 +70,11 @@ _PREFIX_WRAPPERS = {
     "sudo",
     "doas",
     "xargs",
+    # Interpreters that take a command line: pwsh -Command, fish -c, wsl npx.
+    "pwsh",
+    "powershell",
+    "fish",
+    "wsl",
 }
 # Shell syntax beyond a plain command line (chaining, expansion, redirection).
 _SHELL_META = re.compile(r"[;&|$`<>()\n%!^]")
