@@ -428,7 +428,7 @@ def _calculate_llm_cost(
     # Default to half-price reads for priced models, including custom providers.
     price_cache_read = 0.5 * price_in
     caching_cost = 0.0
-    if provider == "anthropic":
+    if meta.provider == "anthropic":
         # anthropic charges 1.25x for cache writes + 0.1x for cache reads
         price_cache_read = 0.1 * price_in
         caching_cost = 1.25 * price_in * (cache_creation_tokens or 0)
