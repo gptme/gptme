@@ -47,8 +47,13 @@ const detachedKeys = new Set<string>();
 // Sibling mounts on a detached key must still share one identity so an
 // unedited pane is superseded on delivery. This is not storedIdentities:
 // caching there would restore provenance and let clearSubmitted delete
-// another tab's independent draft.
+// another tab's independent draft. Reuse only for the text and sidecar
+// that identity was minted for. A later foreign write mints a new sidecar,
+// so loadDraft can tell lineages apart without dropping the cache on every
+// storage event (a delayed event for the same snapshot must still share).
 const detachedIdentities = new Map<string, DraftRevision>();
+const detachedTexts = new Map<string, string>();
+const detachedRevisions = new Map<string, string | null>();
 
 function forgetStoredDraft(key: string) {
   storedTexts.delete(key);
@@ -60,6 +65,8 @@ function forgetStoredDraft(key: string) {
 function forgetDetachedDraft(key: string) {
   detachedKeys.delete(key);
   detachedIdentities.delete(key);
+  detachedTexts.delete(key);
+  detachedRevisions.delete(key);
 }
 
 function detachStoredDraft(key: string) {
@@ -99,6 +106,8 @@ function observeStorage() {
       writtenRevisions.clear();
       detachedKeys.clear();
       detachedIdentities.clear();
+      detachedTexts.clear();
+      detachedRevisions.clear();
     } else {
       // Rewriting identical text fires no draft-key event, only the sidecar's,
       // so a sidecar event must detach the draft it belongs to as well.
@@ -144,8 +153,16 @@ function loadDraft(storageKey: string | null, memoryIdentity: string): DraftStat
     // Another tab owns storage. Show the text, but do not cache it as ours.
     // Sibling mounts in this window still share one identity so delivery
     // supersedes unedited copies without restoring storedIdentities.
-    const identity = detachedIdentities.get(storageKey) || { parent: null };
+    // A later write of different text is a different draft: do not reuse.
+    // The sidecar distinguishes an identical rewrite whose storage event
+    // has not arrived yet — text equality alone would share identity.
+    const revision = readStorageRevision(storageKey);
+    const known =
+      detachedTexts.get(storageKey) === text && detachedRevisions.get(storageKey) === revision;
+    const identity = (known && detachedIdentities.get(storageKey)) || { parent: null };
     detachedIdentities.set(storageKey, identity);
+    detachedTexts.set(storageKey, text);
+    detachedRevisions.set(storageKey, revision);
     return {
       key: storageKey,
       owner: storageKey,
