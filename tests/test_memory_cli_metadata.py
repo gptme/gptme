@@ -189,3 +189,45 @@ def test_save_over_malformed_existing_entry_shows_friendly_error(
     assert result.exception is None or isinstance(result.exception, SystemExit)
     assert "MemoryFrontmatterError" not in (result.output or "")
     assert "Traceback" not in (result.output or "")
+
+
+@pytest.mark.parametrize("existing", ["line one\nline two\n", ""])
+def test_save_without_body_keeps_existing_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: str
+) -> None:
+    """Rewording a description must not erase the stored body (#5895)."""
+    store = MemoryStore([MemoryRoot("project", tmp_path / "memory")])
+    monkeypatch.setattr("gptme.cli.cmd_memory._store", lambda: store)
+    path = store.save("release-rule", "Release rule", existing, scope="project")
+    before = parse_entry(path, scope="project").body
+
+    result = CliRunner().invoke(
+        util_main,
+        ["memory", "save", "release-rule", "Reworded", "--scope", "project"],
+        input="",
+    )
+
+    assert result.exit_code == 0, result.output
+    entry = parse_entry(path, scope="project")
+    assert entry.description == "Reworded"
+    assert entry.body == before
+
+
+def test_save_with_empty_body_file_clears_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An explicitly supplied empty body is still a replacement."""
+    store = MemoryStore([MemoryRoot("project", tmp_path / "memory")])
+    monkeypatch.setattr("gptme.cli.cmd_memory._store", lambda: store)
+    path = store.save("release-rule", "Release rule", "old body", scope="project")
+    empty = tmp_path / "empty.md"
+    empty.write_text("")
+
+    result = CliRunner().invoke(
+        util_main,
+        ["memory", "save", "release-rule", "Reworded", "--scope", "project"]
+        + ["--body-file", str(empty)],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert parse_entry(path, scope="project").body.strip() == ""
