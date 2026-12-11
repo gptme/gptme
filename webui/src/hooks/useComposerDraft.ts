@@ -47,8 +47,10 @@ const detachedKeys = new Set<string>();
 // Sibling mounts on a detached key must still share one identity so an
 // unedited pane is superseded on delivery. This is not storedIdentities:
 // caching there would restore provenance and let clearSubmitted delete
-// another tab's independent draft.
+// another tab's independent draft. Reuse only for the text that identity
+// was minted for — the attached path's storedTexts rule.
 const detachedIdentities = new Map<string, DraftRevision>();
+const detachedTexts = new Map<string, string>();
 
 function forgetStoredDraft(key: string) {
   storedTexts.delete(key);
@@ -60,6 +62,7 @@ function forgetStoredDraft(key: string) {
 function forgetDetachedDraft(key: string) {
   detachedKeys.delete(key);
   detachedIdentities.delete(key);
+  detachedTexts.delete(key);
 }
 
 function detachStoredDraft(key: string) {
@@ -99,6 +102,7 @@ function observeStorage() {
       writtenRevisions.clear();
       detachedKeys.clear();
       detachedIdentities.clear();
+      detachedTexts.clear();
     } else {
       // Rewriting identical text fires no draft-key event, only the sidecar's,
       // so a sidecar event must detach the draft it belongs to as well.
@@ -144,8 +148,11 @@ function loadDraft(storageKey: string | null, memoryIdentity: string): DraftStat
     // Another tab owns storage. Show the text, but do not cache it as ours.
     // Sibling mounts in this window still share one identity so delivery
     // supersedes unedited copies without restoring storedIdentities.
-    const identity = detachedIdentities.get(storageKey) || { parent: null };
+    // A later write of different text is a different draft: do not reuse.
+    const known = detachedTexts.get(storageKey) === text;
+    const identity = (known && detachedIdentities.get(storageKey)) || { parent: null };
     detachedIdentities.set(storageKey, identity);
+    detachedTexts.set(storageKey, text);
     return {
       key: storageKey,
       owner: storageKey,

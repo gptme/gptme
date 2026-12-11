@@ -834,6 +834,53 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem(revisionKey)).toBeNull();
   });
 
+  it('does not reuse a detached identity across different texts on the same key', () => {
+    const key = 'detached-identity-different-text';
+    const revisionKey = `gptme:draft-rev:${key}`;
+    const sender = renderHook(() => useComposerDraft(key));
+    act(() => sender.result.current[1]('hello'));
+    const oldRevision = localStorage.getItem(revisionKey);
+    localStorage.setItem(revisionKey, 'other-tab-write');
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: revisionKey,
+          oldValue: oldRevision,
+          newValue: 'other-tab-write',
+          storageArea: localStorage,
+        })
+      );
+    });
+    sender.unmount();
+
+    // Detached pane P1 loads hello and caches that identity for the key.
+    const pane1 = renderHook(() => useComposerDraft(key));
+    expect(pane1.result.current[0]).toBe('hello');
+
+    // Another tab writes different text. Detach does not forget the cached
+    // identity; P2 must still mint a new one because the text changed.
+    localStorage.setItem(key, 'world');
+    localStorage.setItem(revisionKey, 'other-tab-world');
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key,
+          oldValue: 'hello',
+          newValue: 'world',
+          storageArea: localStorage,
+        })
+      );
+    });
+
+    const pane2 = renderHook(() => useComposerDraft(key));
+    expect(pane2.result.current[0]).toBe('world');
+
+    act(() => expect(pane1.result.current[2]('hello')).toBe(true));
+
+    expect(pane2.result.current[0]).toBe('world');
+    expect(localStorage.getItem(key)).toBe('world');
+  });
+
   it('reuses the storage revision when remounting an unchanged draft', () => {
     const key = 'remount-reuse-revision';
     const revisionKey = `gptme:draft-rev:${key}`;
