@@ -1101,17 +1101,19 @@ describe('delivered composer drafts', () => {
     const { result } = renderHook(() => {
       const draft = useComposerDraft(key);
       useLayoutEffect(() => {
+        // Change only the text. A new sidecar would also trip
+        // sidecarChangedSinceLoad, so this test would still pass if
+        // storageTextChanged were dropped from the persist guard.
         localStorage.setItem(key, 'world');
-        localStorage.setItem(revisionKey, 'other-tab-write');
       }, []);
       return draft;
     });
 
     expect(localStorage.getItem(key)).toBe('world');
-    expect(localStorage.getItem(revisionKey)).toBe('other-tab-write');
+    expect(localStorage.getItem(revisionKey)).toBe('original-sidecar');
     act(() => expect(result.current[2]('hello')).toBe(true));
     expect(localStorage.getItem(key)).toBe('world');
-    expect(localStorage.getItem(revisionKey)).toBe('other-tab-write');
+    expect(localStorage.getItem(revisionKey)).toBe('original-sidecar');
   });
 
   it('does not adopt a foreign sidecar when another tab retypes identical text before persist', () => {
