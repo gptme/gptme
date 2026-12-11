@@ -145,11 +145,9 @@ jobs:
         cache: 'npm'
         cache-dependency-path: webui/package-lock.json
 
-    - name: Set up Python
-      uses: actions/setup-python@v7
+    - uses: astral-sh/setup-uv@v7
       with:
         python-version: '3.11'
-        cache: 'pip'
 
     - name: Install frontend dependencies
       run: npm ci
@@ -163,9 +161,7 @@ jobs:
     # (like the #2943 create breakage) can never be caught pre-merge.
     - name: Install dev gptme (this checkout)
       working-directory: .
-      run: |
-        pip uninstall -y gptme
-        pip install '.[server]'
+      run: uv sync --extra server --no-dev --frozen
 
     - name: Start server (dev)
       env:
@@ -175,12 +171,12 @@ jobs:
         MODEL: mock/echo
         GPTME_DISABLE_AUTH: "1"
       run: |
-        gptme-server --cors-origin="http://127.0.0.1:5701,http://localhost:5701" &
+        "$GITHUB_WORKSPACE/.venv/bin/gptme-server" --cors-origin="http://127.0.0.1:5701,http://localhost:5701" &
         echo $! > /tmp/gptme-server-dev.pid
-        sleep 3
+        sleep 1
 
     - name: Health-check server (dev)
-      run: curl --retry 2 --retry-delay 5 --retry-connrefused -sSfL http://localhost:5700/api/v2
+      run: curl --retry 15 --retry-delay 1 --retry-connrefused -sSfL http://localhost:5700/api/v2
 
     - name: Run e2e tests (dev)
       id: e2e-dev
@@ -247,8 +243,9 @@ jobs:
       timeout-minutes: 5
       working-directory: .
       run: |
-        pip uninstall -y gptme || true
-        pip install 'gptme[server]'
+        rm -rf /tmp/gptme-stable-venv
+        uv venv /tmp/gptme-stable-venv --python 3.11
+        uv pip install --python /tmp/gptme-stable-venv/bin/python 'gptme[server]'
 
     - name: Start server (stable)
       if: steps.install-stable.outcome == 'success'
@@ -265,16 +262,16 @@ jobs:
         # must match that exact origin (localhost != 127.0.0.1 for CORS); with a
         # mismatched origin the webui silently runs offline against demo data
         # and no e2e test exercises the server at all.
-        gptme-server --cors-origin="http://127.0.0.1:5701,http://localhost:5701" &
+        /tmp/gptme-stable-venv/bin/gptme-server --cors-origin="http://127.0.0.1:5701,http://localhost:5701" &
         echo $! > /tmp/gptme-server-stable.pid
-        sleep 3
+        sleep 1
 
     - name: Health-check server (stable)
       id: health-stable
       if: steps.install-stable.outcome == 'success'
       continue-on-error: true
       timeout-minutes: 2
-      run: curl --retry 2 --retry-delay 5 --retry-connrefused -sSfL http://localhost:5700/api/v2
+      run: curl --retry 15 --retry-delay 1 --retry-connrefused -sSfL http://localhost:5700/api/v2
 
     - name: Run e2e tests (stable)
       id: e2e-stable
