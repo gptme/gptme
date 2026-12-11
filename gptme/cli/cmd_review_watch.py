@@ -979,6 +979,10 @@ def review_watch(
         if state_data is None:
             fetch_failed = True
             click.echo("  ⚠️  Could not fetch PR state", err=True)
+            if once:
+                raise click.ClickException(
+                    "Could not fetch PR state; no comments were processed."
+                )
         else:
             pr_state = state_data.get("state", "")
             review_decision = state_data.get("reviewDecision", "") or ""

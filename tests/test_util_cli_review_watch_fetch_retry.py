@@ -255,11 +255,16 @@ def test_review_watch_successful_fetch_resets_failure_count(monkeypatch):
     assert sleeps == [5, 10, 20, 40, 5, 5, 10, 20, 40, 5]
 
 
-@pytest.mark.parametrize("failure", ["inline", "conversation"])
+@pytest.mark.parametrize("failure", ["state", "inline", "conversation"])
 def test_review_watch_once_fails_immediately_on_fetch_failure(monkeypatch, failure):
-    """--once keeps failing on the first failed comment fetch: no retries."""
+    """--once fails on the first failed fetch (PR state or either comment
+    endpoint) instead of exiting 0 with nothing processed: no retries."""
     monkeypatch.setattr(cmd_review_watch, "_gh_available", lambda: True)
-    monkeypatch.setattr(cmd_review_watch, "get_pr_state", lambda *a: _make_pr_state())
+    monkeypatch.setattr(
+        cmd_review_watch,
+        "get_pr_state",
+        lambda *a: None if failure == "state" else _make_pr_state(),
+    )
     monkeypatch.setattr(
         cmd_review_watch,
         "get_new_review_comments",
