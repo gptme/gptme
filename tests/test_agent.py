@@ -21,6 +21,7 @@ from gptme.agent.workspace import (
     _reset_git_history,
     detect_workspaces,
     get_workspace_name,
+    init_conversation,
     is_agent_workspace,
 )
 from gptme.hooks.workspace_agents import AgentInfo
@@ -1025,3 +1026,14 @@ class TestResetGitHistory:
         result = self._git(["log", "--oneline"], workspace)
         assert len(result.stdout.strip().split("\n")) == 1
         assert "initialize new-agent agent workspace" in result.stdout
+
+
+class TestInitConversation:
+    def test_writes_log_via_deferred_imports(self, tmp_path):
+        """prompts/tools/logmanager load here, not at gptme.agent.cli import."""
+        from gptme.dirs import get_logs_dir
+
+        cid = init_conversation(tmp_path)
+        logdir = get_logs_dir() / cid
+        assert (logdir / "conversation.jsonl").is_file()
+        assert (logdir / "config.toml").is_file()
