@@ -25,6 +25,13 @@ _REPO_ROOT = str(Path(__file__).parent.parent)
         ("gptme.config", "rich"),
         ("gptme.config", "pygments"),
         ("gptme.config", "gptme.plugins"),
+        # gptme-agent --help/status must not pay for prompts/llm/tools.
+        ("gptme.agent.cli", "httpx"),
+        ("gptme.agent.cli", "openai"),
+        ("gptme.agent.cli", "gptme.llm"),
+        ("gptme.agent.cli", "gptme.prompts"),
+        ("gptme.agent.cli", "gptme.tools"),
+        ("gptme.agent.cli", "gptme.logmanager"),
     ],
 )
 def test_module_does_not_import(module: str, heavy: str):
