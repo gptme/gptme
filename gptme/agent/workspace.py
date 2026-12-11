@@ -31,12 +31,9 @@ from gptme.config import (
     ProjectConfig,
     get_project_config,
 )
-from gptme.prompts import get_prompt
 
 from ..config.trust import trust_source
 from ..dirs import get_logs_dir
-from ..logmanager import LogManager
-from ..tools import get_toolchain
 from ..util.git_cmd import GIT_CMD
 
 logger = logging.getLogger(__name__)
@@ -440,6 +437,12 @@ def init_conversation(
     # Override model if specified
     if model:
         chat_config.model = model
+
+    # Deferred: gptme.prompts -> gptme.llm -> httpx/openai and gptme.tools cost
+    # ~100 ms, and `gptme-agent --help/status` never reach this function.
+    from ..logmanager import LogManager
+    from ..prompts import get_prompt
+    from ..tools import get_toolchain
 
     # Get system prompt with proper tools and context
     msgs = get_prompt(
