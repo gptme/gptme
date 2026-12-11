@@ -11,6 +11,15 @@ import pytest
 from gptme.util.keyword_matching import _match_keyword
 
 
+@pytest.fixture(autouse=True)
+def _disable_racy_window(monkeypatch):
+    """These tests write lessons and expect them cached at once; the racy-window
+    rule (files written within 2 s are not cached) has its own tests."""
+    from gptme.lessons import index as _index
+
+    monkeypatch.setattr(_index, "_RACY_WINDOW_NS", 0)
+
+
 def test_import_gptme_stays_light():
     """`import gptme` (and the hook CLI) must not pull in the command/LLM/tool stack."""
     code = (
@@ -270,7 +279,8 @@ def test_manifest_materialization_persists_across_processes(tmp_path, monkeypatc
 
     skill_file.write_text("---\nname: deploy\n---\n# Deployment\nUpdated skill body\n")
     st = skill_file.stat()
-    os.utime(skill_file, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    # bump into the past: a future mtime is always racy and never cached
+    os.utime(skill_file, ns=(st.st_atime_ns, st.st_mtime_ns - 1_000_000_000))
     third = materialize_fresh()
     assert "Updated skill body" in third.body
     assert calls == [skill_file]
