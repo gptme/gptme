@@ -95,8 +95,13 @@ def get_new_review_comments(
     repo: str,
     pr_num: int,
     since: str,
-) -> list[dict]:
+) -> list[dict] | None:
     """Fetch inline PR review comments posted after *since* (ISO 8601 timestamp).
+
+    Returns ``None`` when the fetch fails, which is distinct from an empty
+    list (a successful fetch with no matching comments). Callers must not
+    advance their ``since`` cursor on ``None``: doing so would permanently
+    skip comments that were never fetched.
 
     Uses ``--paginate --slurp`` so all pages are merged into a single JSON
     array by ``gh api``.  Without ``--slurp``, each page is written as a
@@ -114,7 +119,7 @@ def get_new_review_comments(
         timeout=60,
     )
     if not isinstance(data, list):
-        return []
+        return None
     # --slurp wraps each page array as an element of an outer array when
     # multiple pages exist, e.g. [[page1_items…], [page2_items…]].
     # Flatten one level so callers always receive a flat list of comment dicts.
@@ -128,8 +133,13 @@ def get_new_issue_comments(
     repo: str,
     pr_num: int,
     since: str,
-) -> list[dict]:
+) -> list[dict] | None:
     """Fetch PR conversation comments (issue-style) posted after *since*.
+
+    Returns ``None`` when the fetch fails, which is distinct from an empty
+    list (a successful fetch with no matching comments). Callers must not
+    advance their ``since`` cursor on ``None``: doing so would permanently
+    skip comments that were never fetched.
 
     Uses ``--paginate --slurp`` so all pages are merged into a single JSON
     array by ``gh api``.  Without ``--slurp``, each page is written as a
@@ -147,7 +157,7 @@ def get_new_issue_comments(
         timeout=60,
     )
     if not isinstance(data, list):
-        return []
+        return None
     # --slurp wraps each page array as an element of an outer array when
     # multiple pages exist.  Flatten one level so callers always receive a
     # flat list of comment dicts.
@@ -973,6 +983,35 @@ def review_watch(
             # --- Fetch new comments ---
             inline = get_new_review_comments(owner, repo_name, pr_number, since_ts)
             conversation = get_new_issue_comments(owner, repo_name, pr_number, since_ts)
+
+            # A failed fetch returns None, which is distinct from a successful
+            # fetch with no comments ([]). Processing only the endpoint that
+            # succeeded would let the fix session run on a partial set and then
+            # advance the cursor past comments we never fetched, permanently
+            # dropping them. Skip the iteration (leaving the cursor untouched)
+            # so both fetches are retried on the next poll.
+            if inline is None or conversation is None:
+                failed_sources = [
+                    label
+                    for label, data in (
+                        ("inline review", inline),
+                        ("conversation", conversation),
+                    )
+                    if data is None
+                ]
+                failed_desc = " and ".join(failed_sources)
+                click.echo(
+                    f"  ⚠️  Could not fetch {failed_desc} comment(s) — "
+                    f"not advancing cursor (will retry in {poll_interval}s)",
+                    err=True,
+                )
+                if once:
+                    raise click.ClickException(
+                        f"Could not fetch {failed_desc} comment(s); "
+                        "no comments were processed."
+                    )
+                inline = []
+                conversation = []
 
             # Only process comments from trusted repository collaborators.
             # This prevents prompt injection: untrusted users who can comment on
