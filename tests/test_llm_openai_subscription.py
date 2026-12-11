@@ -519,6 +519,57 @@ def test_stream_non_200_raises_http_error(_backoff_delays):
     assert resp.closed
 
 
+def test_permanent_usage_limit_is_not_retried_by_reply(monkeypatch):
+    """A ChatGPT usage cap must fail after one POST, not replay for ~5 minutes."""
+    from gptme import llm
+    from gptme.hooks import clear_hooks
+    from gptme.llm import recovery
+
+    clear_hooks()
+    monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+    auth = _make_auth()
+    resp = _Non200Response(
+        429,
+        json.dumps(
+            {
+                "error": {
+                    "type": "usage_limit_reached",
+                    "message": "The usage limit has been reached",
+                    "resets_in_seconds": 7200,
+                }
+            }
+        ),
+    )
+    waits: list[float] = []
+
+    monkeypatch.setattr(llm, "init_llm", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(llm, "is_output_quiet", lambda: True)
+    monkeypatch.setattr(
+        llm,
+        "get_model",
+        lambda *_args, **_kwargs: MagicMock(supports_parallel_tool_calls=False),
+    )
+    monkeypatch.setattr(
+        recovery, "backoff_wait", lambda delay, *args: waits.append(delay) or False
+    )
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=auth),
+        patch(
+            "gptme.llm.llm_openai_subscription._http_session.post", return_value=resp
+        ) as mock_post,
+        pytest.raises(requests.HTTPError, match="Codex API error 429"),
+    ):
+        llm.reply(
+            [Message(role="user", content="hello")],
+            "openai-subscription/gpt-5.4",
+            stream=True,
+        )
+
+    assert mock_post.call_count == 1
+    assert waits == []
+
+
 def _drain_stream(events: list[dict[str, Any]]) -> tuple[str, Any]:
     """Drain the stream generator, returning (content, return_value)."""
     auth = _make_auth()
@@ -1025,6 +1076,39 @@ def test_stream_does_not_retry_non_transient_status(_backoff_delays):
             return_value=unauthorized,
         ) as mock_post,
         pytest.raises(requests.HTTPError, match="Codex API error 401"),
+    ):
+        list(
+            llm_openai_subscription.stream(
+                [Message(role="user", content="hello")], "gpt-5.6-sol"
+            )
+        )
+
+    assert mock_post.call_count == 1
+    assert _backoff_delays == []
+
+
+def test_stream_does_not_retry_exhausted_usage_limit(_backoff_delays):
+    """The direct adapter path must not replay a permanent plan-cap 429 either."""
+    limited = _Non200Response(
+        429,
+        json.dumps(
+            {
+                "error": {
+                    "type": "usage_limit_reached",
+                    "message": "The usage limit has been reached",
+                    "resets_in_seconds": 7200,
+                }
+            }
+        ),
+    )
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()),
+        patch(
+            "gptme.llm.llm_openai_subscription._http_session.post",
+            return_value=limited,
+        ) as mock_post,
+        pytest.raises(requests.HTTPError, match="Codex API error 429"),
     ):
         list(
             llm_openai_subscription.stream(

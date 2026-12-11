@@ -63,7 +63,7 @@ from .openai_responses import (
 )
 from .responses_phase import ResponsesPhaseCapture
 from .retry_abort import backoff_wait, current_generation
-from .retry_policy import retry_delay_for_error
+from .retry_policy import is_quota_exhausted, retry_delay_for_error
 
 logger = logging.getLogger(__name__)
 
@@ -586,9 +586,15 @@ class SubscriptionStreamIncompleteError(requests.exceptions.ChunkedEncodingError
 
 
 def _is_retryable_status(error: requests.HTTPError) -> bool:
-    """429 and 5xx from the Codex backend are transient; other statuses are not."""
+    """429 and 5xx from the Codex backend are transient; other statuses are not.
+
+    An exhausted plan quota arrives as a 429 too, but the reset is hours away so
+    replaying it only wastes the retry budget.
+    """
     status = getattr(error.response, "status_code", None)
-    return status == 429 or (status is not None and 500 <= status < 600)
+    if status == 429:
+        return not is_quota_exhausted(error)
+    return status is not None and 500 <= status < 600
 
 
 def _parse_sse_response(line: bytes | str) -> dict[str, Any] | None:

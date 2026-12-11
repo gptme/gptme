@@ -18,6 +18,7 @@ then 60s per attempt), so a short upstream outage does not kill a long
 autonomous session. Override with ``GPTME_LLM_MAX_RETRIES``.
 """
 
+import json
 import logging
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -28,6 +29,9 @@ logger = logging.getLogger(__name__)
 # Provider SDKs must not retry — gptme's retry decorators own the policy.
 SDK_MAX_RETRIES = 0
 
+# Error codes that mean the account's quota is spent, not a momentary rate limit.
+_QUOTA_EXHAUSTED_CODES = {"insufficient_quota", "usage_limit_reached"}
+
 # Attempts (including the first, non-retry attempt) made by gptme's decorators.
 # 11 attempts with the delays below is ~303s (~5 min) of cumulative backoff.
 DEFAULT_MAX_RETRIES = 11
@@ -37,17 +41,53 @@ DEFAULT_BASE_DELAY = 1.0
 MAX_RETRY_DELAY = 60.0
 
 
+def _quota_codes(payload: Any) -> set[str]:
+    """Collect ``code``/``type`` values from a provider error body."""
+    if not isinstance(payload, dict):
+        return set()
+    codes: set[str] = set()
+    for item in (payload, payload.get("error")):
+        if isinstance(item, dict):
+            for key in ("code", "type"):
+                value = item.get(key)
+                if isinstance(value, str):
+                    codes.add(value)
+    return codes
+
+
 def is_quota_exhausted(error: BaseException) -> bool:
-    """Check the OpenAI SDK error body for a permanent billing quota error."""
+    """Check provider error details for a permanent exhausted-quota error.
+
+    OpenAI SDK errors expose a ``body``; the openai-subscription adapter raises
+    ``requests.HTTPError`` with the JSON payload in ``response.text``. The
+    subscription backend reports its plan cap as ``usage_limit_reached``.
+    """
     body = getattr(error, "body", None)
-    if not isinstance(body, dict):
+    codes = _quota_codes(body)
+    if codes & _QUOTA_EXHAUSTED_CODES:
+        return True
+
+    text: str | None = None
+    if isinstance(body, str):
+        text = body
+    else:
+        response = getattr(error, "response", None)
+        try:
+            value = getattr(response, "text", None)
+        except Exception:
+            value = None
+        if isinstance(value, str):
+            text = value
+    if not text:
         return False
-    return any(
-        payload.get(key) == "insufficient_quota"
-        for payload in (body, body.get("error"))
-        if isinstance(payload, dict)
-        for key in ("code", "type")
-    )
+    try:
+        payload = json.loads(text)
+    except (TypeError, ValueError):
+        payload = None
+    if _quota_codes(payload) & _QUOTA_EXHAUSTED_CODES:
+        return True
+    lowered = text.lower()
+    return any(code in lowered for code in _QUOTA_EXHAUSTED_CODES)
 
 
 def get_max_retries(default: int = DEFAULT_MAX_RETRIES) -> int:

@@ -393,7 +393,7 @@ def is_transient_provider_error(error: BaseException) -> bool:
     status = getattr(error, "status_code", None)
     if status is None:
         status = getattr(getattr(error, "response", None), "status_code", None)
-    if status == 429 and "openai" in modules and is_quota_exhausted(error):
+    if status == 429 and is_quota_exhausted(error):
         return False
     if status == 200 and "anthropic" in modules:
         # The Anthropic SDK raises a mid-stream SSE ``error`` event as an
