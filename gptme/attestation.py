@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any
 
 from .__version__ import __version__
-from .llm.models.resolution import get_default_model
 from .util.git_cmd import GIT_CMD
 from .util.git_worktree import get_git_root
 
@@ -126,6 +125,10 @@ def get_model_identity() -> tuple[str, str]:
                 provider, _ = value.split("/", 1)
                 return value, provider
             return value, "unknown"
+
+    # Deferred: gptme.llm.models costs ~100 ms and is only needed when no
+    # model env var is set (keeps `gptme-attest --help` cheap).
+    from .llm.models.resolution import get_default_model
 
     model = get_default_model()
     if model is None:

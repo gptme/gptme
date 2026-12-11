@@ -32,6 +32,15 @@ _REPO_ROOT = str(Path(__file__).parent.parent)
         ("gptme.agent.cli", "gptme.prompts"),
         ("gptme.agent.cli", "gptme.tools"),
         ("gptme.agent.cli", "gptme.logmanager"),
+        # Listing conversations must not pull the Log/LogManager machinery.
+        ("gptme.logmanager.conversations", "gptme.logmanager.manager"),
+        ("gptme.logmanager.conversations", "gptme.message"),
+        ("gptme.logmanager.conversations", "gptme.tools"),
+        ("gptme.cli.cmd_stats", "gptme.logmanager.manager"),
+        ("gptme.cli.cmd_stats", "gptme.tools"),
+        # gptme-attest --help must not resolve a default model (gptme.llm).
+        ("gptme.attestation", "gptme.llm"),
+        ("gptme.cli.cmd_attest", "gptme.llm"),
     ],
 )
 def test_module_does_not_import(module: str, heavy: str):
@@ -124,3 +133,40 @@ def test_unknown_config_attribute_still_raises():
 
     with pytest.raises(AttributeError, match="no_such_thing"):
         gptme.config.no_such_thing  # noqa: B018
+
+
+def test_logmanager_lazy_exports_still_resolve():
+    """Names re-exported from gptme.logmanager.manager keep resolving lazily."""
+    result = _run_in_checkout(
+        "import sys, gptme.logmanager as lm;"
+        "before = 'gptme.logmanager.manager' in sys.modules;"
+        "from gptme.logmanager import Log, LogManager, prepare_messages;"
+        "import gptme.logmanager.manager as m;"
+        "print(before, Log is m.Log, LogManager is m.LogManager, "
+        "prepare_messages is m.prepare_messages, lm.Log is Log)"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["False", "True", "True", "True", "True"]
+
+
+def test_logmanager_manager_submodule_still_reachable_as_attribute():
+    """Eager ``from .manager import …`` bound ``gptme.logmanager.manager``.
+
+    The lazy export must keep that package attribute, not only the
+    ``from gptme.logmanager import manager`` fromlist fallback.
+    """
+    result = _run_in_checkout(
+        "import gptme.logmanager as lm;"
+        "m = lm.manager;"
+        "from gptme.logmanager.manager import Log as g;"
+        "print(m.Log is g, lm.manager is m)"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["True", "True"]
+
+
+def test_unknown_logmanager_attribute_still_raises():
+    import gptme.logmanager
+
+    with pytest.raises(AttributeError, match="no_such_thing"):
+        gptme.logmanager.no_such_thing  # noqa: B018
