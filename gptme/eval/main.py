@@ -10,6 +10,7 @@ import json
 import keyword
 import logging
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, cast, get_args
+from uuid import uuid4
 
 import click
 import multiprocessing_logging
@@ -1146,12 +1148,23 @@ def _get_commit_hash() -> str:
 
 
 def _run_results_dir() -> Path:
-    """Choose the timestamped results directory for one eval run."""
+    """Exclusively reserve a timestamped directory for one eval run."""
     timestamp = datetime.now(tz=timezone.utc).strftime("%Y%m%d_%H%M%SZ")
     eval_results_dir = Path(
         os.environ.get("EVAL_RESULTS_DIR", project_dir / "eval_results")
     )
-    return eval_results_dir / timestamp
+    eval_results_dir.mkdir(parents=True, exist_ok=True)
+    sequence = 1
+    while True:
+        # The suffix sorts chronologically in existing leaderboard readers.
+        name = timestamp if sequence == 1 else f"{timestamp}_{sequence:06d}"
+        results_dir = eval_results_dir / name
+        try:
+            results_dir.mkdir()
+        except FileExistsError:
+            sequence += 1
+        else:
+            return results_dir
 
 
 @contextmanager
@@ -1159,21 +1172,27 @@ def _atomic_results_file(
     path: Path, *, newline: str | None = None
 ) -> Generator[IO[str], None, None]:
     """Publish a complete snapshot without truncating the previous one."""
-    temp_path: Path | None = None
+    while True:
+        temp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+        try:
+            # Exclusive creation uses the same umask-derived mode as open("w").
+            file = temp_path.open("x", newline=newline)
+        except FileExistsError:
+            continue
+        break
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            delete=False,
-            newline=newline,
-        ) as temp:
-            temp_path = Path(temp.name)
-            yield temp.file
+        with file:
+            # Preserve explicitly chosen permissions on a previous snapshot.
+            try:
+                mode = stat.S_IMODE(path.stat().st_mode)
+            except FileNotFoundError:
+                pass
+            else:
+                temp_path.chmod(mode)
+            yield file
         os.replace(temp_path, path)
     finally:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
+        temp_path.unlink(missing_ok=True)
 
 
 def write_results(

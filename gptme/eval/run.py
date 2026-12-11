@@ -2,14 +2,13 @@ import hashlib
 import importlib
 import io
 import logging
-import multiprocessing
 import os
 import signal
 import subprocess
 import sys
 import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import (
     CancelledError,
     Future,
@@ -17,8 +16,10 @@ from concurrent.futures import (
     TimeoutError,
     as_completed,
 )
+from contextlib import contextmanager, suppress
 from multiprocessing import Manager, Process
 from pathlib import Path
+from types import FrameType
 from typing import TYPE_CHECKING, TypedDict
 
 from tqdm import tqdm
@@ -39,6 +40,8 @@ from .types import (
 )
 
 if TYPE_CHECKING:
+    from multiprocessing.process import BaseProcess
+
     from ..message import Message
 
 logger = logging.getLogger(__name__)
@@ -131,6 +134,106 @@ class SyncedDict(TypedDict):
     result: ProcessResult
 
 
+# Each worker sees its own copy; the parent never sets this flag.
+_worker_interrupted = False
+_worker_running_eval = False
+
+
+def _interrupt_eval_worker(signum: int, frame: FrameType | None) -> None:
+    global _worker_interrupted
+    if not _worker_interrupted:
+        # A terminal Ctrl-C and the parent's forwarded SIGINT can both arrive.
+        # Only the first should unwind the active eval; don't interrupt cleanup.
+        _worker_interrupted = True
+        # An idle worker should keep reading until the executor sends its
+        # shutdown sentinel; dying unexpectedly could break the entire pool.
+        if _worker_running_eval:
+            raise KeyboardInterrupt
+
+
+def _init_eval_worker() -> None:
+    signal.signal(signal.SIGINT, _interrupt_eval_worker)
+
+
+def _execute_pool_job(
+    test: EvalSpec,
+    agent: Agent,
+    timeout: int,
+    parallel: bool,
+    use_docker: bool,
+    *,
+    adversarial: bool,
+    no_lessons: bool,
+) -> EvalResult:
+    global _worker_running_eval
+    _worker_running_eval = True
+    try:
+        if _worker_interrupted:
+            # A dispatched job can already be buffered in the worker queue.
+            raise CancelledError
+        return execute(
+            test,
+            agent,
+            timeout,
+            parallel,
+            use_docker,
+            adversarial=adversarial,
+            no_lessons=no_lessons,
+        )
+    finally:
+        _worker_running_eval = False
+
+
+def _join_eval_workers(workers: list["BaseProcess"], grace: float) -> None:
+    deadline = time.monotonic() + grace
+    for worker in workers:
+        worker.join(timeout=max(0.0, deadline - time.monotonic()))
+
+
+def _stop_eval_pool(executor: ProcessPoolExecutor) -> None:
+    # Python <3.14 exposes no worker management API, and the newer
+    # terminate_workers() does not allow a cooperative SIGINT first.
+    # Snapshot this executor's workers before shutdown clears its registry.
+    workers: list[BaseProcess] = list(
+        (getattr(executor, "_processes", None) or {}).values()
+    )
+    executor.shutdown(wait=False, cancel_futures=True)
+    if os.name == "posix":
+        for worker in workers:
+            pid = worker.pid
+            if pid is not None and worker.is_alive():
+                with suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGINT)
+        # Allow execute()'s agent cleanup before escalating. Each phase has
+        # one shared deadline, regardless of the number of workers.
+        _join_eval_workers(workers, 5.0)
+    for worker in workers:
+        if worker.is_alive():
+            with suppress(ProcessLookupError):
+                worker.terminate()
+    _join_eval_workers(workers, 1.0)
+    for worker in workers:
+        if worker.is_alive():
+            with suppress(ProcessLookupError):
+                worker.kill()
+    _join_eval_workers(workers, 1.0)
+
+
+@contextmanager
+def _cleanup_interrupted_eval_pool(
+    executor: ProcessPoolExecutor, save_results: Callable[[], None]
+) -> Iterator[None]:
+    try:
+        yield
+    except KeyboardInterrupt:
+        logger.warning(
+            "Eval run interrupted; stopping workers and saving completed results..."
+        )
+        _stop_eval_pool(executor)
+        save_results()
+        raise
+
+
 def run_evals(
     evals: list[EvalSpec],
     model_configs: list[ModelConfig],
@@ -214,7 +317,10 @@ def run_evals(
 
     parallel = min(n_runs, parallel)
     completed: set[Future] = set()
-    with ProcessPoolExecutor(parallel) as executor:
+    with (
+        ProcessPoolExecutor(parallel, initializer=_init_eval_worker) as executor,
+        _cleanup_interrupted_eval_pool(executor, _safe_on_result),
+    ):
         futures = []
         future_to_model_test: dict[Future, tuple[ModelConfig, EvalSpec, Agent]] = {}
         for config in model_configs:
@@ -270,7 +376,7 @@ def run_evals(
                         config.model,
                     )
                 future = executor.submit(
-                    execute,
+                    _execute_pool_job,
                     test,
                     agent,
                     timeout,
@@ -345,32 +451,12 @@ def run_evals(
             for future in futures:
                 if future not in completed:
                     future.cancel()
-        except KeyboardInterrupt:
-            logger.warning(
-                "Eval run interrupted; persisting completed results before exit..."
-            )
-            for future in futures:
-                if future not in completed:
-                    future.cancel()
-            # Avoid waiting on still-running evals during shutdown. Terminate
-            # their process groups now so the process can exit promptly.
-            executor.shutdown(wait=False, cancel_futures=True)
-            for process in multiprocessing.active_children():
-                process.terminate()
-                process.join(timeout=1)
-            _safe_on_result()
-            raise
 
     # Record futures left over from a drain timeout now that executor shutdown
     # has waited for running work to finish (or cancelled the queued work).
     for future in futures:
         if future not in completed:
             _handle_future(future)
-
-    # Ensure all processes are terminated
-    for process in multiprocessing.active_children():
-        process.terminate()
-        process.join()
 
     return _snapshot_results()
 
@@ -427,15 +513,16 @@ def execute(
             ),
         )
 
+        cleanup_grace = 1.0
         try:
-            p.start()
-        finally:
-            # Restore parent env immediately after fork; child already has its own copy.
-            if _prev_lessons_env is None:
-                os.environ.pop("GPTME_LESSONS_AUTO_INCLUDE", None)
-            else:
-                os.environ["GPTME_LESSONS_AUTO_INCLUDE"] = _prev_lessons_env
-        try:
+            try:
+                p.start()
+            finally:
+                # Restore the worker env immediately after spawning the agent.
+                if _prev_lessons_env is None:
+                    os.environ.pop("GPTME_LESSONS_AUTO_INCLUDE", None)
+                else:
+                    os.environ["GPTME_LESSONS_AUTO_INCLUDE"] = _prev_lessons_env
             p.join(timeout)
             status: Status = "success"
             if p.is_alive():
@@ -444,10 +531,15 @@ def execute(
                 time_gen = timeout
                 p.terminate()
                 p.join(timeout=1)
+        except KeyboardInterrupt:
+            # The agent's SIGTERM handler allows its process group two seconds
+            # before killing stragglers. Don't kill the agent before that.
+            cleanup_grace = 3.0
+            raise
         finally:
             if p.is_alive():
                 p.terminate()
-                p.join(timeout=1)
+                p.join(timeout=cleanup_grace)
                 # Force kill if still alive to prevent race condition on sync_dict
                 if p.is_alive():
                     p.kill()

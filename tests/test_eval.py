@@ -4,9 +4,11 @@ import json
 import logging
 import os
 import signal
+import stat
 import subprocess
 import sys
-from concurrent.futures import CancelledError, TimeoutError
+from concurrent.futures import CancelledError, ThreadPoolExecutor, TimeoutError
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
@@ -1089,7 +1091,7 @@ def test_run_evals_top_level_timeout_cancels_pending_futures(tmp_path):
             return self._result
 
     class FakeExecutor:
-        def __init__(self, max_workers):
+        def __init__(self, max_workers, *, initializer=None):
             self.max_workers = max_workers
             self.futures: list[FakeFuture] = []
 
@@ -1155,7 +1157,6 @@ def test_run_evals_top_level_timeout_cancels_pending_futures(tmp_path):
                 "default",
             ),
         ),
-        patch("gptme.eval.run.multiprocessing.active_children", return_value=[]),
     ):
         results = run_evals(
             evals=evals,
@@ -1201,7 +1202,7 @@ def test_run_evals_drain_timeout_keeps_future_that_finishes(tmp_path):
             return self._result
 
     class FakeExecutor:
-        def __init__(self, max_workers):
+        def __init__(self, max_workers, *, initializer=None):
             self.max_workers = max_workers
             self.futures: list[FakeFuture] = []
 
@@ -1269,7 +1270,6 @@ def test_run_evals_drain_timeout_keeps_future_that_finishes(tmp_path):
                 "default",
             ),
         ),
-        patch("gptme.eval.run.multiprocessing.active_children", return_value=[]),
     ):
         results = run_evals(
             evals=evals,
@@ -1324,7 +1324,7 @@ def test_eval_cli_persists_completed_results(
             return self._result
 
     class InterruptingExecutor:
-        def __init__(self, max_workers):
+        def __init__(self, max_workers, *, initializer=None):
             self.max_workers = max_workers
 
         def __enter__(self):
@@ -1395,7 +1395,6 @@ def test_eval_cli_persists_completed_results(
                 "default",
             ),
         ),
-        patch("gptme.eval.run.multiprocessing.active_children", return_value=[]),
         patch("gptme.eval.main.write_results", side_effect=write_with_failure),
     ):
         result = CliRunner().invoke(main, args)
@@ -1420,6 +1419,146 @@ def test_eval_cli_persists_completed_results(
         assert [
             entry["name"] for entry in json_data["models"][0]["results"]
         ] == expected
+
+
+@pytest.mark.skipif(os.name != "posix", reason="cooperative SIGINT is POSIX")
+def test_stop_eval_pool_shares_cooperative_grace() -> None:
+    from gptme.eval.run import _stop_eval_pool
+
+    events: list[tuple] = []
+    now = 0.0
+
+    class Worker:
+        def __init__(self, pid: int, exits_on_term: bool) -> None:
+            self.pid = pid
+            self.exits_on_term = exits_on_term
+            self.alive = True
+
+        def is_alive(self) -> bool:
+            return self.alive
+
+        def join(self, *, timeout: float) -> None:
+            nonlocal now
+            events.append(("join", self.pid, timeout))
+            if self.alive:
+                now += timeout
+
+        def terminate(self) -> None:
+            events.append(("terminate", self.pid))
+            if self.exits_on_term:
+                self.alive = False
+
+        def kill(self) -> None:
+            events.append(("kill", self.pid))
+            self.alive = False
+
+    class Pool:
+        def __init__(self) -> None:
+            self._processes = {101: Worker(101, True), 102: Worker(102, False)}
+
+        def shutdown(self, *, wait: bool, cancel_futures: bool) -> None:
+            assert not wait and cancel_futures
+            self._processes.clear()
+            events.append(("shutdown",))
+
+    pool = Pool()
+    with (
+        patch(
+            "gptme.eval.run.os.kill",
+            side_effect=lambda pid, sig: events.append(("signal", pid, sig)),
+        ),
+        patch("gptme.eval.run.time.monotonic", side_effect=lambda: now),
+        patch(
+            "multiprocessing.active_children", side_effect=AssertionError("not owned")
+        ),
+    ):
+        _stop_eval_pool(pool)  # type: ignore[arg-type]
+
+    assert events[:5] == [
+        ("shutdown",),
+        ("signal", 101, signal.SIGINT),
+        ("signal", 102, signal.SIGINT),
+        ("join", 101, 5.0),
+        ("join", 102, 0.0),
+    ]
+    assert [e for e in events if e[0] != "join"] == [
+        *events[:3],
+        ("terminate", 101),
+        ("terminate", 102),
+        ("kill", 102),
+    ]
+    assert now == 6.0
+
+
+def test_interrupted_worker_does_not_start_buffered_eval() -> None:
+    from gptme.eval.run import _execute_pool_job, _interrupt_eval_worker
+
+    with (
+        patch("gptme.eval.run._worker_running_eval", False),
+        patch("gptme.eval.run._worker_interrupted", False),
+        patch("gptme.eval.run.execute") as execute_mock,
+    ):
+        # SIGINT received while idle doesn't break the entire executor.
+        _interrupt_eval_worker(signal.SIGINT, None)
+        with pytest.raises(CancelledError):
+            _execute_pool_job(
+                {"name": "fake", "files": {}, "run": "", "prompt": "", "expect": {}},
+                execute_mock,
+                1,
+                False,
+                False,
+                adversarial=False,
+                no_lessons=False,
+            )
+        # A duplicate forwarded signal cannot unwind cleanup.
+        with patch("gptme.eval.run._worker_running_eval", True):
+            _interrupt_eval_worker(signal.SIGINT, None)
+        execute_mock.assert_not_called()
+
+
+def test_eval_results_reserve_separate_same_second_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.eval.main import _run_results_dir, write_results
+    from gptme.eval.trends import parse_run_timestamp
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 11, 12, 30, 0, tzinfo=tz)
+
+    monkeypatch.setenv("EVAL_RESULTS_DIR", str(tmp_path))
+    monkeypatch.setattr(_eval_main_module, "datetime", FrozenDatetime)
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        paths = list(workers.map(lambda _: _run_results_dir(), range(12)))
+    assert len(set(paths)) == 12
+    assert min(paths).name == "20261211_123000Z"
+    assert all(path.is_dir() for path in paths)
+    assert all(parse_run_timestamp(path.name).year == 2026 for path in paths)
+
+    for index, path in enumerate(paths):
+        write_results({}, write_json=True, json_data={"run": index}, results_dir=path)
+    assert [
+        json.loads((path / "eval_results.json").read_text())["run"] for path in paths
+    ] == list(range(12))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX artifact modes")
+def test_atomic_eval_snapshots_honor_file_permissions(tmp_path: Path) -> None:
+    from gptme.eval.main import write_results
+
+    control = tmp_path / "ordinary"
+    control.write_text("control")
+    mode = stat.S_IMODE(control.stat().st_mode)
+
+    write_results({}, write_json=True, results_dir=tmp_path)
+    artifacts = [tmp_path / f"eval_results.{ext}" for ext in ("csv", "json")]
+    assert [stat.S_IMODE(p.stat().st_mode) for p in artifacts] == [mode, mode]
+
+    artifacts[0].chmod(0o640)
+    artifacts[1].chmod(0o604)
+    write_results({}, write_json=True, results_dir=tmp_path)
+    assert [stat.S_IMODE(p.stat().st_mode) for p in artifacts] == [0o640, 0o604]
 
 
 @pytest.mark.parametrize("file_type", ["csv", "json"])

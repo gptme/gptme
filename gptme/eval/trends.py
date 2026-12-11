@@ -21,15 +21,12 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .leaderboard import parse_model_format
+from .leaderboard import _parse_run_date, parse_model_format
 
 
 def parse_run_timestamp(dirname: str) -> datetime:
-    """Parse YYYYMMDD_HHMMSSZ directory name into datetime."""
-    try:
-        return datetime.strptime(dirname, "%Y%m%d_%H%M%SZ").replace(tzinfo=timezone.utc)
-    except ValueError:
-        return datetime.min.replace(tzinfo=timezone.utc)
+    """Parse a timestamped run directory, allowing a collision suffix."""
+    return _parse_run_date(dirname) or datetime.min.replace(tzinfo=timezone.utc)
 
 
 def load_all_results(
