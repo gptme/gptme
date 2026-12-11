@@ -197,25 +197,223 @@ _ACTION_RESULT_PATTERNS = [
 ]
 
 # Reference patterns - content likely to be referenced later
-# Unix paths: /path/to/file.ext, ~/path/to/file, /usr/bin/script (extension optional)
+# Unix paths: /path/to/file.ext, ~/path/to/file, /usr/bin/script (require >=2
+# segments for rooted paths or ~/... so HTML closing tags like </div>, </think>,
+# URL slashes //, and ratios like 5/10 do not match).
 # Windows paths: C:\path\to\file.ext, C:/path/to/file (extension optional)
 _FILE_PATH_PATTERN = re.compile(
-    r"(?:[/~][a-zA-Z0-9_\-./]+(?:\.[a-zA-Z0-9]+)?|[A-Za-z]:[/\\][a-zA-Z0-9_\-./\\]+(?:\.[a-zA-Z0-9]+)?)"
+    r"(?<![A-Za-z0-9_<:/\\])"
+    r"(?:"
+    r"~/(?:[a-zA-Z0-9_.-]+/)*[a-zA-Z0-9_.-]+"
+    r"|/(?:[a-zA-Z0-9_.-]+/)+[a-zA-Z0-9_.-]+"
+    r"|[A-Za-z]:[/\\][a-zA-Z0-9_\-./\\]+"
+    r")"
 )
 # Relative paths the absolute/home/drive pattern misses, e.g. src/config.py.
 # Requires at least one slash and a file extension so "and/or" does not match.
 # Negative lookbehind avoids matching inside URLs (https://host/path/file.py).
 _RELATIVE_FILE_PATH_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9_./-])(?:\./)?(?:[A-Za-z0-9_.-]+/)+\.?[A-Za-z0-9_.-]+\.[A-Za-z0-9]+"
+    r"(?<![A-Za-z0-9_./:-])(?:\./)?(?:[A-Za-z0-9_.-]+/)+\.?[A-Za-z0-9_.-]+\.[A-Za-z][A-Za-z0-9]{0,9}(?![A-Za-z0-9_./-])"
 )
 _URL_PATTERN = re.compile(r'https?://[^\s<>"\')]+')
 # Bare filenames such as data1.csv or README.md, so `cat data1.csv` output is
 # protected when a later message names data1.csv. The stem must contain a
 # letter and be at least two characters ("1.2", "e.g" don't match) and the
-# extension must start with a letter ("v1.2", "python3.11" don't match).
+# extension must be a known file extension so Python/JS attribute accesses
+# (self.n, msg.content, collections.abc) and pre-commit output (files...Passed)
+# do not match.
 _BARE_FILENAME_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9_./~\\-])[A-Za-z0-9_-][A-Za-z0-9_.-]{1,254}"
-    r"(?![A-Za-z0-9_./\\(-])"
+    r"(?<![A-Za-z0-9_./~\\-])[A-Za-z0-9_-]{2,120}(?:\.[A-Za-z0-9_-]{1,40}){0,3}\.[A-Za-z][A-Za-z0-9]{0,9}(?![A-Za-z0-9_/\\(-]|\.[A-Za-z0-9_-])"
+)
+_KNOWN_FILE_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        # Code
+        "py",
+        "pyi",
+        "pyx",
+        "ts",
+        "tsx",
+        "js",
+        "jsx",
+        "mjs",
+        "cjs",
+        "rs",
+        "go",
+        "c",
+        "h",
+        "cc",
+        "cpp",
+        "cxx",
+        "hpp",
+        "hh",
+        "java",
+        "kt",
+        "kts",
+        "swift",
+        "rb",
+        "php",
+        "pl",
+        "pm",
+        "lua",
+        "r",
+        "m",
+        "mm",
+        "cs",
+        "fs",
+        "scala",
+        "clj",
+        "cljs",
+        "ex",
+        "exs",
+        "erl",
+        "hs",
+        "ml",
+        "mli",
+        "zig",
+        "nim",
+        "dart",
+        "vue",
+        "svelte",
+        "astro",
+        "sol",
+        "v",
+        "sv",
+        "vhdl",
+        "asm",
+        "s",
+        "el",
+        "vim",
+        # Shell & scripts
+        "sh",
+        "bash",
+        "zsh",
+        "fish",
+        "ps1",
+        "bat",
+        "cmd",
+        "awk",
+        "sed",
+        # Config, data & markup
+        "json",
+        "jsonl",
+        "ndjson",
+        "jsonc",
+        "json5",
+        "yaml",
+        "yml",
+        "toml",
+        "ini",
+        "cfg",
+        "conf",
+        "env",
+        "properties",
+        "xml",
+        "xsd",
+        "xsl",
+        "plist",
+        "html",
+        "htm",
+        "xhtml",
+        "css",
+        "scss",
+        "sass",
+        "less",
+        "svg",
+        "md",
+        "mdx",
+        "markdown",
+        "rst",
+        "txt",
+        "adoc",
+        "org",
+        "tex",
+        "bib",
+        "csv",
+        "tsv",
+        "sql",
+        "graphql",
+        "gql",
+        "proto",
+        "avsc",
+        "thrift",
+        "tf",
+        "tfvars",
+        "hcl",
+        "nix",
+        "dhall",
+        # Build, packaging & infra
+        "lock",
+        "cmake",
+        "mk",
+        "gradle",
+        "podspec",
+        "gemspec",
+        "csproj",
+        "sln",
+        "dockerfile",
+        "service",
+        "timer",
+        "socket",
+        "target",
+        "rules",
+        "patch",
+        "diff",
+        "log",
+        "out",
+        "err",
+        # Notebooks, binaries & docs
+        "ipynb",
+        "pdf",
+        "png",
+        "jpg",
+        "jpeg",
+        "gif",
+        "webp",
+        "ico",
+        "bmp",
+        "mp3",
+        "mp4",
+        "wav",
+        "ogg",
+        "webm",
+        "zip",
+        "tar",
+        "gz",
+        "tgz",
+        "bz2",
+        "xz",
+        "zst",
+        "whl",
+        "deb",
+        "rpm",
+        "db",
+        "sqlite",
+        "sqlite3",
+        "pkl",
+        "parquet",
+        "arrow",
+        "wasm",
+        "pem",
+        "crt",
+        "key",
+        "pub",
+        "xls",
+        "xlsx",
+        "doc",
+        "docx",
+        "pptx",
+    }
+)
+_IGNORED_PATHS: frozenset[str] = frozenset(
+    {
+        "/dev/null",
+        "/dev/stdin",
+        "/dev/stdout",
+        "/dev/stderr",
+        "/dev/zero",
+        "/dev/urandom",
+        "/dev/random",
+    }
 )
 _ERROR_INDICATOR_PATTERNS = [
     re.compile(r"\b(error|exception|traceback)\b", re.IGNORECASE),
@@ -475,6 +673,265 @@ def compress_content(content: str, target_ratio: float = 0.7) -> str:
 # considered for the pre-pass.  Very recent results are always kept verbatim.
 _PRUNE_MIN_AGE = 3
 
+# Only references within the last N messages from the end of the log keep an
+# otherwise stale tool output alive (active working set vs ancient history).
+_REF_RECENCY_WINDOW = 12
+
+# Non-file-read snapshot outputs (git/grep/ls/shell runs) older than this are
+# stale even if a file mentioned in their header is still active in the session.
+_SNAPSHOT_MAX_AGE = 15
+
+# Ancient unresolved errors older than this with no active unmodified path
+# reference are assumed abandoned/past (strictly > 20 so recent/medium-age
+# errors always stay 5.0).
+_ERROR_MAX_AGE = 30
+
+# Cap per-message text scanned for references/headers so pathological 100KB
+# tool dumps stay O(1) per message.
+_HEADER_SCAN_CHARS = 800
+_REF_MSG_SCAN_CHARS = 8000
+
+# Patterns for distinguishing real tool execution errors from source code or
+# passing logs that merely contain words like "error" or "exception".
+_STDERR_CONTENT_RE = re.compile(r"```stderr\n(.*?)(?:```|\Z)", re.DOTALL)
+_STDERR_ERROR_RE = re.compile(
+    r"(?:"
+    r"Traceback \(most recent call last\):"
+    r"|(?:[A-Z][A-Za-z0-9_]*(?:Error|Exception)):"
+    r"|\b(?:FATAL|CRITICAL|FAILED)\b"
+    r"|^(?:ERROR|error(?:\[E\d+\])?|fatal|panic)\s*:"
+    r"|npm ERR!"
+    r"|command not found"
+    r"|syntax error"
+    r"|permission denied"
+    r"|segmentation fault"
+    r"|no such file or directory"
+    r")",
+    re.IGNORECASE | re.MULTILINE,
+)
+_ZERO_EXIT_RE = re.compile(
+    r"(?:Exit code|Return code|exited with(?: status| code)?)\s*[:=]?\s*0\b",
+    re.IGNORECASE,
+)
+_NONZERO_EXIT_RE = re.compile(
+    r"(?:Exit code|Return code|exited with(?: status| code)?)\s*[:=]?\s*[1-9]\d*",
+    re.IGNORECASE,
+)
+_DIRECT_ERROR_HEAD_RE = re.compile(
+    r"^(?:"
+    r"Error\b|ERROR\b|FATAL\b|Traceback \(most recent call last\):"
+    r"|Patch failed\b|Command failed\b|Failed to\b|Failure\b|Exception\b"
+    r"|panic:|fatal:\s|npm ERR!)",
+    re.MULTILINE,
+)
+_LINE_ERROR_MARKER_RE = re.compile(
+    r"(?m)^(?:"
+    r"Traceback \(most recent call last\):"
+    r"|(?:[A-Z][A-Za-z0-9_]*(?:Error|Exception)):\s"
+    r"|(?:ERROR|FATAL|CRITICAL)(?:\s|:|\b)"
+    r"|error(?:\[E\d+\])?:\s"
+    r"|fatal:\s"
+    r"|FAILED\s+"
+    r"|={3,}\s*FAILURES\s*={3,}"
+    r"|={3,}\s*ERRORS\s*={3,}"
+    r"|E\s{3,}\S"
+    r"|FAIL\t"
+    r"|npm ERR!"
+    r"|panic:\s"
+    r"|Command failed\b"
+    r"|Patch failed\b"
+    r")"
+)
+_RAN_CMD_RE = re.compile(
+    r"^Ran (?:allowlisted )?command:\s*(?:`([^`\n]+)`|\n```(?:bash|sh|shell)?\n(.*?)```)",
+    re.DOTALL,
+)
+_FULL_FILE_READ_CMDS: frozenset[str] = frozenset({"cat", "nl", "bat"})
+_PARTIAL_FILE_READ_CMDS: frozenset[str] = frozenset({"head", "tail", "sed"})
+_FILE_READ_CMDS: frozenset[str] = _FULL_FILE_READ_CMDS | _PARTIAL_FILE_READ_CMDS
+_FENCED_FILE_READ_RE = re.compile(
+    r"^`{3,4}(?!(?:stdout|stderr|bash|sh|shell|text|output|json|yaml|toml|diff|python|ipython)\b)"
+    r"([^\s`\n]+\.[A-Za-z][A-Za-z0-9]{0,9})\n"
+)
+_WRITE_CONFIRM_RE = re.compile(
+    r"^(?:Saved to |Patched file |Patch successfully applied to |Appended to |Created file )([^\s`\n:]+)",
+    re.MULTILINE,
+)
+_TOOL_WRITE_CALL_RE = re.compile(r"```(?:save|patch|append)\s+([^\s`\n]+)")
+_TOOL_READ_CALL_RE = re.compile(r"```read\n([^\s`\n]+)")
+_STRUCTURED_WRITE_CALL_RE = re.compile(
+    r"@(?:save|patch|append)\([^)]*\):\s*\{[^}]*\"(?:path|filename)\"\s*:\s*\"([^\"]+)\""
+)
+_STRUCTURED_READ_CALL_RE = re.compile(
+    r"@read\([^)]*\):\s*\{[^}]*\"(?:path|filename)\"\s*:\s*\"([^\"]+)\""
+)
+_PATCH_FAILED_RE = re.compile(r"Patch failed\b", re.IGNORECASE)
+_SHELL_PIPE_OR_CHAIN_RE = re.compile(r"[|;&]")
+_HAS_FILE_EXT_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,9}$")
+
+# Repeatable snapshot/check commands whose earlier output is superseded by a
+# later invocation of the same normalized command.
+_REPEATABLE_CMD_PREFIXES: frozenset[str] = frozenset(
+    {
+        "git status",
+        "git diff",
+        "git log",
+        "git branch",
+        "git show",
+        "pytest",
+        "ruff",
+        "mypy",
+        "pre-commit",
+        "prek",
+        "ls",
+        "find",
+        "tree",
+        "rg",
+        "grep",
+        "gh pr",
+        "gh issue",
+        "gh run",
+        "npm test",
+        "npm run test",
+        "cargo test",
+        "jest",
+        "vitest",
+        "make test",
+        "sed",
+        "head",
+        "tail",
+    }
+)
+
+
+def _extract_ran_command(content: str) -> str | None:
+    """Extract the shell command string from a gptme shell tool output header."""
+    if not content.startswith(("Ran command:", "Ran allowlisted command:")):
+        return None
+    m = _RAN_CMD_RE.match(content[:1200])
+    if not m:
+        return None
+    raw = (m.group(1) or m.group(2) or "").strip()
+    if not raw:
+        return None
+    # Skip leading comment lines in multi-line bash snippets
+    lines = [
+        ln.strip()
+        for ln in raw.splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    return " ".join(lines) if lines else None
+
+
+def _normalize_command_key(cmd: str) -> str | None:
+    """Return a canonical supersession key for a shell command, or None."""
+    # Strip leading `cd <dir> &&` or `uv run` / `poetry run` wrappers
+    norm = " ".join(cmd.split())
+    if "&&" in norm:
+        parts = [p.strip() for p in norm.split("&&")]
+        if parts and parts[0].startswith("cd "):
+            norm = " && ".join(parts[1:])
+    for prefix in ("uv run ", "poetry run ", "python -m ", "python3 -m "):
+        if norm.startswith(prefix):
+            norm = norm[len(prefix) :].strip()
+    tokens = norm.split()
+    if not tokens:
+        return None
+    first1 = tokens[0]
+    first2 = " ".join(tokens[:2]) if len(tokens) >= 2 else first1
+    first3 = " ".join(tokens[:3]) if len(tokens) >= 3 else first2
+    if first3 in _REPEATABLE_CMD_PREFIXES:
+        return norm[:160]
+    if first2 in _REPEATABLE_CMD_PREFIXES:
+        # For status/diff/branch, any later run of the same subcommand supersedes
+        if first2 in ("git status", "git diff", "git branch"):
+            return first2
+        return norm[:160]
+    if first1 in _REPEATABLE_CMD_PREFIXES:
+        if first1 in ("pre-commit", "prek"):
+            return first1
+        return norm[:160]
+    return None
+
+
+def _is_plain_file_read(content: str) -> bool:
+    """True when ``content`` is a successful file read (``read``/``cat``/etc.)."""
+    stripped = content.lstrip("\n")
+    head = stripped[:600]
+    cmd = _extract_ran_command(head)
+    if cmd:
+        first = cmd.split()[0]
+        if first in _FILE_READ_CMDS:
+            return True
+    if _FENCED_FILE_READ_RE.match(head):
+        return True
+    return head.startswith("Contents of ")
+
+
+def _is_tool_error(content: str) -> bool:
+    """True when a tool output represents an actual tool/command/test error.
+
+    Distinguishes real errors (non-zero exit, error-bearing stderr, tracebacks,
+    test failures, direct ``Error:`` outputs) from:
+    - file-read outputs whose source code merely contains identifiers like
+      ``except Exception:`` or ``logger.error(...)``
+    - benign informational ``stderr`` blocks (``curl`` progress bars, Python
+      ``INFO`` logs, ``git fetch``/``worktree`` notices, compiler/test warnings).
+    """
+    n = len(content)
+    head = content[:600]
+    tail = content[-400:] if n > 600 else ""
+    head_l = head.lower()
+    tail_l = tail.lower()
+
+    has_nonzero_exit = (
+        ("exit" in head_l or "return code" in head_l)
+        and bool(_NONZERO_EXIT_RE.search(head))
+    ) or (
+        bool(tail)
+        and ("exit" in tail_l or "return code" in tail_l)
+        and bool(_NONZERO_EXIT_RE.search(tail))
+    )
+    if has_nonzero_exit:
+        return True
+
+    has_zero_exit = (
+        ("exit" in head_l or "return code" in head_l)
+        and bool(_ZERO_EXIT_RE.search(head))
+    ) or (
+        bool(tail)
+        and ("exit" in tail_l or "return code" in tail_l)
+        and bool(_ZERO_EXIT_RE.search(tail))
+    )
+
+    stripped_head = head.lstrip("\n")[:300]
+    if _DIRECT_ERROR_HEAD_RE.search(stripped_head):
+        return True
+
+    if "```stderr" in content and not has_zero_exit:
+        sm = _STDERR_CONTENT_RE.search(content)
+        if sm:
+            stderr_body = sm.group(1)[:4000]
+            if stderr_body.strip() and _STDERR_ERROR_RE.search(stderr_body):
+                return True
+
+    # Successful file reads (no non-zero exit, no error stderr, no error header)
+    # are source/data content, not execution errors.
+    if _is_plain_file_read(content):
+        return False
+
+    if has_zero_exit:
+        return False
+
+    # Scan bounded slice for line-level error markers (tracebacks / test failures
+    # appear in the head or tail of output).
+    if n <= 8000:
+        return bool(_LINE_ERROR_MARKER_RE.search(content))
+    return bool(
+        _LINE_ERROR_MARKER_RE.search(content[:4000])
+        or _LINE_ERROR_MARKER_RE.search(content[-4000:])
+    )
+
 
 def _extract_file_paths(content: str) -> set[str]:
     """Return all file-path-like tokens found in content.
@@ -483,35 +940,278 @@ def _extract_file_paths(content: str) -> set[str]:
     ``src/config.py`` and bare filenames such as ``data1.csv`` so a later
     mention of that file still counts as a reference.
     """
-    bare_paths = set()
-    for candidate in _BARE_FILENAME_PATTERN.findall(content):
+    # Strip URLs first so URL path segments are not treated as local file paths.
+    cleaned = _URL_PATTERN.sub(" ", content) if "://" in content else content
+
+    bare_paths: set[str] = set()
+    for candidate in _BARE_FILENAME_PATTERN.findall(cleaned):
         candidate = candidate.rstrip(".")
+        if ".." in candidate:
+            continue
         stem, dot, extension = candidate.rpartition(".")
         first_stem = stem.split(".", 1)[0]
         if (
             dot
             and len(first_stem) >= 2
             and any(char.isalpha() for char in first_stem)
-            and 1 <= len(extension) <= 10
-            and extension[0].isalpha()
-            and extension.isalnum()
+            and extension.lower() in _KNOWN_FILE_EXTENSIONS
         ):
             bare_paths.add(candidate)
-    return (
-        set(_FILE_PATH_PATTERN.findall(content))
-        | set(_RELATIVE_FILE_PATH_PATTERN.findall(content))
-        | bare_paths
+
+    abs_paths = {
+        p.rstrip(".")
+        for p in _FILE_PATH_PATTERN.findall(cleaned)
+        if "//" not in p and p.rstrip(".") not in _IGNORED_PATHS
+    }
+    rel_paths = {
+        p.rstrip(".")
+        for p in _RELATIVE_FILE_PATH_PATTERN.findall(cleaned)
+        if ".." not in p
+    }
+    return abs_paths | rel_paths | bare_paths
+
+
+def _is_concrete_file_path(path: str) -> bool:
+    """True when ``path`` refers to a concrete file (has a known extension),
+    not a bare working directory like ``~/Programming/gptme`` or a binary."""
+    m = _HAS_FILE_EXT_RE.search(path)
+    if not m:
+        return False
+    ext = m.group(0)[1:].lower()
+    return ext in _KNOWN_FILE_EXTENSIONS
+
+
+# Generic filenames that commonly appear in multiple directories of a repo.
+# Never collapse full/relative paths to basename-only keys for these so an
+# edit/read of ``pkg_b/__init__.py`` does not falsely supersede ``pkg_a/__init__.py``.
+_AMBIGUOUS_BASENAMES: frozenset[str] = frozenset(
+    {
+        "__init__.py",
+        "__main__.py",
+        "conftest.py",
+        "main.py",
+        "main.go",
+        "main.rs",
+        "main.ts",
+        "main.js",
+        "lib.rs",
+        "mod.rs",
+        "index.js",
+        "index.jsx",
+        "index.ts",
+        "index.tsx",
+        "index.html",
+        "index.css",
+        "types.ts",
+        "utils.py",
+        "utils.ts",
+        "config.py",
+        "config.json",
+        "config.yaml",
+        "config.toml",
+        "readme.md",
+        "package.json",
+        "pyproject.toml",
+        "cargo.toml",
+        "tsconfig.json",
+    }
+)
+_FIRST_LINE_NUMBER_RE = re.compile(r"^[ \t]*(\d+)\t")
+
+
+def _path_keys(path: str) -> tuple[str, ...]:
+    """Return canonical path + basename keys for matching references/writes."""
+    clean = path.strip("`'\",;:()[]{}").lstrip("./")
+    if not clean:
+        return ()
+    if "/" in clean:
+        base = clean.rsplit("/", 1)[-1]
+        if base and "." in base and base.lower() not in _AMBIGUOUS_BASENAMES:
+            return (clean, base)
+    return (clean,)
+
+
+def _fenced_read_is_full(content: str) -> bool:
+    """False when a fenced read-tool output starts at line > 1 (partial slice)."""
+    lines = content.lstrip("\n").split("\n", 3)
+    for ln in lines[1:]:
+        if ln.startswith("[") and ln.endswith("]") and "#" in ln:
+            continue
+        m = _FIRST_LINE_NUMBER_RE.match(ln)
+        if m:
+            return int(m.group(1)) <= 1
+        break
+    return True
+
+
+def _extract_read_subject_paths(
+    msg: Message, prev: Message | None
+) -> tuple[set[str], bool]:
+    """Extract target file path(s) of a file-read output and whether it is a full read.
+
+    Returns ``(paths, is_full_read)``. Partial/filtered reads (``sed -n``,
+    ``head``, ``tail``, piped ``cat ... | grep``, or line-range ``read``)
+    return ``is_full_read=False`` so a partial slice does not supersede a full
+    read or a disjoint line range.
+    """
+    head = msg.content.lstrip("\n")[:600]
+    paths: set[str] = set()
+    m = _FENCED_FILE_READ_RE.match(head)
+    if m:
+        paths.add(m.group(1))
+        return paths, _fenced_read_is_full(head)
+    cmd = _extract_ran_command(head)
+    if cmd:
+        first = cmd.split()[0]
+        if first in _FILE_READ_CMDS:
+            # Extract paths only from the read command segment (before any pipe/;)
+            first_seg = _SHELL_PIPE_OR_CHAIN_RE.split(cmd, maxsplit=1)[0]
+            paths |= {
+                p for p in _extract_file_paths(first_seg) if _is_concrete_file_path(p)
+            }
+            is_full = (
+                first in _FULL_FILE_READ_CMDS
+                and not _SHELL_PIPE_OR_CHAIN_RE.search(cmd)
+            )
+            return paths, is_full
+    if head.startswith("Contents of "):
+        first_line = head.split("\n", 1)[0]
+        paths |= _extract_file_paths(first_line)
+        return paths, True
+    if prev is not None and prev.role == "assistant":
+        if "```read" in prev.content:
+            for rm in _TOOL_READ_CALL_RE.finditer(prev.content[-1000:]):
+                paths.add(rm.group(1).strip())
+        if "@read(" in prev.content:
+            for rm in _STRUCTURED_READ_CALL_RE.finditer(prev.content[-2000:]):
+                paths.add(rm.group(1).strip())
+        if paths:
+            return paths, True
+    return paths, False
+
+
+def _extract_written_paths(msg: Message, prev: Message | None) -> set[str]:
+    """Extract file path(s) modified by a write/patch/save tool result."""
+    paths: set[str] = set()
+    head = msg.content[:400]
+    # Failed patch did NOT modify the file!
+    if _PATCH_FAILED_RE.search(head):
+        return paths
+    for m in _WRITE_CONFIRM_RE.finditer(head):
+        paths.add(m.group(1).strip("`'\",;:"))
+    if prev is not None and prev.role == "assistant":
+        content = prev.content
+        has_md_write = (
+            "```save" in content or "```patch" in content or "```append" in content
+        )
+        has_struct_write = (
+            "@save(" in content or "@patch(" in content or "@append(" in content
+        )
+        if (has_md_write or has_struct_write) and not _is_tool_error(msg.content):
+            if has_md_write:
+                for m in _TOOL_WRITE_CALL_RE.finditer(content):
+                    paths.add(m.group(1).strip("`'\",;:"))
+            if has_struct_write:
+                for m in _STRUCTURED_WRITE_CALL_RE.finditer(content):
+                    paths.add(m.group(1).strip("`'\",;:"))
+    return paths
+
+
+@dataclass
+class _LogScoringContext:
+    """Precomputed per-log index for O(N) Phase-0 relevance scoring."""
+
+    log_length: int
+    # Highest message index where a concrete file path (or basename) was
+    # referenced by a user/assistant message inside the recency window.
+    last_ref_idx: dict[str, int]
+    # Highest message index where a file path had a FULL read (supersedes earlier reads).
+    last_full_read_idx: dict[str, int]
+    # Highest message index where a file path was modified (write-supersession).
+    last_write_idx: dict[str, int]
+    # Highest message index where a repeatable command was executed.
+    last_cmd_idx: dict[str, int]
+
+
+def build_log_scoring_context(log: list[Message]) -> _LogScoringContext:
+    """Precompute path-reference and supersession indices across ``log`` in O(N)."""
+    log_length = len(log)
+    ref_start = max(0, log_length - _REF_RECENCY_WINDOW)
+    last_ref_idx: dict[str, int] = {}
+    last_full_read_idx: dict[str, int] = {}
+    last_write_idx: dict[str, int] = {}
+    last_cmd_idx: dict[str, int] = {}
+
+    for i, m in enumerate(log):
+        if m.role in ("user", "assistant"):
+            # Only references inside the recency window can protect a candidate.
+            if i >= ref_start:
+                text = (
+                    m.content
+                    if len(m.content) <= _REF_MSG_SCAN_CHARS
+                    else m.content[:_REF_MSG_SCAN_CHARS]
+                )
+                for p in _extract_file_paths(text):
+                    if not _is_concrete_file_path(p):
+                        continue
+                    last_ref_idx[p] = i
+                    for k in _path_keys(p):
+                        last_ref_idx[k] = i
+            continue
+
+        prev = log[i - 1] if i > 0 else None
+        # System / tool output message: extract structured read/write/command metadata
+        # from the header only (O(1) per message instead of scanning 50KB bodies).
+        read_paths, is_full_read = _extract_read_subject_paths(m, prev)
+        if is_full_read:
+            for p in read_paths:
+                last_full_read_idx[p] = i
+                for k in _path_keys(p):
+                    last_full_read_idx[k] = i
+
+        written_paths = _extract_written_paths(m, prev)
+        for p in written_paths:
+            last_write_idx[p] = i
+            for k in _path_keys(p):
+                last_write_idx[k] = i
+
+        cmd = _extract_ran_command(m.content[:1200])
+        if cmd:
+            cmd_key = _normalize_command_key(cmd)
+            if cmd_key:
+                last_cmd_idx[cmd_key] = i
+
+    return _LogScoringContext(
+        log_length=log_length,
+        last_ref_idx=last_ref_idx,
+        last_full_read_idx=last_full_read_idx,
+        last_write_idx=last_write_idx,
+        last_cmd_idx=last_cmd_idx,
     )
+
+
+def _has_recent_ref(paths: set[str], idx: int, ctx: _LogScoringContext) -> bool:
+    """True if any path in ``paths`` was referenced within ``_REF_RECENCY_WINDOW``."""
+    recency_floor = max(idx + 1, ctx.log_length - _REF_RECENCY_WINDOW)
+    for p in paths:
+        if ctx.last_ref_idx.get(p, -1) >= recency_floor:
+            return True
+        for k in _path_keys(p):
+            if ctx.last_ref_idx.get(k, -1) >= recency_floor:
+                return True
+    return False
 
 
 def score_tool_output_relevance(
     msg: Message,
     idx: int,
     log: list[Message],
+    *,
+    _ctx: _LogScoringContext | None = None,
 ) -> float:
     """Score a tool-output message for 'still needed?'
 
-    Returns a float in roughly [0, 5].  Higher = more likely to be needed.
+    Returns a float in roughly [-2, 5].  Higher = more likely to be needed.
     Callers should keep anything >= a threshold (e.g. 1.0) and drop the rest.
 
     Eligibility guards (hard-coded):
@@ -519,10 +1219,16 @@ def score_tool_output_relevance(
     - Messages within the last ``_PRUNE_MIN_AGE`` positions always score max.
     - Only ``role=="system"`` messages are scored (callers still must filter
       to actual tool outputs so instructions/knowledge are not pruned).
-    - Error/failure content always scores max (age must not override this).
-    - File paths still referenced by a later message always score max.
+    - Superseded file reads (same file later fully re-read or modified),
+      superseded repeatable shell commands, and resolved ``Patch failed`` dumps
+      score low so stale snapshots are reclaimed even if the file is still active.
+    - Genuine unresolved error/failure outputs score max (unless ancient and
+      no longer referenced).
+    - Tool outputs whose subject/header file paths were recently referenced by
+      a later user/assistant message score max (non-file-read snapshots expire
+      after ``_SNAPSHOT_MAX_AGE`` messages).
 
-    Heuristics (additive, for outputs that are not a hard keep):
+    Heuristics (for outputs that are not a hard keep):
     - Age penalty: -0.15 per position from the end (capped at -2.0)
     """
     if msg.role != "system":
@@ -531,24 +1237,94 @@ def score_tool_output_relevance(
     if msg.pinned:
         return 5.0
 
-    log_length = len(log)
+    ctx = _ctx if _ctx is not None else build_log_scoring_context(log)
+    log_length = ctx.log_length
     distance_from_end = log_length - idx - 1
 
     if distance_from_end < _PRUNE_MIN_AGE:
         return 5.0  # too recent — always keep
 
-    # Fail-safe: errors and still-referenced paths are always kept. An additive
-    # boost is not enough — the age cap of -2.0 would otherwise drop an
-    # unreferenced error (2.0 - 2.0 = 0.0) below the prune threshold.
-    for pattern in _ERROR_INDICATOR_PATTERNS:
-        if pattern.search(msg.content):
-            return 5.0
+    prev = log[idx - 1] if idx > 0 else None
+    age_score = 0.0 - min(distance_from_end * 0.15, 2.0)
 
-    own_paths = _extract_file_paths(msg.content)
-    if own_paths:
-        later_content = "\n".join(m.content for m in log[idx + 1 :])
-        if any(p in later_content for p in own_paths):
+    # 1. Superseded file read: same file was later fully re-read or modified.
+    read_paths, _is_full_read = _extract_read_subject_paths(msg, prev)
+    if read_paths:
+        if all(
+            any(
+                ctx.last_full_read_idx.get(k, -1) > idx
+                or ctx.last_write_idx.get(k, -1) > idx
+                for k in (p, *_path_keys(p))
+            )
+            for p in read_paths
+        ):
+            return age_score
+
+    # 2. Superseded repeatable shell command (e.g. git status/diff, pytest, lint, exact sed).
+    cmd = _extract_ran_command(msg.content[:1200])
+    if cmd:
+        cmd_key = _normalize_command_key(cmd)
+        if cmd_key and ctx.last_cmd_idx.get(cmd_key, -1) > idx:
+            return age_score
+
+    # 3. Resolved Patch failed error: target file was subsequently patched/saved.
+    head = msg.content[:400]
+    if _PATCH_FAILED_RE.search(head):
+        failed_targets: set[str] = set()
+        if prev is not None and prev.role == "assistant":
+            for m in _TOOL_WRITE_CALL_RE.finditer(prev.content):
+                failed_targets.add(m.group(1).strip("`'\",;:"))
+            if "@patch(" in prev.content or "@save(" in prev.content:
+                for m in _STRUCTURED_WRITE_CALL_RE.finditer(prev.content):
+                    failed_targets.add(m.group(1).strip("`'\",;:"))
+        failed_targets |= {
+            p for p in _extract_file_paths(head) if _is_concrete_file_path(p)
+        }
+        if failed_targets and any(
+            ctx.last_write_idx.get(k, -1) > idx
+            for p in failed_targets
+            for k in (p, *_path_keys(p))
+        ):
+            return age_score
+
+    # 4. Fail-safe: genuine unresolved tool errors are kept unless ancient &
+    #    either unreferenced or their referenced files were subsequently modified.
+    if _is_tool_error(msg.content):
+        if distance_from_end < _ERROR_MAX_AGE:
+            return 5.0
+        err_paths = {
+            p
+            for p in _extract_file_paths(msg.content[:_HEADER_SCAN_CHARS])
+            if _is_concrete_file_path(p)
+        }
+        unmodified_err_paths = {
+            p
+            for p in err_paths
+            if not any(ctx.last_write_idx.get(k, -1) > idx for k in (p, *_path_keys(p)))
+        }
+        if unmodified_err_paths and _has_recent_ref(unmodified_err_paths, idx, ctx):
+            return 5.0
+        return age_score
+
+    # 5. Active path reference check:
+    #    - File reads are protected whenever their subject file is in the active
+    #      recent working set.
+    #    - Non-file-read snapshots (git/grep/shell runs) are only protected
+    #      within _SNAPSHOT_MAX_AGE; older snapshots are stale even if a file
+    #      they once mentioned is still being edited.
+    if read_paths:
+        if _has_recent_ref(read_paths, idx, ctx):
+            return 5.0
+        return age_score
+
+    if distance_from_end < _SNAPSHOT_MAX_AGE:
+        header_paths = {
+            p
+            for p in _extract_file_paths(msg.content[:_HEADER_SCAN_CHARS])
+            if _is_concrete_file_path(p)
+        }
+        if header_paths and _has_recent_ref(header_paths, idx, ctx):
             return 5.0
 
     # Age penalty: older = less relevant (capped)
-    return 0.0 - min(distance_from_end * 0.15, 2.0)
+    return age_score

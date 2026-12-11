@@ -31,6 +31,7 @@ from ...util.reduce import message_contains_tool_use, reduce_log
 from .events import append_phase0_shadow_event
 from .scoring import (
     PruneDecision,
+    build_log_scoring_context,
     compress_content,
     score_tool_output_relevance,
 )
@@ -81,7 +82,16 @@ def _is_tool_output(msg: Message, prev: Message | None) -> bool:
         return False
     if msg.call_id:
         return True
-    return prev is not None and message_contains_tool_use(prev)
+    if prev is None or prev.role != "assistant":
+        return False
+    # Fast guard: markdown tool blocks use ```, XML uses <, structured tool uses @.
+    if (
+        "```" not in prev.content
+        and "<" not in prev.content
+        and "@" not in prev.content
+    ):
+        return False
+    return message_contains_tool_use(prev)
 
 
 def _format_stale_output_stub(msg_tokens: int, saved_path: str) -> str:
@@ -150,8 +160,8 @@ def prune_stale_tool_outputs(
     - Pinned messages.
     - Messages within the protected ``keep_head`` prefix.
     - Messages within the last ``_PRUNE_MIN_AGE`` positions (very recent).
-    - Tool results that contain error/failure content.
-    - Tool results whose paths are still referenced by later messages.
+    - Tool results with genuine unresolved errors (until superseded/ancient).
+    - Non-superseded tool results whose file paths are recently referenced.
 
     In-place replacement keeps tool-call/result pairs provider-valid and
     preserves input positions for Phase 2/3 references. When ``logdir`` is set,
@@ -167,14 +177,10 @@ def prune_stale_tool_outputs(
     """
     pruned: list[Message] = []
     tokens_saved = 0
+    scoring_ctx = build_log_scoring_context(log)
 
     for idx, msg in enumerate(log):
-        if msg.pinned or idx < keep_head:
-            pruned.append(msg)
-            continue
-
-        prev = log[idx - 1] if idx > 0 else None
-        if not _is_tool_output(msg, prev):
+        if msg.pinned or idx < keep_head or msg.role != "system":
             pruned.append(msg)
             continue
 
@@ -183,7 +189,12 @@ def prune_stale_tool_outputs(
             pruned.append(msg)
             continue
 
-        relevance = score_tool_output_relevance(msg, idx, log)
+        prev = log[idx - 1] if idx > 0 else None
+        if not _is_tool_output(msg, prev):
+            pruned.append(msg)
+            continue
+
+        relevance = score_tool_output_relevance(msg, idx, log, _ctx=scoring_ctx)
         if relevance < _PRUNE_SCORE_THRESHOLD:
             stub = _stale_output_stub(
                 msg, msg_tokens, logdir, for_estimate=for_estimate
@@ -247,6 +258,7 @@ def shadow_prune_stale_tool_outputs(
         tool-output message, in the same order as they appear in ``log``.
     """
     decisions: list[PruneDecision] = []
+    scoring_ctx = build_log_scoring_context(log)
 
     for idx, msg in enumerate(log):
         if msg.pinned or idx < keep_head:
@@ -273,7 +285,7 @@ def shadow_prune_stale_tool_outputs(
             )
             continue
 
-        relevance = score_tool_output_relevance(msg, idx, log)
+        relevance = score_tool_output_relevance(msg, idx, log, _ctx=scoring_ctx)
 
         if relevance < _PRUNE_SCORE_THRESHOLD:
             # Match the persisted / estimate stub, not the no-logdir one-liner.
