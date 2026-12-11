@@ -213,7 +213,7 @@ _FILE_PATH_PATTERN = re.compile(
 # Requires at least one slash and a file extension so "and/or" does not match.
 # Negative lookbehind avoids matching inside URLs (https://host/path/file.py).
 _RELATIVE_FILE_PATH_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9_./:-])(?:\./)?(?:[A-Za-z0-9_.-]+/)+\.?[A-Za-z0-9_.-]+\.[A-Za-z][A-Za-z0-9]{0,9}(?![A-Za-z0-9_./-])"
+    r"(?<![A-Za-z0-9_./:-])(?:\./)?(?:[A-Za-z0-9_.-]+/)+\.?[A-Za-z0-9_.-]+\.[A-Za-z][A-Za-z0-9]{0,9}(?![A-Za-z0-9_/-]|\.[A-Za-z0-9_-])"
 )
 _URL_PATTERN = re.compile(r'https?://[^\s<>"\')]+')
 # Bare filenames such as data1.csv or README.md, so `cat data1.csv` output is
@@ -824,12 +824,19 @@ def _extract_ran_command(content: str) -> str | None:
 
 
 def _normalize_command_key(cmd: str) -> str | None:
-    """Return a canonical supersession key for a shell command, or None."""
-    # Strip leading `cd <dir> &&` or `uv run` / `poetry run` wrappers
+    """Return a canonical supersession key for a shell command, or None.
+
+    Preserves leading ``cd <dir> &&`` segments and command arguments so
+    commands run in different directories or with different flags/targets
+    (e.g. ``git diff --stat`` vs ``git diff HEAD~5 -- src/core.py``) never
+    cross-supersede each other.
+    """
     norm = " ".join(cmd.split())
+    cd_prefix = ""
     if "&&" in norm:
         parts = [p.strip() for p in norm.split("&&")]
         if parts and parts[0].startswith("cd "):
+            cd_prefix = parts[0] + " && "
             norm = " && ".join(parts[1:])
     for prefix in ("uv run ", "poetry run ", "python -m ", "python3 -m "):
         if norm.startswith(prefix):
@@ -840,17 +847,12 @@ def _normalize_command_key(cmd: str) -> str | None:
     first1 = tokens[0]
     first2 = " ".join(tokens[:2]) if len(tokens) >= 2 else first1
     first3 = " ".join(tokens[:3]) if len(tokens) >= 3 else first2
-    if first3 in _REPEATABLE_CMD_PREFIXES:
-        return norm[:160]
-    if first2 in _REPEATABLE_CMD_PREFIXES:
-        # For status/diff/branch, any later run of the same subcommand supersedes
-        if first2 in ("git status", "git diff", "git branch"):
-            return first2
-        return norm[:160]
-    if first1 in _REPEATABLE_CMD_PREFIXES:
-        if first1 in ("pre-commit", "prek"):
-            return first1
-        return norm[:160]
+    if (
+        first3 in _REPEATABLE_CMD_PREFIXES
+        or first2 in _REPEATABLE_CMD_PREFIXES
+        or first1 in _REPEATABLE_CMD_PREFIXES
+    ):
+        return f"{cd_prefix}{norm}"[:160]
     return None
 
 
@@ -1019,9 +1021,19 @@ _AMBIGUOUS_BASENAMES: frozenset[str] = frozenset(
 _FIRST_LINE_NUMBER_RE = re.compile(r"^[ \t]*(\d+)\t")
 
 
+def _canonical_path(path: str) -> str:
+    """Return a normalized path key without collapsing directory prefixes."""
+    return path.strip("`'\",;:()[]{}").lstrip("./")
+
+
+def _path_basename(clean: str) -> str:
+    """Return the final path component of an already-canonicalized path."""
+    return clean.rsplit("/", 1)[-1] if "/" in clean else clean
+
+
 def _path_keys(path: str) -> tuple[str, ...]:
-    """Return canonical path + basename keys for matching references/writes."""
-    clean = path.strip("`'\",;:()[]{}").lstrip("./")
+    """Return canonical path + basename keys for matching references."""
+    clean = _canonical_path(path)
     if not clean:
         return ()
     if "/" in clean:
@@ -1029,6 +1041,32 @@ def _path_keys(path: str) -> tuple[str, ...]:
         if base and "." in base and base.lower() not in _AMBIGUOUS_BASENAMES:
             return (clean, base)
     return (clean,)
+
+
+def _paths_refer_to_same_file(
+    path_a: str, path_b: str, dir_paths_by_base: dict[str, set[str]]
+) -> bool:
+    """True when two canonical paths unambiguously refer to the same file.
+
+    Prevents cross-directory supersession (e.g. ``pkg_a/models.py`` vs
+    ``pkg_b/models.py``), while still matching exact paths, absolute-vs-relative
+    suffix matches (``/repo/src/worker.py`` vs ``src/worker.py``), and
+    unambiguous bare-basename matches when at most one directory-qualified path
+    in the log shares that basename.
+    """
+    if not path_a or not path_b:
+        return False
+    if path_a == path_b:
+        return True
+    has_dir_a = "/" in path_a
+    has_dir_b = "/" in path_b
+    if has_dir_a and has_dir_b:
+        return path_a.endswith("/" + path_b) or path_b.endswith("/" + path_a)
+    base_a = _path_basename(path_a)
+    base_b = _path_basename(path_b)
+    if base_a != base_b or base_a.lower() in _AMBIGUOUS_BASENAMES:
+        return False
+    return len(dir_paths_by_base.get(base_a, ())) <= 1
 
 
 def _fenced_read_is_full(content: str) -> bool:
@@ -1079,14 +1117,19 @@ def _extract_read_subject_paths(
         paths |= _extract_file_paths(first_line)
         return paths, True
     if prev is not None and prev.role == "assistant":
+        # Only fall back to the preceding assistant message when this tool
+        # output didn't name its file AND the assistant emitted a single read
+        # call (multiple read blocks emit separate system results, so we must
+        # not attribute all of them to the first result).
+        prev_reads: set[str] = set()
         if "```read" in prev.content:
             for rm in _TOOL_READ_CALL_RE.finditer(prev.content[-1000:]):
-                paths.add(rm.group(1).strip())
+                prev_reads.add(rm.group(1).strip())
         if "@read(" in prev.content:
             for rm in _STRUCTURED_READ_CALL_RE.finditer(prev.content[-2000:]):
-                paths.add(rm.group(1).strip())
-        if paths:
-            return paths, True
+                prev_reads.add(rm.group(1).strip())
+        if len(prev_reads) == 1:
+            return prev_reads, True
     return paths, False
 
 
@@ -1099,6 +1142,10 @@ def _extract_written_paths(msg: Message, prev: Message | None) -> set[str]:
         return paths
     for m in _WRITE_CONFIRM_RE.finditer(head):
         paths.add(m.group(1).strip("`'\",;:"))
+    if paths:
+        # Tool result explicitly named the modified file(s); do not attribute
+        # unrelated write calls from a multi-tool assistant message.
+        return paths
     if prev is not None and prev.role == "assistant":
         content = prev.content
         has_md_write = (
@@ -1108,12 +1155,16 @@ def _extract_written_paths(msg: Message, prev: Message | None) -> set[str]:
             "@save(" in content or "@patch(" in content or "@append(" in content
         )
         if (has_md_write or has_struct_write) and not _is_tool_error(msg.content):
+            prev_writes: set[str] = set()
             if has_md_write:
                 for m in _TOOL_WRITE_CALL_RE.finditer(content):
-                    paths.add(m.group(1).strip("`'\",;:"))
+                    prev_writes.add(m.group(1).strip("`'\",;:"))
             if has_struct_write:
                 for m in _STRUCTURED_WRITE_CALL_RE.finditer(content):
-                    paths.add(m.group(1).strip("`'\",;:"))
+                    prev_writes.add(m.group(1).strip("`'\",;:"))
+            # Only attribute from assistant message when unambiguous (single target).
+            if len(prev_writes) == 1:
+                return prev_writes
     return paths
 
 
@@ -1125,12 +1176,43 @@ class _LogScoringContext:
     # Highest message index where a concrete file path (or basename) was
     # referenced by a user/assistant message inside the recency window.
     last_ref_idx: dict[str, int]
-    # Highest message index where a file path had a FULL read (supersedes earlier reads).
-    last_full_read_idx: dict[str, int]
-    # Highest message index where a file path was modified (write-supersession).
-    last_write_idx: dict[str, int]
+    # Canonical full-read paths bucketed by basename -> {canonical_path: last_idx}.
+    full_reads_by_base: dict[str, dict[str, int]]
+    # Canonical written paths bucketed by basename -> {canonical_path: last_idx}.
+    writes_by_base: dict[str, dict[str, int]]
+    # All distinct directory-qualified canonical paths per basename (for disambiguation).
+    dir_paths_by_base: dict[str, set[str]]
     # Highest message index where a repeatable command was executed.
     last_cmd_idx: dict[str, int]
+
+
+def _record_dir_path(clean: str, dir_paths_by_base: dict[str, set[str]]) -> None:
+    if "/" in clean:
+        base = _path_basename(clean)
+        if base:
+            dir_paths_by_base.setdefault(base, set()).add(clean)
+
+
+def _has_later_file_event(
+    path: str,
+    idx: int,
+    events_by_base: dict[str, dict[str, int]],
+    dir_paths_by_base: dict[str, set[str]],
+) -> bool:
+    """True if ``path`` has an unambiguous event strictly after ``idx``."""
+    clean = _canonical_path(path)
+    if not clean:
+        return False
+    base = _path_basename(clean)
+    bucket = events_by_base.get(base)
+    if not bucket:
+        return False
+    for other_clean, event_idx in bucket.items():
+        if event_idx > idx and _paths_refer_to_same_file(
+            clean, other_clean, dir_paths_by_base
+        ):
+            return True
+    return False
 
 
 def build_log_scoring_context(log: list[Message]) -> _LogScoringContext:
@@ -1138,8 +1220,9 @@ def build_log_scoring_context(log: list[Message]) -> _LogScoringContext:
     log_length = len(log)
     ref_start = max(0, log_length - _REF_RECENCY_WINDOW)
     last_ref_idx: dict[str, int] = {}
-    last_full_read_idx: dict[str, int] = {}
-    last_write_idx: dict[str, int] = {}
+    full_reads_by_base: dict[str, dict[str, int]] = {}
+    writes_by_base: dict[str, dict[str, int]] = {}
+    dir_paths_by_base: dict[str, set[str]] = {}
     last_cmd_idx: dict[str, int] = {}
 
     for i, m in enumerate(log):
@@ -1154,6 +1237,8 @@ def build_log_scoring_context(log: list[Message]) -> _LogScoringContext:
                 for p in _extract_file_paths(text):
                     if not _is_concrete_file_path(p):
                         continue
+                    clean = _canonical_path(p)
+                    _record_dir_path(clean, dir_paths_by_base)
                     last_ref_idx[p] = i
                     for k in _path_keys(p):
                         last_ref_idx[k] = i
@@ -1163,17 +1248,23 @@ def build_log_scoring_context(log: list[Message]) -> _LogScoringContext:
         # System / tool output message: extract structured read/write/command metadata
         # from the header only (O(1) per message instead of scanning 50KB bodies).
         read_paths, is_full_read = _extract_read_subject_paths(m, prev)
-        if is_full_read:
-            for p in read_paths:
-                last_full_read_idx[p] = i
-                for k in _path_keys(p):
-                    last_full_read_idx[k] = i
+        for p in read_paths:
+            clean = _canonical_path(p)
+            if not clean:
+                continue
+            _record_dir_path(clean, dir_paths_by_base)
+            if is_full_read:
+                base = _path_basename(clean)
+                full_reads_by_base.setdefault(base, {})[clean] = i
 
         written_paths = _extract_written_paths(m, prev)
         for p in written_paths:
-            last_write_idx[p] = i
-            for k in _path_keys(p):
-                last_write_idx[k] = i
+            clean = _canonical_path(p)
+            if not clean:
+                continue
+            _record_dir_path(clean, dir_paths_by_base)
+            base = _path_basename(clean)
+            writes_by_base.setdefault(base, {})[clean] = i
 
         cmd = _extract_ran_command(m.content[:1200])
         if cmd:
@@ -1184,8 +1275,9 @@ def build_log_scoring_context(log: list[Message]) -> _LogScoringContext:
     return _LogScoringContext(
         log_length=log_length,
         last_ref_idx=last_ref_idx,
-        last_full_read_idx=last_full_read_idx,
-        last_write_idx=last_write_idx,
+        full_reads_by_base=full_reads_by_base,
+        writes_by_base=writes_by_base,
+        dir_paths_by_base=dir_paths_by_base,
         last_cmd_idx=last_cmd_idx,
     )
 
@@ -1251,11 +1343,8 @@ def score_tool_output_relevance(
     read_paths, _is_full_read = _extract_read_subject_paths(msg, prev)
     if read_paths:
         if all(
-            any(
-                ctx.last_full_read_idx.get(k, -1) > idx
-                or ctx.last_write_idx.get(k, -1) > idx
-                for k in (p, *_path_keys(p))
-            )
+            _has_later_file_event(p, idx, ctx.full_reads_by_base, ctx.dir_paths_by_base)
+            or _has_later_file_event(p, idx, ctx.writes_by_base, ctx.dir_paths_by_base)
             for p in read_paths
         ):
             return age_score
@@ -1271,19 +1360,21 @@ def score_tool_output_relevance(
     head = msg.content[:400]
     if _PATCH_FAILED_RE.search(head):
         failed_targets: set[str] = set()
-        if prev is not None and prev.role == "assistant":
-            for m in _TOOL_WRITE_CALL_RE.finditer(prev.content):
-                failed_targets.add(m.group(1).strip("`'\",;:"))
-            if "@patch(" in prev.content or "@save(" in prev.content:
-                for m in _STRUCTURED_WRITE_CALL_RE.finditer(prev.content):
-                    failed_targets.add(m.group(1).strip("`'\",;:"))
         failed_targets |= {
             p for p in _extract_file_paths(head) if _is_concrete_file_path(p)
         }
+        if not failed_targets and prev is not None and prev.role == "assistant":
+            prev_targets: set[str] = set()
+            for m in _TOOL_WRITE_CALL_RE.finditer(prev.content):
+                prev_targets.add(m.group(1).strip("`'\",;:"))
+            if "@patch(" in prev.content or "@save(" in prev.content:
+                for m in _STRUCTURED_WRITE_CALL_RE.finditer(prev.content):
+                    prev_targets.add(m.group(1).strip("`'\",;:"))
+            if len(prev_targets) == 1:
+                failed_targets = prev_targets
         if failed_targets and any(
-            ctx.last_write_idx.get(k, -1) > idx
+            _has_later_file_event(p, idx, ctx.writes_by_base, ctx.dir_paths_by_base)
             for p in failed_targets
-            for k in (p, *_path_keys(p))
         ):
             return age_score
 
@@ -1300,7 +1391,9 @@ def score_tool_output_relevance(
         unmodified_err_paths = {
             p
             for p in err_paths
-            if not any(ctx.last_write_idx.get(k, -1) > idx for k in (p, *_path_keys(p)))
+            if not _has_later_file_event(
+                p, idx, ctx.writes_by_base, ctx.dir_paths_by_base
+            )
         }
         if unmodified_err_paths and _has_recent_ref(unmodified_err_paths, idx, ctx):
             return 5.0
