@@ -28,7 +28,6 @@ from ..config import ChatConfig, get_project_config
 from ..config.chat import chat_config_lock
 from ..config.user import _back_up_before_reencoding, _read_config_text
 from ..dirs import get_logs_dir
-from .manager import Log
 from .metadata import read_metadata
 
 logger = logging.getLogger(__name__)
@@ -400,6 +399,8 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
     Used by get_conversations() and get_conversation_meta_direct().
     """
     conv_id = conv_fn.parent.name
+    from .manager import Log  # deferred: manager pulls message/tools/rich (~80 ms)
+
     log = Log.read_jsonl(conv_fn, limit=1)
 
     conv_stat = conv_fn.stat()
