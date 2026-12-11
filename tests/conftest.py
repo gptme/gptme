@@ -802,6 +802,24 @@ def cleanup_subagents_after(isolate_worktree_base):
         _reset_slot_sem()
 
 
+@pytest.fixture(autouse=True)
+def cleanup_confirm_hooks():
+    """Clear leaked interactive confirmation hooks before and after each test.
+
+    ``gptme/hooks/tests/test_cli_confirm.py`` lives outside ``tests/`` and
+    registers ``cli_confirm`` on ``HookType.TOOL_CONFIRM``.  When it runs
+    before ``tests/test_guardrail_hook.py`` on the same xdist worker, the
+    leaked interactive hook prompts stdin and fails with ``EOFError``.
+    """
+    from gptme.hooks import HookType, unregister_hook
+
+    for name in ("cli_confirm", "server_confirm"):
+        unregister_hook(name, HookType.TOOL_CONFIRM)
+    yield
+    for name in ("cli_confirm", "server_confirm"):
+        unregister_hook(name, HookType.TOOL_CONFIRM)
+
+
 @pytest.fixture
 def temp_file():
     @contextmanager
