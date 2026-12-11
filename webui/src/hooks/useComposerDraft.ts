@@ -39,6 +39,10 @@ type DraftRevision = { readonly parent: DraftRevision | null };
 const storedIdentities = new Map<string, DraftRevision>();
 // The shared storage revision this pane last wrote, per key.
 const writtenRevisions = new Map<string, string>();
+// Sidecar observed at load, before this pane has written. A later persist must
+// not adopt a replacement sidecar as ours: another tab retyping identical text
+// would then look stale, and clearSubmitted would delete that tab's draft.
+const loadedRevisions = new Map<string, string | null>();
 // A foreign sidecar was observed for this key. Forget is not enough: the next
 // persist effect would see empty maps and reclaim provenance (mint a sidecar
 // or adopt the foreign one), so a delayed event looks stale and delivery
@@ -60,6 +64,7 @@ function forgetStoredDraft(key: string) {
   storedIdentities.delete(key);
   storedRevisions.delete(key);
   writtenRevisions.delete(key);
+  loadedRevisions.delete(key);
 }
 
 function forgetDetachedDraft(key: string) {
@@ -104,6 +109,7 @@ function observeStorage() {
       storedIdentities.clear();
       storedRevisions.clear();
       writtenRevisions.clear();
+      loadedRevisions.clear();
       detachedKeys.clear();
       detachedIdentities.clear();
       detachedTexts.clear();
@@ -181,6 +187,7 @@ function loadDraft(storageKey: string | null, memoryIdentity: string): DraftStat
     storedTexts.set(storageKey, text);
     storedIdentities.set(storageKey, identity);
     storedRevisions.set(storageKey, 0);
+    loadedRevisions.set(storageKey, readStorageRevision(storageKey));
   }
   return {
     key: storageKey,
@@ -266,21 +273,32 @@ export function useComposerDraft(
         // independent draft.
         const existingRevision = readStorageRevision(draft.key);
         const writtenRevision = writtenRevisions.get(draft.key);
+        const loadedRevision = loadedRevisions.get(draft.key);
         const unchangedFromLoad = draft.revision === (storedRevisions.get(draft.key) ?? 0);
         const storageTextChanged = readDraft(draft.key) !== draft.text;
         const foreignSidecar =
           writtenRevision !== undefined && existingRevision !== writtenRevision;
+        // Fresh tabs have no writtenRevision, so foreignSidecar cannot fire.
+        // Another tab retyping identical text still replaces the sidecar.
+        const sidecarChangedSinceLoad =
+          writtenRevision === undefined &&
+          loadedRevision !== undefined &&
+          existingRevision !== loadedRevision;
         // Validate ownership before writing: another tab may have saved different
         // text and a fresh sidecar after this pane loaded the draft but before
         // this effect ran. Writing first would destroy that tab's unsent text.
-        if (unchangedFromLoad && (storageTextChanged || foreignSidecar)) {
+        if (
+          unchangedFromLoad &&
+          (storageTextChanged || foreignSidecar || sidecarChangedSinceLoad)
+        ) {
           detachStoredDraft(draft.key);
         } else {
           localStorage.setItem(draft.key, draft.text);
           const loadOnlyPersist =
             existingRevision !== null &&
             unchangedFromLoad &&
-            (writtenRevision === undefined || writtenRevision === existingRevision);
+            (writtenRevision === undefined || writtenRevision === existingRevision) &&
+            (loadedRevision === undefined || existingRevision === loadedRevision);
           writtenRevisions.set(
             draft.key,
             loadOnlyPersist ? existingRevision : writeStorageRevision(draft.key)
