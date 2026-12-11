@@ -109,6 +109,21 @@ export function ServerApiKeySettings() {
     }
   };
 
+  // Managed instances route model calls through the platform's LLM proxy. A key
+  // saved here lands in the ephemeral config.local.toml and is gone on the next
+  // restart, so offer no form that looks like it persists.
+  if (settings?.llm_proxy_configured) {
+    return (
+      <div className="space-y-1 rounded-lg border p-4">
+        <h4 className="text-sm font-medium">Provider API key</h4>
+        <p className="text-sm text-muted-foreground">
+          Model access on this instance is provided by the hosting service. Provider API keys are
+          managed by the platform and cannot be set here.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-3 rounded-lg border p-4">
       <div>

@@ -7,6 +7,7 @@ const mockError = jest.fn();
 const mockFetch = jest.fn();
 const mockRefetch = jest.fn();
 let mockProviderSource = 'config.local.toml';
+let mockLlmProxyConfigured = false;
 
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
@@ -47,6 +48,7 @@ jest.mock('@/hooks/useUserSettings', () => ({
           effective_source: mockProviderSource,
         },
       },
+      llm_proxy_configured: mockLlmProxyConfigured,
       default_model: 'anthropic/claude-sonnet-4-7',
       default_model_source: 'config.toml',
       config_files: {
@@ -96,6 +98,7 @@ describe('ServerApiKeySettings', () => {
     mockError.mockReset();
     mockRefetch.mockReset();
     mockProviderSource = 'config.local.toml';
+    mockLlmProxyConfigured = false;
     Object.defineProperty(window, 'fetch', {
       writable: true,
       value: mockFetch,
@@ -156,6 +159,16 @@ describe('ServerApiKeySettings', () => {
     expect(
       screen.getByText('Configured via config.runtime.toml (ANTHROPIC_API_KEY)')
     ).toBeInTheDocument();
+  });
+
+  it('hides the key form on managed instances that use the LLM proxy', () => {
+    mockLlmProxyConfigured = true;
+
+    render(<ServerApiKeySettings />);
+
+    expect(screen.getByText(/managed by the platform/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /save api key/i })).not.toBeInTheDocument();
   });
 
   it('toasts nested API error objects instead of [object Object]', async () => {
