@@ -8,8 +8,7 @@ import atexit
 import tempfile
 from contextlib import suppress
 from pathlib import Path
-
-from PIL import Image, ImageOps
+from typing import TYPE_CHECKING
 
 from ..message import Message
 from ..util.workspace import current_workspace, resolve_in_workspace
@@ -17,6 +16,9 @@ from .base import (
     ToolFunction,
     ToolSpec,
 )
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 # Track temp files for cleanup on exit
 _temp_files: list[Path] = []
@@ -70,6 +72,8 @@ def _vision_path_denied(path: Path) -> str | None:
 
 def view_image(image_path: "Path | str | Image.Image") -> Message:
     """View an image. Large images (>1MB) will be automatically scaled down."""
+    from PIL import Image, ImageOps
+
     # Handle PIL Image objects
     if isinstance(image_path, Image.Image):
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:

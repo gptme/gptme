@@ -103,10 +103,8 @@ from dataclasses import replace
 from functools import lru_cache, wraps
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Literal, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from urllib.parse import urljoin, urlparse
-
-import requests
 
 from ..util.context import md_codeblock
 from ..util.gh import (
@@ -124,10 +122,24 @@ from .base import (
     ToolUse,
 )
 
+if TYPE_CHECKING:
+    import requests
+else:
+
+    class _LazyRequests:
+        """Keep requests off tool discovery while preserving the patchable attribute."""
+
+        def __getattr__(self, name: str) -> Any:
+            import requests as _requests
+
+            return getattr(_requests, name)
+
+    requests = _LazyRequests()
+
 _MAX_REDIRECT_HOPS = 10
 
 
-def _request_allowlisted(method: str, url: str, timeout: int) -> requests.Response:
+def _request_allowlisted(method: str, url: str, timeout: int) -> "requests.Response":
     """Issue an HTTP request following redirects manually, so every hop is
     allowlist-checked *before* the request is made.
 
