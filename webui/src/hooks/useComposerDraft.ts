@@ -53,6 +53,7 @@ const detachedKeys = new Set<string>();
 // snapshot's identity, even when the text is identical.
 const detachedIdentities = new Map<string, DraftRevision>();
 const detachedTexts = new Map<string, string>();
+const detachedRevisions = new Map<string, string | null>();
 
 function forgetStoredDraft(key: string) {
   storedTexts.delete(key);
@@ -65,6 +66,7 @@ function forgetDetachedDraft(key: string) {
   detachedKeys.delete(key);
   detachedIdentities.delete(key);
   detachedTexts.delete(key);
+  detachedRevisions.delete(key);
 }
 
 function detachStoredDraft(key: string) {
@@ -74,6 +76,7 @@ function detachStoredDraft(key: string) {
   // not let a future mount reuse the previous snapshot's identity.
   detachedIdentities.delete(key);
   detachedTexts.delete(key);
+  detachedRevisions.delete(key);
 }
 
 // Removing a draft also forgets its in-window provenance: identical text written
@@ -109,6 +112,7 @@ function observeStorage() {
       detachedKeys.clear();
       detachedIdentities.clear();
       detachedTexts.clear();
+      detachedRevisions.clear();
     } else {
       // Rewriting identical text fires no draft-key event, only the sidecar's,
       // so a sidecar event must detach the draft it belongs to as well.
@@ -155,10 +159,15 @@ function loadDraft(storageKey: string | null, memoryIdentity: string): DraftStat
     // Sibling mounts in this window still share one identity so delivery
     // supersedes unedited copies without restoring storedIdentities.
     // A later write of different text is a different draft: do not reuse.
-    const known = detachedTexts.get(storageKey) === text;
+    // The sidecar distinguishes an identical rewrite whose storage event
+    // has not arrived yet — text equality alone would share identity.
+    const revision = readStorageRevision(storageKey);
+    const known =
+      detachedTexts.get(storageKey) === text && detachedRevisions.get(storageKey) === revision;
     const identity = (known && detachedIdentities.get(storageKey)) || { parent: null };
     detachedIdentities.set(storageKey, identity);
     detachedTexts.set(storageKey, text);
+    detachedRevisions.set(storageKey, revision);
     return {
       key: storageKey,
       owner: storageKey,

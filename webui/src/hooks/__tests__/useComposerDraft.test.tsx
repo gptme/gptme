@@ -927,6 +927,41 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem(key)).toBe('hello');
   });
 
+  it('does not reuse a detached identity when a foreign sidecar arrives before the storage event', () => {
+    const key = 'detached-identity-delayed-sidecar';
+    const revisionKey = `gptme:draft-rev:${key}`;
+    const sender = renderHook(() => useComposerDraft(key));
+    act(() => sender.result.current[1]('hello'));
+    const oldRevision = localStorage.getItem(revisionKey);
+    localStorage.setItem(revisionKey, 'other-tab-write');
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: revisionKey,
+          oldValue: oldRevision,
+          newValue: 'other-tab-write',
+          storageArea: localStorage,
+        })
+      );
+    });
+    sender.unmount();
+
+    const pane1 = renderHook(() => useComposerDraft(key));
+    expect(pane1.result.current[0]).toBe('hello');
+
+    // Another tab retypes identical text. The sidecar is already in storage;
+    // the event is delayed until after this pane mounts.
+    localStorage.setItem(revisionKey, 'other-tab-retype');
+
+    const pane2 = renderHook(() => useComposerDraft(key));
+    expect(pane2.result.current[0]).toBe('hello');
+
+    act(() => expect(pane1.result.current[2]('hello')).toBe(true));
+
+    expect(pane2.result.current[0]).toBe('hello');
+    expect(localStorage.getItem(key)).toBe('hello');
+  });
+
   it('reuses the storage revision when remounting an unchanged draft', () => {
     const key = 'remount-reuse-revision';
     const revisionKey = `gptme:draft-rev:${key}`;
