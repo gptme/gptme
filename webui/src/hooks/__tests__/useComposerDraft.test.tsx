@@ -763,6 +763,44 @@ describe('delivered composer drafts', () => {
     expect(again.result.current[0]).toBe('hello');
   });
 
+  it('does not reclaim provenance when a second load-only persist runs after detaching a foreign sidecar', () => {
+    const key = 'dual-mount-foreign-sidecar';
+    const revisionKey = `gptme:draft-rev:${key}`;
+    const sender = renderHook(() => useComposerDraft(key));
+    act(() => sender.result.current[1]('hello'));
+    const clearSubmitted = sender.result.current[2];
+    const oldRevision = localStorage.getItem(revisionKey);
+    localStorage.setItem(revisionKey, 'other-tab-write');
+
+    // Both composers load the sender's identity before either persist effect
+    // runs. The first effect detaches; the second must not mint a sidecar or
+    // restore storedIdentities, or a delayed event looks stale and delivery
+    // deletes the other tab's independent draft.
+    const dual = renderHook(() => {
+      useComposerDraft(key);
+      useComposerDraft(key);
+    });
+
+    expect(localStorage.getItem(revisionKey)).toBe('other-tab-write');
+
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: revisionKey,
+          oldValue: oldRevision,
+          newValue: 'other-tab-write',
+          storageArea: localStorage,
+        })
+      );
+    });
+
+    act(() => expect(clearSubmitted('hello')).toBe(true));
+
+    expect(localStorage.getItem(key)).toBe('hello');
+    expect(localStorage.getItem(revisionKey)).toBe('other-tab-write');
+    dual.unmount();
+  });
+
   it('reuses the storage revision when remounting an unchanged draft', () => {
     const key = 'remount-reuse-revision';
     const revisionKey = `gptme:draft-rev:${key}`;
