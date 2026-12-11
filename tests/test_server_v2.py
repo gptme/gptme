@@ -6779,6 +6779,8 @@ def test_v2_user_settings_returns_providers_and_model(client: FlaskClient, monke
 
 def test_v2_user_settings_no_providers_no_model(client: FlaskClient, monkeypatch):
     """GET /api/v2/user/settings with no config returns empty lists and null model."""
+    monkeypatch.delenv("LLM_PROXY_URL", raising=False)
+    monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
     monkeypatch.setattr(
         "gptme.server.api_v2.list_available_providers",
         lambda: [],
@@ -6807,6 +6809,28 @@ def test_v2_user_settings_no_providers_no_model(client: FlaskClient, monkeypatch
     assert data["default_model"] is None
     assert data["default_model_source"] is None
     assert data["config_files"]["local_config_exists"] is False
+    assert data["llm_proxy_configured"] is False
+
+
+@pytest.mark.parametrize(
+    ("proxy_env", "expected"),
+    [
+        ({"LLM_PROXY_URL": "https://proxy.example", "LLM_PROXY_API_KEY": "k"}, True),
+        ({"LLM_PROXY_URL": "https://proxy.example"}, False),
+    ],
+)
+def test_v2_user_settings_reports_llm_proxy(
+    client: FlaskClient, monkeypatch, proxy_env, expected
+):
+    """Managed instances report the LLM proxy so the webui can hide the key form."""
+    monkeypatch.delenv("LLM_PROXY_URL", raising=False)
+    monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
+    for key, value in proxy_env.items():
+        monkeypatch.setenv(key, value)
+
+    response = client.get("/api/v2/user/settings")
+    assert response.status_code == 200
+    assert response.get_json()["llm_proxy_configured"] is expected
 
 
 def test_v2_audio_transcriptions_success(client: FlaskClient, monkeypatch):

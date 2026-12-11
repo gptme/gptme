@@ -5586,10 +5586,15 @@ def api_user_settings():
         for provider, auth_source in available
     }
     default_model = get_default_model()
+    config = Config()
+    llm_proxy_configured = bool(
+        config.get_env("LLM_PROXY_URL") and config.get_env("LLM_PROXY_API_KEY")
+    )
     return flask.jsonify(
         {
             "providers_configured": providers,
             "provider_sources": provider_sources,
+            "llm_proxy_configured": llm_proxy_configured,
             "default_model": default_model.full if default_model else None,
             "default_model_source": get_default_model_source(),
             "config_files": get_user_config_runtime_info(),

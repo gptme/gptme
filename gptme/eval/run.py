@@ -162,6 +162,7 @@ def run_evals(
         on_result: Optional callback invoked with all results completed so far
             after each eval finishes (and once more on interrupt). Lets callers
             persist results incrementally instead of only after the whole run.
+            Exceptions from the callback are logged without stopping the run.
     """
     # For coverage to work with multiprocessing
     # https://pytest-cov.readthedocs.io/en/latest/subprocess-support.html
@@ -203,10 +204,18 @@ def run_evals(
             for config, results in sorted(model_results.items(), key=str)
         }
 
+    def _safe_on_result() -> None:
+        if on_result is None:
+            return
+        try:
+            on_result(_snapshot_results())
+        except Exception:
+            logger.exception("Failed to save partial eval results")
+
     parallel = min(n_runs, parallel)
+    completed: set[Future] = set()
     with ProcessPoolExecutor(parallel) as executor:
         futures = []
-        completed: set[Future] = set()
         future_to_model_test: dict[Future, tuple[ModelConfig, EvalSpec, Agent]] = {}
         for config in model_configs:
             for test in evals:
@@ -304,8 +313,7 @@ def run_evals(
                     workspace_dir=agent.workspace_dir,
                 )
             model_results[config][test_name] = result
-            if on_result is not None:
-                on_result(_snapshot_results())
+            _safe_on_result()
 
         # Worst-case batch runtime, with buffer for executor overhead.
         # `execute()` already owns per-eval process termination; this is a
@@ -330,11 +338,13 @@ def run_evals(
                 "cancelling remaining futures..."
             )
 
-            # Cancel any remaining futures
+            # Cancel any remaining futures. Queued futures cancel immediately;
+            # running ones cannot be cancelled. The executor waits for those on
+            # shutdown, so collect their real results below instead of
+            # synthesizing a timeout before they finish.
             for future in futures:
                 if future not in completed:
                     future.cancel()
-                    _handle_future(future)
         except KeyboardInterrupt:
             logger.warning(
                 "Eval run interrupted; persisting completed results before exit..."
@@ -348,9 +358,14 @@ def run_evals(
             for process in multiprocessing.active_children():
                 process.terminate()
                 process.join(timeout=1)
-            if on_result is not None:
-                on_result(_snapshot_results())
+            _safe_on_result()
             raise
+
+    # Record futures left over from a drain timeout now that executor shutdown
+    # has waited for running work to finish (or cancelled the queued work).
+    for future in futures:
+        if future not in completed:
+            _handle_future(future)
 
     # Ensure all processes are terminated
     for process in multiprocessing.active_children():

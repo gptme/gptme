@@ -314,8 +314,9 @@ invocation, but cannot raise it. Edit the policy to change the persistent cap.
 
 In a managed root, ``save`` regenerates the selected view. New entries stay
 unselected until explicitly added to the policy. Updating an entry preserves
-its lifecycle, provenance, and omitted title/type/metadata; supplied description
-and body replace the previous values. Updating an existing entry requires valid
+its lifecycle, provenance, and omitted title/type/metadata/body; supplied
+description and body replace the previous values. Empty or whitespace-only stdin counts as no body;
+pass an empty ``--body-file`` to clear one. Updating an existing entry requires valid
 frontmatter, including in a legacy root. Lenient parsing remains available for
 reads, but writes refuse malformed YAML instead of silently discarding fields
 while attempting a repair. Correct that file's frontmatter before saving again.

@@ -469,9 +469,13 @@ def _cap_output(output: str, command_info: str | None = None) -> str:
     return f"{head}\n\n[... {omitted:,} bytes omitted ({total_bytes:,} total{saved_note}) ...]\n\n{tail}"
 
 
-def _snapshot_images(cwd: Path) -> dict[Path, float]:
-    """Return a {path: mtime} snapshot of image files directly in *cwd*."""
-    snapshot: dict[Path, float] = {}
+def _snapshot_images(cwd: Path) -> dict[Path, tuple[int, int]]:
+    """Return a {path: (mtime_ns, size)} snapshot of image files directly in *cwd*.
+
+    Size is part of the signature so an overwrite inside the same filesystem
+    timestamp tick as the previous write is still noticed.
+    """
+    snapshot: dict[Path, tuple[int, int]] = {}
     try:
         entries = list(cwd.iterdir())
     except OSError:
@@ -479,19 +483,20 @@ def _snapshot_images(cwd: Path) -> dict[Path, float]:
     for p in entries:
         if p.is_file() and p.suffix.lower() in _IMAGE_EXTS:
             try:
-                snapshot[p] = p.stat().st_mtime
+                st = p.stat()
+                snapshot[p] = (st.st_mtime_ns, st.st_size)
             except OSError:
                 pass
     return snapshot
 
 
 def _make_plot_artifacts(
-    before: dict[Path, float], after: dict[Path, float]
+    before: dict[Path, tuple[int, int]], after: dict[Path, tuple[int, int]]
 ) -> "list[ArtifactDescriptor]":
     """Return ArtifactDescriptors for image files created/modified since *before*."""
     descriptors: list[ArtifactDescriptor] = []
-    for path, mtime in after.items():
-        if path not in before or before[path] != mtime:
+    for path, signature in after.items():
+        if path not in before or before[path] != signature:
             descriptor: ArtifactDescriptor = {
                 "source_type": "attachment",
                 "path": str(path),

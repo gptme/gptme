@@ -1171,12 +1171,141 @@ def test_run_evals_top_level_timeout_cancels_pending_futures(tmp_path):
     assert model_results[1].gen_stderr == "Process-level CancelledError"
 
 
+def test_run_evals_drain_timeout_keeps_future_that_finishes(tmp_path):
+    """A running eval that finishes during executor shutdown keeps its result.
+
+    ``ProcessPoolExecutor`` cannot cancel a running future and waits for it on
+    shutdown. Synthesizing a timeout before that wait discards a real result.
+    """
+
+    class FakeFuture:
+        def __init__(self, result: EvalResult, running: bool = False):
+            self._result = result
+            self._running = running
+            self.cancelled = False
+
+        def cancel(self):
+            if self._running:
+                return False
+            self.cancelled = True
+            return True
+
+        def finish(self):
+            self._running = False
+
+        def result(self, timeout=None):
+            if self.cancelled:
+                raise CancelledError
+            if self._running:
+                raise TimeoutError
+            return self._result
+
+    class FakeExecutor:
+        def __init__(self, max_workers):
+            self.max_workers = max_workers
+            self.futures: list[FakeFuture] = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            for future in self.futures:
+                future.finish()
+            return False
+
+        def submit(
+            self, fn, test, agent, timeout, parallel, use_docker, **kwargs
+        ) -> FakeFuture:
+            result = EvalResult(
+                name=test["name"],
+                status="success" if test["name"] == "slow-pass" else "timeout",
+                results=[],
+                timings={"gen": 0.0, "run": 0.0, "eval": 0.0},
+                gen_stdout="",
+                gen_stderr="",
+                run_stdout="",
+                run_stderr="",
+                log_dir=agent.log_dir,
+                workspace_dir=agent.workspace_dir,
+            )
+            future = FakeFuture(result, running=test["name"] == "slow-pass")
+            self.futures.append(future)
+            return future
+
+    agent_counter = {"value": 0}
+
+    def fake_agent(*args, **kwargs):
+        agent_counter["value"] += 1
+        idx = agent_counter["value"]
+        log_dir = tmp_path / f"log-{idx}"
+        workspace_dir = tmp_path / f"workspace-{idx}"
+        log_dir.mkdir()
+        workspace_dir.mkdir()
+        return SimpleNamespace(log_dir=log_dir, workspace_dir=workspace_dir)
+
+    def fake_as_completed(futures, timeout):
+        yield from futures[:4]
+        raise TimeoutError
+
+    names = ["hang-1", "hang-2", "hang-3", "hang-4", "slow-pass"]
+    evals: list[EvalSpec] = [
+        {"name": name, "files": {}, "run": "", "prompt": "", "expect": {}}
+        for name in names
+    ]
+    model_config = ModelConfig(model="fake/model", tool_format="markdown")
+    snapshots: list[dict[ModelConfig, list[EvalResult]]] = []
+
+    with (
+        patch("gptme.eval.run.ProcessPoolExecutor", FakeExecutor),
+        patch("gptme.eval.run.as_completed", side_effect=fake_as_completed),
+        patch("gptme.eval.run.tqdm", side_effect=lambda iterable, **kwargs: iterable),
+        patch("gptme.eval.run.GPTMe", side_effect=fake_agent),
+        patch("gptme.eval.run.is_claude_code_model", return_value=False),
+        patch("gptme.eval.run.load_pass_rate_data", return_value=None),
+        patch(
+            "gptme.eval.run.apply_gate",
+            side_effect=lambda model, eval_name, no_lessons, data: (
+                no_lessons,
+                "default",
+            ),
+        ),
+        patch("gptme.eval.run.multiprocessing.active_children", return_value=[]),
+    ):
+        results = run_evals(
+            evals=evals,
+            model_configs=[model_config],
+            timeout=20,
+            parallel=4,
+            on_result=snapshots.append,
+        )
+
+    model_results = results[model_config]
+    assert [result.name for result in model_results] == names
+    assert [result.status for result in model_results] == ["timeout"] * 4 + ["success"]
+    assert model_results[-1].gen_stderr == ""
+    assert len(snapshots) == len(names)
+    assert snapshots[-1] == results
+
+
 @pytest.mark.parametrize("json_output", [False, True])
-def test_eval_cli_persists_completed_results_when_interrupted(
-    tmp_path, monkeypatch, json_output
-):
-    """Ctrl-C must leave persisted results for evals that already finished."""
-    from gptme.eval.main import read_results_from_csv
+@pytest.mark.parametrize(
+    ("interrupted", "failed_write"),
+    [
+        pytest.param(True, None, id="interrupt"),
+        pytest.param(True, 2, id="failed-interrupt-save"),
+        pytest.param(False, 1, id="failed-mid-run-save"),
+    ],
+)
+def test_eval_cli_persists_completed_results(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    json_output: bool,
+    interrupted: bool,
+    failed_write: int | None,
+) -> None:
+    """A failed checkpoint must not mask Ctrl-C or abort a running CLI."""
+    from gptme.eval.main import read_results_from_csv, write_results
 
     monkeypatch.setenv("EVAL_RESULTS_DIR", str(tmp_path))
 
@@ -1235,7 +1364,18 @@ def test_eval_cli_persists_completed_results_when_interrupted(
 
     def fake_as_completed(futures, timeout):
         yield futures[0]
-        raise KeyboardInterrupt
+        if interrupted:
+            raise KeyboardInterrupt
+        yield from futures[1:]
+
+    attempts = 0
+
+    def write_with_failure(*args, **kwargs) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == failed_write:
+            raise OSError("checkpoint write failed")
+        write_results(*args, **kwargs)
 
     args = ["hello", "hello-patch", "--model", "fake/model@tool"]
     if json_output:
@@ -1256,21 +1396,63 @@ def test_eval_cli_persists_completed_results_when_interrupted(
             ),
         ),
         patch("gptme.eval.run.multiprocessing.active_children", return_value=[]),
+        patch("gptme.eval.main.write_results", side_effect=write_with_failure),
     ):
-        try:
-            CliRunner().invoke(main, args)
-        except KeyboardInterrupt:
-            pass
+        result = CliRunner().invoke(main, args)
+
+    assert result.exit_code == (130 if interrupted else 0), result.output
+    assert attempts == (2 if interrupted else 3)
+    if failed_write is not None:
+        assert "Failed to save partial eval results" in caplog.text
 
     csv_files = list(tmp_path.rglob("eval_results.csv"))
     assert len(csv_files) == 1, "interrupted eval run wrote no completed results"
     restored = read_results_from_csv(str(csv_files[0]))
-    assert [result.name for results in restored.values() for result in results] == [
-        "hello"
-    ]
+    expected = ["hello"] if interrupted else ["hello", "hello-patch"]
+    assert [
+        result.name for results in restored.values() for result in results
+    ] == expected
 
     json_files = list(tmp_path.rglob("eval_results.json"))
     assert len(json_files) == (1 if json_output else 0)
+    if json_output:
+        json_data = json.loads(json_files[0].read_text())
+        assert [
+            entry["name"] for entry in json_data["models"][0]["results"]
+        ] == expected
+
+
+@pytest.mark.parametrize("file_type", ["csv", "json"])
+@pytest.mark.parametrize("failure_type", [OSError, KeyboardInterrupt])
+def test_eval_failed_snapshot_preserves_previous_file(
+    tmp_path: Path, file_type: str, failure_type: type[BaseException]
+) -> None:
+    from gptme.eval.main import write_results
+
+    write_results({}, write_json=True, json_data={"old": True}, results_dir=tmp_path)
+    path = tmp_path / f"eval_results.{file_type}"
+    previous = path.read_bytes()
+    original_files = set(tmp_path.iterdir())
+
+    def interrupted_dump(data: object, file, **kwargs) -> None:
+        file.write('{"incomplete":')
+        raise failure_type("snapshot not written")
+
+    failure = (
+        patch(
+            "gptme.eval.main.csv.DictWriter.writerow",
+            side_effect=failure_type("snapshot not written"),
+        )
+        if file_type == "csv"
+        else patch("gptme.eval.main.json.dump", side_effect=interrupted_dump)
+    )
+    with failure, pytest.raises(failure_type, match="snapshot not written"):
+        write_results(
+            {}, write_json=True, json_data={"new": True}, results_dir=tmp_path
+        )
+
+    assert path.read_bytes() == previous
+    assert set(tmp_path.iterdir()) == original_files
 
 
 def test_write_results_includes_token_columns(tmp_path):

@@ -81,7 +81,7 @@ def test_computer_docker_uses_supported_ubuntu_python_in_venv() -> None:
 def test_minimum_python_runs_tests_without_coverage() -> None:
     """Keep 3.11 behavior tests, without its SetAsyncExc/tracer hang."""
     workflow = (ROOT / ".github" / "workflows" / "test.yml").read_text()
-    minimal = workflow.split("  test-minimal:", 1)[1].split("  test-py315:", 1)[0]
+    minimal = workflow.split("  test-minimal-shard:", 1)[1].split("  test-py315:", 1)[0]
     assert "make test NO_COVERAGE=1" in minimal
     assert "codecov/codecov-action" in minimal  # JUnit upload is retained.
     assert "flags: no-api,no-extras" not in minimal
@@ -96,6 +96,9 @@ def test_minimum_python_runs_tests_without_coverage() -> None:
             "MFLAGS",
             "MAKEOVERRIDES",
             "NO_COVERAGE",
+            "NO_COV_REPORT",
+            "JUNIT_XML",
+            "PYTEST_TARGETS",
             "SRCDIRS",
             "SLOW",
             "EVAL",

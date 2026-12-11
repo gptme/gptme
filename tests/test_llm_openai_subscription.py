@@ -478,6 +478,131 @@ def test_stream_retries_exhausted_reraises(monkeypatch, _backoff_delays):
     assert mock_post.call_count == 3  # initial + 2 retries
 
 
+@pytest.mark.parametrize("error_type", [requests.ConnectionError, requests.Timeout])
+def test_transient_refresh_error_is_recoverable_and_retried(monkeypatch, error_type):
+    """A network blip while refreshing OAuth tokens must not end the session.
+
+    reply() only replays failures classified as transient provider errors.
+    Wrapping requests.ConnectionError in a bare ValueError hid the transport
+    failure, so chat.py re-raised it and the interactive session exited.
+    See gptme/gptme#5908.
+    """
+    from gptme import llm
+    from gptme.llm import recovery
+
+    expired = SubscriptionAuth(
+        access_token="old-token",
+        refresh_token="refresh-old",
+        account_id="test-account",
+        expires_at=time.time() - 1,
+    )
+    failure = error_type("auth.openai.com transport failure")
+    mock_post = MagicMock(side_effect=failure)
+
+    monkeypatch.setattr(llm_openai_subscription, "_auth", expired)
+    monkeypatch.setattr(llm_openai_subscription, "_load_tokens", lambda: None)
+    monkeypatch.setattr("gptme.llm.llm_openai_subscription.requests.post", mock_post)
+    monkeypatch.setattr("gptme.hooks.trigger_hook", lambda *a, **k: iter(()))
+    monkeypatch.setattr(llm, "init_llm", lambda *a: None)
+    monkeypatch.setattr(llm, "is_output_quiet", lambda: True)
+    monkeypatch.setattr(
+        llm,
+        "get_model",
+        lambda *a: MagicMock(supports_parallel_tool_calls=False),
+    )
+    monkeypatch.setattr(recovery, "get_max_retries", lambda: 2)
+    monkeypatch.setattr(recovery, "backoff_wait", lambda *a: False)
+
+    with pytest.raises((ValueError, requests.RequestException)) as caught:
+        llm.reply(
+            [Message(role="user", content="hello")],
+            "openai-subscription/gpt-5.2",
+            stream=True,
+        )
+
+    assert llm.is_llm_reply_error(caught.value)
+    assert caught.value is failure
+    assert mock_post.call_count == 2
+
+
+@pytest.mark.parametrize("stored", [False, True])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0),
+        requests.exceptions.InvalidURL("invalid OAuth URL"),
+        requests.exceptions.TooManyRedirects("redirect loop"),
+    ],
+)
+def test_non_transport_request_error_keeps_auth_guidance(monkeypatch, stored, failure):
+    expired = SubscriptionAuth(
+        access_token="old-token",
+        refresh_token="refresh-old",
+        account_id="test-account",
+        expires_at=time.time() - 1,
+    )
+    response = MagicMock(status_code=200)
+    response.json.side_effect = failure
+    mock_post = MagicMock(
+        return_value=response,
+        side_effect=None
+        if isinstance(failure, requests.exceptions.JSONDecodeError)
+        else failure,
+    )
+    monkeypatch.setattr(llm_openai_subscription, "_auth", None if stored else expired)
+    monkeypatch.setattr(
+        llm_openai_subscription, "_load_tokens", lambda: expired if stored else None
+    )
+    monkeypatch.setattr("gptme.llm.llm_openai_subscription.requests.post", mock_post)
+
+    with pytest.raises(ValueError, match="token refresh failed") as caught:
+        llm_openai_subscription.get_auth()
+
+    assert type(caught.value) is ValueError
+    assert caught.value.__cause__ is failure
+    assert "gptme auth openai-subscription" in str(caught.value)
+    assert mock_post.call_count == 1
+
+
+def test_non_transport_refresh_error_stays_non_retryable(monkeypatch):
+    """An invalid refresh token is permanent: no replay, no session recovery."""
+    from gptme import llm
+    from gptme.llm import recovery
+
+    expired = SubscriptionAuth(
+        access_token="old-token",
+        refresh_token="refresh-old",
+        account_id="test-account",
+        expires_at=time.time() - 1,
+    )
+    response = MagicMock(status_code=400, text="invalid_grant")
+    mock_post = MagicMock(return_value=response)
+
+    monkeypatch.setattr(llm_openai_subscription, "_auth", expired)
+    monkeypatch.setattr(llm_openai_subscription, "_load_tokens", lambda: None)
+    monkeypatch.setattr("gptme.llm.llm_openai_subscription.requests.post", mock_post)
+    monkeypatch.setattr("gptme.hooks.trigger_hook", lambda *a, **k: iter(()))
+    monkeypatch.setattr(llm, "init_llm", lambda *a: None)
+    monkeypatch.setattr(llm, "is_output_quiet", lambda: True)
+    monkeypatch.setattr(
+        llm,
+        "get_model",
+        lambda *a: MagicMock(supports_parallel_tool_calls=False),
+    )
+    monkeypatch.setattr(recovery, "get_max_retries", lambda: 2)
+    monkeypatch.setattr(recovery, "backoff_wait", lambda *a: False)
+
+    with pytest.raises(ValueError, match="token refresh failed") as caught:
+        llm.reply(
+            [Message(role="user", content="hello")],
+            "openai-subscription/gpt-5.2",
+            stream=True,
+        )
+
+    assert mock_post.call_count == 1
+    assert not llm.is_llm_reply_error(caught.value)
+
+
 class _Non200Response:
     def __init__(self, status_code: int, body: str) -> None:
         self.status_code = status_code

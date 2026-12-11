@@ -18,7 +18,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import cast, get_args
+from typing import IO, cast, get_args
 
 import click
 import multiprocessing_logging
@@ -846,20 +846,14 @@ def main(
 
     # Give the whole run one results directory so incremental and final writes
     # land together instead of creating a new timestamped directory per write.
-    run_results_dir = _new_results_dir()
+    run_results_dir = _run_results_dir()
 
     def _persist_partial_results(
         partial_results: dict[ModelConfig, list[EvalResult]],
     ) -> None:
-        json_data = (
-            results_to_json(partial_results, commit_hash=_get_commit_hash())
-            if json_output
-            else None
-        )
         write_results(
             partial_results,
             write_json=json_output,
-            json_data=json_data,
             results_dir=run_results_dir,
             announce=False,
         )
@@ -880,7 +874,7 @@ def main(
             )
     except KeyboardInterrupt:
         logger.warning(
-            "Interrupted; completed eval results were saved to %s",
+            "Interrupted; check %s for saved eval results",
             run_results_dir,
         )
         sys.exit(130)
@@ -1151,15 +1145,35 @@ def _get_commit_hash() -> str:
         return "unknown"
 
 
-def _new_results_dir() -> Path:
-    """Return the timestamped results directory for one eval run."""
+def _run_results_dir() -> Path:
+    """Choose the timestamped results directory for one eval run."""
     timestamp = datetime.now(tz=timezone.utc).strftime("%Y%m%d_%H%M%SZ")
     eval_results_dir = Path(
         os.environ.get("EVAL_RESULTS_DIR", project_dir / "eval_results")
     )
-    results_dir = eval_results_dir / timestamp
-    results_dir.mkdir(parents=True, exist_ok=True)
-    return results_dir
+    return eval_results_dir / timestamp
+
+
+@contextmanager
+def _atomic_results_file(
+    path: Path, *, newline: str | None = None
+) -> Generator[IO[str], None, None]:
+    """Publish a complete snapshot without truncating the previous one."""
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            delete=False,
+            newline=newline,
+        ) as temp:
+            temp_path = Path(temp.name)
+            yield temp.file
+        os.replace(temp_path, path)
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
 
 
 def write_results(
@@ -1168,16 +1182,15 @@ def write_results(
     json_data: dict | None = None,
     results_dir: Path | None = None,
     announce: bool = True,
-):
+) -> None:
     commit_hash = _get_commit_hash()
     if results_dir is None:
-        results_dir = _new_results_dir()
-    else:
-        results_dir.mkdir(parents=True, exist_ok=True)
+        results_dir = _run_results_dir()
+    results_dir.mkdir(parents=True, exist_ok=True)
 
     csv_filename = results_dir / "eval_results.csv"
 
-    with open(csv_filename, "w", newline="") as csvfile:
+    with _atomic_results_file(csv_filename, newline="") as csvfile:
         fieldnames = [
             "Model",
             "Tool Format",
@@ -1265,7 +1278,7 @@ def write_results(
         if json_data is None:
             json_data = results_to_json(model_results, commit_hash=commit_hash)
         json_filename = results_dir / "eval_results.json"
-        with open(json_filename, "w") as f:
+        with _atomic_results_file(json_filename) as f:
             json.dump(json_data, f, indent=2)
         if announce:
             print(

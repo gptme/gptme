@@ -16,6 +16,8 @@ from urllib.parse import SplitResult, urlsplit
 import requests
 import tomlkit
 
+from .pinning import NPM_VERSION, PY_VERSION
+
 logger = logging.getLogger(__name__)
 
 _TEMPLATE_VARIABLE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -56,12 +58,10 @@ def package_command(
         raise ValueError("Invalid package identifier")
     version = package.get("version")
     if version is not None:
-        version_pattern = (
-            r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?"
-            if registry_type == "npm"
-            else r"[0-9][a-zA-Z0-9.!+_-]*"
-        )
-        if not isinstance(version, str) or not re.fullmatch(version_pattern, version):
+        # The doctor pin check uses the same patterns, so a registry-installed
+        # pin is never reported as unpinned.
+        version_pattern = NPM_VERSION if registry_type == "npm" else PY_VERSION
+        if not isinstance(version, str) or not version_pattern.fullmatch(version):
             raise ValueError("Package needs an exact version, not a tag or range")
         identifier += ("@" if registry_type == "npm" else "==") + version
     elif require_version:

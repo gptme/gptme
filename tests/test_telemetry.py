@@ -410,7 +410,9 @@ def test_calculate_llm_cost_fully_cached_fable51(output_tokens: int):
     [
         ("anthropic", "claude-fable-5", 0.043),
         ("anthropic", "claude-haiku-4-5", 0.0043),
+        ("openrouter", "anthropic/claude-haiku-4-5", 0.0043),
         ("openai", "gpt-4o", 0.00725),
+        ("anthropic", "openai/gpt-4o", 0.00725),
     ],
 )
 def test_calculate_llm_cost_default_cache_prices(
@@ -426,6 +428,43 @@ def test_calculate_llm_cost_default_cache_prices(
         output_tokens=100,
         cache_creation_tokens=2000,
         cache_read_tokens=3000,
+    ) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("provider", ["sample", "myllm"])
+@pytest.mark.parametrize(
+    ("price_input", "price_cache_read", "expected"),
+    [(3.0, None, 0.15), (3.0, 0.0, 0.0), (3.0, 0.3, 0.03), (0.0, None, 0.0)],
+)
+def test_calculate_llm_cost_namespaced_provider_cache_default(
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    price_input: float,
+    price_cache_read: float | None,
+    expected: float,
+) -> None:
+    """Priced providers share the cache fallback; explicit rates still win."""
+    from gptme.llm.models.types import ModelMeta
+    from gptme.telemetry import _calculate_llm_cost
+
+    meta = ModelMeta(
+        provider="unknown",
+        model=f"{provider}/priced-model",
+        context=128_000,
+        price_input=price_input,
+        price_cache_read=price_cache_read,
+    )
+
+    def get_model(name: str) -> ModelMeta:
+        assert name == meta.model
+        return meta
+
+    monkeypatch.setattr("gptme.llm.models.get_model", get_model)
+    assert _calculate_llm_cost(
+        provider=provider,
+        model="priced-model",
+        input_tokens=0,
+        cache_read_tokens=100_000,
     ) == pytest.approx(expected)
 
 

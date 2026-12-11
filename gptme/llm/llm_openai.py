@@ -363,6 +363,11 @@ def _record_usage(
             provider = parts[1]
     elif detect.startswith("anthropic/"):
         provider = "anthropic"
+    elif "/" in model and (
+        is_custom_provider(prefix := model.split("/", 1)[0])
+        or is_plugin_provider(prefix)
+    ):
+        provider = prefix
 
     # OpenRouter returns the billed amount when usage accounting is requested.
     # Prefer it over a catalog estimate, which cannot see the serving host's
@@ -1420,7 +1425,7 @@ def chat(
                         (f"<think>\n{reasoning_text}\n</think>", False)
                     )
             elif item_type == "function_call":
-                name = _obj_get(item, "name", "").strip()
+                name = canonical_tool_name(_obj_get(item, "name", "").strip())
                 call_id = _obj_get(item, "call_id", "").strip()
                 arguments = _obj_get(item, "arguments", "")
                 output_chunks.append((f"@{name}({call_id}): {arguments}", True))
@@ -2430,6 +2435,15 @@ def _stream_with_client(
                 if not chunk.choices:
                     continue
 
+                # The relaxed fallback produced a usable chunk: remember it now,
+                # not at normal completion. A consumer that stops reading early
+                # (gptme-server breaks once a tool call is complete) would
+                # otherwise never write the memo, and the next turn would repeat
+                # the strict 404.
+                if _used_relaxed_fallback:
+                    _remember_openrouter_relaxed(f"{provider}:{model_meta.model}")
+                    _used_relaxed_fallback = False
+
                 choice = chunk.choices[0]
                 if choice.finish_reason is not None:
                     stop_reason = choice.finish_reason
@@ -2578,8 +2592,6 @@ def _stream_with_client(
             # not the model choosing to say nothing. Applied after the
             # request-metadata fallback below so it cannot pre-empt it.
             cutoff_finish = stop_reason in _CUTOFF_FINISH_REASONS
-            if _used_relaxed_fallback:
-                _remember_openrouter_relaxed(f"{provider}:{model_meta.model}")
             break  # Normal completion — no retry needed.
 
         # Degeneration detected.  Close the abandoned stream before deciding

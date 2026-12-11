@@ -59,12 +59,14 @@ validate-release-package: ## Verify built packages contain required runtime asse
 # `-n 16` on the 4-vCPU ubuntu-latest runner spent ~10 min collecting before the
 # first test ran. `auto` = one worker per CPU. Override: make test PYTEST_WORKERS=16
 PYTEST_WORKERS ?= auto
+PYTEST_TARGETS ?= ${SRCDIRS}
+JUNIT_XML ?= junit.xml
 
 # Keep perf tests out of xdist because worker contention distorts timings.
 test: ## Run fast tests
 	@# if SLOW is not set, pass `-m "not slow"` to skip slow tests
-	uv run pytest ${SRCDIRS} -v --log-level INFO --durations=5 \
-		$(if $(NO_COVERAGE),,--cov=gptme $(if $(COV_CONFIG),--cov-config=$(COV_CONFIG),) --cov-report=xml --cov-report=term-missing $(if $(CI),,--cov-report=html)) --junitxml=junit.xml \
+	uv run pytest ${PYTEST_TARGETS} -v --log-level INFO --durations=5 \
+		$(if $(NO_COVERAGE),,--cov=gptme $(if $(COV_CONFIG),--cov-config=$(COV_CONFIG),) $(if $(NO_COV_REPORT),--cov-report=,--cov-report=xml --cov-report=term-missing $(if $(CI),,--cov-report=html))) --junitxml=$(JUNIT_XML) \
 		-n $(PYTEST_WORKERS) \
 		-m "$(if $(SLOW),$(if $(EVAL),not perf,not eval and not perf),not slow and not eval and not perf)" \
 		--timeout 60 --retries 2 --retry-delay 5 \

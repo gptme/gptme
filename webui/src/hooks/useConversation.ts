@@ -63,8 +63,10 @@ const STEP_409_BACKOFF_MS = [250, 500, 1000, 2000];
 
 export function useConversation(conversationId: string, serverId?: string) {
   const { getClient, isConnected$ } = useApi();
-  // Use the client for the specific server, or primary if no serverId
-  const api = getClient(serverId);
+  // Resolve the implicit owner reactively: hosted startup can switch the
+  // primary server after this hook mounted on a direct conversation route.
+  const requestedOwner = use$(() => serverId ?? serverRegistry$.activeServerId.get());
+  const api = getClient(requestedOwner);
   const { toast } = useToast();
   const conversation$ = conversations$.get(conversationId);
   const isConnected = use$(isConnected$);
@@ -190,7 +192,6 @@ export function useConversation(conversationId: string, serverId?: string) {
   // this against their own owner before trusting the cached title or live state,
   // because the same conversation ID can exist on two servers.
   useEffect(() => {
-    const requestedOwner = serverId ?? serverRegistry$.peek().activeServerId;
     const entry = conversation$?.peek();
     if (entry?.serverId !== undefined && entry.serverId !== requestedOwner) {
       // The same bare ID was previously loaded from another server. Its cached
@@ -205,7 +206,7 @@ export function useConversation(conversationId: string, serverId?: string) {
       initConversation(conversationId);
     }
     conversation$?.serverId.set(requestedOwner);
-  }, [conversation$, conversationId, serverId]);
+  }, [conversation$, conversationId, requestedOwner]);
 
   // Ensure the conversation's chat config is loaded whenever it's missing.
   // The main load+connect effect below early-returns for already-connected
