@@ -58,6 +58,19 @@ _LAUNCHERS = {
     "deno",
 }
 _SHELLS = {"sh", "bash", "zsh", "dash", "ash", "ksh"}
+# Commands that run their arguments as another command (timeout 600 npx ...).
+_PREFIX_WRAPPERS = {
+    "timeout",
+    "nohup",
+    "nice",
+    "ionice",
+    "stdbuf",
+    "time",
+    "setsid",
+    "sudo",
+    "doas",
+    "xargs",
+}
 # Shell syntax beyond a plain command line (chaining, expansion, redirection).
 _SHELL_META = re.compile(r"[;&|$`<>()\n%!^]")
 _DENO_VALUES = {"-c", "--config", "--import-map", "--lock", "--cert", "--location"}
@@ -429,8 +442,18 @@ def _reason(command: str, args: Sequence[str], depth: int = 0) -> str | None:
     if any(not isinstance(arg, str) for arg in args):
         # Hand-edited TOML can nest lists; never crash the whole MCP category.
         return _UNSUPPORTED if cmd in _LAUNCHERS else None
-    if cmd == "cmd" and args[:1] and args[0].lower() in {"/c", "/k"}:
-        rest = args[1:]
+    if cmd == "cmd":
+        i = 0
+        # Skip switches such as /d /q /s /e:on before /c or /k.
+        while (
+            i < len(args)
+            and args[i].startswith("/")
+            and args[i].lower() not in {"/c", "/k"}
+        ):
+            i += 1
+        if i >= len(args) or args[i].lower() not in {"/c", "/k"}:
+            return _WRAPPED if _mentions_launcher(" ".join(args)) else None
+        rest = args[i + 1 :]
         # A single quoted string, or tokens already split by the config.
         # cmd doesn't treat backslashes as escapes, so don't POSIX-split paths.
         try:
@@ -489,6 +512,9 @@ def _reason(command: str, args: Sequence[str], depth: int = 0) -> str | None:
         return _docker_reason(args)
     if cmd in _LAUNCHERS:
         return _UNSUPPORTED
+    if (depth > 0 or cmd in _PREFIX_WRAPPERS) and _mentions_launcher(" ".join(args)):
+        # An unrecognized wrapper (timeout, nohup, ...) around a launcher.
+        return _WRAPPED
     return None
 
 

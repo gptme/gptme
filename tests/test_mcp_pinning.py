@@ -294,6 +294,13 @@ def test_npm_alias_checks_registry_target(spec, warning):
         (S("bash", "server.sh"), False),
         (S("bash", "-o", "pipefail", "-c", "npx -y pkg"), True),
         (S("bash", "-o", "pipefail", "server.sh"), False),
+        (S("sh", "-c", "timeout 600 npx -y pkg@1.2.3"), True),
+        (S("bash", "-c", "nohup uvx pkg"), True),
+        (S("timeout", "600", "npx", "-y", "pkg"), True),
+        (S("nice", "python", "server.py"), False),
+        (S("cmd.exe", "/d", "/c", "npx", "-y", "pkg"), True),
+        (S("cmd.exe", "/d", "/s", "/c", "npx", "-y", "pkg@1.2.3"), False),
+        (S("cmd", "/d", "npx"), True),
         (S("sh", "-c", "cd /srv && ./server"), False),
         # env
         (S("env", "X=1", "uvx", "pkg"), True),
