@@ -168,8 +168,12 @@ class TestSaveMemory:
         assert "First version." in content
         # Updating via the canonical slug succeeds and keeps one index entry
         save_memory("prefer-short-answers", "Updated version.", workspace=workspace)
-        assert (memory_dir / "MEMORY.md").read_text().count("prefer-short-answers.md") == 1
-        assert "Updated version." in (memory_dir / "prefer-short-answers.md").read_text()
+        assert (memory_dir / "MEMORY.md").read_text().count(
+            "prefer-short-answers.md"
+        ) == 1
+        assert (
+            "Updated version." in (memory_dir / "prefer-short-answers.md").read_text()
+        )
 
     def test_index_uses_slug_not_raw_name(self, tmp_path):
         """The MEMORY.md index key is the slug, not the original name with spaces."""

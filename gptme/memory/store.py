@@ -494,8 +494,7 @@ class MemoryStore:
             else:
                 previous = MemoryEntry(name=slug, path=path, scope=root.scope)
             merged_metadata = {**previous.metadata, **(metadata or {})}
-            if requested_name != slug:
-                merged_metadata.setdefault("source_name", requested_name)
+            merged_metadata.setdefault("source_name", requested_name)
             entry = replace(
                 previous,
                 description=description.strip(),

@@ -67,3 +67,38 @@ def test_save_allows_legacy_entry_without_source_name_and_backfills(tmp_path):
 
     with pytest.raises(ValueError, match="already exists"):
         store.save("C# tips", "csharp", "csharp body")
+
+
+def test_save_canonical_first_rejects_colliding_name(tmp_path):
+    store = MemoryStore([MemoryRoot("project", tmp_path / "project")])
+    p1 = store.save("c", "C language", "c body")
+
+    with pytest.raises(ValueError, match="already exists"):
+        store.save("C++", "cpp", "cpp body")
+
+    assert parse_entry(p1).body == "c body"
+    assert parse_entry(p1).metadata.get("source_name") == "c"
+
+    p2 = store.save("c-tips", "C tips", "c-tips body")
+    with pytest.raises(ValueError, match="already exists"):
+        store.save("C# tips", "csharp", "csharp body")
+
+    assert parse_entry(p2).body == "c-tips body"
+
+
+def test_save_legacy_entry_canonical_update_backfills_source_name(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir(parents=True)
+    legacy_path = root / "c-tips.md"
+    legacy_path.write_text(
+        "---\nname: c-tips\ndescription: legacy desc\nmetadata:\n  type: general\n---\n\nlegacy body\n",
+        encoding="utf-8",
+    )
+
+    store = MemoryStore([MemoryRoot("project", root)])
+    store.save("c-tips", "updated desc", "updated body")
+    updated = parse_entry(legacy_path)
+    assert updated.metadata.get("source_name") == "c-tips"
+
+    with pytest.raises(ValueError, match="already exists"):
+        store.save("C# tips", "csharp", "csharp body")
