@@ -968,8 +968,9 @@ entries, policy, or index. <code class="docutils literal notranslate"><span clas
 invocation, but cannot raise it. Edit the policy to change the persistent cap.</p>
 <p>In a managed root, <code class="docutils literal notranslate"><span class="pre">save</span></code> regenerates the selected view. New entries stay
 unselected until explicitly added to the policy. Updating an entry preserves
-its lifecycle, provenance, and omitted title/type/metadata; supplied description
-and body replace the previous values. Updating an existing entry requires valid
+its lifecycle, provenance, and omitted title/type/metadata/body; supplied
+description and body replace the previous values. Empty or whitespace-only stdin counts as no body;
+pass an empty <code class="docutils literal notranslate"><span class="pre">--body-file</span></code> to clear one. Updating an existing entry requires valid
 frontmatter, including in a legacy root. Lenient parsing remains available for
 reads, but writes refuse malformed YAML instead of silently discarding fields
 while attempting a repair. Correct that file’s frontmatter before saving again.

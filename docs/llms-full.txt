@@ -13227,8 +13227,9 @@ invocation, but cannot raise it. Edit the policy to change the persistent cap.
 
 In a managed root, ``save`` regenerates the selected view. New entries stay
 unselected until explicitly added to the policy. Updating an entry preserves
-its lifecycle, provenance, and omitted title/type/metadata; supplied description
-and body replace the previous values. Updating an existing entry requires valid
+its lifecycle, provenance, and omitted title/type/metadata/body; supplied
+description and body replace the previous values. Empty or whitespace-only stdin counts as no body;
+pass an empty ``--body-file`` to clear one. Updating an existing entry requires valid
 frontmatter, including in a legacy root. Lenient parsing remains available for
 reads, but writes refuse malformed YAML instead of silently discarding fields
 while attempting a repair. Correct that file's frontmatter before saving again.
@@ -22258,7 +22259,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 333,699 source lines · 483,241 test lines · generated 2026-12-11T00:24:58+00:00
+Profile: **monorepo** · 333,703 source lines · 483,285 test lines · generated 2026-12-11T02:07:39+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22311,7 +22312,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 119,871 | 11,191 | 8% | 2026-12-10 |
+| Core | 119,875 | 11,191 | 8% | 2026-12-11 |
 | Tools | 63,907 | 0 | 0% | 2026-12-10 |
 | Web UI | 55,995 | 54,236 | 49% | 2026-12-10 |
 | Eval | 32,761 | 153 | 0% | 2026-12-09 |
@@ -22320,9 +22321,9 @@ Counts exclude prose and configuration files.
 | scripts | 9,486 | 0 | 0% | 2026-12-10 |
 | Desktop | 3,341 | 267 | 7% | 2026-12-08 |
 | site | 3,238 | 130 | 4% | 2026-12-01 |
-| docs | 475 | 0 | 0% | 2026-12-10 |
+| docs | 475 | 0 | 0% | 2026-12-11 |
 | .github | 88 | 0 | 0% | 2026-12-10 |
-| Tests | 0 | 417,264 | 100% | 2026-12-10 |
+| Tests | 0 | 417,308 | 100% | 2026-12-11 |
 
 # Trend (weekly git samples)
 
@@ -22335,7 +22336,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | 20689ebfad | 333,699 | 483,241 | `gptme/tui/app.py` (5,925) |
+| 2026-W50 | 2c6fad9442 | 333,703 | 483,285 | `gptme/tui/app.py` (5,925) |
 
 
    :parser: myst_parser.parsers.docutils_
