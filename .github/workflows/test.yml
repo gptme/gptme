@@ -273,10 +273,12 @@ jobs:
     - name: Combine shard coverage reports
       id: combine-cov
       if: needs.test-no-api-shard.result != 'skipped'
+      env:
+        SHARD_RESULT: ${{ needs.test-no-api-shard.result }}
       run: |
         shopt -s nullglob
         cov_files=(shard-artifacts/coverage.shard*)
-        if [ "${#cov_files[@]}" -gt 0 ]; then
+        if [ "$SHARD_RESULT" = "success" ] && [ "${#cov_files[@]}" -eq 4 ]; then
           uvx --from 'coverage[toml]' coverage combine \
             --rcfile=scripts/coveragerc-sysmon.ini \
             "${cov_files[@]}"
@@ -285,7 +287,7 @@ jobs:
             -o coverage.xml
           echo "has_coverage=true" >> "$GITHUB_OUTPUT"
         else
-          echo "No shard coverage files found; skipping coverage combine."
+          echo "Skipping coverage combine (shard result=$SHARD_RESULT, files=${#cov_files[@]}/4)."
           echo "has_coverage=false" >> "$GITHUB_OUTPUT"
         fi
         junit_files=(shard-artifacts/junit-*.xml)
@@ -297,7 +299,7 @@ jobs:
         fi
 
     - name: Upload coverage reports to Codecov
-      if: ${{ !cancelled() && steps.combine-cov.outputs.has_coverage == 'true' }}
+      if: ${{ !cancelled() && needs.test-no-api-shard.result == 'success' && steps.combine-cov.outputs.has_coverage == 'true' }}
       uses: codecov/codecov-action@v7
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
