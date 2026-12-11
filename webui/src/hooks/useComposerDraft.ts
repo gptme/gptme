@@ -15,13 +15,15 @@ const readDraft = (key: string | null) =>
 // cannot distinguish that from another tab retyping identical text.
 const storageRevisionPrefix = 'gptme:draft-rev:';
 const storageRevisionKey = (key: string) => `${storageRevisionPrefix}${key}`;
-const readStorageRevision = (key: string) => {
-  const revision = Number(localStorage.getItem(storageRevisionKey(key)));
-  return Number.isFinite(revision) ? revision : 0;
-};
+// Each write gets a fresh id: a per-key counter restarts after removal, so two
+// tabs could reach the same number with different lineages.
+const readStorageRevision = (key: string) => localStorage.getItem(storageRevisionKey(key));
+let revisionSequence = 0;
 const writeStorageRevision = (key: string) => {
-  const revision = readStorageRevision(key) + 1;
-  localStorage.setItem(storageRevisionKey(key), String(revision));
+  revisionSequence += 1;
+  const random = Math.random().toString(36).slice(2);
+  const revision = `${Date.now().toString(36)}.${revisionSequence.toString(36)}.${random}`;
+  localStorage.setItem(storageRevisionKey(key), revision);
   return revision;
 };
 
@@ -36,7 +38,17 @@ const storedTexts = new Map<string, string>();
 type DraftRevision = { readonly parent: DraftRevision | null };
 const storedIdentities = new Map<string, DraftRevision>();
 // The shared storage revision this pane last wrote, per key.
-const writtenRevisions = new Map<string, number>();
+const writtenRevisions = new Map<string, string>();
+// A foreign sidecar was observed for this key. Forget is not enough: the next
+// persist effect would see empty maps and reclaim provenance (mint a sidecar
+// or adopt the foreign one), so a delayed event looks stale and delivery
+// deletes the other tab's independent draft. Sticky until this window edits.
+const detachedKeys = new Set<string>();
+// Sibling mounts on a detached key must still share one identity so an
+// unedited pane is superseded on delivery. This is not storedIdentities:
+// caching there would restore provenance and let clearSubmitted delete
+// another tab's independent draft.
+const detachedIdentities = new Map<string, DraftRevision>();
 
 function forgetStoredDraft(key: string) {
   storedTexts.delete(key);
@@ -45,12 +57,23 @@ function forgetStoredDraft(key: string) {
   writtenRevisions.delete(key);
 }
 
+function forgetDetachedDraft(key: string) {
+  detachedKeys.delete(key);
+  detachedIdentities.delete(key);
+}
+
+function detachStoredDraft(key: string) {
+  detachedKeys.add(key);
+  forgetStoredDraft(key);
+}
+
 // Removing a draft also forgets its in-window provenance: identical text written
 // later (e.g. by another tab) is a new lineage, not the delivered revision.
 function removeStoredDraft(key: string) {
   localStorage.removeItem(key);
   localStorage.removeItem(storageRevisionKey(key));
   forgetStoredDraft(key);
+  forgetDetachedDraft(key);
 }
 
 function isStaleStorageEvent(key: string): boolean {
@@ -74,11 +97,15 @@ function observeStorage() {
       storedIdentities.clear();
       storedRevisions.clear();
       writtenRevisions.clear();
-    } else if (event.key.startsWith(storageRevisionPrefix)) {
-      // Sidecar revision writes accompany the draft event; only react to the draft.
-      return;
-    } else if (!isStaleStorageEvent(event.key)) {
-      forgetStoredDraft(event.key);
+      detachedKeys.clear();
+      detachedIdentities.clear();
+    } else {
+      // Rewriting identical text fires no draft-key event, only the sidecar's,
+      // so a sidecar event must detach the draft it belongs to as well.
+      const key = event.key.startsWith(storageRevisionPrefix)
+        ? event.key.slice(storageRevisionPrefix.length)
+        : event.key;
+      if (!isStaleStorageEvent(key)) detachStoredDraft(key);
     }
   });
 }
@@ -113,6 +140,21 @@ type DraftState = {
 function loadDraft(storageKey: string | null, memoryIdentity: string): DraftState {
   observeStorage();
   const text = readDraft(storageKey);
+  if (storageKey !== null && detachedKeys.has(storageKey)) {
+    // Another tab owns storage. Show the text, but do not cache it as ours.
+    // Sibling mounts in this window still share one identity so delivery
+    // supersedes unedited copies without restoring storedIdentities.
+    const identity = detachedIdentities.get(storageKey) || { parent: null };
+    detachedIdentities.set(storageKey, identity);
+    return {
+      key: storageKey,
+      owner: storageKey,
+      memoryIdentity,
+      text,
+      revision: 0,
+      identity,
+    };
+  }
   const known = storageKey !== null && storedTexts.get(storageKey) === text;
   const identity = (known && storedIdentities.get(storageKey)) || { parent: null };
   if (storageKey !== null && !known) {
@@ -193,15 +235,47 @@ export function useComposerDraft(
   useEffect(() => {
     if (!draft.key || typeof window === 'undefined') return;
     if (draft.text) {
-      localStorage.setItem(draft.key, draft.text);
-      writtenRevisions.set(draft.key, writeStorageRevision(draft.key));
-      storedRevisions.set(draft.key, draft.revision);
-      storedTexts.set(draft.key, draft.text);
-      storedIdentities.set(draft.key, draft.identity);
+      if (detachedKeys.has(draft.key)) {
+        // Stay detached across sibling effects, StrictMode re-runs, and remounts.
+        forgetStoredDraft(draft.key);
+      } else {
+        localStorage.setItem(draft.key, draft.text);
+        // A remount re-persists the loaded text without advancing draft.revision.
+        // Reuse the sidecar so another tab does not see a unique-id write and
+        // treat this as an independent identical rewrite (which would drop
+        // provenance and leave a sent draft in storage). Adopt only a sidecar
+        // this window wrote — or none yet, on first load of a saved draft.
+        // Copying a foreign sidecar into writtenRevisions makes a delayed
+        // sidecar event look stale, and delivering then deletes that tab's
+        // independent draft.
+        const existingRevision = readStorageRevision(draft.key);
+        const writtenRevision = writtenRevisions.get(draft.key);
+        const unchangedFromLoad = draft.revision === (storedRevisions.get(draft.key) ?? 0);
+        const loadOnlyPersist =
+          existingRevision !== null &&
+          unchangedFromLoad &&
+          (writtenRevision === undefined || writtenRevision === existingRevision);
+        if (
+          unchangedFromLoad &&
+          writtenRevision !== undefined &&
+          existingRevision !== writtenRevision
+        ) {
+          detachStoredDraft(draft.key);
+        } else {
+          writtenRevisions.set(
+            draft.key,
+            loadOnlyPersist ? existingRevision : writeStorageRevision(draft.key)
+          );
+          storedRevisions.set(draft.key, draft.revision);
+          storedTexts.set(draft.key, draft.text);
+          storedIdentities.set(draft.key, draft.identity);
+        }
+      }
     } else if (
       persisted.current.key === draft.key &&
       (revisions.get(draft.key) ?? 0) === persisted.current.revision &&
-      readDraft(draft.key) === persisted.current.text
+      readDraft(draft.key) === persisted.current.text &&
+      storedIdentities.has(draft.key)
     ) {
       // Another pane may have saved a different draft while this one sent.
       removeStoredDraft(draft.key);
@@ -234,6 +308,7 @@ export function useComposerDraft(
         storedRevisions.set(key, sibling.revision);
         storedTexts.set(key, sibling.text);
         storedIdentities.set(key, sibling.identity);
+        forgetDetachedDraft(key);
 
         const savedRevision = (revisions.get(key) ?? 0) + 1;
         revisions.set(key, savedRevision);
@@ -262,6 +337,7 @@ export function useComposerDraft(
       localRevisions.current.set(revisionKey, (localRevisions.current.get(revisionKey) ?? 0) + 1);
       const editRevision = revisionKey ? (revisions.get(revisionKey) ?? 0) + 1 : 0;
       if (revisionKey) {
+        forgetDetachedDraft(revisionKey);
         const previousRevision = editRevision - 1;
         revisions.set(revisionKey, editRevision);
         if (
