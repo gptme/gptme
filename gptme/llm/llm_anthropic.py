@@ -1178,6 +1178,13 @@ def chat(
         model,
         _served_model_of(response),
     )
+    if response.stop_reason in _TRUNCATED_STOP_REASONS:
+        logger.warning(
+            "Anthropic response ended with stop_reason=%s; output may be truncated",
+            response.stop_reason,
+        )
+        metadata = metadata or {"model": model}
+        metadata["incomplete"] = True
 
     parsed_block = []
     for block in content:

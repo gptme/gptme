@@ -639,3 +639,152 @@ def test_apply_native_compaction_manual_creates_backup_view(monkeypatch):
         f"backup view name should start with 'pre-compact-', got {backup_name!r}"
     )
     manager.write.assert_called_once()
+
+
+def test_native_compact_allows_several_thousand_output_tokens(monkeypatch):
+    """The summary request must not cap the whole call at 1024 tokens.
+
+    ``max_tokens`` includes any thinking before the summary, so a 1024-token
+    cap can cut off an otherwise valid compaction (and billing the request).
+    """
+    response = MagicMock()
+    response.content = [
+        BetaCompactionBlock(
+            type="compaction",
+            content="summary",
+            encrypted_content="enc",
+            signature="sig",
+        )
+    ]
+    response.stop_reason = "end_turn"
+    response.usage = None
+    client = MagicMock()
+    client.beta.messages.create.return_value = response
+    monkeypatch.setattr(native, "_client", lambda: client)
+    monkeypatch.setattr(
+        "gptme.llm.llm_anthropic._prepare_messages_for_api",
+        lambda msgs, tools, model=None: (
+            [{"role": "user", "content": "old"}],
+            [],
+            None,
+        ),
+    )
+
+    assert native.anthropic_native_compact(
+        [Message("user", "old message")], "claude-test"
+    )
+    _, kwargs = client.beta.messages.create.call_args
+    assert kwargs["max_tokens"] >= 4096
+
+
+def test_native_compact_retries_once_when_cut_off(monkeypatch):
+    """A ``max_tokens`` stop reason is a cut-off, not a missing block.
+
+    Retry once with a larger cap and return the signed block from that retry.
+    """
+    cut_off = MagicMock()
+    cut_off.content = []
+    cut_off.stop_reason = "max_tokens"
+    cut_off.usage = None
+    block = BetaCompactionBlock(
+        type="compaction", content="summary", encrypted_content="enc", signature="sig"
+    )
+    complete = MagicMock()
+    complete.content = [block]
+    complete.stop_reason = "end_turn"
+    complete.usage = None
+    client = MagicMock()
+    client.beta.messages.create.side_effect = [cut_off, complete]
+    monkeypatch.setattr(native, "_client", lambda: client)
+    monkeypatch.setattr(
+        "gptme.llm.llm_anthropic._prepare_messages_for_api",
+        lambda msgs, tools, model=None: (
+            [{"role": "user", "content": "old"}],
+            [],
+            None,
+        ),
+    )
+
+    result = native.anthropic_native_compact([Message("user", "old")], "claude-test")
+    assert result is not None
+    assert result.metadata is not None
+    assert result.metadata["anthropic_compaction_block"]["signature"] == "sig"
+    assert client.beta.messages.create.call_count == 2
+    first_cap = client.beta.messages.create.call_args_list[0].kwargs["max_tokens"]
+    second_cap = client.beta.messages.create.call_args_list[1].kwargs["max_tokens"]
+    assert second_cap > first_cap
+
+
+def test_native_compact_records_iteration_usage(monkeypatch):
+    """Compaction tokens live in ``usage.iterations`` and must be recorded.
+
+    Top-level input/output tokens are zero for a compaction response, so
+    reading them alone would under-report both telemetry and message cost.
+    """
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    response = MagicMock()
+    response.content = [
+        BetaCompactionBlock(
+            type="compaction",
+            content="summary",
+            encrypted_content="enc",
+            signature="sig",
+        )
+    ]
+    response.stop_reason = "end_turn"
+    response.usage = SimpleNamespace(
+        input_tokens=0,
+        output_tokens=0,
+        cache_creation_input_tokens=0,
+        cache_read_input_tokens=0,
+        iterations=[
+            SimpleNamespace(
+                input_tokens=150_000,
+                output_tokens=2_000,
+                cache_creation_input_tokens=100,
+                cache_read_input_tokens=50,
+            )
+        ],
+    )
+    client = MagicMock()
+    client.beta.messages.create.return_value = response
+    monkeypatch.setattr(native, "_client", lambda: client)
+    monkeypatch.setattr(
+        "gptme.llm.llm_anthropic._prepare_messages_for_api",
+        lambda msgs, tools, model=None: (
+            [{"role": "user", "content": "old"}],
+            [],
+            None,
+        ),
+    )
+    records: list[dict] = []
+    with patch(
+        "gptme.llm.llm_anthropic.record_llm_request",
+        side_effect=lambda **kwargs: records.append(kwargs),
+    ):
+        result = native.anthropic_native_compact(
+            [Message("user", "old")], "claude-test"
+        )
+
+    assert result is not None
+    assert result.metadata is not None
+    assert result.metadata["usage"] == {
+        "input_tokens": 150_000,
+        "output_tokens": 2_000,
+        "cache_creation_tokens": 100,
+        "cache_read_tokens": 50,
+    }
+    assert records == [
+        {
+            "provider": "anthropic",
+            "model": "claude-test",
+            "success": True,
+            "input_tokens": 150_000,
+            "output_tokens": 2_000,
+            "cache_creation_tokens": 100,
+            "cache_read_tokens": 50,
+            "total_tokens": 152_150,
+        }
+    ]

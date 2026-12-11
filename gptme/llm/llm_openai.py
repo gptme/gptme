@@ -1402,6 +1402,9 @@ def chat(
             served_model=served_model_from(response),
             success=not incomplete,
         )
+        if incomplete:
+            metadata = metadata or {"model": model}
+            metadata["incomplete"] = True
 
         output_chunks: list[tuple[str, bool]] = []
         phases = ResponsesPhaseCapture()
@@ -1547,6 +1550,13 @@ def chat(
     if not response.choices:
         raise ValueError("OpenAI API returned empty choices list")
     choice = response.choices[0]
+    if choice.finish_reason in _CUTOFF_FINISH_REASONS:
+        logger.warning(
+            "OpenAI chat response ended with finish_reason=%s; output may be truncated",
+            choice.finish_reason,
+        )
+        metadata = metadata or {"model": model}
+        metadata["incomplete"] = True
     result = []
     # Don't gate on finish_reason: some OpenAI-compatible backends return tool
     # calls with finish_reason="stop", and a "tool_calls" response can carry
