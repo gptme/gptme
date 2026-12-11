@@ -135,6 +135,10 @@ class IdleNotificationWake:
     """Idle prompt released to deliver child/watch events; not user input."""
 
 
+class PromptCancelled:
+    """Ctrl-C cancelled prompt preprocessing; re-prompt instead of exiting."""
+
+
 def _start_auto_naming_thread(
     logdir: Path,
     chat_config: ChatConfig,
@@ -675,6 +679,10 @@ def _run_chat_loop_inner(
                         if parked_waiting:
                             _drain_external_prompt_queue(manager, prompt_queue)
                         parked_waiting = False
+                    elif isinstance(user_input, PromptCancelled):
+                        # Ctrl-C during prompt preprocessing cancels only the
+                        # message being typed, not the interactive session.
+                        continue
                     elif user_input is None:
                         # Either user wants to exit OR we should generate response directly
                         if not consume_queue or _should_prompt_for_input(manager.log):
@@ -1495,8 +1503,10 @@ def _deliver_idle_notifications(manager: LogManager, *, autowake: bool = True) -
     )
 
 
-def _finalize_user_inquiry(inquiry: str, workspace: Path | None) -> Message | None:
-    """Build a user message from submitted prompt text, or None on interrupt."""
+def _finalize_user_inquiry(
+    inquiry: str, workspace: Path | None
+) -> Message | PromptCancelled | None:
+    """Build a user message from submitted prompt text, or None on EOF."""
     truncation_suffix = "\n\n[Message truncated due to length]"
     if len(inquiry) > MAX_MESSAGE_LENGTH:
         logger.warning(
@@ -1512,8 +1522,10 @@ def _finalize_user_inquiry(inquiry: str, workspace: Path | None) -> Message | No
     set_interruptible()
     try:
         return include_paths(msg, workspace)
-    except (EOFError, KeyboardInterrupt):
+    except EOFError:
         return None
+    except KeyboardInterrupt:
+        return PromptCancelled()
     finally:
         clear_interruptible()
 
@@ -1524,7 +1536,7 @@ def _get_user_input(
     *,
     force_prompt: bool = False,
     manager: LogManager | None = None,
-) -> Message | IdleNotificationWake | None:
+) -> Message | IdleNotificationWake | PromptCancelled | None:
     """Get user input, returning None if user wants to exit."""
     clear_interruptible()  # Don't interrupt during user input
 
@@ -1544,8 +1556,10 @@ def _get_user_input(
     if manager is None:
         try:
             inquiry = prompt_user()
-        except (EOFError, KeyboardInterrupt):
+        except EOFError:
             return None
+        except KeyboardInterrupt:
+            return PromptCancelled()
         if not isinstance(inquiry, str):
             return IdleNotificationWake()
         return _finalize_user_inquiry(inquiry, workspace)
@@ -1569,8 +1583,10 @@ def _get_user_input(
                 return IdleNotificationWake()
             try:
                 submitted = prompt_user()
-            except (EOFError, KeyboardInterrupt):
+            except EOFError:
                 return None
+            except KeyboardInterrupt:
+                return PromptCancelled()
             if submitted is NOTIFICATION_WAKE:
                 continue
             if isinstance(submitted, str):
