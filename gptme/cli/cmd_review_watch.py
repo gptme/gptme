@@ -48,6 +48,24 @@ from ..util.review import (
 
 logger = logging.getLogger(__name__)
 
+# Polling mode retries failed GitHub fetches (PR state or either comment
+# endpoint) with exponential backoff, then gives up so a persistent failure
+# (revoked token, deleted repo, sustained outage) stops visibly instead of
+# polling forever without processing comments.
+MAX_CONSECUTIVE_FETCH_FAILURES = 5
+MAX_FETCH_RETRY_DELAY_S = 600
+
+
+def _fetch_retry_delay(poll_interval: int, consecutive_failures: int) -> int:
+    """Seconds to wait after the *consecutive_failures*-th failed fetch in a row.
+
+    Doubles from *poll_interval* and is capped at ``MAX_FETCH_RETRY_DELAY_S``,
+    but never drops below *poll_interval* (a user polling slower than the cap
+    keeps their own interval).
+    """
+    delay = poll_interval * 2 ** (consecutive_failures - 1)
+    return min(delay, max(poll_interval, MAX_FETCH_RETRY_DELAY_S))
+
 
 # ---------------------------------------------------------------------------
 # GitHub helpers
@@ -952,15 +970,19 @@ def review_watch(
     # handled (same id, new updated_at) is picked up again instead of being
     # silently discarded forever.
     processed: dict[int, str] = {}
+    consecutive_fetch_failures = 0
 
     while True:
+        fetch_failed = False
         # --- Check PR state ---
         state_data = get_pr_state(owner, repo_name, pr_number)
         if state_data is None:
-            click.echo(
-                f"  ⚠️  Could not fetch PR state (will retry in {poll_interval}s)",
-                err=True,
-            )
+            fetch_failed = True
+            click.echo("  ⚠️  Could not fetch PR state", err=True)
+            if once:
+                raise click.ClickException(
+                    "Could not fetch PR state; no comments were processed."
+                )
         else:
             pr_state = state_data.get("state", "")
             review_decision = state_data.get("reviewDecision", "") or ""
@@ -1000,9 +1022,10 @@ def review_watch(
                     if data is None
                 ]
                 failed_desc = " and ".join(failed_sources)
+                fetch_failed = True
                 click.echo(
                     f"  ⚠️  Could not fetch {failed_desc} comment(s) — "
-                    f"not advancing cursor (will retry in {poll_interval}s)",
+                    "not advancing cursor",
                     err=True,
                 )
                 if once:
@@ -1122,5 +1145,23 @@ def review_watch(
         if once:
             break
 
-        click.echo(f"  ⏳  Sleeping {poll_interval}s …", err=True)
-        time.sleep(poll_interval)
+        if fetch_failed:
+            consecutive_fetch_failures += 1
+            if consecutive_fetch_failures >= MAX_CONSECUTIVE_FETCH_FAILURES:
+                raise click.ClickException(
+                    f"Giving up after {consecutive_fetch_failures} consecutive "
+                    "failed GitHub fetches; the comment cursor was not advanced "
+                    "and no partial comment set was processed. Check `gh auth "
+                    "status` and the PR, then re-run review-watch."
+                )
+            delay = _fetch_retry_delay(poll_interval, consecutive_fetch_failures)
+            click.echo(
+                f"  ⏳  Retrying in {delay}s (failed fetch "
+                f"{consecutive_fetch_failures}/{MAX_CONSECUTIVE_FETCH_FAILURES}) …",
+                err=True,
+            )
+        else:
+            consecutive_fetch_failures = 0
+            delay = poll_interval
+            click.echo(f"  ⏳  Sleeping {delay}s …", err=True)
+        time.sleep(delay)

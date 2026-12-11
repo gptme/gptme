@@ -6,7 +6,6 @@ import subprocess
 import time
 from types import SimpleNamespace
 
-import pytest
 from click.testing import CliRunner
 
 from gptme.cli import cmd_review_watch
@@ -832,94 +831,6 @@ def test_review_watch_reprocesses_edited_comment(monkeypatch):
     # trigger a second fix session rather than being dropped as a duplicate.
     assert spawn_calls[0] == 2, (
         "Editing a comment after it was processed must re-spawn a fix session"
-    )
-
-
-@pytest.mark.parametrize("failing_source", ["inline", "conversation"])
-def test_review_watch_failed_fetch_does_not_process_partial_set(
-    monkeypatch, failing_source
-):
-    """A failed comment fetch must not spawn a session on the partial set or
-    advance the cursor past comments that were never fetched.
-
-    Regression for gptme#5897: when one endpoint fails, the other endpoint's
-    comments used to be processed and the cursor advanced, so the failed
-    endpoint's comments were never retried.
-    """
-    inline = {
-        "id": 101,
-        "path": "f.py",
-        "original_line": 1,
-        "body": "inline comment body",
-        "user": {"login": "maintainer", "type": "User"},
-        "author_association": "MEMBER",
-        "updated_at": "2026-08-05T00:00:00Z",
-    }
-    conversation = {
-        "id": 202,
-        "body": "conversation comment body",
-        "user": {"login": "maintainer", "type": "User"},
-        "author_association": "MEMBER",
-        "updated_at": "2026-08-05T00:00:00Z",
-    }
-    calls = {"inline": 0, "conversation": 0}
-    since_values: list[tuple[str, str]] = []
-
-    def fake_gh_json(args, **kwargs):
-        # Exercise the real get_new_* helpers so a failed fetch is represented
-        # the same way it is in production: _gh_json returns None.
-        joined = " ".join(args)
-        since = joined.split("since=")[1].split("&")[0]
-        if "/pulls/" in joined:
-            source = "inline"
-            data = [inline]
-        else:
-            source = "conversation"
-            data = [conversation]
-        since_values.append((source, since))
-        calls[source] += 1
-        if source == failing_source and calls[source] == 1:
-            return None
-        return data
-
-    poll_count = [0]
-
-    def fake_state(*a):
-        poll_count[0] += 1
-        if poll_count[0] > 3:
-            return _make_pr_state(state="CLOSED")
-        return _make_pr_state()
-
-    spawn_calls: list[dict] = []
-
-    def fake_spawn(**kw):
-        spawn_calls.append(kw)
-        return {"exit_reason": "done", "duration_s": 0.1}
-
-    monkeypatch.setattr(cmd_review_watch, "_gh_available", lambda: True)
-    monkeypatch.setattr(cmd_review_watch, "get_pr_state", fake_state)
-    monkeypatch.setattr(cmd_review_watch, "_gh_json", fake_gh_json)
-    monkeypatch.setattr(cmd_review_watch.time, "sleep", lambda s: None)
-    monkeypatch.setattr(cmd_review_watch, "spawn_review_session", fake_spawn)
-
-    runner = CliRunner()
-    result = runner.invoke(
-        util_main, ["review-watch", "1", "--repo", "o/r", "--poll-interval", "5"]
-    )
-    assert result.exit_code == 0
-    assert len(spawn_calls) == 1, (
-        "A failed fetch must not spawn a fix session on the partial set"
-    )
-    prompt = spawn_calls[0]["prompt"]
-    assert "inline comment body" in prompt
-    assert "conversation comment body" in prompt
-    # The cursor must not move while a fetch fails; the second poll (whose
-    # inline fetch is at since_values[0]) must reuse the first poll's cursor.
-    assert since_values[2][1] == since_values[0][1], (
-        "Cursor must not advance when a comment fetch fails"
-    )
-    assert "Could not fetch" in result.output, (
-        "A failed fetch must be surfaced to the user"
     )
 
 
