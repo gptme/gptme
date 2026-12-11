@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import stat
+import time
 from pathlib import Path
 
 from . import _trusted_cache_base
@@ -28,7 +29,11 @@ _LESSON_CACHE: dict[Path, tuple[float, Lesson]] = {}
 # User ownership alone cannot make a repository-provided cache trustworthy.
 # It is only read if owned by the current user and not writable by others.
 # GPTME_LESSON_CACHE=0 disables it.
-_DISK_CACHE_FORMAT = 3
+_DISK_CACHE_FORMAT = 4  # 4: entries written inside the racy window are never stored
+
+# Files whose mtime is within this window of now (or in the future) are not
+# cached (see _cache_lesson).
+_RACY_WINDOW_NS = 2_000_000_000
 _disk_cache_loaded = False
 _disk_cache_dirty = False
 
@@ -229,6 +234,12 @@ def _cache_lesson(path: Path, lesson: Lesson) -> None:
     global _disk_cache_dirty
     try:
         st = path.stat()
+        # Racily clean (as in git): a file written within the timestamp
+        # granularity of "now", or stamped in the future, can be rewritten
+        # without its (mtime, size) changing, so a cached entry could hide that
+        # edit. Parse it again next time rather than cache it.
+        if st.st_mtime_ns > time.time_ns() - _RACY_WINDOW_NS:
+            return
         _LESSON_CACHE[path] = (st.st_mtime, lesson)
         _FILE_SIGNATURES[path] = (st.st_size, st.st_dev, st.st_ino)
         _disk_cache_dirty = True
