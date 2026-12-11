@@ -8,6 +8,7 @@ on:
     paths:
       - 'webui/**'
       - 'pyproject.toml'
+      - 'uv.lock'
       - 'Makefile'
       - 'scripts/validate_release_package.py'
       - '.github/workflows/webui.yml'
