@@ -157,18 +157,131 @@ def _check_dynamic_builtin_available(name: str) -> bool | None:
     return None
 
 
+def _read_lightweight_tool_config() -> tuple[str | None, list[str], list[str] | None]:
+    """Read ``[env].TOOL_MODULES`` and ``[plugins]`` from user/project TOML via stdlib ``tomllib``.
+
+    Avoids importing ``gptme.config`` (and its heavy dependency graph) during
+    ``gptme --help`` while still honoring config-file ``TOOL_MODULES`` and
+    configured plugin paths.
+    """
+    import os
+    from pathlib import Path
+
+    import tomllib
+
+    tool_modules = os.environ.get("TOOL_MODULES")
+    plugin_paths: list[str] = []
+    enabled_plugins: list[str] | None = None
+
+    xdg_cfg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if xdg_cfg and os.path.isabs(xdg_cfg):
+        user_cfg_path = Path(xdg_cfg) / "gptme" / "config.toml"
+    else:
+        user_cfg_path = Path.home() / ".config" / "gptme" / "config.toml"
+
+    cfg_files: list[Path] = []
+    if user_cfg_path.is_file():
+        cfg_files.append(user_cfg_path)
+
+    # Walk up from CWD for a project gptme.toml (matching Config.project).
+    cur = Path.cwd()
+    while True:
+        proj = cur / "gptme.toml"
+        if proj.is_file():
+            cfg_files.append(proj)
+            break
+        if (cur / ".git").exists() or cur == cur.parent:
+            break
+        cur = cur.parent
+
+    for path in cfg_files:
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        env_sec = data.get("env")
+        if isinstance(env_sec, dict) and tool_modules is None:
+            tm = env_sec.get("TOOL_MODULES")
+            if isinstance(tm, str) and tm.strip():
+                tool_modules = tm.strip()
+        plugins_sec = data.get("plugins")
+        if isinstance(plugins_sec, dict):
+            raw_paths = plugins_sec.get("paths")
+            if isinstance(raw_paths, list):
+                for p in raw_paths:
+                    if isinstance(p, str) and p not in plugin_paths:
+                        plugin_paths.append(p)
+            raw_enabled = plugins_sec.get("enabled")
+            if isinstance(raw_enabled, list):
+                enabled_plugins = [str(x) for x in raw_enabled]
+
+    return tool_modules, plugin_paths, enabled_plugins
+
+
+def _collect_plugin_help_tool_names(
+    plugin_paths: list[str], enabled_plugins: list[str] | None
+) -> list[str]:
+    """Return available tool names from configured or entry-point plugins only."""
+    import importlib.metadata
+    from pathlib import Path
+
+    names: list[str] = []
+    extra_modules: list[str] = []
+
+    if plugin_paths:
+        from ..plugins import get_plugin_tool_modules
+
+        extra_modules.extend(
+            get_plugin_tool_modules(
+                [Path(p).expanduser() for p in plugin_paths],
+                enabled_plugins=enabled_plugins,
+            )
+        )
+
+    # Only load external entry-point plugins (skip built-in hook-only plugins
+    # under gptme.hooks.* which provide no tools).
+    try:
+        eps = importlib.metadata.entry_points(group="gptme.plugins")
+    except Exception:
+        eps = ()  # type: ignore[assignment]
+    for ep in eps:
+        if ep.value.startswith("gptme.hooks."):
+            continue
+        try:
+            loaded = ep.load()
+            plugin = loaded() if callable(loaded) else loaded
+            names.extend(
+                spec.name
+                for spec in (getattr(plugin, "tools", ()) or ())
+                if getattr(spec, "is_available", False)
+            )
+            for mod in getattr(plugin, "tool_modules", ()) or ():
+                if mod not in extra_modules:
+                    extra_modules.append(mod)
+        except Exception:
+            continue
+
+    if extra_modules:
+        from ..tools import _discover_tools
+
+        names.extend(
+            spec.name for spec in _discover_tools(extra_modules) if spec.is_available
+        )
+
+    return names
+
+
 def get_cli_help_available_tools() -> list[str]:
     """Return sorted available tool names for ``gptme --help`` without full discovery.
 
-    Avoids eagerly importing ~70 tool modules, ``gptme.llm``, and ``gptme.config``
-    when default built-in tools and no custom ``TOOL_MODULES`` are in play.
-    Falls back to ``get_available_tools(include_mcp=False)`` if ``TOOL_MODULES``
-    is customized.
+    Avoids eagerly importing ~70 built-in tool modules, ``gptme.llm``, and
+    ``gptme.config`` when ``TOOL_MODULES`` is default. Still includes tools
+    from configured ``[plugins]`` paths and third-party ``gptme.plugins`` entry
+    points, and falls back to ``get_available_tools(include_mcp=False)`` if
+    ``TOOL_MODULES`` is customized via environment or config files.
     """
-    import os
-
-    env_tool_modules = os.environ.get("TOOL_MODULES")
-    if env_tool_modules and env_tool_modules.strip() != "gptme.tools":
+    tool_modules, plugin_paths, enabled_plugins = _read_lightweight_tool_config()
+    if tool_modules and tool_modules.strip() != "gptme.tools":
         from ..tools import get_available_tools
 
         return sorted(
@@ -201,4 +314,5 @@ def get_cli_help_available_tools() -> list[str]:
         except Exception:
             pass
 
-    return sorted(names)
+    names.extend(_collect_plugin_help_tool_names(plugin_paths, enabled_plugins))
+    return sorted(set(names))
