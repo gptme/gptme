@@ -727,6 +727,45 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem(key)).toBe('hello');
   });
 
+  it('reuses the storage revision when remounting an unchanged draft', () => {
+    const key = 'remount-reuse-revision';
+    const revisionKey = `gptme:draft-rev:${key}`;
+    const first = renderHook(() => useComposerDraft(key));
+    act(() => first.result.current[1]('hello'));
+    const revision = localStorage.getItem(revisionKey);
+    first.unmount();
+
+    const remount = renderHook(() => useComposerDraft(key));
+
+    expect(remount.result.current[0]).toBe('hello');
+    expect(localStorage.getItem(revisionKey)).toBe(revision);
+  });
+
+  it('reuses an existing storage revision when first mounting a saved draft', () => {
+    const key = 'first-mount-saved-draft';
+    const revisionKey = `gptme:draft-rev:${key}`;
+    localStorage.setItem(key, 'hello');
+    localStorage.setItem(revisionKey, 'pre-existing-sidecar');
+
+    const loaded = renderHook(() => useComposerDraft(key));
+
+    expect(loaded.result.current[0]).toBe('hello');
+    expect(localStorage.getItem(revisionKey)).toBe('pre-existing-sidecar');
+  });
+
+  it('mints a new storage revision when the same text is retyped', () => {
+    const key = 'retype-same-mints-revision';
+    const revisionKey = `gptme:draft-rev:${key}`;
+    const { result } = renderHook(() => useComposerDraft(key));
+    act(() => result.current[1]('hello'));
+    const first = localStorage.getItem(revisionKey);
+
+    act(() => result.current[1]('hello'));
+
+    expect(first).not.toBeNull();
+    expect(localStorage.getItem(revisionKey)).not.toBe(first);
+  });
+
   it('does not resurrect a delivered draft after temporary registry loss', () => {
     const { result, rerender } = renderHook(
       ({ key }: { key: string | null }) => useComposerDraft(key, 'same-server-and-conversation'),

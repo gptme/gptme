@@ -198,7 +198,17 @@ export function useComposerDraft(
     if (!draft.key || typeof window === 'undefined') return;
     if (draft.text) {
       localStorage.setItem(draft.key, draft.text);
-      writtenRevisions.set(draft.key, writeStorageRevision(draft.key));
+      // A remount re-persists the loaded text without advancing draft.revision.
+      // Reuse the sidecar so another tab does not see a unique-id write and
+      // treat this as an independent identical rewrite (which would drop
+      // provenance and leave a sent draft in storage).
+      const existingRevision = readStorageRevision(draft.key);
+      const loadOnlyPersist =
+        existingRevision !== null && draft.revision === (storedRevisions.get(draft.key) ?? 0);
+      writtenRevisions.set(
+        draft.key,
+        loadOnlyPersist ? existingRevision : writeStorageRevision(draft.key)
+      );
       storedRevisions.set(draft.key, draft.revision);
       storedTexts.set(draft.key, draft.text);
       storedIdentities.set(draft.key, draft.identity);
