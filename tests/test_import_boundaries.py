@@ -18,6 +18,13 @@ _REPO_ROOT = str(Path(__file__).parent.parent)
         ("gptme.message", "prompt_toolkit"),
         ("gptme.commands", "requests"),
         ("gptme.chat", "prompt_toolkit"),
+        # Library callers of get_config()/get_env() must not pay for CLI setup.
+        ("gptme.config", "gptme.config.cli_setup"),
+        ("gptme.config", "gptme.tools"),
+        ("gptme.config", "gptme.message"),
+        ("gptme.config", "rich"),
+        ("gptme.config", "pygments"),
+        ("gptme.config", "gptme.plugins"),
     ],
 )
 def test_module_does_not_import(module: str, heavy: str):
@@ -65,3 +72,32 @@ assert "prompt_toolkit" not in sys.modules
         env=env,
     )
     assert result.returncode == 0, result.stderr
+
+
+def _run_in_checkout(code: str) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "PYTHONPATH": _REPO_ROOT}
+    return subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+
+
+def test_setup_config_from_cli_still_importable_from_package():
+    result = _run_in_checkout(
+        "import sys, gptme.config as c;"
+        "from gptme.config import setup_config_from_cli as f;"
+        "from gptme.config.cli_setup import setup_config_from_cli as g;"
+        "print(f is g, c.setup_config_from_cli is g, 'gptme.tools' in sys.modules)"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["True", "True", "True"]
+
+
+def test_unknown_config_attribute_still_raises():
+    import gptme.config
+
+    with pytest.raises(AttributeError, match="no_such_thing"):
+        gptme.config.no_such_thing  # noqa: B018
