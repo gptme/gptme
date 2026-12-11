@@ -624,6 +624,34 @@ describe('delivered composer drafts', () => {
     expect(renderHook(() => useComposerDraft(key)).result.current[0]).toBe('');
   });
 
+  it('ignores a delayed cross-tab storage event that precedes the latest local write', () => {
+    const key = 'stale-cross-tab-event';
+    // Another tab writes its draft, but its storage event has not arrived yet.
+    localStorage.setItem(key, 'remote');
+    const sender = renderHook(() => useComposerDraft(key));
+    act(() => sender.result.current[1]('local'));
+    const clearSubmitted = sender.result.current[2];
+    // The queued event now arrives after this pane saved the newer local draft.
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key,
+          oldValue: null,
+          newValue: 'remote',
+          storageArea: localStorage,
+        })
+      );
+    });
+    sender.unmount();
+    const replacement = renderHook(() => useComposerDraft(key));
+
+    expect(replacement.result.current[0]).toBe('local');
+    act(() => expect(clearSubmitted('local')).toBe(true));
+
+    expect(replacement.result.current[0]).toBe('');
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
   it('does not resurrect a delivered draft after temporary registry loss', () => {
     const { result, rerender } = renderHook(
       ({ key }: { key: string | null }) => useComposerDraft(key, 'same-server-and-conversation'),

@@ -10,6 +10,21 @@ import {
 const readDraft = (key: string | null) =>
   key && typeof window !== 'undefined' ? localStorage.getItem(key) || '' : '';
 
+// A cross-tab revision beside the text lets a delayed `storage` event be
+// recognized as older than this pane's own latest write. Text-only storage
+// cannot distinguish that from another tab retyping identical text.
+const storageRevisionPrefix = 'gptme:draft-rev:';
+const storageRevisionKey = (key: string) => `${storageRevisionPrefix}${key}`;
+const readStorageRevision = (key: string) => {
+  const revision = Number(localStorage.getItem(storageRevisionKey(key)));
+  return Number.isFinite(revision) ? revision : 0;
+};
+const writeStorageRevision = (key: string) => {
+  const revision = readStorageRevision(key) + 1;
+  localStorage.setItem(storageRevisionKey(key), String(revision));
+  return revision;
+};
+
 // A revision distinguishes a newly typed draft even when its text is identical.
 const revisions = new Map<string, number>();
 // Storage may retain an older sibling's draft after the latest edit is delivered.
@@ -20,18 +35,30 @@ const storedTexts = new Map<string, string>();
 // Object identity distinguishes exact revisions, including forks from the same pane.
 type DraftRevision = { readonly parent: DraftRevision | null };
 const storedIdentities = new Map<string, DraftRevision>();
+// The shared storage revision this pane last wrote, per key.
+const writtenRevisions = new Map<string, number>();
 
 function forgetStoredDraft(key: string) {
   storedTexts.delete(key);
   storedIdentities.delete(key);
   storedRevisions.delete(key);
+  writtenRevisions.delete(key);
 }
 
 // Removing a draft also forgets its in-window provenance: identical text written
 // later (e.g. by another tab) is a new lineage, not the delivered revision.
 function removeStoredDraft(key: string) {
   localStorage.removeItem(key);
+  localStorage.removeItem(storageRevisionKey(key));
   forgetStoredDraft(key);
+}
+
+function isStaleStorageEvent(key: string): boolean {
+  const writtenRevision = writtenRevisions.get(key);
+  if (writtenRevision === undefined || !storedIdentities.has(key)) return false;
+  // The event is stale only while storage still holds this pane's latest write
+  // and no other tab has advanced the shared revision since.
+  return storedTexts.get(key) === readDraft(key) && readStorageRevision(key) === writtenRevision;
 }
 
 let observingStorage = false;
@@ -46,7 +73,11 @@ function observeStorage() {
       storedTexts.clear();
       storedIdentities.clear();
       storedRevisions.clear();
-    } else {
+      writtenRevisions.clear();
+    } else if (event.key.startsWith(storageRevisionPrefix)) {
+      // Sidecar revision writes accompany the draft event; only react to the draft.
+      return;
+    } else if (!isStaleStorageEvent(event.key)) {
       forgetStoredDraft(event.key);
     }
   });
@@ -163,6 +194,7 @@ export function useComposerDraft(
     if (!draft.key || typeof window === 'undefined') return;
     if (draft.text) {
       localStorage.setItem(draft.key, draft.text);
+      writtenRevisions.set(draft.key, writeStorageRevision(draft.key));
       storedRevisions.set(draft.key, draft.revision);
       storedTexts.set(draft.key, draft.text);
       storedIdentities.set(draft.key, draft.identity);
@@ -198,6 +230,7 @@ export function useComposerDraft(
         // Independently edited panes own separate drafts, even with identical text.
         // Retain a surviving draft in storage and invalidate the sender's removal effect.
         localStorage.setItem(key, sibling.text);
+        writtenRevisions.set(key, writeStorageRevision(key));
         storedRevisions.set(key, sibling.revision);
         storedTexts.set(key, sibling.text);
         storedIdentities.set(key, sibling.identity);
