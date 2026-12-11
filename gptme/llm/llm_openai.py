@@ -363,6 +363,11 @@ def _record_usage(
             provider = parts[1]
     elif detect.startswith("anthropic/"):
         provider = "anthropic"
+    elif "/" in model and (
+        is_custom_provider(prefix := model.split("/", 1)[0])
+        or is_plugin_provider(prefix)
+    ):
+        provider = prefix
 
     # OpenRouter returns the billed amount when usage accounting is requested.
     # Prefer it over a catalog estimate, which cannot see the serving host's
