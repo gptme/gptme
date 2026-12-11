@@ -699,6 +699,34 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem(key)).toBe('hello');
   });
 
+  it('forgets provenance when another tab rewrites identical text (sidecar event only)', () => {
+    const key = 'identical-rewrite-sidecar-only';
+    const revisionKey = `gptme:draft-rev:${key}`;
+    const sender = renderHook(() => useComposerDraft(key));
+    act(() => sender.result.current[1]('hello'));
+    const clearSubmitted = sender.result.current[2];
+    // Setting an equal value fires no draft-key event; only the sidecar changes.
+    const oldRevision = localStorage.getItem(revisionKey);
+    localStorage.setItem(revisionKey, 'other-tab-write');
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: revisionKey,
+          oldValue: oldRevision,
+          newValue: 'other-tab-write',
+          storageArea: localStorage,
+        })
+      );
+    });
+    sender.unmount();
+    const loaded = renderHook(() => useComposerDraft(key));
+
+    act(() => expect(clearSubmitted('hello')).toBe(true));
+
+    expect(loaded.result.current[0]).toBe('hello');
+    expect(localStorage.getItem(key)).toBe('hello');
+  });
+
   it('does not resurrect a delivered draft after temporary registry loss', () => {
     const { result, rerender } = renderHook(
       ({ key }: { key: string | null }) => useComposerDraft(key, 'same-server-and-conversation'),

@@ -76,11 +76,13 @@ function observeStorage() {
       storedIdentities.clear();
       storedRevisions.clear();
       writtenRevisions.clear();
-    } else if (event.key.startsWith(storageRevisionPrefix)) {
-      // Sidecar revision writes accompany the draft event; only react to the draft.
-      return;
-    } else if (!isStaleStorageEvent(event.key)) {
-      forgetStoredDraft(event.key);
+    } else {
+      // Rewriting identical text fires no draft-key event, only the sidecar's,
+      // so a sidecar event must detach the draft it belongs to as well.
+      const key = event.key.startsWith(storageRevisionPrefix)
+        ? event.key.slice(storageRevisionPrefix.length)
+        : event.key;
+      if (!isStaleStorageEvent(key)) forgetStoredDraft(key);
     }
   });
 }
