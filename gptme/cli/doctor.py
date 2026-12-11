@@ -1713,6 +1713,7 @@ def _check_mcp_stdio_server(
 
         pin_reason = unpinned_reason(server_config)
         if pin_reason:
+            # Source args can carry credentials; show only the resolved binary.
             return [
                 CheckResult(
                     name=f"MCP: {server_config.name}",
@@ -1727,12 +1728,11 @@ def _check_mcp_stdio_server(
                         "for npx, image@sha256:... for docker) and update it "
                         "deliberately. See docs: MCP > Pinning and updating servers"
                     ),
+                    details=cmd_path if verbose else None,
                 )
             ]
-        details = None
-        if verbose:
-            args_str = " ".join(server_config.args) if server_config.args else ""
-            details = f"{cmd_path} {args_str}".strip()
+        # Args can carry credentials (tokens, -e SECRET=...); show only the binary.
+        details = cmd_path if verbose else None
         return [
             CheckResult(
                 name=f"MCP: {server_config.name}",
