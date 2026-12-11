@@ -48,7 +48,9 @@ const detachedKeys = new Set<string>();
 // unedited pane is superseded on delivery. This is not storedIdentities:
 // caching there would restore provenance and let clearSubmitted delete
 // another tab's independent draft. Reuse only for the text that identity
-// was minted for — the attached path's storedTexts rule.
+// was minted for — the attached path's storedTexts rule. A later storage
+// event drops the cache so a new mount does not inherit the previous
+// snapshot's identity, even when the text is identical.
 const detachedIdentities = new Map<string, DraftRevision>();
 const detachedTexts = new Map<string, string>();
 
@@ -68,6 +70,10 @@ function forgetDetachedDraft(key: string) {
 function detachStoredDraft(key: string) {
   detachedKeys.add(key);
   forgetStoredDraft(key);
+  // A later foreign write is a new lineage. Keep the key detached, but do
+  // not let a future mount reuse the previous snapshot's identity.
+  detachedIdentities.delete(key);
+  detachedTexts.delete(key);
 }
 
 // Removing a draft also forgets its in-window provenance: identical text written

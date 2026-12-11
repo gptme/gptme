@@ -881,6 +881,52 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem(key)).toBe('world');
   });
 
+  it('does not reuse a detached identity after another tab retypes identical text', () => {
+    const key = 'detached-identity-identical-retype';
+    const revisionKey = `gptme:draft-rev:${key}`;
+    const sender = renderHook(() => useComposerDraft(key));
+    act(() => sender.result.current[1]('hello'));
+    const oldRevision = localStorage.getItem(revisionKey);
+    localStorage.setItem(revisionKey, 'other-tab-write');
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: revisionKey,
+          oldValue: oldRevision,
+          newValue: 'other-tab-write',
+          storageArea: localStorage,
+        })
+      );
+    });
+    sender.unmount();
+
+    const pane1 = renderHook(() => useComposerDraft(key));
+    expect(pane1.result.current[0]).toBe('hello');
+
+    // Another tab independently retypes the same text. Only the sidecar
+    // changes; the listener must drop the cached detached identity.
+    const afterLoadRevision = localStorage.getItem(revisionKey);
+    localStorage.setItem(revisionKey, 'other-tab-retype');
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: revisionKey,
+          oldValue: afterLoadRevision,
+          newValue: 'other-tab-retype',
+          storageArea: localStorage,
+        })
+      );
+    });
+
+    const pane2 = renderHook(() => useComposerDraft(key));
+    expect(pane2.result.current[0]).toBe('hello');
+
+    act(() => expect(pane1.result.current[2]('hello')).toBe(true));
+
+    expect(pane2.result.current[0]).toBe('hello');
+    expect(localStorage.getItem(key)).toBe('hello');
+  });
+
   it('reuses the storage revision when remounting an unchanged draft', () => {
     const key = 'remount-reuse-revision';
     const revisionKey = `gptme:draft-rev:${key}`;
