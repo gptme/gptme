@@ -96,6 +96,22 @@ def test_setup_config_from_cli_still_importable_from_package():
     assert result.stdout.split() == ["True", "True", "True"]
 
 
+def test_config_cli_setup_submodule_still_reachable_as_attribute():
+    """Eager ``from .cli_setup import …`` bound ``gptme.config.cli_setup``.
+
+    The lazy export must keep that package attribute, not only the
+    ``from gptme.config import cli_setup`` fromlist fallback.
+    """
+    result = _run_in_checkout(
+        "import sys, gptme.config as c;"
+        "m = c.cli_setup;"
+        "from gptme.config.cli_setup import setup_config_from_cli as g;"
+        "print(m.setup_config_from_cli is g, c.cli_setup is m, 'gptme.tools' in sys.modules)"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["True", "True", "True"]
+
+
 def test_unknown_config_attribute_still_raises():
     import gptme.config
 

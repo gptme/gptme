@@ -68,19 +68,24 @@ if TYPE_CHECKING:
 
 
 def __getattr__(name: str) -> Any:
-    """Lazily resolve ``setup_config_from_cli``.
+    """Lazily resolve ``setup_config_from_cli`` and the ``cli_setup`` submodule.
 
     ``cli_setup`` imports ``gptme.tools`` (and through it ``gptme.message``,
     rich, pygments, plugin discovery), which costs ~90 ms of a fresh process.
     Library users that only need ``get_config()``/``config.get_env()`` should
-    not pay for that; ``from gptme.config import setup_config_from_cli`` still
-    works and imports it on first access.
+    not pay for that. ``from gptme.config import setup_config_from_cli`` and
+    ``gptme.config.cli_setup`` still resolve on first access.
     """
-    if name == "setup_config_from_cli":
-        from .cli_setup import setup_config_from_cli
+    if name in {"setup_config_from_cli", "cli_setup"}:
+        # importlib, not ``from . import cli_setup``: that attribute lookup
+        # would re-enter this function.
+        import importlib
 
-        globals()[name] = setup_config_from_cli
-        return setup_config_from_cli
+        module = importlib.import_module(".cli_setup", __name__)
+        func = module.setup_config_from_cli
+        globals()["cli_setup"] = module
+        globals()["setup_config_from_cli"] = func
+        return module if name == "cli_setup" else func
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
