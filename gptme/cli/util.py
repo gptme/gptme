@@ -99,7 +99,7 @@ _LAZY_HELP: dict[str, str] = {
     "skills": "Browse and inspect skills and lessons.",
     "slop": "Detect LLM-generated slop in text (hedging, tics, em-dash abuse, …).",
     "snapshot": "Commands for managing workspace snapshots.",
-    "sound": "Play gptme notification sounds (e.g. from other harnesses' hooks).",
+    "sound": "Play gptme notification sounds from other harnesses' hooks.",
     "stats": "Show global LLM usage and cost statistics across all conversation logs.",
     "status": "Generate a portable operator handoff / session-status document.",
 }
