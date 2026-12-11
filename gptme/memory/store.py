@@ -9,6 +9,7 @@ import os
 import re
 import stat
 import sys
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -49,6 +50,8 @@ LOCK_FILENAME = ".memory.lock"
 # callers that need bodies read only the files they actually use.
 # GPTME_MEMORY_CACHE=0 disables the disk cache.
 _MEMORY_CACHE_FORMAT = 1
+# Same racy-clean window as the lesson cache (gptme.lessons.index).
+_RACY_WINDOW_NS = 2_000_000_000
 _MEMORY_META_CACHE: dict[
     str, tuple[int, int, int, int, dict[str, Any] | None, str | None]
 ] = {}
@@ -655,17 +658,25 @@ class MemoryStore:
                         seen.setdefault(key, entry)
                         continue
 
-                    # Cache miss: parse file and store metadata
+                    # Cache miss: parse file and store metadata. Racily clean
+                    # files (written within the timestamp granularity of now, or
+                    # stamped in the future) are parsed but not cached: an
+                    # in-place rewrite could keep (mtime, size, dev, ino) and the
+                    # cached entry would hide the edit. Same rule as the lesson cache.
+                    cacheable = (
+                        os.path.isabs(path_str)
+                        and st.st_mtime_ns <= time.time_ns() - _RACY_WINDOW_NS
+                    )
                     try:
                         entry = parse_entry(path, scope=r.scope)
                     except (MemoryParseError, OSError, UnicodeDecodeError) as e:
                         self.errors.append((path, str(e)))
-                        if os.path.isabs(path_str):
+                        if cacheable:
                             _MEMORY_META_CACHE[path_str] = (*sig, None, str(e))
                             _memory_cache_dirty = True
                             cache_misses += 1
                         continue
-                    if os.path.isabs(path_str):
+                    if cacheable:
                         _MEMORY_META_CACHE[path_str] = (
                             *sig,
                             _entry_to_meta_dict(entry),

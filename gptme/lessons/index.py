@@ -446,7 +446,12 @@ def _cache_lesson(
         sig = (st.st_size, st.st_dev, st.st_ino)
         _LESSON_CACHE[path] = (st.st_mtime, lesson)
         _FILE_SIGNATURES[path] = sig
-        _disk_cache_dirty = True
+        # Metadata-only callers never load lessons-cache.json, so
+        # _LESSON_CACHE holds only this process's lessons. Rewriting the full
+        # cache from it would drop every other entry; only mark it dirty when
+        # the disk cache was loaded (the write is then a superset).
+        if not metadata_only or _disk_cache_loaded:
+            _disk_cache_dirty = True
         if metadata_only:
             _META_RAW_CACHE[os.fspath(path)] = _lesson_to_meta_row(
                 lesson, st.st_mtime, sig

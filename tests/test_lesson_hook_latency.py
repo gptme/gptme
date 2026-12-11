@@ -418,7 +418,11 @@ def test_hook_uses_user_config_lessons_outside_a_workspace(tmp_path, monkeypatch
     assert "Keep transcripts" in out["hookSpecificOutput"]["additionalContext"]
     cache_path = tmp_path / "cache" / "gptme" / "lessons-cache.json"
     assert index_mod._disk_cache_path() == cache_path
-    assert str(lessons / "persist.md") in json.loads(cache_path.read_text())["entries"]
+    # The hook indexes metadata-only: it persists the compact metadata cache and
+    # never rewrites the full cache from its partial view of lessons.
+    meta_path = tmp_path / "cache" / "gptme" / "lessons-meta-cache.json"
+    assert str(lessons / "persist.md") in json.loads(meta_path.read_text())["entries"]
+    assert not cache_path.exists()
 
 
 def test_pretooluse_matcher_covers_all_tools():
@@ -660,6 +664,15 @@ def _fresh_memory_cache(store_mod, monkeypatch, tmp_path):
     monkeypatch.setattr(store_mod, "_memory_cache_dirty", False)
 
 
+def _backdate(directory: Path, seconds: int = 10) -> None:
+    """Move every file's mtime out of the racy-clean window so it can be cached."""
+    import os
+
+    for f in directory.iterdir():
+        st = f.stat()
+        os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns - seconds * 1_000_000_000))
+
+
 def test_memory_disk_cache_round_trip_and_invalidation(tmp_path, monkeypatch):
     """Memory metadata disk cache serves hits without re-parsing and invalidates on edit."""
     import os
@@ -679,6 +692,7 @@ def test_memory_disk_cache_round_trip_and_invalidation(tmp_path, monkeypatch):
     (mem_dir / "plain.md").write_text(
         "---\nname: plain\ndescription: No keywords\nmetadata:\n  type: reference\n---\nPlain.\n"
     )
+    _backdate(mem_dir)
     store = store_mod.MemoryStore([MemoryRoot("project", mem_dir)])
 
     hits = match_memories(store, "alpha")
@@ -761,6 +775,7 @@ def test_fast_util_skips_click_and_yaml_on_warm_cache(tmp_path):
 
     stable_ns = time.time_ns() - 3_000_000_000
     os.utime(lessons_dir / "l.md", ns=(stable_ns, stable_ns))
+    os.utime(mem_dir / "rule.md", ns=(stable_ns, stable_ns))
 
     env = {
         **{
@@ -839,3 +854,77 @@ def test_fast_util_skips_click_and_yaml_on_warm_cache(tmp_path):
     )
     hook_resp = json.loads(out_hook.stdout)
     assert "Rule body." in hook_resp["hookSpecificOutput"]["additionalContext"]
+
+
+def test_memory_cache_skips_racily_clean_files(tmp_path, monkeypatch):
+    """A memory written within the racy window is parsed but never cached."""
+    from gptme.memory import store as store_mod
+    from gptme.memory.match import match_memories
+    from gptme.memory.roots import MemoryRoot
+
+    _fresh_memory_cache(store_mod, monkeypatch, tmp_path)
+    mem_dir = tmp_path / "memory"
+    mem_dir.mkdir()
+    entry_file = mem_dir / "rule.md"
+    entry_file.write_text(
+        "---\nname: rule\ndescription: A rule\nmetadata:\n  type: feedback\n"
+        "keywords:\n  - alpha\n---\nBody.\n"
+    )
+    store = store_mod.MemoryStore([MemoryRoot("project", mem_dir)])
+
+    assert len(match_memories(store, "alpha")) == 1
+    assert str(entry_file) not in store_mod._MEMORY_META_CACHE
+
+    _backdate(mem_dir)
+    assert len(match_memories(store, "alpha")) == 1
+    assert str(entry_file) in store_mod._MEMORY_META_CACHE
+
+
+def test_metadata_only_miss_keeps_full_disk_cache(tmp_path, monkeypatch):
+    """A metadata-only cache miss must not rewrite lessons-cache.json from a partial view."""
+    import json
+
+    from gptme.lessons import index as index_mod
+
+    _fresh_cache(index_mod, monkeypatch, tmp_path)
+    lessons_dir = tmp_path / "lessons"
+    lessons_dir.mkdir()
+    for name in ("a", "b"):
+        (lessons_dir / f"{name}.md").write_text(
+            f"---\nmatch:\n  keywords: [{name}]\n---\n# {name.upper()}\nbody\n"
+        )
+    _backdate(lessons_dir)
+
+    def fresh_process_state():
+        monkeypatch.setattr(index_mod, "_FILE_SIGNATURES", {})
+        monkeypatch.setattr(index_mod, "_LESSON_CACHE", {})
+        monkeypatch.setattr(index_mod, "_disk_cache_loaded", False)
+        monkeypatch.setattr(index_mod, "_disk_cache_dirty", False)
+        monkeypatch.setattr(index_mod, "_META_RAW_CACHE", {})
+        monkeypatch.setattr(index_mod, "_meta_cache_loaded", False)
+        monkeypatch.setattr(index_mod, "_meta_cache_dirty", False)
+
+    fresh_process_state()
+    index_mod.LessonIndex(lesson_dirs=[lessons_dir])
+    full_cache = tmp_path / "cache" / "gptme" / "lessons-cache.json"
+    assert len(json.loads(full_cache.read_text())["entries"]) == 2
+
+    # Warm the compact metadata cache so a and b become metadata-only hits.
+    fresh_process_state()
+    index_mod.LessonIndex(lesson_dirs=[lessons_dir], metadata_only=True)
+    if index_mod._disk_cache_dirty:
+        index_mod._save_disk_cache()
+
+    # A new lesson is the only metadata-only miss in a fresh process.
+    import os
+
+    new_lesson = lessons_dir / "c.md"
+    new_lesson.write_text("---\nmatch:\n  keywords: [c]\n---\n# C\nbody\n")
+    st = new_lesson.stat()
+    os.utime(new_lesson, ns=(st.st_atime_ns, st.st_mtime_ns - 10_000_000_000))
+    fresh_process_state()
+    index_mod.LessonIndex(lesson_dirs=[lessons_dir], metadata_only=True)
+    if index_mod._disk_cache_dirty:
+        index_mod._save_disk_cache()
+    names = {Path(k).name for k in json.loads(full_cache.read_text())["entries"]}
+    assert {"a.md", "b.md"} <= names
