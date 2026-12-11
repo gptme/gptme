@@ -76,8 +76,8 @@ _PREFIX_WRAPPERS = {
     "fish",
     "wsl",
 }
-# Shell syntax beyond a plain command line (chaining, expansion, redirection).
-_SHELL_META = re.compile(r"[;&|$`<>()\n%!^]")
+# Shell syntax beyond a plain command line (chaining, expansion, globs, redirection).
+_SHELL_META = re.compile(r"[;&|$`<>()\n%!^*?\[\]{}~]")
 _DENO_VALUES = {"-c", "--config", "--import-map", "--lock", "--cert", "--location"}
 
 _NPX_VALUES = {"--registry", "--cache", "--userconfig", "--prefix", "-w", "--workspace"}
@@ -358,8 +358,11 @@ def _local_project_run(cmd: str, args: Sequence[str]) -> bool:
 
 
 def _mentions_launcher(text: str) -> bool:
-    words = re.findall(r"[\w.-]+", text.lower())
-    return any(re.sub(r"\.(exe|cmd|bat)$", "", w) in _LAUNCHERS for w in words)
+    # Command-like words only (each token's basename), so /srv/uv/x.js and
+    # --cache=docker never count, while C:\\...\\npx.cmd and {npx,...} do.
+    words = re.split(r"[\s{},;&|()`\"']+", text.lower())
+    names = (re.split(r"[\\/]", w)[-1] for w in words if "=" not in w)
+    return any(re.sub(r"\.(exe|cmd|bat)$", "", n) in _LAUNCHERS for n in names)
 
 
 def _script_reason(
