@@ -477,10 +477,18 @@ class MemoryStore:
             policy = IndexPolicy.read(root.path)
             if path.exists():
                 previous = parse_entry(path, scope=root.scope, strict=True)
-                existing_name = previous.metadata.get("source_name") or previous.name
-                if requested_name != existing_name:
+                existing_source = previous.metadata.get("source_name")
+                # Allow updating via:
+                # 1. the explicit canonical filename stem (requested_name == slug),
+                # 2. legacy pre-upgrade entries that have no recorded source_name, or
+                # 3. the same original name (case-insensitively, so case-only updates work).
+                if (
+                    requested_name != slug
+                    and existing_source is not None
+                    and requested_name.casefold() != str(existing_source).casefold()
+                ):
                     raise ValueError(
-                        f"memory slug {slug!r} already exists for {existing_name!r}; "
+                        f"memory slug {slug!r} already exists for {existing_source!r}; "
                         f"cannot overwrite with distinct name {requested_name!r}"
                     )
             else:

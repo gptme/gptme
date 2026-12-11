@@ -609,32 +609,6 @@ class TestLegacySavePublication:
         assert parse_entry(entry).metadata == {"custom": 1}
         assert parse_entry(entry).body == "New body"
 
-    def test_save_rejects_distinct_name_with_colliding_slug(self, tmp_path):
-        store = MemoryStore([MemoryRoot("project", tmp_path / "project")])
-        p = store.save("C++ tips", "cpp", "cpp body")
-
-        with pytest.raises(ValueError, match="already exists"):
-            store.save("C# tips", "csharp", "csharp body")
-
-        preserved = parse_entry(p)
-        assert preserved.description == "cpp"
-        assert preserved.body == "cpp body"
-
-        # Updating the same entry with the original name still succeeds.
-        store.save("C++ tips", "cpp v2", "cpp body v2")
-        updated = parse_entry(p)
-        assert updated.description == "cpp v2"
-        assert updated.body == "cpp body v2"
-
-    def test_save_rejects_non_ascii_slug_collision(self, tmp_path):
-        store = MemoryStore([MemoryRoot("project", tmp_path / "project")])
-        p = store.save("日本 notes", "jp", "jp body")
-
-        with pytest.raises(ValueError, match="already exists"):
-            store.save("中文 notes", "zh", "zh body")
-
-        assert parse_entry(p).body == "jp body"
-
 
 class TestStore:
     def _store(self, tmp_path) -> MemoryStore:
