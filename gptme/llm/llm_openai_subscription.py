@@ -500,7 +500,7 @@ def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
         # continue; wrapping it in a bare ValueError would end the session.
         # Non-transport failures (invalid refresh token, malformed response)
         # stay non-retryable below.
-        if isinstance(last_refresh_error, requests.exceptions.RequestException):
+        if isinstance(last_refresh_error, (requests.ConnectionError, requests.Timeout)):
             last_refresh_error.add_note(
                 "OpenAI subscription token refresh failed. "
                 "If this persists, re-authenticate with: "
