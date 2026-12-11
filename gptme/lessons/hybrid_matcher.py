@@ -30,42 +30,166 @@ logger = logging.getLogger(__name__)
 # from the background z-score distribution of this query's own scores instead.
 # Ported from gptme-contrib CC hook (PR #1371, merged 2026-08-05).
 
-_BM25_K1 = 1.2
-_BM25_B = 0.75
+_BM25_K1 = 1.5
+_BM25_B = 0.5
 _BM25_WEIGHT = 0.4  # additive weight for the z-score contribution
-_BM25_MIN_Z = 4.0  # minimum z-score to admit a lesson via BM25
-_BM25_MIN_RAW = 40.0  # absolute floor — guards degenerate tiny-corpus cases
+_BM25_MIN_Z = 2.6  # minimum z-score to admit a lesson via BM25
+_BM25_MIN_RAW = 8.0  # absolute floor on sublinear-qtf, stopword-filtered BM25
+_BM25_MIN_OVERLAP = 2  # minimum distinct content-term overlap on larger corpora
+_BM25_TITLE_BOOST = 2  # weight lesson titles above body/description terms
 # A z-score over n samples (population SD) cannot exceed sqrt(n-1), so a fixed
-# z=4 is unreachable below ~17 scoring lessons.  Scale down proportionally.
+# z is unreachable on small corpora.  Scale down proportionally.
 _BM25_STANDOUT_FRACTION = 0.8
+
+_BM25_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "been",
+        "but",
+        "by",
+        "can",
+        "could",
+        "did",
+        "do",
+        "does",
+        "for",
+        "from",
+        "get",
+        "got",
+        "had",
+        "has",
+        "have",
+        "he",
+        "her",
+        "here",
+        "him",
+        "his",
+        "how",
+        "i",
+        "if",
+        "in",
+        "into",
+        "is",
+        "it",
+        "its",
+        "just",
+        "let",
+        "like",
+        "make",
+        "may",
+        "me",
+        "more",
+        "most",
+        "my",
+        "no",
+        "not",
+        "now",
+        "of",
+        "on",
+        "one",
+        "only",
+        "or",
+        "other",
+        "our",
+        "out",
+        "over",
+        "s",
+        "same",
+        "see",
+        "she",
+        "should",
+        "so",
+        "some",
+        "such",
+        "t",
+        "than",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "to",
+        "too",
+        "up",
+        "us",
+        "use",
+        "very",
+        "was",
+        "way",
+        "we",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "who",
+        "why",
+        "will",
+        "with",
+        "would",
+        "you",
+        "your",
+    }
+)
+
+
+def _tokenize_bm25(text: str) -> list[str]:
+    """Tokenize text for BM25, dropping English stopwords and 1-char noise."""
+    return [
+        tok
+        for tok in re.findall(r"[a-z0-9]+", text.lower())
+        if len(tok) >= 2 and tok not in _BM25_STOPWORDS
+    ]
 
 
 def _build_bm25_index(lessons: list["Lesson"]) -> dict:
-    """Build BM25 index over lesson descriptions, titles, and keywords."""
+    """Build BM25 index over lesson descriptions, boosted titles, and keywords."""
     corpus: list[list[str]] = []
+    doc_sets: list[frozenset[str]] = []
     for lesson in lessons:
         desc = lesson.metadata.description or lesson.description or ""
-        doc = " ".join(
-            [
-                desc,
-                lesson.title or "",
-                " ".join(lesson.metadata.keywords or []),
-            ]
-        )
-        corpus.append(re.findall(r"[a-z0-9]+", doc.lower()))
+        title = lesson.title or ""
+        parts = [desc, " ".join(lesson.metadata.keywords or [])] + [
+            title
+        ] * _BM25_TITLE_BOOST
+        tokens = _tokenize_bm25(" ".join(parts))
+        corpus.append(tokens)
+        doc_sets.append(frozenset(tokens))
 
     N = len(corpus)
     avg_dl = sum(len(d) for d in corpus) / max(N, 1)
     df: dict[str, int] = {}
-    for doc_tokens in corpus:
-        for term in set(doc_tokens):
+    for doc_tokens in doc_sets:
+        for term in doc_tokens:
             df[term] = df.get(term, 0) + 1
 
-    return {"corpus": corpus, "df": df, "N": N, "avg_dl": avg_dl}
+    return {
+        "corpus": corpus,
+        "doc_sets": doc_sets,
+        "df": df,
+        "N": N,
+        "avg_dl": avg_dl,
+    }
 
 
 def _bm25_score(query_terms: list[str], doc_terms: list[str], index: dict) -> float:
-    """Compute BM25 score for query_terms against a document's term list."""
+    """Compute BM25 score for query_terms against a document's term list.
+
+    Uses sublinear query-term frequency weighting (``1 + log(qtf)``) so long
+    prompts that repeat common terms do not inflate raw scores linearly.
+    """
     k1, b = _BM25_K1, _BM25_B
     N, avg_dl = index["N"], index["avg_dl"]
     dl = len(doc_terms)
@@ -76,16 +200,24 @@ def _bm25_score(query_terms: list[str], doc_terms: list[str], index: dict) -> fl
     for term in doc_terms:
         tf[term] = tf.get(term, 0) + 1
 
+    qtf: dict[str, int] = {}
+    for term in query_terms:
+        if term in tf:
+            qtf[term] = qtf.get(term, 0) + 1
+
+    if not qtf:
+        return 0.0
+
     df = index["df"]
     score = 0.0
-    for term in query_terms:
-        if term not in tf:
-            continue
+    denom_base = k1 * (1 - b + b * dl / max(avg_dl, 1))
+    for term, q_count in qtf.items():
         tf_td = tf[term]
         df_t = df.get(term, 0)
         idf = math.log((N - df_t + 0.5) / (df_t + 0.5) + 1)
-        tf_norm = (tf_td * (k1 + 1)) / (tf_td + k1 * (1 - b + b * dl / max(avg_dl, 1)))
-        score += idf * tf_norm
+        tf_norm = (tf_td * (k1 + 1)) / (tf_td + denom_base)
+        q_weight = 1.0 + math.log(q_count)
+        score += q_weight * idf * tf_norm
 
     return score
 
@@ -410,7 +542,8 @@ class HybridLessonMatcher(LessonMatcher):
         _BM25_WEIGHT * z-score, gated on _bm25_min_z.
         """
         index = self._get_bm25_index(lessons)
-        query_terms = re.findall(r"[a-z0-9]+", context.message.lower())
+        query_terms = _tokenize_bm25(context.message)
+        query_term_set = frozenset(query_terms)
 
         # Compute all BM25 scores up-front (z-gate is per-query, not per-lesson)
         bm_scores: list[float] = [
@@ -419,6 +552,7 @@ class HybridLessonMatcher(LessonMatcher):
         bm_zs = _bm25_zscores(bm_scores)
         bm_n_nonzero = sum(1 for s in bm_scores if s > 0)
         bm_min_z = _bm25_min_z(bm_n_nonzero)
+        doc_sets = index.get("doc_sets")
 
         # Score each lesson with keyword + BM25 (deduplicated by path)
         seen_paths: set[str] = set()
@@ -461,12 +595,20 @@ class HybridLessonMatcher(LessonMatcher):
                         score += 2.0
                         matched_by.append(f"tool:{tool}")
 
-            # BM25 contribution (z-score gated, scale-free)
+            # BM25 contribution (z-score + overlap gated, scale-free)
             bm_score = bm_scores[i]
             bm_z = bm_zs[i]
-            small_corpus = bm_n_nonzero < 3
-            if bm_z >= bm_min_z and (
-                bm_score >= _BM25_MIN_RAW or (small_corpus and bm_score > 0)
+            tiny_corpus = len(lessons) < 3
+            overlap = (
+                len(query_term_set & doc_sets[i])
+                if doc_sets is not None
+                else len(query_term_set & set(index["corpus"][i]))
+            )
+            passes_overlap = tiny_corpus or overlap >= _BM25_MIN_OVERLAP
+            if (
+                passes_overlap
+                and bm_z >= bm_min_z
+                and (bm_score >= _BM25_MIN_RAW or (tiny_corpus and bm_score > 0))
             ):
                 if bm_n_nonzero >= 3:
                     bm_contribution = bm_z
@@ -558,17 +700,19 @@ class HybridLessonMatcher(LessonMatcher):
     def _keyword_score(self, lesson: Lesson, context: MatchContext) -> float:
         """Normalized keyword relevance score (0.0-1.0).
 
-        Uses wildcard-aware matching via _match_keyword for consistency
-        with the main matcher.
+        Uses wildcard-aware matching via _match_keyword for consistency with
+        the main matcher, and saturating normalization (``1 - exp(-matches)``)
+        so adding synonym keywords to a lesson never dilutes its match score.
         """
+        if not lesson.metadata.keywords:
+            return 0.0
         message_lower = context.message.lower()
         matches = sum(
             1 for kw in lesson.metadata.keywords if _match_keyword(kw, message_lower)
         )
-        total_keywords = (
-            len(lesson.metadata.keywords) if lesson.metadata.keywords else 1
-        )
-        return matches / total_keywords
+        if matches <= 0:
+            return 0.0
+        return 1.0 - math.exp(-matches)
 
     def _semantic_score(
         self, query_embed: Any, lesson: Lesson, context: MatchContext
