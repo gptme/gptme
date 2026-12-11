@@ -93,8 +93,6 @@ def chats():
 )
 def chats_list(limit: int, summarize: bool, output_json: bool, metadata: bool):
     """List conversation logs."""
-    _ensure_tools()
-
     if output_json:
         from ..logmanager import list_conversations  # fmt: skip
 
@@ -159,7 +157,6 @@ def chats_search(
     """
     if not query.strip():
         raise click.UsageError("search query cannot be empty")
-    _ensure_tools()
 
     if output_json:
         snippet_limit = 3 if matches is None else matches

@@ -7,11 +7,13 @@ import time
 from collections.abc import Callable, Generator, Iterator
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
-import httpx
 from rich import print as rprint
 from rich.text import Text
+
+if TYPE_CHECKING:
+    import httpx
 
 from ..config import Config, get_config
 from ..constants import prompt_assistant
@@ -147,6 +149,8 @@ _LAZY_PROVIDER_ATTRS = {
 
 
 def __getattr__(name: str) -> Any:
+    if name == "EmptyStreamError":
+        return _get_empty_stream_error()
     if name in _LAZY_PROVIDER_ATTRS:
         from importlib import import_module
 
@@ -295,60 +299,100 @@ _LLM_REPLY_VISIBLE_OUTPUT_EMITTED_ATTR = "_gptme_llm_reply_visible_output_emitte
 _LLM_CHUNK_HOOK_EMITTED_ATTR = "_gptme_generation_chunk_hook_emitted"
 
 
-class EmptyStreamError(httpx.RemoteProtocolError):
-    """A provider stream ended normally without producing any assistant output.
+_empty_stream_error_cls: Any = None
 
-    Subclasses ``RemoteProtocolError`` so it takes the same provider-error
-    recovery path as an explicit stream failure (see ``ResponsesStreamError``)
-    instead of being persisted as an empty assistant turn that the no-tool
-    nudge then treats as a completed reply.
+
+def _get_empty_stream_error() -> Any:
+    """Lazily define ``EmptyStreamError(httpx.RemoteProtocolError)``.
+
+    Deferring ``import httpx`` avoids ~150 ms of HTTP stack import cost when
+    ``gptme.llm`` is imported for model metadata, CLI help, or commands.
     """
+    global _empty_stream_error_cls
+    if _empty_stream_error_cls is not None:
+        return _empty_stream_error_cls
 
-    def __init__(
-        self,
-        model: str,
-        metadata: MessageMetadata | None,
-        *,
-        received_output: bool = False,
-    ):
-        self.model = model
-        self.metadata = metadata
-        # e.g. Gemini's MALFORMED_RESPONSE: deterministic for the same request,
-        # so not worth replaying (see recovery.is_transient_provider_error)
-        self.native_finish_reason = (metadata or {}).get("native_finish_reason")
-        # Responses API `response.incomplete`: the provider cut the reply off.
-        self.incomplete = bool((metadata or {}).get("incomplete"))
-        usage = (metadata or {}).get("usage")
-        # The provider billed visible (non-reasoning) output that never reached
-        # the stream: the zero-chunk glitch, not the model choosing silence.
-        # `received_output` guards the converse: a reply that streamed text which
-        # strips to nothing (e.g. a billed trailing newline) did arrive, so
-        # replaying it only repeats the same blank answer.
-        output_tokens = (usage or {}).get("output_tokens")
-        reasoning_tokens = (usage or {}).get("reasoning_tokens") or 0
-        self.lost_output = (
-            not received_output
-            and isinstance(output_tokens, int)
-            and output_tokens - reasoning_tokens > 0
-        )
-        detail = f" (usage: {usage})" if usage else ""
-        if self.native_finish_reason:
-            detail += (
-                f"; provider finish reason {self.native_finish_reason}: the model's"
-                " response could not be parsed, likely a malformed tool call"
+    import httpx
+
+    class EmptyStreamError(httpx.RemoteProtocolError):
+        """A provider stream ended normally without producing any assistant output.
+
+        Subclasses ``RemoteProtocolError`` so it takes the same provider-error
+        recovery path as an explicit stream failure (see ``ResponsesStreamError``)
+        instead of being persisted as an empty assistant turn that the no-tool
+        nudge then treats as a completed reply.
+        """
+
+        def __init__(
+            self,
+            model: str,
+            metadata: MessageMetadata | None,
+            *,
+            received_output: bool = False,
+        ):
+            self.model = model
+            self.metadata = metadata
+            # e.g. Gemini's MALFORMED_RESPONSE: deterministic for the same request,
+            # so not worth replaying (see recovery.is_transient_provider_error)
+            self.native_finish_reason = (metadata or {}).get("native_finish_reason")
+            # Responses API `response.incomplete`: the provider cut the reply off.
+            self.incomplete = bool((metadata or {}).get("incomplete"))
+            usage = (metadata or {}).get("usage")
+            # The provider billed visible (non-reasoning) output that never reached
+            # the stream: the zero-chunk glitch, not the model choosing silence.
+            # `received_output` guards the converse: a reply that streamed text which
+            # strips to nothing (e.g. a billed trailing newline) did arrive, so
+            # replaying it only repeats the same blank answer.
+            output_tokens = (usage or {}).get("output_tokens")
+            reasoning_tokens = (usage or {}).get("reasoning_tokens") or 0
+            self.lost_output = (
+                not received_output
+                and isinstance(output_tokens, int)
+                and output_tokens - reasoning_tokens > 0
             )
-        super().__init__(
-            f"Provider stream for {model} ended without any output{detail}"
-        )
+            detail = f" (usage: {usage})" if usage else ""
+            if self.native_finish_reason:
+                detail += (
+                    f"; provider finish reason {self.native_finish_reason}: the model's"
+                    " response could not be parsed, likely a malformed tool call"
+                )
+            super().__init__(
+                f"Provider stream for {model} ended without any output{detail}"
+            )
 
-    @property
-    def normal_finish(self) -> bool:
-        """Whether the provider finished normally (the model chose to say nothing)."""
-        return (
-            not self.native_finish_reason
-            and not self.incomplete
-            and not self.lost_output
-        )
+        @property
+        def normal_finish(self) -> bool:
+            """Whether the provider finished normally (the model chose to say nothing)."""
+            return (
+                not self.native_finish_reason
+                and not self.incomplete
+                and not self.lost_output
+            )
+
+    _empty_stream_error_cls = EmptyStreamError
+    globals()["EmptyStreamError"] = EmptyStreamError
+    return EmptyStreamError
+
+
+if TYPE_CHECKING:
+
+    class EmptyStreamError(httpx.RemoteProtocolError):
+        model: str
+        metadata: MessageMetadata | None
+        native_finish_reason: Any
+        incomplete: bool
+        lost_output: bool
+
+        def __init__(
+            self,
+            model: str,
+            metadata: MessageMetadata | None,
+            *,
+            received_output: bool = False,
+        ) -> None: ...
+
+        @property
+        def normal_finish(self) -> bool: ...
 
 
 _CONTEXT_LENGTH_ERROR_CODES = frozenset(
@@ -1308,7 +1352,9 @@ def _reply_stream(
         # with positive output usage in metadata) must not become an empty
         # assistant turn. Partial/interrupted output and reasoning-only text
         # are non-empty here and are left alone.
-        err = EmptyStreamError(model, stream.metadata, received_output=bool(output))
+        err = _get_empty_stream_error()(
+            model, stream.metadata, received_output=bool(output)
+        )
         setattr(err, _LLM_CHUNK_HOOK_EMITTED_ATTR, chunk_hook_emitted)
         # Tag here rather than relying on `reply()`'s outer handler: direct
         # `_reply_stream` callers (e.g. the server session-step loop) bypass

@@ -80,3 +80,125 @@ def test_view_image_still_works(tmp_path: Path) -> None:
     Image.new("RGB", (8, 8), "red").save(p)
     msg = view_image(p)
     assert "Image size: 8x8" in msg.content
+
+
+def test_builtin_tool_manifest_matches_full_discovery() -> None:
+    """Keep gptme/_tool_manifest.py strictly in sync with gptme/tools/."""
+    import importlib
+    import pkgutil
+
+    import gptme.tools
+    from gptme._tool_manifest import BUILTIN_TOOLS, NON_TOOL_MODULES
+    from gptme.tools.base import _iter_tool_specs
+
+    discovered: dict[str, tuple[str, bool, bool, tuple[str, ...]]] = {}
+    for _, name, _ in pkgutil.iter_modules(gptme.tools.__path__):
+        if name.startswith("_"):
+            continue
+        full = f"gptme.tools.{name}"
+        mod = importlib.import_module(full)
+        specs = list(_iter_tool_specs(mod))
+        if not specs:
+            assert name in NON_TOOL_MODULES, (
+                f"{full} exports no ToolSpec; add {name!r} to NON_TOOL_MODULES "
+                "in gptme/_tool_manifest.py"
+            )
+            continue
+        assert name not in NON_TOOL_MODULES, (
+            f"{full} exports ToolSpecs; remove {name!r} from NON_TOOL_MODULES"
+        )
+        for spec in specs:
+            discovered[spec.name] = (
+                full,
+                bool(spec.disabled_by_default),
+                not callable(spec.available) and bool(spec.available),
+                tuple(spec.requires_tools),
+            )
+
+    actual = {
+        name: (
+            entry.module,
+            entry.disabled_by_default,
+            entry.always_available,
+            entry.requires_tools,
+        )
+        for name, entry in BUILTIN_TOOLS.items()
+    }
+    assert actual == discovered, (
+        "gptme/_tool_manifest.py BUILTIN_TOOLS drifted from gptme/tools/"
+    )
+
+
+def test_cli_help_static_matches_dynamic(tmp_path: Path) -> None:
+    """Keep gptme/cli/_help_static.py in sync with live commands and recommended models."""
+    code = """
+from gptme.cli._help_static import (
+    format_cli_help_commands,
+    format_cli_help_model_examples,
+)
+from gptme.commands import _gen_help
+from gptme.llm.models import get_recommended_model
+
+static_cmds = format_cli_help_commands()
+live_cmds = "\\n".join(_gen_help(incl_langtags=False))
+assert static_cmds == live_cmds, f"Static help drifted:\\n{static_cmds}\\n---\\n{live_cmds}"
+
+expected_models = (
+    f"openai/{get_recommended_model('openai')}, "
+    f"anthropic/{get_recommended_model('anthropic')}"
+)
+assert format_cli_help_model_examples() == expected_models
+"""
+    result = _run(code, tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.slow
+def test_gptme_help_skips_heavy_imports(tmp_path: Path) -> None:
+    """`gptme --help` must not import llm, commands, httpx, or heavy tool modules."""
+    code = """
+import sys
+from click.testing import CliRunner
+from gptme.cli.main import main
+res = CliRunner().invoke(main, ["--help"])
+assert res.exit_code == 0, res.output
+assert "Available commands:" in res.output
+assert "shell" in res.output
+bad = [
+    m for m in (
+        "gptme.llm",
+        "gptme.commands",
+        "httpx",
+        "gptme.tools.computer",
+        "gptme.tools.autocommit",
+        "gptme.tools.subagent",
+    )
+    if m in sys.modules
+]
+assert not bad, f"gptme --help imported heavy modules: {bad}"
+"""
+    result = _run(code, tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.slow
+def test_get_toolchain_explicit_allowlist_is_lazy(tmp_path: Path) -> None:
+    """Selecting explicit built-in tools must not import unrelated tool modules."""
+    code = """
+import sys
+from gptme.tools import get_toolchain
+tools = get_toolchain(["shell", "save"], include_mcp=False)
+assert {t.name for t in tools} == {"shell", "save"}
+bad = [
+    m for m in (
+        "gptme.tools.computer",
+        "gptme.tools.browser",
+        "gptme.tools.subagent",
+        "gptme.tools.autocommit",
+    )
+    if m in sys.modules
+]
+assert not bad, f"lazy get_toolchain imported unrelated modules: {bad}"
+"""
+    result = _run(code, tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
