@@ -74,6 +74,11 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+def __dir__() -> list[str]:
+    """Include the lazy re-exports, so dir() and Sphinx autodoc still see them."""
+    return sorted(set(globals()) | _MANAGER_EXPORTS | {"manager"})
+
+
 __all__ = [
     # Core types
     "Log",

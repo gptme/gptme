@@ -170,3 +170,15 @@ def test_unknown_logmanager_attribute_still_raises():
 
     with pytest.raises(AttributeError, match="no_such_thing"):
         gptme.logmanager.no_such_thing  # noqa: B018
+
+
+def test_logmanager_dir_lists_lazy_exports_without_importing_manager():
+    """autodoc enumerates members via dir(); lazy names must stay visible."""
+    result = _run_in_checkout(
+        "import sys, gptme.logmanager as lm;"
+        "names = dir(lm);"
+        "print('Log' in names, 'LogManager' in names, "
+        "'gptme.logmanager.manager' in sys.modules)"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["True", "True", "False"]
