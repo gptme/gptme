@@ -699,3 +699,85 @@ class TestPhase0SupersessionAndRecency:
         at_call = _msg("assistant", '@shell(call_abc): {"command": "ls"}')
         assert engine._is_tool_output(_msg("system", "output"), at_call)
         assert called_with == [at_call.content]
+
+    def test_relative_path_at_sentence_end_is_extracted_and_protects_read(self):
+        from gptme.tools.autocompact.scoring import (
+            _extract_file_paths,
+            score_tool_output_relevance,
+        )
+
+        paths = _extract_file_paths(
+            "I'll update src/worker.py. Looked at gptme/tools/shell.py."
+        )
+        assert "src/worker.py" in paths
+        assert "gptme/tools/shell.py" in paths
+
+        read_msg = _tool("Ran command: `cat src/worker.py`\n\n```stdout\nx = 1\n```")
+        padding = [_msg("user", f"step {i}") for i in range(4)]
+        latest = _msg("assistant", "I'll update src/worker.py.")
+        log = [read_msg, *padding, latest]
+        assert score_tool_output_relevance(read_msg, 0, log) == 5.0
+
+    def test_cross_directory_same_basename_never_cross_supersedes(self):
+        from gptme.tools.autocompact.scoring import score_tool_output_relevance
+
+        read_a = _tool(
+            "Ran command: `cat pkg_a/models.py`\n\n```stdout\nclass A: pass\n```"
+        )
+        patch_b = _tool("Patch successfully applied to pkg_b/models.py")
+        read_b = _tool(
+            "Ran command: `cat pkg_b/models.py`\n\n```stdout\nclass B: pass\n```"
+        )
+        padding = [_msg("user", f"step {i}") for i in range(4)]
+        latest = _msg("user", "Check pkg_a/models.py")
+        log = [read_a, patch_b, read_b, *padding, latest]
+
+        # Reading or patching pkg_b/models.py must NOT supersede pkg_a/models.py
+        assert score_tool_output_relevance(read_a, 0, log) == 5.0
+
+    def test_multi_patch_assistant_message_does_not_mark_failed_second_target_written(
+        self,
+    ):
+        from gptme.tools.autocompact.scoring import score_tool_output_relevance
+
+        read_b = _tool("Ran command: `cat src/b.py`\n\n```stdout\nb = 1\n```")
+        multi_patch = _msg(
+            "assistant",
+            "```patch src/a.py\n<<<<<<< ORIGINAL\na\n=======\nA\n>>>>>>> UPDATED\n```\n"
+            "```patch src/b.py\n<<<<<<< ORIGINAL\nb\n=======\nB\n>>>>>>> UPDATED\n```",
+        )
+        ok_a = _tool("Patch successfully applied to src/a.py")
+        fail_b = _tool(
+            "Error during execution: Patch failed: original chunk not found in file"
+        )
+        padding = [_msg("user", f"step {i}") for i in range(4)]
+        latest = _msg("user", "Inspect src/b.py")
+        log = [read_b, multi_patch, ok_a, fail_b, *padding, latest]
+
+        # ok_a succeeded on a.py only; failed patch on b.py must NOT supersede read_b
+        assert score_tool_output_relevance(read_b, 0, log) == 5.0
+
+    def test_command_supersession_preserves_cd_directory_and_git_diff_args(self):
+        from gptme.tools.autocompact.scoring import (
+            _normalize_command_key,
+            score_tool_output_relevance,
+        )
+
+        assert _normalize_command_key(
+            "cd ~/repoA && git status"
+        ) != _normalize_command_key("cd ~/repoB && git status")
+        assert _normalize_command_key(
+            "git diff HEAD~5 -- src/core.py"
+        ) != _normalize_command_key("git diff --stat")
+
+        fail_repo_a = _tool(
+            "Ran command: `cd ~/repoA && pytest`\nReturn code: 1\n```stdout\nFAILED\n```"
+        )
+        pass_repo_b = _tool(
+            "Ran command: `cd ~/repoB && pytest`\n```stdout\n1 passed\n```"
+        )
+        padding = [_msg("user", f"step {i}") for i in range(4)]
+        log = [fail_repo_a, pass_repo_b, *padding]
+
+        # pytest in repoB must NOT supersede failing pytest in repoA
+        assert score_tool_output_relevance(fail_repo_a, 0, log) == 5.0
