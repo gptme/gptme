@@ -10,6 +10,7 @@ import os
 import shlex
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -36,6 +37,28 @@ class TestSimpleExecutionEnv:
             stdout, stderr, exit_code = env.run("echo 'hello world'", silent=True)
             assert "hello world" in stdout
             assert exit_code == 0
+
+    @pytest.mark.slow
+    def test_run_timeout_kills_child_processes(self):
+        """A timed-out command must not leave a child holding its pipes open.
+
+        ``sleep 50`` is a child of the ``bash -c`` shell. Killing only the
+        shell leaves the child alive with stdout/stderr still connected, so
+        the follow-up ``communicate()`` blocks until the child exits and the
+        timeout is effectively ignored.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env = SimpleExecutionEnv(working_dir=Path(tmpdir))
+            start = time.monotonic()
+            stdout, stderr, exit_code = env.run("sleep 50; echo done", silent=True)
+            elapsed = time.monotonic() - start
+
+        assert elapsed < 45, (
+            f"run() took {elapsed:.1f}s despite the 30s timeout; "
+            "a child process kept the pipes open"
+        )
+        assert "done" not in stdout
+        assert exit_code != 0
 
 
 class TestDockerExecutionEnv:

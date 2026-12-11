@@ -4,6 +4,7 @@ import logging
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -95,6 +96,7 @@ class SimpleExecutionEnv(FileStore, ExecutionEnv):
             cwd=self.working_dir,
             env=env,
             text=True,
+            start_new_session=os.name == "posix",
         )
         if not silent:
             print("$", command)
@@ -106,7 +108,19 @@ class SimpleExecutionEnv(FileStore, ExecutionEnv):
         except subprocess.TimeoutExpired:
             if not silent:
                 print("Timeout!")
-            p.kill()
+            # The shell's child processes inherit the stdout/stderr pipes, so
+            # killing only the shell leaves communicate() blocked until they
+            # exit. Kill the whole process group instead.
+            if os.name == "posix":
+                try:
+                    # start_new_session makes the shell the group leader, so
+                    # its pid is also the process-group id. Killing the group
+                    # reaches children even if the shell itself already exited.
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    p.kill()
+            else:
+                p.kill()
             stdout_full, stderr_full = p.communicate()
 
         if not silent:
