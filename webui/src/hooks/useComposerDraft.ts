@@ -201,21 +201,38 @@ export function useComposerDraft(
       // A remount re-persists the loaded text without advancing draft.revision.
       // Reuse the sidecar so another tab does not see a unique-id write and
       // treat this as an independent identical rewrite (which would drop
-      // provenance and leave a sent draft in storage).
+      // provenance and leave a sent draft in storage). Adopt only a sidecar
+      // this window wrote — or none yet, on first load of a saved draft.
+      // Copying a foreign sidecar into writtenRevisions makes a delayed
+      // sidecar event look stale, and delivering then deletes that tab's
+      // independent draft.
       const existingRevision = readStorageRevision(draft.key);
+      const writtenRevision = writtenRevisions.get(draft.key);
+      const unchangedFromLoad = draft.revision === (storedRevisions.get(draft.key) ?? 0);
       const loadOnlyPersist =
-        existingRevision !== null && draft.revision === (storedRevisions.get(draft.key) ?? 0);
-      writtenRevisions.set(
-        draft.key,
-        loadOnlyPersist ? existingRevision : writeStorageRevision(draft.key)
-      );
-      storedRevisions.set(draft.key, draft.revision);
-      storedTexts.set(draft.key, draft.text);
-      storedIdentities.set(draft.key, draft.identity);
+        existingRevision !== null &&
+        unchangedFromLoad &&
+        (writtenRevision === undefined || writtenRevision === existingRevision);
+      if (
+        unchangedFromLoad &&
+        writtenRevision !== undefined &&
+        existingRevision !== writtenRevision
+      ) {
+        forgetStoredDraft(draft.key);
+      } else {
+        writtenRevisions.set(
+          draft.key,
+          loadOnlyPersist ? existingRevision : writeStorageRevision(draft.key)
+        );
+        storedRevisions.set(draft.key, draft.revision);
+        storedTexts.set(draft.key, draft.text);
+        storedIdentities.set(draft.key, draft.identity);
+      }
     } else if (
       persisted.current.key === draft.key &&
       (revisions.get(draft.key) ?? 0) === persisted.current.revision &&
-      readDraft(draft.key) === persisted.current.text
+      readDraft(draft.key) === persisted.current.text &&
+      storedIdentities.has(draft.key)
     ) {
       // Another pane may have saved a different draft while this one sent.
       removeStoredDraft(draft.key);

@@ -727,6 +727,42 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem(key)).toBe('hello');
   });
 
+  it('does not adopt a foreign sidecar on load-only persist before the storage event', () => {
+    const key = 'load-only-foreign-sidecar';
+    const revisionKey = `gptme:draft-rev:${key}`;
+    const sender = renderHook(() => useComposerDraft(key));
+    act(() => sender.result.current[1]('hello'));
+    const clearSubmitted = sender.result.current[2];
+    const oldRevision = localStorage.getItem(revisionKey);
+    // Another tab rewrites identical text. Only the sidecar changes, and the
+    // storage event is delayed until after this window remounts a composer.
+    localStorage.setItem(revisionKey, 'other-tab-write');
+
+    sender.unmount();
+    const loaded = renderHook(() => useComposerDraft(key));
+
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: revisionKey,
+          oldValue: oldRevision,
+          newValue: 'other-tab-write',
+          storageArea: localStorage,
+        })
+      );
+    });
+
+    act(() => expect(clearSubmitted('hello')).toBe(true));
+
+    // Replacement shares the sender's identity, so delivery clears it.
+    // The other tab's independent draft must still be in storage.
+    expect(localStorage.getItem(key)).toBe('hello');
+    expect(localStorage.getItem(revisionKey)).toBe('other-tab-write');
+    loaded.unmount();
+    const again = renderHook(() => useComposerDraft(key));
+    expect(again.result.current[0]).toBe('hello');
+  });
+
   it('reuses the storage revision when remounting an unchanged draft', () => {
     const key = 'remount-reuse-revision';
     const revisionKey = `gptme:draft-rev:${key}`;
