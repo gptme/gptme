@@ -8,7 +8,6 @@ URLs, index options and even package/image names can contain credentials.
 
 from __future__ import annotations
 
-import os
 import re
 import shlex
 from typing import TYPE_CHECKING
@@ -356,6 +355,12 @@ def _script_reason(
             tokens = []
     if not tokens or _SHELL_META.search(script):
         return _WRAPPED if _mentions_launcher(script) else None
+    # `exec npx ...` / `command npx ...` run the next word as the command.
+    while tokens and tokens[0] in {"exec", "command"}:
+        tokens = tokens[1:]
+    if not tokens or tokens[0].startswith("-"):
+        # exec -a NAME, command -p, ...: don't guess the command.
+        return _WRAPPED if _mentions_launcher(script) else None
     return _reason(tokens[0], tokens[1:], depth + 1)
 
 
@@ -404,14 +409,18 @@ def _deno_reason(args: Sequence[str]) -> str | None:
         return _UNSUPPORTED
     spec = args[i]
     if spec.startswith(("npm:", "jsr:")):
-        return _npm_reason(spec[4:].lstrip("/"))
+        # Drop a module subpath: npm:pkg@1.2.3/server.js pins pkg@1.2.3.
+        package = re.match(r"(?:@[^/@]+/)?[^/@]+(?:@[^/]+)?", spec[4:].lstrip("/"))
+        return _npm_reason(package[0]) if package else _UNSUPPORTED
     if "://" in spec:
         return "package URL immutability is not verified"
     return None  # local script
 
 
 def _reason(command: str, args: Sequence[str], depth: int = 0) -> str | None:
-    cmd = re.sub(r"\.(exe|cmd|bat)$", "", os.path.basename(command).lower())
+    # Split on both separators: Windows configs are checked on POSIX hosts too.
+    base = re.split(r"[\\/]", command)[-1]
+    cmd = re.sub(r"\.(exe|cmd|bat)$", "", base.lower())
     if depth > 3:
         return _WRAPPED
     if any(not isinstance(arg, str) for arg in args):
@@ -430,7 +439,10 @@ def _reason(command: str, args: Sequence[str], depth: int = 0) -> str | None:
         except ValueError:
             tokens = []
         return _script_reason(" ".join(rest), depth, tokens)
-    if cmd in _SHELLS and args[:1] and re.fullmatch(r"-[a-z]*c", args[0]):
+    if cmd in _SHELLS and args[:1] and re.fullmatch(r"-[a-z]*c[a-z]*", args[0]):
+        if "o" in args[0]:
+            # -o consumes an option name, so the script is not args[1].
+            return _WRAPPED if _mentions_launcher(" ".join(args[1:])) else None
         return _script_reason(args[1], depth) if len(args) > 1 else None
     if cmd == "env":
         return _env_reason(args, depth)
