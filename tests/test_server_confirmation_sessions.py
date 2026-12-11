@@ -1430,14 +1430,21 @@ def test_step_releases_shell_hold_only_when_dispatched(client, dispatched):
     assert response.status_code == 200
     session = SessionManager.get_session(response.json["session_id"])
     assert session is not None
+    # Another tab launched the job: resuming from this one releases it too.
+    origin = SessionManager.create_session(conversation_id)
     session.shell_wake_stopped = True
-    with patch(
-        "gptme.server.api_v2_sessions._start_step_thread",
-        side_effect=None if dispatched else RuntimeError("dispatch"),
-    ):
-        response = client.post(
-            f"/api/v2/conversations/{conversation_id}/step",
-            json={"session_id": session.id, "model": "openai/gpt-4o"},
-        )
-    assert (response.status_code == 200) is dispatched
-    assert session.shell_wake_stopped is not dispatched
+    origin.shell_wake_stopped = True
+    try:
+        with patch(
+            "gptme.server.api_v2_sessions._start_step_thread",
+            side_effect=None if dispatched else RuntimeError("dispatch"),
+        ):
+            response = client.post(
+                f"/api/v2/conversations/{conversation_id}/step",
+                json={"session_id": session.id, "model": "openai/gpt-4o"},
+            )
+        assert (response.status_code == 200) is dispatched
+        assert session.shell_wake_stopped is not dispatched
+        assert origin.shell_wake_stopped is not dispatched
+    finally:
+        SessionManager.remove_session(origin.id)

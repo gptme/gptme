@@ -3602,7 +3602,7 @@ def _start_step_thread(
             # this reservation for its own and clear it.
             if new_user_turn:
                 session.interrupted = False
-                session.shell_wake_stopped = False
+                SessionManager.release_shell_wake_hold(conversation_id)
             # Capture the epoch under the lock so step() doesn't need to sample
             # session.step_seq inside the thread (where a delay could give it
             # a stale or replacement epoch).

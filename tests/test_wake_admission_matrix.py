@@ -181,18 +181,41 @@ def test_interrupted_watch_wake_restarts_conversation_today(
         SessionManager.remove_session(session.id)
 
 
-@pytest.mark.parametrize("kind", ["peer", "watch"])
-def test_wake_after_idle_stop_releases_shell_hold(
-    kind, logs_dir, armed, monkeypatch
+def test_watch_wake_after_idle_stop_releases_shell_hold(
+    logs_dir, armed, monkeypatch
 ) -> None:
-    """A resumed conversation must hear from the jobs its new turn starts."""
-    cid = f"matrix-idle-stop-release-{kind}"
-    wake = _make_waker(kind, monkeypatch, logs_dir, cid)
+    """A resumed conversation must hear from the jobs its new turn starts.
+
+    The hold is released on every session, since shell wakes are keyed on the
+    job's origin session, not the one the watch wake picked.
+    """
+    cid = "matrix-idle-stop-release-watch"
+    wake = _make_waker("watch", monkeypatch, logs_dir, cid)
+    origin = SessionManager.create_session(cid)
     session = SessionManager.create_session(cid)
+    origin.shell_wake_stopped = True
     session.shell_wake_stopped = True
     try:
         assert wake() is True
         assert session.shell_wake_stopped is False
+        assert origin.shell_wake_stopped is False
+    finally:
+        SessionManager.remove_session(session.id)
+        SessionManager.remove_session(origin.id)
+
+
+def test_peer_wake_after_idle_stop_stays_queued(logs_dir, armed, monkeypatch) -> None:
+    """Peer mail does not restart, or release, an idle conversation the user stopped."""
+    _, started = armed
+    cid = "matrix-idle-stop-peer"
+    wake = _make_waker("peer", monkeypatch, logs_dir, cid)
+    session = SessionManager.create_session(cid)
+    session.shell_wake_stopped = True
+    try:
+        assert wake() is False
+        started.assert_not_called()
+        assert session.generating is False
+        assert session.shell_wake_stopped is True
     finally:
         SessionManager.remove_session(session.id)
 
