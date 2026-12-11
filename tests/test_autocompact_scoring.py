@@ -4,6 +4,8 @@ Tests the semantic importance and reference potential scoring used in
 extractive compression to determine which sentences to preserve.
 """
 
+from typing import Literal
+
 from gptme.tools.autocompact import (
     _score_reference_potential,
     _score_semantic_importance,
@@ -331,3 +333,369 @@ class TestScoreSentenceIntegration:
         """Generic filler in middle should score low."""
         score = score_sentence("Let me take a look at that for you", 5, 10)
         assert score < 1.0
+
+
+# ---------------------------------------------------------------------------
+# Phase-0 tool-output relevance scoring tests
+# ---------------------------------------------------------------------------
+
+
+def _msg(role: Literal["system", "user", "assistant"], content: str, **kw):
+    from datetime import datetime, timezone
+
+    from gptme.message import Message
+
+    return Message(role, content, datetime.now(tz=timezone.utc), **kw)
+
+
+def _tool(content: str, call_id: str = "call-1", **kw):
+    return _msg("system", content, call_id=call_id, **kw)
+
+
+class TestExtractFilePathsFiltering:
+    """Regression guards for clean file-path extraction in Phase-0 scoring."""
+
+    def test_rejects_html_tags_urls_ratios_and_attributes(self):
+        from gptme.tools.autocompact.scoring import _extract_file_paths
+
+        noisy = (
+            "</div> </think> </h2> </th> </b> "
+            "https://news.ycombinator.com/item?id=123 // comment "
+            "score 5/10 /dev/null /api /sources "
+            "files.........................................................Passed "
+            "collections.abc msg.role msg.content self.n textareaRef.current github.com"
+        )
+        assert _extract_file_paths(noisy) == set()
+
+    def test_preserves_real_paths_and_known_extensions(self):
+        from gptme.tools.autocompact.scoring import _extract_file_paths
+
+        text = (
+            "Edited /home/user/project/config.py, ~/proj/main.ts, "
+            r"C:\dev\app\handler.go, src/utils/parser.tsx, README.md., "
+            "pyproject.toml and data1.csv."
+        )
+        found = _extract_file_paths(text)
+        assert "/home/user/project/config.py" in found
+        assert "~/proj/main.ts" in found
+        assert r"C:\dev\app\handler.go" in found
+        assert "src/utils/parser.tsx" in found
+        assert "README.md" in found
+        assert "pyproject.toml" in found
+        assert "data1.csv" in found
+
+    def test_redos_linear_time_on_pathological_inputs(self):
+        import time
+
+        from gptme.tools.autocompact.scoring import _extract_file_paths
+
+        t0 = time.perf_counter()
+        assert _extract_file_paths("a" * 100_000) == set()
+        assert _extract_file_paths("aa." * 20_000) == set()
+        assert _extract_file_paths("a/" * 20_000) == set()
+        assert time.perf_counter() - t0 < 2.0
+
+
+class TestToolErrorDetection:
+    """Distinguish actual tool execution errors from source code & benign stderr."""
+
+    def test_file_read_containing_error_identifiers_is_not_error(self):
+        from gptme.tools.autocompact.scoring import _is_tool_error
+
+        cat_py = (
+            "Ran allowlisted command: `cat gptme/eval/run.py`\n\n"
+            "```stdout\n"
+            "try:\n"
+            "    run()\n"
+            "except Exception as err:\n"
+            "    logger.error('failed: %s', err)\n"
+            "```\n"
+        )
+        assert not _is_tool_error(cat_py)
+
+        fenced_py = (
+            "````src/handler.py\n1\tclass CustomError(Exception):\n2\t    pass\n````"
+        )
+        assert not _is_tool_error(fenced_py)
+
+    def test_benign_stderr_progress_and_info_logs_not_errors(self):
+        from gptme.tools.autocompact.scoring import _is_tool_error
+
+        curl_out = (
+            "Ran command: `curl https://example.com/api | jq`\n\n"
+            '```stdout\n{"ok": true}\n```\n'
+            "```stderr\n"
+            "  % Total    % Received % Xferd  Average Speed\n"
+            "100  1234  100  1234    0     0   9000      0 --:--:--\n"
+            "```\n"
+        )
+        assert not _is_tool_error(curl_out)
+
+        info_log = (
+            "Ran command: `python train.py`\n\n"
+            "```stdout\nDone.\n```\n"
+            "```stderr\n"
+            "2026-01-01 10:00:00 - INFO - optimizer - Starting optimization...\n"
+            "From github.com:org/repo\n"
+            "   abc1234..def5678  master -> origin/master\n"
+            "```\n"
+        )
+        assert not _is_tool_error(info_log)
+
+        zero_exit = (
+            "**Job #1** - Finished (exit code: 0) (2.1s)\n"
+            "Command: `pytest tests/test_ok.py`\n"
+            "```stdout\n10 passed in 2.1s\n```\n"
+            "```stderr\nDeprecationWarning: old API\n```\n"
+        )
+        assert not _is_tool_error(zero_exit)
+
+    def test_real_errors_detected(self):
+        from gptme.tools.autocompact.scoring import _is_tool_error
+
+        assert _is_tool_error("Error: command not found")
+        assert _is_tool_error(
+            "Ran command: `pytest`\n\n```stdout\nFAILED tests/test_a.py::test_x\n```"
+        )
+        assert _is_tool_error("Ran command: `false`\nReturn code: 1\n```stdout\n```")
+        assert _is_tool_error(
+            "Ran command: `python app.py`\n\n```stderr\n"
+            "Traceback (most recent call last):\n"
+            "  File 'app.py', line 1\n"
+            "ValueError: bad input\n```"
+        )
+        assert _is_tool_error(
+            "Error during execution: Patch failed: original chunk not found in file"
+        )
+
+
+class TestPhase0SupersessionAndRecency:
+    """Tests for Phase-0 supersession, recency window, snapshot & error expiry."""
+
+    def test_superseded_full_file_read_drops_while_latest_stays(self):
+        from gptme.tools.autocompact.scoring import score_tool_output_relevance
+
+        read1 = _tool(
+            "Ran allowlisted command: `cat src/worker.py`\n\n```stdout\nv1\n```"
+        )
+        read2 = _tool(
+            "Ran allowlisted command: `cat src/worker.py`\n\n```stdout\nv2\n```"
+        )
+        padding = [_msg("user", f"step {i}") for i in range(4)]
+        latest = _msg("user", "Now check src/worker.py")
+        log = [read1, _msg("assistant", "ok"), read2, *padding, latest]
+
+        assert score_tool_output_relevance(read1, 0, log) < 1.0
+        assert score_tool_output_relevance(read2, 2, log) == 5.0
+
+    def test_file_read_superseded_by_later_write(self):
+        from gptme.tools.autocompact.scoring import score_tool_output_relevance
+
+        read1 = _tool(
+            "Ran allowlisted command: `cat src/worker.py`\n\n```stdout\nold\n```"
+        )
+        patch_call = _msg(
+            "assistant",
+            "```patch src/worker.py\n<<<<<<< ORIGINAL\nold\n=======\nnew\n>>>>>>> UPDATED\n```",
+        )
+        patch_ok = _tool("Patch successfully applied to src/worker.py")
+        padding = [_msg("user", f"step {i}") for i in range(4)]
+        latest = _msg("user", "Inspect src/worker.py")
+        log = [read1, patch_call, patch_ok, *padding, latest]
+
+        assert score_tool_output_relevance(read1, 0, log) < 1.0
+
+    def test_partial_slice_read_does_not_supersede_full_or_disjoint_slice(self):
+        from gptme.tools.autocompact.scoring import score_tool_output_relevance
+
+        full_read = _tool(
+            "Ran command: `cat src/worker.py`\n\n```stdout\nall lines\n```"
+        )
+        slice_a = _tool(
+            "Ran command: `sed -n '1,50p' src/worker.py`\n\n```stdout\nlines 1-50\n```"
+        )
+        slice_b = _tool(
+            "Ran command: `sed -n '200,250p' src/worker.py`\n\n```stdout\nlines 200-250\n```"
+        )
+        fenced_partial = _tool(
+            "````src/worker.py\n100\tdef later():\n101\t    pass\n````"
+        )
+        padding = [_msg("user", f"step {i}") for i in range(4)]
+        latest = _msg("user", "Review src/worker.py")
+        log = [full_read, slice_a, slice_b, fenced_partial, *padding, latest]
+
+        # None of the partial reads should supersede the full read or disjoint slice_a
+        assert score_tool_output_relevance(full_read, 0, log) == 5.0
+        assert score_tool_output_relevance(slice_a, 1, log) == 5.0
+
+    def test_identical_slice_read_supersedes_earlier_same_slice(self):
+        from gptme.tools.autocompact.scoring import score_tool_output_relevance
+
+        slice1 = _tool(
+            "Ran command: `sed -n '1,50p' src/worker.py`\n\n```stdout\nv1\n```"
+        )
+        slice2 = _tool(
+            "Ran command: `sed -n '1,50p' src/worker.py`\n\n```stdout\nv2\n```"
+        )
+        padding = [_msg("user", f"step {i}") for i in range(4)]
+        latest = _msg("user", "Review src/worker.py")
+        log = [slice1, slice2, *padding, latest]
+
+        assert score_tool_output_relevance(slice1, 0, log) < 1.0
+        assert score_tool_output_relevance(slice2, 1, log) == 5.0
+
+    def test_ambiguous_basename_does_not_cross_supersede(self):
+        from gptme.tools.autocompact.scoring import score_tool_output_relevance
+
+        read_a = _tool("Ran command: `cat pkg_a/__init__.py`\n\n```stdout\na = 1\n```")
+        read_b = _tool("Ran command: `cat pkg_b/__init__.py`\n\n```stdout\nb = 2\n```")
+        padding = [_msg("user", f"step {i}") for i in range(4)]
+        latest = _msg("user", "Check pkg_a/__init__.py")
+        log = [read_a, read_b, *padding, latest]
+
+        assert score_tool_output_relevance(read_a, 0, log) == 5.0
+
+    def test_superseded_repeatable_shell_command_drops(self):
+        from gptme.tools.autocompact.scoring import score_tool_output_relevance
+
+        fail_test = _tool(
+            "Ran command: `uv run pytest tests/test_a.py`\nReturn code: 1\n"
+            "```stdout\nFAILED tests/test_a.py::test_1\n```"
+        )
+        other_test = _tool(
+            "Ran command: `uv run pytest tests/test_b.py`\n```stdout\n1 passed\n```"
+        )
+        pass_test = _tool(
+            "Ran command: `uv run pytest tests/test_a.py`\n```stdout\n1 passed\n```"
+        )
+        padding = [_msg("user", f"step {i}") for i in range(4)]
+
+        # Different target test_b does NOT supersede failing test_a
+        log_unresolved = [fail_test, other_test, *padding]
+        assert score_tool_output_relevance(fail_test, 0, log_unresolved) == 5.0
+
+        # Later run of same target test_a DOES supersede earlier failing run
+        log_resolved = [fail_test, pass_test, *padding]
+        assert score_tool_output_relevance(fail_test, 0, log_resolved) < 1.0
+
+    def test_resolved_patch_failed_drops_even_with_long_patch_call(self):
+        from gptme.tools.autocompact.scoring import score_tool_output_relevance
+
+        long_patch_call = _msg(
+            "assistant",
+            "```patch src/large_mod.py\n<<<<<<< ORIGINAL\n"
+            + ("x = 1\n" * 600)
+            + "=======\nx = 2\n>>>>>>> UPDATED\n```",
+        )
+        patch_fail = _tool(
+            "Error during execution: Patch failed: original chunk not found in file\n"
+            "Here are the actual file contents:\n```original\n...\n```"
+        )
+        patch_ok = _tool("Patch successfully applied to src/large_mod.py")
+        padding = [_msg("user", f"step {i}") for i in range(4)]
+
+        log_unresolved = [long_patch_call, patch_fail, *padding]
+        assert score_tool_output_relevance(patch_fail, 1, log_unresolved) == 5.0
+
+        log_resolved = [long_patch_call, patch_fail, patch_ok, *padding]
+        assert score_tool_output_relevance(patch_fail, 1, log_resolved) < 1.0
+
+    def test_stale_reference_outside_recency_window_does_not_keep(self):
+        from gptme.tools.autocompact.scoring import (
+            _REF_RECENCY_WINDOW,
+            score_tool_output_relevance,
+        )
+
+        read_old = _tool("Ran command: `cat src/old_module.py`\n\n```stdout\ncode\n```")
+        early_ref = _msg("assistant", "Looked at src/old_module.py")
+        unrelated = [
+            _msg("user", f"unrelated turn {i}") for i in range(_REF_RECENCY_WINDOW + 2)
+        ]
+        log = [read_old, early_ref, *unrelated]
+
+        assert score_tool_output_relevance(read_old, 0, log) < 1.0
+
+    def test_snapshot_expires_after_max_age_and_bare_dir_ignored(self):
+        from gptme.tools.autocompact.scoring import (
+            _SNAPSHOT_MAX_AGE,
+            score_tool_output_relevance,
+        )
+
+        # Bare repo directory mention must not keep an unrelated command alive
+        dir_cmd = _tool(
+            "Ran command: `cd ~/Programming/myrepo && ls -la`\n```stdout\nfoo\n```"
+        )
+        padding = [_msg("user", f"msg {i}") for i in range(4)]
+        dir_ref = _msg("user", "Check ~/Programming/myrepo again")
+        log_dir = [dir_cmd, *padding, dir_ref]
+        assert score_tool_output_relevance(dir_cmd, 0, log_dir) < 1.0
+
+        # Non-file-read snapshot older than _SNAPSHOT_MAX_AGE expires even if file is active
+        old_grep = _tool("Ran command: `rg foo src/active.py`\n```stdout\n1:foo\n```")
+        gap = [_msg("user", f"msg {i}") for i in range(_SNAPSHOT_MAX_AGE)]
+        active_ref = _msg("user", "Still editing src/active.py")
+        log_snap = [old_grep, *gap, active_ref]
+        assert score_tool_output_relevance(old_grep, 0, log_snap) < 1.0
+
+    def test_ancient_error_expires_when_unreferenced_or_file_modified(self):
+        from gptme.tools.autocompact.scoring import (
+            _ERROR_MAX_AGE,
+            score_tool_output_relevance,
+        )
+
+        err = _tool("Error: failed compiling src/broken.py")
+        gap = [_msg("user", f"msg {i}") for i in range(_ERROR_MAX_AGE + 2)]
+
+        # Ancient + unreferenced -> drops
+        assert score_tool_output_relevance(err, 0, [err, *gap]) < 1.0
+
+        # Ancient + active unmodified file ref -> kept
+        active_ref = _msg("user", "Still debugging src/broken.py")
+        assert score_tool_output_relevance(err, 0, [err, *gap, active_ref]) == 5.0
+
+        # Ancient + file modified since the error -> drops
+        fix = _tool("Patch successfully applied to src/broken.py")
+        assert score_tool_output_relevance(err, 0, [err, fix, *gap, active_ref]) < 1.0
+
+    def test_precomputed_context_matches_direct_scoring_and_structured_tool_guard(self):
+        from gptme.tools.autocompact.engine import _is_tool_output
+        from gptme.tools.autocompact.scoring import (
+            build_log_scoring_context,
+            score_tool_output_relevance,
+        )
+
+        # Structured @read / @patch tool calls
+        read_call = _msg("assistant", '@read(call_1): {"path": "src/foo.py"}')
+        read_res = _tool("1\tdef foo():\n2\t    return 1\n", call_id="call_1")
+        patch_call = _msg("assistant", '@patch(call_2): {"path": "src/foo.py"}')
+        patch_res = _tool("Patch successfully applied to src/foo.py", call_id="call_2")
+        padding = [_msg("user", f"msg {i}") for i in range(4)]
+        latest = _msg("user", "Check src/foo.py")
+        log = [read_call, read_res, patch_call, patch_res, *padding, latest]
+
+        ctx = build_log_scoring_context(log)
+        for i, m in enumerate(log):
+            assert score_tool_output_relevance(
+                m, i, log
+            ) == score_tool_output_relevance(m, i, log, _ctx=ctx)
+        # Superseded read_res drops
+        assert score_tool_output_relevance(read_res, 1, log, _ctx=ctx) < 1.0
+        # Fast guard in _is_tool_output must reject plain assistant prose (no ```/< /@)
+        plain_assistant = _msg("assistant", "Just a plain response with no tools.")
+        assert not _is_tool_output(
+            _msg("system", "system instruction"), plain_assistant
+        )
+
+    def test_is_tool_output_guard_allows_structured_at_calls(self, monkeypatch):
+        from gptme.tools.autocompact import engine
+
+        called_with = []
+
+        def fake_contains(msg):
+            called_with.append(msg.content)
+            return True
+
+        monkeypatch.setattr(engine, "message_contains_tool_use", fake_contains)
+        at_call = _msg("assistant", '@shell(call_abc): {"command": "ls"}')
+        assert engine._is_tool_output(_msg("system", "output"), at_call)
+        assert called_with == [at_call.content]
