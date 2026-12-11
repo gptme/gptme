@@ -52,21 +52,46 @@ def _try_hooks_run(argv: list[str]) -> bool:
     return True
 
 
-def main() -> None:
-    if _parent_prog := os.environ.get("GPTME_PARENT_PROG"):
-        sys.argv[0] = _parent_prog
+class _FastUtilEntryPoint:
+    """Console-script entry point for ``gptme-util``.
 
-    args = sys.argv[1:]
-    if len(args) >= 2:
-        if args[0] == "hooks" and args[1] == "run":
-            if _try_hooks_run(args[2:]):
-                return
-        elif args[0] == "memory" and args[1] == "match":
-            from ._memory_match_cli import try_run_memory_match
+    When invoked directly as a CLI (``main()``), dispatches ``hooks run`` and
+    ``memory match`` without importing ``click`` or ``gptme.cli.util``.
+    When inspected or invoked through Click's ``CliRunner`` (which calls
+    ``.main(...)`` and accesses Click attributes for shell completion),
+    lazily delegates to ``gptme.cli.util:main``.
+    """
 
-            if try_run_memory_match(args[2:]):
-                return
+    def _click_main(self):
+        from .util import main as click_main
 
-    from .util import main as click_main
+        return click_main
 
-    click_main()
+    def __call__(self, *args, **kwargs):
+        if args or kwargs or "_GPTME_UTIL_COMPLETE" in os.environ:
+            return self._click_main()(*args, **kwargs)
+
+        if _parent_prog := os.environ.get("GPTME_PARENT_PROG"):
+            sys.argv[0] = _parent_prog
+
+        argv = sys.argv[1:]
+        if len(argv) >= 2:
+            if argv[0] == "hooks" and argv[1] == "run":
+                if _try_hooks_run(argv[2:]):
+                    return None
+            elif argv[0] == "memory" and argv[1] == "match":
+                from ._memory_match_cli import try_run_memory_match
+
+                if try_run_memory_match(argv[2:]):
+                    return None
+
+        return self._click_main()()
+
+    def main(self, *args, **kwargs):
+        return self._click_main().main(*args, **kwargs)
+
+    def __getattr__(self, name: str):
+        return getattr(self._click_main(), name)
+
+
+main = _FastUtilEntryPoint()

@@ -271,7 +271,27 @@ def _lesson_search_dirs(
     """Existing lesson dirs, resolved so differently spelled aliases collapse."""
     dirs: list[Path] = []
     if include_default:
-        dirs.extend(_default_lesson_dirs_light())
+        # Inside an active session (where gptme.config is already loaded), use
+        # LessonIndex._default_dirs() so session-scoped ContextVar workspaces
+        # and configured plugins are honored. In cold CLI runs (where
+        # gptme.config is not loaded), use the lightweight tomllib resolver to
+        # avoid importing ~200 modules.
+        if "gptme.config" in sys.modules:
+            from ..config import get_config, get_project_config
+            from ..lessons.index import LessonIndex
+            from ..util.workspace import current_workspace
+
+            config = get_config()
+            loaded_here = config.project is None
+            if loaded_here:
+                config.project = get_project_config(current_workspace(), quiet=True)
+            try:
+                dirs.extend(LessonIndex._default_dirs())
+            finally:
+                if loaded_here:
+                    config.project = None
+        else:
+            dirs.extend(_default_lesson_dirs_light())
     dirs.extend(Path(d).expanduser() for d in lesson_dirs)
     return [d for d in dict.fromkeys(d.resolve() for d in dirs) if d.is_dir()]
 
