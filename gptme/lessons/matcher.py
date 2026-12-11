@@ -126,6 +126,10 @@ class LessonMatcher:
         """
         results = []
         message_lower = context.message.lower()
+        msg_is_ascii = message_lower.isascii()
+        tools_lower = (
+            {t.lower() for t in context.tools_used} if context.tools_used else None
+        )
         # Track seen lesson paths for deduplication (handles symlinks and duplicate dirs)
         seen_paths: set[str] = set()
         realpath = _RealpathResolver()
@@ -143,25 +147,33 @@ class LessonMatcher:
 
             score = 0.0
             matched_by = []
+            meta = lesson.metadata
 
             # Keyword matching (lesson format) - supports wildcards (*)
-            for keyword in lesson.metadata.keywords:
-                if _match_keyword(keyword, message_lower):
+            for keyword in meta.keywords:
+                if not keyword:
+                    continue
+                kw_norm = keyword.strip().lower()
+                if not kw_norm or kw_norm == "*":
+                    continue
+                if msg_is_ascii and "*" not in kw_norm and kw_norm.isascii():
+                    if kw_norm in message_lower:
+                        score += 1.0
+                        matched_by.append(f"keyword:{keyword}")
+                elif _match_keyword(keyword, message_lower):
                     score += 1.0
                     matched_by.append(f"keyword:{keyword}")
 
             # Pattern matching (full regex)
-            for pattern in lesson.metadata.patterns:
+            for pattern in meta.patterns:
                 if _match_pattern(pattern, message_lower):
                     score += 1.0
                     matched_by.append(f"pattern:{pattern[:30]}...")
 
             # Skill name matching (Anthropic format), on word boundaries
-            if lesson.metadata.name and _skill_name_pattern(
-                lesson.metadata.name
-            ).search(message_lower):
+            if meta.name and _skill_name_pattern(meta.name).search(message_lower):
                 score += 1.5  # Slightly higher weight for name matches
-                matched_by.append(f"skill:{lesson.metadata.name}")
+                matched_by.append(f"skill:{meta.name}")
 
             # NOTE: Description-based word matching has been removed.
             # It caused 100% trigger rates for skills with common words
@@ -170,9 +182,8 @@ class LessonMatcher:
             # See: https://github.com/gptme/gptme-contrib/issues/139
 
             # Tool matching (case-insensitive for consistency with keywords)
-            if context.tools_used and lesson.metadata.tools:
-                tools_lower = {t.lower() for t in context.tools_used}
-                for tool in lesson.metadata.tools:
+            if tools_lower and meta.tools:
+                for tool in meta.tools:
                     if tool.lower() in tools_lower:
                         score += 2.0  # Higher weight for tool matches
                         matched_by.append(f"tool:{tool}")
