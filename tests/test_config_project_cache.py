@@ -55,3 +55,40 @@ def test_unchanged_config_is_served_from_cache(tmp_path: Path):
     get_project_config(tmp_path, quiet=True)
     info = _get_project_config_cached.cache_info()
     assert (info.hits, info.misses) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    "name", ["gptme.toml", ".github/gptme.toml", "gptme.local.toml"]
+)
+def test_rewrite_after_read_does_not_poison_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    target = tmp_path / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if name == "gptme.local.toml":
+        (tmp_path / "gptme.toml").write_text('files = ["base.md"]\n')
+    original = 'files = ["old.md"]\n'
+    target.write_text(original)
+    read_bytes = Path.read_bytes
+    rewritten = False
+
+    def read_then_rewrite(path: Path) -> bytes:
+        nonlocal rewritten
+        data = read_bytes(path)
+        if path == target and not rewritten:
+            rewritten = True
+            target.write_text('files = ["new.md"]\n')
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", read_then_rewrite)
+    first = get_project_config(tmp_path, quiet=True)
+    assert rewritten
+    assert first is not None and first.files == ["old.md"]
+
+    second = get_project_config(tmp_path, quiet=True)
+    assert second is not None and second.files == ["new.md"]
+
+    target.write_text(original)
+    reverted = get_project_config(tmp_path, quiet=True)
+    assert reverted is not None and reverted.files == ["old.md"]
+    assert _get_project_config_cached.cache_info().hits == 1
