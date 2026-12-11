@@ -1382,6 +1382,7 @@ def test_interrupt_retires_explicit_reply_removed_by_truncation(client):
     saved = LogManager.load(conversation_id, lock=False)
     assert saved.log.messages[-1].content == "keep this"
     assert not any(m.call_id for m in saved.log.messages)
+    assert session.shell_wake_stopped
     with patch("gptme.server.session_step.threading.Thread") as thread:
         assert _start_step_thread(
             conversation_id,
@@ -1391,6 +1392,7 @@ def test_interrupt_retires_explicit_reply_removed_by_truncation(client):
             new_user_turn=True,
         )
     thread.assert_called_once()
+    assert not session.shell_wake_stopped
 
 
 def test_idle_stop_holds_shell_wakes(client):
@@ -1416,3 +1418,26 @@ def test_idle_stop_holds_shell_wakes(client):
         assert session.interrupted is False
     finally:
         SessionManager.remove_session(other.id)
+
+
+@pytest.mark.parametrize("dispatched", [True, False])
+def test_step_releases_shell_hold_only_when_dispatched(client, dispatched):
+    """A failed /step leaves the user's stop in place (#5617)."""
+    conversation_id = f"stop-step-{uuid.uuid4().hex[:8]}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "Test"}
+    )
+    assert response.status_code == 200
+    session = SessionManager.get_session(response.json["session_id"])
+    assert session is not None
+    session.shell_wake_stopped = True
+    with patch(
+        "gptme.server.api_v2_sessions._start_step_thread",
+        side_effect=None if dispatched else RuntimeError("dispatch"),
+    ):
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/step",
+            json={"session_id": session.id, "model": "openai/gpt-4o"},
+        )
+    assert (response.status_code == 200) is dispatched
+    assert session.shell_wake_stopped is not dispatched

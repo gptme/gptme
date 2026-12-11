@@ -181,6 +181,22 @@ def test_interrupted_watch_wake_restarts_conversation_today(
         SessionManager.remove_session(session.id)
 
 
+@pytest.mark.parametrize("kind", ["peer", "watch"])
+def test_wake_after_idle_stop_releases_shell_hold(
+    kind, logs_dir, armed, monkeypatch
+) -> None:
+    """A resumed conversation must hear from the jobs its new turn starts."""
+    cid = f"matrix-idle-stop-release-{kind}"
+    wake = _make_waker(kind, monkeypatch, logs_dir, cid)
+    session = SessionManager.create_session(cid)
+    session.shell_wake_stopped = True
+    try:
+        assert wake() is True
+        assert session.shell_wake_stopped is False
+    finally:
+        SessionManager.remove_session(session.id)
+
+
 def _run_job(
     cid: str, session_id: str | None = None, *, branch: str = "main"
 ) -> "BackgroundJob":

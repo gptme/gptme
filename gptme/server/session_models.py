@@ -181,9 +181,9 @@ class ConversationSession(BaseSession):
     # user-authorized generation chain is successfully dispatched. Tells tool
     # workers not to continue the agent loop after their current tool completes.
     interrupted: bool = False
-    # Set by every user stop, idle or not, and cleared only by an explicit
-    # resume (step, rerun, tool confirm). Unlike ``interrupted``, step start
-    # does not reset it, so a stop on an idle session still blocks a later
+    # Set by every user stop, idle or not, and cleared when a new turn is
+    # reserved (step, rerun, tool confirm, A2A, watch or peer wake). Unlike
+    # ``interrupted``, step start does not reset it, so a stop on an idle session still blocks a later
     # background-shell completion from waking the conversation (#5617).
     shell_wake_stopped: bool = False
     last_error: str | None = None
@@ -886,6 +886,9 @@ class SessionManager:
                 session.generating_branch = branch
                 session.generating_since = datetime.now(tz=timezone.utc)
                 session.interrupted = False
+                # A watch wake restarts the conversation, so jobs launched by
+                # the resumed turn must be able to wake it again.
+                session.shell_wake_stopped = False
         return cls._dispatch_reserved_step(
             conversation_id,
             session,
@@ -1039,6 +1042,7 @@ class SessionManager:
                     session.generating = True
                     session.generating_branch = branch
                     session.generating_since = datetime.now(tz=timezone.utc)
+                    session.shell_wake_stopped = False
                     if session.writer_manager is None:
                         session.writer_manager = manager
                         session._writer_closing = False
