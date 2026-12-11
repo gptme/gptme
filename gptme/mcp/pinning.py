@@ -475,7 +475,13 @@ def _reason(command: str, args: Sequence[str], depth: int = 0) -> str | None:
             # where a later -c or the script is: don't guess.
             return _WRAPPED if _mentions_launcher(" ".join(args)) else None
         if any("c" in o for o in opts):
-            return _script_reason(args[i], depth) if i < len(args) else None
+            if i >= len(args):
+                return None
+            reason = _script_reason(args[i], depth)
+            if reason is None and _mentions_launcher(" ".join(args[i + 1 :])):
+                # Positional args reach the script as "$@" and can name the launcher.
+                return _WRAPPED
+            return reason
     if cmd == "env":
         return _env_reason(args, depth)
     if cmd == "deno":

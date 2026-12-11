@@ -301,6 +301,8 @@ def test_npm_alias_checks_registry_target(spec, warning):
         (S("cmd.exe", "/d", "/c", "npx", "-y", "pkg"), True),
         (S("cmd.exe", "/d", "/s", "/c", "npx", "-y", "pkg@1.2.3"), False),
         (S("cmd", "/d", "npx"), True),
+        (S("sh", "-c", 'exec "$@"', "--", "npx", "-y", "pkg"), True),
+        (S("sh", "-c", 'exec "$@"', "--", "python", "server.py"), False),
         (S("sh", "-c", "cd /srv && ./server"), False),
         # env
         (S("env", "X=1", "uvx", "pkg"), True),
