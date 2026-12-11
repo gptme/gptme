@@ -178,7 +178,10 @@ def _parse_preview(last_msg_line: bytes) -> tuple[str | None, str | None]:
 _TAIL_BYTES = 8192
 
 
-@functools.lru_cache(maxsize=256)
+# A listing scans every large log in order: if the cache cannot hold the working
+# set, each pass evicts entries before reusing them. Keep room for thousands of
+# conversations while bounding memory (only file keys and integer counts).
+@functools.lru_cache(maxsize=8192)
 def _count_messages(path: str, mtime_ns: int, size: int, inode: int) -> int:
     """Count non-empty lines in a conversation JSONL file.
 

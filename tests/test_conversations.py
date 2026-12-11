@@ -652,3 +652,31 @@ def test_count_messages_cache_sees_same_tick_writes(tmp_path):
     os.utime(tmp, ns=(ts, ts))
     os.replace(tmp, conv)
     assert count() == 3
+
+
+def test_count_messages_cache_survives_large_listing(logs_dir: Path) -> None:
+    """Repeated scans of more than 256 large logs must not recount every file."""
+    messages: list[dict[str, object]] = [
+        {
+            "role": "user",
+            "content": "x" * 600,
+            "timestamp": "2026-01-01T00:00:00Z",
+        }
+    ] * 20
+    count = 300
+    for i in range(count):
+        conv_dir = _make_conversation(logs_dir, f"conv-{i:04d}", messages)
+        assert (conv_dir / "conversation.jsonl").stat().st_size > 8192
+
+    conversations_mod._count_messages.cache_clear()
+    try:
+        first = [meta.messages for meta in get_conversations(detail=False)]
+        after_first = conversations_mod._count_messages.cache_info()
+        second = [meta.messages for meta in get_conversations(detail=False)]
+        after_second = conversations_mod._count_messages.cache_info()
+        assert first == second == [20] * count
+        assert after_first.misses == count
+        assert after_second.misses == count, "second listing recounted unchanged logs"
+        assert after_second.hits == count
+    finally:
+        conversations_mod._count_messages.cache_clear()
