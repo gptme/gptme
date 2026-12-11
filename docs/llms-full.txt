@@ -22259,7 +22259,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 334,619 source lines · 485,331 test lines · generated 2026-12-11T20:05:26+00:00
+Profile: **monorepo** · 334,619 source lines · 485,349 test lines · generated 2026-12-11T20:48:10+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22279,9 +22279,9 @@ Counts exclude prose and configuration files.
 | 2,437 | `gptme/acp/agent.py` | Core | 12 |
 | 2,434 | `gptme/cli/doctor.py` | Core | 15 |
 | 2,356 | `gptme/logmanager/manager.py` | Core | 31 |
-| 2,279 | `gptme/cli/util.py` | Core | 19 |
+| 2,279 | `gptme/cli/util.py` | Core | 20 |
 | 2,256 | `gptme/llm/llm_anthropic.py` | LLM | 29 |
-| 2,254 | `gptme/tools/subagent/execution.py` | Tools | 31 |
+| 2,254 | `gptme/tools/subagent/execution.py` | Tools | 30 |
 
 # Over threshold
 
@@ -22302,11 +22302,11 @@ Counts exclude prose and configuration files.
 | 13328 | 2,356 | 31 | `gptme/logmanager/manager.py` |
 | 13268 | 2,602 | 25 | `gptme/tools/shell_background.py` |
 | 12780 | 1,949 | 42 | `gptme/server/api_v2_sessions.py` |
-| 12751 | 2,254 | 31 | `gptme/tools/subagent/execution.py` |
+| 12550 | 2,254 | 30 | `gptme/tools/subagent/execution.py` |
 | 12357 | 2,256 | 29 | `gptme/llm/llm_anthropic.py` |
 | 11612 | 1,909 | 36 | `gptme/chat.py` |
 | 10587 | 1,933 | 29 | `gptme/tools/mcp_adapter.py` |
-| 10440 | 1,906 | 29 | `gptme/cli/main.py` |
+| 10444 | 2,279 | 20 | `gptme/cli/util.py` |
 
 # By group
 
@@ -22323,7 +22323,7 @@ Counts exclude prose and configuration files.
 | site | 3,238 | 130 | 4% | 2026-12-01 |
 | docs | 475 | 0 | 0% | 2026-12-11 |
 | .github | 88 | 0 | 0% | 2026-12-11 |
-| Tests | 0 | 419,227 | 100% | 2026-12-11 |
+| Tests | 0 | 419,245 | 100% | 2026-12-11 |
 
 # Trend (weekly git samples)
 
@@ -22336,7 +22336,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | 71b678e89d | 334,619 | 485,331 | `gptme/tui/app.py` (5,925) |
+| 2026-W50 | c23c1c1a35 | 334,619 | 485,349 | `gptme/tui/app.py` (5,925) |
 
 
    :parser: myst_parser.parsers.docutils_
