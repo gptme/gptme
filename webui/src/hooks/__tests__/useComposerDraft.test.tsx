@@ -801,6 +801,39 @@ describe('delivered composer drafts', () => {
     dual.unmount();
   });
 
+  it('clears unedited detached siblings when a loaded pane edits and delivers', () => {
+    const key = 'detached-sibling-edit-deliver';
+    const revisionKey = `gptme:draft-rev:${key}`;
+    const sender = renderHook(() => useComposerDraft(key));
+    act(() => sender.result.current[1]('hello'));
+    const oldRevision = localStorage.getItem(revisionKey);
+    localStorage.setItem(revisionKey, 'other-tab-write');
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: revisionKey,
+          oldValue: oldRevision,
+          newValue: 'other-tab-write',
+          storageArea: localStorage,
+        })
+      );
+    });
+    sender.unmount();
+
+    const panes = renderHook(() => ({
+      editor: useComposerDraft(key),
+      sibling: useComposerDraft(key),
+    }));
+    act(() => panes.result.current.editor[1]('foo'));
+
+    act(() => expect(panes.result.current.editor[2]('foo')).toBe(true));
+
+    expect(panes.result.current.editor[0]).toBe('');
+    expect(panes.result.current.sibling[0]).toBe('');
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(localStorage.getItem(revisionKey)).toBeNull();
+  });
+
   it('reuses the storage revision when remounting an unchanged draft', () => {
     const key = 'remount-reuse-revision';
     const revisionKey = `gptme:draft-rev:${key}`;

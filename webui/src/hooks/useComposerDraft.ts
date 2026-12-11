@@ -44,12 +44,22 @@ const writtenRevisions = new Map<string, string>();
 // or adopt the foreign one), so a delayed event looks stale and delivery
 // deletes the other tab's independent draft. Sticky until this window edits.
 const detachedKeys = new Set<string>();
+// Sibling mounts on a detached key must still share one identity so an
+// unedited pane is superseded on delivery. This is not storedIdentities:
+// caching there would restore provenance and let clearSubmitted delete
+// another tab's independent draft.
+const detachedIdentities = new Map<string, DraftRevision>();
 
 function forgetStoredDraft(key: string) {
   storedTexts.delete(key);
   storedIdentities.delete(key);
   storedRevisions.delete(key);
   writtenRevisions.delete(key);
+}
+
+function forgetDetachedDraft(key: string) {
+  detachedKeys.delete(key);
+  detachedIdentities.delete(key);
 }
 
 function detachStoredDraft(key: string) {
@@ -63,7 +73,7 @@ function removeStoredDraft(key: string) {
   localStorage.removeItem(key);
   localStorage.removeItem(storageRevisionKey(key));
   forgetStoredDraft(key);
-  detachedKeys.delete(key);
+  forgetDetachedDraft(key);
 }
 
 function isStaleStorageEvent(key: string): boolean {
@@ -88,6 +98,7 @@ function observeStorage() {
       storedRevisions.clear();
       writtenRevisions.clear();
       detachedKeys.clear();
+      detachedIdentities.clear();
     } else {
       // Rewriting identical text fires no draft-key event, only the sidecar's,
       // so a sidecar event must detach the draft it belongs to as well.
@@ -131,13 +142,17 @@ function loadDraft(storageKey: string | null, memoryIdentity: string): DraftStat
   const text = readDraft(storageKey);
   if (storageKey !== null && detachedKeys.has(storageKey)) {
     // Another tab owns storage. Show the text, but do not cache it as ours.
+    // Sibling mounts in this window still share one identity so delivery
+    // supersedes unedited copies without restoring storedIdentities.
+    const identity = detachedIdentities.get(storageKey) || { parent: null };
+    detachedIdentities.set(storageKey, identity);
     return {
       key: storageKey,
       owner: storageKey,
       memoryIdentity,
       text,
       revision: 0,
-      identity: { parent: null },
+      identity,
     };
   }
   const known = storageKey !== null && storedTexts.get(storageKey) === text;
@@ -293,7 +308,7 @@ export function useComposerDraft(
         storedRevisions.set(key, sibling.revision);
         storedTexts.set(key, sibling.text);
         storedIdentities.set(key, sibling.identity);
-        detachedKeys.delete(key);
+        forgetDetachedDraft(key);
 
         const savedRevision = (revisions.get(key) ?? 0) + 1;
         revisions.set(key, savedRevision);
@@ -322,7 +337,7 @@ export function useComposerDraft(
       localRevisions.current.set(revisionKey, (localRevisions.current.get(revisionKey) ?? 0) + 1);
       const editRevision = revisionKey ? (revisions.get(revisionKey) ?? 0) + 1 : 0;
       if (revisionKey) {
-        detachedKeys.delete(revisionKey);
+        forgetDetachedDraft(revisionKey);
         const previousRevision = editRevision - 1;
         revisions.set(revisionKey, editRevision);
         if (
