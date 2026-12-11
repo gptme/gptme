@@ -33,7 +33,12 @@ function describeProviderSource(providerSource?: UserSettingsProviderSource): st
 export function ServerApiKeySettings() {
   const { api } = useApi();
   const { models, recommendedModels, isLoading: modelsLoading, error: modelsError } = useModels();
-  const { settings, refetch: refetchSettings } = useUserSettings();
+  const {
+    settings,
+    isLoading: settingsLoading,
+    error: settingsError,
+    refetch: refetchSettings,
+  } = useUserSettings();
   const [provider, setProvider] = useState<ApiKeyProvider>('anthropic');
   const [selectedModel, setSelectedModel] = useState('');
   const [apiKey, setApiKey] = useState('');
@@ -108,6 +113,27 @@ export function ServerApiKeySettings() {
       setIsSaving(false);
     }
   };
+
+  // Until settings identify the server, don't offer a form that may not apply.
+  if (!settings) {
+    return (
+      <div className="space-y-2 rounded-lg border p-4">
+        <h4 className="text-sm font-medium">Provider API key</h4>
+        <p className="text-sm text-muted-foreground">
+          {settingsLoading
+            ? 'Loading provider settings…'
+            : settingsError
+              ? 'Could not load provider settings. Retry before configuring a key.'
+              : 'Provider settings are unavailable on this server.'}
+        </p>
+        {!settingsLoading && (
+          <Button type="button" variant="outline" onClick={refetchSettings}>
+            Retry
+          </Button>
+        )}
+      </div>
+    );
+  }
 
   // Managed instances route model calls through the platform's LLM proxy. A key
   // saved here lands in the ephemeral config.local.toml and is gone on the next
