@@ -1,0 +1,429 @@
+"""Persistent mtime-invalidated SQLite metadata index and fast search prefilter.
+
+Accelerates conversation listing and content search over large log directories
+(10,000+ conversations) while staying 100% consistent with on-disk files:
+
+- Metadata entries are validated by ``(conv_mtime_ns, conv_size, config_mtime_ns,
+  meta_mtime_ns, branches_mtime_ns, agent_mtime_ns, detail)``.
+- Content search prefilters raw JSONL bytes (single-threaded for the newest
+  conversations so common queries pay zero thread-pool overhead, then bounded
+  parallel batches for deep/rare scans) before loading ``LogManager`` objects.
+- Fails open on any SQLite/filesystem error (corrupt, read-only, locked DB).
+- Disabled with ``GPTME_CONVERSATIONS_INDEX=0``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sqlite3
+import stat
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from ..lessons import _trusted_cache_base as _trusted_cache_base
+
+if TYPE_CHECKING:
+    from .conversations import ConversationMeta
+
+logger = logging.getLogger(__name__)
+
+_INDEX_SCHEMA_VERSION = 2
+_RAW_PREFILTER_FORBIDDEN = frozenset({"\\", '"', "\n", "\r", "\t"})
+_SYNC_SEARCH_HEAD = 32
+_PARALLEL_SEARCH_BATCH = 128
+
+
+def _index_db_path() -> Path | None:
+    if os.environ.get("GPTME_CONVERSATIONS_INDEX", "1").lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None
+    return Path(_trusted_cache_base) / "gptme" / "conversations-index.sqlite"
+
+
+def _stat_mtime_ns(path: Path) -> int:
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _open_db() -> sqlite3.Connection | None:
+    """Open the per-user SQLite index, enforcing private ownership/permissions."""
+    db_path = _index_db_path()
+    if db_path is None:
+        return None
+    try:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        if db_path.exists():
+            st = os.stat(db_path)
+            if os.name == "posix" and (
+                st.st_uid != os.getuid() or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+            ):
+                logger.debug(
+                    "Ignoring conversations index not private to this user: %s", db_path
+                )
+                return None
+        else:
+            # Create with 0o600 before SQLite opens it so other users cannot read it.
+            fd = os.open(db_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(fd)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        logger.debug("Could not prepare conversations index %s: %s", db_path, exc)
+        return None
+
+    try:
+        conn = sqlite3.connect(str(db_path), timeout=2.0)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout=2000")
+        _ensure_schema(conn)
+        return conn
+    except sqlite3.Error as exc:
+        logger.debug("Could not open conversations index %s: %s", db_path, exc)
+        return None
+
+
+def _ensure_schema(conn: sqlite3.Connection) -> None:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version != _INDEX_SCHEMA_VERSION:
+        conn.executescript(
+            """
+            DROP TABLE IF EXISTS conv_meta;
+            DROP TABLE IF EXISTS conv_fts_state;
+            DROP TABLE IF EXISTS conv_fts;
+            CREATE TABLE conv_meta (
+                logs_dir TEXT NOT NULL,
+                conv_id TEXT NOT NULL,
+                detail INTEGER NOT NULL,
+                conv_mtime_ns INTEGER NOT NULL,
+                conv_size INTEGER NOT NULL,
+                config_mtime_ns INTEGER NOT NULL,
+                meta_mtime_ns INTEGER NOT NULL,
+                branches_mtime_ns INTEGER NOT NULL,
+                agent_path TEXT,
+                agent_mtime_ns INTEGER NOT NULL,
+                payload TEXT NOT NULL,
+                PRIMARY KEY (logs_dir, conv_id, detail)
+            );
+            """
+        )
+        conn.execute(f"PRAGMA user_version = {_INDEX_SCHEMA_VERSION}")
+        conn.commit()
+
+
+def _meta_to_json(meta: ConversationMeta) -> str:
+    return json.dumps(
+        {
+            "id": meta.id,
+            "name": meta.name,
+            "path": meta.path,
+            "created": meta.created,
+            "modified": meta.modified,
+            "messages": meta.messages,
+            "branches": meta.branches,
+            "workspace": meta.workspace,
+            "agent_name": meta.agent_name,
+            "agent_path": meta.agent_path,
+            "agent_avatar": meta.agent_avatar,
+            "agent_urls": meta.agent_urls,
+            "model": meta.model,
+            "total_cost": meta.total_cost,
+            "total_input_tokens": meta.total_input_tokens,
+            "total_output_tokens": meta.total_output_tokens,
+            "total_cache_read_tokens": meta.total_cache_read_tokens,
+            "models_usage": meta.models_usage,
+            "last_message_role": meta.last_message_role,
+            "last_message_preview": meta.last_message_preview,
+            "starred": meta.starred,
+            "description": meta.description,
+            "tags": list(meta.tags),
+            "pinned_order": meta.pinned_order,
+        },
+        separators=(",", ":"),
+    )
+
+
+def _meta_from_json(payload: str) -> ConversationMeta:
+    from .conversations import ConversationMeta
+
+    data = json.loads(payload)
+    return ConversationMeta(**data)
+
+
+def meta_signature_for_dir(
+    conv_dir: Path, conv_stat: os.stat_result, *, detail: bool
+) -> tuple[int, int, int, int, int]:
+    """Return ``(conv_mtime_ns, conv_size, config_mtime_ns, meta_mtime_ns, branches_mtime_ns)``."""
+    return (
+        conv_stat.st_mtime_ns,
+        conv_stat.st_size,
+        _stat_mtime_ns(conv_dir / "config.toml"),
+        _stat_mtime_ns(conv_dir / "metadata.toml"),
+        _stat_mtime_ns(conv_dir / "branches") if detail else 0,
+    )
+
+
+def get_cached_metas(
+    logs_dir: Path,
+    items: list[tuple[Path, os.stat_result]],
+    *,
+    detail: bool,
+) -> dict[str, ConversationMeta]:
+    """Batch-fetch valid cached ConversationMeta rows for ``items``."""
+    if not items:
+        return {}
+    conn = _open_db()
+    if conn is None:
+        return {}
+    logs_key = str(logs_dir.resolve())
+    detail_int = 1 if detail else 0
+    ids = [conv_fn.parent.name for conv_fn, _ in items]
+    hits: dict[str, ConversationMeta] = {}
+    try:
+        # Query in chunks to stay well under SQLite's parameter limit (999).
+        rows_by_id: dict[str, tuple[Any, ...]] = {}
+        chunk_size = 500
+        for i in range(0, len(ids), chunk_size):
+            chunk = ids[i : i + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = conn.execute(
+                f"SELECT conv_id, conv_mtime_ns, conv_size, config_mtime_ns, "
+                f"meta_mtime_ns, branches_mtime_ns, agent_path, agent_mtime_ns, payload "
+                f"FROM conv_meta WHERE logs_dir = ? AND detail = ? "
+                f"AND conv_id IN ({placeholders})",
+                [logs_key, detail_int, *chunk],
+            )
+            for row in cur:
+                rows_by_id[row[0]] = row
+
+        for conv_fn, conv_stat in items:
+            conv_id = conv_fn.parent.name
+            row = rows_by_id.get(conv_id)
+            if row is None:
+                continue
+            (
+                _,
+                c_mtime,
+                c_size,
+                cfg_mtime,
+                m_mtime,
+                br_mtime,
+                agent_path,
+                ag_mtime,
+                payload,
+            ) = row
+            if conv_stat.st_mtime_ns != c_mtime or conv_stat.st_size != c_size:
+                continue
+            conv_dir = conv_fn.parent
+            if _stat_mtime_ns(conv_dir / "config.toml") != cfg_mtime:
+                continue
+            if _stat_mtime_ns(conv_dir / "metadata.toml") != m_mtime:
+                continue
+            if detail and _stat_mtime_ns(conv_dir / "branches") != br_mtime:
+                continue
+            if agent_path:
+                if _stat_mtime_ns(Path(agent_path) / "gptme.toml") != ag_mtime:
+                    continue
+            try:
+                hits[conv_id] = _meta_from_json(payload)
+            except Exception:
+                continue
+    except sqlite3.Error as exc:
+        logger.debug("Conversations meta cache read failed: %s", exc)
+    finally:
+        conn.close()
+    return hits
+
+
+def put_cached_metas(
+    logs_dir: Path,
+    records: list[tuple[Path, os.stat_result, ConversationMeta]],
+    *,
+    detail: bool,
+) -> None:
+    """Batch-upsert ConversationMeta entries in one transaction."""
+    if not records:
+        return
+    conn = _open_db()
+    if conn is None:
+        return
+    logs_key = str(logs_dir.resolve())
+    detail_int = 1 if detail else 0
+    rows = []
+    for conv_fn, conv_stat, meta in records:
+        conv_dir = conv_fn.parent
+        sig = meta_signature_for_dir(conv_dir, conv_stat, detail=detail)
+        ag_mtime = (
+            _stat_mtime_ns(Path(meta.agent_path) / "gptme.toml")
+            if meta.agent_path
+            else 0
+        )
+        rows.append(
+            (
+                logs_key,
+                meta.id,
+                detail_int,
+                sig[0],
+                sig[1],
+                sig[2],
+                sig[3],
+                sig[4],
+                meta.agent_path,
+                ag_mtime,
+                _meta_to_json(meta),
+            )
+        )
+    try:
+        conn.executemany(
+            "INSERT OR REPLACE INTO conv_meta "
+            "(logs_dir, conv_id, detail, conv_mtime_ns, conv_size, config_mtime_ns, "
+            "meta_mtime_ns, branches_mtime_ns, agent_path, agent_mtime_ns, payload) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        conn.commit()
+    except sqlite3.Error as exc:
+        logger.debug("Conversations meta cache write failed: %s", exc)
+    finally:
+        conn.close()
+
+
+def can_use_raw_bytes_prefilter(query: str) -> bool:
+    """True if ``query`` can be safely prefiltered directly on raw JSONL UTF-8 bytes.
+
+    JSON strings preserve printable ASCII characters verbatim except ``\\`` and
+    ``"`` (and control characters like newlines/tabs). Any other plain ASCII
+    query must appear verbatim (case-insensitively) in the raw JSONL bytes if it
+    appears in any decoded ``content`` field.
+    """
+    if not query or not query.isascii():
+        return False
+    return not any(ch in _RAW_PREFILTER_FORBIDDEN or ord(ch) < 32 for ch in query)
+
+
+def _extract_searchable_text_from_bytes(raw: bytes) -> str:
+    """Extract concatenated message ``content`` strings from raw JSONL bytes."""
+    parts: list[str] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            continue
+        if isinstance(obj, dict):
+            content = obj.get("content")
+            if isinstance(content, str) and content:
+                parts.append(content)
+    return "\n".join(parts)
+
+
+def _file_matches_query(
+    conv_fn: Path,
+    *,
+    use_raw_prefilter: bool,
+    needle_bytes: bytes,
+    query_lower: str,
+) -> bool:
+    """Return True if ``conv_fn`` may contain ``query`` (no false negatives)."""
+    try:
+        raw = conv_fn.read_bytes()
+    except OSError:
+        return False
+    if use_raw_prefilter:
+        return needle_bytes in raw.lower()
+    return query_lower in _extract_searchable_text_from_bytes(raw).lower()
+
+
+def iter_search_candidates(
+    query: str,
+    scanned: list[tuple[Path, os.stat_result]],
+    *,
+    logs_dir: Path,
+    deadline: float | None = None,
+    progress: dict[str, int | bool] | None = None,
+):
+    """Yield ``(conv_fn, conv_stat)`` candidates matching ``query`` in newest-first order.
+
+    Prefilters raw JSONL bytes before callers instantiate full ``LogManager``
+    objects:
+    - The newest ``_SYNC_SEARCH_HEAD`` conversations are checked synchronously so
+      common queries exit early with zero thread-pool overhead.
+    - Deeper scans use bounded parallel batches via ``ThreadPoolExecutor`` so
+      rare/full-corpus queries saturate disk/CPU while preserving newest-first
+      ordering and accurate ``deadline`` checks.
+    """
+    use_raw_prefilter = can_use_raw_bytes_prefilter(query)
+    needle_bytes = query.lower().encode("ascii") if use_raw_prefilter else b""
+    query_lower = query.lower()
+
+    examined = 0
+    try:
+        head_end = min(len(scanned), _SYNC_SEARCH_HEAD)
+        for idx in range(head_end):
+            if deadline is not None and examined and time.monotonic() >= deadline:
+                if progress is not None:
+                    progress["timed_out"] = True
+                return
+            conv_fn, st = scanned[idx]
+            examined += 1
+            if _file_matches_query(
+                conv_fn,
+                use_raw_prefilter=use_raw_prefilter,
+                needle_bytes=needle_bytes,
+                query_lower=query_lower,
+            ):
+                yield conv_fn, st
+
+        if head_end >= len(scanned):
+            return
+
+        workers = min(8, os.cpu_count() or 4)
+
+        def _check(item: tuple[Path, os.stat_result]) -> bool:
+            return _file_matches_query(
+                item[0],
+                use_raw_prefilter=use_raw_prefilter,
+                needle_bytes=needle_bytes,
+                query_lower=query_lower,
+            )
+
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            for start in range(head_end, len(scanned), _PARALLEL_SEARCH_BATCH):
+                if deadline is not None and time.monotonic() >= deadline:
+                    if progress is not None:
+                        progress["timed_out"] = True
+                    return
+                batch = scanned[start : start + _PARALLEL_SEARCH_BATCH]
+                matches = list(executor.map(_check, batch))
+                for (conv_fn, st), is_match in zip(batch, matches, strict=True):
+                    examined += 1
+                    if is_match:
+                        yield conv_fn, st
+    finally:
+        if progress is not None:
+            progress["scanned"] = examined
+
+
+def clear_conversations_index() -> None:
+    """Remove the persisted SQLite conversations index (useful for tests)."""
+    db_path = _index_db_path()
+    if db_path is None:
+        return
+    for suffix in ("", "-wal", "-shm"):
+        p = Path(f"{db_path}{suffix}")
+        try:
+            p.unlink()
+        except OSError:
+            pass

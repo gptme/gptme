@@ -680,3 +680,150 @@ def test_count_messages_cache_survives_large_listing(logs_dir: Path) -> None:
         assert after_second.hits == count
     finally:
         conversations_mod._count_messages.cache_clear()
+
+
+def test_conv_index_caches_and_invalidates_on_mutations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SQLite metadata index hits on unchanged files and invalidates on edits."""
+    import os
+
+    from gptme.logmanager import conv_index
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    cache_dir = tmp_path / "cache"
+    monkeypatch.setattr("gptme.logmanager.conversations.get_logs_dir", lambda: logs_dir)
+    monkeypatch.setattr(conv_index, "_trusted_cache_base", str(cache_dir))
+
+    conv_dir = _make_conversation(
+        logs_dir,
+        "cached-conv",
+        [
+            {
+                "role": "user",
+                "content": "first message",
+                "timestamp": "2026-01-01T00:00:00Z",
+            }
+        ],
+    )
+
+    scans = 0
+    real_full_scan = conversations_mod._full_scan
+
+    def counting_full_scan(conv_fn: Path):
+        nonlocal scans
+        scans += 1
+        return real_full_scan(conv_fn)
+
+    monkeypatch.setattr(conversations_mod, "_full_scan", counting_full_scan)
+
+    # Cold call populates the SQLite metadata cache.
+    first = list_conversations(10, detail=True)
+    assert len(first) == 1
+    assert first[0].messages == 1
+    assert scans == 1
+
+    # Warm call hits SQLite cache without re-scanning conversation.jsonl.
+    second = list_conversations(10, detail=True)
+    assert len(second) == 1
+    assert second[0].messages == 1
+    assert scans == 1
+
+    # Mutating conversation.jsonl invalidates cache.
+    jsonl = conv_dir / "conversation.jsonl"
+    with jsonl.open("a", encoding="utf-8") as f:
+        f.write(
+            json.dumps(
+                {
+                    "role": "assistant",
+                    "content": "second message",
+                    "timestamp": "2026-01-01T00:00:01Z",
+                }
+            )
+            + "\n"
+        )
+    st = jsonl.stat()
+    os.utime(jsonl, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    third = list_conversations(10, detail=True)
+    assert third[0].messages == 2
+    assert scans == 2
+
+    # Mutating config.toml invalidates cache (picks up new name).
+    cfg = conv_dir / "config.toml"
+    cfg.write_text('[chat]\nname = "Renamed Chat"\n', encoding="utf-8")
+    fourth = list_conversations(10, detail=True)
+    assert fourth[0].name == "Renamed Chat"
+    assert scans == 3
+
+    # Mutating metadata.toml invalidates cache (picks up starred flag).
+    meta_toml = conv_dir / "metadata.toml"
+    meta_toml.write_text("starred = true\n", encoding="utf-8")
+    fifth = list_conversations(10, detail=True)
+    assert fifth[0].starred is True
+    assert scans == 4
+
+    # Adding a branch file invalidates detail=True cache.
+    branches_dir = conv_dir / "branches"
+    branches_dir.mkdir()
+    (branches_dir / "alt.jsonl").write_text("{}\n", encoding="utf-8")
+    sixth = list_conversations(10, detail=True)
+    assert sixth[0].branches == 2
+    assert scans == 5
+
+    # GPTME_CONVERSATIONS_INDEX=0 disables cache cleanly.
+    monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "0")
+    seventh = list_conversations(10, detail=True)
+    assert seventh[0].branches == 2
+    assert scans == 6
+
+
+def test_fast_search_handles_parallel_batches_unicode_and_escapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fast prefilter handles >head batches, Unicode case-folding, and JSON escapes."""
+    import os
+
+    from gptme.logmanager import conv_index
+    from gptme.tools.chats import search_chats
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    cache_dir = tmp_path / "cache"
+    monkeypatch.setattr("gptme.logmanager.conversations.get_logs_dir", lambda: logs_dir)
+    monkeypatch.setattr(conv_index, "_trusted_cache_base", str(cache_dir))
+
+    base_ts = 1_700_000_000
+    # Create 45 conversations so the search crosses _SYNC_SEARCH_HEAD (32)
+    # into the parallel batch executor.
+    for i in range(45):
+        conv_id = f"2026-01-01-conv-{i:03d}"
+        if i == 2:
+            content = 'Needle with "quotes" and path C:\\temp\\file'
+        elif i == 5:
+            content = "FRÅGA om svensk text"
+        elif i == 40:
+            content = "Recent deep-token-alpha hit"
+        else:
+            content = f"Filler conversation {i}"
+        conv_dir = _make_conversation(
+            logs_dir,
+            conv_id,
+            [{"role": "user", "content": content, "timestamp": "2026-01-01T00:00:00Z"}],
+        )
+        os.utime(conv_dir / "conversation.jsonl", (base_ts + i, base_ts + i))
+
+    # 1. Plain ASCII query hitting an older conversation beyond head_end (32).
+    search_chats('with "quotes"', max_results=5)
+    out = capsys.readouterr().out
+    assert "2026-01-01-conv-002" in out
+
+    # 2. Non-ASCII Unicode case-insensitive query beyond head_end (32).
+    search_chats("fråga", max_results=5)
+    out = capsys.readouterr().out
+    assert "2026-01-01-conv-005" in out
+
+    # 3. Fast ASCII head hit.
+    search_chats("deep-token-alpha", max_results=5)
+    out = capsys.readouterr().out
+    assert "2026-01-01-conv-040" in out
