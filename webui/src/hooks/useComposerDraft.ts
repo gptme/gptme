@@ -239,7 +239,6 @@ export function useComposerDraft(
         // Stay detached across sibling effects, StrictMode re-runs, and remounts.
         forgetStoredDraft(draft.key);
       } else {
-        localStorage.setItem(draft.key, draft.text);
         // A remount re-persists the loaded text without advancing draft.revision.
         // Reuse the sidecar so another tab does not see a unique-id write and
         // treat this as an independent identical rewrite (which would drop
@@ -251,17 +250,20 @@ export function useComposerDraft(
         const existingRevision = readStorageRevision(draft.key);
         const writtenRevision = writtenRevisions.get(draft.key);
         const unchangedFromLoad = draft.revision === (storedRevisions.get(draft.key) ?? 0);
-        const loadOnlyPersist =
-          existingRevision !== null &&
-          unchangedFromLoad &&
-          (writtenRevision === undefined || writtenRevision === existingRevision);
-        if (
-          unchangedFromLoad &&
-          writtenRevision !== undefined &&
-          existingRevision !== writtenRevision
-        ) {
+        const storageTextChanged = readDraft(draft.key) !== draft.text;
+        const foreignSidecar =
+          writtenRevision !== undefined && existingRevision !== writtenRevision;
+        // Validate ownership before writing: another tab may have saved different
+        // text and a fresh sidecar after this pane loaded the draft but before
+        // this effect ran. Writing first would destroy that tab's unsent text.
+        if (unchangedFromLoad && (storageTextChanged || foreignSidecar)) {
           detachStoredDraft(draft.key);
         } else {
+          localStorage.setItem(draft.key, draft.text);
+          const loadOnlyPersist =
+            existingRevision !== null &&
+            unchangedFromLoad &&
+            (writtenRevision === undefined || writtenRevision === existingRevision);
           writtenRevisions.set(
             draft.key,
             loadOnlyPersist ? existingRevision : writeStorageRevision(draft.key)

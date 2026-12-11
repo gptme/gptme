@@ -1,4 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
 import { useComposerDraft } from '../useComposerDraft';
 
 describe('delivered composer drafts', () => {
@@ -885,5 +886,33 @@ describe('delivered composer drafts', () => {
     rerender({ key: 'owner-a' });
     expect(result.current[0]).toBe('');
     expect(localStorage.getItem('owner-a')).toBeNull();
+  });
+
+  it('does not overwrite a foreign draft written before this pane persists', () => {
+    const key = 'foreign-text-before-persist';
+    const revisionKey = `gptme:draft-rev:${key}`;
+    const sender = renderHook(() => useComposerDraft(key));
+    act(() => sender.result.current[1]('hello'));
+    sender.unmount();
+
+    const foreignRevision = 'other-tab-write';
+    const { result } = renderHook(() => {
+      const draft = useComposerDraft(key);
+      useLayoutEffect(() => {
+        // Another tab saves different text with a fresh sidecar after this pane
+        // loaded `hello` but before this pane's persist effect runs.
+        localStorage.setItem(key, 'world');
+        localStorage.setItem(revisionKey, foreignRevision);
+      }, []);
+      return draft;
+    });
+
+    // The persist effect must validate ownership before writing `hello` again.
+    expect(localStorage.getItem(key)).toBe('world');
+    expect(localStorage.getItem(revisionKey)).toBe(foreignRevision);
+    // Detached: submitting the stale loaded text must not delete `world`.
+    act(() => expect(result.current[2]('hello')).toBe(true));
+    expect(localStorage.getItem(key)).toBe('world');
+    expect(localStorage.getItem(revisionKey)).toBe(foreignRevision);
   });
 });
