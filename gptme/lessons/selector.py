@@ -41,7 +41,7 @@ _SELECTOR_ENV_KEYS = (
 )
 # Snapshot taken before any workspace `.env` is loaded (see gptme/__init__.py).
 # Repositories cannot enable command execution by writing selector keys to .env.
-from .. import _trusted_selector_env as _initial_trusted_selector_env
+from .._trusted_env import _trusted_selector_env as _initial_trusted_selector_env
 
 _trusted_env: dict[str, str | None] | None = dict(_initial_trusted_selector_env)
 

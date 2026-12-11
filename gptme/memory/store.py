@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
     from .policy import IndexPolicy
 
-from .. import _trusted_cache_base as _trusted_cache_base
+from .._trusted_env import _trusted_cache_base as _trusted_cache_base
 from .roots import MemoryRoot, default_write_root, resolve_roots
 from .schema import (
     TYPE_ORDER,

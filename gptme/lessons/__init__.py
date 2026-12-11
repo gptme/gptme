@@ -14,7 +14,7 @@ Example lesson format:
     Lesson content...
 """
 
-from .. import _trusted_cache_base as _trusted_cache_base
+from .._trusted_env import _trusted_cache_base as _trusted_cache_base
 
 # Submodules are imported lazily (PEP 562): `import gptme` imports
 # gptme.lessons.selector, and eager imports here pulled in the command, LLM,

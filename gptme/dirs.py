@@ -1,8 +1,60 @@
 import logging
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .util.git_cmd import GIT_CMD as GIT_CMD
 
 logger = logging.getLogger(__name__)
+
+
+def __getattr__(name: str) -> Any:
+    if name == "subprocess":
+        import subprocess as _subprocess
+
+        globals()["subprocess"] = _subprocess
+        return _subprocess
+    if name == "shutil":
+        import shutil as _shutil
+
+        globals()["shutil"] = _shutil
+        return _shutil
+    if name == "GIT_CMD":
+        from .util.git_cmd import GIT_CMD as _git_cmd
+
+        globals()["GIT_CMD"] = _git_cmd
+        return _git_cmd
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _get_subprocess() -> Any:
+    mod = globals().get("subprocess")
+    if mod is None:
+        return __getattr__("subprocess")
+    return mod
+
+
+def _get_shutil() -> Any:
+    mod = globals().get("shutil")
+    if mod is None:
+        return __getattr__("shutil")
+    return mod
+
+
+def _get_git_cmd() -> str:
+    cmd = globals().get("GIT_CMD")
+    if cmd is None:
+        return str(__getattr__("GIT_CMD"))
+    return str(cmd)
+
+
+def _subprocess_is_patched() -> bool:
+    mod = globals().get("subprocess")
+    if mod is None:
+        return False
+    run_fn = getattr(mod, "run", None)
+    return run_fn is None or getattr(run_fn, "__module__", "") != "subprocess"
 
 
 def _user_config_dir(appname: str) -> str:
@@ -131,13 +183,12 @@ def _get_project_git_dir_walk(path: Path | None = None) -> Path | None:
 
 
 def _get_project_git_dir_call() -> Path | None:
-    import subprocess
-
-    from .util.git_cmd import GIT_CMD
+    sp = _get_subprocess()
+    git_cmd = _get_git_cmd()
 
     try:
-        projectdir = subprocess.run(
-            [GIT_CMD, "rev-parse", "--show-toplevel"],
+        projectdir = sp.run(
+            [git_cmd, "rev-parse", "--show-toplevel"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -146,7 +197,7 @@ def _get_project_git_dir_call() -> Path | None:
             timeout=10,
         ).stdout.strip()
         return Path(projectdir)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+    except (sp.CalledProcessError, sp.TimeoutExpired):
         return None
 
 
@@ -165,8 +216,13 @@ def get_workspace() -> Path:
         return Path(workspace).expanduser()
 
     # Fast path: walk up looking for .git without spawning a git subprocess
-    # when neither GIT_DIR nor GIT_WORK_TREE overrides discovery.
-    if not os.environ.get("GIT_DIR") and not os.environ.get("GIT_WORK_TREE"):
+    # when neither GIT_DIR nor GIT_WORK_TREE overrides discovery and tests
+    # have not mocked `gptme.dirs.subprocess.run`.
+    if (
+        not _subprocess_is_patched()
+        and not os.environ.get("GIT_DIR")
+        and not os.environ.get("GIT_WORK_TREE")
+    ):
         cwd = Path.cwd()
         git_root = _get_project_git_dir_walk(cwd)
         if git_root is None:
@@ -174,13 +230,12 @@ def get_workspace() -> Path:
         if (git_root / ".git").is_dir():
             return git_root
 
-    import subprocess
-
-    from .util.git_cmd import GIT_CMD
+    sp = _get_subprocess()
+    git_cmd = _get_git_cmd()
 
     try:
-        result = subprocess.run(
-            [GIT_CMD, "rev-parse", "--show-toplevel"],
+        result = sp.run(
+            [git_cmd, "rev-parse", "--show-toplevel"],
             check=False,
             capture_output=True,
             text=True,
@@ -195,8 +250,8 @@ def get_workspace() -> Path:
             # If .git is a file, we're in a submodule — find the parent repo
             if (git_root / ".git").is_file():
                 try:
-                    super_result = subprocess.run(
-                        [GIT_CMD, "rev-parse", "--show-superproject-working-tree"],
+                    super_result = sp.run(
+                        [git_cmd, "rev-parse", "--show-superproject-working-tree"],
                         check=False,
                         capture_output=True,
                         text=True,
@@ -206,10 +261,10 @@ def get_workspace() -> Path:
                     )
                     if super_result.returncode == 0 and super_result.stdout.strip():
                         return Path(super_result.stdout.strip())
-                except (subprocess.TimeoutExpired, FileNotFoundError):
+                except (sp.TimeoutExpired, FileNotFoundError):
                     pass
             return git_root
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+    except (sp.TimeoutExpired, FileNotFoundError):
         pass
 
     return Path.cwd()
@@ -454,10 +509,10 @@ def _migrate_readline_history():
     new_path = get_data_dir() / "history"
     if old_path.exists() and not new_path.exists():
         try:
-            import shutil
+            sh = _get_shutil()
 
             logger.info(f"Migrating readline history: {old_path} -> {new_path}")
-            shutil.move(str(old_path), str(new_path))
+            sh.move(str(old_path), str(new_path))
         except OSError as e:
             logger.warning(f"Failed to migrate readline history: {e}")
 
