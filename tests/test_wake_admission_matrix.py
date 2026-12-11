@@ -18,6 +18,7 @@ Findings pinned here:
   interrupted session.
 """
 
+import datetime
 import sys
 import threading
 import unittest.mock
@@ -218,6 +219,28 @@ def test_peer_wake_after_idle_stop_stays_queued(logs_dir, armed, monkeypatch) ->
         assert session.shell_wake_stopped is True
     finally:
         SessionManager.remove_session(session.id)
+
+
+def test_peer_wake_after_idle_stop_stays_queued_with_newer_tab(
+    logs_dir, armed, monkeypatch
+) -> None:
+    """A tab opened after an idle stop does not lift the hold for peer mail."""
+    _, started = armed
+    cid = "matrix-idle-stop-peer-new-tab"
+    wake = _make_waker("peer", monkeypatch, logs_dir, cid)
+    stopped = SessionManager.create_session(cid)
+    stopped.shell_wake_stopped = True
+    observer = SessionManager.create_session(cid)
+    observer.last_activity = stopped.last_activity + datetime.timedelta(seconds=5)
+    try:
+        assert observer.shell_wake_stopped is False
+        assert wake() is False
+        started.assert_not_called()
+        assert observer.generating is False
+        assert stopped.shell_wake_stopped is True
+    finally:
+        SessionManager.remove_session(observer.id)
+        SessionManager.remove_session(stopped.id)
 
 
 def _run_job(

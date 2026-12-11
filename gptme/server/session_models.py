@@ -1033,9 +1033,11 @@ class SessionManager:
                 # ACP ownership is per conversation: a newer plain observer
                 # (e.g. a web UI tab) does not release it.
                 # An idle stop sets only the shell-wake hold, so check it too.
+                # The hold is conversation-wide (release clears every session),
+                # so a tab opened after the stop must not lift it.
                 if (
                     session.interrupted
-                    or session.shell_wake_stopped
+                    or any(item.shell_wake_stopped for item in sessions)
                     or any(item.use_acp for item in sessions)
                 ):
                     return False
