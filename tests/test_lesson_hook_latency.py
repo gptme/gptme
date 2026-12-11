@@ -755,8 +755,21 @@ def test_fast_util_skips_click_and_yaml_on_warm_cache(tmp_path):
     config_dir.mkdir(parents=True)
     (config_dir / "config.toml").write_text(f'[lessons]\ndirs = ["{lessons_dir}"]\n')
 
+    # A just-written lesson intentionally bypasses the cache until it is outside
+    # the racy timestamp window. This test exercises the stable, warm-cache path.
+    import time
+
+    stable_ns = time.time_ns() - 3_000_000_000
+    os.utime(lessons_dir / "l.md", ns=(stable_ns, stable_ns))
+
     env = {
-        **os.environ,
+        **{
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GPTME_LESSONS_")
+        },
+        "HOME": str(tmp_path / "home"),
+        "XDG_DATA_HOME": str(tmp_path / "data"),
         "GPTME_MEMORY_DIRS": str(mem_dir),
         "GPTME_LESSONS_INCLUDE_MEMORIES": "true",
         "XDG_CACHE_HOME": str(tmp_path / "cache"),
