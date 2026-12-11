@@ -1,26 +1,16 @@
 from __future__ import annotations
 
-import os as _os
 import warnings
 
 # Snapshot selector authority and cache base before any workspace .env can set
 # them. Keep this lightweight (stdlib os only) so `import gptme` stays fast for
 # latency-sensitive hooks and CLI subcommands.
-_SELECTOR_ENV_KEYS = (
-    "GPTME_LESSONS_SELECTOR_COMMAND",
-    "GPTME_LESSONS_SELECTOR_GUARDS",
-    "GPTME_LESSONS_SELECTOR_MODEL",
-    "GPTME_LESSONS_SELECTOR_MAX_CALLS",
-    "GPTME_LESSONS_SELECTOR_TIMEOUT",
-    "GPTME_LESSONS_ITEM_RECEIPTS_DIR",
+from ._trusted_env import (
+    _trusted_cache_base as _trusted_cache_base,
 )
-_trusted_selector_env: dict[str, str | None] = {
-    key: _os.environ.get(key) for key in _SELECTOR_ENV_KEYS
-}
-_cache_base = _os.environ.get("XDG_CACHE_HOME", "")
-if not _os.path.isabs(_cache_base):
-    _cache_base = _os.path.join(_os.path.expanduser("~"), ".cache")
-_trusted_cache_base: str = _cache_base
+from ._trusted_env import (
+    _trusted_selector_env as _trusted_selector_env,
+)
 
 # Suppress requests' overly-strict version-compatibility warning.
 # Newer urllib3/chardet/charset_normalizer work fine with requests;
