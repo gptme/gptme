@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 # non-SemVer releases, but wildcards, compound constraints and placeholders aren't pins.
 # Shared with mcp.registry so registry-installed pins never warn here.
 NPM_VERSION = re.compile(
-    r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
     r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 )
 # PEP 440 public versions incl. accepted non-normalized spellings
@@ -32,7 +32,7 @@ PY_VERSION = re.compile(
     r"(?:-\d+|[-_.]?(?:post|rev|r)[-_.]?\d*)?"
     r"(?:[-_.]?dev[-_.]?\d*)?"
     r"(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 _SHA = re.compile(r"[0-9a-fA-F]{40}")
 _UNSUPPORTED = (
@@ -462,6 +462,9 @@ def _reason(command: str, args: Sequence[str], depth: int = 0) -> str | None:
                 if len(rest) == 1
                 else rest
             )
+            if len(tokens) == 1 and " " in tokens[0]:
+                # cmd /s /c "npx -y pkg" drops the outer quotes and runs the inside.
+                tokens = [t.strip('"') for t in shlex.split(tokens[0], posix=False)]
         except ValueError:
             tokens = []
         return _script_reason(" ".join(rest), depth, tokens)

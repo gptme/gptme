@@ -301,6 +301,8 @@ def test_npm_alias_checks_registry_target(spec, warning):
         (S("cmd.exe", "/d", "/c", "npx", "-y", "pkg"), True),
         (S("cmd.exe", "/d", "/s", "/c", "npx", "-y", "pkg@1.2.3"), False),
         (S("cmd", "/d", "npx"), True),
+        (S("cmd", "/s", "/c", '"npx -y pkg"'), True),
+        (S("cmd", "/s", "/c", '"npx -y pkg@1.2.3"'), False),
         (S("sh", "-c", 'exec "$@"', "--", "npx", "-y", "pkg"), True),
         (S("sh", "-c", 'exec "$@"', "--", "python", "server.py"), False),
         (S("sh", "-c", "cd /srv && ./server"), False),
@@ -372,3 +374,22 @@ def test_doctor_warning_keeps_verbose_binary_details(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda c: "/usr/bin/" + c)
     (res,) = _check_mcp_stdio_server(S("uvx", "pkg"), verbose=True)
     assert res.details == "/usr/bin/uvx"
+
+
+def test_unicode_digits_are_not_versions():
+    from gptme.mcp.pinning import NPM_VERSION, PY_VERSION
+
+    assert not NPM_VERSION.fullmatch("1.2.3\u0664")
+    assert not PY_VERSION.fullmatch("1.0\u0664")
+    assert unpinned_reason(S("npx", "-y", "pkg@1.2.\u0663"))
+
+
+def test_verbose_ok_details_hide_url_credentials(monkeypatch):
+    from gptme.cli.doctor import CheckStatus, _check_mcp_stdio_server
+
+    server = S("uvx", "--index-url", "https://user:secret@idx/simple", "pkg==1.2.3")
+    monkeypatch.setattr("shutil.which", lambda c: "/usr/bin/" + c)
+    (res,) = _check_mcp_stdio_server(server, verbose=True)
+    assert res.status == CheckStatus.OK
+    assert "secret" not in (res.details or "")
+    assert "https://***@idx/simple" in (res.details or "")
