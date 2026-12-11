@@ -22259,7 +22259,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 334,559 source lines · 485,251 test lines · generated 2026-12-11T15:09:28+00:00
+Profile: **monorepo** · 334,592 source lines · 485,279 test lines · generated 2026-12-11T18:47:45+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22314,7 +22314,7 @@ Counts exclude prose and configuration files.
 |---|---:|---:|---:|---|
 | Core | 120,219 | 11,191 | 8% | 2026-12-11 |
 | Tools | 63,928 | 0 | 0% | 2026-12-11 |
-| Web UI | 56,040 | 54,335 | 49% | 2026-12-11 |
+| Web UI | 56,073 | 54,363 | 49% | 2026-12-11 |
 | Eval | 32,769 | 153 | 0% | 2026-12-11 |
 | Server | 27,450 | 0 | 0% | 2026-12-11 |
 | LLM | 17,136 | 0 | 0% | 2026-12-11 |
@@ -22336,7 +22336,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | 84100f6bef | 334,559 | 485,251 | `gptme/tui/app.py` (5,925) |
+| 2026-W50 | 29b3043527 | 334,592 | 485,279 | `gptme/tui/app.py` (5,925) |
 
 
    :parser: myst_parser.parsers.docutils_
