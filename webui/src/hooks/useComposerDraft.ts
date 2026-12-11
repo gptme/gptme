@@ -299,10 +299,13 @@ export function useComposerDraft(
             unchangedFromLoad &&
             (writtenRevision === undefined || writtenRevision === existingRevision) &&
             (loadedRevision === undefined || existingRevision === loadedRevision);
-          writtenRevisions.set(
-            draft.key,
-            loadOnlyPersist ? existingRevision : writeStorageRevision(draft.key)
-          );
+          const nextRevision = loadOnlyPersist ? existingRevision : writeStorageRevision(draft.key);
+          writtenRevisions.set(draft.key, nextRevision);
+          // loadDraft only records loadedRevisions on an unknown load. A later
+          // remount of known text would otherwise keep the original sidecar and
+          // mint a unique-id rewrite (other tabs detach; delivery can leave a
+          // sent draft in storage).
+          loadedRevisions.set(draft.key, nextRevision);
           storedRevisions.set(draft.key, draft.revision);
           storedTexts.set(draft.key, draft.text);
           storedIdentities.set(draft.key, draft.identity);
@@ -341,7 +344,9 @@ export function useComposerDraft(
         // Independently edited panes own separate drafts, even with identical text.
         // Retain a surviving draft in storage and invalidate the sender's removal effect.
         localStorage.setItem(key, sibling.text);
-        writtenRevisions.set(key, writeStorageRevision(key));
+        const nextRevision = writeStorageRevision(key);
+        writtenRevisions.set(key, nextRevision);
+        loadedRevisions.set(key, nextRevision);
         storedRevisions.set(key, sibling.revision);
         storedTexts.set(key, sibling.text);
         storedIdentities.set(key, sibling.identity);

@@ -1022,6 +1022,40 @@ describe('delivered composer drafts', () => {
     expect(localStorage.getItem(revisionKey)).toBe(revision);
   });
 
+  it('reuses the storage revision when remounting after this pane edited', () => {
+    const key = 'remount-after-edit-reuse-revision';
+    const revisionKey = `gptme:draft-rev:${key}`;
+    localStorage.setItem(key, 'hello');
+    localStorage.setItem(revisionKey, 'original-sidecar');
+
+    const first = renderHook(() => useComposerDraft(key));
+    expect(localStorage.getItem(revisionKey)).toBe('original-sidecar');
+    act(() => first.result.current[1]('world'));
+    const edited = localStorage.getItem(revisionKey);
+    expect(edited).not.toBe('original-sidecar');
+    first.unmount();
+
+    const remount = renderHook(() => useComposerDraft(key));
+
+    expect(remount.result.current[0]).toBe('world');
+    expect(localStorage.getItem(revisionKey)).toBe(edited);
+  });
+
+  it('reuses the minted sidecar when a sibling mounts after a sidecar-less load', () => {
+    const key = 'sibling-after-null-sidecar';
+    const revisionKey = `gptme:draft-rev:${key}`;
+    localStorage.setItem(key, 'hello');
+
+    renderHook(() => useComposerDraft(key));
+    const minted = localStorage.getItem(revisionKey);
+    expect(minted).not.toBeNull();
+
+    const sibling = renderHook(() => useComposerDraft(key));
+
+    expect(sibling.result.current[0]).toBe('hello');
+    expect(localStorage.getItem(revisionKey)).toBe(minted);
+  });
+
   it('reuses an existing storage revision when first mounting a saved draft', () => {
     const key = 'first-mount-saved-draft';
     const revisionKey = `gptme:draft-rev:${key}`;
