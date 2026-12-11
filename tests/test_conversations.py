@@ -654,8 +654,12 @@ def test_count_messages_cache_sees_same_tick_writes(tmp_path):
     assert count() == 3
 
 
-def test_count_messages_cache_survives_large_listing(logs_dir: Path) -> None:
+def test_count_messages_cache_survives_large_listing(
+    logs_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Repeated scans of more than 256 large logs must not recount every file."""
+    # Exercise the in-process count cache without the SQLite metadata shortcut.
+    monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "0")
     messages: list[dict[str, object]] = [
         {
             "role": "user",
