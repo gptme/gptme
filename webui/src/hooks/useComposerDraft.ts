@@ -15,13 +15,15 @@ const readDraft = (key: string | null) =>
 // cannot distinguish that from another tab retyping identical text.
 const storageRevisionPrefix = 'gptme:draft-rev:';
 const storageRevisionKey = (key: string) => `${storageRevisionPrefix}${key}`;
-const readStorageRevision = (key: string) => {
-  const revision = Number(localStorage.getItem(storageRevisionKey(key)));
-  return Number.isFinite(revision) ? revision : 0;
-};
+// Each write gets a fresh id: a per-key counter restarts after removal, so two
+// tabs could reach the same number with different lineages.
+const readStorageRevision = (key: string) => localStorage.getItem(storageRevisionKey(key));
+let revisionSequence = 0;
 const writeStorageRevision = (key: string) => {
-  const revision = readStorageRevision(key) + 1;
-  localStorage.setItem(storageRevisionKey(key), String(revision));
+  revisionSequence += 1;
+  const random = Math.random().toString(36).slice(2);
+  const revision = `${Date.now().toString(36)}.${revisionSequence.toString(36)}.${random}`;
+  localStorage.setItem(storageRevisionKey(key), revision);
   return revision;
 };
 
@@ -36,7 +38,7 @@ const storedTexts = new Map<string, string>();
 type DraftRevision = { readonly parent: DraftRevision | null };
 const storedIdentities = new Map<string, DraftRevision>();
 // The shared storage revision this pane last wrote, per key.
-const writtenRevisions = new Map<string, number>();
+const writtenRevisions = new Map<string, string>();
 
 function forgetStoredDraft(key: string) {
   storedTexts.delete(key);
