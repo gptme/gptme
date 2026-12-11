@@ -1420,7 +1420,7 @@ def chat(
                         (f"<think>\n{reasoning_text}\n</think>", False)
                     )
             elif item_type == "function_call":
-                name = _obj_get(item, "name", "").strip()
+                name = canonical_tool_name(_obj_get(item, "name", "").strip())
                 call_id = _obj_get(item, "call_id", "").strip()
                 arguments = _obj_get(item, "arguments", "")
                 output_chunks.append((f"@{name}({call_id}): {arguments}", True))
