@@ -311,3 +311,59 @@ def test_project_max_selected_caps_selection(tmp_path: Path):
     selected = select_relevant_files(msgs, workspace=tmp_path, use_selector=True)
 
     assert len(selected) == 2
+
+
+def test_git_status_files_handles_quoted_and_renamed_paths(tmp_path: Path):
+    """Modified files with spaces/non-ASCII names and renamed files get boosted.
+
+    ``git status --short`` C-quotes such paths and renders renames as
+    ``old -> new``, which never matches workspace paths. The parser must use
+    NUL-delimited output and keep the destination of rename entries.
+    """
+    import os
+    import subprocess
+
+    from gptme.context.selector.file_selector import get_git_status_files
+    from gptme.util.git_cmd import GIT_CMD
+
+    def git(*args: str) -> None:
+        subprocess.run([GIT_CMD, *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    tracked = ["plain.py", "old name.py", "café.py", "renamed_src.py"]
+    for name in tracked:
+        (tmp_path / name).write_text("original\n")
+    git("add", "-A")
+    git("commit", "-qm", "initial")
+
+    (tmp_path / "old name.py").write_text("changed\n")
+    (tmp_path / "café.py").write_text("changed\n")
+    git("mv", "renamed_src.py", "renamed_dst.py")
+    (tmp_path / "new file.py").write_text("new\n")
+
+    # Keep recency identical so the git-status boost is the only differentiator.
+    old = datetime.now(tz=timezone.utc).timestamp() - 30 * 86400
+    for name in ["plain.py", "old name.py", "café.py", "renamed_dst.py"]:
+        os.utime(tmp_path / name, (old, old))
+
+    status_map = get_git_status_files(tmp_path)
+    expected = {
+        (tmp_path / "old name.py").resolve(): "modified",
+        (tmp_path / "café.py").resolve(): "modified",
+        (tmp_path / "new file.py").resolve(): "untracked",
+        (tmp_path / "renamed_dst.py").resolve(): "staged",
+    }
+    for path, status in expected.items():
+        assert status_map.get(path) == status, f"{path}: {status_map.get(path)!r}"
+
+    selected = select_relevant_files(
+        [Message("user", "Review the project files")],
+        workspace=tmp_path,
+        max_files=3,
+        use_selector=True,
+        config=FileSelectorConfig(strategy="rule"),
+    )
+    selected_names = {path.name for path in selected}
+    assert selected_names == {"old name.py", "café.py", "renamed_dst.py"}
