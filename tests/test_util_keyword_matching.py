@@ -5,6 +5,12 @@ and context selector systems.
 """
 
 import re
+from typing import TYPE_CHECKING
+
+import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 from gptme.util.keyword_matching import (
     _compile_pattern,
@@ -337,3 +343,30 @@ class TestEdgeCases:
     def test_keyword_with_dollar(self):
         """Dollar is escaped (not regex anchor)."""
         assert _match_keyword("$var", "expand $var here")
+
+
+@pytest.mark.parametrize("kind", ["keyword", "pattern"])
+def test_cyclic_lesson_scan_reuses_compiled_patterns(kind: str) -> None:
+    """A second corpus scan must hit, including the non-ASCII regex path."""
+    cache = _keyword_to_pattern_cached if kind == "keyword" else _compile_pattern_cached
+    match: Callable[[str, str], bool]
+    if kind == "keyword":
+        match = _match_keyword
+        entries = [f"corpus keyword {i}" for i in range(5000)]
+    else:
+        match = _match_pattern
+        entries = [rf"error in module{i}\b" for i in range(600)]
+    text = "“error in module5” — corpus keyword 4999"
+    cache.cache_clear()
+    try:
+        first = [match(entry, text) for entry in entries]
+        cold = cache.cache_info()
+        second = [match(entry, text) for entry in entries]
+        warm = cache.cache_info()
+        assert first == second
+        assert any(first)
+        assert cold.misses == len(entries)
+        assert warm.misses == cold.misses
+        assert warm.hits - cold.hits == len(entries)
+    finally:
+        cache.cache_clear()
