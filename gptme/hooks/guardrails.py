@@ -307,14 +307,81 @@ def _spelling_links_to_secret(spelling: str, workspace: Path | None) -> bool:
     return _is_secret_spelling(resolved, exempt_under=str(Path.home()))
 
 
-def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool, bool]]:
-    """Yield each word, whether it is an operand, and whether it follows an option.
+# Short options whose attached value names a file the command reads. The first
+# set is every value-taking letter, so a cluster ends at the option that owns
+# the remainder; the second is the file-reading subset. `grep -e.env` searches
+# for the pattern `.env`, while `grep -f.env` reads it, so only `f` is a path.
+_FILE_OPTIONS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "grep": (frozenset("efmABCdD"), frozenset("f")),
+    "egrep": (frozenset("efmABCdD"), frozenset("f")),
+    "fgrep": (frozenset("efmABCdD"), frozenset("f")),
+    "rg": (frozenset("ABCEMTdefgjmrt"), frozenset("f")),
+    "xargs": (frozenset("adEILnPs"), frozenset("a")),
+    "ssh": (frozenset("BbcDEeFIiJLlmOoPpQRSWw"), frozenset("Fi")),
+    "tar": (frozenset("CbFfghHIKLNTVX"), frozenset("fTXF")),
+    "file": (frozenset("eFfmP"), frozenset("fm")),
+}
+
+# Wrappers whose operand is the command that actually reads the file.
+_TRANSPARENT_WRAPPERS = frozenset(
+    {
+        "bwrap",
+        "builtin",
+        "busybox",
+        "chroot",
+        "chrt",
+        "command",
+        "doas",
+        "env",
+        "exec",
+        "fakechroot",
+        "fakeroot",
+        "firejail",
+        "flock",
+        "ionice",
+        "nice",
+        "nohup",
+        "proot",
+        "setsid",
+        "stdbuf",
+        "sudo",
+        "taskset",
+        "time",
+        "timeout",
+        "unshare",
+        "xargs",
+    }
+)
+
+
+def _attached_file_value(token: str, command: str) -> str | None:
+    """Return the path attached to a file-taking short option, if any.
+
+    ``grep -f.env`` and ``grep -rf.env`` read ``.env`` exactly like the spaced
+    form does. A value-taking option that is not file-reading stops the scan,
+    so a pattern in ``grep -e.env`` is never mistaken for a path.
+    """
+    options = _FILE_OPTIONS.get(command)
+    if options is None or not token.startswith("-") or token.startswith("--"):
+        return None
+    value_options, file_options = options
+    for index, letter in enumerate(token[1:], 1):
+        if letter in file_options:
+            return token[index + 1 :] or None
+        if letter in value_options:
+            return None
+    return None
+
+
+def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool, bool, str]]:
+    """Yield each word, operand/option context, and its simple command.
 
     A word following ``--`` or a redirect is a file name even if it starts with a
     dash. Redirects (including their fd and target) do not consume an option's
     value. Words still wrapped in backticks are also yielded without them.
     """
     options_ended = redirected = after_option = False
+    command = ""
     for index, word in enumerate(tokens):
         is_operand = options_ended or redirected
         follows_option = after_option
@@ -324,6 +391,7 @@ def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool, bool]]:
             options_ended = options_ended and redirected
             if not redirected:
                 after_option = False
+                command = ""
         else:
             # shlex splits `2>/dev/null` into `2`, `>`, `/dev/null`.
             is_fd = (
@@ -338,11 +406,23 @@ def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool, bool]]:
                 after_option = (
                     token.startswith("-") and "=" not in token and token != "--"
                 )
+                if (
+                    not is_operand
+                    and not token.startswith("-")
+                    and not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", token)
+                ):
+                    name = Path(token).name
+                    if not command:
+                        command = name
+                    elif command in _TRANSPARENT_WRAPPERS and name in _FILE_OPTIONS:
+                        # A wrapper's operand is the real command: `sudo xargs
+                        # -a.env` reads .env through xargs, not sudo.
+                        command = name
             redirected = False
             options_ended = options_ended or word == "--"
         for spelling in dict.fromkeys((word, word.strip("`"))):
             if spelling:
-                yield spelling, is_operand, follows_option
+                yield spelling, is_operand, follows_option, command
 
 
 # `$(< file)` and `` `< file` `` read a file without a command word. Inside a
@@ -401,7 +481,7 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
             if len(words) == 1:
                 tokens[index] = words[0]
 
-    for operand, is_operand, after_option in _shell_words(tokens):
+    for operand, is_operand, after_option, command in _shell_words(tokens):
         token = operand.strip("'\"")
         # Option flags: check a value carried after '='
         # (`python script.py --aws_key=~/.aws/credentials`).
@@ -413,6 +493,16 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
                 linked = operand.split("=", 1)[1]
                 if _links_to_secret(linked, workspace):
                     return linked
+            # A file-taking short option can carry its path in the same word
+            # (`grep -f.env`, `xargs -ra.env`), including after flags in a
+            # cluster. Non-file values such as `grep -e.env` are patterns.
+            if not is_operand and command:
+                attached = _attached_file_value(token, command)
+                if attached is not None:
+                    if _is_secret_path(attached, workspace):
+                        return attached
+                    if _links_to_secret(attached, workspace):
+                        return attached
             # A short option can carry a dash-named value without a separator
             # (`ssh -F-notes`, `xargs -a-notes`), including after other
             # switches in a cluster (`xargs -ra-notes`, `tar -xf-notes`).
