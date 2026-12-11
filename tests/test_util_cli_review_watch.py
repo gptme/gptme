@@ -414,6 +414,108 @@ def test_review_watch_spawns_session_on_new_comment(monkeypatch):
     assert "app.py" in prompt
 
 
+def test_review_watch_spawns_session_on_review_summary(monkeypatch):
+    """A review submitted with only a summary body must trigger a fix session.
+
+    Review summary text is only available from the ``pulls/{n}/reviews``
+    endpoint; fetching only the inline and conversation comment endpoints
+    silently drops it and reports zero new comments.
+    """
+    review = {
+        "id": 42,
+        "user": {"login": "maintainer", "type": "User"},
+        "body": "Please add documentation for the new flag.",
+        "state": "CHANGES_REQUESTED",
+        "author_association": "MEMBER",
+        "submitted_at": "2026-01-02T00:00:00Z",
+    }
+
+    def fake_gh_json(args, **kwargs):
+        url = args[-1]
+        if "/pulls/1/reviews" in url:
+            return [review]
+        return []
+
+    monkeypatch.setattr(cmd_review_watch, "_gh_available", lambda: True)
+    monkeypatch.setattr(cmd_review_watch, "_gh_json", fake_gh_json)
+    monkeypatch.setattr(
+        cmd_review_watch,
+        "get_pr_state",
+        lambda *a: _make_pr_state(review_decision="CHANGES_REQUESTED"),
+    )
+
+    spawn_calls: list[dict] = []
+
+    def fake_spawn_summary(**kw: object) -> dict:
+        spawn_calls.append(kw)
+        return {"exit_reason": "done", "duration_s": 0.5}
+
+    monkeypatch.setattr(cmd_review_watch, "spawn_review_session", fake_spawn_summary)
+
+    runner = CliRunner()
+    result = runner.invoke(util_main, ["review-watch", "1", "--repo", "o/r", "--once"])
+    assert result.exit_code == 0
+    assert len(spawn_calls) == 1, (
+        "A summary-only CHANGES_REQUESTED review must spawn a fix session"
+    )
+    prompt = spawn_calls[0]["prompt"]
+    assert "Please add documentation for the new flag." in prompt
+    assert "Review summaries" in prompt
+
+
+def test_review_watch_includes_summary_with_inline_comments(monkeypatch):
+    """A review summary must be included even when the same review also has
+    inline comments, which arrive from a different endpoint."""
+    inline = {
+        "id": 100,
+        "path": "app.py",
+        "original_line": 5,
+        "body": "Rename this.",
+        "user": {"login": "maintainer", "type": "User"},
+        "author_association": "MEMBER",
+    }
+    review = {
+        "id": 101,
+        "user": {"login": "maintainer", "type": "User"},
+        "body": "Overall direction is good, but add a regression test.",
+        "state": "CHANGES_REQUESTED",
+        "author_association": "MEMBER",
+        "submitted_at": "2026-01-02T00:00:00Z",
+    }
+
+    def fake_gh_json(args, **kwargs):
+        url = args[-1]
+        if "/pulls/1/reviews" in url:
+            return [review]
+        if "/pulls/1/comments" in url:
+            return [inline]
+        return []
+
+    monkeypatch.setattr(cmd_review_watch, "_gh_available", lambda: True)
+    monkeypatch.setattr(cmd_review_watch, "_gh_json", fake_gh_json)
+    monkeypatch.setattr(
+        cmd_review_watch,
+        "get_pr_state",
+        lambda *a: _make_pr_state(review_decision="CHANGES_REQUESTED"),
+    )
+
+    spawn_calls: list[dict] = []
+
+    def fake_spawn_both(**kw: object) -> dict:
+        spawn_calls.append(kw)
+        return {"exit_reason": "done", "duration_s": 0.5}
+
+    monkeypatch.setattr(cmd_review_watch, "spawn_review_session", fake_spawn_both)
+
+    runner = CliRunner()
+    result = runner.invoke(util_main, ["review-watch", "1", "--repo", "o/r", "--once"])
+    assert result.exit_code == 0
+    assert len(spawn_calls) == 1
+    prompt = spawn_calls[0]["prompt"]
+    assert "Rename this." in prompt
+    assert "Overall direction is good, but add a regression test." in prompt
+
+
 def test_review_watch_filters_bot_comments(monkeypatch):
     """Bot comments should be filtered out and not trigger a fix session."""
     monkeypatch.setattr(cmd_review_watch, "_gh_available", lambda: True)
