@@ -265,7 +265,9 @@ def memory_save(
         with open(body_file, encoding="utf-8") as f:
             body = f.read()
     elif not sys.stdin.isatty():
-        body = sys.stdin.read() or None
+        body = sys.stdin.read()
+        if not body.strip():
+            body = None
     from ..memory.schema import MemoryParseError, parse_entry  # fmt: skip
 
     store = _store()

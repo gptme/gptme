@@ -191,20 +191,22 @@ def test_save_over_malformed_existing_entry_shows_friendly_error(
     assert "Traceback" not in (result.output or "")
 
 
-@pytest.mark.parametrize("existing", ["line one\nline two\n", ""])
+@pytest.mark.parametrize("stdin", ["", "\n", " \t\n"])
 def test_save_without_body_keeps_existing_body(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stdin: str
 ) -> None:
     """Rewording a description must not erase the stored body (#5895)."""
     store = MemoryStore([MemoryRoot("project", tmp_path / "memory")])
     monkeypatch.setattr("gptme.cli.cmd_memory._store", lambda: store)
-    path = store.save("release-rule", "Release rule", existing, scope="project")
+    path = store.save(
+        "release-rule", "Release rule", "line one\nline two\n", scope="project"
+    )
     before = parse_entry(path, scope="project").body
 
     result = CliRunner().invoke(
         util_main,
         ["memory", "save", "release-rule", "Reworded", "--scope", "project"],
-        input="",
+        input=stdin,
     )
 
     assert result.exit_code == 0, result.output
