@@ -4,6 +4,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from platformdirs import (
+        user_config_dir as user_config_dir,
+    )
+    from platformdirs import (
+        user_data_dir as user_data_dir,
+    )
+    from platformdirs import (
+        user_state_dir as user_state_dir,
+    )
+
     from .util.git_cmd import GIT_CMD as GIT_CMD
 
 logger = logging.getLogger(__name__)
@@ -25,6 +35,12 @@ def __getattr__(name: str) -> Any:
 
         globals()["GIT_CMD"] = _git_cmd
         return _git_cmd
+    if name in ("user_config_dir", "user_data_dir", "user_state_dir"):
+        import platformdirs as _platformdirs
+
+        fn = getattr(_platformdirs, name)
+        globals()[name] = fn
+        return fn
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -58,21 +74,24 @@ def _subprocess_is_patched() -> bool:
 
 
 def _user_config_dir(appname: str) -> str:
-    from platformdirs import user_config_dir
-
-    return user_config_dir(appname)
+    fn = globals().get("user_config_dir")
+    if fn is None:
+        fn = __getattr__("user_config_dir")
+    return str(fn(appname))
 
 
 def _user_data_dir(appname: str) -> str:
-    from platformdirs import user_data_dir
-
-    return user_data_dir(appname)
+    fn = globals().get("user_data_dir")
+    if fn is None:
+        fn = __getattr__("user_data_dir")
+    return str(fn(appname))
 
 
 def _user_state_dir(appname: str) -> str:
-    from platformdirs import user_state_dir
-
-    return user_state_dir(appname)
+    fn = globals().get("user_state_dir")
+    if fn is None:
+        fn = __getattr__("user_state_dir")
+    return str(fn(appname))
 
 
 def _get_env_path(var: str) -> str | None:
