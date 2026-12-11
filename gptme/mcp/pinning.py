@@ -355,8 +355,11 @@ def _script_reason(
             tokens = []
     if not tokens or _SHELL_META.search(script):
         return _WRAPPED if _mentions_launcher(script) else None
-    # `exec npx ...` / `command npx ...` run the next word as the command.
-    while tokens and tokens[0] in {"exec", "command"}:
+    # `exec npx ...`, `command npx ...` and `X=1 npx ...` run the next word.
+    while tokens and (
+        tokens[0] in {"exec", "command"}
+        or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", tokens[0])
+    ):
         tokens = tokens[1:]
     if not tokens or tokens[0].startswith("-"):
         # exec -a NAME, command -p, ...: don't guess the command.
@@ -439,11 +442,16 @@ def _reason(command: str, args: Sequence[str], depth: int = 0) -> str | None:
         except ValueError:
             tokens = []
         return _script_reason(" ".join(rest), depth, tokens)
-    if cmd in _SHELLS and args[:1] and re.fullmatch(r"-[a-z]*c[a-z]*", args[0]):
-        if "o" in args[0]:
-            # -o consumes an option name, so the script is not args[1].
-            return _WRAPPED if _mentions_launcher(" ".join(args[1:])) else None
-        return _script_reason(args[1], depth) if len(args) > 1 else None
+    if cmd in _SHELLS:
+        i = 0
+        while i < len(args) and args[i].startswith(("-", "+")) and args[i] != "-":
+            i += 1
+        opts = args[:i]
+        if any(re.fullmatch(r"-[a-z]*c[a-z]*", o) for o in opts):
+            if any(not re.fullmatch(r"-[a-np-z]+", o) for o in opts):
+                # -o/+O/--rcfile consume a value, so the script is not args[i].
+                return _WRAPPED if _mentions_launcher(" ".join(args[i:])) else None
+            return _script_reason(args[i], depth) if i < len(args) else None
     if cmd == "env":
         return _env_reason(args, depth)
     if cmd == "deno":
