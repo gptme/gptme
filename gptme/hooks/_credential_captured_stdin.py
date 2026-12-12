@@ -1,0 +1,227 @@
+"""Piped stdin captured by a substitution and then run as shell code.
+
+``echo env | eval "$(cat)"`` is ``echo env | sh`` with extra steps. The
+substitutions that copy the stdin a command inherited are swapped for a marker,
+then the usual runner-input check decides whether the marker became code.
+"""
+
+import shlex
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
+
+REASON = (
+    "Credential output blocked: piped input captured with a substitution "
+    "(`$(cat)`, `<(cat)`) would run as shell code that cannot be checked. "
+    "Pass the command with -c or use a script file."
+)
+# Utilities that copy their standard input to their output. `tee` always does.
+_COPIERS = frozenset({"cat", "tac", "head", "tail", "tee"})
+# Per-reader getopt tables: cat -n is a flag, but head/tail -n take a value.
+_COPIER_OPTIONS = {
+    "cat": (
+        "AbBenstTuvET",
+        "",
+        "show-all number-nonblank show-ends number squeeze-blank show-tabs show-nonprinting",
+        "",
+    ),
+    "tac": ("br", "s", "before regex", "separator"),
+    "head": ("qvz", "cn", "quiet silent verbose zero-terminated", "bytes lines"),
+    "tail": (
+        "Ffqvz",
+        "cns",
+        "retry quiet silent verbose zero-terminated",
+        "bytes lines pid sleep-interval max-unchanged-stats",
+    ),
+}
+# A command substitution is replaced by text; `<(cat)` by the name of a file
+# whose content is the piped text.
+_TEXT = b"GPTME_RUNNER_INPUT"
+_FILE = b"GPTME_STDIN_FILE"
+
+
+def _copies_stdin(words: list[str]) -> bool:
+    """True for `cat`, `head -n1`, `tail -`... that print the stdin they were given."""
+    from ._credential_output import _is_stdin_operand, _parse_options, _unwrap
+
+    words = _unwrap(words)
+    if not words or PurePosixPath(words[0]).name not in _COPIERS:
+        return False
+    name = PurePosixPath(words[0]).name
+    if name == "tee":
+        return True  # file operands only add copies
+    flags, values, long_flags, long_values = _COPIER_OPTIONS[name]
+    parsed = _parse_options(
+        words[1:],
+        short_flags=flags,
+        short_values=values,
+        long_flags=frozenset(f"--{flag}" for flag in long_flags.split())
+        | {"--help", "--version"},
+        long_values=frozenset(f"--{value}" for value in long_values.split()),
+        short_optional="f" if name == "tail" else "",
+        long_optional=frozenset({"--follow"}) if name == "tail" else frozenset(),
+        abbreviate=True,
+        permute=True,
+    )
+    if parsed is None:
+        return True  # Unknown options may consume a word: do not guess a file.
+    options, operands = parsed
+    if any(option in {"--help", "--version"} for option, _ in options):
+        return False
+    return not operands or any(a == "-" or _is_stdin_operand(a) for a in operands)
+
+
+def _statement_copies_stdin(node: "Node") -> bool:
+    """Whether a statement in a substitution prints the stdin it inherited."""
+    from ._credential_output import (
+        _SHELLS,
+        _command_words_only,
+        _is_stdin_operand,
+        _shell_options,
+        _stdin_after,
+        _unquoted,
+        _unwrap,
+        _words,
+    )
+
+    if node.type == "command":
+        words = _unwrap(_command_words_only(_words(node)))
+        if _copies_stdin(words):
+            return True
+        if words and PurePosixPath(words[0]).name in _SHELLS:
+            from ..tools.shell import _parse_bash
+
+            _, scripts, _ = _shell_options(PurePosixPath(words[0]).name, words[1:])
+            return any(
+                _statement_copies_stdin(child)
+                for script in scripts
+                for child in _parse_bash(script.encode()).named_children
+            )
+        return False
+    if node.type == "file_redirect":  # `$(</dev/stdin)`
+        targets = [c for c in node.named_children if c.type != "file_descriptor"]
+        return (
+            any(c.type == "<" for c in node.children)
+            and bool(targets)
+            and _is_stdin_operand(_unquoted(targets[0]))
+        )
+    if node.type == "redirected_statement":
+        body = node.child_by_field_name("body")
+        redirects = [c for c in node.named_children if c.type.endswith("_redirect")]
+        return (
+            body is not None
+            and _stdin_after(redirects, True)
+            and _statement_copies_stdin(body)
+        )
+    if node.type == "pipeline":  # later stages read the earlier ones
+        return bool(node.named_children) and _statement_copies_stdin(
+            node.named_children[0]
+        )
+    if node.type in {
+        "list",
+        "subshell",
+        "compound_statement",
+        "if_statement",
+        "elif_clause",
+        "else_clause",
+        "for_statement",
+        "c_style_for_statement",
+        "while_statement",
+        "do_group",
+        "case_statement",
+        "case_item",
+    }:
+        return any(_statement_copies_stdin(c) for c in node.named_children)
+    return False
+
+
+def _captured(node: "Node") -> list[tuple[int, int, bytes]]:
+    """Substitutions in a command that capture the stdin the command inherited."""
+    found: list[tuple[int, int, bytes]] = []
+    pending = list(node.named_children)
+    while pending:
+        child = pending.pop()
+        if child.type == "function_definition":
+            continue  # Defining a function does not execute its substitutions.
+        is_text = child.type == "command_substitution"
+        if (
+            is_text
+            or (child.type == "process_substitution" and child.children[0].type == "<(")
+        ) and any(_statement_copies_stdin(c) for c in child.named_children):
+            found.append(
+                (child.start_byte, child.end_byte, _TEXT if is_text else _FILE)
+            )
+            continue
+        pending.extend(child.named_children)
+    return found
+
+
+def _words_with_markers(
+    node: "Node", captured: list[tuple[int, int, bytes]]
+) -> list[str]:
+    """`_words` with the captured substitutions replaced by their markers."""
+    from ._credential_output import _command_words_only, _glued_descriptors
+
+    name = node.child_by_field_name("name")
+    name_start = name.start_byte if name is not None else node.start_byte
+    edits = [(start, end, b"") for start, end in _glued_descriptors(node)]
+    edits += [edit for edit in captured if edit[0] >= name_start]
+    text = node.text or b""
+    # Last first, so earlier offsets stay valid.
+    for start, end, replacement in sorted(edits, reverse=True):
+        text = (
+            text[: start - node.start_byte]
+            + replacement
+            + text[end - node.start_byte :]
+        )
+    if name is not None:
+        text = text[name.start_byte - node.start_byte :]
+    try:
+        return _command_words_only(shlex.split(text.decode()))
+    except ValueError:
+        return []
+
+
+def _is_code(words: list[str]) -> bool:
+    """Whether words built from a captured stdin run it as shell code."""
+    from ._credential_output import (
+        _RUNNER_INPUT_PATTERN,
+        _SHELLS,
+        _runner_input_is_code,
+        _shell_options,
+        _unwrap,
+    )
+
+    if _runner_input_is_code(words, _RUNNER_INPUT_PATTERN):
+        return True
+    words = _unwrap(words)
+    if not words:
+        return False
+    name, args = PurePosixPath(words[0]).name, words[1:]
+    file_marker = _FILE.decode()
+    if words[0] in {"source", "."}:
+        if args[:1] == ["--"]:
+            args = args[1:]
+        return bool(args) and args[0] == file_marker
+    if name in _SHELLS and file_marker in args:
+        # Reuse the shell's operand parser: only replacing the actual script
+        # operand with /dev/stdin changes it to a stdin-code invocation. A
+        # positional argument or option value must not be mistaken for code.
+        _, scripts, stdin_code = _shell_options(name, args)
+        replaced = ["/dev/stdin" if arg == file_marker else arg for arg in args]
+        return (
+            not scripts
+            and stdin_code is False
+            and _shell_options(name, replaced)[2] is True
+        )
+    return False
+
+
+def captured_stdin_reason(node: "Node") -> str | None:
+    """Refuse `eval "$(cat)"`, `sh -c "$(cat)"` and `source <(cat)` on a pipe."""
+    captured = _captured(node)
+    if captured and _is_code(_words_with_markers(node, captured)):
+        return REASON
+    return None

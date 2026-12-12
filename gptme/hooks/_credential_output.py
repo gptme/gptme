@@ -13,6 +13,7 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from ._credential_captured_stdin import captured_stdin_reason
 from ._credential_shells import (
     CSH_SHELLS,
     csh_options,
@@ -1912,6 +1913,8 @@ def credential_output_reason(
                 if any(arg.startswith("BASH_XTRACEFD=") for arg in raw_words[1:]):
                     return _REASON
             words = _unwrap(raw_words)
+            if piped and (reason := captured_stdin_reason(node)):
+                return reason
             ordered_redirects = sorted(
                 [*node.named_children, *redirects], key=lambda child: child.start_byte
             )
