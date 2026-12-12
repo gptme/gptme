@@ -441,3 +441,67 @@ def test_restart_does_not_connect_an_unloaded_server(
     ):
         adapter._restart_mcp_client("missing", Config())
     client.assert_not_called()
+
+
+def test_call_during_in_flight_restart_retries_on_the_replacement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#5988: a sibling call that finds the closed client reconnects and retries.
+
+    The restarting call keeps the closed client registered while its handshake
+    runs, so a concurrent call reaches ``call_tool`` with no session.
+    """
+    from gptme.mcp.client import MCPNotConnectedError, _is_connection_error
+
+    config = Config()
+    config.user.mcp = MCPConfig(
+        enabled=True,
+        servers=[MCPServerConfig(name="race-server", command="unused")],
+    )
+    clients: dict[str, MCPClient] = {}
+    monkeypatch.setattr(adapter, "_mcp_clients", clients)
+    monkeypatch.setattr(adapter, "_dynamic_servers", {})
+    old = MCPClient(config=config)  # real client: no session, like a closed one
+    clients["race-server"] = old
+    slow = MagicMock(spec=MCPClient)
+    fast = MagicMock(spec=MCPClient)
+    fast.connect.return_value = (ListToolsResult(tools=[]), MagicMock())
+    fast.call_tool.return_value = "ok"
+    connecting = Event()
+    release = Event()
+
+    def slow_connect(name: str) -> tuple[ListToolsResult, MagicMock]:
+        connecting.set()
+        assert release.wait(5), "test did not release reconnect"
+        return ListToolsResult(tools=[]), MagicMock()
+
+    slow.connect.side_effect = slow_connect
+    with pytest.raises(MCPNotConnectedError) as info:
+        old.call_tool("tool", {})
+    assert _is_connection_error(info.value)
+
+    with (
+        patch("gptme.mcp.client.MCPClient", side_effect=[slow, fast]),
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        pending = pool.submit(adapter._restart_mcp_client, "race-server", config)
+        try:
+            assert connecting.wait(5), "restart did not reach connect"
+            assert clients["race-server"] is old
+            result = adapter._call_mcp_tool_with_retry(
+                "race-server", "tool", {}, config, max_retries=1
+            )
+        finally:
+            release.set()
+        assert pending.result(timeout=5) is fast
+
+    assert result == "ok"
+    assert clients["race-server"] is fast
+    slow.close.assert_called()
+
+
+def test_closed_mid_call_is_not_a_retryable_connection_error() -> None:
+    """Cancellation during a sent call keeps the plain error: the tool may have run."""
+    from gptme.mcp.client import _is_connection_error
+
+    assert not _is_connection_error(RuntimeError("MCP client is closed"))
