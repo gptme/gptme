@@ -4138,7 +4138,18 @@ def api_conversation_config_patch(conversation_id: str):
                     break
                 first_non_system += 1
             existing_system_msgs = manager.log.messages[:first_non_system]
-            remaining_msgs = list(manager.log.messages[first_non_system:])
+            # PATCH replaces the startup prompt in place. Drop appended runtime
+            # prompt generations too, or provider context and instruction dedup
+            # would still select their later markers over this replacement.
+            remaining_msgs = [
+                m
+                for m in manager.log.messages[first_non_system:]
+                if not (
+                    m.role == "system"
+                    and m.metadata
+                    and "prompt_generation" in m.metadata
+                )
+            ]
             had_webui_html_hint = any(
                 _WEBUI_HTML_HINT in m.content for m in existing_system_msgs
             )
