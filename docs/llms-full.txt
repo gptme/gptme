@@ -22265,7 +22265,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 335,893 source lines · 489,370 test lines · generated 2026-12-12T09:46:11+00:00
+Profile: **monorepo** · 335,921 source lines · 489,431 test lines · generated 2026-12-12T09:49:34+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22318,8 +22318,8 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 120,921 | 11,191 | 8% | 2026-12-12 |
-| Tools | 64,147 | 0 | 0% | 2026-12-12 |
+| Core | 120,928 | 11,191 | 8% | 2026-12-12 |
+| Tools | 64,165 | 0 | 0% | 2026-12-12 |
 | Web UI | 56,191 | 54,872 | 49% | 2026-12-11 |
 | Eval | 32,769 | 153 | 0% | 2026-12-11 |
 | Server | 27,505 | 0 | 0% | 2026-12-12 |
@@ -22327,9 +22327,9 @@ Counts exclude prose and configuration files.
 | scripts | 9,875 | 0 | 0% | 2026-12-11 |
 | Desktop | 3,341 | 267 | 7% | 2026-12-08 |
 | site | 3,238 | 130 | 4% | 2026-12-01 |
-| docs | 475 | 0 | 0% | 2026-12-12 |
+| docs | 478 | 0 | 0% | 2026-12-12 |
 | .github | 88 | 0 | 0% | 2026-12-12 |
-| Tests | 0 | 422,757 | 100% | 2026-12-12 |
+| Tests | 0 | 422,818 | 100% | 2026-12-12 |
 
 # Trend (weekly git samples)
 
@@ -22342,7 +22342,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | 21788def62 | 335,893 | 489,370 | `gptme/tui/app.py` (5,925) |
+| 2026-W50 | 7eccab4fb0 | 335,921 | 489,431 | `gptme/tui/app.py` (5,925) |
 
 
    :parser: myst_parser.parsers.docutils_
