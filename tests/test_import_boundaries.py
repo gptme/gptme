@@ -81,6 +81,17 @@ def test_module_does_not_import(module: str, heavy: str):
         ("gptme.eval", "gptme.eval.suites"),
         ("gptme.eval.main", "tabulate"),
         ("gptme.eval.main", "multiprocessing_logging"),
+        # gptme-eval --help must not load the runner, model registry, config,
+        # tools/message or the suites (stacked on the lazy gptme.eval exports).
+        ("gptme.eval.main", "gptme.eval.run"),
+        ("gptme.eval.main", "gptme.eval.suites"),
+        ("gptme.eval.main", "gptme.llm"),
+        ("gptme.eval.main", "gptme.config"),
+        ("gptme.eval.main", "gptme.tools"),
+        ("gptme.eval.main", "gptme.message"),
+        ("gptme.eval.main", "httpx"),
+        ("gptme.eval.types", "gptme.tools"),
+        ("gptme.eval.types", "gptme.message"),
     ],
 )
 def test_eval_module_does_not_import(module: str, heavy: str):
@@ -190,6 +201,29 @@ def test_eval_package_setattr_skips_submodule_shadow():
     assert pkg.__dict__["suites"] is sentinel
     pkg.__setattr__("execute", sentinel)
     assert pkg.__dict__["execute"] is sentinel
+
+
+def test_eval_tool_formats_match_tool_format_literal():
+    from typing import get_args
+
+    from gptme.eval.types import TOOL_FORMATS
+    from gptme.tools.base import ToolFormat
+
+    assert set(TOOL_FORMATS) == set(get_args(ToolFormat))
+
+
+def test_eval_main_lazy_wrappers_delegate(monkeypatch):
+    """get_config/get_model/len_tokens/run_evals resolve at call time and stay patchable."""
+    import importlib
+
+    eval_main = importlib.import_module("gptme.eval.main")
+    from gptme.message import len_tokens
+
+    assert eval_main.len_tokens("hello world", "gpt-4") == len_tokens(
+        "hello world", "gpt-4"
+    )
+    monkeypatch.setattr(eval_main, "run_evals", lambda *a, **k: "patched")
+    assert eval_main.run_evals() == "patched"
 
 
 @pytest.mark.slow
