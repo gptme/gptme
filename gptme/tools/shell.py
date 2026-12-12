@@ -4051,10 +4051,18 @@ def _format_block_smart(header: str, cmd: str, lang="") -> str:
     s = ""
     if header:
         s += f"{header}:"
-    if len(cmd.split("\n")) == 1:
+    # Single-line content is inlined, unless it contains backticks: those would
+    # break the inline code span, so fall through to a fenced block instead.
+    if len(cmd.split("\n")) == 1 and "`" not in cmd:
         s += f" `{cmd}`"
     else:
-        s += f"\n```{lang}\n{cmd}\n```"
+        # Use a fence longer than any backtick run in the content, so output
+        # that itself contains ``` (e.g. `cat README.md`) cannot close the block early.
+        # Conservative: counts any backtick run, not just line-start runs
+        # (the only ones CommonMark treats as closing fences).
+        longest_run = max((len(m) for m in re.findall(r"`+", cmd)), default=0)
+        fence = "`" * max(3, longest_run + 1)
+        s += f"\n{fence}{lang}\n{cmd}\n{fence}"
     return s
 
 
