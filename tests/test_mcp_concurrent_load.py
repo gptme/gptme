@@ -239,3 +239,35 @@ def test_concurrent_refreshes_both_receive_tools(
     factory.assert_called_once()
     assert registry == {}
     assert adapter._loading_servers == set()
+
+
+def test_refresh_replaces_client_after_server_config_changes(
+    registry: dict[str, MCPClient],
+) -> None:
+    from mcp.types import Tool
+
+    listing = ListToolsResult(
+        tools=[Tool(name="ping", inputSchema={"type": "object", "properties": {}})]
+    )
+    created: list[MagicMock] = []
+
+    def make_client(*, config: Config) -> MagicMock:
+        client = MagicMock(spec=MCPClient)
+        client.config = config
+        client.tools = listing
+        client.connect.return_value = (listing, MagicMock())
+        created.append(client)
+        return client
+
+    with patch("gptme.mcp.client.MCPClient", side_effect=make_client):
+        config = adapter.get_config()
+        adapter.create_mcp_tools(config)
+        # In-place edits must be detected too, not just a new Config object.
+        assert config.user.mcp is not None
+        config.user.mcp.servers[0].command = "changed"
+        specs = adapter.create_mcp_tools(config)
+
+    assert len(created) == 2
+    created[0].close.assert_called_once()
+    assert adapter._mcp_clients == {"race-server": created[1]}
+    assert [spec.name for spec in specs] == ["race-server.ping"]

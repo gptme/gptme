@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_config
 
-from ..mcp.discovery import serialize_global_discovery
+from ..mcp import discovery
 from ..message import Message
 from ..util.ask_execute import execute_with_confirmation
 from .base import (
@@ -530,7 +530,7 @@ def _build_tool_specs_for_server(
 
 
 # Function to create MCP tools
-@serialize_global_discovery
+@discovery.serialize_global_discovery
 def create_mcp_tools(
     config: Config,
     *,
@@ -583,6 +583,7 @@ def create_mcp_tools(
         reserved: list[str] = []
         try:
             if clients is None:
+                discovery.discard_changed_client(_mcp_clients, server_config)
                 with _loading_lock:
                     if server_config.name in _loading_servers:
                         continue
@@ -596,9 +597,7 @@ def create_mcp_tools(
                         _loading_servers.add(server_config.name)
                         reserved.append(server_config.name)
                 if existing_client is not None:
-                    # Borrow published connections without owning or closing
-                    # them if discovery fails. The check and reservation above
-                    # are atomic with load_mcp_server's reservation.
+                    # Borrow existing clients; discovery does not own them.
                     if existing_client.tools is not None:
                         tool_specs.extend(
                             _build_tool_specs_for_server(
@@ -616,6 +615,7 @@ def create_mcp_tools(
 
             # Store the client in the caller-selected registry for execution/restart.
             client_registry[server_config.name] = client
+            discovery.remember_definition(client, server_config)
             owned_this_call.append(server_config.name)
 
             server_specs = _build_tool_specs_for_server(
