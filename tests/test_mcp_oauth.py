@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import socket
 import threading
 import urllib.error
@@ -940,6 +941,27 @@ def test_unreadable_file_recovery_publishes_this_sessions_pair(
         assert stored_pair() == ("client-1", "a-token")
 
     asyncio.run(run())
+
+
+def test_token_save_syncs_directory_after_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A rotated refresh token must survive power loss, not just a crash."""
+    import gptme.mcp.oauth as oauth_mod
+
+    events: list[str] = []
+    real_replace = os.replace
+
+    def replace(src, dst):
+        events.append("replace")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(oauth_mod.os, "replace", replace)
+    monkeypatch.setattr(
+        oauth_mod, "fsync_directory", lambda d: events.append(f"dir:{d}")
+    )
+    asyncio.run(FileTokenStorage(tmp_path / "t.json").set_tokens(_token()))
+    assert events == ["replace", f"dir:{tmp_path}"]
 
 
 def test_storage_oserror_is_recorded_and_names_the_token_file(

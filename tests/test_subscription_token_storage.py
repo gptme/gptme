@@ -270,6 +270,8 @@ def test_write_private_text_syncs_staged_bytes_before_replace(tmp_path, monkeypa
     real_replace = os.replace
 
     def sync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            return real_fsync(fd)  # the directory sync after the replace
         # flush must precede fsync, not just close after the rename.
         assert os.fstat(fd).st_size == len(content.encode("utf-8"))
         synced.append(os.fstat(fd).st_ino)
@@ -283,6 +285,60 @@ def test_write_private_text_syncs_staged_bytes_before_replace(tmp_path, monkeypa
     monkeypatch.setattr(file_write.os, "replace", replace)
     file_write.write_private_text(target, content)
     assert target.read_text() == content
+
+
+def test_write_private_text_syncs_directory_after_replace(tmp_path, monkeypatch):
+    """Power loss must not revert the published name to the spent token."""
+    from gptme.util import file_write
+
+    target = tmp_path / "secret.json"
+    target.write_text('{"refresh_token": "old"}')
+    events: list[str] = []
+    real_fsync = os.fsync
+    real_replace = os.replace
+
+    def sync(fd):
+        info = os.fstat(fd)
+        if stat.S_ISDIR(info.st_mode):
+            assert info.st_ino == tmp_path.stat().st_ino
+            events.append("dir")
+        else:
+            events.append("file")
+        real_fsync(fd)
+
+    def replace(src, dst):
+        events.append("replace")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(file_write.os, "fsync", sync)
+    monkeypatch.setattr(file_write.os, "replace", replace)
+    file_write.write_private_text(target, '{"refresh_token": "new"}')
+    assert events == ["file", "replace", "dir"]
+
+
+def test_fsync_directory_is_skipped_where_unsupported(tmp_path, monkeypatch):
+    """Windows cannot sync a directory, and some filesystems refuse to."""
+    from gptme.util import file_write
+
+    opened: list[object] = []
+    real_open = os.open
+
+    def track_open(path, *args, **kwargs):
+        opened.append(path)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(file_write.os, "open", track_open)
+    monkeypatch.setattr(file_write, "_CAN_FSYNC_DIRECTORY", False)
+    file_write.fsync_directory(tmp_path)
+    assert opened == []
+
+    def refuse(fd):
+        raise OSError(errno.EINVAL, "Invalid argument")
+
+    monkeypatch.setattr(file_write, "_CAN_FSYNC_DIRECTORY", True)
+    monkeypatch.setattr(file_write.os, "fsync", refuse)
+    file_write.fsync_directory(tmp_path)  # best effort: no error
+    assert opened == [tmp_path]
 
 
 def test_write_private_text_keeps_old_file_on_disk_full(tmp_path, monkeypatch):

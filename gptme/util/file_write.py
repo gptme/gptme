@@ -178,6 +178,33 @@ def write_text_preserving_original(path: Path, content: str, *, newline: str) ->
         temporary.unlink(missing_ok=True)
 
 
+# Windows cannot open a directory for fsync; NTFS journals the rename itself.
+_CAN_FSYNC_DIRECTORY = os.name != "nt"
+
+
+def fsync_directory(directory: Path) -> None:
+    """Make a completed rename in ``directory`` survive power loss, where possible.
+
+    ``os.replace`` is atomic against a process crash, but on POSIX the new
+    directory entry can still be lost on power loss until the directory itself
+    is fsynced. Best effort: Windows is skipped, and a filesystem that refuses
+    to open or sync a directory is ignored, because the rename has already
+    happened and the caller cannot undo it.
+    """
+    if not _CAN_FSYNC_DIRECTORY:
+        return
+    try:
+        fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def write_private_text(path: Path, content: str) -> None:
     """Replace ``path`` with ``content`` at mode 0600, never exposing a partial file.
 
@@ -185,6 +212,10 @@ def write_private_text(path: Path, content: str) -> None:
     then ``os.replace`` swaps it in. A failed write leaves the previous file
     intact and is never readable by other users, unlike ``write_text`` followed
     by ``chmod``. A symlinked ``path`` stays a link and its target is replaced.
+
+    The staged bytes are fsynced before the replace and the parent directory
+    after it (``fsync_directory``), so on POSIX the new file also survives power
+    loss. On Windows only process-crash atomicity is promised.
 
     On Windows the new file takes the folder's ACL, not a custom one set on the
     old file.
@@ -227,6 +258,8 @@ def write_private_text(path: Path, content: str) -> None:
             if exc.errno not in _NO_REPLACE_ERRNOS or not path.is_file():
                 raise
             _overwrite_private_in_place(path, content)
+        else:
+            fsync_directory(path.parent)
     finally:
         temporary.unlink(missing_ok=True)
 
