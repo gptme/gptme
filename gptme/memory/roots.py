@@ -5,9 +5,10 @@ Order (see gptme/gptme#3734, "layers, not a third store"):
 1. ``explicit`` — ``GPTME_MEMORY_DIRS`` (colon-separated); when set it replaces
    every other layer.
 2. ``project`` — ``<workspace>/memory/`` when it exists.
-3. ``cc`` — Claude Code's ``~/.claude/projects/<hash>/memory/``. Always
-   present so CC-native memories are never invisible; written only when it is
-   the only writable layer.
+3. ``cc`` — Claude Code's ``~/.claude/projects/<hash>/memory/``. Present
+   so CC-native memories are never invisible (omitted only when
+   ``CLAUDE_CONFIG_DIR`` is set but rejected); written only when it is the only
+   writable layer.
 4. ``agent`` — ``$GPTME_AGENT_WORKSPACE/memory/`` when set: an agent's brain
    while it works in another repository.
 5. ``user`` — ``<config dir>/memory/``, shared across every workspace.
@@ -90,9 +91,13 @@ def default_write_root(roots: list[MemoryRoot]) -> MemoryRoot:
         for r in roots:
             if r.scope == scope:
                 return r
-    if roots:
-        return roots[0]
-    raise KeyError("no memory roots resolved")
+    # No explicit/project/cc root (a rejected CLAUDE_CONFIG_DIR drops cc): fail
+    # rather than silently saving workspace-specific memory to a user-wide root.
+    available = ", ".join(r.scope for r in roots) or "none"
+    raise KeyError(
+        f"no default memory root: set GPTME_MEMORY_DIRS, create memory/, or fix "
+        f"CLAUDE_CONFIG_DIR, or pass a scope (available: {available})"
+    )
 
 
 def _dedupe(roots) -> list[MemoryRoot]:

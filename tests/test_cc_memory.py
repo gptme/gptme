@@ -1021,7 +1021,7 @@ def test_rejected_config_dir_does_not_read_the_default_profile(
     import MCP servers and CC memory from a profile they did not choose.
     """
     from gptme.mcp import imports
-    from gptme.memory.roots import resolve_roots
+    from gptme.memory.roots import default_write_root, resolve_roots
 
     home = Path.home()
     (home / ".claude.json").parent.mkdir(parents=True, exist_ok=True)
@@ -1046,7 +1046,11 @@ def test_rejected_config_dir_does_not_read_the_default_profile(
     )
     ws = tmp_path / "ws"
     ws.mkdir()
-    assert "cc" not in {r.scope for r in resolve_roots(ws, env={})}
+    roots = resolve_roots(ws, env={}, config_dir=tmp_path / "cfg")
+    assert "cc" not in {r.scope for r in roots}
+    # An unscoped save must not fall through to a user-wide root.
+    with pytest.raises(KeyError, match="no default memory root"):
+        default_write_root(roots)
 
 
 def test_unset_config_dir_keeps_the_default_profile(tmp_path, monkeypatch):
