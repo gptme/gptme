@@ -874,6 +874,26 @@ class TestAutoMemoryDirectory:
             / "memory"
         )
 
+    @pytest.mark.parametrize("value", ["rel-claude", "~gptme-test-missing-user/x"])
+    def test_rejected_config_directory_warns(
+        self, tmp_path, monkeypatch, caplog, value
+    ):
+        ws = self._workspace(tmp_path)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
+        with caplog.at_level("WARNING", logger="gptme.dirs"):
+            get_cc_memory_dir(ws)
+        assert "Ignoring CLAUDE_CONFIG_DIR" in caplog.text
+
+    @pytest.mark.parametrize("value", ["", "   "])
+    def test_empty_config_directory_is_unset_without_warning(
+        self, tmp_path, monkeypatch, caplog, value
+    ):
+        ws = self._workspace(tmp_path)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
+        with caplog.at_level("WARNING", logger="gptme.dirs"):
+            get_cc_memory_dir(ws)
+        assert "CLAUDE_CONFIG_DIR" not in caplog.text
+
     def test_unresolvable_config_directory_falls_back_to_home(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -952,3 +972,12 @@ class TestAutoMemoryDirectory:
         settings.parent.mkdir(parents=True)
         settings.write_text("{not json", encoding="utf-8")
         assert get_cc_memory_dir(ws).parts[-4:-2] == (".claude", "projects")
+
+
+def test_mcp_import_resolves_a_rejected_config_dir_like_memory():
+    """MCP import and the CC memory scope must agree on the config root."""
+    from gptme.mcp import imports
+
+    env = {"CLAUDE_CONFIG_DIR": "relative-claude"}
+    assert imports._claude_code_dir(env) == Path.home() / ".claude"
+    assert imports._claude_code_config_path(env) == Path.home() / ".claude.json"

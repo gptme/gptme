@@ -29,23 +29,41 @@ def _get_env_path(var: str) -> str | None:
     return stripped or None
 
 
+def resolve_claude_config_dir(raw: str | None) -> Path | None:
+    """Validate a ``CLAUDE_CONFIG_DIR`` value: the expanded absolute path, or ``None``.
+
+    Padding is stripped and ``~`` expanded. An empty or whitespace-only value is
+    simply unset. A non-empty value that is unresolvable or relative is rejected
+    with a warning: a relative root would resolve against the launch directory
+    and scatter memory under whichever cwd gptme happened to start in. Every
+    reader of the variable goes through here so they agree on the root.
+    """
+    value = (raw or "").strip()
+    if not value:
+        return None
+    try:
+        path = Path(value).expanduser()
+    except RuntimeError:  # ``~user`` that does not exist
+        path = None
+    if path is not None and path.is_absolute():
+        return path
+    logger.warning(
+        "Ignoring CLAUDE_CONFIG_DIR=%r: it must be an absolute path (``~`` is "
+        "expanded); using ~/.claude instead",
+        value,
+    )
+    return None
+
+
 def _claude_config_dir() -> Path:
     """Resolve Claude Code's config root: ``CLAUDE_CONFIG_DIR`` or ``~/.claude``.
 
-    Strips padding and expands ``~``. An empty, whitespace-only, unresolvable
-    or relative value falls back to ``~/.claude``: a relative root would
-    resolve against the launch directory and scatter memory under whichever
-    cwd gptme happened to start in.
+    A rejected non-empty value falls back to ``~/.claude`` (with a warning, see
+    :func:`resolve_claude_config_dir`).
     """
-    value = _get_env_path("CLAUDE_CONFIG_DIR")
-    if value is not None:
-        try:
-            path = Path(value).expanduser()
-        except RuntimeError:  # ``~user`` that does not exist
-            path = None
-        if path is not None and path.is_absolute():
-            return path
-    return Path.home() / ".claude"
+    return resolve_claude_config_dir(os.environ.get("CLAUDE_CONFIG_DIR")) or (
+        Path.home() / ".claude"
+    )
 
 
 def get_config_dir() -> Path:
