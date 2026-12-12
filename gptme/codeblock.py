@@ -278,6 +278,18 @@ class _Heredoc:
 
 
 @dataclass
+class _CmdSub:
+    """A ``$(...)`` opened while a double quote was active.
+
+    ``depth`` counts parentheses still open in that substitution. ``quote`` is
+    restored when the depth returns to 0.
+    """
+
+    depth: int
+    quote: str
+
+
+@dataclass
 class _ShellFenceState:
     """Track the shell syntax that can make Markdown fence lines literal."""
 
@@ -290,6 +302,9 @@ class _ShellFenceState:
     # An unclosed multiline ``${...}``/``$[...]``: (opener, depth). Its ``<<``
     # is a pattern or a shift, never a heredoc operator.
     expansion: tuple[str, int] | None = None
+    # ``$(...)`` opened inside double quotes. The body is shell, so a heredoc
+    # there is real and a ``"`` in that body does not close the outer string.
+    cmdsubs: list[_CmdSub] = field(default_factory=list)
 
     def consume_heredoc_line(self, line: str) -> bool:
         """Consume one body line, including the terminator itself."""
@@ -355,6 +370,21 @@ class _ShellFenceState:
                     self.expansion = (line[i + 1], depth)
                     self.in_word = True
                     return
+            # ``$(...)`` inside double quotes is a command substitution, not
+            # quoted text. Scan it as shell so ``<<`` is a heredoc and a ``"``
+            # in its body cannot close the outer string (gptme/gptme#6021).
+            # ``$((`` stays quoted: ``<<`` there is an arithmetic shift.
+            if (
+                self.quote == '"'
+                and char == "$"
+                and line.startswith("$(", i)
+                and not line.startswith("$((", i)
+            ):
+                self.cmdsubs.append(_CmdSub(1, self.quote))
+                self.quote = ""
+                self.in_word = False
+                i += 2
+                continue
             if self.quote:
                 if char == self.quote[-1]:
                     self.quote = ""
@@ -391,6 +421,17 @@ class _ShellFenceState:
                 if allow_heredoc:
                     i = self._read_heredoc(line, i)
                 self.in_word = False
+                continue
+            elif self.cmdsubs and char in "()":
+                frame = self.cmdsubs[-1]
+                if char == "(":
+                    frame.depth += 1
+                else:
+                    frame.depth -= 1
+                    if frame.depth == 0:
+                        self.quote = self.cmdsubs.pop().quote
+                self.in_word = False
+                i += 1
                 continue
             elif char in " \t" or char in _SHELL_OPERATORS:
                 self.in_word = False
