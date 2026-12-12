@@ -4224,11 +4224,17 @@ def test_prompt_binds_session_workspace_for_mcp_discovery(tmp_path, monkeypatch)
         log = _make_mock_log()
         log.log = []
         agent._registry.create(session_id, log=log, cwd=cwd)
-        _run(
-            agent.prompt(
+
+    async def prompt_both() -> None:
+        # One event loop, so one shared context: a binding that leaked from
+        # s1 would still be set when s2 starts. Separate asyncio.run() calls
+        # would each get a fresh context and could not detect the leak.
+        for session_id in ("s1", "s2"):
+            await agent.prompt(
                 prompt=[{"type": "text", "text": "/mcp list"}],
                 session_id=session_id,
             )
-        )
+
+    _run(prompt_both())
 
     assert seen == [(repo, launch), (launch, launch)]
