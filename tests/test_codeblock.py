@@ -2,7 +2,12 @@ from pathlib import Path
 
 import pytest
 
-from gptme.codeblock import Codeblock, _extract_codeblocks
+from gptme.codeblock import (
+    Codeblock,
+    UnterminatedHeredoc,
+    _extract_codeblocks,
+    find_unterminated_heredocs,
+)
 
 EXAMPLES_DIR = Path(__file__).parent / "data"
 
@@ -855,6 +860,162 @@ prose
     blocks = Codeblock.iter_from_markdown(markdown)
     assert blocks == [
         Codeblock("shell", "result=${v:-$(cat <<'EOF'\n```\nEOF\n)}"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Fix layout handling",
+        'Support 27" monitors in the layout',
+        "Don't crash on empty input",
+        'Escape \\" in output',
+    ],
+)
+def test_extract_codeblocks_heredoc_in_double_quoted_command_substitution(body: str):
+    """A heredoc inside ``"$(...)"`` is real even when its body contains ``"``.
+
+    ``git commit -m "$(cat <<'EOF' ... EOF)"`` is valid bash. The quote scan
+    ran before ``<<`` and did not treat ``$(`` as a substitution, so one ``"``
+    in the body closed the outer string. The heredoc was never opened, the
+    closing fence was swallowed, and the next block disappeared.
+    ``find_unterminated_heredocs`` stayed empty too, because nothing had
+    registered the operator. Regression for gptme/gptme#6021.
+    """
+    fence = "```"
+    cmd = f"git commit -m \"$(cat <<'EOF'\n{body}\nEOF\n)\""
+    markdown = (
+        f"Committing:\n{fence}shell\n{cmd}\n{fence}\n\n"
+        f"Then:\n{fence}shell\ngit log -1\n{fence}\n"
+    )
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert [block.content for block in blocks] == [cmd, "git log -1"]
+    assert find_unterminated_heredocs(markdown) == []
+
+
+def test_extract_codeblocks_fence_and_quote_inside_quoted_command_substitution():
+    """A bare fence and a ``"`` inside the heredoc body stay in the block."""
+    shell = 'git commit -m "$(cat <<\'EOF\'\n```\nSupport 27" monitors\nEOF\n)"'
+    markdown = f"```shell\n{shell}\n```\nprose\n"
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", shell)]
+    assert find_unterminated_heredocs(markdown) == []
+
+
+def test_extract_codeblocks_quoted_command_substitution_nested_and_parens():
+    """Nested ``"$(...)"`` and a subshell inside it still close at the fence."""
+    shells = [
+        """echo "$(echo "$(cat <<'EOF'
+Support 27" monitors in the layout
+EOF
+)")\"""",
+        """echo "$( ( cat <<'EOF'
+Support 27" monitors in the layout
+EOF
+) )\"""",
+        """echo "${v:-$(cat <<'EOF'
+Support 27" monitors in the layout
+EOF
+)}\"""",
+    ]
+    for shell in shells:
+        markdown = f"```shell\n{shell}\n```\n\n```python\nprint(1)\n```\n"
+        assert Codeblock.iter_from_markdown(markdown) == [
+            Codeblock("shell", shell),
+            Codeblock("python", "print(1)"),
+        ]
+
+
+def test_extract_codeblocks_unterminated_heredoc_in_quoted_command_substitution():
+    """An open heredoc inside ``"$(...)"`` is reported, not dropped silently."""
+    fence = "```"
+    markdown = (
+        f"{fence}shell\n"
+        "git commit -m \"$(cat <<'EOF'\n"
+        'Support 27" monitors\n'
+        f"{fence}\n\n"
+        f"{fence}shell\ngit log -1\n{fence}\n"
+    )
+    assert Codeblock.iter_from_markdown(markdown) == []
+    assert find_unterminated_heredocs(markdown) == [
+        UnterminatedHeredoc(lang="shell", line=1, delimiter="EOF")
+    ]
+
+
+def test_extract_codeblocks_arithmetic_and_quoted_shift_inside_double_quotes():
+    """``<<`` in ``"$((...))"`` or after a finished ``"$(...)"`` is not a heredoc."""
+    shells = [
+        'echo "$((1 << 2))"',
+        'echo "$(echo $((1 << 2)))"',
+        'echo "$(echo hi) << not"',
+        'echo "$(echo "a << b")"',
+    ]
+    for shell in shells:
+        markdown = (
+            f"```shell\n{shell}\n```\n\nnot\n\n2\n\nb\n\n```python\nprint(1)\n```\n"
+        )
+        assert Codeblock.iter_from_markdown(markdown) == [
+            Codeblock("shell", shell),
+            Codeblock("python", "print(1)"),
+        ]
+
+
+def test_extract_codeblocks_hash_glued_to_quoted_command_substitution():
+    """``#`` glued to ``"$(...)"`` stays in the word, so a later heredoc is real.
+
+    The closing ``)`` of the substitution cleared ``in_word`` while the scanner
+    was still inside that double-quoted word. The matching ``"`` does not set
+    ``in_word``, so ``#`` ended the line and ``<<`` was never registered. A bare
+    fence in the heredoc then closed the block early. In bash,
+    ``echo "$(date)"#tag <<'EOF'`` is one word plus a heredoc. Regression from
+    the review on gptme/gptme#6045.
+    """
+    shell = "echo \"$(date)\"#tag <<'EOF'\n```\ninside\nEOF"
+    markdown = f"```shell\n{shell}\n```\nprose\n"
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", shell)]
+    assert find_unterminated_heredocs(markdown) == []
+
+
+def test_extract_codeblocks_comment_after_quoted_command_substitution():
+    """A ``#`` after whitespace is still a comment, so its ``<<`` stays inert."""
+    markdown = """```shell
+echo "$(date)" # note <<'EOF'
+```
+prose
+
+```python
+print(1)
+```
+"""
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", "echo \"$(date)\" # note <<'EOF'"),
+        Codeblock("python", "print(1)"),
+    ]
+
+
+def test_extract_codeblocks_hash_glued_to_nested_command_substitution():
+    """``#`` glued to a nested ``$(...)`` stays in the word; a grouping ``)`` does not.
+
+    ``echo "$(echo $(date)#tag <<'EOF' ...)"`` is one word plus a heredoc, same
+    as bash (``$(date)#tag`` prints the tag). ``(echo hi)#note`` starts a
+    comment, so ``<<`` on that line is inert and the next fence closes the block.
+    """
+    shell = "echo \"$(echo $(date)#tag <<'EOF'\n```\ninside\nEOF\n)\""
+    markdown = f"```shell\n{shell}\n```\nprose\n"
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", shell)]
+    assert find_unterminated_heredocs(markdown) == []
+
+    commented = """```shell
+echo "$( (echo hi)#note <<'EOF'
+```
+prose
+
+```python
+print(1)
+```
+"""
+    assert Codeblock.iter_from_markdown(commented) == [
+        Codeblock("shell", "echo \"$( (echo hi)#note <<'EOF'"),
+        Codeblock("python", "print(1)"),
     ]
 
 
