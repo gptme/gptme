@@ -148,6 +148,18 @@ class TestMinimalClient:
         resp = _run(client.read_text_file(str(target), session_id="s"))
         assert resp.content == "hello world"
 
+    def test_write_and_read_text_file_non_ascii(self, tmp_path):
+        # Files are UTF-8 whatever the machine locale (cp1252 on Windows).
+        client = self.MinimalClient()
+        target = tmp_path / "notes.md"
+        text = "café → 日本語 ✅"
+
+        _run(client.write_text_file(text, str(target), session_id="s"))
+        assert target.read_bytes() == text.encode("utf-8")
+
+        resp = _run(client.read_text_file(str(target), session_id="s"))
+        assert resp.content == text
+
     def test_read_text_file_missing(self, tmp_path):
         client = self.MinimalClient()
         resp = _run(

@@ -155,7 +155,7 @@ class _MinimalClient:
 
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content)
+        target.write_text(content, encoding="utf-8")
         return WriteTextFileResponse()
 
     async def read_text_file(
@@ -172,7 +172,7 @@ class _MinimalClient:
         target = Path(path)
         if not target.exists():
             return ReadTextFileResponse(content="")
-        text = target.read_text()
+        text = target.read_text(encoding="utf-8")
         if line is not None:
             lines = text.splitlines()
             start = line - 1
