@@ -185,19 +185,89 @@ def fish_command_words(
     return words
 
 
-def csh_set_prints(name: str, args: list[str]) -> bool:
-    """True for csh/tcsh `set`/`setenv` that list values or set `echo`.
+# Words that leave a csh `@` expression waiting for another operand. File
+# inquiries (`-e FILE`) are matched separately.
+_CSH_EXPR_PREFIX = frozenset("( ! ~ -".split())
+_CSH_EXPR_BINARY = frozenset(
+    "+ - * / % << >> < > <= >= == != =~ !~ & ^ | && ||".split()
+)
+# A `@` target: the name, an optional index, then the operator and maybe a
+# glued value (`x=1`, `x[2]++`, `echo+=1`).
+_CSH_LET_TARGET = re.compile(r"([^-+*/%^|&<>=!~\[]*)(\[[^\]]*\])?(.*)", re.DOTALL)
 
-    Bare `set` (or `set -r`) and bare `setenv` list variables with values;
-    `set echo` echoes each command after substitution.
+
+def _csh_may_name_echo(name: str) -> bool:
+    # A computed name (`set $x`, `@ $x = 1`) may resolve to echo; a computed
+    # index (`set list[$i] = 1`) still names the array.
+    return "$" in name.partition("[")[0] or _may_name_trace_variable(name, "echo")
+
+
+def csh_let_targets(args: list[str]) -> list[str]:
+    """Return every variable a csh/tcsh `@` assigns.
+
+    `@` (sh.set.c dolet) loops: after each assignment's expression, the next
+    unconsumed word starts another assignment (`@ x = 1 echo = 1`). An
+    expression ends at a word that cannot continue it, so a word is a target
+    when it follows a completed operand rather than an operator.
+    """
+    targets: list[str] = []
+    state = "target"
+    braces = 0
+    for word in args:
+        # `{ command }` is one operand (its exit status): skip to its `}`.
+        if braces:
+            braces += (word == "{") - (word == "}")
+            if not braces:
+                state = "after_operand"
+            continue
+        if state == "operand" and word == "{":
+            braces = 1
+            continue
+        if state == "after_operand":
+            if word in _CSH_EXPR_BINARY:
+                state = "operand"
+                continue
+            if word == ")":
+                continue
+            state = "target"
+        if state == "operand":
+            if word in _CSH_EXPR_PREFIX or re.fullmatch(r"-[a-zA-Z]+", word):
+                continue
+            state = "after_operand"
+            continue
+        if state == "target":
+            match = _CSH_LET_TARGET.fullmatch(word)
+            assert match  # the pattern matches any string
+            targets.append(match.group(1))
+            rest = match.group(3)
+            if not rest:
+                state = "operator"
+                continue
+        else:  # operator
+            rest = word
+        if rest.startswith(("++", "--")):
+            state = "target"
+        else:
+            # `=`, `+=`, ... either alone or with the value glued on.
+            value = rest.partition("=")[2]
+            state = "after_operand" if value else "operand"
+    return targets
+
+
+def csh_set_prints(name: str, args: list[str]) -> bool:
+    """True for csh/tcsh `set`/`setenv`/`@` that list values or set `echo`.
+
+    Bare `set` (or `set -r`), bare `setenv` and bare `@` list variables with
+    values; `set echo` echoes each command after substitution. `setenv` only
+    sets an environment variable, never the `echo` shell variable. A computed
+    target (`set $x`) is refused: it is not resolved statically. A backquoted
+    target (`set \`echo echo\``) is not handled: tcsh 6.24 and bsd-csh both
+    reject it with "Variable name must begin with a letter".
     """
     if name == "setenv":
         return not args
     if name == "@":
-        # Arithmetic assignment also creates echo; ++/-- need no equals sign.
-        return not args or _may_name_trace_variable(
-            args[0].rstrip("+-").partition("=")[0], "echo"
-        )
+        return not args or any(map(_csh_may_name_echo, csh_let_targets(args)))
     words = args[:]
     while words and words[0] in {"-r", "-f", "-l"}:
         words.pop(0)
@@ -206,12 +276,82 @@ def csh_set_prints(name: str, args: list[str]) -> bool:
     i = 0
     while i < len(words):
         variable = words[i].partition("=")[0]
-        if _may_name_trace_variable(variable, "echo"):
+        if _csh_may_name_echo(variable):
             return True
         # `name = value` consumes a separate value, but `name= value`
-        # assigns an empty string and then starts another assignment.
-        if i + 1 < len(words) and words[i + 1] == "=":
-            i += 3
-        else:
+        # assigns an empty string and then starts another assignment. Either
+        # spelling takes a `( list )` value up to its closing parenthesis.
+        empty = words[i].endswith("=")
+        i += 1
+        spaced = not empty and words[i : i + 1] == ["="]
+        i += spaced
+        if (empty or spaced) and words[i : i + 1] == ["("]:
+            while i < len(words) and words[i] != ")":
+                i += 1
+            i += 1
+        elif spaced:
             i += 1
     return False
+
+
+_CSH_OPERATOR = re.compile(r"[;&|<>\n]+=?")
+
+
+def csh_statement_args(text: str) -> list[str] | None:
+    """Split one csh statement from the start of ``text`` into its words.
+
+    The bash parser reads a csh list value as a subshell and ends the command
+    at `(`, hiding later assignments (`set x = (a b) echo`). This tokenizes
+    up to the first statement separator outside parentheses instead, keeping
+    `(`, `)` and the operators between them as words: inside parentheses csh
+    keeps `<`, `&&` and even `;` (`@ a = ( $i < 3 && $j )`), as tcsh 6.24 and
+    bsd-csh both do. Quotes are removed; backquotes are kept; a word-initial
+    `#` starts a comment. None for an unclosed quote.
+    """
+    words: list[str] = []
+    word: str | None = None
+    depth = 0
+    quote = ""
+    i = 0
+    while i < len(text):
+        char = text[i]
+        i += 1
+        if quote:
+            if char != quote or char == "`":
+                word = (word or "") + char
+            if char == quote:
+                quote = ""
+        elif char == "\\" and text[i : i + 1] == "\n":
+            # A backslash-newline is a blank, not part of a word.
+            i += 1
+            if word is not None:
+                words.append(word)
+                word = None
+        elif char == "\\":
+            word = (word or "") + text[i : i + 1]
+            i += 1
+        elif char == "#" and word is None:
+            # A comment (`set x = 1 # echo`) ends the statement in tcsh -c too.
+            break
+        elif char in "'\"`":
+            quote = char
+            word = (word or "") + ("`" if char == "`" else "")
+        elif char in " \t\r" or char in "()" or char in ";&|<>\n":
+            if word is not None:
+                words.append(word)
+                word = None
+            if char in "()":
+                depth = max(depth + (1 if char == "(" else -1), 0)
+                words.append(char)
+            elif char not in " \t\r":
+                if not depth:
+                    return words
+                operator = _CSH_OPERATOR.match(text, i - 1)
+                assert operator  # it matches at least `char`
+                words.append(operator.group())
+                i = operator.end()
+        else:
+            word = (word or "") + char
+    if quote:
+        return None
+    return words if word is None else [*words, word]
