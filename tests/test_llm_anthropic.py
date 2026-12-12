@@ -48,6 +48,88 @@ def test_reinit_requires_non_empty_api_key():
         llm_anthropic.reinit("")
 
 
+class _EnvConfig:
+    def __init__(self, env: dict[str, str]):
+        self.env = env
+
+    def get_env(self, key: str, default: str | None = None) -> str | None:
+        return self.env.get(key, default)
+
+
+def _restore_anthropic_globals():
+    return (
+        llm_anthropic._anthropic,
+        llm_anthropic._is_proxy,
+        llm_anthropic._anthropic_gptme,
+        llm_anthropic._anthropic_gptme_key,
+    )
+
+
+def test_anthropic_base_url_from_config_not_os_environ(monkeypatch):
+    """config.toml [env] ANTHROPIC_BASE_URL must reach the client.
+
+    The SDK only reads os.environ. gptme's [env] contract is get_env(), so
+    passing base_url=None made a config-only value hit api.anthropic.com.
+    """
+    saved = _restore_anthropic_globals()
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_PROXY_URL", raising=False)
+    cfg = _EnvConfig({"ANTHROPIC_BASE_URL": "http://127.0.0.1:9992"})
+    monkeypatch.setattr("gptme.config.get_config", lambda: cfg)
+    try:
+        llm_anthropic._init_anthropic("sk-ant-x")
+        client = llm_anthropic.get_client()
+        assert client is not None
+        assert str(client.base_url).rstrip("/") == "http://127.0.0.1:9992"
+        assert llm_anthropic._is_proxy is False
+    finally:
+        (
+            llm_anthropic._anthropic,
+            llm_anthropic._is_proxy,
+            llm_anthropic._anthropic_gptme,
+            llm_anthropic._anthropic_gptme_key,
+        ) = saved
+
+
+def test_llm_proxy_url_wins_over_anthropic_base_url(monkeypatch):
+    saved = _restore_anthropic_globals()
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    cfg = _EnvConfig({"ANTHROPIC_BASE_URL": "http://127.0.0.1:9992"})
+    monkeypatch.setattr("gptme.config.get_config", lambda: cfg)
+    try:
+        llm_anthropic._init_anthropic("sk-ant-x", proxy_url="http://127.0.0.1:9993")
+        client = llm_anthropic.get_client()
+        assert client is not None
+        assert str(client.base_url).rstrip("/") == "http://127.0.0.1:9993"
+        assert llm_anthropic._is_proxy is True
+    finally:
+        (
+            llm_anthropic._anthropic,
+            llm_anthropic._is_proxy,
+            llm_anthropic._anthropic_gptme,
+            llm_anthropic._anthropic_gptme_key,
+        ) = saved
+
+
+def test_process_env_anthropic_base_url_still_reaches_sdk(monkeypatch):
+    saved = _restore_anthropic_globals()
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:9991")
+    monkeypatch.setattr("gptme.config.get_config", lambda: _EnvConfig({}))
+    try:
+        llm_anthropic._init_anthropic("sk-ant-x")
+        client = llm_anthropic.get_client()
+        assert client is not None
+        assert str(client.base_url).rstrip("/") == "http://127.0.0.1:9991"
+        assert llm_anthropic._is_proxy is False
+    finally:
+        (
+            llm_anthropic._anthropic,
+            llm_anthropic._is_proxy,
+            llm_anthropic._anthropic_gptme,
+            llm_anthropic._anthropic_gptme_key,
+        ) = saved
+
+
 def test_message_conversion():
     messages = [
         Message(role="system", content="Initial Message", pinned=True, hide=True),

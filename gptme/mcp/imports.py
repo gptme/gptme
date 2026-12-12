@@ -61,7 +61,12 @@ import tomllib
 
 from ..config.models import MCPServerConfig
 from ..config.trust import sanitize_for_prompt
-from ..dirs import _claude_code_project_root, _up_to_git_root
+from ..dirs import (
+    _claude_code_project_root,
+    _up_to_git_root,
+    claude_config_dir_rejected,
+    resolve_claude_config_dir,
+)
 from .display import redact_url, server_sources, session_changes
 from .launch_code import is_code_env, is_package_source_env
 
@@ -349,15 +354,16 @@ def _wrap(
 
 
 def _claude_code_config_path(env: dict[str, str]) -> Path:
-    config_dir = env.get("CLAUDE_CONFIG_DIR")
+    config_dir = resolve_claude_config_dir(env.get("CLAUDE_CONFIG_DIR"))
     if config_dir:
-        return Path(config_dir).expanduser() / ".claude.json"
+        return config_dir / ".claude.json"
     return Path.home() / ".claude.json"
 
 
 def _claude_code_dir(env: dict[str, str]) -> Path:
-    config_dir = env.get("CLAUDE_CONFIG_DIR")
-    return Path(config_dir).expanduser() if config_dir else Path.home() / ".claude"
+    return resolve_claude_config_dir(env.get("CLAUDE_CONFIG_DIR")) or (
+        Path.home() / ".claude"
+    )
 
 
 def _claude_code_plugins_dir(env: dict[str, str]) -> Path:
@@ -540,6 +546,8 @@ def _read_project_mcp(
 
 
 def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
+    if claude_config_dir_rejected(env.get("CLAUDE_CONFIG_DIR")):
+        return []  # the user pointed away from ~/.claude; do not read that profile
     path = _claude_code_config_path(env)
     # No file means no servers of its own, but plugins are configured elsewhere.
     # An unreadable one hides the disabled list, so nothing is imported.
@@ -830,6 +838,41 @@ _discovery_workspace: ContextVar[Path | None] = ContextVar(
 def set_discovery_workspace(workspace: Path | None) -> None:
     """Bind the workspace import discovery uses in this context (None unbinds)."""
     _discovery_workspace.set(workspace)
+
+
+class _LoadWorkspaces:
+    """The discovery workspace each dynamic MCP server was loaded under.
+
+    The load registries in ``gptme.tools.mcp_adapter`` are process-global and
+    keyed by name, so in a long-lived ACP process another session's
+    ``/mcp load x`` would otherwise be told this session's ``x`` (possibly a
+    different repository's server) is already loaded. Only consulted for a name
+    that is currently loaded, and overwritten by every successful load, so an
+    entry left behind by an unload can only reword a refusal.
+    """
+
+    def __init__(self) -> None:
+        self._loaded: dict[str, Path | None] = {}
+
+    def record(self, name: str) -> None:
+        """Remember the workspace bound in this context for loaded server ``name``."""
+        self._loaded[name] = _discovery_workspace.get()
+
+    def refuse(self, name: str) -> str | None:
+        """Refusal if loaded ``name`` belongs to another workspace, else None."""
+        if name not in self._loaded:
+            return None
+        loaded = self._loaded[name]
+        if loaded == _discovery_workspace.get():
+            return None
+        where = str(loaded) if loaded is not None else "the process default"
+        return (
+            f"Server '{name}' was not loaded: a server with this name is already "
+            f"loaded for another workspace ({where}). Use a different server name."
+        )
+
+
+load_workspace = _LoadWorkspaces()
 
 
 def _session_workspace(config: Config) -> Path:

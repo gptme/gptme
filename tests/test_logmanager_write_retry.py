@@ -1,52 +1,128 @@
 """Regression coverage for retrying failed transcript writes."""
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from gptme.logmanager import Log
+from gptme.logmanager import manager as manager_module
 from gptme.message import Message
 
 
-@pytest.mark.parametrize("unsaved_count", [1, 2])
+@pytest.mark.parametrize(
+    ("undo_all", "unsaved_count", "failure_count", "reused_inode"),
+    [
+        pytest.param(False, 1, 1, False, id="equal-length"),
+        pytest.param(False, 1, 1, True, id="equal-length-reused-inode"),
+        pytest.param(False, 2, 1, False, id="longer-than-persisted"),
+        pytest.param(True, 1, 1, False, id="undo-all"),
+        pytest.param(False, 1, 2, False, id="repeated-sync-failure"),
+    ],
+)
 def test_write_jsonl_retry_after_undo_does_not_resurrect_message(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unsaved_count: int
-):
-    """A failed post-replace sync must not undo another manager's undo on retry.
-
-    Another manager replaces the file with a shorter history (it undid ``x``).
-    Our rebased write lands, but ``sync_directory`` raises afterwards, so our
-    cursor still holds the stale ``[p, x]`` prefix plus the unsaved suffix. The
-    retry must accept the on-disk prefix followed by that suffix (which may be
-    longer than ``persisted``) instead of rewriting ``[p, x, ...]`` and
-    resurrecting ``x``.
-    """
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    undo_all: bool,
+    unsaved_count: int,
+    failure_count: int,
+    reused_inode: bool,
+) -> None:
+    """Retry the failed directory sync without replacing the recovered log."""
     jsonl_file = tmp_path / "conversation.jsonl"
     prompt = Message("user", "p")
-    undone = Message("assistant", "x")
-    unsaved = [Message("user", f"y{index}") for index in range(unsaved_count)]
+    undone = Message(
+        "assistant", "x", timestamp=datetime(2026, 1, 1, tzinfo=timezone.utc)
+    )
+    unsaved = [
+        Message(
+            "assistant",
+            chr(ord("y") + index),
+            timestamp=datetime(2026, 1, 2, tzinfo=timezone.utc),
+        )
+        for index in range(unsaved_count)
+    ]
     stale = Log([prompt, undone]).write_jsonl(jsonl_file, append=True)
 
-    # Another manager undoes ``x`` by atomically replacing the file.
-    Log([prompt]).write_jsonl(jsonl_file)
+    prefix = [] if undo_all else [prompt]
+    Log(prefix).write_jsonl(jsonl_file)
     for message in unsaved:
         stale = stale.append(message)
 
-    failures: list[Path] = []
+    real_sync = manager_module.sync_directory
+    sync_paths: list[Path] = []
 
-    def fail_sync_once(path: Path) -> None:
-        if not failures:
-            failures.append(path)
+    def sync_directory(path: Path) -> None:
+        sync_paths.append(path)
+        if len(sync_paths) <= failure_count:
             raise OSError("injected directory I/O failure")
+        real_sync(path)
 
-    monkeypatch.setattr("gptme.logmanager.manager.sync_directory", fail_sync_once)
+    monkeypatch.setattr(manager_module, "sync_directory", sync_directory)
     with pytest.raises(OSError, match="injected directory I/O failure"):
         stale.write_jsonl(jsonl_file, append=True)
 
-    # The caller keeps its pre-write cursor; retry after the failed barrier.
-    recovered = stale.write_jsonl(jsonl_file, append=True)
+    expected = [m.content for m in [*prefix, *unsaved]]
+    assert [m.content for m in Log.read_jsonl(jsonl_file)] == expected
+    if not undo_all and unsaved_count == 1:
+        assert jsonl_file.stat().st_size == stale.persisted_size
+    if reused_inode:
+        # Model the filesystem reusing the stale inode, regardless of the
+        # allocator's choice during this test run. The old cursor still holds
+        # the pre-undo messages and the same byte size.
+        info = jsonl_file.stat()
+        stale = stale.replace(persisted_file_id=(info.st_dev, info.st_ino))
 
-    expected = ["p", *(message.content for message in unsaved)]
+    saved = jsonl_file.read_bytes()
+    real_replace = manager_module.os.replace
+    replacements: list[Path] = []
+
+    def record_replace(source: Path, target: Path) -> None:
+        real_replace(source, target)
+        if target == jsonl_file:
+            replacements.append(target)
+
+    monkeypatch.setattr(manager_module.os, "replace", record_replace)
+    for _ in range(failure_count - 1):
+        with pytest.raises(OSError, match="injected directory I/O failure"):
+            stale.write_jsonl(jsonl_file, append=True)
+        assert jsonl_file.read_bytes() == saved
+    recovered = stale.write_jsonl(jsonl_file, append=True)
+    assert replacements == []
+    assert jsonl_file.read_bytes() == saved
+
     assert [m.content for m in Log.read_jsonl(jsonl_file)] == expected
     assert [m.content for m in recovered.messages] == expected
-    assert failures == [jsonl_file.parent]
+    assert sync_paths == [jsonl_file.parent] * (failure_count + 1)
+
+
+def test_write_jsonl_retry_after_undo_appends_only_missing_suffix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retry can carry more messages than the write that failed to sync."""
+    jsonl_file = tmp_path / "conversation.jsonl"
+    prompt = Message("user", "prompt")
+    removed = Message("assistant", "removed message")
+    stale = Log([prompt, removed]).write_jsonl(jsonl_file, append=True)
+    Log([prompt]).write_jsonl(jsonl_file)
+    stale = stale.append(Message("assistant", "first unsaved message"))
+    real_sync = manager_module.sync_directory
+    sync_count = 0
+
+    def fail_sync_once(path: Path) -> None:
+        nonlocal sync_count
+        sync_count += 1
+        if sync_count == 1:
+            raise OSError("injected directory I/O failure")
+        real_sync(path)
+
+    monkeypatch.setattr(manager_module, "sync_directory", fail_sync_once)
+    with pytest.raises(OSError, match="injected directory I/O failure"):
+        stale.write_jsonl(jsonl_file, append=True)
+
+    stale = stale.append(Message("user", "new since failed write"))
+    recovered = stale.write_jsonl(jsonl_file, append=True)
+    expected = ["prompt", "first unsaved message", "new since failed write"]
+    assert [m.content for m in Log.read_jsonl(jsonl_file)] == expected
+    assert [m.content for m in recovered.messages] == expected
+    assert sync_count == 2

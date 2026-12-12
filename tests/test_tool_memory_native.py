@@ -18,7 +18,9 @@ def memory_workspace(tmp_path, monkeypatch):
     mem_dir.mkdir()
     monkeypatch.setattr(memory_mod, "get_workspace", lambda: workspace)
     monkeypatch.delenv("GPTME_MEMORY_DIRS", raising=False)
-    monkeypatch.setattr("gptme.memory.roots.get_cc_memory_dir", lambda _ws: mem_dir)
+    monkeypatch.setattr(
+        "gptme.memory.roots.get_cc_memory_dir", lambda _ws, **_kw: mem_dir
+    )
     return mem_dir
 
 
@@ -117,7 +119,7 @@ def test_selected_root_and_index(tmp_path, monkeypatch, scope):
     (agent / "memory").mkdir(parents=True)
     monkeypatch.setattr(memory_mod, "get_workspace", lambda: workspace)
     monkeypatch.setattr(
-        "gptme.memory.roots.get_cc_memory_dir", lambda _ws: tmp_path / "cc"
+        "gptme.memory.roots.get_cc_memory_dir", lambda _ws, **_kw: tmp_path / "cc"
     )
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "custom-config"))
     monkeypatch.setenv("GPTME_AGENT_WORKSPACE", str(agent))
@@ -339,7 +341,7 @@ def test_markdown_workspace_scopes(tmp_path, monkeypatch, scope):
     (workspace / "memory").mkdir(parents=True)
     monkeypatch.setattr(memory_mod, "get_workspace", lambda: workspace)
     monkeypatch.setattr(
-        "gptme.memory.roots.get_cc_memory_dir", lambda _ws: tmp_path / "cc"
+        "gptme.memory.roots.get_cc_memory_dir", lambda _ws, **_kw: tmp_path / "cc"
     )
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.delenv("GPTME_MEMORY_DIRS", raising=False)

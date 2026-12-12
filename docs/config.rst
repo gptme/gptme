@@ -639,6 +639,10 @@ Besides the configuration files, gptme supports several environment variables to
 .. rubric:: API Configuration
 
 - ``LLM_API_TIMEOUT`` - Set the timeout in seconds for LLM API requests (default: 600). Must be a valid numeric string (e.g., "600", "1800"). Useful for local LLMs that may take longer to respond.
+- ``ANTHROPIC_BASE_URL`` - Override the Anthropic API host (shell or ``[env]`` in config). Does not prefix the model name. ``LLM_PROXY_URL`` wins when both are set, and prefixes ``anthropic/`` for generic proxies.
+- ``LLM_PROXY_URL`` - Send requests for supported providers through an LLM proxy. See :ref:`endpoint-overrides` for which providers honour it.
+- ``LLM_PROXY_API_KEY`` - API key for the proxy. When set, gptme sends it instead of the provider's own key (``OPENAI_API_KEY``, ``ANTHROPIC_API_KEY``, ...).
+- ``GPTME_MAX_TOKENS`` - Output token limit for ``openrouter/`` and ``gptme/`` models, which require one (default: 16000 for OpenRouter; for ``gptme/``, the model's maximum output, or 4096 if unknown). Must be a positive integer. Other providers ignore it.
 - ``GPTME_LLM_MAX_RETRIES`` - Number of attempts (including the first) for a failing LLM request (default: 11). Retries use exponential backoff capped at 60s per wait, giving a ~5 minute window so a brief upstream rate-limit or outage does not end a long session. Provider SDK-level retries are disabled so this is the only retry loop.
 - ``GPTME_THINKING_EFFORT`` - Named reasoning effort level for reasoning models (default: unset, the provider default applies). Case-insensitive. Accepted levels depend on the provider that serves the request: Anthropic ``low``, ``medium``, ``high``, ``xhigh``, ``max``; OpenAI ``none``, ``minimal``, ``low``, ``medium``, ``high``, ``xhigh``, ``max``; OpenRouter ``none``, ``minimal``, ``low``, ``medium``, ``high``, ``xhigh``, ``max``; Moonshot Kimi K3 ``low``, ``high``, ``max``. Non-reasoning models and other providers ignore it; a level the active provider does not accept raises an error before the request is sent. The applied level is recorded on each assistant message as ``metadata.reasoning_effort``. See :ref:`reasoning-effort`.
 - ``GPTME_REASONING_BUDGET`` - Anthropic extended-thinking budget in tokens (default: 16000). Ignored when ``GPTME_THINKING_EFFORT`` is set.
@@ -651,11 +655,24 @@ Besides the configuration files, gptme supports several environment variables to
 - ``GPTME_BROWSER_CDP_USE_DEFAULT_CONTEXT`` - Optional opt-in (``1``) for a trusted, dedicated hosted CDP session that only supports its provider-owned default context. CDP uses isolated contexts by default.
 - ``GPTME_BROWSER_MAX_OUTPUT_CHARS`` - Page characters kept from an oversized browser text result (page Markdown, ARIA snapshot, console log, PDF extract) before it reaches the model (default: 100000, about 25k tokens). The head and tail are kept; when a conversation directory is active the full text is saved under ``tool-outputs/browser/``. The limit counts retained page content only: the omission notice and saved-file path are added on top, so the returned text is slightly longer than the limit.
 
+.. rubric:: Tool Output and Context
+
+- ``PRUNE_TOOL_OUTPUT`` - Shorten long ``shell`` and ``read`` outputs to the lines relevant to the latest user message, chosen by a model (default: false; same as ``--prune-tool-output``). Skipped when the message asks for the full output.
+- ``PRUNE_TOOL_OUTPUT_THRESHOLD_TOKENS`` - Minimum output size in tokens before pruning is tried (default: 500).
+- ``PRUNE_TOOL_OUTPUT_MODEL`` - Model that chooses which lines to keep (default: the summary model for the default model, see ``[models].summary``; otherwise the chat model).
+- ``GPTME_AUTOCOMPACT_KEEP_HEAD`` - Number of messages at the start of the conversation that auto-compaction never removes (default: 2).
+- ``WATCH_IDLE_MAX`` - In non-interactive runs, how many seconds an otherwise idle session waits for pending background jobs (default: 1800). On timeout the model is told which jobs are still pending; later completions are still reported.
+
 .. rubric:: Paths
 
 - ``GPTME_LOGS_HOME`` - Override the default logs folder location
 
 All boolean flags accept "1", "true" (case-insensitive) as truthy values.
+
+Variables that can be set in ``[env]`` also accept a ``GPTME_`` prefix in the
+shell, which wins over the bare name: ``GPTME_LLM_PROXY_URL`` works like
+``LLM_PROXY_URL``. In ``[env]`` itself, write the bare name:
+``AUTOCOMPACT_KEEP_HEAD``, not ``GPTME_AUTOCOMPACT_KEEP_HEAD``.
 
 .. rubric:: Externally Enforced Session Deadlines
 

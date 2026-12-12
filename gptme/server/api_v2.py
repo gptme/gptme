@@ -5705,4 +5705,8 @@ def _update_conversation_in_cache(conv_id: str) -> None:
         # its complete flag wins. An invalidation leaves no list to update.
         current = _conversations_cache
         if current is not None and any(c is stale_entry for c in current):
-            _conversations_cache = [updated if c is stale_entry else c for c in current]
+            _conversations_cache = sorted(
+                (updated if c is stale_entry else c for c in current),
+                key=lambda c: (c.modified, c.id),
+                reverse=True,
+            )

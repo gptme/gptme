@@ -39,14 +39,45 @@ if TYPE_CHECKING:
 
     from ..tools import ToolFormat
 
-# Configure logging, including fully-qualified module names
-logging.basicConfig(
-    level=logging.INFO,
-    # helpful in debugging: %(processName)s
-    format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
-)
-logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
+
+
+def configure_logging() -> bool:
+    """Configure root logging for the ``gptme-eval`` CLI and its workers.
+
+    Logging policy: entry points own logging configuration; importing
+    ``gptme.eval`` or any of its submodules must not touch the root logger.
+    This is called from :func:`main` (``gptme-eval`` / ``python -m gptme.eval``)
+    and from explicitly opted-in eval workers (``execute`` / ``act_process``).
+    Spawn and forkserver workers never call ``main()``, so they need that
+    opt-in to restore CLI logging. Returns whether the CLI owns logging;
+    existing host handlers disable worker configuration as well.
+    Applies INFO level with fully-qualified logger names, and quiets
+    ``httpx`` to WARNING when this function is the one installing handlers.
+    ``logging.basicConfig`` is a no-op if the root logger already has handlers,
+    so an embedding application's setup wins — including its ``httpx`` level.
+
+    The handler is bound to ``sys.__stderr__`` rather than the current
+    ``sys.stderr``: embedders such as ``click.testing.CliRunner`` temporarily
+    swap ``sys.stderr`` for a capture buffer and then discard it. Binding to
+    that buffer would leave the root logger writing later records into a dead
+    stream, losing them once the invocation returns.
+
+    Other entry points configure their own logging: ``gptme-dspy`` in its group
+    callback (``-v`` for DEBUG), ``gptme-eval-swebench`` at import of its CLI
+    module, while ``gptme-eval-trends`` and ``gptme-eval-tbench`` only write
+    user-facing output via ``print``/``click.echo``.
+    """
+    already_configured = bool(logging.getLogger().handlers)
+    logging.basicConfig(
+        level=logging.INFO,
+        # helpful in debugging: %(processName)s
+        format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
+        stream=sys.__stderr__,
+    )
+    if not already_configured:
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+    return not already_configured
 
 
 # Heavy dependencies are resolved on first call so that `gptme-eval --help`
@@ -634,6 +665,8 @@ def main(
 
     Output from evals will be captured, unless a single eval is run, and saved to the results directory.
     """
+    cli_logging = configure_logging()
+
     if leaderboard:
         results_dir = Path(
             os.environ.get("EVAL_RESULTS_DIR", project_dir / "eval_results")
@@ -899,6 +932,7 @@ def main(
             adversarial=adversarial,
             no_lessons=no_lessons,
             system_prompt=system_prompt,
+            cli_logging=cli_logging,
         )
     if not json_output:
         print("=== Finished ===")

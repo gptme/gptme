@@ -917,11 +917,15 @@ def _init_anthropic(
             f"Invalid LLM_API_TIMEOUT value: {timeout_str!r}. Must be a valid number."
         ) from parse_err
 
+    # LLM_PROXY_URL is the generic proxy (prefixes anthropic/ on the wire).
+    # ANTHROPIC_BASE_URL is the SDK-native host override and must also work from
+    # config.toml [env], not only os.environ (the SDK never reads gptme config).
+    anthropic_base = proxy_url or config.get_env("ANTHROPIC_BASE_URL")
     _anthropic = Anthropic(
         api_key=api_key,
         # gptme's retry decorators own retries; see retry_policy
         max_retries=SDK_MAX_RETRIES,
-        base_url=proxy_url or None,
+        base_url=anthropic_base or None,
         timeout=timeout,
     )
     _is_proxy = proxy_url is not None

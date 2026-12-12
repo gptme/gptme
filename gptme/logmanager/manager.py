@@ -154,9 +154,16 @@ def _jsonl_ends_with_newline(output: Path) -> bool:
 
 
 def _append_payload_if_size(
-    output: Path, payload: str, expected_size: int
+    output: Path,
+    payload: str,
+    expected_size: int,
+    expected_file_id: tuple[int, int] | None = None,
 ) -> tuple[Literal["ok", "mismatch", "raced"], int, tuple[int, int] | None]:
     """Append ``payload`` only while ``output`` is still ``expected_size`` bytes.
+
+    When ``expected_file_id`` is given, the opened fd must also be that inode:
+    a same-size ``os.replace`` between the tail read and this open is a
+    mismatch, not our file.
 
     Returns ``(status, size, file_id)``. ``mismatch`` means the file changed
     before this write, so nothing was written. ``raced`` means the payload was
@@ -165,21 +172,20 @@ def _append_payload_if_size(
     of that fd, so the caller can tell a same-size ``os.replace`` from growth
     of the inode that was written.
     """
-    written = payload.encode("utf-8")
-    if os.linesep != "\n":
-        written = payload.replace("\n", os.linesep).encode("utf-8")
     with open(output, "a", encoding="utf-8") as file:
         info = os.fstat(file.fileno())
         size_now = info.st_size
         file_id = (info.st_dev, info.st_ino)
-        if size_now != expected_size:
+        if size_now != expected_size or (
+            expected_file_id is not None and file_id != expected_file_id
+        ):
             return "mismatch", size_now, file_id
         file.write(payload)
         file.flush()
         info = os.fstat(file.fileno())
         size_after = info.st_size
         file_id = (info.st_dev, info.st_ino)
-    if size_after != expected_size + len(written):
+    if size_after != expected_size + _text_append_bytes(payload):
         return "raced", size_after, file_id
     return "ok", size_after, file_id
 
@@ -194,6 +200,7 @@ def _log_from_disk(log: "Log", output: Path) -> "Log":
         persisted_path=output.resolve(),
         persisted_size=disk.persisted_size,
         persisted_file_id=disk.persisted_file_id,
+        _retry=_TranscriptRetry(),
     )
 
 
@@ -224,6 +231,13 @@ def _append_covers_foreign_bytes(
     return written_size - _text_append_bytes(payload) != expected
 
 
+@dataclass
+class _TranscriptRetry:
+    """Shared by pending messages until the next persisted cursor is created."""
+
+    undo_rebased: bool = False
+
+
 @dataclass(frozen=True, repr=False)
 class Log:
     messages: list[Message] = field(default_factory=list)
@@ -244,6 +258,9 @@ class Log:
     # In-memory baseline after load-time attachment snapshotting. Unlike
     # persisted, these objects may contain hashes not yet present on disk.
     loaded: tuple[Message, ...] | None = field(default=None, compare=False, repr=False)
+    _retry: _TranscriptRetry = field(
+        default_factory=_TranscriptRetry, compare=False, repr=False
+    )
 
     def __getitem__(self, key):
         return self.messages[key]
@@ -277,11 +294,12 @@ class Log:
     @classmethod
     def read_jsonl(cls, path: PathLike, limit=None) -> "Log":
         output = Path(path).resolve()
-        gen: Iterator[Message] = _gen_read_jsonl(output)
+        snapshot: list[os.stat_result] = []
+        gen: Iterator[Message] = _gen_read_jsonl(output, snapshot=snapshot)
         if limit:
             gen = islice(gen, limit)
         messages = list(gen)
-        info = output.stat()
+        info = snapshot[0]
         return Log(
             messages,
             persisted=tuple(messages),
@@ -343,17 +361,20 @@ class Log:
 
     def _concurrent_tail(
         self, output: Path
-    ) -> tuple[int, tuple[Message, ...], int | None]:
+    ) -> tuple[int, tuple[Message, ...], int | None, tuple[int, int] | None]:
         """Foreign messages appended since our persisted snapshot.
 
-        Returns ``(skipped, tail, read_size)``. ``skipped`` counts our own new
+        Returns ``(skipped, tail, read_size, read_file_id)``. ``skipped`` counts our own new
         messages that already form the leading run of the on-disk extension (a
         retry whose cursor did not advance). ``tail`` is the rest: another
         writer's messages, which must stay where they were written.
         ``read_size`` is the file size ``Log.read_jsonl`` recorded for that
         snapshot, or ``None`` when there is no tail. An append must fstat its
         own fd and skip the write when the file is no longer that size: a line
-        written after the read is on disk but not in ``tail``.
+        written after the read is on disk but not in ``tail``. ``read_file_id``
+        is the ``(st_dev, st_ino)`` of that snapshot; the append also skips the
+        write when its fd is another inode, since a same-size replacement
+        passes the size check.
 
         An append-mode writer that loaded an earlier copy must not drop
         messages that landed on disk while it was working. When the file is a
@@ -364,26 +385,27 @@ class Log:
         different destination are not appends and keep rewrite semantics.
         """
         if self.persisted_path != output.resolve():
-            return 0, (), None
+            return 0, (), None, None
         # With nothing persisted, only a zero-byte cursor proves the whole file
         # is another writer's tail; otherwise it may be rows we failed to read.
         if not self.persisted and self.persisted_size != 0:
-            return 0, (), None
+            return 0, (), None, None
         try:
             if (
                 self.persisted_size is None
                 or output.stat().st_size <= self.persisted_size
             ):
-                return 0, (), None
+                return 0, (), None, None
             on_disk_log = Log.read_jsonl(output)
             on_disk = on_disk_log.messages
             read_size = on_disk_log.persisted_size
+            read_file_id = on_disk_log.persisted_file_id
         except (OSError, ValueError):
-            return 0, (), None
+            return 0, (), None, None
         if len(on_disk) <= len(self.persisted):
-            return 0, (), None
+            return 0, (), None, None
         if any(old != new for old, new in zip(self.persisted, on_disk)):
-            return 0, (), None
+            return 0, (), None, None
         tail = on_disk[len(self.persisted) :]
         # A failed write can leave our *own* new messages on disk while the
         # caller keeps its old cursor: a complete appended line flushed before
@@ -402,25 +424,24 @@ class Log:
             == json.loads(json.dumps(own_new[skipped].to_dict()))
         ):
             skipped += 1
-        return skipped, tuple(tail[skipped:]), read_size
+        return skipped, tuple(tail[skipped:]), read_size, read_file_id
 
     def _undone_prefix(self, output: Path) -> tuple[tuple[Message, ...], int] | None:
-        """A shorter history another manager left behind by undoing messages.
+        """Return a rebased disk history and the number of saved pending rows.
 
-        Another manager's undo replaces the file (new inode) with a prefix of
-        what we persisted, optionally followed by a leading run of our own
-        unsaved messages. That happens when a write we made after the undo
-        replaced the file but raised before updating our cursor: the retry sees
-        the rebased history instead of our stale ``persisted`` prefix. Reusing
-        our stale copy would resurrect the undone messages, so the caller
-        rebases onto this history and skips the already-written run.
+        Another manager's undo replaces the file (new inode) with a strict
+        prefix of our loaded history. That manager also snapshots attachments
+        on load, so the bytes it writes carry content hashes; comparing them
+        against raw ``persisted`` rows (legacy ``{}`` or a missing store
+        entry) looks like divergence and would resurrect the undone
+        messages. Use ``loaded`` for the local identity check, and allow
+        load-time hash migrations in the serialized prefix comparison.
 
-        Returns ``(on_disk, skipped)`` where ``skipped`` counts our unsaved
-        messages that the on-disk file already contains. The file may be
-        longer than ``persisted`` once several of our messages landed. Returns
-        ``None`` for a same-inode shrink of a damaged file, a diverging
-        rewrite, or an unreadable file, as well as any local change to the
-        persisted prefix (our own edit must win over their undo).
+        The disk can also contain a leading run of our own pending rows if a
+        rebased rewrite replaced the file but failed to sync the directory.
+        Match those rows exactly so a retry neither duplicates them nor brings
+        back the undone rows. A pure same-inode shrink or a divergent rewrite
+        is not an undo, and a local edit still wins.
         """
         # Snapshotting attachments on load can replace objects without an edit.
         baseline = self.loaded if self.loaded is not None else self.persisted
@@ -435,42 +456,63 @@ class Log:
         try:
             info = output.stat()
             replaced = self._replaced(info)
-            # A file with no complete line is an in-place truncation or a
-            # partial append, never a replacement that could carry our unsaved
-            # suffix. Skip the read so repair keeps its existing shape.
-            if info.st_size == 0 or not _jsonl_ends_with_newline(output):
+            if not replaced and (not self._retry.undo_rebased or info.st_size == 0):
                 return None
-            on_disk = tuple(Log.read_jsonl(output).messages)
+            on_disk = Log.read_jsonl(output).messages
+            # The tolerant reader skips rows it cannot parse. A shortfall from
+            # skipped rows is damage, not an undo: refuse so the rewrite keeps
+            # our full history instead of replacing it with the parsed rows.
+            rows = sum(1 for line in output.read_bytes().splitlines() if line.strip())
         except (OSError, ValueError):
             return None
-        # Compare what each message serializes to, not ``Message.__eq__`` (role
-        # and content only): another writer's identical message differs by
-        # timestamp or attachments and is not ours to skip.
-        disk_rows = [json.loads(json.dumps(message.to_dict())) for message in on_disk]
-        baseline_rows = [
-            json.loads(json.dumps(message.to_dict())) for message in baseline
-        ]
-        own_new = self.messages[len(self.persisted) :]
+        if rows != len(on_disk) or (
+            not self._retry.undo_rebased and len(on_disk) >= len(self.persisted)
+        ):
+            return None
+        from ..util.file_storage import get_stored_path
+
+        logdir = _conversation_logdir(output)
         prefix = 0
-        while (
-            prefix < len(disk_rows)
-            and prefix < len(baseline_rows)
-            and disk_rows[prefix] == baseline_rows[prefix]
-        ):
+        for raw, old, disk in zip(self.persisted, baseline, on_disk):
+            # Either load may have skipped a missing/unreadable attachment.
+            # Only hashes without a valid original snapshot may migrate;
+            # preserve divergence for real edits to an existing snapshot.
+            hashes = dict(disk.file_hashes)
+            for filepath in raw.files:
+                if not isinstance(filepath, Path):
+                    continue  # URI attachments are not snapshotted on load.
+                key = str(filepath)
+                original = raw.file_hashes.get(key)
+                if not original or not get_stored_path(
+                    logdir, original, filepath.suffix
+                ):
+                    if key in old.file_hashes:
+                        hashes[key] = old.file_hashes[key]
+                    else:
+                        hashes.pop(key, None)
+            candidate = disk.replace(file_hashes=hashes)
+            if candidate.to_dict() != json.loads(json.dumps(old.to_dict())):
+                break
             prefix += 1
-        skipped = len(disk_rows) - prefix
-        if skipped > len(own_new) or any(
-            disk != json.loads(json.dumps(own_new[index].to_dict()))
-            for index, disk in enumerate(disk_rows[prefix:])
+        if prefix == len(self.persisted):
+            return None  # No undo; leave extensions to the normal append path.
+        skipped = len(on_disk) - prefix
+        if not skipped:
+            return (tuple(on_disk), 0) if replaced else None
+        # Only trust a saved suffix after this writer observed the failed
+        # barrier; an ordinary divergent rewrite must keep its old semantics.
+        pending = self.messages[len(self.persisted) :]
+        if (
+            not self._retry.undo_rebased
+            or skipped > len(pending)
+            or not _jsonl_ends_with_newline(output)
+            or any(
+                disk.to_dict() != json.loads(json.dumps(ours.to_dict()))
+                for disk, ours in zip(on_disk[prefix:], pending)
+            )
         ):
             return None
-        if skipped == 0 and not replaced:
-            # A pure prefix in the same inode is an in-place truncation (file
-            # damage), not an undo. A prefix followed by our own written
-            # messages is the retry state even if the filesystem reused the
-            # previous inode number after the failed replacement.
-            return None
-        return on_disk, skipped
+        return tuple(on_disk), skipped
 
     def write_jsonl(self, path: PathLike, *, append: bool = False) -> "Log":
         output = Path(path)
@@ -497,31 +539,36 @@ class Log:
             ):
                 return self
         append_safe = append and self._can_append(output)
+        # A previous failed rebase may be the same byte size as the old file,
+        # and the filesystem can reuse the old inode after both replacements.
+        undone = (
+            self._undone_prefix(output)
+            if append and (not append_safe or self._retry.undo_rebased)
+            else None
+        )
+        if undone is not None:
+            append_safe = False
         start = len(self.persisted) if append_safe else 0
         messages = self.messages
         written_directly = False
         acked_size = 0
         acked_file_id: tuple[int, int] | None = None
-        undone = self._undone_prefix(output) if append and not append_safe else None
+        resume_cursor: tuple[int, int | None, tuple[int, int] | None] | None = None
         if undone is not None:
             on_disk, skipped = undone
-            # Another manager undid messages we still hold (and a failed write
-            # may already have rebased our unsaved suffix onto their history).
-            # Keep their shorter history and add only the messages it lacks.
-            messages = [*on_disk, *self.messages[len(self.persisted) + skipped :]]
-            if len(messages) == len(on_disk) and all(
-                written.to_dict() == existing.to_dict()
-                for written, existing in zip(messages, on_disk)
-            ):
-                # The retry's payload is already on disk: acknowledge it
-                # without rewriting (and possibly resurrecting undone rows).
+            pending = messages[len(self.persisted) + skipped :]
+            if skipped and not pending:
+                # The previous replace landed, but its namespace barrier
+                # failed. Retry the barrier rather than replacing it again.
+                sync_directory(output.resolve().parent)
                 return _log_from_disk(self, output)
+            messages = [*on_disk, *pending]
         elif append and not append_safe:
             # Keep appends that landed after our snapshot. Without this the
             # size/id mismatch below would rewrite the transcript from our
             # stale copy and silently drop them (e.g. a resume/A2A append that
             # arrives while a server step is generating).
-            skipped, tail, read_size = self._concurrent_tail(output)
+            skipped, tail, read_size, read_file_id = self._concurrent_tail(output)
             if tail:
                 # Already-written messages stay in front of ours. The other
                 # writer's persisted prefix then remains a prefix of the file.
@@ -548,35 +595,83 @@ class Log:
                         json.dumps(msg.to_dict()) + "\n" for msg in unsaved
                     )
                     status, observed, written_id = _append_payload_if_size(
-                        output, payload, read_size
+                        output, payload, read_size, read_file_id
                     )
                     if status == "ok":
                         written_directly = True
                         acked_size = observed
                         acked_file_id = written_id
+                        # The replacement may already hold our suffix. Resume
+                        # from the snapshot this append was based on.
+                        resume_cursor = (pivot + len(tail), read_size, read_file_id)
                         break
                     if status == "raced":
                         # The suffix is on disk, and so is a line that was not
                         # in this snapshot. Return the file, not the stale list.
                         return _log_from_disk(self, output)
                     if attempt == 2:
+                        # Both appends saw a different inode. ``messages`` is
+                        # the previous rejected snapshot; rewriting it would
+                        # revert the live foreign edit. Merge remaining
+                        # pending into the file that is on disk now.
+                        replacement = Log.read_jsonl(output)
+                        remaining = list(own[len(self.persisted) :])
+                        for retained in replacement.messages:
+                            for index, candidate in enumerate(remaining):
+                                if retained.to_dict() == json.loads(
+                                    json.dumps(candidate.to_dict())
+                                ):
+                                    remaining.pop(index)
+                                    break
+                        messages = [*replacement.messages, *remaining]
                         break
-                    skipped, tail, read_size = self._concurrent_tail(output)
+                    skipped, tail, read_size, read_file_id = self._concurrent_tail(
+                        output
+                    )
                     if not tail:
                         messages = own
                         break
         if written_directly:
             info = output.stat()
             if (
-                acked_file_id is not None
+                resume_cursor is not None
+                and acked_file_id is not None
                 and (info.st_dev, info.st_ino) != acked_file_id
             ):
                 # Another writer replaced the file under this append, so the
                 # lines went to the orphaned inode. A same-size replacement
-                # passes the size check. ``self`` still has the pre-append
-                # cursor: write again, which keeps the replacement's tail
-                # (#5974).
-                return self.write_jsonl(path, append=True)
+                # passes the size check. Write again from the snapshot the
+                # append was based on, not ``self``: its cursor is before the
+                # foreign tail, so a replacement that already holds our suffix
+                # would get it appended a second time (#5974).
+                cursor, _, _ = resume_cursor
+                replacement = Log.read_jsonl(output)
+                if [m.to_dict() for m in replacement.messages[:cursor]] != [
+                    json.loads(json.dumps(m.to_dict())) for m in messages[:cursor]
+                ]:
+                    # The foreign tail was edited or removed. Keep the
+                    # replacement, but still recognize our exact serialized
+                    # suffix if the replacement retained it after that edit.
+                    if replacement.messages[: len(self.persisted)] != list(
+                        self.persisted
+                    ):
+                        return self.write_jsonl(path, append=True)
+                    cursor = len(self.persisted)
+                # Use the replacement's cursor, not the old snapshot's byte
+                # size: equivalent JSON may have been compacted. A foreign
+                # insertion may also precede our already-written suffix.
+                pending = messages[resume_cursor[0] :]
+                remaining = list(pending)
+                for retained in replacement.messages[cursor:]:
+                    for index, candidate in enumerate(remaining):
+                        if retained.to_dict() == json.loads(
+                            json.dumps(candidate.to_dict())
+                        ):
+                            remaining.pop(index)
+                            break
+                return replacement.replace(
+                    messages=replacement.messages + remaining
+                ).write_jsonl(path, append=True)
             if info.st_size != acked_size:
                 return _log_from_disk(self, output)
             return self.replace(
@@ -586,6 +681,7 @@ class Log:
                 persisted_path=output.resolve(),
                 persisted_size=acked_size,
                 persisted_file_id=(info.st_dev, info.st_ino),
+                _retry=_TranscriptRetry(),
             )
         if append_safe:
             # Materialize only the unsaved suffix so its byte length can be
@@ -643,7 +739,12 @@ class Log:
                 os.replace(temp_path, target)
                 # Direct rewrite callers (fork, undo, edit) acknowledge here
                 # without a later write(sync=True). No-op on Windows.
-                sync_directory(target.parent)
+                try:
+                    sync_directory(target.parent)
+                except OSError:
+                    if undone is not None:
+                        self._retry.undo_rebased = True
+                    raise
             finally:
                 if temp_path is not None:
                     temp_path.unlink(missing_ok=True)
@@ -657,6 +758,7 @@ class Log:
             persisted_path=output.resolve(),
             persisted_size=info.st_size,
             persisted_file_id=(info.st_dev, info.st_ino),
+            _retry=_TranscriptRetry(),
         )
 
     def print(self, show_hidden: bool = False) -> int:
@@ -2705,17 +2807,48 @@ def check_for_modifications(
     )
 
 
-def _gen_read_jsonl(path: PathLike) -> Generator[Message, None, None]:
-    # Pre-compute file mtime as fallback for messages without timestamps
-    _file_mtime = datetime.fromtimestamp(Path(path).stat().st_mtime, tz=timezone.utc)
+def _conversation_logdir(output: Path) -> Path:
+    """The conversation logdir (home of ``files/``) a transcript path belongs to.
 
+    Transcripts live in the logdir itself, or in ``branches/``, ``views/``,
+    ``branch-archives/`` or legacy ``branches/<name>/`` below it. The directory
+    holding ``conversation.jsonl`` wins, so a conversation whose id is literally
+    ``branches`` or ``views`` still resolves to itself.
+    """
+    candidates = [output.parent, *output.parent.parents[:2]]
+    for candidate in candidates:
+        if (candidate / "conversation.jsonl").is_file():
+            return candidate
+    logdir = output.parent
+    if logdir.name in ("branches", "views", "branch-archives"):
+        return logdir.parent
+    if logdir.parent.name == "branches":
+        return logdir.parent.parent
+    return logdir
+
+
+def _gen_read_jsonl(
+    path: PathLike, *, snapshot: list[os.stat_result] | None = None
+) -> Generator[Message, None, None]:
     # errors="replace": a log truncated mid-character or otherwise corrupted must
     # not make the conversation (and every listing that reads it) unreadable.
     with open(path, encoding="utf-8", errors="replace") as file:
-        for line in file:
+        # Bind the cursor to the descriptor whose messages we read, never to a
+        # pathname that another writer may have replaced after the read.
+        info = os.fstat(file.fileno())
+        if snapshot is not None:
+            snapshot.append(info)
+        _file_mtime = datetime.fromtimestamp(info.st_mtime, tz=timezone.utc)
+        for line in iter(file.readline, ""):
             message = _parse_jsonl_message(line, path, _file_mtime)
             if message is not None:
                 yield message
+        if snapshot is not None:
+            # Record the bytes actually consumed, including appends observed
+            # during iteration, without adopting bytes appended after EOF.
+            fields = list(info)
+            fields[6] = file.tell()
+            snapshot[0] = os.stat_result(fields)
 
 
 def _preserve_skipped_rows(target: Path) -> None:
