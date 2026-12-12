@@ -1,6 +1,6 @@
 """A reconnect must not undo an explicit unload or replace a newer load."""
 
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from threading import Barrier, Event
 from unittest.mock import MagicMock, patch
 
@@ -157,6 +157,129 @@ def test_concurrent_restarts_retry_against_the_winning_client(
     loser.close.assert_called_once_with()
     winner.close.assert_not_called()
     assert winner.call_tool.call_count == 2
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_staggered_failure_does_not_close_the_winning_client(
+    dynamic: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clients: dict[str, MCPClient] = {}
+    monkeypatch.setattr(adapter, "_dynamic_servers", clients if dynamic else {})
+    monkeypatch.setattr(adapter, "_mcp_clients", {} if dynamic else clients)
+    old = MagicMock(spec=MCPClient)
+    clients["race-server"] = old
+    failed_calls = Barrier(2)
+    retry_started = Event()
+    stale_failure_handled = Event()
+    winner_closed = Event()
+    winner = MagicMock(spec=MCPClient)
+    winner.connect.return_value = (ListToolsResult(tools=[]), MagicMock())
+    winner.close.side_effect = winner_closed.set
+
+    def fail_call(*args: object) -> None:
+        caller = failed_calls.wait(timeout=5)
+        if caller == 1:
+            assert retry_started.wait(5)
+        raise RuntimeError("connection closed")
+
+    def retry_call(*args: object) -> str:
+        retry_started.set()
+        assert stale_failure_handled.wait(5)
+        if winner_closed.is_set():
+            raise RuntimeError("connection closed")
+        return "healthy result"
+
+    old.call_tool.side_effect = fail_call
+    winner.call_tool.side_effect = retry_call
+    restart = adapter._restart_mcp_client
+
+    def reconnect(
+        server_name: str, config: Config, failed_client: MCPClient | None = None
+    ) -> MCPClient:
+        try:
+            if failed_client is None:
+                return restart(server_name, config)
+            return restart(server_name, config, failed_client=failed_client)
+        finally:
+            if retry_started.is_set():
+                stale_failure_handled.set()
+
+    with (
+        patch("gptme.mcp.client.MCPClient", return_value=winner) as constructor,
+        patch.object(adapter, "_restart_mcp_client", side_effect=reconnect),
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        pending = [
+            pool.submit(
+                adapter._call_mcp_tool_with_retry,
+                "race-server",
+                "example",
+                {},
+                Config(),
+                clients=clients,
+            )
+            for _ in range(2)
+        ]
+        assert [call.result(timeout=5) for call in pending] == [
+            "healthy result",
+            "healthy result",
+        ]
+    constructor.assert_called_once()
+    winner.close.assert_not_called()
+    assert clients["race-server"] is winner
+
+
+@pytest.mark.parametrize("failed_restart", [False, True])
+def test_slow_unload_close_does_not_block_another_server(
+    failed_restart: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = Config()
+    slow = MagicMock(spec=MCPClient)
+    other = MagicMock(spec=MCPClient)
+    clients = {"slow": slow, "other": other}
+    monkeypatch.setattr(adapter, "_mcp_clients", clients)
+    monkeypatch.setattr(adapter, "_dynamic_servers", {})
+    monkeypatch.setattr(adapter, "_config_server_tool_names", {})
+    monkeypatch.setattr(adapter, "get_config", lambda: config)
+    closing = Event()
+    release_close = Event()
+    replacement = MagicMock(spec=MCPClient)
+    replacement.connect.side_effect = RuntimeError("reconnect failed")
+    closes = 0
+
+    def close() -> None:
+        nonlocal closes
+        closes += 1
+        # A failed restart closes the old client once before reconnecting.
+        if closes == (2 if failed_restart else 1):
+            closing.set()
+            assert release_close.wait(5)
+
+    slow.close.side_effect = close
+    with (
+        patch("gptme.mcp.client.MCPClient", return_value=replacement),
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        pending: Future[MCPClient] | Future[str]
+        if failed_restart:
+            pending = pool.submit(adapter._restart_mcp_client, "slow", config)
+        else:
+            pending = pool.submit(adapter.unload_mcp_server, "slow")
+        try:
+            assert closing.wait(5)
+            assert "slow" not in clients
+            unrelated = pool.submit(adapter.unload_mcp_server, "other")
+            assert "Successfully unloaded" in unrelated.result(timeout=1)
+        finally:
+            release_close.set()
+        if failed_restart:
+            with pytest.raises(RuntimeError, match="reconnect failed"):
+                pending.result(timeout=5)
+        else:
+            result = pending.result(timeout=5)
+            assert isinstance(result, str)
+            assert "Successfully unloaded" in result
+    other.close.assert_called_once_with()
 
 
 def test_restart_does_not_connect_an_unloaded_server(
