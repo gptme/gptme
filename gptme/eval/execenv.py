@@ -114,12 +114,19 @@ class SimpleExecutionEnv(FileStore, ExecutionEnv):
                 _DRAIN_TIMEOUT,
             )
             stdout, stderr = _decode(e.output), _decode(e.stderr)
-            for pipe in (p.stdout, p.stderr):
-                if pipe is not None:
-                    try:
-                        pipe.close()
-                    except OSError:
-                        pass
+            # communicate() on Windows reads pipes on background threads.
+            # After TimeoutExpired those threads still hold the stream lock,
+            # so close() waits for them — and they wait for the descendant
+            # to drop the pipe. That hang is the bug this drain exists to
+            # prevent. POSIX close() does not take that lock; it is what
+            # releases the parent from a leaked fd.
+            if os.name == "posix":
+                for pipe in (p.stdout, p.stderr):
+                    if pipe is not None:
+                        try:
+                            pipe.close()
+                        except OSError:
+                            pass
             try:
                 p.wait(timeout=_DRAIN_TIMEOUT)
             except subprocess.TimeoutExpired:
@@ -164,6 +171,7 @@ class SimpleExecutionEnv(FileStore, ExecutionEnv):
             # start_new_session puts the check outside the terminal's
             # foreground process group, so Ctrl-C no longer reaches it.
             self._kill_process_group(p)
+            self._drain_after_kill(p)
             raise
 
         if not silent:
@@ -172,8 +180,15 @@ class SimpleExecutionEnv(FileStore, ExecutionEnv):
             if stderr_full:
                 print(stderr_full, end="")
             print("--- Finished run ---\n")
-        assert p.returncode is not None
-        return stdout_full, stderr_full, p.returncode
+        if p.returncode is None:
+            # Drain gave up while the shell was still unreaped (stuck in
+            # uninterruptible I/O, or the non-POSIX kill only targeting the
+            # shell). A defined failure status beats AssertionError, and
+            # under python -O the old assert would have returned None.
+            returncode = -signal.SIGKILL if os.name == "posix" else 1
+        else:
+            returncode = p.returncode
+        return stdout_full, stderr_full, returncode
 
 
 class DockerExecutionEnv(ExecutionEnv):
