@@ -4072,6 +4072,19 @@ def test_inline_code_closer_mention_keeps_tool_call(
     ]
 
 
+def test_inline_code_closer_mention_after_unmatched_backtick_run() -> None:
+    """An unmatched earlier backtick run is literal; it must not hide the real span."""
+    markdown = GREP + "Search for ``` fences and the `</think>` tag.\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", "grep -rn think src/")
+    ]
+    # Same while the closing backtick has not streamed in yet.
+    partial = GREP + "Search for ``` fences and the `</think>"
+    assert Codeblock.iter_from_markdown(partial, streaming=True) == [
+        Codeblock("shell", "grep -rn think src/")
+    ]
+
+
 @pytest.mark.parametrize("tag", ["</think>", "</thinking>"])
 def test_inline_code_closer_mention_survives_partial_stream(tag: str) -> None:
     """Every streamed prefix keeps the finished tool call while the span is open."""

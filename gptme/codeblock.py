@@ -559,15 +559,23 @@ def _in_inline_code_span(before: str, after: str, may_continue: bool = False) ->
     ``may_continue`` means the line is still streaming in, so an open span
     counts even though its closing run has not arrived yet.
     """
-    open_len = 0
-    for run in re.findall(r"`+", before):
-        if not open_len:
-            open_len = len(run)
-        elif len(run) == open_len:
-            open_len = 0
-    if not open_len:
-        return False
-    return may_continue or any(len(r) == open_len for r in re.findall(r"`+", after))
+    # Pair runs left to right the CommonMark way: a run with no later run of the
+    # same length is literal text, so skip it and try the next run as an opener.
+    runs = [(len(r), True) for r in re.findall(r"`+", before)]
+    runs += [(len(r), False) for r in re.findall(r"`+", after)]
+    i = 0
+    while i < len(runs):
+        length, in_before = runs[i]
+        j = next((k for k in range(i + 1, len(runs)) if runs[k][0] == length), None)
+        if j is None:
+            if in_before and may_continue:
+                return True
+            i += 1
+            continue
+        if in_before and not runs[j][1]:
+            return True
+        i = j + 1
+    return False
 
 
 def _is_thinking_lang(lang: str) -> bool:
