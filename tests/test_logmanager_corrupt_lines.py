@@ -456,6 +456,64 @@ def test_unlocked_load_can_navigate_away_from_unreadable_branch(
         assert feature.read_bytes() == UNREADABLE
 
 
+@pytest.mark.parametrize(
+    "operation",
+    ["insert_after", "map_logs", "map_logs_deferred", "revise", "edit", "undo"],
+)
+def test_rejected_mutation_does_not_leak_after_leaving_unreadable_branch(
+    tmp_path: Path, operation: str
+) -> None:
+    _write(tmp_path, GOOD)
+    feature = tmp_path / "branches" / "feature.jsonl"
+    feature.parent.mkdir()
+    feature.write_bytes(UNREADABLE)
+    view = tmp_path / "views" / "compacted.jsonl"
+    view.parent.mkdir()
+    view.write_bytes(GOOD)
+    archive = tmp_path / "branch-archives" / "feature.jsonl"
+    archive.parent.mkdir()
+    archive.write_bytes(GOOD)
+
+    manager = LogManager.load(tmp_path, branch="feature", lock=False)
+    manager.switch_view("compacted")
+    branches = dict(manager._branches)
+    views = dict(manager._views)
+    archives = dict(manager._branch_lossless_logs)
+    rejected = Message("user", "rejected mutation", quiet=True)
+
+    with pytest.raises(ValueError, match="No valid messages"):
+        if operation == "insert_after":
+            manager.insert_after(lambda msg: True, rejected)
+        elif operation.startswith("map_logs"):
+            manager.map_logs(
+                lambda messages: [*messages, rejected], write=operation == "map_logs"
+            )
+        elif operation == "revise":
+            manager.revise(lambda msg: True, rejected.content)
+        elif operation == "edit":
+            manager.edit([rejected])
+        else:
+            manager.undo(quiet=True)
+
+    manager.branch("main")
+    manager.append(Message("user", "accepted append", quiet=True))
+
+    assert feature.read_bytes() == UNREADABLE
+    assert view.read_bytes() == GOOD
+    assert archive.read_bytes() == GOOD
+    assert set(manager._branches) == set(branches)
+    assert all(manager._views[name] is log for name, log in views.items())
+    assert all(
+        manager._branch_lossless_logs[name] is log for name, log in archives.items()
+    )
+    assert list(feature.parent.glob("*.jsonl")) == [feature]
+    assert list(archive.parent.glob("*.jsonl")) == [archive]
+    assert [msg.content for msg in Log.read_jsonl(tmp_path / "conversation.jsonl")] == [
+        "hello",
+        "accepted append",
+    ]
+
+
 def test_resume_ignores_current_view_without_readable_rows(tmp_path: Path) -> None:
     _write(tmp_path, GOOD)
     view = tmp_path / "views" / "compacted-001.jsonl"
