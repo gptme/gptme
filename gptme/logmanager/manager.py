@@ -235,31 +235,37 @@ class Log:
             return False
         return all(old is new for old, new in zip(prefix, self.messages))
 
-    def _concurrent_tail(self, output: Path) -> tuple[Message, ...]:
-        """Messages another writer appended since our persisted snapshot.
+    def _concurrent_tail(self, output: Path) -> tuple[int, tuple[Message, ...]]:
+        """Foreign messages appended since our persisted snapshot.
+
+        Returns ``(skipped, tail)``. ``skipped`` counts our own new messages
+        that already form the leading run of the on-disk extension (a retry
+        whose cursor did not advance). ``tail`` is the rest: another writer's
+        messages, which must stay where they were written.
 
         An append-mode writer that loaded an earlier copy must not drop
         messages that landed on disk while it was working. When the file is a
-        strict extension of our persisted prefix, the extra messages are
-        concurrent appends: keep them after our own new messages instead of
-        rewriting the transcript without them. Truncation, in-place edits or a
+        strict extension of our persisted prefix, that extension stays in
+        place and our not-yet-written messages go after it. Putting them first
+        reorders the file, so the other writer's next append sees a mismatched
+        prefix and deletes the message. Truncation, in-place edits or a
         different destination are not appends and keep rewrite semantics.
         """
         if not self.persisted or self.persisted_path != output.resolve():
-            return ()
+            return 0, ()
         try:
             if (
                 self.persisted_size is None
                 or output.stat().st_size <= self.persisted_size
             ):
-                return ()
+                return 0, ()
             on_disk = Log.read_jsonl(output).messages
         except (OSError, ValueError):
-            return ()
+            return 0, ()
         if len(on_disk) <= len(self.persisted):
-            return ()
+            return 0, ()
         if any(old != new for old, new in zip(self.persisted, on_disk)):
-            return ()
+            return 0, ()
         tail = on_disk[len(self.persisted) :]
         # A failed write can leave our *own* new messages on disk while the
         # caller keeps its old cursor: a complete appended line flushed before
@@ -278,7 +284,7 @@ class Log:
             == json.loads(json.dumps(own_new[skipped].to_dict()))
         ):
             skipped += 1
-        return tuple(tail[skipped:])
+        return skipped, tuple(tail[skipped:])
 
     def write_jsonl(self, path: PathLike, *, append: bool = False) -> "Log":
         output = Path(path)
@@ -312,8 +318,12 @@ class Log:
             # size/id mismatch below would rewrite the transcript from our
             # stale copy and silently drop them (e.g. a resume/A2A append that
             # arrives while a server step is generating).
-            if tail := self._concurrent_tail(output):
-                messages = [*messages, *tail]
+            skipped, tail = self._concurrent_tail(output)
+            if tail:
+                # Already-written messages stay in front of ours. The other
+                # writer's persisted prefix then remains a prefix of the file.
+                pivot = len(self.persisted) + skipped
+                messages = [*messages[:pivot], *tail, *messages[pivot:]]
         lines = (json.dumps(msg.to_dict()) + "\n" for msg in messages[start:])
         if append_safe:
             with open(output, "a", encoding="utf-8") as file:
@@ -833,8 +843,9 @@ class LogManager:
     def _record_merged_transcript(self) -> None:
         """Record the whole branch transcript after a concurrent-tail merge.
 
-        The other writer's append event already precedes ours, so replaying an
-        incremental append would not reproduce the order now on disk.
+        Used when the merged file does not end with the message just appended:
+        that write had already landed and another writer extended it. An
+        incremental append would replay our message after theirs.
         """
         self._write_event_log(
             eventlog.EVENT_MESSAGE_EDIT,
