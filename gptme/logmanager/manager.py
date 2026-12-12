@@ -1697,6 +1697,10 @@ class LogManager:
     def branch(self, name: str) -> None:
         """Switches to a branch."""
         self._require_writable_transcript(name)
+        if name not in self._branches:
+            # Creating a branch inherits history; an unreadable source is not
+            # an empty history, even if a readable view is selected.
+            self._require_writable_transcript()
         self._flush_before_switch()
         if name == self.current_branch:
             return
@@ -1823,7 +1827,11 @@ class LogManager:
         # Non-main views are intentionally not restored because doing so would
         # redirect later appends away from the requested branch. They must not
         # overwrite or clear the marker owned by the main branch either.
-        if self.current_branch != "main":
+        # Inspecting an unreadable main may select views in memory only.
+        if (
+            self.current_branch != "main"
+            or self.current_branch in self._unreadable_transcripts
+        ):
             return
         marker = self._current_view_marker()
         if self.current_view is None:

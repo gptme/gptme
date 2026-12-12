@@ -531,3 +531,70 @@ def test_resume_ignores_current_view_without_readable_rows(tmp_path: Path) -> No
         "next",
     ]
     assert view.read_bytes() == UNREADABLE
+
+
+@pytest.mark.parametrize("navigation", ["switch_view", "switch_to_master"])
+def test_unreadable_main_navigation_preserves_saved_view(
+    tmp_path: Path, navigation: str
+) -> None:
+    main = _write(tmp_path, GOOD)
+    manager = LogManager.load(tmp_path, lock=False)
+    manager.create_view("compacted-001", [Message("system", "saved summary")])
+    manager.create_view("compacted-002", [Message("system", "other summary")])
+    manager.switch_view("compacted-001")
+    marker = tmp_path / "views" / ".current"
+    original_marker = marker.read_bytes()
+    main.write_bytes(UNREADABLE)
+
+    inspector = LogManager.load(tmp_path, lock=False)
+    assert inspector.current_view == "compacted-001"
+    if navigation == "switch_view":
+        inspector.switch_view("compacted-002")
+        assert inspector.current_view == "compacted-002"
+    else:
+        inspector.switch_to_master()
+        assert inspector.current_view is None
+
+    assert marker.read_bytes() == original_marker
+    assert main.read_bytes() == UNREADABLE
+    main.write_bytes(GOOD)  # Simulate the user restoring the transcript.
+    resumed = LogManager.load(tmp_path, lock=False)
+    assert resumed.current_view == "compacted-001"
+    assert [msg.content for msg in resumed.log] == ["saved summary"]
+
+
+@pytest.mark.parametrize("branch", ["main", "feature"])
+@pytest.mark.parametrize("with_view", [False, True])
+def test_cannot_create_branch_from_unreadable_history(
+    tmp_path: Path, branch: str, with_view: bool
+) -> None:
+    main = _write(tmp_path, GOOD if branch == "feature" else UNREADABLE)
+    feature = tmp_path / "branches" / "feature.jsonl"
+    feature.parent.mkdir()
+    feature.write_bytes(UNREADABLE if branch == "feature" else GOOD)
+    view = tmp_path / "views" / "compacted.jsonl"
+    view.parent.mkdir()
+    view.write_bytes(GOOD)
+    manager = LogManager.load(tmp_path, branch=branch, lock=False)
+    if with_view:
+        manager.switch_view("compacted")
+    original_view = manager.current_view
+
+    with pytest.raises(ValueError, match="No valid messages"):
+        manager.branch("new-branch")
+
+    assert manager.current_branch == branch
+    assert manager.current_view == original_view
+    assert "new-branch" not in manager._branches
+    assert "new-branch" not in manager._branch_lossless_logs
+    assert not (tmp_path / "branches" / "new-branch.jsonl").exists()
+    assert not (tmp_path / "branch-archives" / "new-branch.jsonl").exists()
+    assert view.read_bytes() == GOOD
+    assert (main if branch == "main" else feature).read_bytes() == UNREADABLE
+
+    # Leaving for an existing healthy branch still works and does not inherit
+    # the damaged source (or the inspected view).
+    manager.branch("feature" if branch == "main" else "main")
+    manager.append(Message("user", "healthy append", quiet=True))
+    assert [msg.content for msg in manager.full_log] == ["hello", "healthy append"]
+    assert (main if branch == "main" else feature).read_bytes() == UNREADABLE
