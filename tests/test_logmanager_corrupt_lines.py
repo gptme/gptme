@@ -6,7 +6,9 @@ import pytest
 from click.testing import CliRunner
 
 from gptme.cli.cmd_resume import resume
-from gptme.logmanager import Log, list_conversations
+from gptme.dirs import get_logs_dir
+from gptme.logmanager import Log, LogManager, list_conversations
+from gptme.message import Message
 
 GOOD = b'{"role": "user", "content": "hello", "timestamp": "2026-10-05T10:00:00"}\n'
 
@@ -22,6 +24,7 @@ BAD_METADATA = (
 
 def _write(tmp_path: Path, *chunks: bytes) -> Path:
     conv = tmp_path / "conversation.jsonl"
+    conv.parent.mkdir(parents=True, exist_ok=True)
     conv.write_bytes(b"".join(chunks))
     return conv
 
@@ -85,3 +88,209 @@ def test_list_conversations_survives_corrupt_metadata(
         convs = list_conversations(limit=5, include_test=True, detail=detail)
         assert [c.id for c in convs] == ["2026-10-05-badmeta"], detail
         assert convs[0].messages == (padding + GOOD + BAD_METADATA).count(b"\n")
+
+
+# A JSONL row from a different schema, and a malformed row with no final
+# newline. Neither can be safely treated as an empty conversation.
+UNREADABLE = b'{"role":"user","content":[{"type":"text","text":"original"}]}\n\xffbad'
+
+
+@pytest.mark.parametrize("branch", ["main", "feature"])
+def test_load_refuses_nonempty_transcript_without_valid_messages(
+    tmp_path: Path, branch: str
+) -> None:
+    logfile = (
+        tmp_path / "conversation.jsonl"
+        if branch == "main"
+        else tmp_path / "branches" / f"{branch}.jsonl"
+    )
+    logfile.parent.mkdir(parents=True, exist_ok=True)
+    logfile.write_bytes(UNREADABLE)
+    assert Log.read_jsonl(logfile).messages == []
+
+    with pytest.raises(ValueError, match="No valid messages"):
+        manager = LogManager.load(
+            tmp_path,
+            branch=branch,
+            create=True,
+            lock=False,
+            initial_msgs=[Message("system", "fresh initial prompt")],
+        )
+        manager.append(Message("user", "first new message"))
+
+    assert logfile.read_bytes() == UNREADABLE
+
+
+def test_plain_unlocked_load_can_read_but_not_write_unreadable_transcript(
+    tmp_path: Path,
+) -> None:
+    logfile = _write(tmp_path, UNREADABLE)
+    manager = LogManager.load(tmp_path, lock=False)
+
+    assert manager.log.messages == []
+    with pytest.raises(ValueError, match="No valid messages"):
+        manager.append(Message("user", "first new message"))
+    with pytest.raises(ValueError, match="No valid messages"):
+        manager.write()
+    with pytest.raises(ValueError, match="No valid messages"):
+        manager.preserve_lossless_log()
+    with pytest.raises(ValueError, match="No valid messages"):
+        manager.create_view("empty", [])
+
+    assert not (tmp_path / "lossless.jsonl").exists()
+    assert not (tmp_path / "views").exists()
+    assert manager.log.messages == []
+    assert logfile.read_bytes() == UNREADABLE
+
+
+@pytest.mark.parametrize(
+    ("readable_branch", "unreadable_branch"),
+    [
+        ("main", "feature"),
+        ("feature", "main"),
+    ],
+)
+def test_switching_to_unreadable_transcript_does_not_rewrite_it(
+    tmp_path: Path, readable_branch: str, unreadable_branch: str
+) -> None:
+    main = _write(tmp_path, GOOD if readable_branch == "main" else UNREADABLE)
+    feature = tmp_path / "branches" / "feature.jsonl"
+    feature.parent.mkdir()
+    feature.write_bytes(GOOD if readable_branch == "feature" else UNREADABLE)
+    readable, unreadable = (
+        (main, feature) if readable_branch == "main" else (feature, main)
+    )
+    empty = feature.with_name("empty.jsonl")
+    empty.touch()
+
+    manager = LogManager.load(tmp_path, branch=readable_branch, lock=False)
+    manager.append(Message("user", "before switch", quiet=True))
+
+    with pytest.raises(ValueError, match="No valid messages") as exc:
+        manager.branch(unreadable_branch)
+
+    assert str(unreadable) in str(exc.value)
+    assert manager.current_branch == readable_branch
+    assert unreadable.read_bytes() == UNREADABLE
+
+    manager.branch("empty")
+    manager.append(Message("user", "new history", quiet=True))
+    manager.branch(readable_branch)
+    manager.append(Message("user", "after switch", quiet=True))
+
+    assert [msg.content for msg in Log.read_jsonl(readable)] == [
+        "hello",
+        "before switch",
+        "after switch",
+    ]
+    assert [msg.content for msg in Log.read_jsonl(empty)] == ["new history"]
+    assert unreadable.read_bytes() == UNREADABLE
+
+
+@pytest.mark.parametrize(
+    ("readable_branch", "unreadable_branch"),
+    [
+        ("main", "feature"),
+        ("feature", "main"),
+    ],
+)
+def test_writing_healthy_branch_leaves_unreadable_sibling_alone(
+    tmp_path: Path, readable_branch: str, unreadable_branch: str
+) -> None:
+    def transcript(branch: str) -> Path:
+        return tmp_path / (
+            "conversation.jsonl" if branch == "main" else f"branches/{branch}.jsonl"
+        )
+
+    good = transcript(readable_branch)
+    bad = transcript(unreadable_branch)
+    (tmp_path / "branches").mkdir()
+    good.write_bytes(GOOD)
+    bad.write_bytes(UNREADABLE)
+    manager = LogManager.load(tmp_path, branch=readable_branch, lock=False)
+
+    # Shrinking the unreadable file in place must not trigger a rewrite from
+    # the stale empty parse while the manager writes a different branch.
+    bad.write_bytes(UNREADABLE[:-1])
+    manager.append(Message("user", "keep working", quiet=True))
+
+    assert [msg.content for msg in Log.read_jsonl(good)] == ["hello", "keep working"]
+    assert bad.read_bytes() == UNREADABLE[:-1]
+
+
+@pytest.mark.parametrize("initial", [b"", GOOD, b"[]\n" + GOOD])
+def test_load_keeps_empty_and_recoverable_transcripts_resumable(
+    tmp_path: Path, initial: bytes
+) -> None:
+    logfile = _write(tmp_path, initial)
+    manager = LogManager.load(
+        tmp_path,
+        create=True,
+        lock=False,
+        initial_msgs=[Message("system", "fresh initial prompt")],
+    )
+    manager.append(Message("user", "first new message"))
+
+    assert [m.content for m in Log.read_jsonl(logfile)] == [
+        "hello" if initial else "fresh initial prompt",
+        "first new message",
+    ]
+    assert logfile.read_bytes().startswith(initial)
+
+
+def test_load_does_not_treat_io_error_as_invalid_transcript(tmp_path: Path) -> None:
+    logfile = tmp_path / "conversation.jsonl"
+    logfile.mkdir()
+
+    with pytest.raises((PermissionError, IsADirectoryError)):
+        LogManager.load(tmp_path, create=True, lock=False)
+
+    assert logfile.is_dir()
+
+
+def test_cli_resume_refuses_to_modify_unreadable_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib
+
+    from gptme.cli.main import main
+
+    chat = importlib.import_module("gptme.chat")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(chat, "init", lambda *args, **kwargs: None)
+    # The CLI's logging setup replaces the process-wide handlers. Keep this
+    # resume regression from changing logging for later tests.
+    monkeypatch.setattr("gptme.init.init_logging", lambda *args, **kwargs: None)
+    logfile = _write(get_logs_dir() / "corrupt-resume", UNREADABLE)
+    sent: list[str] = []
+
+    def send_without_model(
+        manager: LogManager,
+        prompt_queue: list[Message],
+        *args: object,
+        **kwargs: object,
+    ) -> None:
+        sent.append(prompt_queue[0].content)
+        manager.append(prompt_queue[0])
+
+    monkeypatch.setattr(chat, "_run_chat_loop", send_without_model)
+
+    for _ in range(2):
+        result = CliRunner().invoke(
+            main,
+            [
+                "--resume",
+                "--name",
+                "corrupt-resume",
+                "--non-interactive",
+                "--model",
+                "openai/gpt-4o-mini",
+                "first new message",
+            ],
+        )
+        assert result.exit_code == 1, (result.output, result.exception)
+        assert "No valid messages" in result.stderr
+        assert "restore" in result.stderr.lower()
+        assert logfile.read_bytes() == UNREADABLE
+
+    assert sent == []
