@@ -283,11 +283,12 @@ class Log:
     @classmethod
     def read_jsonl(cls, path: PathLike, limit=None) -> "Log":
         output = Path(path).resolve()
-        gen: Iterator[Message] = _gen_read_jsonl(output)
+        snapshot: list[os.stat_result] = []
+        gen: Iterator[Message] = _gen_read_jsonl(output, snapshot=snapshot)
         if limit:
             gen = islice(gen, limit)
         messages = list(gen)
-        info = output.stat()
+        info = snapshot[0]
         return Log(
             messages,
             persisted=tuple(messages),
@@ -517,14 +518,25 @@ class Log:
                 if [m.to_dict() for m in replacement.messages[:cursor]] != [
                     json.loads(json.dumps(m.to_dict())) for m in messages[:cursor]
                 ]:
-                    # The foreign tail was edited or removed. It is not our
-                    # persisted prefix anymore: retry from the original cursor
-                    # so that the replacement's tail is read and merged again.
-                    return self.write_jsonl(path, append=True)
+                    # The foreign tail was edited or removed. Keep the
+                    # replacement, but still recognize our exact serialized
+                    # suffix if the replacement retained it after that edit.
+                    if replacement.messages[: len(self.persisted)] != list(
+                        self.persisted
+                    ):
+                        return self.write_jsonl(path, append=True)
+                    cursor = len(self.persisted)
+                    pending = messages[resume_cursor[0] :]
+                    while cursor < len(replacement.messages) and pending:
+                        if replacement.messages[cursor].to_dict() == json.loads(
+                            json.dumps(pending[0].to_dict())
+                        ):
+                            break
+                        cursor += 1
                 # Use the replacement's cursor, not the old snapshot's byte
                 # size: equivalent JSON may have been compacted. Keep its tail
                 # and skip only our exact leading suffix already on disk.
-                pending = messages[cursor:]
+                pending = messages[resume_cursor[0] :]
                 disk_tail = replacement.messages[cursor:]
                 skipped = 0
                 while (
@@ -2665,13 +2677,18 @@ def check_for_modifications(
     )
 
 
-def _gen_read_jsonl(path: PathLike) -> Generator[Message, None, None]:
-    # Pre-compute file mtime as fallback for messages without timestamps
-    _file_mtime = datetime.fromtimestamp(Path(path).stat().st_mtime, tz=timezone.utc)
-
+def _gen_read_jsonl(
+    path: PathLike, *, snapshot: list[os.stat_result] | None = None
+) -> Generator[Message, None, None]:
     # errors="replace": a log truncated mid-character or otherwise corrupted must
     # not make the conversation (and every listing that reads it) unreadable.
     with open(path, encoding="utf-8", errors="replace") as file:
+        # Bind the cursor to the descriptor whose messages we read, never to a
+        # pathname that another writer may have replaced after the read.
+        info = os.fstat(file.fileno())
+        if snapshot is not None:
+            snapshot.append(info)
+        _file_mtime = datetime.fromtimestamp(info.st_mtime, tz=timezone.utc)
         for line in file:
             message = _parse_jsonl_message(line, path, _file_mtime)
             if message is not None:

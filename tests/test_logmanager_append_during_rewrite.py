@@ -432,3 +432,59 @@ def test_foreign_line_after_append_returns_the_file(tmp_path: Path):
     assert _contents(disk) == ["prompt", "resume", "reply", "foreign"]
     assert _contents(saved) == _contents(disk)
     assert saved.persisted_size == jsonl_file.stat().st_size
+
+
+def test_read_snapshot_identity_belongs_to_read_descriptor(tmp_path: Path):
+    jsonl_file = tmp_path / "conversation.jsonl"
+    stale = _stale_with_tail(jsonl_file)
+    real_gen = manager_module._gen_read_jsonl
+    replaced = False
+
+    def read_then_replace(path, *args, **kwargs):
+        nonlocal replaced
+        yield from real_gen(path, *args, **kwargs)
+        if not replaced:
+            replaced = True
+            temporary = jsonl_file.with_suffix(".swap")
+            temporary.write_bytes(
+                jsonl_file.read_bytes().replace(b'"resume"', b'"RESUME"')
+            )
+            os.replace(temporary, jsonl_file)
+
+    with patch.object(manager_module, "_gen_read_jsonl", side_effect=read_then_replace):
+        saved = stale.write_jsonl(jsonl_file, append=True)
+
+    assert replaced
+    assert _contents(saved) == _contents(Log.read_jsonl(jsonl_file))
+    assert _contents(saved) == ["prompt", "RESUME", "reply"]
+    saved.pop().write_jsonl(jsonl_file, append=True)
+    assert _contents(Log.read_jsonl(jsonl_file)) == ["prompt", "RESUME"]
+
+
+def test_edited_foreign_tail_keeps_already_written_reply_once(tmp_path: Path):
+    jsonl_file = tmp_path / "conversation.jsonl"
+    stale = _stale_with_tail(jsonl_file)
+    real_append = manager_module._append_payload_if_size
+    replaced = False
+
+    def append_then_replace(output, payload, expected_size, expected_file_id=None):
+        nonlocal replaced
+        result = real_append(output, payload, expected_size, expected_file_id)
+        if not replaced and result[0] == "ok":
+            replaced = True
+            _foreign_line(jsonl_file, "B1")
+            temporary = jsonl_file.with_suffix(".swap")
+            temporary.write_bytes(
+                jsonl_file.read_bytes().replace(b'"resume"', b'"RESUME"')
+            )
+            os.replace(temporary, jsonl_file)
+        return result
+
+    with patch.object(
+        manager_module, "_append_payload_if_size", side_effect=append_then_replace
+    ):
+        saved = stale.write_jsonl(jsonl_file, append=True)
+
+    assert replaced
+    assert _contents(saved) == _contents(Log.read_jsonl(jsonl_file))
+    assert _contents(saved) == ["prompt", "RESUME", "reply", "B1"]
