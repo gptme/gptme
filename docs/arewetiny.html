@@ -694,20 +694,20 @@ This is a major goal of the project, and it is important to keep in mind that th
 make[2]: Entering directory '/home/runner/work/gptme/gptme'
 Benchmarking import time for gptme
 time uv run python -X importtime -m gptme --model openai --non-interactive 2&gt;&amp;1 | grep "import time" | cut -d'|' -f 2- | sort -n | tail -n 10
-      25035 |         playwright._impl.assertions
-      26390 |       httpx
-      27198 |       playwright._impl._api_classes
-      30501 | gptme.cli.main
-      32537 |     playwright.sync_api._generated
-      34209 |   playwright.sync_api
-      35819 | gptme.tools._browser_playwright
-      64463 |     gptme.llm
-      77115 |   gptme.commands
-     125276 | gptme.chat
+      45155 |         playwright._impl.assertions
+      46841 |       httpx
+      49165 |       playwright._impl._api_classes
+      54038 | gptme.cli.main
+      58476 |     playwright.sync_api._generated
+      61344 |   playwright.sync_api
+      64103 | gptme.tools._browser_playwright
+     111493 |     gptme.llm
+     132542 |   gptme.commands
+     216251 | gptme.chat
 
-real	0m0.433s
-user	0m0.293s
-sys	0m0.075s
+real	0m0.832s
+user	0m0.551s
+sys	0m0.080s
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
 </div>
@@ -715,32 +715,28 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 make[2]: Entering directory '/home/runner/work/gptme/gptme'
 Benchmarking startup time for gptme
 Benchmark 1: import gptme.cli.main
-  Time (mean ± σ):      50.5 ms ±   0.2 ms    [User: 40.0 ms, System: 10.5 ms]
-  Range (min … max):    50.2 ms …  50.9 ms    10 runs
+  Time (mean ± σ):      85.0 ms ±   0.8 ms    [User: 74.9 ms, System: 10.0 ms]
+  Range (min … max):    84.2 ms …  86.5 ms    10 runs
  
 Benchmark 2: gptme --help
-  Time (mean ± σ):     283.8 ms ±   9.7 ms    [User: 244.1 ms, System: 39.6 ms]
-  Range (min … max):   276.2 ms … 308.5 ms    10 runs
- 
-  Warning: The first benchmarking run for this command was significantly slower than the rest (308.5 ms). This could be caused by (filesystem) caches that were not filled until after the first run. You are already using the '--warmup' option which helps to fill these caches before the actual benchmark. You can either try to increase the warmup count further or re-run this benchmark on a quiet system in case it was a random outlier. Alternatively, consider using the '--prepare' option to clear the caches before each timing run.
+  Time (mean ± σ):     471.5 ms ±   2.8 ms    [User: 436.9 ms, System: 34.4 ms]
+  Range (min … max):   467.4 ms … 476.0 ms    10 runs
  
 Benchmark 3: full start/exit cycle
-  Time (mean ± σ):     402.0 ms ±  15.2 ms    [User: 331.9 ms, System: 81.4 ms]
-  Range (min … max):   394.7 ms … 445.0 ms    10 runs
- 
-  Warning: Statistical outliers were detected. Consider re-running this benchmark on a quiet system without any interferences from other programs. It might help to use the '--warmup' or '--prepare' options.
+  Time (mean ± σ):     661.3 ms ±   8.4 ms    [User: 593.1 ms, System: 77.7 ms]
+  Range (min … max):   647.7 ms … 681.4 ms    10 runs
  
 Summary
   import gptme.cli.main ran
-    5.62 ± 0.19 times faster than gptme --help
-    7.95 ± 0.30 times faster than full start/exit cycle
+    5.55 ± 0.06 times faster than gptme --help
+    7.78 ± 0.12 times faster than full start/exit cycle
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
 </div>
 </section>
 <section id="code-size">
 <h2>Code size<a class="headerlink" href="#code-size" title="Link to this heading">#</a></h2>
-<p>Profile: <strong>monorepo</strong> · 336,594 source lines · 491,407 test lines · generated 2026-12-12T15:26:25+00:00</p>
+<p>Profile: <strong>monorepo</strong> · 336,609 source lines · 491,480 test lines · generated 2026-12-12T15:34:23+00:00</p>
 <p>Counts exclude prose and configuration files.</p>
 <section id="largest-source-files">
 <h3>Largest source files<a class="headerlink" href="#largest-source-files" title="Link to this heading">#</a></h3>
@@ -960,7 +956,7 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 <td><p>2026-12-11</p></td>
 </tr>
 <tr class="row-odd"><td><p>Eval</p></td>
-<td class="text-right"><p>32,976</p></td>
+<td class="text-right"><p>32,991</p></td>
 <td class="text-right"><p>153</p></td>
 <td class="text-right"><p>0%</p></td>
 <td><p>2026-12-12</p></td>
@@ -1009,7 +1005,7 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </tr>
 <tr class="row-odd"><td><p>Tests</p></td>
 <td class="text-right"><p>0</p></td>
-<td class="text-right"><p>424,794</p></td>
+<td class="text-right"><p>424,867</p></td>
 <td class="text-right"><p>100%</p></td>
 <td><p>2026-12-12</p></td>
 </tr>
@@ -1072,9 +1068,9 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 <td><p><code class="docutils literal notranslate"><span class="pre">gptme/tui/app.py</span></code> (5,905)</p></td>
 </tr>
 <tr class="row-odd"><td><p>2026-W50</p></td>
-<td><p>ca9311ac73</p></td>
-<td class="text-right"><p>336,594</p></td>
-<td class="text-right"><p>491,407</p></td>
+<td><p>c088664cea</p></td>
+<td class="text-right"><p>336,609</p></td>
+<td class="text-right"><p>491,480</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">gptme/tui/app.py</span></code> (5,925)</p></td>
 </tr>
 </tbody>
@@ -1095,8 +1091,8 @@ make[2]: Entering directory '/home/runner/work/gptme/gptme'
 
 Project Overview:
   Files: 1384
-  Total blocks: 31473
-  Average complexity: 4.184253169383281
+  Total blocks: 31474
+  Average complexity: 4.184342632013726
 
 Most Complex Functions (D+):
   gptme/util/redact.py
@@ -1752,8 +1748,8 @@ Largest Files (&gt;300 SLOC):
    802 tests/test_sandbox.py
    802 tests/test_browser_lynx.py
    801 tests/test_message.py
+   794 gptme/eval/execenv.py
    792 tests/test_commands.py
-   789 gptme/eval/execenv.py
    788 tests/test_cost_display.py
    787 tests/test_subagent_yield.py
    782 gptme/cli/cmd_review_watch.py
@@ -1767,6 +1763,7 @@ Largest Files (&gt;300 SLOC):
    767 tests/test_mcp_oauth.py
    758 gptme/llm/openai_responses.py
    754 tests/test_cc_memory.py
+   746 tests/test_execenv.py
    746 tests/conftest.py
    744 gptme/lessons/installer.py
    741 gptme/tools/subagent/batch.py
@@ -1790,7 +1787,6 @@ Largest Files (&gt;300 SLOC):
    682 tests/test_mcp_server.py
    681 gptme/server/a2a_api.py
    680 tests/test_wake_admission_matrix.py
-   680 tests/test_execenv.py
    680 gptme/server/tasks_api.py
    676 tests/test_telemetry.py
    663 tests/test_server_session_models.py
@@ -2197,26 +2193,26 @@ Clone found (python)
  - eval/dspy/cli.py [187:13 - 192:51] (6 lines, 58 tokens)
    eval/dspy/cli.py [450:13 - 455:51]
 Clone found (python)
- - eval/execenv.py [251:9 - 272:62] (22 lines, 63 tokens)
-   eval/execenv.py [857:9 - 878:62]
+ - eval/execenv.py [266:9 - 287:62] (22 lines, 63 tokens)
+   eval/execenv.py [872:9 - 893:62]
 Clone found (python)
- - eval/execenv.py [278:13 - 291:11] (14 lines, 59 tokens)
-   eval/execenv.py [883:13 - 896:11]
+ - eval/execenv.py [293:13 - 306:11] (14 lines, 59 tokens)
+   eval/execenv.py [898:13 - 911:11]
 Clone found (python)
- - eval/execenv.py [278:13 - 291:11] (14 lines, 59 tokens)
-   eval/execenv.py [1093:13 - 1106:11]
+ - eval/execenv.py [293:13 - 306:11] (14 lines, 59 tokens)
+   eval/execenv.py [1108:13 - 1121:11]
 Clone found (python)
- - eval/execenv.py [308:57 - 319:33] (12 lines, 94 tokens)
+ - eval/execenv.py [323:57 - 334:33] (12 lines, 94 tokens)
    eval/filestore.py [59:60 - 70:33]
 Clone found (python)
- - eval/execenv.py [735:5 - 754:22] (20 lines, 137 tokens)
-   eval/execenv.py [960:5 - 979:22]
+ - eval/execenv.py [750:5 - 769:22] (20 lines, 137 tokens)
+   eval/execenv.py [975:5 - 994:22]
 Clone found (python)
- - eval/execenv.py [770:17 - 789:29] (20 lines, 82 tokens)
-   eval/execenv.py [990:17 - 1009:29]
+ - eval/execenv.py [785:17 - 804:29] (20 lines, 82 tokens)
+   eval/execenv.py [1005:17 - 1024:29]
 Clone found (python)
- - eval/execenv.py [885:35 - 902:16] (18 lines, 82 tokens)
-   eval/execenv.py [1095:35 - 1112:16]
+ - eval/execenv.py [900:35 - 917:16] (18 lines, 82 tokens)
+   eval/execenv.py [1110:35 - 1127:16]
 Clone found (python)
  - eval/leaderboard.py [284:5 - 290:46] (7 lines, 61 tokens)
    eval/leaderboard.py [766:5 - 772:85]
@@ -2784,7 +2780,7 @@ Clone found (python)
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ markup     │ 2              │ 488         │ 3271         │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
-│ python     │ 571            │ 281977      │ 1413497      │ 225          │ 2923 (1.04%)     │ 15826 (1.12%)     │
+│ python     │ 571            │ 281992      │ 1413541      │ 225          │ 2923 (1.04%)     │ 15826 (1.12%)     │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ rest       │ 54             │ 15709       │ 142648       │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
@@ -2794,10 +2790,10 @@ Clone found (python)
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ yaml       │ 3              │ 257         │ 1648         │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
-│ Total:     │ 656            │ 302186      │ 1586095      │ 225          │ 2923 (0.97%)     │ 15826 (1.00%)     │
+│ Total:     │ 656            │ 302201      │ 1586139      │ 225          │ 2923 (0.97%)     │ 15826 (1.00%)     │
 └────────────┴────────────────┴─────────────┴──────────────┴──────────────┴──────────────────┴───────────────────┘
 Found 225 clones.
-time: 431.679ms
+time: 662.061ms
 make[3]: Leaving directory '/home/runner/work/gptme/gptme'
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
