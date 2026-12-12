@@ -224,6 +224,75 @@ def _append_covers_foreign_bytes(
     return written_size - _text_append_bytes(payload) != expected
 
 
+_jsonl_write_locks_guard = threading.Lock()
+_jsonl_write_locks: dict[Path, threading.RLock] = {}
+_jsonl_write_state = threading.local()
+
+
+def _jsonl_write_lock_for(path: Path) -> threading.RLock:
+    """Return the in-process lock shared by writers of one transcript."""
+    with _jsonl_write_locks_guard:
+        lock = _jsonl_write_locks.get(path)
+        if lock is None:
+            lock = threading.RLock()
+            _jsonl_write_locks[path] = lock
+        return lock
+
+
+@contextmanager
+def _jsonl_write_lock(output: Path) -> Iterator[None]:
+    """Serialize ``write_jsonl`` for one transcript from tail read to write.
+
+    A per-path re-entrant lock covers threads in this process, including a
+    recursive retry, and a sidecar ``flock`` covers other processes. Holding
+    it across the concurrent-tail read and the write keeps an append from
+    landing in the gap where a rewrite would replace it. The sidecar is never
+    unlinked so a waiter cannot lock a stale inode after a replacement.
+    """
+    key = output.resolve()
+    held: dict[Path, int] = getattr(_jsonl_write_state, "held", None) or {}
+    _jsonl_write_state.held = held
+    if key in held:
+        held[key] += 1
+        try:
+            yield
+        finally:
+            held[key] -= 1
+            if not held[key]:
+                del held[key]
+        return
+    with _jsonl_write_lock_for(key):
+        held[key] = 1
+        lock_path = key.parent / f".{key.name}.lock"
+        try:
+            # Use the low-level opener so open() instrumentation in callers
+            # does not mistake the sidecar for a transcript write.
+            lock_fd = os.open(
+                lock_path,
+                os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0),
+                0o666,
+            )
+            with os.fdopen(lock_fd, "r+b") as lock_file:
+                if fcntl is not None:
+                    fcntl.flock(lock_file, fcntl.LOCK_EX)
+                elif _msvcrt is not None:  # pragma: no cover - Windows
+                    if lock_file.seek(0, os.SEEK_END) == 0:
+                        lock_file.write(b"\0")
+                        lock_file.flush()
+                    lock_file.seek(0)
+                    _msvcrt.locking(lock_file.fileno(), _msvcrt.LK_LOCK, 1)
+                try:
+                    yield
+                finally:
+                    if fcntl is not None:
+                        fcntl.flock(lock_file, fcntl.LOCK_UN)
+                    elif _msvcrt is not None:  # pragma: no cover - Windows
+                        lock_file.seek(0)
+                        _msvcrt.locking(lock_file.fileno(), _msvcrt.LK_UNLCK, 1)
+        finally:
+            del held[key]
+
+
 @dataclass(frozen=True, repr=False)
 class Log:
     messages: list[Message] = field(default_factory=list)
@@ -406,6 +475,10 @@ class Log:
 
     def write_jsonl(self, path: PathLike, *, append: bool = False) -> "Log":
         output = Path(path)
+        with _jsonl_write_lock(output):
+            return self._write_jsonl_locked(output, append=append)
+
+    def _write_jsonl_locked(self, output: Path, *, append: bool) -> "Log":
         if append and self.persisted_path == output.resolve() and output.exists():
             # Preserve concurrent replacements as well as growth. A shorter
             # replacement may be an intentional undo/edit, not file damage.
@@ -483,6 +556,30 @@ class Log:
                     if not tail:
                         messages = own
                         break
+        if (
+            append
+            and not append_safe
+            and not written_directly
+            and read_size is not None
+        ):
+            # A writer that does not take our lock can still append between
+            # the tail read and the replacement (for example a re-entrant
+            # caller on this thread). Re-read the tail while the file is
+            # growing so the rewrite includes the line instead of erasing it.
+            for _ in range(2):
+                try:
+                    stable = output.stat().st_size == read_size
+                except OSError:
+                    break
+                if stable:
+                    break
+                skipped, tail, read_size = self._concurrent_tail(output)
+                if not tail:
+                    messages = self.messages
+                    break
+                own = self.messages
+                pivot = len(self.persisted) + skipped
+                messages = [*own[:pivot], *tail, *own[pivot:]]
         if written_directly:
             info = output.stat()
             if (
@@ -494,7 +591,7 @@ class Log:
                 # passes the size check. ``self`` still has the pre-append
                 # cursor: write again, which keeps the replacement's tail
                 # (#5974).
-                return self.write_jsonl(path, append=True)
+                return self.write_jsonl(output, append=True)
             if info.st_size != acked_size:
                 return _log_from_disk(self, output)
             return self.replace(
@@ -520,7 +617,7 @@ class Log:
                 # lines went to the orphaned inode (#5974). ``self`` still has
                 # the pre-append cursor: write again, which keeps the
                 # replacement's tail and rewrites with our messages.
-                return self.write_jsonl(path, append=True)
+                return self.write_jsonl(output, append=True)
             if _append_covers_foreign_bytes(
                 self.persisted_size, written.st_size, payload
             ):
