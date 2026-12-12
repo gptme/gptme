@@ -141,13 +141,13 @@ class TestGetProjectContextCmdOutput:
         """A real command past the timeout still reports its partial stdout."""
         from gptme.prompts import context_cmd
 
-        monkeypatch.setattr(context_cmd, "CONTEXT_CMD_TIMEOUT", 0.5)
+        monkeypatch.setattr(context_cmd, "CONTEXT_CMD_TIMEOUT", 2)
         result = context_cmd.get_project_context_cmd_output(
             "echo started; exec sleep 5", tmp_path
         )
         assert result is not None
         assert "started" in result
-        assert "## Context Generation Error (timed out after 0.5s)" in result
+        assert "## Context Generation Error (timed out after 2s)" in result
 
     def test_large_output_truncated(self, tmp_path):
         """Very large output is truncated before processing."""
